@@ -12,7 +12,7 @@ use crate::cpu::partitioned::{
 use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
 use crate::partition::map::{PartitionHint, PartitionMap, PartitionPolicy};
 use crate::partition::protocol::{CapacityFault, PeerLinks};
-use crate::partition::slice::{RunResultSlice, concatenate, fingerprint_slices};
+use crate::partition::slice::{FnvWriter, RunResultSlice, concatenate, fingerprint_slices};
 use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 
 /// What runs one partition.
@@ -125,23 +125,16 @@ impl PartitionedResult {
     pub fn fingerprint(&self, image: &SimulationImage) -> Result<(u64, u64), ExecutionError> {
         match self {
             Self::Whole(result) => {
-                let mut text = String::new();
-                fmt::Write::write_fmt(&mut text, format_args!("{result:#?}"))
+                let mut writer = FnvWriter::new();
+                fmt::Write::write_fmt(&mut writer, format_args!("{result:#?}"))
                     .map_err(|_| ExecutionError::InvalidPartition("rendering failed"))?;
-                Ok(fnv(&text))
+                Ok(writer.finish())
             }
             Self::Sliced(slices) => {
                 fingerprint_slices(image.host_states.len(), image.switch_states.len(), slices)
             }
         }
     }
-}
-
-fn fnv(text: &str) -> (u64, u64) {
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    (hash, text.len() as u64)
 }
 
 /// Runs `image` to `exclusive_horizon_ns` on the partitions `config` names.

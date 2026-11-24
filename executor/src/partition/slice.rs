@@ -254,12 +254,9 @@ pub fn fingerprint_slices(
     switch_state_count: usize,
     slices: &[RunResultSlice],
 ) -> Result<(u64, u64), ExecutionError> {
-    let mut writer = FnvWriter {
-        hash: 0xcbf2_9ce4_8422_2325,
-        bytes: 0,
-    };
+    let mut writer = FnvWriter::new();
     write_slices_debug(host_state_count, switch_state_count, slices, &mut writer)?;
-    Ok((writer.hash, writer.bytes))
+    Ok(writer.finish())
 }
 
 /// Writes the pretty `Debug` text of the concatenation of `slices`.
@@ -274,9 +271,23 @@ pub fn write_slices_debug(
         .map_err(|_| ExecutionError::InvalidPartition("rendering a slice failed"))
 }
 
-struct FnvWriter {
+/// FNV-1a-64 and the byte count of the text written to it: the CLI's complete-state fingerprint.
+pub(crate) struct FnvWriter {
     hash: u64,
     bytes: u64,
+}
+
+impl FnvWriter {
+    pub(crate) fn new() -> Self {
+        Self {
+            hash: 0xcbf2_9ce4_8422_2325,
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn finish(self) -> (u64, u64) {
+        (self.hash, self.bytes)
+    }
 }
 
 impl fmt::Write for FnvWriter {
