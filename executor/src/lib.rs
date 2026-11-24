@@ -47,6 +47,7 @@ mod merge_audit;
 pub mod metal;
 pub mod model;
 mod packet_store;
+pub mod partition;
 pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod planner_capacity;

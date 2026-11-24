@@ -208,8 +208,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 5,
-        purpose: "the P18 CPU batch-buffer counters exist only for standard tests: the counters, their increment, their take, and the two counted events (a fresh batch buffer, a dropped returned buffer)",
+        count: 11,
+        purpose: "the P18 CPU batch-buffer counters exist only for standard tests: the counters, their increment, their take, and the two counted events (a fresh batch buffer, a dropped returned buffer); and the P18 stage 2a post-import audit of a partition's workers: the `Finished` reply's per-round minima (the field and its two fills), the worker's partition flag and minima list, and the per-round read after the merge",
+    },
+    AllowedFeatureGate {
+        path: "cpu/partitioned.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 2,
+        purpose: "the P18 stage 2a post-import audit: a partition runner reads its workers' per-round post-merge minima from their `Finished` replies (the pattern field and the fold into the round records)",
     },
     AllowedFeatureGate {
         path: "phase_marks.rs",

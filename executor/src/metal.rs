@@ -6695,4 +6695,35 @@ mod tests {
             assert!(message.contains(expected), "{message}");
         }
     }
+
+    /// P18 stage 2a: the host channel-record codec of a partitioned run writes exactly the words
+    /// the device keeps in a channel ring for the same event (its 14-word record narrowed to the
+    /// channel class), and the device's readback decodes them back to the event and packet.
+    #[test]
+    fn the_host_channel_codec_is_the_device_channel_record() {
+        use crate::device_event_record::{
+            StoredEventClass, decode_event_record, encode_event_record,
+        };
+        use crate::partition::codec::tests::{arrival, every_packet_kind};
+        use crate::partition::codec::{CHANNEL_RECORD_WORDS, encode_channel_record};
+        for (seq, packet) in every_packet_kind().into_iter().enumerate() {
+            let event = arrival(packet, 9, seq as u64);
+            let device = encode_event_record(
+                super::event_record(event, Some(packet)),
+                StoredEventClass::Channel,
+            );
+            let host = encode_channel_record(event, packet).expect("encodes");
+            assert_eq!(device.words[..device.len], host[..], "{packet:?}");
+            assert_eq!(device.len, CHANNEL_RECORD_WORDS);
+            let decoded = super::decode_event(&decode_event_record(
+                &host,
+                StoredEventClass::Channel,
+                event.target.0,
+                None,
+                None,
+            ))
+            .expect("the device decodes the host record");
+            assert_eq!(decoded, (event, Some(packet)), "{packet:?}");
+        }
+    }
 }
