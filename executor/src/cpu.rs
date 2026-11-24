@@ -19,6 +19,8 @@ use crate::{
     PayloadId, SimulationImage,
 };
 
+pub(crate) mod partitioned;
+
 const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
 
 const WALL_CLOCK_SAMPLE_ROUNDS: u64 = 64;
@@ -1660,6 +1662,10 @@ enum OwnedWorkerReply<'image> {
         worker: usize,
         lps: Vec<CpuLp<'image>>,
         inbound: InboundMergeMetrics,
+        /// Test hooks, in a partition: per round, the least pending time after the preceding
+        /// round's batches merged (empty outside a partition and on the classified path).
+        #[cfg(feature = "planner-test-hooks")]
+        post_merge_minima: Vec<Option<u64>>,
     },
     Failed {
         error: ExecutionError,
@@ -2190,6 +2196,8 @@ fn classified_worker_loop<'image>(
                     worker,
                     lps,
                     inbound: InboundMergeMetrics::default(),
+                    #[cfg(feature = "planner-test-hooks")]
+                    post_merge_minima: Vec::new(),
                 });
                 return;
             }
@@ -2245,6 +2253,10 @@ fn owned_worker_loop<'image>(
     let mut round = 0_u64;
     let mut completed_round = None;
     let mut pending_batches = VecDeque::new();
+    #[cfg(feature = "planner-test-hooks")]
+    let partitioned = placement.workers > config.workers;
+    #[cfg(feature = "planner-test-hooks")]
+    let mut post_merge_minima = Vec::new();
     loop {
         let (command, inbound) = match receive_owned_command_and_merge(
             &mut shard,
@@ -2267,6 +2279,13 @@ fn owned_worker_loop<'image>(
                 exclusive_horizon_ns,
                 expected_inbound_batches: _,
             } => {
+                // Test hooks, in a partition (P18 stage 2a): the least pending time once the
+                // preceding round's batches (the imports among them) are merged, read without
+                // touching the frontier's counters, for the post-import audit.
+                #[cfg(feature = "planner-test-hooks")]
+                if partitioned {
+                    post_merge_minima.push(shard.frontier.heap.first().map(|entry| entry.time_ns));
+                }
                 let started = Instant::now();
                 let measure_lp_wall = observation_mode == ObservationMode::Full
                     || round.is_multiple_of(WALL_CLOCK_SAMPLE_ROUNDS);
@@ -2293,7 +2312,9 @@ fn owned_worker_loop<'image>(
                         return;
                     }
                 };
-                let mut outbound_owners = OwnerSet::new(config.workers);
+                // The owners the placement routes to: the workers, and in a partition (P18 stage
+                // 2a) also its runner, which exports envelopes for other partitions' LPs.
+                let mut outbound_owners = OwnerSet::new(placement.workers);
                 let mut next_minimum_ns = minimum_ns;
                 for (owner, route) in routes.iter().enumerate() {
                     if shard.outboxes[owner].is_empty() {
@@ -2374,6 +2395,8 @@ fn owned_worker_loop<'image>(
                     worker,
                     lps,
                     inbound,
+                    #[cfg(feature = "planner-test-hooks")]
+                    post_merge_minima,
                 });
                 return;
             }
@@ -2996,6 +3019,7 @@ fn run_owned_static_coordinator<'image>(
                     physical_lp_probes: probes,
                     minimum_ns,
                     busy_ns,
+                    ..
                 } if round == round_number && !completed[worker] => {
                     completed[worker] = true;
                     minima[worker] = minimum_ns;
@@ -3194,6 +3218,7 @@ fn run_owned_static_coordinator<'image>(
                 worker,
                 lps: worker_lps,
                 inbound,
+                ..
             } if !finished[worker] => {
                 finished[worker] = true;
                 lps.extend(worker_lps);
@@ -3741,6 +3766,17 @@ fn build_lps<'image>(
     image: &'image SimulationImage,
     observation_mode: ObservationMode,
 ) -> Result<Vec<CpuLp<'image>>, ExecutionError> {
+    build_owned_lps(image, observation_mode, |_| true).map(|(lps, _)| lps)
+}
+
+/// The LPs `owned` selects, with the number of image events seeded into them (P18 stage 2a: a
+/// partition builds only its own LPs). Which LP keeps an orphan packet is decided over every LP
+/// of the image, as without a filter, so each packet is still kept by exactly one partition.
+fn build_owned_lps<'image>(
+    image: &'image SimulationImage,
+    observation_mode: ObservationMode,
+    owned: impl Fn(usize) -> bool,
+) -> Result<(Vec<CpuLp<'image>>, u64), ExecutionError> {
     let descriptors = image
         .initial_packets
         .iter()
@@ -3790,13 +3826,17 @@ fn build_lps<'image>(
     let mut queued_payloads = BTreeSet::new();
     let mut in_service_payloads = BTreeSet::new();
     let mut pending_keys = BTreeSet::new();
+    let mut seeded_events = 0_u64;
     for event in image.initial_events.iter().copied() {
         if !pending_keys.insert(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
         let lp_slot =
             node_slot(image, event.target).ok_or(ExecutionError::UnknownNode(event.target))?;
-        futures[lp_slot].insert(event)?;
+        if owned(lp_slot) {
+            futures[lp_slot].insert(event)?;
+            seeded_events += 1;
+        }
         if event.kind == crate::EventKind::RetransmissionTimeout {
             continue;
         }
@@ -3920,11 +3960,12 @@ fn build_lps<'image>(
         }
     }
 
-    image
+    let lps = image
         .nodes
         .iter()
         .copied()
         .enumerate()
+        .filter(|(lp_slot, _)| owned(*lp_slot))
         .map(|(lp_slot, node)| {
             Ok(CpuLp {
                 lp_slot,
@@ -3940,7 +3981,8 @@ fn build_lps<'image>(
                 pinned_packets: std::mem::take(&mut pinned_packets[lp_slot]),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, ExecutionError>>()?;
+    Ok((lps, seeded_events))
 }
 
 fn partition_initial_ownership<'image>(
@@ -3965,8 +4007,24 @@ fn partition_static_ownership<'image>(
     image: &SimulationImage,
     config: CpuConfig,
 ) -> Result<(Vec<WorkerShard<'image>>, StaticPlacement), ExecutionError> {
+    place_static_ownership(lps, image, config, false)
+}
+
+/// Assigns `lps` to the workers. With `foreign_owner`, `lps` are one partition's LPs (P18 stage
+/// 2a) and every other LP of the image is placed on owner `config.workers`, the partition's
+/// runner, which exports the envelopes bound for it.
+fn place_static_ownership<'image>(
+    lps: Vec<CpuLp<'image>>,
+    image: &SimulationImage,
+    config: CpuConfig,
+    foreign_owner: bool,
+) -> Result<(Vec<WorkerShard<'image>>, StaticPlacement), ExecutionError> {
     let workers = config.workers;
-    let lp_count = lps.len();
+    let lp_count = if foreign_owner {
+        image.nodes.len()
+    } else {
+        lps.len()
+    };
     let mut owned = (0..workers)
         .map(|_| Vec::new())
         .collect::<Vec<Vec<CpuLp<'image>>>>();
@@ -4013,6 +4071,13 @@ fn partition_static_ownership<'image>(
             *local_slot = owner_slot;
         }
     }
+    if foreign_owner {
+        for (owner_worker, owner_slot) in owner_workers.iter_mut().zip(&mut owner_slots) {
+            if *owner_worker == usize::MAX {
+                (*owner_worker, *owner_slot) = (workers, 0);
+            }
+        }
+    }
     if owner_workers.contains(&usize::MAX) || owner_slots.contains(&usize::MAX) {
         return Err(ExecutionError::UnknownNode(NodeId(0)));
     }
@@ -4024,7 +4089,7 @@ fn partition_static_ownership<'image>(
     Ok((
         shards,
         StaticPlacement {
-            workers,
+            workers: workers + usize::from(foreign_owner),
             owner_workers,
             owner_slots,
         },
@@ -4127,6 +4192,69 @@ fn assemble_result(
     lps: Vec<CpuLp<'_>>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
+    let GatheredLps {
+        host_states,
+        switch_states,
+        summary,
+        mut resident_packets,
+        tcp_segment_ledger,
+        observed_packets,
+        departures,
+        arrivals,
+        tcp_transitions,
+        aqm_transitions,
+        mechanism_transitions,
+        pending_events,
+    } = gather_lps(image, lps)?;
+    for packet in tcp_segment_ledger.into_values() {
+        resident_packets.entry(packet.id).or_insert(packet);
+    }
+    Ok(RunResult {
+        host_states: host_states
+            .into_iter()
+            .map(|state| state.expect("every host state has one LP owner"))
+            .collect(),
+        switch_states: switch_states
+            .into_iter()
+            .map(|state| state.expect("every switch state has one LP owner"))
+            .collect(),
+        summary,
+        resident_packets: resident_packets.into_values().collect(),
+        observed_packets: observed_packets.into_values().collect(),
+        departures: departures
+            .into_iter()
+            .map(|(_, departure)| departure)
+            .collect(),
+        arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
+        diagnostics: (observation_mode == ObservationMode::Full).then_some(DiagnosticPlanes {
+            tcp_transitions,
+            aqm_transitions,
+            mechanism_transitions,
+        }),
+        pending_events,
+    })
+}
+
+/// The final state of a set of LPs, each plane in canonical order: what `assemble_result` builds
+/// the run's `RunResult` from, and a partition its slice (P18 stage 2a). The departures and
+/// arrivals keep their event keys, and the TCP segment-ledger seeds stay apart from the resident
+/// packets.
+struct GatheredLps {
+    host_states: Vec<Option<crate::HostState>>,
+    switch_states: Vec<Option<crate::SwitchState>>,
+    summary: RunSummary,
+    resident_packets: BTreeMap<PayloadId, PacketDescriptor>,
+    tcp_segment_ledger: BTreeMap<PayloadId, PacketDescriptor>,
+    observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
+    departures: Vec<(EventKey, PacketDeparture)>,
+    arrivals: Vec<(EventKey, PacketArrivalObservation)>,
+    tcp_transitions: Vec<crate::TcpTransitionRecord>,
+    aqm_transitions: Vec<crate::AqmTransitionRecord>,
+    mechanism_transitions: Vec<crate::MechanismTransitionRecord>,
+    pending_events: Vec<Event>,
+}
+
+fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLps, ExecutionError> {
     let mut host_states = (0..image.host_states.len())
         .map(|_| None)
         .collect::<Vec<_>>();
@@ -4172,9 +4300,6 @@ fn assemble_result(
             &mut mechanism_transitions,
         )?;
     }
-    for packet in tcp_segment_ledger.into_values() {
-        resident_packets.entry(packet.id).or_insert(packet);
-    }
     pending_events.sort_unstable_by_key(|event| event.key);
     departures.sort_unstable_by_key(|(key, _)| *key);
     arrivals.sort_unstable_by_key(|(key, _)| *key);
@@ -4182,28 +4307,18 @@ fn assemble_result(
     aqm_transitions.sort_unstable_by_key(|record| record.key);
     mechanism_transitions
         .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
-    Ok(RunResult {
-        host_states: host_states
-            .into_iter()
-            .map(|state| state.expect("every host state has one LP owner"))
-            .collect(),
-        switch_states: switch_states
-            .into_iter()
-            .map(|state| state.expect("every switch state has one LP owner"))
-            .collect(),
+    Ok(GatheredLps {
+        host_states,
+        switch_states,
         summary,
-        resident_packets: resident_packets.into_values().collect(),
-        observed_packets: observed_packets.into_values().collect(),
-        departures: departures
-            .into_iter()
-            .map(|(_, departure)| departure)
-            .collect(),
-        arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
-        diagnostics: (observation_mode == ObservationMode::Full).then_some(DiagnosticPlanes {
-            tcp_transitions,
-            aqm_transitions,
-            mechanism_transitions,
-        }),
+        resident_packets,
+        tcp_segment_ledger,
+        observed_packets,
+        departures,
+        arrivals,
+        tcp_transitions,
+        aqm_transitions,
+        mechanism_transitions,
         pending_events,
     })
 }

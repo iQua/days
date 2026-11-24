@@ -157,14 +157,12 @@ impl Frame {
 }
 
 /// Builds one frame from records pushed in (channel, emission) order.
-#[allow(dead_code)] // Until the CPU partition kind exports frames.
 pub(crate) struct FrameBuilder {
     words: Vec<u64>,
     /// The open segment: its channel and the index of its count word.
     open: Option<(usize, usize)>,
 }
 
-#[allow(dead_code)] // Until the CPU partition kind exports frames.
 impl FrameBuilder {
     /// Starts the frame `source -> target` of `round` in `buffer` (cleared; its capacity is kept).
     pub(crate) fn new(round: u64, source: usize, target: usize, mut buffer: Vec<u64>) -> Self {

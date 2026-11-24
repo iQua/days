@@ -304,17 +304,23 @@ fn a_k2_checkpoint_resumes_at_k1_and_k3() {
 /// start with the faulting channel's floor raised; retries do not change results.
 #[test]
 fn capacity_faults_restart_every_partition_and_change_nothing() {
-    let image = lower(FIXTURES[0]);
-    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    for partitions in 2..=3 {
-        let mut config = config(partitions, MAPS[1], 2);
-        config.cross_channel_capacity = Some(1);
-        let run = run(&image, None, &config, ObservationMode::Full);
-        assert!(
-            run.totals.capacity_restarts > 0,
-            "k = {partitions}: no restart"
-        );
-        assert!(result(&image, &run) == scalar, "k = {partitions}");
+    for (fixture, capacity) in [(FIXTURES[0], 0), (FIXTURES[5], 0), (FIXTURES[6], 0)] {
+        let image = lower(fixture);
+        let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        for partitions in 2..=3 {
+            let mut config = config(partitions, MAPS[1], 2);
+            config.cross_channel_capacity = Some(capacity);
+            let run = run(&image, None, &config, ObservationMode::Full);
+            println!(
+                "{fixture} k = {partitions} capacity {capacity}: {} restarts",
+                run.totals.capacity_restarts
+            );
+            assert!(
+                run.totals.capacity_restarts > 0,
+                "{fixture} k = {partitions}: no restart"
+            );
+            assert!(result(&image, &run) == scalar, "{fixture} k = {partitions}");
+        }
     }
 }
 

@@ -30,7 +30,6 @@ const PACKET_ECN_FLAG: u64 = 1 << 63;
 const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
 
 /// Encodes one cross-LP event and its packet as a channel record.
-#[allow(dead_code)] // Until the CPU partition kind exports frames.
 pub(crate) fn encode_channel_record(
     event: Event,
     packet: PacketDescriptor,
@@ -107,7 +106,6 @@ pub(crate) fn record_key(words: &[u64]) -> Result<EventKey, ExecutionError> {
 }
 
 /// The three metadata words of a packet kind: the device's `packet_metadata`.
-#[allow(dead_code)] // Until the CPU partition kind exports frames.
 fn packet_metadata(kind: PacketKind) -> [u64; 3] {
     match kind {
         PacketKind::Data

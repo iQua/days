@@ -1,9 +1,18 @@
 //! The partitioned run: the driver, its configuration and its output.
 
+use std::collections::BTreeMap;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use crate::SimulationImage;
-use crate::cpu::{CpuConfig, CpuRunTotals};
+use crate::cpu::partitioned::{
+    CpuPartitionOutcome, CpuPartitionTask, RunnerEnd, RunnerError, run_cpu_partition,
+    validate_partition_config,
+};
+use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
 use crate::partition::map::{PartitionHint, PartitionMap, PartitionPolicy};
-use crate::partition::slice::RunResultSlice;
+use crate::partition::protocol::{CapacityFault, PeerLinks};
+use crate::partition::slice::{RunResultSlice, concatenate, fingerprint_slices};
 use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 
 /// What runs one partition.
@@ -45,7 +54,7 @@ impl PartitionedConfig {
 /// A partitioned run's complete state: whole at `k = 1` (today's CPU path), sliced otherwise.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PartitionedResult {
-    Whole(RunResult),
+    Whole(Box<RunResult>),
     /// One slice per partition, ascending by partition.
     Sliced(Vec<RunResultSlice>),
 }
@@ -104,36 +113,272 @@ pub struct PartitionedRun {
 impl PartitionedResult {
     /// The whole run's `RunResult`: the canonical concatenation of the slices.
     pub fn into_run_result(self, image: &SimulationImage) -> Result<RunResult, ExecutionError> {
-        let _ = image;
-        Err(ExecutionError::InvalidPartition(
-            "partitioned results are not implemented",
-        ))
+        match self {
+            Self::Whole(result) => Ok(*result),
+            Self::Sliced(slices) => {
+                concatenate(image.host_states.len(), image.switch_states.len(), slices)
+            }
+        }
     }
 
     /// FNV-1a-64 and byte count of the result's pretty `Debug` text, streamed from the slices.
     pub fn fingerprint(&self, image: &SimulationImage) -> Result<(u64, u64), ExecutionError> {
-        let _ = image;
-        Err(ExecutionError::InvalidPartition(
-            "partitioned fingerprints are not implemented",
-        ))
+        match self {
+            Self::Whole(result) => {
+                let mut text = String::new();
+                fmt::Write::write_fmt(&mut text, format_args!("{result:#?}"))
+                    .map_err(|_| ExecutionError::InvalidPartition("rendering failed"))?;
+                Ok(fnv(&text))
+            }
+            Self::Sliced(slices) => {
+                fingerprint_slices(image.host_states.len(), image.switch_states.len(), slices)
+            }
+        }
     }
 }
 
+fn fnv(text: &str) -> (u64, u64) {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    (hash, text.len() as u64)
+}
+
 /// Runs `image` to `exclusive_horizon_ns` on the partitions `config` names.
+///
+/// The map is computed once from the image, the partition count, the policy and the hint. At
+/// `k = 1` this is today's CPU run, unchanged (`run_cpu_with_observations`). At `k > 1` one
+/// runner per partition drives its pool; a capacity fault in any partition restarts every
+/// partition from the window start with the faulting channels' floors raised (ruling R4(a)).
 pub fn run_partitioned(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: &PartitionedConfig,
     observation_mode: ObservationMode,
 ) -> Result<PartitionedRun, ExecutionError> {
-    let _ = (
-        image,
-        exclusive_horizon_ns,
-        config,
-        observation_mode,
-        PartitionMap::compute,
-    );
-    Err(ExecutionError::InvalidPartition(
-        "partitioned runs are not implemented",
-    ))
+    let partitions = config.kinds.len();
+    let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
+    if partitions == 1 {
+        let PartitionKind::Cpu { config: cpu } = config.kinds[0];
+        let run = run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
+        return Ok(PartitionedRun {
+            map,
+            result: PartitionedResult::Whole(Box::new(run.result)),
+            totals: PartitionedTotals {
+                rounds: run.totals.rounds,
+                events: run.totals.events,
+                cross_records: 0,
+                capacity_restarts: 0,
+                seeded_events: vec![image.initial_events.len() as u64],
+            },
+            rounds: Vec::new(),
+            cpu_totals: Some(run.totals),
+        });
+    }
+    for kind in &config.kinds {
+        let PartitionKind::Cpu { config: cpu } = kind;
+        validate_partition_config(*cpu)?;
+    }
+    let minimum_lookahead_ns = image
+        .channels
+        .iter()
+        .map(|channel| channel.min_delay_ns)
+        .min();
+    if minimum_lookahead_ns == Some(0) {
+        return Err(ExecutionError::NonPositiveLookahead);
+    }
+    let run_end = exclusive_horizon_ns
+        .map(u128::from)
+        .unwrap_or(1_u128 << 64)
+        .min(u128::from(image.stop_time_ns) + 1);
+
+    let mut floors = BTreeMap::new();
+    let mut capacity_restarts = 0_u64;
+    loop {
+        let outcomes = attempt(
+            image,
+            &map,
+            config,
+            observation_mode,
+            run_end,
+            minimum_lookahead_ns,
+            &floors,
+        )?;
+        match outcomes {
+            Attempt::Capacity(faults) => {
+                for fault in faults {
+                    let floor = floors.entry(fault.channel).or_insert(0);
+                    *floor = (*floor).max(fault.records);
+                }
+                capacity_restarts += 1;
+            }
+            Attempt::Done(outcomes) => {
+                return finish(
+                    image,
+                    map,
+                    outcomes,
+                    capacity_restarts,
+                    config.round_records,
+                );
+            }
+        }
+    }
+}
+
+enum Attempt {
+    Done(Vec<CpuPartitionOutcome>),
+    Capacity(Vec<CapacityFault>),
+}
+
+/// One attempt: every runner from the window start.
+fn attempt(
+    image: &SimulationImage,
+    map: &PartitionMap,
+    config: &PartitionedConfig,
+    observation_mode: ObservationMode,
+    run_end: u128,
+    minimum_lookahead_ns: Option<u64>,
+    floors: &BTreeMap<usize, u64>,
+) -> Result<Attempt, ExecutionError> {
+    let links = PeerLinks::mesh(map.partitions());
+    let ends = crossbeam::scope(|scope| {
+        let handles = links
+            .into_iter()
+            .zip(&config.kinds)
+            .map(|(mut links, kind)| {
+                let PartitionKind::Cpu { config: cpu } = *kind;
+                let task = CpuPartitionTask {
+                    image,
+                    map,
+                    config: cpu,
+                    observation_mode,
+                    run_end,
+                    minimum_lookahead_ns,
+                    round_records: config.round_records,
+                    cross_channel_capacity: config.cross_channel_capacity,
+                    capacity_floors: floors,
+                };
+                scope.spawn(move |_| {
+                    let partition = links.partition();
+                    let end =
+                        catch_unwind(AssertUnwindSafe(|| run_cpu_partition(&task, &mut links)));
+                    match end {
+                        Ok(end) => end,
+                        Err(_) => {
+                            links.broadcast_failure(u64::MAX);
+                            Err(RunnerError {
+                                exchange: u64::MAX,
+                                error: ExecutionError::WorkerPanicked { worker: partition },
+                                peer: false,
+                            })
+                        }
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join())
+            .collect::<Vec<_>>()
+    })
+    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
+
+    let mut done = Vec::new();
+    let mut capacity = None;
+    let mut failure: Option<(u64, usize, ExecutionError)> = None;
+    for (partition, end) in ends.into_iter().enumerate() {
+        match end.map_err(|_| ExecutionError::WorkerChannelDisconnected)? {
+            Ok(RunnerEnd::Done(outcome)) => done.push(*outcome),
+            Ok(RunnerEnd::Capacity(faults)) => capacity = Some(faults),
+            Err(RunnerError { peer: true, .. }) => {}
+            Err(RunnerError {
+                exchange, error, ..
+            }) => {
+                // The earliest failure, ties to the lowest partition.
+                if failure.is_none_or(|(first, _, _)| exchange < first) {
+                    failure = Some((exchange, partition, error));
+                }
+            }
+        }
+    }
+    if let Some((_, _, error)) = failure {
+        return Err(error);
+    }
+    if let Some(faults) = capacity {
+        return Ok(Attempt::Capacity(faults));
+    }
+    if done.len() != map.partitions() {
+        return Err(ExecutionError::WorkerChannelDisconnected);
+    }
+    Ok(Attempt::Done(done))
+}
+
+/// The run's output from every partition's outcome.
+fn finish(
+    image: &SimulationImage,
+    map: PartitionMap,
+    outcomes: Vec<CpuPartitionOutcome>,
+    capacity_restarts: u64,
+    round_records: bool,
+) -> Result<PartitionedRun, ExecutionError> {
+    let disagree = ExecutionError::InvalidPartition("partitions disagree on the rounds");
+    let rounds = outcomes[0].rounds;
+    if outcomes.iter().any(|outcome| outcome.rounds != rounds) {
+        return Err(disagree);
+    }
+    let seeded_events = outcomes
+        .iter()
+        .map(|outcome| outcome.seeded_events)
+        .collect::<Vec<_>>();
+    if seeded_events.iter().sum::<u64>() != image.initial_events.len() as u64 {
+        return Err(ExecutionError::InvalidPartition(
+            "every image event is seeded exactly once",
+        ));
+    }
+    let mut records = Vec::new();
+    if round_records {
+        for round in 0..rounds as usize {
+            let first = &outcomes[0].records[round];
+            let mut merged = PartitionedRound {
+                round: round as u64,
+                frontier_ns: first.frontier_ns,
+                exclusive_horizon_ns: first.exclusive_horizon_ns,
+                events: 0,
+                frames: Vec::new(),
+                post_import_minimum_ns: None,
+            };
+            for outcome in &outcomes {
+                let record = &outcome.records[round];
+                if (record.frontier_ns, record.exclusive_horizon_ns)
+                    != (merged.frontier_ns, merged.exclusive_horizon_ns)
+                {
+                    return Err(disagree);
+                }
+                merged.events += record.events;
+                merged.frames.extend(record.frames.iter().copied());
+                merged.post_import_minimum_ns =
+                    match (merged.post_import_minimum_ns, record.post_import_minimum_ns) {
+                        (Some(left), Some(right)) => Some(left.min(right)),
+                        (left, right) => left.or(right),
+                    };
+            }
+            records.push(merged);
+        }
+    }
+    let totals = PartitionedTotals {
+        rounds,
+        events: outcomes.iter().map(|outcome| outcome.events).sum(),
+        cross_records: outcomes.iter().map(|outcome| outcome.cross_records).sum(),
+        capacity_restarts,
+        seeded_events,
+    };
+    Ok(PartitionedRun {
+        map,
+        result: PartitionedResult::Sliced(
+            outcomes.into_iter().map(|outcome| outcome.slice).collect(),
+        ),
+        totals,
+        rounds: records,
+        cpu_totals: None,
+    })
 }

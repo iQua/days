@@ -3,10 +3,11 @@
 //! cross-partition events as frames of channel records between rounds.
 
 pub(crate) mod codec;
-mod frame;
+pub(crate) mod frame;
 mod map;
+pub(crate) mod protocol;
 mod run;
-mod slice;
+pub(crate) mod slice;
 
 pub use codec::CHANNEL_RECORD_WORDS;
 pub use frame::{
