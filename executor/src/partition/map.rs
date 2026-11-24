@@ -4,8 +4,10 @@
 //! optional hint, decided once per run. It assigns whole LPs only, and every partition owns at
 //! least one. Neither the policy nor the hint holds simulated state, so no map can change a result.
 
+use std::collections::BTreeMap;
+
 use crate::scalar::ExecutionError;
-use crate::{NodeId, SimulationImage};
+use crate::{NodeId, NodeKind, SimulationImage};
 
 /// How a map assigns the LPs a hint does not name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,9 +125,10 @@ impl PartitionMap {
         }
         match policy {
             PartitionPolicy::RailAligned => {
-                return Err(ExecutionError::InvalidPartition(
-                    "the rail-aligned map is not implemented",
-                ));
+                let rail = rail_aligned_owners(image, targets.len())?;
+                for slot in free {
+                    owners[slot] = targets[rail[slot]];
+                }
             }
             PartitionPolicy::Lpt => {
                 let load = crate::cpu::route_offered_load(image);
@@ -199,10 +202,208 @@ impl PartitionMap {
 /// The partition of each leaf group, in group order, given the groups' host counts: contiguous
 /// runs balanced by host count, every partition non-empty. `None` with fewer groups than
 /// partitions.
-#[allow(dead_code)] // Until the rail-aligned map uses it.
+///
+/// Group `i` aims at `floor(hosts before it * k / hosts)`, clamped so the runs never skip a
+/// partition (at most one past the previous group's) and never strand one (enough groups remain
+/// for every later partition).
 pub(crate) fn group_partitions(sizes: &[usize], partitions: usize) -> Option<Vec<usize>> {
-    let _ = (sizes, partitions);
-    None
+    let groups = sizes.len();
+    if partitions == 0 || groups < partitions {
+        return None;
+    }
+    let hosts = sizes.iter().sum::<usize>().max(1);
+    let mut before = 0_usize;
+    let mut previous = 0_usize;
+    let mut assigned = Vec::with_capacity(groups);
+    for (index, size) in sizes.iter().enumerate() {
+        let desired = before * partitions / hosts;
+        let lowest = (partitions + index).saturating_sub(groups).max(previous);
+        let highest = if index == 0 { 0 } else { previous + 1 };
+        let partition = desired.clamp(lowest, highest.max(lowest));
+        assigned.push(partition);
+        previous = partition;
+        before += size;
+    }
+    Some(assigned)
+}
+
+/// A physical node: a host LP is itself; a switch LP stands for its physical switch.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Physical {
+    Host(usize),
+    Switch(u64),
+}
+
+fn physical(image: &SimulationImage, slot: usize) -> Result<Physical, ExecutionError> {
+    let node = image
+        .nodes
+        .get(slot)
+        .ok_or(ExecutionError::InvalidPartition(
+            "a link names an unknown LP",
+        ))?;
+    Ok(match node.kind {
+        NodeKind::Host => Physical::Host(slot),
+        NodeKind::Switch => Physical::Switch(
+            image
+                .switch_states
+                .get(node.state_slot as usize)
+                .ok_or(ExecutionError::InvalidPartition("a switch LP has no state"))?
+                .physical_switch,
+        ),
+    })
+}
+
+/// The rail-aligned owner of every LP slot, over `partitions` partitions (decision 130).
+///
+/// - A host's leaf group is the physical switch its egress link feeds. Groups, ordered by their
+///   least host slot, go to partitions by [`group_partitions`]; a host follows its group.
+/// - Tiers are hop distances from the hosts over the links (a leaf switch is tier 1). A switch's
+///   home is its group's partition for a leaf, and otherwise the partition most of its
+///   lower-tier neighbours have (ties to the lowest partition; none gives partition 0).
+/// - A switch LP owns one egress link. When the link feeds a host, the LP follows the host; when
+///   it feeds a switch on a lower tier, it follows that switch's home; otherwise it follows its
+///   own switch's home.
+///
+/// On a two-tier fabric every route then changes owner at most once. On SimAI's 128-GPU rail
+/// fabric a leaf is one rail's ASW, so the map splits by rail, and the NVLink notifies between
+/// GPUs of one server cross partitions.
+fn rail_aligned_owners(
+    image: &SimulationImage,
+    partitions: usize,
+) -> Result<Vec<usize>, ExecutionError> {
+    let lps = image.nodes.len();
+    // Each LP's egress link target (the lowest link id when an LP owns several).
+    let mut feeds = vec![None; lps];
+    for link in &image.links {
+        let source = link.source.0 as usize;
+        if let Some(slot) = feeds.get_mut(source) {
+            if slot.is_none() {
+                *slot = Some(link.target.0 as usize);
+            }
+        }
+    }
+    // Leaf groups: hosts by the physical switch their egress link feeds.
+    let mut groups = BTreeMap::<u64, Vec<usize>>::new();
+    for (slot, node) in image.nodes.iter().enumerate() {
+        if node.kind != NodeKind::Host {
+            continue;
+        }
+        let state = image
+            .host_states
+            .get(node.state_slot as usize)
+            .ok_or(ExecutionError::InvalidPartition("a host LP has no state"))?;
+        let link = image.links.get(state.egress_link.0 as usize).ok_or(
+            ExecutionError::InvalidPartition("a host's egress link is unknown"),
+        )?;
+        match physical(image, link.target.0 as usize)? {
+            Physical::Switch(leaf) => groups.entry(leaf).or_default().push(slot),
+            Physical::Host(_) => {
+                return Err(ExecutionError::InvalidPartition(
+                    "the rail-aligned map needs every host's egress link to feed a switch",
+                ));
+            }
+        }
+    }
+    let mut ordered = groups.into_iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|(_, hosts)| hosts[0]);
+    let sizes = ordered
+        .iter()
+        .map(|(_, hosts)| hosts.len())
+        .collect::<Vec<_>>();
+    let group_partition = group_partitions(&sizes, partitions).ok_or(
+        ExecutionError::InvalidPartition("the rail-aligned map needs a leaf group per partition"),
+    )?;
+    let mut owners = vec![usize::MAX; lps];
+    let mut home = BTreeMap::<Physical, usize>::new();
+    for ((leaf, hosts), partition) in ordered.iter().zip(group_partition) {
+        home.insert(Physical::Switch(*leaf), partition);
+        for host in hosts {
+            owners[*host] = partition;
+            home.insert(Physical::Host(*host), partition);
+        }
+    }
+
+    // Tiers by breadth-first search from the hosts over the physical graph.
+    let mut neighbours = BTreeMap::<Physical, std::collections::BTreeSet<Physical>>::new();
+    for link in &image.links {
+        let (left, right) = (
+            physical(image, link.source.0 as usize)?,
+            physical(image, link.target.0 as usize)?,
+        );
+        if left != right {
+            neighbours.entry(left).or_default().insert(right);
+            neighbours.entry(right).or_default().insert(left);
+        }
+    }
+    let mut tier = BTreeMap::<Physical, usize>::new();
+    let mut frontier = (0..lps)
+        .filter(|slot| image.nodes[*slot].kind == NodeKind::Host)
+        .map(Physical::Host)
+        .collect::<Vec<_>>();
+    for node in &frontier {
+        tier.insert(*node, 0);
+    }
+    let mut depth = 0;
+    while !frontier.is_empty() {
+        depth += 1;
+        let mut next = Vec::new();
+        for node in &frontier {
+            for neighbour in neighbours.get(node).into_iter().flatten() {
+                if !tier.contains_key(neighbour) {
+                    tier.insert(*neighbour, depth);
+                    next.push(*neighbour);
+                }
+            }
+        }
+        next.sort_unstable();
+        frontier = next;
+    }
+    // Homes of the non-leaf switches, tier by tier: the majority over lower-tier neighbours.
+    let mut by_tier = tier
+        .iter()
+        .filter(|(node, _)| !home.contains_key(*node))
+        .map(|(node, tier)| (*tier, *node))
+        .collect::<Vec<_>>();
+    by_tier.sort_unstable();
+    for (level, node) in by_tier {
+        let mut votes = vec![0_usize; partitions];
+        for neighbour in neighbours.get(&node).into_iter().flatten() {
+            if tier.get(neighbour).is_some_and(|other| *other < level) {
+                if let Some(partition) = home.get(neighbour) {
+                    votes[*partition] += 1;
+                }
+            }
+        }
+        let partition = (0..partitions)
+            .max_by_key(|partition| (votes[*partition], std::cmp::Reverse(*partition)))
+            .unwrap_or(0);
+        home.insert(node, partition);
+    }
+
+    // Switch LPs: follow a fed host or lower-tier switch, else their own switch.
+    for slot in 0..lps {
+        if image.nodes[slot].kind == NodeKind::Host {
+            continue;
+        }
+        let own = physical(image, slot)?;
+        let own_home = home.get(&own).copied().unwrap_or(0);
+        owners[slot] = match feeds[slot]
+            .map(|target| physical(image, target))
+            .transpose()?
+        {
+            Some(fed @ Physical::Host(_)) => home.get(&fed).copied().unwrap_or(own_home),
+            Some(fed @ Physical::Switch(_))
+                if tier
+                    .get(&fed)
+                    .zip(tier.get(&own))
+                    .is_some_and(|(fed, own)| fed < own) =>
+            {
+                home.get(&fed).copied().unwrap_or(own_home)
+            }
+            _ => own_home,
+        };
+    }
+    Ok(owners)
 }
 
 #[cfg(test)]
