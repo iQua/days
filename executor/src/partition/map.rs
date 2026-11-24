@@ -10,6 +10,11 @@ use crate::{NodeId, SimulationImage};
 /// How a map assigns the LPs a hint does not name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PartitionPolicy {
+    /// Whole leaf switches (ruling R2(a), decision 130): hosts are grouped by the switch their
+    /// egress link feeds, and whole groups go to partitions in contiguous runs balanced by host
+    /// count. A switch port goes with the switch it feeds when that switch is on a lower tier,
+    /// otherwise with its own switch.
+    RailAligned,
     /// Longest-processing-time assignment by image-only offered load along flow routes: the CPU
     /// backend's `RouteLoad` worker policy (ruling R2(b)) applied to partitions.
     Lpt,
@@ -117,6 +122,11 @@ impl PartitionMap {
             ));
         }
         match policy {
+            PartitionPolicy::RailAligned => {
+                return Err(ExecutionError::InvalidPartition(
+                    "the rail-aligned map is not implemented",
+                ));
+            }
             PartitionPolicy::Lpt => {
                 let load = crate::cpu::route_offered_load(image);
                 let mut ranked = free;
@@ -183,5 +193,40 @@ impl PartitionMap {
     /// How many LPs `partition` owns.
     pub fn owned_count(&self, partition: usize) -> usize {
         self.owners().filter(|owner| *owner == partition).count()
+    }
+}
+
+/// The partition of each leaf group, in group order, given the groups' host counts: contiguous
+/// runs balanced by host count, every partition non-empty. `None` with fewer groups than
+/// partitions.
+#[allow(dead_code)] // Until the rail-aligned map uses it.
+pub(crate) fn group_partitions(sizes: &[usize], partitions: usize) -> Option<Vec<usize>> {
+    let _ = (sizes, partitions);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_partitions;
+
+    #[test]
+    fn groups_fill_every_partition_in_contiguous_balanced_runs() {
+        assert_eq!(
+            group_partitions(&[16; 8], 2),
+            Some(vec![0, 0, 0, 0, 1, 1, 1, 1])
+        );
+        assert_eq!(
+            group_partitions(&[16; 8], 3),
+            Some(vec![0, 0, 0, 1, 1, 1, 2, 2])
+        );
+        // Uneven groups: no partition may be skipped or left empty.
+        assert_eq!(group_partitions(&[6, 1, 1], 3), Some(vec![0, 1, 2]));
+        assert_eq!(group_partitions(&[1, 6, 1], 3), Some(vec![0, 1, 2]));
+        assert_eq!(
+            group_partitions(&[1, 1, 6, 1, 1], 3),
+            Some(vec![0, 0, 0, 1, 2])
+        );
+        assert_eq!(group_partitions(&[5], 1), Some(vec![0]));
+        assert_eq!(group_partitions(&[2, 2], 3), None);
     }
 }

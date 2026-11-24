@@ -10,7 +10,8 @@
 //! - **htsim twins** (`DAYS_HTSIM_TWINS` names days-gpu `evidence/P16/speed/htsim/twins`): dp1 to
 //!   30 ms, dp8 to 10 ms, a2a to its end.
 //!
-//! Each runs on Scalar and at k = 1, 2 and 3 under the LPT and seeded random maps, two workers per
+//! Each runs on Scalar and at k = 1, 2 and 3 under the LPT, seeded random and rail-aligned maps, two
+//! workers per
 //! partition, in summary observation: every result equals Scalar's, and the round and event
 //! counts equal the k = 1 (CPU) run's. Each k > 1 run prints one `record=p18_partition_m8` line
 //! per frame direction. Run in release, one test at a time:
@@ -33,6 +34,7 @@ use days_executor::{
 const MAPS: &[(&str, PartitionPolicy)] = &[
     ("lpt", PartitionPolicy::Lpt),
     ("random", PartitionPolicy::SeededRandom(0x5eed)),
+    ("rail", PartitionPolicy::RailAligned),
 ];
 
 fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> SimulationImage {

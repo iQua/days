@@ -2,7 +2,8 @@
 //! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
 //!
 //! Every fixture lowers through the Days AGO compiler. Each runs on Scalar and on k = 1, 2 and 3
-//! CPU partitions under the LPT map and a seeded random map (the adversarial cut), with one and
+//! CPU partitions under the LPT map, a seeded random map (the adversarial cut) and the rail-aligned
+//! map (whole leaf switches), with one and
 //! two workers per partition, under full observation: the concatenated slices equal the Scalar
 //! result (diagnostics included, so the LeanGuard planes too), the streamed fingerprint text is
 //! byte-equal to the concatenation's, and the round and event counts equal the CPU backend's.
@@ -38,7 +39,11 @@ const FIXTURES: &[&str] = &[
     "configs/p16/rail_mini_tcp_allgather.toml",
 ];
 
-const MAPS: &[PartitionPolicy] = &[PartitionPolicy::Lpt, PartitionPolicy::SeededRandom(0x5eed)];
+const MAPS: &[PartitionPolicy] = &[
+    PartitionPolicy::Lpt,
+    PartitionPolicy::SeededRandom(0x5eed),
+    PartitionPolicy::RailAligned,
+];
 
 fn lower(relative: &str) -> SimulationImage {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);

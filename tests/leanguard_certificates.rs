@@ -67,8 +67,8 @@ fn certificate(config: &str, family: Family) -> String {
 }
 
 /// The certificates of `families` the Scalar oracle writes for `image`, after checking that a
-/// two-worker CPU run, and CPU+CPU partitioned runs at k = 2 and 3 under the LPT and seeded
-/// random maps (P18 stage 2a, design §6), write the same bytes.
+/// two-worker CPU run, and CPU+CPU partitioned runs at k = 2 and 3 under the LPT, seeded random
+/// and rail-aligned maps (P18 stage 2a, design §6), write the same bytes.
 fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec<String> {
     let scalar = run_scalar_with_observations(image, None, ObservationMode::Full).unwrap();
     let cpu = run_cpu_with_observations(
@@ -84,9 +84,13 @@ fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec
     let partitioned = [2, 3]
         .into_iter()
         .flat_map(|partitions| {
-            [PartitionPolicy::Lpt, PartitionPolicy::SeededRandom(0x5eed)]
-                .into_iter()
-                .map(move |policy| (partitions, policy))
+            [
+                PartitionPolicy::Lpt,
+                PartitionPolicy::SeededRandom(0x5eed),
+                PartitionPolicy::RailAligned,
+            ]
+            .into_iter()
+            .map(move |policy| (partitions, policy))
         })
         .map(|(partitions, policy)| {
             let config = PartitionedConfig::cpu(
