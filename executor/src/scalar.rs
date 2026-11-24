@@ -4708,7 +4708,7 @@ impl<'image> TransitionState<'image> {
                 }
             }
             let generator = &mut state.generators[position];
-            let parked_status = if roce.next_psn < total {
+            let (parked_status, next_tick_ns) = if roce.next_psn < total {
                 let next = now
                     .checked_add(roce.pacer.pacing_interval_ns)
                     .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
@@ -4720,27 +4720,28 @@ impl<'image> TransitionState<'image> {
                     // the floor (clause 3, ruling 2a) or the pair's armed retransmission deadline
                     // equals the floor (clause 4, ruling 4, whether pre-existing or armed here).
                     // Kept out of line behind `roce.window_bytes != 0` so windowless RoCE flows
-                    // do not pay for a second inlined window/due check on the hot path (M1).
+                    // do not pay for a second inlined window/due check on the hot path (M1), and
+                    // fixed-window non-closing sends skip the helper call.
                     if roce.window_bytes != 0
                         && emission.is_some()
+                        && (roce.variable_window
+                            || roce.next_psn.saturating_sub(roce.snd_una) >= roce.window_bytes)
                         && closing_send_should_park(&roce, next)
                     {
                         roce.window_parked = true;
+                        (GeneratorStatus::Blocked, None)
                     } else {
                         roce.pacer_armed = true;
+                        (GeneratorStatus::Blocked, Some(next))
                     }
-                    GeneratorStatus::Blocked
                 } else {
-                    GeneratorStatus::Stopped
+                    (GeneratorStatus::Stopped, None)
                 }
             } else {
-                GeneratorStatus::Blocked
+                (GeneratorStatus::Blocked, None)
             };
             settle_roce_sender(generator, &roce, parked_status);
             generator.kind = FlowGeneratorKind::Roce(roce);
-            let next_tick_ns = roce
-                .pacer_armed
-                .then_some(generator.next_emission.departure_time_ns);
             let record = match before {
                 Some(before) => Some(roce_sender_record(
                     event.key,
@@ -4950,7 +4951,7 @@ impl<'image> TransitionState<'image> {
                 // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by
                 // the floor of a variable-window pair still parked at or before its floor; re-arm
                 // the tick at the floor so the tick materializes and re-evaluates the window.
-                if roce.window_parked {
+                if roce.variable_window && roce.window_parked {
                     debug_assert!(tick_ns.is_none());
                     tick_ns = recheck_window_park_due(generator, &mut roce, now, stop_time_ns);
                 }
