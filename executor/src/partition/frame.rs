@@ -47,11 +47,70 @@ pub struct Frame {
     words: Vec<u64>,
 }
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn invalid(message: &'static str) -> ExecutionError {
+    ExecutionError::InvalidFrame(message)
+}
+
+/// The key words `[time, phase, origin, seq]` of a record, as an ordered tuple.
+fn key_words(record: &[u64]) -> (u64, u64, u64, u64) {
+    (record[0], record[1], record[2], record[3])
+}
+
 impl Frame {
-    /// Validates `words` as a frame.
+    /// Validates `words` as a frame: the version, the counts, ascending non-empty segments,
+    /// strictly increasing keys within each segment, the least time, and well-formed records.
     pub fn parse(words: Vec<u64>) -> Result<Self, ExecutionError> {
-        let _ = words;
-        Err(ExecutionError::InvalidFrame("frame parsing is not implemented"))
+        if words.len() < FRAME_HEADER_WORDS {
+            return Err(invalid("a frame is shorter than its header"));
+        }
+        if words[0] != FRAME_VERSION || words[7] != 0 {
+            return Err(invalid("a frame's version or reserved word is wrong"));
+        }
+        let mut cursor = FRAME_HEADER_WORDS;
+        let (mut segments, mut records, mut min_time) = (0_u64, 0_u64, NO_TIME);
+        let mut previous_channel = None;
+        while cursor < words.len() {
+            let header = words
+                .get(cursor..cursor + SEGMENT_HEADER_WORDS)
+                .ok_or(invalid("a segment header is truncated"))?;
+            let (channel, count) = (header[0], header[1]);
+            if previous_channel.is_some_and(|previous| channel <= previous) {
+                return Err(invalid("segments do not ascend by channel"));
+            }
+            if count == 0 {
+                return Err(invalid("a segment holds no record"));
+            }
+            let length = usize::try_from(count)
+                .ok()
+                .and_then(|count| count.checked_mul(CHANNEL_RECORD_WORDS))
+                .ok_or(invalid("a segment's record count overflows"))?;
+            let start = cursor + SEGMENT_HEADER_WORDS;
+            let body = start
+                .checked_add(length)
+                .and_then(|end| words.get(start..end))
+                .ok_or(invalid("a segment is truncated"))?;
+            let mut previous_key = None;
+            for record in body.as_chunks::<CHANNEL_RECORD_WORDS>().0 {
+                crate::partition::codec::decode_channel_record(record, crate::NodeId(0))?;
+                let key = key_words(record);
+                if previous_key.is_some_and(|previous| key <= previous) {
+                    return Err(invalid("a segment's keys do not strictly increase"));
+                }
+                previous_key = Some(key);
+            }
+            min_time = min_time.min(body[0]);
+            segments += 1;
+            records += count;
+            previous_channel = Some(channel);
+            cursor = start + length;
+        }
+        if words[4] != segments || words[5] != records || words[6] != min_time {
+            return Err(invalid("a frame header disagrees with its segments"));
+        }
+        Ok(Self { words })
     }
 
     pub fn words(&self) -> &[u64] {
@@ -63,37 +122,67 @@ impl Frame {
     }
 
     pub fn header(&self) -> FrameHeader {
+        let words = &self.words;
         FrameHeader {
-            round: 0,
-            source: 0,
-            target: 0,
-            segments: 0,
-            records: 0,
-            min_time_ns: None,
+            round: words[1],
+            source: words[2] as usize,
+            target: words[3] as usize,
+            segments: words[4],
+            records: words[5],
+            min_time_ns: (words[6] != NO_TIME).then_some(words[6]),
         }
     }
 
     /// FNV-1a-64 over the frame's little-endian bytes.
     pub fn fnv1a64(&self) -> u64 {
-        0
+        self.words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .fold(FNV_OFFSET, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+            })
     }
 
     /// The segments, ascending by channel: `(channel, records)` with the records' words flat.
     pub fn segments(&self) -> impl Iterator<Item = (usize, &[u64])> {
-        std::iter::empty()
+        let mut cursor = FRAME_HEADER_WORDS;
+        std::iter::from_fn(move || {
+            let header = self.words.get(cursor..cursor + SEGMENT_HEADER_WORDS)?;
+            let (channel, count) = (header[0] as usize, header[1] as usize);
+            let start = cursor + SEGMENT_HEADER_WORDS;
+            cursor = start + count * CHANNEL_RECORD_WORDS;
+            Some((channel, &self.words[start..cursor]))
+        })
     }
 }
 
 /// Builds one frame from records pushed in (channel, emission) order.
+#[allow(dead_code)] // Until the CPU partition kind exports frames.
 pub(crate) struct FrameBuilder {
     words: Vec<u64>,
+    /// The open segment: its channel and the index of its count word.
+    open: Option<(usize, usize)>,
 }
 
+#[allow(dead_code)] // Until the CPU partition kind exports frames.
 impl FrameBuilder {
     /// Starts the frame `source -> target` of `round` in `buffer` (cleared; its capacity is kept).
-    pub(crate) fn new(round: u64, source: usize, target: usize, buffer: Vec<u64>) -> Self {
-        let _ = (round, source, target);
-        Self { words: buffer }
+    pub(crate) fn new(round: u64, source: usize, target: usize, mut buffer: Vec<u64>) -> Self {
+        buffer.clear();
+        buffer.extend_from_slice(&[
+            FRAME_VERSION,
+            round,
+            source as u64,
+            target as u64,
+            0,
+            0,
+            NO_TIME,
+            0,
+        ]);
+        Self {
+            words: buffer,
+            open: None,
+        }
     }
 
     /// Appends `record` to `channel`'s segment. Channels must not descend, and a channel's keys
@@ -103,8 +192,27 @@ impl FrameBuilder {
         channel: usize,
         record: &[u64; CHANNEL_RECORD_WORDS],
     ) -> Result<(), ExecutionError> {
-        let _ = (channel, record);
-        Err(ExecutionError::InvalidFrame("frame building is not implemented"))
+        match self.open {
+            Some((open, _)) if channel < open => {
+                return Err(invalid("frame channels must not descend"));
+            }
+            Some((open, count_index)) if channel == open => {
+                let last = &self.words[self.words.len() - CHANNEL_RECORD_WORDS..];
+                if key_words(record) <= key_words(last) {
+                    return Err(invalid("a channel's keys must strictly increase"));
+                }
+                self.words[count_index] += 1;
+            }
+            _ => {
+                self.words.extend_from_slice(&[channel as u64, 1]);
+                self.open = Some((channel, self.words.len() - 1));
+                self.words[4] += 1;
+            }
+        }
+        self.words.extend_from_slice(record);
+        self.words[5] += 1;
+        self.words[6] = self.words[6].min(record[0]);
+        Ok(())
     }
 
     pub(crate) fn finish(self) -> Frame {
@@ -143,7 +251,10 @@ mod tests {
             words[..FRAME_HEADER_WORDS],
             [FRAME_VERSION, 7, 1, 2, 2, 3, 10_000, 0]
         );
-        assert_eq!(words.len(), FRAME_HEADER_WORDS + 2 * SEGMENT_HEADER_WORDS + 3 * 11);
+        assert_eq!(
+            words.len(),
+            FRAME_HEADER_WORDS + 2 * SEGMENT_HEADER_WORDS + 3 * 11
+        );
         assert_eq!(words[8..10], [3, 2]);
         assert_eq!(words[10..21], record(0));
         assert_eq!(words[21..32], record(1));
@@ -168,8 +279,9 @@ mod tests {
         assert_eq!(segments[1], (12, &record(2)[..]));
     }
 
-    /// FNV-1a-64 of the golden frame's 45 words as 360 little-endian bytes.
-    const GOLDEN_FNV: u64 = 0x0;
+    /// FNV-1a-64 of the golden frame's 45 words as 360 little-endian bytes (recomputed
+    /// independently of this code from the listed words).
+    const GOLDEN_FNV: u64 = 0x6850_266f_eae3_7184;
 
     #[test]
     fn an_empty_frame_is_its_header_with_no_time() {
@@ -189,9 +301,15 @@ mod tests {
     fn the_builder_refuses_descending_channels_and_keys() {
         let mut builder = FrameBuilder::new(0, 0, 1, Vec::new());
         builder.push(5, &record(3)).expect("push");
-        assert!(builder.push(5, &record(2)).is_err(), "a key may not descend");
+        assert!(
+            builder.push(5, &record(2)).is_err(),
+            "a key may not descend"
+        );
         assert!(builder.push(5, &record(3)).is_err(), "a key may not repeat");
-        assert!(builder.push(4, &record(4)).is_err(), "a channel may not descend");
+        assert!(
+            builder.push(4, &record(4)).is_err(),
+            "a channel may not descend"
+        );
     }
 
     #[test]

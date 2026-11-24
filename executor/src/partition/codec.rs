@@ -17,40 +17,186 @@
 
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::scalar::ExecutionError;
-use crate::{Event, EventKey, EventKind, NodeId, PacketDescriptor};
+use crate::{
+    DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId, PacketDescriptor,
+    PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader, TcpAckHeader, TcpDataHeader,
+};
 
 /// Words of one channel record.
 pub const CHANNEL_RECORD_WORDS: usize = CHANNEL_EVENT_WORDS;
 
+/// The ECN flag of the record's kind word (the device's `PACKET_ECN_FLAG`).
+const PACKET_ECN_FLAG: u64 = 1 << 63;
+const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
+
 /// Encodes one cross-LP event and its packet as a channel record.
+#[allow(dead_code)] // Until the CPU partition kind exports frames.
 pub(crate) fn encode_channel_record(
-    _event: Event,
-    _packet: PacketDescriptor,
+    event: Event,
+    packet: PacketDescriptor,
 ) -> Result<[u64; CHANNEL_RECORD_WORDS], ExecutionError> {
-    Err(ExecutionError::InvalidFrame("channel record encoding is not implemented"))
+    if event.kind != EventKind::RemoteArrival {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record carries only a RemoteArrival",
+        ));
+    }
+    if event.payload != packet.id {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record's payload is its packet's id",
+        ));
+    }
+    let metadata = packet_metadata(packet.kind);
+    Ok([
+        event.key.time_ns,
+        u64::from(event.key.phase),
+        event.key.origin_node.0,
+        event.key.origin_seq,
+        packet.id.0,
+        packet.flow.0,
+        packet.size_bytes,
+        u64::from(packet.kind.code())
+            | if packet.ecn_marked {
+                PACKET_ECN_FLAG
+            } else {
+                0
+            },
+        metadata[0],
+        metadata[1],
+        metadata[2],
+    ])
 }
 
 /// Decodes one channel record delivered to `target`, the channel's consumer LP.
 pub(crate) fn decode_channel_record(
-    _words: &[u64],
-    _target: NodeId,
+    words: &[u64],
+    target: NodeId,
 ) -> Result<(Event, PacketDescriptor), ExecutionError> {
-    Err(ExecutionError::InvalidFrame("channel record decoding is not implemented"))
+    if words.len() != CHANNEL_RECORD_WORDS {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record has eleven words",
+        ));
+    }
+    let key = record_key(words)?;
+    let packet = PacketDescriptor {
+        id: PayloadId(words[4]),
+        flow: FlowId(words[5]),
+        size_bytes: words[6],
+        ecn_marked: words[7] & PACKET_ECN_FLAG != 0,
+        kind: decode_packet_kind(words[7] & PACKET_KIND_MASK, &words[8..11])?,
+    };
+    Ok((
+        Event {
+            key,
+            target,
+            kind: EventKind::RemoteArrival,
+            payload: packet.id,
+        },
+        packet,
+    ))
 }
 
 /// The key words of a channel record.
 pub(crate) fn record_key(words: &[u64]) -> Result<EventKey, ExecutionError> {
-    let _ = words;
-    Err(ExecutionError::InvalidFrame("channel record keys are not implemented"))
+    Ok(EventKey {
+        time_ns: words[0],
+        phase: u16::try_from(words[1])
+            .map_err(|_| ExecutionError::InvalidFrame("a record's phase exceeds u16"))?,
+        origin_node: NodeId(words[2]),
+        origin_seq: words[3],
+    })
+}
+
+/// The three metadata words of a packet kind: the device's `packet_metadata`.
+#[allow(dead_code)] // Until the CPU partition kind exports frames.
+fn packet_metadata(kind: PacketKind) -> [u64; 3] {
+    match kind {
+        PacketKind::Data
+        | PacketKind::Feedback
+        | PacketKind::RocePacingTimer
+        | PacketKind::StageNotify => [0; 3],
+        PacketKind::TcpData(header) => [
+            header.sequence,
+            header.sent_time_ns,
+            u64::from(header.retransmission),
+        ],
+        PacketKind::TcpAck(header) => [
+            header.acknowledgment,
+            header.acknowledged_bytes,
+            header.echoed_sent_time_ns,
+        ],
+        PacketKind::Pfc(header) => [
+            header.controlled_link.0,
+            u64::from(header.priority),
+            u64::from(header.pause),
+        ],
+        PacketKind::DcqcnCnp(header) => [header.trigger_payload.0, 0, 0],
+        PacketKind::RoceData(header) => [
+            header.psn,
+            header.sent_time_ns,
+            u64::from(header.retransmission),
+        ],
+        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+            header.acknowledgment,
+            header.echoed_sent_time_ns,
+            u64::from(header.acknowledged_bytes) | u64::from(header.ce_echo) << 32,
+        ],
+    }
+}
+
+/// The packet kind of a kind code and its metadata words: the device's `decode_packet_kind`,
+/// with the same validity conditions.
+fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, ExecutionError> {
+    let roce_ack = || {
+        (metadata[2] >> 33 == 0)
+            .then(|| RoceAckHeader {
+                acknowledgment: metadata[0],
+                echoed_sent_time_ns: metadata[1],
+                acknowledged_bytes: metadata[2] as u32,
+                ce_echo: metadata[2] >> 32 != 0,
+            })
+            .ok_or(ExecutionError::InvalidFrame(
+                "a RoCE ACK's size word is corrupt",
+            ))
+    };
+    match code {
+        0 => Ok(PacketKind::Data),
+        1 => Ok(PacketKind::Feedback),
+        2 => Ok(PacketKind::TcpData(TcpDataHeader {
+            sequence: metadata[0],
+            sent_time_ns: metadata[1],
+            retransmission: metadata[2] != 0,
+        })),
+        3 => Ok(PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment: metadata[0],
+            acknowledged_bytes: metadata[1],
+            echoed_sent_time_ns: metadata[2],
+        })),
+        4 if metadata[1] < 8 && metadata[2] <= 1 => Ok(PacketKind::Pfc(PfcHeader {
+            controlled_link: LinkId(metadata[0]),
+            priority: metadata[1] as u8,
+            pause: metadata[2] != 0,
+        })),
+        5 if metadata[1..] == [0, 0] => Ok(PacketKind::DcqcnCnp(DcqcnCnpHeader {
+            trigger_payload: PayloadId(metadata[0]),
+        })),
+        7 if metadata[2] <= 1 => Ok(PacketKind::RoceData(RoceDataHeader {
+            psn: metadata[0],
+            sent_time_ns: metadata[1],
+            retransmission: metadata[2] != 0,
+        })),
+        8 => roce_ack().map(PacketKind::RoceAck),
+        9 => roce_ack().map(PacketKind::RoceNack),
+        10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
+        11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        _ => Err(ExecutionError::InvalidFrame(
+            "a record's packet kind or its metadata is invalid",
+        )),
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{
-        DcqcnCnpHeader, FlowId, LinkId, PacketKind, PayloadId, PfcHeader, RoceAckHeader,
-        RoceDataHeader, TcpAckHeader, TcpDataHeader,
-    };
 
     /// One packet of every kind code (0 to 11, code 6 retired), with non-zero metadata where the
     /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
