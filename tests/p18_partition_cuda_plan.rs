@@ -271,3 +271,38 @@ fn a_single_partition_plan_is_the_whole_plan() {
         }
     }
 }
+
+/// The legacy heap path stages remote events in a plane-wide outbox, not in channel rings, so it
+/// has no shadow ring: a partition's plan needs the stream-decomposed FEL.
+#[test]
+fn a_partition_plan_refuses_the_legacy_heap_path() {
+    let image = lower(FIXTURES[0]);
+    let map = PartitionMap::compute(&image, 2, MAPS[0], None).expect("the map computes");
+    let legacy = CudaConfig {
+        streams_enabled: false,
+        ..CudaConfig::default()
+    };
+    assert!(
+        cuda_partition_plan_report_for_testing(
+            &image,
+            None,
+            legacy,
+            ObservationMode::Summary,
+            None
+        )
+        .is_ok(),
+        "the whole plan keeps the legacy path"
+    );
+    let refused = cuda_partition_plan_report_for_testing(
+        &image,
+        None,
+        legacy,
+        ObservationMode::Summary,
+        Some((&map, 0)),
+    );
+    assert!(
+        matches!(&refused, Err(days_executor::CudaError::Validation(message)) if message.contains("stream")),
+        "a legacy partition plan was not refused: {:?}",
+        refused.err()
+    );
+}
