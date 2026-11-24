@@ -188,7 +188,8 @@ pub(crate) fn prepare_device_schedulers(
                 for physical in 0..capacity {
                     write_zero(&mut words, tag_offset + physical * RATIONAL_WORDS);
                 }
-                for (logical, payload) in queue.queue.iter().enumerate() {
+                // A partition's plan seeds no queue into a foreign switch (capacity 0, P18 2b).
+                for (logical, payload) in queue.queue.iter().enumerate().filter(|_| capacity != 0) {
                     let physical = (head + logical) % capacity.max(1);
                     let finish = state.packet_finish_times.get(payload).ok_or_else(|| {
                         format!("WFQ packet {payload:?} has no checkpoint finish tag")

@@ -42,14 +42,36 @@ fn lower(relative: &str) -> SimulationImage {
     compile_config(&path).unwrap_or_else(|error| panic!("{relative} must lower: {error}"))
 }
 
-/// A mid-run checkpoint of `image`: queued, in-service and in-flight packets in every LP.
+/// A mid-run checkpoint of `image`, at the first of 1/64, 1/16, 1/4 and 1/2 of its stop time with
+/// a queued or in-service packet (the last otherwise), so the planner has queues to seed.
 fn checkpoint(image: &SimulationImage) -> SimulationImage {
-    let half: RunResult = run_scalar_with_observations(
-        image,
-        Some(image.stop_time_ns / 2),
-        ObservationMode::Summary,
-    )
-    .expect("Scalar runs to the checkpoint");
+    let busy = |result: &RunResult| {
+        result
+            .host_states
+            .iter()
+            .any(|host| !host.queue.is_empty() || host.in_service.is_some())
+            || result.switch_states.iter().any(|switch| {
+                switch
+                    .queues
+                    .iter()
+                    .any(|queue| !queue.queue.is_empty() || queue.in_service.is_some())
+            })
+    };
+    let mut half = None;
+    for divisor in [64, 16, 4, 2] {
+        let result = run_scalar_with_observations(
+            image,
+            Some(image.stop_time_ns / divisor),
+            ObservationMode::Summary,
+        )
+        .expect("Scalar runs to the checkpoint");
+        let found = busy(&result);
+        half = Some(result);
+        if found {
+            break;
+        }
+    }
+    let half = half.expect("a checkpoint");
     let mut resumed = image.clone();
     resumed.host_states.clone_from(&half.host_states);
     resumed.switch_states.clone_from(&half.switch_states);
@@ -156,11 +178,19 @@ fn check_partition(
 
 #[test]
 fn partition_plans_size_arenas_for_owned_entities_only() {
+    // The checkpoints seed queues and in-service packets, so the seeding filter is exercised.
+    let (mut queued, mut in_service) = (0, 0);
     for fixture in FIXTURES {
         let image = lower(fixture);
         for image in [image.clone(), checkpoint(&image)] {
             for mode in [ObservationMode::Summary, ObservationMode::Full] {
                 let whole = report(&image, mode, None);
+                queued += whole.queue_seeded.iter().sum::<u64>();
+                in_service += whole
+                    .in_service_seeded
+                    .iter()
+                    .filter(|seeded| **seeded)
+                    .count();
                 for partitions in 2..=3 {
                     for policy in MAPS {
                         let map = PartitionMap::compute(&image, partitions, *policy, None)
@@ -187,6 +217,10 @@ fn partition_plans_size_arenas_for_owned_entities_only() {
             }
         }
     }
+    assert!(
+        queued > 0 && in_service > 0,
+        "{queued} queued, {in_service} in service"
+    );
 }
 
 /// Zero cost when unused: a single partition owns every LP, and its plan is today's plan.

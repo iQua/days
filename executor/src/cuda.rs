@@ -2624,7 +2624,6 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: Option<PlanOwnership<'_>>,
     ) -> Result<Self, CudaError> {
-        let _ = ownership;
         let node_count = image.nodes.len();
         // Whether the image carries PFC state, decided by one walk of the switch LPs. Without it the
         // PFC region, the PFC frame bound and the PFC control lanes are all empty, and the plan skips
@@ -2906,6 +2905,20 @@ impl CudaPlan {
             }
         }
 
+        // P18 stage 2b (R1(a)): a foreign LP has no FEL or queue headroom.
+        if let Some(ownership) = ownership {
+            for (slot, ((fel, legacy), queue)) in fel_caps
+                .iter_mut()
+                .zip(&mut legacy_fel_caps)
+                .zip(&mut queue_caps)
+                .enumerate()
+            {
+                if !ownership.owns(slot) {
+                    (*fel, *legacy, *queue) = (0, 0, 0);
+                }
+            }
+        }
+
         let mut fel_meta = vec![0_u64; node_count * ARENA_META_WORDS];
         let mut queue_meta = vec![0_u64; node_count * QUEUE_META_WORDS];
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
@@ -2932,7 +2945,7 @@ impl CudaPlan {
                     node_state[base + 7] = state.sourced_packets;
                     node_state[base + 8] = state.departed_packets;
                     node_state[base + 9] = state.received_packets;
-                    for payload in &state.queue {
+                    for payload in state.queue.iter().filter(|_| plan_owns(ownership, slot)) {
                         let packet = packet_for(&initial_by_payload, *payload)?;
                         queue_push_host(
                             slot,
@@ -2942,7 +2955,7 @@ impl CudaPlan {
                             &mut queue_records,
                         )?;
                     }
-                    if let Some(payload) = state.in_service {
+                    if let Some(payload) = state.in_service.filter(|_| plan_owns(ownership, slot)) {
                         let packet = packet_for(&initial_by_payload, payload)?;
                         write_record(&mut in_service, slot, packet_record(packet));
                     }
@@ -3043,7 +3056,7 @@ impl CudaPlan {
                     node_state[base + 8] = state.dropped_packets;
                     node_state[base + 9] = state.departed_packets;
                     node_state[base + 10] = state.physical_switch;
-                    if let Some(queue) = queue {
+                    if let Some(queue) = queue.filter(|_| plan_owns(ownership, slot)) {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
                             queue_push_host(
@@ -3071,7 +3084,11 @@ impl CudaPlan {
             PfcState::Absent => None,
         };
 
-        for event in &image.initial_events {
+        for event in image
+            .initial_events
+            .iter()
+            .filter(|event| plan_owns(ownership, event.target.0 as usize))
+        {
             let packet = if event.kind == EventKind::RetransmissionTimeout {
                 // P15: a queue pair's timeout carries its resident pacing token (Scalar's
                 // `host_retransmission_timeout` falls through to the queue pair exactly when the
@@ -3185,6 +3202,7 @@ impl CudaPlan {
             remote_staging_slots,
             channel_capacity_floors,
             notify.as_ref(),
+            ownership,
         )?;
         let event_bound = derived_transition_bound(image, &flow_packet_counts, pfc_state)?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
@@ -3223,6 +3241,13 @@ impl CudaPlan {
                     config.capacity_floors.observation_events,
                     0,
                 );
+            }
+        }
+        if let Some(ownership) = ownership {
+            for (slot, capacity) in observation_capacities.iter_mut().enumerate() {
+                if !ownership.owns(slot) {
+                    *capacity = 0;
+                }
             }
         }
         let mut observation_meta = vec![0_u64; node_count * OBSERVATION_META_WORDS];
@@ -3771,6 +3796,7 @@ fn prepare_streams(
     remote_staging_slots: usize,
     channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
     notify: Option<&crate::device_sizing::NotifyCapacities>,
+    ownership: Option<PlanOwnership<'_>>,
 ) -> Result<PreparedStreams, CudaError> {
     let legacy_heap_event_slots = checked_sum_usize(legacy_fel_caps, "legacy FEL slots")?;
     let fallback_heap_event_slots = checked_sum_usize(fallback_fel_caps, "fallback FEL slots")?;
@@ -3860,6 +3886,17 @@ fn prepare_streams(
                 ))
             })?;
     }
+    // P18 stage 2b (R1(a)): an owned consumer's ring, or an owned producer's shadow ring of a
+    // cross channel, at the channel's own capacity; no ring otherwise.
+    if let Some(ownership) = ownership {
+        for (capacity, descriptor) in channel_caps.iter_mut().zip(&image.channels) {
+            if !ownership.owns(descriptor.target.0 as usize)
+                && !ownership.owns(descriptor.source.0 as usize)
+            {
+                *capacity = 0;
+            }
+        }
+    }
     let channel_stream_capacity_distribution =
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_capacity = injected_capacity(
@@ -3872,8 +3909,26 @@ fn prepare_streams(
         CudaArena::GeneratorStream,
         2_usize.max(config.capacity_floors.generator_events_per_stream),
     );
-    let service_caps = vec![service_capacity; node_count];
-    let generator_caps = vec![generator_capacity; image.flows.len()];
+    let service_caps = (0..node_count)
+        .map(|slot| {
+            if plan_owns(ownership, slot) {
+                service_capacity
+            } else {
+                0
+            }
+        })
+        .collect::<Vec<_>>();
+    let generator_caps = image
+        .flows
+        .iter()
+        .map(|flow| {
+            if plan_owns(ownership, flow.source.0 as usize) {
+                generator_capacity
+            } else {
+                0
+            }
+        })
+        .collect::<Vec<_>>();
     let mut stream_caps = Vec::with_capacity(stream_count);
     stream_caps.extend_from_slice(&channel_caps);
     stream_caps.extend_from_slice(&service_caps);
@@ -3904,7 +3959,10 @@ fn prepare_streams(
                 .push(stream as u64);
         }
     }
-    for streams in &mut lp_streams {
+    for (slot, streams) in lp_streams.iter_mut().enumerate() {
+        if !plan_owns(ownership, slot) {
+            streams.clear();
+        }
         streams.sort_unstable();
         streams.dedup();
     }
@@ -3913,7 +3971,10 @@ fn prepare_streams(
     for (channel, descriptor) in image.channels.iter().enumerate() {
         outbound[descriptor.source.0 as usize].push((descriptor.target.0, channel as u64));
     }
-    for entries in &mut outbound {
+    for (slot, entries) in outbound.iter_mut().enumerate() {
+        if !plan_owns(ownership, slot) {
+            entries.clear();
+        }
         entries.sort_unstable();
         if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(CudaError::Validation(
