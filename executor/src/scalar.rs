@@ -8000,6 +8000,7 @@ fn roce_sender_record(
             emitted,
             before,
             after,
+            controller_due_ns: roce.controller.due_ns(),
         },
     ))
 }

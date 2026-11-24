@@ -376,19 +376,25 @@ fn the_sender_csv_names_each_pairs_congestion_control() {
         .expect("a header")
         .split(',')
         .collect::<Vec<_>>();
-    // Column 46 (Amendment 7); P18's Amendment 8 appends column 47, the grid anchor after.
-    assert_eq!(header.len(), 47);
+    // Column 46 (Amendment 7); P18's Amendment 8 appends column 47, the grid anchor after;
+    // P18 f2park's Amendment 9 appends column 48, `controller_due_ns`.
+    assert_eq!(header.len(), 48);
     assert_eq!(header[45], "congestion_control");
+    assert_eq!(header[47], "controller_due_ns");
     let flow = header
         .iter()
         .position(|column| *column == "flow_id")
         .unwrap();
     let mut seen = [0_usize; 2];
+    let max_u64 = u64::MAX.to_string();
     for line in lines {
         let fields = line.split(',').collect::<Vec<_>>();
-        assert_eq!(fields.len(), 47, "{line}");
+        assert_eq!(fields.len(), 48, "{line}");
         let none = nocc.contains(&fields[flow].parse::<u64>().unwrap());
         assert_eq!(fields[45], if none { "none" } else { "dcqcn" }, "{line}");
+        if none {
+            assert_eq!(fields[47], max_u64, "no-CC pair has no due instant: {line}");
+        }
         seen[usize::from(none)] += 1;
     }
     assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");

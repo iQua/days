@@ -371,25 +371,35 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
         .expect("a header")
         .split(',')
         .collect::<Vec<_>>();
-    assert_eq!(header.len(), 47);
+    assert_eq!(header.len(), 48);
     assert_eq!(header[13], "first_pacing_time_ns");
     assert_eq!(
         header[45], "congestion_control",
         "columns 1..46 keep their places"
     );
     assert_eq!(header[46], "after_grid_anchor_ns");
+    assert_eq!(header[47], "controller_due_ns");
     let column = |name: &str| header.iter().position(|column| *column == name).unwrap();
-    let (time, kind, before, after) = (
+    let (time, kind, before, after, due) = (
         column("time_ns"),
         column("kind"),
         column("first_pacing_time_ns"),
         column("after_grid_anchor_ns"),
+        column("controller_due_ns"),
     );
     let mut moved = 0;
+    let mut finite_due = 0;
     let mut previous_after = BTreeMap::<String, String>::new();
     let flow = column("flow_id");
     for line in lines {
         let fields = line.split(',').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 48, "{line}");
+        let due_ns = fields[due]
+            .parse::<u64>()
+            .unwrap_or_else(|error| panic!("controller_due_ns must be u64: {line} ({error})"));
+        if due_ns < u64::MAX {
+            finite_due += 1;
+        }
         if let Some(anchor) = previous_after.get(fields[flow]) {
             assert_eq!(anchor, fields[before], "the anchor carries over: {line}");
         }
@@ -401,6 +411,7 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
         previous_after.insert(fields[flow].to_owned(), fields[after].to_owned());
     }
     assert!(moved > 0, "feedback re-anchors window-parked pacers");
+    assert!(finite_due > 0, "armed controllers expose finite due_ns");
 }
 
 /// Review M1 (P18 ackfix fix 1): a deterministic guard on what F2 costs in events. After an
