@@ -38,19 +38,121 @@ impl PartitionMap {
     /// The map that gives `owners[slot]` to LP `slot`, after checking that every owner is below
     /// `partitions` and every partition owns an LP.
     pub fn from_owners(owners: Vec<usize>, partitions: usize) -> Result<Self, ExecutionError> {
-        let _ = (owners, partitions);
-        Err(ExecutionError::InvalidPartition("maps are not implemented"))
+        if partitions == 0 || u32::try_from(partitions).is_err() {
+            return Err(ExecutionError::InvalidPartition(
+                "a run has between one and u32::MAX partitions",
+            ));
+        }
+        let mut owned = vec![false; partitions];
+        for owner in owners.iter().copied() {
+            *owned
+                .get_mut(owner)
+                .ok_or(ExecutionError::InvalidPartition(
+                    "an LP's owner is not a partition",
+                ))? = true;
+        }
+        if owned.contains(&false) {
+            return Err(ExecutionError::InvalidPartition(
+                "every partition owns at least one LP",
+            ));
+        }
+        Ok(Self {
+            owners: owners.into_iter().map(|owner| owner as u32).collect(),
+            partitions,
+        })
     }
 
-    /// The map `policy` and `hint` give `image` over `partitions` partitions.
+    /// The map `policy` and `hint` give `image` over `partitions` partitions. The hint's LPs go to
+    /// its partition, which then holds nothing else (when there is another partition); the policy
+    /// places every other LP on the remaining partitions.
     pub fn compute(
         image: &SimulationImage,
         partitions: usize,
         policy: PartitionPolicy,
         hint: Option<&PartitionHint>,
     ) -> Result<Self, ExecutionError> {
-        let _ = (image, partitions, policy, hint);
-        Err(ExecutionError::InvalidPartition("maps are not implemented"))
+        let lps = image.nodes.len();
+        if partitions == 0 || partitions > lps {
+            return Err(ExecutionError::InvalidPartition(
+                "a run has between one partition and one per LP",
+            ));
+        }
+        let mut owners = vec![usize::MAX; lps];
+        if let Some(hint) = hint {
+            if hint.partition >= partitions {
+                return Err(ExecutionError::InvalidPartition(
+                    "a hint names a partition beyond the count",
+                ));
+            }
+            if hint.lps.is_empty() || (partitions > 1 && hint.lps.len() >= lps) {
+                return Err(ExecutionError::InvalidPartition(
+                    "a hint names some LPs, and leaves some for the other partitions",
+                ));
+            }
+            for node in &hint.lps {
+                let slot = usize::try_from(node.0)
+                    .ok()
+                    .filter(|slot| image.nodes.get(*slot).is_some_and(|lp| lp.id == *node))
+                    .ok_or(ExecutionError::InvalidPartition(
+                        "a hint names an unknown LP",
+                    ))?;
+                if owners[slot] != usize::MAX {
+                    return Err(ExecutionError::InvalidPartition("a hint names an LP twice"));
+                }
+                owners[slot] = hint.partition;
+            }
+        }
+        // The partitions the policy fills, and the LPs it places, both ascending.
+        let targets = (0..partitions)
+            .filter(|partition| {
+                partitions == 1 || hint.is_none_or(|hint| hint.partition != *partition)
+            })
+            .collect::<Vec<_>>();
+        let free = (0..lps)
+            .filter(|slot| owners[*slot] == usize::MAX)
+            .collect::<Vec<_>>();
+        if free.len() < targets.len() {
+            return Err(ExecutionError::InvalidPartition(
+                "fewer unhinted LPs than partitions to fill",
+            ));
+        }
+        match policy {
+            PartitionPolicy::Lpt => {
+                let load = crate::cpu::route_offered_load(image);
+                let mut ranked = free;
+                ranked.sort_by(|left, right| load[*right].cmp(&load[*left]).then(left.cmp(right)));
+                let mut assigned = vec![(0_u128, 0_usize); targets.len()];
+                for slot in ranked {
+                    let target = (0..targets.len())
+                        .min_by_key(|target| (assigned[*target], *target))
+                        .expect("a run fills at least one partition");
+                    assigned[target].0 = assigned[target].0.saturating_add(load[slot]);
+                    assigned[target].1 += 1;
+                    owners[slot] = targets[target];
+                }
+            }
+            PartitionPolicy::SeededRandom(seed) => {
+                // A seeded Fisher-Yates shuffle of the free LPs: the first ones fill each target
+                // once, so none is empty; every later LP draws its target.
+                let mut order = free;
+                let mut state = seed;
+                let mut draw = |bound: usize| {
+                    state = crate::splitmix::mix(state);
+                    (state % bound as u64) as usize
+                };
+                for index in (1..order.len()).rev() {
+                    order.swap(index, draw(index + 1));
+                }
+                for (index, slot) in order.into_iter().enumerate() {
+                    owners[slot] = if index < targets.len() {
+                        targets[index]
+                    } else {
+                        targets[draw(targets.len())]
+                    };
+                }
+            }
+        }
+        Self::from_owners(owners, partitions)
     }
 
     pub fn partitions(&self) -> usize {

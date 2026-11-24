@@ -4033,7 +4033,7 @@ fn partition_static_ownership<'image>(
 
 /// Image-only packet-rate estimate. Topology structure never enters this calculation: a flow
 /// contributes its generator rate to every LP that owns an egress link on its declared route.
-fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
+pub(crate) fn route_offered_load(image: &SimulationImage) -> Vec<u128> {
     const RATE_SCALE: u128 = 1_u128 << 64;
 
     let mut flow_rates = vec![0_u128; image.flows.len()];
