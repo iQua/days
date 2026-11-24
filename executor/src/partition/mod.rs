@@ -4,8 +4,10 @@
 
 pub(crate) mod codec;
 mod frame;
+mod map;
 
 pub use codec::CHANNEL_RECORD_WORDS;
 pub use frame::{
     FRAME_HEADER_WORDS, FRAME_VERSION, Frame, FrameHeader, NO_TIME, SEGMENT_HEADER_WORDS,
 };
+pub use map::{PartitionHint, PartitionMap, PartitionPolicy};
