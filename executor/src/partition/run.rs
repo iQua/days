@@ -287,23 +287,15 @@ fn attempt(
 
     let mut done = Vec::new();
     let mut capacity = None;
-    let mut failure: Option<(u64, usize, ExecutionError)> = None;
+    let mut failures = Vec::new();
     for (partition, end) in ends.into_iter().enumerate() {
         match end.map_err(|_| ExecutionError::WorkerChannelDisconnected)? {
             Ok(RunnerEnd::Done(outcome)) => done.push(*outcome),
             Ok(RunnerEnd::Capacity(faults)) => capacity = Some(faults),
-            Err(RunnerError { peer: true, .. }) => {}
-            Err(RunnerError {
-                exchange, error, ..
-            }) => {
-                // The earliest failure, ties to the lowest partition.
-                if failure.is_none_or(|(first, _, _)| exchange < first) {
-                    failure = Some((exchange, partition, error));
-                }
-            }
+            Err(error) => failures.push((partition, error)),
         }
     }
-    if let Some((_, _, error)) = failure {
+    if let Some(error) = select_failure(&failures) {
         return Err(error);
     }
     if let Some(faults) = capacity {
@@ -313,6 +305,16 @@ fn attempt(
         return Err(ExecutionError::WorkerChannelDisconnected);
     }
     Ok(Attempt::Done(done))
+}
+
+/// The error a failed attempt reports: the earliest partition failure, ties to the lowest
+/// partition. A runner that stopped because a peer failed reports nothing of its own.
+fn select_failure(failures: &[(usize, RunnerError)]) -> Option<ExecutionError> {
+    failures
+        .iter()
+        .filter(|(_, failure)| !failure.peer)
+        .min_by_key(|(partition, failure)| (failure.exchange, *partition))
+        .map(|(_, failure)| failure.error)
 }
 
 /// The run's output from every partition's outcome.
@@ -383,4 +385,47 @@ fn finish(
         rounds: records,
         cpu_totals: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure(exchange: u64, error: ExecutionError, peer: bool) -> RunnerError {
+        RunnerError {
+            exchange,
+            error,
+            peer,
+        }
+    }
+
+    /// A partition that fails tells its peers and stops; a peer that then cannot reach it sees a
+    /// lost channel at the same exchange. The run reports the failure, not the lost channel,
+    /// whichever partition index each has.
+    #[test]
+    fn a_lost_channel_never_hides_the_failure_that_caused_it() {
+        let failed = ExecutionError::WorkerFailed {
+            worker: 0,
+            round: 3,
+        };
+        let lost = ExecutionError::WorkerChannelDisconnected;
+        let failures = [
+            (0, failure(4, lost, false)),
+            (1, failure(4, lost, true)),
+            (2, failure(4, failed, false)),
+        ];
+        assert_eq!(select_failure(&failures), Some(failed));
+        let earlier = ExecutionError::UnknownNode(crate::NodeId(7));
+        let failures = [
+            (0, failure(5, failed, false)),
+            (1, failure(4, earlier, false)),
+        ];
+        assert_eq!(
+            select_failure(&failures),
+            Some(earlier),
+            "the earliest exchange wins"
+        );
+        let failures = [(0, failure(4, lost, false)), (1, failure(4, lost, true))];
+        assert_eq!(select_failure(&failures), Some(lost), "only a lost channel");
+    }
 }

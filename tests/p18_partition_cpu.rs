@@ -375,6 +375,25 @@ fn failures_stop_every_partition_and_bad_configurations_are_refused() {
     assert!(run_partitioned(&image, None, &empty, ObservationMode::Summary).is_err());
 }
 
+/// A failure is reported as itself whichever partition fails, never as the lost channel a peer
+/// sees once the failing runner is gone: twenty runs at k = 3 with the failure in the last
+/// partition, whose peers can try to send to it after it has stopped.
+#[test]
+fn a_failure_is_reported_as_itself_and_not_as_a_lost_channel() {
+    let image = lower(FIXTURES[0]);
+    for _ in 0..20 {
+        let mut config = config(3, MAPS[0], 1);
+        let PartitionedConfigKind(kinds) = PartitionedConfigKind::with_fault(&config, 2);
+        config.kinds = kinds;
+        let error = run_partitioned(&image, None, &config, ObservationMode::Summary)
+            .expect_err("an injected failure fails the run");
+        assert!(
+            matches!(error, ExecutionError::WorkerFailed { round: 3, .. }),
+            "{error:?}"
+        );
+    }
+}
+
 /// The kinds of `config` with a failure injected into partition `partition`'s worker 0 at round 3.
 struct PartitionedConfigKind(Vec<days_executor::partition::PartitionKind>);
 
