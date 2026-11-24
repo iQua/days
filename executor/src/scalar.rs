@@ -4951,7 +4951,8 @@ impl<'image> TransitionState<'image> {
                 // the floor of a variable-window pair still parked at or before its floor; re-arm
                 // the tick at the floor so the tick materializes and re-evaluates the window.
                 if roce.window_parked {
-                    recheck_window_park_due(generator, &mut roce, now, stop_time_ns, &mut tick_ns);
+                    debug_assert!(tick_ns.is_none());
+                    tick_ns = recheck_window_park_due(generator, &mut roce, now, stop_time_ns);
                 }
             }
             let dcqcn_transition = (full && (feedback || froze || advance.applied_rate_change()))
@@ -7863,8 +7864,8 @@ fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
 }
 
 /// P18 f2park (§2.6 C2): post-`on_feedback` due recheck for a variable-window pair still parked
-/// at or before its floor. Kept out of line behind `roce.window_parked` so non-parked feedback
-/// stays on the fast path (review 1 M1).
+/// at or before its floor. Kept out of line behind `roce.window_parked` and returns `Option<u64>`
+/// by value so `tick_ns` stays in registers on the fast path (review 1 M1).
 #[cold]
 #[inline(never)]
 fn recheck_window_park_due(
@@ -7872,18 +7873,17 @@ fn recheck_window_park_due(
     roce: &mut crate::RoceGenerator,
     now_ns: u64,
     stop_time_ns: u64,
-    tick_ns: &mut Option<u64>,
-) {
+) -> Option<u64> {
     let floor = generator.next_emission.departure_time_ns;
     if roce.variable_window && now_ns <= floor && roce.controller.due_ns() <= floor {
         roce.window_parked = false;
         if floor <= stop_time_ns {
             roce.pacer_armed = true;
-            *tick_ns = Some(floor);
-        } else {
-            generator.next_emission.status = GeneratorStatus::Stopped;
+            return Some(floor);
         }
+        generator.next_emission.status = GeneratorStatus::Stopped;
     }
+    None
 }
 
 /// Restarts a parked pacer that has packets to send again, on its next grid point after `now_ns`
