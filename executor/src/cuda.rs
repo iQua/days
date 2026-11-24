@@ -5083,7 +5083,98 @@ impl CudaBuffers {
         observation_mode: ObservationMode,
         timing: CudaTiming,
     ) -> Result<CudaRun, AttemptFailure> {
-        let image = run_image.image();
+        let control = self.screen(direct, run_image.image())?;
+        if control[CONTROL_DONE] == 0 {
+            return Err(CudaError::RoundLimitExceeded {
+                capacity: self.round_capacity,
+            }
+            .into());
+        }
+        let memory_layout = self.memory_layout;
+        let channel_stream_capacity_distribution =
+            self.channel_stream_capacity_distribution.clone();
+        let (decoded, _gather) =
+            self.read_back(direct, module, run_image, observation_mode, |_| true)?;
+        let Decoded {
+            host_states,
+            switch_states,
+            summary,
+            mut resident,
+            ledger,
+            observed_packets,
+            departures,
+            arrivals,
+            pending_events,
+            lp_state,
+        } = decoded;
+        // A ledger seed is resident only where no other resident packet has its id.
+        for (id, packet) in ledger {
+            resident.entry(id).or_insert(packet);
+        }
+        let node_count = run_image.image().nodes.len();
+        Ok(CudaRun {
+            result: RunResult {
+                host_states,
+                switch_states,
+                summary,
+                resident_packets: resident.into_values().collect(),
+                observed_packets: observed_packets.into_values().collect(),
+                departures: departures
+                    .into_iter()
+                    .map(|(_, departure)| departure)
+                    .collect(),
+                arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
+                diagnostics: None,
+                pending_events,
+            },
+            capacity_retry_trace: Vec::new(),
+            capacity_warm_start: CapacityWarmStart::default(),
+            channel_stream_capacity_distribution,
+            rounds: control[CONTROL_ROUNDS],
+            transitions: lp_state
+                .as_chunks::<LP_STATE_WORDS>()
+                .0
+                .iter()
+                .take(node_count)
+                .map(|state| state[1])
+                .fold(0_u64, u64::saturating_add),
+            same_time_continuations: lp_state
+                .as_chunks::<LP_STATE_WORDS>()
+                .0
+                .iter()
+                .take(node_count)
+                .map(|state| state[LP_SAME_TIME_CONTINUATIONS])
+                .fold(0_u64, u64::saturating_add),
+            encoded_attempts: timing.encoded_attempts,
+            continuation_relaunches: control[CONTROL_RELAUNCHES],
+            wave_boundary_syncs: timing.wave_boundary_syncs,
+            mid_round_wave_boundary_syncs: timing.mid_round_wave_boundary_syncs,
+            graph_replays: timing.graph_replays,
+            graph_capture_ns: timing.graph_capture_ns,
+            host_submit_ns: timing.host_submit_ns,
+            device_ns: timing.device_ns,
+            wall_ns: timing.wall_ns,
+            memory_layout,
+            round_kernel: timing.round_kernel,
+            // Filled by the run, which holds the module and its load time.
+            module_load_ns: 0,
+            #[cfg(feature = "cuda-test-hooks")]
+            launched_kernels: {
+                let mut launched = timing.launched_kernels.clone();
+                launched.push(identify(&[module], _gather));
+                launched
+            },
+            #[cfg(feature = "cuda-test-hooks")]
+            round_modules_at_capture: timing.round_modules_at_capture,
+        })
+    }
+
+    /// The attempt's control plane, or its failure.
+    fn screen(
+        &self,
+        direct: &DirectCuda,
+        image: &SimulationImage,
+    ) -> Result<Vec<u64>, AttemptFailure> {
         let stream = &direct.stream;
         // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
         //
@@ -5134,13 +5225,22 @@ impl CudaBuffers {
                 ledger_high_water,
             });
         }
-        if control[CONTROL_DONE] == 0 {
-            return Err(CudaError::RoundLimitExceeded {
-                capacity: self.round_capacity,
-            }
-            .into());
-        }
+        Ok(control)
+    }
 
+    /// Reads back and decodes a successful attempt's complete state: every LP's, or (P18 stage 2b)
+    /// only the LPs `owned` selects. The TCP ledger seeds are returned apart from the resident
+    /// packets, and only those of flows whose source is owned.
+    fn read_back<'module>(
+        self,
+        direct: &DirectCuda,
+        module: &'module RoundModule,
+        run_image: &mut RunImage<'_>,
+        observation_mode: ObservationMode,
+        owned: impl Fn(usize) -> bool,
+    ) -> Result<(Decoded, &'module CudaFunction), AttemptFailure> {
+        let image = run_image.image();
+        let stream = &direct.stream;
         // P18 3(b): readback copies out only what the decode reads and releases each device plane
         // as soon as its words are on the host, so the decode, which builds the result, runs with
         // the device plan freed rather than beside it. A plane readback never reads is released
@@ -5407,7 +5507,7 @@ impl CudaBuffers {
             [Err(error), _, _] | [_, Err(error), _] | [_, _, Err(error)] => return Err(error),
         };
 
-        let (gathered, _launched_gather) = direct.compact(
+        let (gathered, gather) = direct.compact(
             module,
             &[
                 (live_plane(&planes, 8), &fel_plan),
@@ -5462,6 +5562,9 @@ impl CudaBuffers {
             .collect::<BTreeMap<_, _>>();
         for node in &image.nodes {
             let lp = node.id.0 as usize;
+            if !owned(lp) {
+                continue;
+            }
             let base = lp * NODE_WORDS;
             let queue = read_queue(&queue_plan, lp, &queue_records);
             #[cfg(debug_assertions)]
@@ -5738,7 +5841,8 @@ impl CudaBuffers {
             }
         }
         pending_events.sort_unstable_by_key(|event| event.key);
-        for flow in 0..flow_count {
+        let mut ledger = BTreeMap::new();
+        for flow in (0..flow_count).filter(|flow| owned(image.flows[*flow].source.0 as usize)) {
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.
             let base = ledger_plan.destination(flow);
@@ -5755,7 +5859,7 @@ impl CudaBuffers {
                         retransmission: ledger_records[record + 4] != 0,
                     }),
                 };
-                resident.entry(packet.id).or_insert(packet);
+                ledger.entry(packet.id).or_insert(packet);
             }
         }
 
@@ -5821,70 +5925,43 @@ impl CudaBuffers {
                 ));
             }
             keyed_departures.sort_unstable_by_key(|(key, _)| *key);
-            departures = keyed_departures
-                .into_iter()
-                .map(|(_, departure)| departure)
-                .collect();
+            departures = keyed_departures;
             keyed_arrivals.sort_unstable_by_key(|(key, _)| *key);
-            arrivals = keyed_arrivals
-                .into_iter()
-                .map(|(_, arrival)| arrival)
-                .collect();
+            arrivals = keyed_arrivals;
         }
 
-        Ok(CudaRun {
-            result: RunResult {
+        Ok((
+            Decoded {
                 host_states,
                 switch_states,
                 summary,
-                resident_packets: resident.into_values().collect(),
-                observed_packets: observed_packets.into_values().collect(),
+                resident,
+                ledger,
+                observed_packets,
                 departures,
                 arrivals,
-                diagnostics: None,
                 pending_events,
+                lp_state,
             },
-            capacity_retry_trace: Vec::new(),
-            capacity_warm_start: CapacityWarmStart::default(),
-            channel_stream_capacity_distribution: self.channel_stream_capacity_distribution.clone(),
-            rounds: control[CONTROL_ROUNDS],
-            transitions: lp_state
-                .as_chunks::<LP_STATE_WORDS>()
-                .0
-                .iter()
-                .take(image.nodes.len())
-                .map(|state| state[1])
-                .fold(0_u64, u64::saturating_add),
-            same_time_continuations: lp_state
-                .as_chunks::<LP_STATE_WORDS>()
-                .0
-                .iter()
-                .take(image.nodes.len())
-                .map(|state| state[LP_SAME_TIME_CONTINUATIONS])
-                .fold(0_u64, u64::saturating_add),
-            encoded_attempts: timing.encoded_attempts,
-            continuation_relaunches: control[CONTROL_RELAUNCHES],
-            wave_boundary_syncs: timing.wave_boundary_syncs,
-            mid_round_wave_boundary_syncs: timing.mid_round_wave_boundary_syncs,
-            graph_replays: timing.graph_replays,
-            graph_capture_ns: timing.graph_capture_ns,
-            host_submit_ns: timing.host_submit_ns,
-            device_ns: timing.device_ns,
-            wall_ns: timing.wall_ns,
-            memory_layout: self.memory_layout,
-            round_kernel: timing.round_kernel,
-            // Filled by the run, which holds the module and its load time.
-            module_load_ns: 0,
-            #[cfg(feature = "cuda-test-hooks")]
-            launched_kernels: {
-                let mut launched = timing.launched_kernels.clone();
-                launched.push(identify(&[module], _launched_gather));
-                launched
-            },
-            #[cfg(feature = "cuda-test-hooks")]
-            round_modules_at_capture: timing.round_modules_at_capture,
-        })
+            gather,
+        ))
     }
+}
+
+/// What readback decoded from a successful attempt, before it is shaped as a whole run's result or
+/// as one partition's slice. The departures and arrivals are keyed and in key order.
+struct Decoded {
+    host_states: Vec<crate::HostState>,
+    switch_states: Vec<crate::SwitchState>,
+    summary: RunSummary,
+    resident: BTreeMap<PayloadId, PacketDescriptor>,
+    /// The TCP segment-ledger seeds (resident only where no other resident has their id).
+    ledger: BTreeMap<PayloadId, PacketDescriptor>,
+    observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
+    departures: Vec<(EventKey, PacketDeparture)>,
+    arrivals: Vec<(EventKey, PacketArrivalObservation)>,
+    pending_events: Vec<Event>,
+    lp_state: Vec<u64>,
 }
 
 /// The maximum attempt DAG, in launch order.
