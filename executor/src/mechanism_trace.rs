@@ -864,7 +864,7 @@ pub fn roce_sender_transitions_csv(
         });
     }
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_credit_quanta,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_credit_quanta,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_credit_quanta,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_credit_quanta,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns\n",
     );
     for record in records {
         let emitted = record.emitted;
@@ -921,7 +921,12 @@ pub fn roce_sender_transitions_csv(
             crate::RoceCongestionControl::Dcqcn => ",dcqcn",
             crate::RoceCongestionControl::None => ",none",
         });
-        writeln!(csv, ",{}", record.after.grid_anchor_ns).expect("writing to String cannot fail");
+        writeln!(
+            csv,
+            ",{},{}",
+            record.after.grid_anchor_ns, record.controller_due_ns
+        )
+        .expect("writing to String cannot fail");
     }
     Ok(csv)
 }

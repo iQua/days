@@ -5109,9 +5109,12 @@ inline void roce_settle(device ulong *row, ulong parked_status) {
 
 // `restart_roce_pacer`: a parked pacer with packets to send restarts on the first point of its
 // pacing grid strictly after `now` (ruling D3), or, when `feedback` (an ACK or NACK that moved
-// `snd_una`) finds it parked by the window, at `now` on a grid re-anchored there (P18
-// window-throttle design F2). `tick` is the restarted tick's time, or NONE when the pacer stays
-// as it is; a restart beyond the stop time leaves it Stopped. False on overflow.
+// `snd_una`) finds it parked by the window, by the floor rule (P18 f2park, design §2.4): at or
+// before the floor kept in `G_DEPARTURE`, stay parked while the window still binds (unless a
+// variable window has a rate-changing instant due by the floor) and otherwise re-arm at the floor
+// on the existing grid; strictly after the floor, restart at `now` on a grid re-anchored there
+// (F2). `tick` is the restarted tick's time, or NONE when the pacer stays as it is; a restart
+// beyond the stop time leaves it Stopped. False on overflow.
 inline bool roce_restart(
     device ulong *row,
     ulong now,
@@ -5120,13 +5123,31 @@ inline bool roce_restart(
     thread ulong &tick
 ) {
     tick = NONE;
-    // Every restart attempt ends a window park (ruling D7).
+    // Every restart attempt ends a window park (ruling D7), except feedback at or before the floor
+    // that finds the window still bound with no due variable-window rate change.
     bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
     row[G_ROCE_WINDOW_PARKED] = 0;
     ulong total = row[G_RATE_TOTAL];
     if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
         row[G_ROCE_SND_UNA] >= total) {
         return true;
+    }
+    if (feedback && window_parked) {
+        ulong park_floor = row[G_DEPARTURE];
+        if (now <= park_floor) {
+            if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
+                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= park_floor)) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+                return true;
+            }
+            if (park_floor <= stop) {
+                row[G_ROCE_PACER_ARMED] = 1;
+                tick = park_floor;
+            } else {
+                row[G_STATUS] = 3;
+            }
+            return true;
+        }
     }
     ulong first = row[G_RATE_FIRST];
     ulong interval = row[G_RATE_INTERVAL];
@@ -5307,8 +5328,17 @@ inline bool roce_pacing_tick(
         }
         row[G_DEPARTURE] = next;
         if (next <= params[P_STOP_TIME]) {
-            row[G_ROCE_PACER_ARMED] = 1;
-            tick = next;
+            // P18 f2park (floor rule, design §2.4 clauses 1, 3 and 4): a closing send parks with
+            // `next` kept in `G_DEPARTURE` as the floor, unless a variable window's controller has
+            // a rate-changing instant due by `next` or the armed RTO deadline equals `next`.
+            if (emitted && row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
+                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next) &&
+                !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next)) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+            } else {
+                row[G_ROCE_PACER_ARMED] = 1;
+                tick = next;
+            }
         } else {
             parked = 3;
         }
@@ -5436,6 +5466,20 @@ inline bool roce_feedback_arrival(
     if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
+        // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by the floor
+        // of a variable-window pair still parked at or before its floor; re-arm at the floor so
+        // the tick materializes and re-evaluates the window.
+        ulong park_floor = row[G_DEPARTURE];
+        if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0 &&
+            now <= park_floor && dcqcn_due(row) <= park_floor) {
+            row[G_ROCE_WINDOW_PARKED] = 0;
+            if (park_floor <= params[P_STOP_TIME]) {
+                row[G_ROCE_PACER_ARMED] = 1;
+                tick = park_floor;
+            } else {
+                row[G_STATUS] = 3;
+            }
+        }
     }
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(

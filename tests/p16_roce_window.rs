@@ -157,22 +157,47 @@ fn sender_rows_with_rates(
     rows
 }
 
+/// Whether a sender row begins a window park: either a window-blocked tick (guard-suppressed or
+/// pause-then-block) or a closing send under the P18 f2park floor rule.
+fn starts_window_park(row: &RoceSenderRecord) -> bool {
+    row.window_blocked
+        || (row.kind == RoceSenderKind::Tick
+            && row.emitted.is_some()
+            && row.after.pacer == RocePacerState::Parked
+            && row.after.next_psn < row.total_bytes)
+}
+
 #[test]
 fn window_blocked_ticks_park_without_credit_until_feedback() {
     let image = lower(WINDOW);
     let result = run_full(&image);
     let rows = sender_rows_with_rates(&image, &result);
-    let mut blocked = BTreeMap::<FlowId, usize>::new();
+    let mut parked = BTreeMap::<FlowId, usize>::new();
     for (index, (row, rate)) in rows.iter().enumerate() {
         let outstanding = row.before.next_psn - row.before.snd_una;
         if row.window_blocked {
-            *blocked.entry(row.flow).or_default() += 1;
+            *parked.entry(row.flow).or_default() += 1;
             assert_eq!(row.kind, RoceSenderKind::Tick, "{row:?}");
             assert!(!row.class_paused && row.rate_bps.is_none() && row.emitted.is_none());
             assert!(outstanding >= window(row, *rate), "{row:?} at {rate}");
             assert_eq!(row.after.credit_quanta, row.before.credit_quanta);
             assert_eq!(row.after.pacer, RocePacerState::Parked);
             assert_eq!(row.after.status, GeneratorStatus::Blocked);
+        } else if starts_window_park(row) {
+            *parked.entry(row.flow).or_default() += 1;
+            assert!(
+                row.after.next_psn - row.after.snd_una >= window(row, *rate),
+                "{row:?} at {rate}"
+            );
+            assert_eq!(row.after.pacer, RocePacerState::Parked);
+            assert_eq!(row.after.status, GeneratorStatus::Blocked);
+        } else if row.kind == RoceSenderKind::Tick && row.rate_bps.is_some() {
+            assert!(
+                row.window_bytes == 0 || outstanding < window(row, *rate),
+                "a crediting tick inside a closed window: {row:?}"
+            );
+        }
+        if starts_window_park(row) {
             // Only feedback or a timeout restarts a window-parked pacer: never a tick, a rate
             // change or a host RESUME.
             let next = rows[index + 1..]
@@ -184,13 +209,8 @@ fn window_blocked_ticks_park_without_credit_until_feedback() {
                     next.0.kind,
                     RoceSenderKind::Ack | RoceSenderKind::Nack | RoceSenderKind::Timeout
                 ),
-                "{:?} after a window-blocked tick",
+                "{:?} after a window park",
                 next.0
-            );
-        } else if row.kind == RoceSenderKind::Tick && row.rate_bps.is_some() {
-            assert!(
-                row.window_bytes == 0 || outstanding < window(row, *rate),
-                "a crediting tick inside a closed window: {row:?}"
             );
         }
         // An armed pacer predicts Blocked while its window binds.
@@ -210,8 +230,8 @@ fn window_blocked_ticks_park_without_credit_until_feedback() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(small.len(), 3);
     assert!(
-        small.iter().all(|flow| blocked.contains_key(flow)),
-        "every small window binds: {blocked:?}"
+        small.iter().all(|flow| parked.contains_key(flow)),
+        "every small window binds: {parked:?}"
     );
     let finished = result
         .host_states
@@ -237,9 +257,11 @@ fn paused_window_parked_interval(result: &RunResult) -> Option<(FlowId, u64, u64
     for record in records {
         match record {
             MechanismTransitionRecord::Roce(RoceTransitionRecord::Sender(row)) => {
-                if row.window_blocked {
+                if starts_window_park(row) {
                     parked_at.insert(row.flow, (row.node, row.key.time_ns));
-                } else {
+                } else if row.after.pacer != RocePacerState::Parked
+                    || row.after.status == GeneratorStatus::Finished
+                {
                     parked_at.remove(&row.flow);
                     pause_began.remove(&row.flow);
                 }

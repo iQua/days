@@ -274,6 +274,9 @@ structure SenderRow where
   emittedPayload : Option Nat
   before : Roce.SenderState
   after : Roce.SenderState
+  /-- Amendment 9 (P18 f2park, ruling 5a): controller's earliest rate-changing instant after the
+  transition's materialization and any feedback, or `maxU64` when none is armed. -/
+  controllerDueNs : Nat
   srcLine : Nat
   deriving DecidableEq, Repr
 
@@ -344,12 +347,15 @@ def parseSenderRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array
       emittedPayload := payload
       before := ← parseSenderState "before" "first_pacing_time_ns" idx fields
       after := ← parseSenderState "after" "after_grid_anchor_ns" idx fields
+      controllerDueNs := ← parseU64 (← getField idx fields "controller_due_ns")
       srcLine := lineNo }
 
 /-- The sender schema (`roce_sender_transitions_csv`; `qp-schema-amendment-6.md`,
 `dcqcn-schema.md` Amendment 1, P17's Amendment 7, the `congestion_control` column appended as
-column 46, and P18's Amendment 8: `first_pacing_time_ns` is the grid anchor before the transition
-and `after_grid_anchor_ns`, column 47, the anchor after it): every column the executor writes. -/
+column 46, P18's Amendment 8: `first_pacing_time_ns` is the grid anchor before the transition
+and `after_grid_anchor_ns`, column 47, the anchor after it, and P18 f2park's Amendment 9:
+`controller_due_ns`, column 48, the controller's earliest rate-changing instant after the
+transition): every column the executor writes. -/
 def senderSchema : List String := [
     "time_ns",
     "event_phase",
@@ -397,7 +403,8 @@ def senderSchema : List String := [
     "after_next_tick_ns",
     "after_status",
     "congestion_control",
-    "after_grid_anchor_ns"]
+    "after_grid_anchor_ns",
+    "controller_due_ns"]
 
 /-- The sender log must carry every column of `senderSchema`; the missing ones are named. P16 fix
 round 4 (the user's ruling) removed the pre-P16 sender layouts: no other format is read. -/
@@ -476,10 +483,10 @@ structure FlowTrack where
   pauseParked : Bool
   /-- Amendment 3: the pair's data class (constant per pair). -/
   dataClass : Nat
-  /-- Amendment 8 (P18 window-throttle F2): a window-blocked tick parked the pacer and no restart
-  attempt has run since (the executor's `window_parked`), so an ACK or NACK that moves `snd_una`
-  restarts it at its own instant, on a grid re-anchored there. -/
-  windowParked : Bool
+  /-- Amendment 9 (P18 f2park floor rule): `some floor` when the pacer is window-parked (from a
+  window-blocked tick with `floor = time_ns`, or a closing send with `floor = time_ns +
+  pacing_interval_ns`) and has not left the park since. -/
+  windowParkFloor : Option Nat
 
 /--
 The events a pair has pending, as `(time, rank, name)`: the armed pacing tick and the armed
@@ -739,7 +746,7 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
       checkPending "sender" row.srcLine source
         { config := row.config, state := row.before, rateBps := knownRate, rateLow := rateLow,
           rateHigh := rateHigh, controller := none, pauseParked := false,
-          dataClass := row.dataClass, windowParked := false }
+          dataClass := row.dataClass, windowParkFloor := none }
         row.key.timeNs
   let pauseParked := prior.map (·.pauseParked) |>.getD false
   if row.kind = .resume then
@@ -748,6 +755,14 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
   -- The controller's transition at this row comes first: the row reads the rate it leaves.
   let (knownRate, controller) ←
     checkControllerJoin row controllerRow (prior.bind (·.controller)) knownRate rateLow rateHigh
+  -- Amendment 9 (ruling 5a): column 48 carries the controller's earliest rate-changing instant
+  -- after this transition's materialization and any feedback, or `maxU64` when none is armed.
+  let expectedDue :=
+    match controller with
+    | none => Roce.maxU64
+    | some c => min (Dcqcn.increaseDue c) (Dcqcn.decreaseDue c)
+  at_ (row.controllerDueNs = expectedDue)
+    s!"RoCE controller_due_ns ({row.controllerDueNs}) differs from the controller's due instant ({expectedDue})"
   -- C6: the pair's first crediting tick reveals the rate, which must fit the bounds.
   let knownRate ←
     match knownRate, row.rateBps with
@@ -775,19 +790,19 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
   else
     at_ (!row.windowBlocked) "RoCE window-blocked tick with nothing to send"
   let withinStop := row.after.pacer != .stopped
-  let windowParked := prior.any (·.windowParked)
+  let windowParkFloor := prior.bind (·.windowParkFloor)
   let expected :=
     match row.kind, row.inputAcknowledgment with
     | .tick, _ =>
         if row.classPaused then Roce.onPausedTick row.config rate row.before
         else if row.windowBlocked then Roce.onWindowBlockedTick row.config rate row.before
-        else Roce.onTick row.config rate rate row.key.timeNs withinStop row.before
+        else Roce.onTick row.config rate rate row.key.timeNs row.controllerDueNs withinStop row.before
     | .ack, some value =>
-        Roce.onFeedback row.config rate row.key.timeNs value false withinStop windowParked
-          row.before
+        Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs false
+          row.inputCeEcho withinStop windowParkFloor row.before
     | .nack, some value =>
-        Roce.onFeedback row.config rate row.key.timeNs value true withinStop windowParked
-          row.before
+        Roce.onFeedback row.config rate row.key.timeNs value row.controllerDueNs true
+          row.inputCeEcho withinStop windowParkFloor row.before
     | .timeout, _ => Roce.onTimeout row.config rate row.key.timeNs withinStop row.before
     | .resume, _ => Roce.onResume row.config rate row.key.timeNs withinStop row.before
     | _, none => { state := row.before, emission := none, stopQuery := none }
@@ -825,16 +840,24 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
         | none => pure ()
         pure (track.lastPayload.insert row.nodeId payload)
   let nowPauseParked := row.classPaused || (pauseParked && row.after.pacer = .parked)
-  -- Amendment 8: a window-blocked tick sets the park; a restart attempt ends it (an ACK or NACK
-  -- that is not stale, or a timeout: the executor's `restart_roce_pacer`). Stale feedback keeps it.
-  let staleFeedback :=
-    match row.kind, row.inputAcknowledgment with
-    | .ack, some value => decide (value ≤ row.before.sndUna)
-    | .nack, some value => decide (value < row.before.sndUna)
-    | _, _ => false
-  let nowWindowParked :=
-    row.windowBlocked ||
-      (windowParked && (row.kind = .ack || row.kind = .nack) && staleFeedback)
+  -- Amendment 9 (floor rule): a window-blocked tick sets floor = time_ns; a closing send that
+  -- parks with packets remaining sets floor = time_ns + pacing_interval_ns; feedback that leaves
+  -- the pair parked and incomplete (stale without due-rearm, or A1 still-bound at or before the
+  -- floor) keeps the floor; any other transition clears it.
+  let closingParkFloor : Option Nat :=
+    if row.kind = .tick && !row.classPaused && !row.windowBlocked &&
+        row.emitted && row.after.pacer = .parked && row.after.nextPsn < row.config.totalBytes then
+      some (row.key.timeNs + row.config.pacingIntervalNs)
+    else
+      none
+  let nowWindowParkFloor : Option Nat :=
+    if row.windowBlocked then some row.key.timeNs
+    else if let some f := closingParkFloor then some f
+    else if (row.kind = .ack || row.kind = .nack) && row.after.pacer = .parked &&
+        row.after.sndUna < row.config.totalBytes then
+      windowParkFloor
+    else
+      none
   let pauseParkedIndex :=
     if nowPauseParked == pauseParked then track.pauseParkedIndex
     else
@@ -851,7 +874,7 @@ def checkSenderItem (stopTimeNs : Option Nat) (track : SenderTrack) (row : Sende
           -- Set by a paused tick; cleared by any restart (the pacer leaves `parked`).
           pauseParked := nowPauseParked
           dataClass := row.dataClass
-          windowParked := nowWindowParked }
+          windowParkFloor := nowWindowParkFloor }
       lastPayload := lastPayload
       stop := stop }
 

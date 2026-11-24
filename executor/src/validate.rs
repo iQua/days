@@ -1870,9 +1870,11 @@ fn validate_roce_generator(
             roce.snd_una, pacer.total_bytes
         )));
     }
-    // Window (P16 ruling D7): a variable window scales a window; a window park is a Blocked,
-    // parked pacer with packets left and bytes in flight (a tick found `next_psn - snd_una >= w
-    // >= 1`, and only stale feedback has run since: any other restart attempt clears it).
+    // Window (P16 ruling D7; P18 f2park floor rule): a variable window scales a window; a window
+    // park is a Blocked, parked pacer with packets left and bytes in flight whose floor
+    // (`departure_time_ns`) lies on its pacing grid (either a window-blocked tick's instant or a
+    // closing send's would-be next tick; feedback at or before the floor stays parked only while
+    // the window still binds, so `next_psn > snd_una` holds throughout).
     if roce.variable_window && roce.window_bytes == 0 {
         return Err(invalid("has a variable window without a window"));
     }
@@ -1946,6 +1948,13 @@ fn validate_roce_generator(
         }
         if status == GeneratorStatus::Scheduled {
             return Err(invalid("parked pacer is Scheduled"));
+        }
+        // P18 f2park (§4 item 1): a window-parked pacer's `departure_time_ns` is its floor, which
+        // always lies on its pacing grid (a blocked tick's instant or a closing send's next tick).
+        if roce.window_parked && !on_grid {
+            return Err(invalid(
+                "window-parked pacer floor is not on its pacing grid",
+            ));
         }
         // A pacer parks with packets left to send only while its data class is paused at its
         // host (host-link PFC; `validate_pfc` pins it in the host's parked list) or its window is

@@ -358,6 +358,10 @@ pub struct RoceSenderRecord {
     pub emitted: Option<RoceEmission>,
     pub before: RoceSenderView,
     pub after: RoceSenderView,
+    /// P18 f2park (qp-schema Amendment 9, ruling 5a): the controller's earliest rate-changing
+    /// instant after the transition's materialization and any `on_feedback`, or `u64::MAX` when
+    /// none is armed (`DcqcnController::due_ns`).
+    pub controller_due_ns: u64,
 }
 
 /// The receiver state one record compares before and after an arrival.
