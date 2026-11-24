@@ -39,7 +39,11 @@
 #   46 congestion_control (P17 Amendment 7: `dcqcn` or `none`; appended, so 1..45 keep their places)
 #   47 after_grid_anchor_ns (P18 Amendment 8: the pacing grid's anchor is sender state; column 14,
 #      first_pacing_time_ns, is the anchor before the transition and column 47 the anchor after it.
-#      An ACK or NACK that restarts a window-parked pacer re-anchors it at its own instant.)
+#      An ACK or NACK that restarts a window-parked pacer strictly past its floor re-anchors it at
+#      its own instant.)
+#   48 controller_due_ns (P18 f2park Amendment 9, ruling 5a: the controller's earliest
+#      rate-changing instant after the transition's materialization and any feedback, or u64::MAX
+#      when none is armed.)
 # Every sender log carries data_class, so every sender case passes its PFC log (--pfc); the hand
 # fixtures without host PFC have a header-only one.
 #
@@ -989,7 +993,7 @@ check_case "roce_sender_resume_accept.csv (stop inferred)" 0 "ACCEPT" \
 # restarts flow 7 at 8500, beyond stop 8000: stopped.
 resume_order='REJECT: sender: line 9: RoCE resume rows sharing an event key must be of one node in strictly increasing flow_id order'
 mutate_amended "resume-of-unpaused-pair" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
-  'NR == 14 { print "7600,0,9,1,1,3,resume,0,0,3,1000,2000,1000,1000,0,0,0,8000000000,8000000000,,,,0,,,,,2000,0,2000,2,0,,parked,,blocked,2000,0,2000,2,0,,parked,,blocked,dcqcn,1000" } { print }' \
+  'NR == 14 { print "7600,0,9,1,1,3,resume,0,0,3,1000,2000,1000,1000,0,0,0,8000000000,8000000000,,,,0,,,,,2000,0,2000,2,0,,parked,,blocked,2000,0,2000,2,0,,parked,,blocked,dcqcn,1000,18446744073709551615" } { print }' \
   'REJECT: sender: line 14: RoCE resume of a queue pair not parked by a pause (node_id=1, flow_id=3)'
 mutate_amended "two-resume-rows-for-one-flow" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
   'NR == 8 { print } { print }' \
@@ -1335,13 +1339,13 @@ a_line="$(awk -F, "$columns"' seen[$c["flow_id"]]++ && $c["kind"] == "tick" && $
 window_reject "open-window-recorded-as-blocked" \
   "NR == $a_line"' { $c["window_blocked"] = 1; $c["rate_bps"] = "" }' \
   "REJECT: sender: line $a_line: RoCE window-blocked tick finds the window open"
-# B. A window-blocked tick of a fixed window recorded as an ordinary tick at the controller's rate:
-# it would credit inside the closed window.
-read -r b_line b_rate <<<"$(rate_lookup '$c["window_blocked"] == 1 && $c["variable_window"] == 0')"
-window_reject "closed-window-recorded-as-crediting" \
-  "NR == $b_line"' { $c["window_blocked"] = 0; $c["rate_bps"] = '"$b_rate"' }' \
-  "REJECT: sender: line $b_line: RoCE tick credits inside a closed window"
-# The same for a variable window, whose size the checker scales by the rate as of the tick.
+# B. A closing send of a fixed window recorded as keeping the pacer armed instead of parking
+# under Amendment 9's floor rule.
+read -r b_line b_next <<<"$(awk -F, "$columns"' $c["kind"] == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["variable_window"] == 0 && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { print NR, $c["time_ns"] + $c["pacing_interval_ns"]; exit }' "$wn.sender.csv")"
+window_reject "fixed-closing-send-kept-armed" \
+  "NR == $b_line"' { $c["after_pacer"] = "armed"; $c["after_next_tick_ns"] = '"$b_next"'; $c["after_status"] = "blocked" }' \
+  "REJECT: sender: line $b_line: RoCE sender after-state mismatch"
+# A window-blocked tick of a variable window (shrunk by a rate cut) recorded as crediting.
 read -r v_line v_rate <<<"$(rate_lookup '$c["window_blocked"] == 1 && $c["variable_window"] == 1')"
 window_reject "closed-variable-window-recorded-as-crediting" \
   "NR == $v_line"' { $c["window_blocked"] = 0; $c["rate_bps"] = '"$v_rate"' }' \
@@ -1352,11 +1356,12 @@ window_reject "variable-window-read-as-fixed" \
   '$c["flow_id"] == '"$f_flow"' { $c["variable_window"] = 0 }' \
   "REJECT: sender: line $f_line: RoCE window-blocked tick finds the window open"
 # D. The prediction: an armed pacer whose next tick has the credit for its packet but finds the
-# window closed predicts Blocked (the 4,000 B pair, one packet of credit per tick).
-read -r p_line p_rate <<<"$(rate_lookup '$c["after_pacer"] == "armed" && $c["variable_window"] == 0 && $c["window_bytes"] > 0 && $c["after_next_psn"] - $c["after_snd_una"] >= $c["window_bytes"] && $c["after_credit_quanta"] + rate * $c["pacing_interval_ns"] >= $c["mtu_bytes"] * 8000000000')"
-window_reject "prediction-ignores-the-window" \
-  "NR == $p_line"' { $c["after_status"] = "scheduled" }' \
-  "REJECT: sender: line $p_line: RoCE sender after-state mismatch"
+# window closed predicts Blocked (flow 5 of roce_sender_f2park_floor_accept, kept armed by
+# clause 4 because rto_deadline_ns == floor while window is bound with full credit).
+f2p_pred="$fixture_dir/roce_sender_f2park_floor_accept.csv"
+mutate_sender "prediction-ignores-the-window" "$f2p_pred" "${f2p_pred%.csv}.dcqcn.csv" 10000 \
+  'NR == 10 { $45 = "scheduled" } { print }' \
+  'REJECT: sender: line 10: RoCE sender after-state mismatch'
 # E. Shape: window_blocked only on ticks, never with class_paused.
 w_ack="$(awk -F, "$columns"' $c["kind"] == "ack" { print NR; exit }' "$wn.sender.csv")"
 window_reject "window-blocked-ack" \
@@ -1426,7 +1431,7 @@ anchor_reject "anchor-discontinuity" "$wn" \
   "REJECT: sender: line $d_line: RoCE sender state discontinuity (node_id=$d_node, flow_id=$d_flow)"
 # A timeout restarts a window-parked pacer on its old grid; re-anchoring it there (as the
 # window-throttle scratch patch did) is rejected.
-read -r t_line t_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } $c["window_blocked"] == 1 { wp[f] = 1; next } { if (wp[f] && k == "timeout" && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if (k == "timeout" || k == "ack" || k == "nack") wp[f] = 0 }' "$wt.sender.csv")"
+read -r t_line t_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } $c["window_blocked"] == 1 || (k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0) { wp[f] = 1; next } { if (wp[f] && k == "timeout" && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if (k == "timeout" || (k == "ack" || k == "nack") && $c["after_pacer"] != "parked") wp[f] = 0 }' "$wt.sender.csv")"
 anchor_reject "timeout-restart-re-anchored" "$wt" \
   "NR == $t_line"' { $c["after_next_tick_ns"] = '"$t_time"'; $c["after_grid_anchor_ns"] = '"$t_time"' }' \
   "REJECT: sender: line $t_line: RoCE sender after-state mismatch"
@@ -1444,8 +1449,42 @@ expect_hp_reject "resume-restart-re-anchored" \
   "$campaign_tmp/anchor-resume.sender.csv" "$hp.receiver.csv" "$hp.dcqcn.csv" "$hp.pfc.csv"
 # The anchor after is a required column.
 mutate_nocc "anchor-column-missing" nocc_echo sender \
-  '{ NF = 46; print }' \
+  '{ for (i = 47; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
   'REJECT: sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns'
+
+# --- Amendment 9 (P18 f2park floor rule & controller_due_ns) -----------------------------------
+# Hand accept fixture covering closing-send parks, early ACK (< floor), exact-floor ACK (== floor,
+# ruling 4i) and late ACK (> floor, F2 re-anchor); the four committed RED fixtures of §3.2 item 2
+# (roce_sender_f2park_*_reject.csv) run in the sender reject loop above.
+f2p="$fixture_dir/roce_sender_f2park_floor_accept.csv"
+check_case "roce_sender_f2park_floor_accept.csv" 0 "ACCEPT" \
+  sender "$f2p" "${f2p%.csv}.dcqcn.csv" --pfc "${f2p%.csv}.pfc.csv" 10000 || true
+check_case "roce_sender_f2park_floor_accept.csv (stop inferred)" 0 "ACCEPT" \
+  sender "$f2p" "${f2p%.csv}.dcqcn.csv" --pfc "${f2p%.csv}.pfc.csv" || true
+# Executor trace early-ACK (< floor) mutation on window_prefix: naive F2 before floor is rejected.
+read -r ef_line ef_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 < fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wn.sender.csv")"
+anchor_reject "f2park-early-ack-takes-f2-on-window-prefix" "$wn" \
+  "NR == $ef_line"' { $c["after_next_tick_ns"] = '"$ef_time"'; $c["after_grid_anchor_ns"] = '"$ef_time"' }' \
+  "REJECT: sender: line $ef_line: RoCE sender after-state mismatch"
+# Executor trace exact-floor ACK (t == floor, ruling 4i) mutation on window_timeout_prefix:
+# re-anchoring at t == floor is rejected.
+read -r eq_line eq_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 == fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wt.sender.csv")"
+anchor_reject "f2park-exact-floor-ack-reanchors-on-window-timeout" "$wt" \
+  "NR == $eq_line"' { $c["after_grid_anchor_ns"] = '"$eq_time"' }' \
+  "REJECT: sender: line $eq_line: RoCE sender after-state mismatch"
+# Column 48 (controller_due_ns) is required and cross-checked against the controller log.
+mutate_nocc "due-column-missing" nocc_echo sender \
+  '{ NF = 47; print }' \
+  'REJECT: sender: line 1: sender log lacks P16 sender schema column(s): controller_due_ns'
+mutate_sender "due-forged-when-pristine" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
+  'NR == 2 { $48 = 99999 } { print }' \
+  'REJECT: sender: line 2: RoCE controller_due_ns (99999) differs from the controller'"'"'s due instant (18446744073709551615)'
+mutate_sender "due-forged-when-armed" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
+  'NR == 5 { $48 = "18446744073709551615" } { print }' \
+  'REJECT: sender: line 5: RoCE controller_due_ns (18446744073709551615) differs from the controller'"'"'s due instant (3500)'
+mutate_sender "due-off-by-one" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
+  'NR == 5 { $48 = 3501 } { print }' \
+  'REJECT: sender: line 5: RoCE controller_due_ns (3501) differs from the controller'"'"'s due instant (3500)'
 
 # --- Collective stages over RoCE (P15 LeanGuard part 3): the --collective joins -----------------
 # The DAG prefix: rows 2-5 release the four compute-gated roots at 5,000 ns; row 11 releases flow 7
