@@ -23,11 +23,12 @@ use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config;
 use days_executor::partition::{
-    PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedRun, run_partitioned,
+    PartitionError, PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedRun,
+    run_partitioned,
 };
 use days_executor::{
-    CpuConfig, CudaConfig, ObservationMode, RunResult, SimulationImage, cuda_device_count,
-    run_cpu_with_observations, run_scalar_with_observations,
+    CpuConfig, CudaConfig, CudaError, ObservationMode, RunResult, SimulationImage,
+    cuda_device_count, run_cpu_with_observations, run_scalar_with_observations,
 };
 
 const MAPS: &[(&str, PartitionPolicy)] = &[
@@ -106,12 +107,14 @@ fn device_kinds(partitions: usize) -> Vec<Vec<PartitionKind>> {
     kinds
 }
 
+/// The run, or `None` when a device cannot hold its partitions' plans (an A4500 holds one M2s
+/// partition of two, not both): the refusal is printed and the kind skipped.
 fn partitioned(
     image: &SimulationImage,
     horizon: Option<u64>,
     kinds: Vec<PartitionKind>,
     policy: PartitionPolicy,
-) -> PartitionedRun {
+) -> Option<PartitionedRun> {
     let label = label(&kinds);
     let config = PartitionedConfig {
         kinds,
@@ -120,8 +123,20 @@ fn partitioned(
         round_records: true,
         cross_channel_capacity: None,
     };
-    run_partitioned(image, horizon, &config, ObservationMode::Summary)
-        .unwrap_or_else(|error| panic!("{label} {policy:?}: {error}"))
+    match run_partitioned(image, horizon, &config, ObservationMode::Summary) {
+        Ok(run) => Some(run),
+        Err(PartitionError::Cuda(CudaError::DeviceMemoryExceeded {
+            planned_bytes,
+            limit_bytes,
+        })) => {
+            println!(
+                "record=p18_partition_cuda_refused kinds={label} map={policy:?} \
+                 planned_bytes={planned_bytes} limit_bytes={limit_bytes}"
+            );
+            None
+        }
+        Err(error) => panic!("{label} {policy:?}: {error}"),
+    }
 }
 
 /// The identity gate and M8 for one fixture.
@@ -130,14 +145,17 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
         .unwrap_or_else(|error| panic!("{name}: Scalar failed: {error}"));
     for partitions in 2..=3 {
         for (map, policy) in MAPS {
-            let reference = partitioned(image, horizon, vec![cpu(); partitions], *policy);
+            let reference = partitioned(image, horizon, vec![cpu(); partitions], *policy)
+                .expect("CPU partitions need no device");
             for kinds in device_kinds(partitions) {
                 let label = format!("{name} k = {partitions} {map} {}", label(&kinds));
                 let audited = cfg!(feature = "test")
                     || kinds
                         .iter()
                         .all(|kind| matches!(kind, PartitionKind::Cuda { .. }));
-                let run = partitioned(image, horizon, kinds.clone(), *policy);
+                let Some(run) = partitioned(image, horizon, kinds.clone(), *policy) else {
+                    continue;
+                };
                 assert_eq!(
                     run.totals.rounds, reference.totals.rounds,
                     "{label}: rounds"
