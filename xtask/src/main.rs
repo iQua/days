@@ -46,8 +46,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 6,
-        purpose: "CUDA host-plan equality hook, P14 Lane B's mechanism-plane word probe and the P14 cuda-host PFC-state scan probe are enabled by the standard test feature",
+        count: 9,
+        purpose: "CUDA host-plan equality hook, P14 Lane B's mechanism-plane word probe, the P14 cuda-host PFC-state scan probe and P18 stage 2b's partition-plan report (its type, its reader and the one-partition identity check) are enabled by the standard test feature",
     },
     AllowedFeatureGate {
         path: "device_pfc.rs",
