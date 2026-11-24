@@ -82,7 +82,7 @@ use crate::tcp_ledger_ring::{
 /// A TCP segment-ledger capacity fault attaches the per-flow occupancy high-water vector read back
 /// from the same plane the fault aborted on. Every other failure carries `None`, so the retry loop
 /// falls back to the first-offender growth it always used.
-struct AttemptFailure {
+pub(crate) struct AttemptFailure {
     error: CudaError,
     ledger_high_water: Option<Vec<u32>>,
 }
@@ -1682,118 +1682,142 @@ impl CudaExecutor {
                     return Ok(run);
                 }
                 Err(failure) => {
-                    let AttemptFailure {
-                        error,
-                        ledger_high_water,
-                    } = failure;
-                    let (arena, node, flow, stream, capacity, demand) = match error {
-                        CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        } => (arena, node, flow, stream, capacity, demand),
-                        error => return Err(error.with_retry_trace(&retry_trace)),
+                    let mut state = RetryState {
+                        config: &mut attempt_config,
+                        channel_floors: &mut channel_capacity_floors,
+                        tcp_floors: &mut tcp_capacity_floors,
+                        trace: &mut retry_trace,
+                        budget: retry_budget,
                     };
-                    if retry_trace.len() == retry_budget {
-                        return Err(CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        }
-                        .with_retry_trace(&retry_trace));
-                    }
-                    let grown_capacity = match arena {
-                        CudaArena::TcpReceiverRanges => {
-                            crate::device_capacity::grown_capacity_with_slack(
-                                capacity,
-                                demand,
-                                crate::device_capacity::TCP_RECEIVER_RETRY_SLACK,
-                            )
-                        }
-                        CudaArena::TcpSegmentLedger => {
-                            crate::device_capacity::grown_ledger_capacity(
-                                capacity,
-                                demand,
-                                crate::device_capacity::observed_ledger_high_water(
-                                    ledger_high_water.as_deref(),
-                                    flow,
-                                ),
-                            )
-                        }
-                        _ => crate::device_capacity::grown_capacity(capacity, demand),
-                    };
-                    if grown_capacity <= capacity {
-                        return Err(CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        }
-                        .with_retry_trace(&retry_trace));
-                    }
-                    let entity_floor_raised = match (arena, flow, stream) {
-                        (CudaArena::ChannelInbox, None, Some(stream)) => {
-                            channel_capacity_floors.raise(stream, capacity, grown_capacity)
-                        }
-                        (CudaArena::ChannelInbox, _, None) => {
-                            return Err(CudaError::Validation(
-                                "channel capacity fault omitted its stream identity".into(),
-                            )
-                            .with_retry_trace(&retry_trace));
-                        }
-                        (CudaArena::TcpReceiverRanges, Some(flow), None) => {
-                            tcp_capacity_floors.raise_receiver(flow, capacity, grown_capacity)
-                        }
-                        (CudaArena::TcpSegmentLedger, Some(flow), None) => {
-                            // The faulting flow's own floor first, so its base/floor equality
-                            // check still sees the capacity the attempt actually planned; then
-                            // the vector, which sizes every other flow in the same replan.
-                            let raised =
-                                tcp_capacity_floors.raise_ledger(flow, capacity, grown_capacity);
-                            if let (true, Some(high_water)) = (raised, ledger_high_water.as_deref())
-                            {
-                                tcp_capacity_floors.raise_ledger_from_occupancy(high_water);
-                            }
-                            raised
-                        }
-                        (CudaArena::TcpReceiverRanges | CudaArena::TcpSegmentLedger, None, _) => {
-                            return Err(CudaError::Validation(
-                                "TCP capacity fault omitted its flow identity".into(),
-                            )
-                            .with_retry_trace(&retry_trace));
-                        }
-                        _ => {
-                            attempt_config.raise_capacity(arena, capacity, grown_capacity);
-                            true
-                        }
-                    };
-                    if !entity_floor_raised {
-                        return Err(CudaError::Validation(
-                            "capacity fault did not match its immutable planned entity".into(),
-                        )
-                        .with_retry_trace(&retry_trace));
-                    }
-                    retry_trace.push(CapacityRetryRecord {
-                        retry: retry_trace.len() + 1,
-                        arena,
-                        node,
-                        flow,
-                        stream,
-                        capacity,
-                        demand,
-                        grown_capacity,
-                    });
+                    state.apply(failure)?;
                 }
             }
         }
+    }
+}
+
+/// The capacity-retry state of a run: the floors the next attempt plans with and the trace of
+/// discarded attempts (P18 stage 2b: shared by a run's single device and by every device partition
+/// of a partitioned run, whose floors are keyed by global ids).
+pub(crate) struct RetryState<'state> {
+    pub(crate) config: &'state mut CudaConfig,
+    pub(crate) channel_floors: &'state mut crate::device_capacity::ChannelCapacityFloors,
+    pub(crate) tcp_floors: &'state mut crate::device_capacity::TcpCapacityFloors,
+    pub(crate) trace: &'state mut Vec<CapacityRetryRecord<CudaArena>>,
+    pub(crate) budget: usize,
+}
+
+impl RetryState<'_> {
+    /// Raises the floor a failed attempt's capacity fault names, for a retry; any other failure,
+    /// an exhausted budget or a fault that cannot grow is the run's error.
+    pub(crate) fn apply(&mut self, failure: AttemptFailure) -> Result<(), CudaError> {
+        let AttemptFailure {
+            error,
+            ledger_high_water,
+        } = failure;
+        let retry_trace = &mut *self.trace;
+        let retry_budget = self.budget;
+        let (arena, node, flow, stream, capacity, demand) = match error {
+            CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            } => (arena, node, flow, stream, capacity, demand),
+            error => return Err(error.with_retry_trace(retry_trace)),
+        };
+        if retry_trace.len() == retry_budget {
+            return Err(CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            }
+            .with_retry_trace(retry_trace));
+        }
+        let grown_capacity = match arena {
+            CudaArena::TcpReceiverRanges => crate::device_capacity::grown_capacity_with_slack(
+                capacity,
+                demand,
+                crate::device_capacity::TCP_RECEIVER_RETRY_SLACK,
+            ),
+            CudaArena::TcpSegmentLedger => crate::device_capacity::grown_ledger_capacity(
+                capacity,
+                demand,
+                crate::device_capacity::observed_ledger_high_water(
+                    ledger_high_water.as_deref(),
+                    flow,
+                ),
+            ),
+            _ => crate::device_capacity::grown_capacity(capacity, demand),
+        };
+        if grown_capacity <= capacity {
+            return Err(CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            }
+            .with_retry_trace(retry_trace));
+        }
+        let entity_floor_raised = match (arena, flow, stream) {
+            (CudaArena::ChannelInbox, None, Some(stream)) => {
+                self.channel_floors.raise(stream, capacity, grown_capacity)
+            }
+            (CudaArena::ChannelInbox, _, None) => {
+                return Err(CudaError::Validation(
+                    "channel capacity fault omitted its stream identity".into(),
+                )
+                .with_retry_trace(retry_trace));
+            }
+            (CudaArena::TcpReceiverRanges, Some(flow), None) => {
+                self.tcp_floors
+                    .raise_receiver(flow, capacity, grown_capacity)
+            }
+            (CudaArena::TcpSegmentLedger, Some(flow), None) => {
+                // The faulting flow's own floor first, so its base/floor equality check still
+                // sees the capacity the attempt actually planned; then the vector, which sizes
+                // every other flow in the same replan.
+                let raised = self.tcp_floors.raise_ledger(flow, capacity, grown_capacity);
+                if let (true, Some(high_water)) = (raised, ledger_high_water.as_deref()) {
+                    self.tcp_floors.raise_ledger_from_occupancy(high_water);
+                }
+                raised
+            }
+            (CudaArena::TcpReceiverRanges | CudaArena::TcpSegmentLedger, None, _) => {
+                return Err(CudaError::Validation(
+                    "TCP capacity fault omitted its flow identity".into(),
+                )
+                .with_retry_trace(retry_trace));
+            }
+            _ => {
+                self.config.raise_capacity(arena, capacity, grown_capacity);
+                true
+            }
+        };
+        if !entity_floor_raised {
+            return Err(CudaError::Validation(
+                "capacity fault did not match its immutable planned entity".into(),
+            )
+            .with_retry_trace(retry_trace));
+        }
+        retry_trace.push(CapacityRetryRecord {
+            retry: retry_trace.len() + 1,
+            arena,
+            node,
+            flow,
+            stream,
+            capacity,
+            demand,
+            grown_capacity,
+        });
+        Ok(())
     }
 }
 
