@@ -1973,6 +1973,12 @@ pub struct CudaPartitionPlanReport {
     /// The outbound channel entries of each LP.
     pub outbound_channels: Vec<u64>,
     pub device_bytes: usize,
+    /// The replicated planes, whole: `node_state`, `generators`, `flows`, `routes`, `links`.
+    pub replicated: [Vec<u64>; 5],
+    pub tcp_state: Vec<u64>,
+    /// Where the per-flow TCP ledger metadata starts in `tcp_state`, and its words per flow.
+    pub ledger_meta_offset: usize,
+    pub ledger_meta_words: usize,
 }
 
 #[cfg(feature = "planner-test-hooks")]
@@ -2041,6 +2047,16 @@ pub fn cuda_partition_plan_report_for_testing(
             .map(|lp| plan.stream_state[layout.outbound_meta_offset + lp * OUTBOUND_META_WORDS + 1])
             .collect(),
         device_bytes: plan.device_bytes(),
+        replicated: [
+            plan.node_state.clone(),
+            plan.generators.clone(),
+            plan.flows.clone(),
+            plan.routes.clone(),
+            plan.links.clone(),
+        ],
+        tcp_state: plan.tcp_state.clone(),
+        ledger_meta_offset: plan.params[PARAM_LEDGER_META_OFFSET] as usize,
+        ledger_meta_words: TCP_LEDGER_META_WORDS,
     })
 }
 

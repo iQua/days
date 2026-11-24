@@ -29,6 +29,8 @@ const FIXTURES: &[&str] = &[
     "configs/p17/nocc_gbn_lossy.toml",
     "configs/p16/rail_mini_roce.toml",
     "configs/p16/rail_mini_tcp_allgather.toml",
+    // WFQ queue tags: a foreign switch's queue is not seeded, so it gets none.
+    "configs/leanguard/sched_wfq.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[
@@ -42,23 +44,20 @@ fn lower(relative: &str) -> SimulationImage {
     compile_config(&path).unwrap_or_else(|error| panic!("{relative} must lower: {error}"))
 }
 
-/// A mid-run checkpoint of `image`, at the first of 1/64, 1/16, 1/4 and 1/2 of its stop time with
-/// a queued or in-service packet (the last otherwise), so the planner has queues to seed.
+/// A mid-run checkpoint of `image`, at the first of 1/16, 1/64, 1/4 and 1/2 of its stop time
+/// with a packet queued or in service at a switch (the last otherwise), so the planner has queues
+/// (and WFQ queue tags) to seed.
 fn checkpoint(image: &SimulationImage) -> SimulationImage {
     let busy = |result: &RunResult| {
-        result
-            .host_states
-            .iter()
-            .any(|host| !host.queue.is_empty() || host.in_service.is_some())
-            || result.switch_states.iter().any(|switch| {
-                switch
-                    .queues
-                    .iter()
-                    .any(|queue| !queue.queue.is_empty() || queue.in_service.is_some())
-            })
+        result.switch_states.iter().any(|switch| {
+            switch
+                .queues
+                .iter()
+                .any(|queue| !queue.queue.is_empty() || queue.in_service.is_some())
+        })
     };
     let mut half = None;
-    for divisor in [64, 16, 4, 2] {
+    for divisor in [16, 64, 4, 2] {
         let result = run_scalar_with_observations(
             image,
             Some(image.stop_time_ns / divisor),
@@ -160,6 +159,34 @@ fn check_partition(
         assert_eq!(
             part.stream_capacity[channel], expected,
             "{label}: channel {channel}"
+        );
+    }
+    // Ruling R1(a): the per-flow and per-LP rows stay whole, at their global indices.
+    assert!(
+        part.replicated == whole.replicated,
+        "{label}: replicated rows"
+    );
+    // `tcp_state` is replicated too, except a live timer's armed-slot word (ledger metadata word
+    // 3): the timer's slot in its plan's FEL arena, whose offsets follow ownership. A flow whose
+    // source is foreign has no live timer in this partition.
+    assert_eq!(
+        part.tcp_state.len(),
+        whole.tcp_state.len(),
+        "{label}: tcp_state"
+    );
+    for (word, (left, right)) in part.tcp_state.iter().zip(&whole.tcp_state).enumerate() {
+        if left == right {
+            continue;
+        }
+        let armed_flow = word
+            .checked_sub(whole.ledger_meta_offset)
+            .filter(|relative| relative % whole.ledger_meta_words == 3)
+            .map(|relative| relative / whole.ledger_meta_words)
+            .filter(|flow| *flow < image.flows.len());
+        assert!(
+            armed_flow
+                .is_some_and(|flow| { owns(image.flows[flow].source.0 as usize) == (*left != 0) }),
+            "{label}: tcp_state word {word}: {left} against {right}"
         );
     }
     for (flow, descriptor) in image.flows.iter().enumerate() {
