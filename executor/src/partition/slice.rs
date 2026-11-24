@@ -290,10 +290,7 @@ impl fmt::Write for FnvWriter {
 }
 
 /// The k-way merge of sorted lists by `key`: equal keys come out in list order.
-fn merged<T, K: Ord + Copy>(
-    lists: Vec<&[T]>,
-    key: impl Fn(&T) -> K,
-) -> impl Iterator<Item = &T> {
+fn merged<T, K: Ord + Copy>(lists: Vec<&[T]>, key: impl Fn(&T) -> K) -> impl Iterator<Item = &T> {
     let mut cursors = vec![0_usize; lists.len()];
     std::iter::from_fn(move || {
         let (list, _) = lists

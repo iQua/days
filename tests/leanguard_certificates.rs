@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use days::scenario::compile_config;
+use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
 use days_executor::{
     CpuConfig, DiagnosticPlanes, MechanismTransitionRecord, ObservationMode, RunResult,
     SimulationImage, aqm_transitions_csv, drr_transitions_csv, pfc_transitions_csv,
@@ -66,7 +67,8 @@ fn certificate(config: &str, family: Family) -> String {
 }
 
 /// The certificates of `families` the Scalar oracle writes for `image`, after checking that a
-/// two-worker CPU run writes the same bytes.
+/// two-worker CPU run, and CPU+CPU partitioned runs at k = 2 and 3 under the LPT and seeded
+/// random maps (P18 stage 2a, design §6), write the same bytes.
 fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec<String> {
     let scalar = run_scalar_with_observations(image, None, ObservationMode::Full).unwrap();
     let cpu = run_cpu_with_observations(
@@ -79,6 +81,27 @@ fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec
         ObservationMode::Full,
     )
     .unwrap();
+    let partitioned = [2, 3]
+        .into_iter()
+        .flat_map(|partitions| {
+            [PartitionPolicy::Lpt, PartitionPolicy::SeededRandom(0x5eed)]
+                .into_iter()
+                .map(move |policy| (partitions, policy))
+        })
+        .map(|(partitions, policy)| {
+            let config = PartitionedConfig::cpu(
+                partitions,
+                policy,
+                CpuConfig {
+                    workers: 2,
+                    ..CpuConfig::default()
+                },
+            );
+            let run = run_partitioned(image, None, &config, ObservationMode::Full).unwrap();
+            let result = run.result.into_run_result(image).unwrap();
+            (format!("k = {partitions} {policy:?}"), result)
+        })
+        .collect::<Vec<_>>();
     families
         .iter()
         .map(|family| {
@@ -88,6 +111,13 @@ fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec
                 csv,
                 "{name}: CPU and Scalar certificates differ"
             );
+            for (label, result) in &partitioned {
+                assert_eq!(
+                    family.csv(result, image),
+                    csv,
+                    "{name}: CPU+CPU partitions ({label}) and Scalar certificates differ"
+                );
+            }
             csv
         })
         .collect()
