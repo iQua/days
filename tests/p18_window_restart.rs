@@ -426,10 +426,12 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
 /// | base `29ecee43` | 2,291,200 | 176,768 | 12.96 | 1,024 |
 /// | F1 alone | 2,291,968 | 176,896 | 12.96 | 896 |
 /// | F1 and F2 | 2,418,688 | 176,896 | 13.67 | 127,616 |
+/// | P18 f2park (floor rule) | 2,291,072 | 176,896 | 12.95 | 0 |
 ///
-/// The pins hold the F1-and-F2 values, so no change grows the slice's events silently. Removing
-/// these ticks (parking at the send that closes the window) is a semantics decision outside this
-/// lane; a change that lowers the count should re-pin it with its reason.
+/// P18 f2park (ruling 6, `days-gpu/evidence/P18/f2park/design.md` §5) re-pins the guard to the
+/// floor-rule values: parking at the closing send removes all 127,616 window-blocked ticks (the
+/// 126,720 F2 added plus the 896 pre-F2 residual) while emitting the exact same 176,896 data
+/// packets at byte-identical departure times.
 #[test]
 fn the_b4_slice_keeps_its_events_per_data_packet() {
     let image = lower("tests/fixtures/aicb/b4-simai.toml");
@@ -455,8 +457,8 @@ fn the_b4_slice_keeps_its_events_per_data_packet() {
     );
     assert_eq!(
         (events, data_packets),
-        (2_418_688, 176_896),
-        "the b4 slice's events or data packets changed (pinned at F1 and F2: 13.67 events per \
-         data packet; F1 alone 12.96)"
+        (2_291_072, 176_896),
+        "the b4 slice's events or data packets changed (pinned at P18 f2park floor rule: 12.95 \
+         events per data packet; F1 and F2 13.67; F1 alone 12.96)"
     );
 }
