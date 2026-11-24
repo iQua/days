@@ -7,6 +7,10 @@
 //! the same k messages, so each computes the same next frontier with no coordinator. The setup
 //! exchange (index 0) carries the initial minima; exchange `r + 1` follows round `r`.
 //!
+//! That the least of the runners' minima is the post-exchange frontier is ruling R11(a), proved
+//! as `minimumLPFrontier_after_completeCanonicalExchange` in
+//! `lean/DaysExecutor/PartitionFrontier.lean`.
+//!
 //! A runner that fails tells every peer at once with a `Failed` message (any exchange index), so
 //! no peer waits on it; capacity faults travel in the round's own messages, so every runner sees
 //! the same set at the same exchange and aborts the attempt there (ruling R4(a)).
