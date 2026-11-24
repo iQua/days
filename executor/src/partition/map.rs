@@ -155,6 +155,14 @@ impl PartitionMap {
         Self::from_owners(owners, partitions)
     }
 
+    /// The map of a run with one partition, which owns all `lps` LPs.
+    pub(crate) fn single(lps: usize) -> Self {
+        Self {
+            owners: vec![0; lps],
+            partitions: 1,
+        }
+    }
+
     pub fn partitions(&self) -> usize {
         self.partitions
     }

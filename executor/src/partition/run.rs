@@ -157,8 +157,9 @@ pub fn run_partitioned(
     observation_mode: ObservationMode,
 ) -> Result<PartitionedRun, ExecutionError> {
     let partitions = config.kinds.len();
-    let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
     if partitions == 1 {
+        // Zero cost when unused: the one partition owns every LP, so no policy runs.
+        let map = PartitionMap::single(image.nodes.len());
         let PartitionKind::Cpu { config: cpu } = config.kinds[0];
         let run = run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
         return Ok(PartitionedRun {
@@ -175,6 +176,7 @@ pub fn run_partitioned(
             cpu_totals: Some(run.totals),
         });
     }
+    let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
     for kind in &config.kinds {
         let PartitionKind::Cpu { config: cpu } = kind;
         validate_partition_config(*cpu)?;
