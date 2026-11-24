@@ -524,6 +524,9 @@ constexpr uint PP_IMPORT_TABLE_OFFSET = 4;
 constexpr uint PP_IMPORT_RECORDS_OFFSET = 5;
 constexpr uint PP_EXPORT_DEST_COUNT = 6;
 constexpr uint PP_EXPORT_DEST_OFFSET = 7;
+// The owned LPs, ascending: the partitioned module's per-LP kernels sweep only them.
+constexpr uint PP_OWNED_COUNT = 8;
+constexpr uint PP_OWNED_OFFSET = 9;
 // One export destination: {target partition, channel list offset, channel count, frame offset,
 // frame capacity in words}.
 constexpr uint PP_EXPORT_DEST_WORDS = 5;
@@ -536,6 +539,17 @@ constexpr ulong FRAME_VERSION = 1;
 
 // A shadow ring whose head or count is not 0 at export.
 constexpr ulong ERROR_SHADOW_RING = ERROR_SEMANTIC + 110;
+#endif
+
+// The LPs a per-LP kernel sweeps: every LP, or (P18 stage 2b) in the partitioned module only the
+// partition's owned LPs, ascending. A foreign LP has no stream list, FEL or queue there, so it has
+// nothing to sweep; the indirection makes each sweep's work follow the partition's size.
+#if DAYS_ROUND_MODULE == 2
+#define OWNED_LP_COUNT (partition[PP_OWNED_COUNT])
+#define OWNED_LP(index) (partition[partition[PP_OWNED_OFFSET] + (index)])
+#else
+#define OWNED_LP_COUNT (params[P_NODE_COUNT])
+#define OWNED_LP(index) (index)
 #endif
 
 constexpr uint L_FINISHED = 0;
@@ -7518,7 +7532,8 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong minimum = 0;
     bool valid = false;
-    for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
+    for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
+        ulong node = OWNED_LP(index);
         ulong candidate;
         bool present = fel_root_time(
             node,
@@ -7707,8 +7722,8 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
         }
     }
     ulong local_count = 0;
-    if (first < params[P_NODE_COUNT]) {
-        ulong node = first;
+    if (first < OWNED_LP_COUNT) {
+        ulong node = OWNED_LP(first);
         ulong state = node * LP_STATE_WORDS;
         lp_state[state + L_ERROR] = 0;
         lp_state[state + L_ERROR_NODE] = NONE;
@@ -7753,7 +7768,10 @@ extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
 
     ulong node = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
     ulong local_count = 0;
-    if (node < params[P_NODE_COUNT]) {
+    if (node < OWNED_LP_COUNT) {
+#if DAYS_ROUND_MODULE == 2
+        node = OWNED_LP(node);
+#endif
         ulong time;
         if (
             load_fel_root(stream_state, params, node, time) &&
@@ -8090,7 +8108,8 @@ __device__ void merge_audit(
     const ulong *stream_records
 #if DAYS_ROUND_MODULE == 2
     ,
-    const ulong *partition
+    const ulong *partition,
+    ulong owned_index
 #endif
 ) {
     ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
@@ -8171,11 +8190,21 @@ __device__ void merge_audit(
     // `count0 - pops + b`, from words no merge thread writes (`visibility_audit` checks that the
     // count before the publish is `count0 - pops`).
     ulong nonempty = 0;
+#if DAYS_ROUND_MODULE == 2
+    // The merge runs for the owned LPs only: thread `owned_index` takes streams `owned_index`,
+    // `owned_index + owned`, ..., so every stream is still counted once.
+    for (
+        ulong stream = owned_index;
+        stream < params[P_STREAM_COUNT];
+        stream += OWNED_LP_COUNT
+    ) {
+#else
     for (
         ulong stream = node;
         stream < params[P_STREAM_COUNT];
         stream += params[P_NODE_COUNT]
     ) {
+#endif
         ulong count = stream_state[stream * META_WORDS + 3];
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
@@ -8250,10 +8279,14 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 2 ||
-        target >= params[P_NODE_COUNT]
+        target >= OWNED_LP_COUNT
     ) {
         return;
     }
+#if DAYS_ROUND_MODULE == 2
+    ulong owned_index = target;
+    target = uint(OWNED_LP(target));
+#endif
     if (params[P_STREAMS_ENABLED] != 0) {
         // P17 merge (`days-gpu/evidence/P17/merge/design.md`): processing keeps the LP's active
         // list exact for every local push, pop and timer removal; only remote delivery leaves a
@@ -8347,7 +8380,8 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
             stream_records
 #if DAYS_ROUND_MODULE == 2
             ,
-            partition
+            partition,
+            owned_index
 #endif
         );
 #endif
@@ -8449,7 +8483,8 @@ extern "C" __global__ void days_round_finalize_sweep(DAYS_BUFFERS) {
     ulong first_error = NONE;
     ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
-    for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
+    for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
+        ulong node = OWNED_LP(index);
         ulong state = node * LP_STATE_WORDS;
         if (first_error == NONE && lp_state[state + L_ERROR] != 0) {
             first_error = node;
@@ -8890,8 +8925,8 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
     combine_sweep_partials(stream_state, params, minima, validity, minimum, valid);
 
     ulong transitions = 0;
-    for (ulong node = lane; node < params[P_NODE_COUNT]; node += blockDim.x) {
-        transitions += lp_state[node * LP_STATE_WORDS + L_TRANSITIONS];
+    for (ulong index = lane; index < OWNED_LP_COUNT; index += blockDim.x) {
+        transitions += lp_state[OWNED_LP(index) * LP_STATE_WORDS + L_TRANSITIONS];
     }
     sums[lane] = transitions;
     __syncthreads();

@@ -53,7 +53,9 @@ const PP_IMPORT_TABLE_OFFSET: usize = 4;
 const PP_IMPORT_RECORDS_OFFSET: usize = 5;
 const PP_EXPORT_DEST_COUNT: usize = 6;
 const PP_EXPORT_DEST_OFFSET: usize = 7;
-const PP_HEADER_WORDS: usize = 8;
+const PP_OWNED_COUNT: usize = 8;
+const PP_OWNED_OFFSET: usize = 9;
+const PP_HEADER_WORDS: usize = 10;
 const PP_EXPORT_DEST_WORDS: usize = 5;
 const PP_IMPORT_SLOT_WORDS: usize = 2;
 const SEGMENT_HEADER_WORDS: usize = 2;
@@ -253,6 +255,8 @@ struct PlaneLayout {
     import_records_capacity: usize,
     /// Per other partition, ascending: `(target, frame offset)`.
     exports: Vec<(usize, usize)>,
+    /// The partition's LPs: the per-LP kernels' grid follows them.
+    owned_count: usize,
 }
 
 /// Builds partition `me`'s plane over `plan` (whose stream metadata holds the channel
@@ -285,7 +289,13 @@ fn partition_plane(
             .checked_mul(CHANNEL_RECORD_WORDS)
             .ok_or_else(|| CudaError::Validation("partition plane size overflows usize".into()))
     };
+    let owned = (0..image.nodes.len())
+        .filter(|slot| map.owner(*slot) == me)
+        .map(|slot| slot as u64)
+        .collect::<Vec<_>>();
     let mut next = PP_HEADER_WORDS;
+    let owned_offset = next;
+    next += owned.len();
     let import_lp_offset = next;
     next += import_lps.len();
     let channel_slot_offset = next;
@@ -330,6 +340,9 @@ fn partition_plane(
     plane[PP_IMPORT_RECORDS_OFFSET] = import_records_offset as u64;
     plane[PP_EXPORT_DEST_COUNT] = destinations.len() as u64;
     plane[PP_EXPORT_DEST_OFFSET] = export_dest_offset as u64;
+    plane[PP_OWNED_COUNT] = owned.len() as u64;
+    plane[PP_OWNED_OFFSET] = owned_offset as u64;
+    plane[owned_offset..owned_offset + owned.len()].copy_from_slice(&owned);
     for (index, lp) in import_lps.iter().enumerate() {
         plane[import_lp_offset + index] = *lp;
     }
@@ -355,6 +368,7 @@ fn partition_plane(
             import_records_offset,
             import_records_capacity,
             exports,
+            owned_count: owned.len(),
         },
     ))
 }
@@ -499,7 +513,7 @@ fn set_up(
     }
     let control = plan.control.clone();
     let buffers = CudaBuffers::upload(&direct.stream, plan, direct.provisioning, Some(plane))?;
-    let graph = capture(direct, module, &buffers, retry.config)?;
+    let graph = capture(direct, module, &buffers, retry.config, layout.owned_count)?;
     let owner = |node: &crate::NodeDescriptor| task.map.owner(node.id.0 as usize) == partition;
     let mut owned_hosts = vec![false; image.host_states.len()];
     let mut owned_switches = vec![false; image.switch_states.len()];
@@ -559,6 +573,7 @@ fn capture(
     module: &PartitionedModule,
     buffers: &CudaBuffers,
     config: CudaConfig,
+    owned_lps: usize,
 ) -> Result<CudaGraph, CudaError> {
     let functions = module.round.attempt_functions();
     let threads = config.round_threads_per_block;
@@ -579,7 +594,8 @@ fn capture(
             "round_threads_per_block {threads} exceeds the supported maximum {supported}"
         )));
     }
-    let blocks = u32::try_from(buffers.node_count.div_ceil(threads).max(1)).map_err(|_| {
+    // The per-LP kernels sweep the owned LPs only (`OWNED_LP` in `cuda_kernels.cu`).
+    let blocks = u32::try_from(owned_lps.div_ceil(threads).max(1)).map_err(|_| {
         CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
     })?;
     let configs = attempt_launch_configs(blocks, threads as u32);
