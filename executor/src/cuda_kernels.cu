@@ -5043,21 +5043,18 @@ __device__ __noinline__ void roce_settle(ulong *row, ulong parked_status) {
     row[G_UNACKNOWLEDGED] = outstanding;
 }
 
-// `restart_roce_pacer`: a parked pacer with packets to send restarts on the first point of its
-// pacing grid strictly after `now` (ruling D3), or, when `feedback` (an ACK or NACK that moved
-// `snd_una`) finds it parked by the window, at `now` on a grid re-anchored there (P18
-// window-throttle design F2). `tick` is the restarted tick's time, or NONE when the pacer stays
-// as it is; a restart beyond the stop time leaves it Stopped. False on overflow.
+// `restart_roce_pacer` for non-feedback callers (timeout and PFC RESUME): a parked pacer with
+// packets to send restarts on the first point of its pacing grid strictly after `now` (ruling D3).
+// `tick` is the restarted tick's time, or NONE when the pacer stays as it is; a restart beyond the
+// stop time leaves it Stopped. False on overflow.
 __device__ __forceinline__ bool roce_restart(
     ulong *row,
     ulong now,
     ulong stop,
-    bool feedback,
     ulong &tick
 ) {
     tick = NONE;
-    // Every restart attempt ends a window park (ruling D7).
-    bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
+    // Every non-feedback restart attempt ends a window park (ruling D7).
     row[G_ROCE_WINDOW_PARKED] = 0;
     ulong total = row[G_RATE_TOTAL];
     if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
@@ -5067,11 +5064,7 @@ __device__ __forceinline__ bool roce_restart(
     ulong first = row[G_RATE_FIRST];
     ulong interval = row[G_RATE_INTERVAL];
     ulong time = first;
-    if (feedback && window_parked) {
-        // F2: the tick runs at the feedback's instant, on a grid anchored there.
-        row[G_RATE_FIRST] = now;
-        time = now;
-    } else if (now >= first) {
+    if (now >= first) {
         // The 128-bit product, not a `> NONE / interval` test: LLVM folds that test into a 64-bit
         // multiply-with-overflow, which Apple's GPU backend cannot legalize.
         ulong ticks = (now - first) / interval;
@@ -5090,6 +5083,96 @@ __device__ __forceinline__ bool roce_restart(
         row[G_STATUS] = 3;
     }
     return true;
+}
+
+// `restart_roce_pacer` for feedback (`feedback = true`): applies the P18 f2park floor rule
+// (design §2.4) when `window_parked` holds (at or before floor: stay parked while bound unless
+// variable-window due <= floor, else re-arm at floor without re-anchoring; strictly past floor:
+// F2 re-anchor at `now`), and D3 otherwise. Out of line for G12 register budget (design §4);
+// returns `{ok, tick}` by value so `tick` never spills to local memory.
+__device__ __noinline__ ulong2 roce_restart_feedback(
+    ulong *row,
+    ulong now,
+    ulong stop
+) {
+    bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
+    row[G_ROCE_WINDOW_PARKED] = 0;
+    ulong total = row[G_RATE_TOTAL];
+    if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
+        row[G_ROCE_SND_UNA] >= total) {
+        return make_ulong2(1ul, NONE);
+    }
+    if (window_parked) {
+        ulong floor = row[G_DEPARTURE];
+        if (now <= floor) {
+            if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
+                !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= floor)) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+                return make_ulong2(1ul, NONE);
+            }
+            if (floor <= stop) {
+                row[G_ROCE_PACER_ARMED] = 1;
+                return make_ulong2(1ul, floor);
+            }
+            row[G_STATUS] = 3;
+            return make_ulong2(1ul, NONE);
+        }
+        row[G_RATE_FIRST] = now;
+        row[G_DEPARTURE] = now;
+        if (now <= stop) {
+            row[G_ROCE_PACER_ARMED] = 1;
+            return make_ulong2(1ul, now);
+        }
+        row[G_STATUS] = 3;
+        return make_ulong2(1ul, NONE);
+    }
+    ulong first = row[G_RATE_FIRST];
+    ulong interval = row[G_RATE_INTERVAL];
+    ulong time = first;
+    if (now >= first) {
+        ulong ticks = (now - first) / interval;
+        ulong product_low;
+        ulong product_high;
+        u128_from_mul_u64(ticks + 1, interval, product_low, product_high);
+        if (ticks == NONE || product_high != 0 || !checked_add(product_low, first, time)) {
+            return make_ulong2(0ul, NONE);
+        }
+    }
+    row[G_DEPARTURE] = time;
+    if (time <= stop) {
+        row[G_ROCE_PACER_ARMED] = 1;
+        return make_ulong2(1ul, time);
+    }
+    row[G_STATUS] = 3;
+    return make_ulong2(1ul, NONE);
+}
+
+// P18 f2park (design §2.4 clauses 1, 3 and 4): whether a closing send parks with `next` as its
+// floor instead of arming the next tick. Out of line for G12 register budget.
+__device__ __noinline__ bool roce_closing_park(const ulong *row, ulong next) {
+    return roce_window_bound(row) &&
+        !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next) &&
+        !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next);
+}
+
+// P18 f2park (§2.6 C2): post-`dcqcn_on_feedback` due-guard recheck for a variable-window pair
+// still parked at or before its floor. Out of line for G12 register budget.
+__device__ __noinline__ ulong roce_feedback_recheck_due(
+    ulong *row,
+    ulong now,
+    ulong stop,
+    ulong tick
+) {
+    ulong floor = row[G_DEPARTURE];
+    if (now <= floor && dcqcn_due(row) <= floor) {
+        row[G_ROCE_WINDOW_PARKED] = 0;
+        if (floor <= stop) {
+            row[G_ROCE_PACER_ARMED] = 1;
+            return floor;
+        }
+        row[G_STATUS] = 3;
+    }
+    return tick;
 }
 
 // Emits the queue pair's restarted pacing tick, then its re-armed timeout (`emit_roce_timers`).
@@ -5243,8 +5326,12 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
         row[G_DEPARTURE] = next;
         if (next <= params[P_STOP_TIME]) {
-            row[G_ROCE_PACER_ARMED] = 1;
-            tick = next;
+            if (emitted && row[G_ROCE_WINDOW] != 0 && roce_closing_park(row, next)) {
+                row[G_ROCE_WINDOW_PARKED] = 1;
+            } else {
+                row[G_ROCE_PACER_ARMED] = 1;
+                tick = next;
+            }
         } else {
             parked = 3;
         }
@@ -5357,10 +5444,12 @@ __device__ __forceinline__ bool roce_feedback_arrival(
                 row[G_ROCE_RTO_DEADLINE] = 0;
             }
         }
-        if (!roce_restart(row, now, params[P_STOP_TIME], true, tick)) {
+        ulong2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
+        if (restarted.x == 0) {
             set_semantic_error(error, 84, node);
             return false;
         }
+        tick = restarted.y;
     }
     if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
         dcqcn_settle(row, now);
@@ -5372,6 +5461,9 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
+        if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0) {
+            tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], tick);
+        }
     }
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
@@ -5418,7 +5510,7 @@ __device__ __forceinline__ bool roce_timeout(
     ulong timeout;
     ulong tick;
     if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
-        !roce_restart(row, now, params[P_STOP_TIME], false, tick)) {
+        !roce_restart(row, now, params[P_STOP_TIME], tick)) {
         set_semantic_error(error, 85, node);
         return false;
     }
@@ -5661,7 +5753,7 @@ __device__ __forceinline__ bool roce_resume_parked(
             // A phase-0 transition: the controller's due instants before the RESUME apply first.
             dcqcn_materialize_if_due(generator, false, event[E_TIME]);
             ulong tick;
-            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], false, tick)) {
+            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], tick)) {
                 set_semantic_error(error, 88, node);
                 return false;
             }

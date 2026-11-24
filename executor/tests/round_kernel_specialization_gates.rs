@@ -32,9 +32,9 @@ fn cuda_source() -> String {
 }
 
 /// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
-/// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify) and P16 H4
-/// (the parked bitsets) added to both kernels.
-const LANE_B_FUNCTIONS: [&str; 50] = [
+/// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
+/// (the parked bitsets) and P18 f2park (out-of-line CUDA floor-rule helpers) added to the kernels.
+const LANE_B_FUNCTIONS: [&str; 53] = [
     "compute_timer",
     "dcqcn_alpha_through",
     "dcqcn_cnp_arrival",
@@ -69,14 +69,17 @@ const LANE_B_FUNCTIONS: [&str; 50] = [
     "pfc_paused_mask",
     "pfc_priority_paused",
     "pfc_queue_row",
+    "roce_closing_park",
     "roce_data_arrival",
     "roce_emit_timers",
     "roce_feedback_arrival",
+    "roce_feedback_recheck_due",
     "roce_pacing_tick",
     "roce_packet_size",
     "roce_receive",
     "roce_receiver_packet",
     "roce_restart",
+    "roce_restart_feedback",
     "roce_resume_parked",
     "roce_settle",
     "roce_timeout",
