@@ -7840,6 +7840,14 @@ pub fn take_control_insert_scans_for_testing() -> ControlInsertScans {
     CONTROL_INSERTS.take()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// P18 f2park fix 1 (M1): counts entries to `restart_roce_pacer` and `closing_send_should_park`
+    /// on the current thread so tests can pin zero-cost behaviour on `window_bytes = 0` RoCE runs.
+    static ROCE_RESTART_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ROCE_CLOSING_PARK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Restarts a parked pacer that has packets to send again, on its next grid point after `now_ns`
 /// (ruling D3), or, when `feedback` (an ACK or NACK that moved `snd_una`) finds it parked by the
 /// window, by the floor rule (P18 f2park, design §2.4): at or before the floor kept in
@@ -7855,6 +7863,8 @@ fn restart_roce_pacer(
     stop_time_ns: u64,
     feedback: bool,
 ) -> Result<Option<u64>, ExecutionError> {
+    #[cfg(test)]
+    ROCE_RESTART_CALLS.with(|calls| calls.set(calls.get() + 1));
     // Every restart attempt ends a window park (ruling D7), except feedback at or before the floor
     // that finds the window still bound with no due variable-window rate change.
     let window_parked = std::mem::replace(&mut roce.window_parked, false);
@@ -8064,6 +8074,296 @@ mod tests {
         assert!(
             source.contains("    #[inline(never)]\n    fn switch_pfc_remote_arrival("),
             "`switch_pfc_remote_arrival` must be #[inline(never)]"
+        );
+    }
+
+    /// P18 f2park fix 1 (M1): on windowless RoCE (`window_bytes = 0`), the floor rule must cost
+    /// nothing on the hot path — armed feedback skips `restart_roce_pacer`, and the closing-send
+    /// park check lives in a `#[cold] #[inline(never)]` helper behind `roce.window_bytes != 0`.
+    #[test]
+    fn roce_floor_park_stays_off_the_windowless_hot_path() {
+        let source = include_str!("scalar.rs");
+        assert!(
+            source.contains(
+                "if !roce.pacer_armed {\n                    if roce.next_psn < total && roce.snd_una < total {\n                        tick_ns = restart_roce_pacer("
+            ),
+            "host_roce_feedback_arrival must skip restart_roce_pacer when roce.pacer_armed or complete"
+        );
+        assert!(
+            source.contains("#[cold]\n#[inline(never)]\nfn closing_send_should_park("),
+            "`closing_send_should_park` must be #[cold] #[inline(never)]"
+        );
+        assert!(
+            source.contains("#[cold]\n#[inline(never)]\nfn recheck_window_park_due("),
+            "`recheck_window_park_due` must be #[cold] #[inline(never)]"
+        );
+    }
+
+    /// P18 f2park fix 1 (M1): a `window_bytes = 0` RoCE run (no pause, no timeout) never enters
+    /// `restart_roce_pacer` or `closing_send_should_park`, while the same image with a 1-packet
+    /// window enters both.
+    #[test]
+    fn windowless_roce_run_never_enters_restart_or_closing_park() {
+        use std::collections::VecDeque;
+
+        let build_image = |window_bytes: u64| {
+            let h0 = crate::NodeId(0);
+            let h1 = crate::NodeId(1);
+            let l01 = crate::LinkId(0);
+            let l10 = crate::LinkId(1);
+            let flow = crate::FlowId(0);
+            let token = crate::PayloadId(0);
+            let rate_bps = 1_000_000_000_u64;
+            let mtu_bytes = 1_000_u64;
+            let total_bytes = 10_000_u64;
+            let ack_size_bytes = 64_u64;
+            let propagation_ns = 1_000_u64;
+            let pacing_interval_ns = 8_000_u64;
+            let min_data_delay =
+                crate::link_arrival_time_ns(0, mtu_bytes, rate_bps, propagation_ns)
+                    .expect("data link delay");
+            let min_ack_delay =
+                crate::link_arrival_time_ns(0, ack_size_bytes, rate_bps, propagation_ns)
+                    .expect("ack link delay");
+            let controller = crate::DcqcnController::pristine(crate::DcqcnControllerConfig {
+                initial_rate_bps: rate_bps,
+                minimum_rate_bps: 10_000_000,
+                maximum_rate_bps: rate_bps,
+                additive_rate_bps: 5_000_000,
+                hyper_rate_bps: 50_000_000,
+                g_q63: 1_u64 << 55,
+                alpha_interval_ns: 55_000,
+                decrease_interval_ns: 50_000,
+                increase_interval_ns: 50_000,
+                fast_recovery_steps: 5,
+                clamp_target_rate: false,
+            });
+            crate::SimulationImage {
+                stop_time_ns: 10_000_000,
+                nodes: vec![
+                    crate::NodeDescriptor {
+                        id: h0,
+                        kind: crate::NodeKind::Host,
+                        state_slot: 0,
+                    },
+                    crate::NodeDescriptor {
+                        id: h1,
+                        kind: crate::NodeKind::Host,
+                        state_slot: 1,
+                    },
+                ],
+                host_states: vec![
+                    crate::HostState {
+                        egress_link: l01,
+                        queue: VecDeque::new(),
+                        in_service: None,
+                        tx_ready_pending: false,
+                        generators: vec![crate::FlowGeneratorState {
+                            flow,
+                            packets_emitted: 0,
+                            bytes_emitted: 0,
+                            next_emission: crate::ScheduledEmission {
+                                departure_time_ns: 0,
+                                payload: token,
+                                status: crate::GeneratorStatus::Scheduled,
+                            },
+                            rng_state: 0,
+                            feedback: crate::GeneratorFeedbackState {
+                                arrivals: 0,
+                                outstanding_bytes: 0,
+                                unacknowledged_bytes: 0,
+                            },
+                            kind: crate::FlowGeneratorKind::Roce(crate::RoceGenerator {
+                                pacer: crate::RocePacer {
+                                    first_pacing_time_ns: 0,
+                                    pacing_interval_ns,
+                                    mtu_bytes,
+                                    total_bytes,
+                                    credit_quanta: 0,
+                                },
+                                controller,
+                                pacing_timer_payload: token,
+                                next_psn: 0,
+                                snd_una: 0,
+                                rto_deadline_ns: 0,
+                                rto_ns: 0,
+                                window_bytes,
+                                pacer_armed: true,
+                                variable_window: false,
+                                window_parked: false,
+                                congestion_control: crate::RoceCongestionControl::Dcqcn,
+                            }),
+                        }],
+                        stages: Vec::new(),
+                        tcp_receivers: Vec::new(),
+                        dcqcn_receivers: Vec::new(),
+                        roce_receivers: None,
+                        pfc: None,
+                        next_origin_seq: 1,
+                        next_payload_seq: 1,
+                        sourced_packets: 0,
+                        departed_packets: 0,
+                        received_packets: 0,
+                    },
+                    crate::HostState {
+                        egress_link: l10,
+                        queue: VecDeque::new(),
+                        in_service: None,
+                        tx_ready_pending: false,
+                        generators: Vec::new(),
+                        stages: Vec::new(),
+                        tcp_receivers: Vec::new(),
+                        dcqcn_receivers: Vec::new(),
+                        roce_receivers: Some(Box::new([crate::RoceReceiverState {
+                            flow,
+                            total_bytes,
+                            expected_psn: 0,
+                            ack_every_packets: 1,
+                            packets_since_ack: 0,
+                            ack_size_bytes,
+                            nack_interval_ns: 1,
+                            last_nack: None,
+                            duplicate_ack: false,
+                        }])),
+                        pfc: None,
+                        next_origin_seq: 0,
+                        next_payload_seq: 0,
+                        sourced_packets: 0,
+                        departed_packets: 0,
+                        received_packets: 0,
+                    },
+                ],
+                switch_states: Vec::new(),
+                flows: vec![crate::FlowDescriptor {
+                    id: flow,
+                    source: h0,
+                    target: h1,
+                    priority: 3,
+                    feedback_priority: 0,
+                    route: vec![l01],
+                    reverse_route: vec![l10],
+                }],
+                initial_packets: vec![crate::PacketDescriptor {
+                    id: token,
+                    flow,
+                    size_bytes: 0,
+                    ecn_marked: false,
+                    kind: crate::PacketKind::RocePacingTimer,
+                }],
+                links: vec![
+                    crate::LinkDescriptor {
+                        id: l01,
+                        source: h0,
+                        target: h1,
+                        rate_bps,
+                        propagation_ns,
+                    },
+                    crate::LinkDescriptor {
+                        id: l10,
+                        source: h1,
+                        target: h0,
+                        rate_bps,
+                        propagation_ns,
+                    },
+                ],
+                channels: vec![
+                    crate::RemoteChannel {
+                        source: h0,
+                        target: h1,
+                        link: l01,
+                        event_kind: crate::EventKind::RemoteArrival,
+                        min_delay_ns: min_data_delay,
+                    },
+                    crate::RemoteChannel {
+                        source: h1,
+                        target: h0,
+                        link: l10,
+                        event_kind: crate::EventKind::RemoteArrival,
+                        min_delay_ns: min_ack_delay,
+                    },
+                ],
+                initial_events: vec![crate::Event {
+                    key: crate::EventKey {
+                        time_ns: 0,
+                        phase: crate::event_phase(crate::EventKind::PacingTimer),
+                        origin_node: h0,
+                        origin_seq: 0,
+                    },
+                    target: h0,
+                    kind: crate::EventKind::PacingTimer,
+                    payload: token,
+                }],
+                seed: 42,
+                stage_joins: Vec::new(),
+                seeded_all_to_alls: Vec::new(),
+                stage_streams: Vec::new(),
+            }
+        };
+
+        // Windowless run: completes all 10 packets without entering restart or closing-send park.
+        let windowless = build_image(0);
+        super::ROCE_RESTART_CALLS.with(|c| c.set(0));
+        super::ROCE_CLOSING_PARK_CALLS.with(|c| c.set(0));
+        let run = super::run_scalar(&windowless, None).expect("windowless RoCE image runs");
+        let restart_calls = super::ROCE_RESTART_CALLS.with(std::cell::Cell::get);
+        let closing_calls = super::ROCE_CLOSING_PARK_CALLS.with(std::cell::Cell::get);
+        let (generator, _) = run.host_states[0]
+            .generators_with_stages()
+            .next()
+            .expect("the RoCE generator");
+        let crate::FlowGeneratorKind::Roce(roce) = generator.kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                run.host_states[0].sourced_packets,
+                run.host_states[1].received_packets,
+                generator.feedback.arrivals,
+                roce.snd_una,
+            ),
+            (10, 10, 10, 10_000),
+            "windowless flow emits 10 data packets and processes 10 ACKs"
+        );
+        assert_eq!(
+            restart_calls, 0,
+            "windowless RoCE run must never enter restart_roce_pacer (M1 zero-cost budget)"
+        );
+        assert_eq!(
+            closing_calls, 0,
+            "windowless RoCE run must never enter closing_send_should_park (M1 zero-cost budget)"
+        );
+
+        // Windowed contrast: 1-packet window enters both closing-send park and feedback restart.
+        let windowed = build_image(1_000);
+        super::ROCE_RESTART_CALLS.with(|c| c.set(0));
+        super::ROCE_CLOSING_PARK_CALLS.with(|c| c.set(0));
+        let run = super::run_scalar(&windowed, None).expect("windowed RoCE image runs");
+        let restart_calls = super::ROCE_RESTART_CALLS.with(std::cell::Cell::get);
+        let closing_calls = super::ROCE_CLOSING_PARK_CALLS.with(std::cell::Cell::get);
+        let (generator, _) = run.host_states[0]
+            .generators_with_stages()
+            .next()
+            .expect("the RoCE generator");
+        let crate::FlowGeneratorKind::Roce(roce) = generator.kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                run.host_states[0].sourced_packets,
+                run.host_states[1].received_packets,
+                generator.feedback.arrivals,
+                roce.snd_una,
+            ),
+            (10, 10, 10, 10_000),
+            "windowed flow emits 10 data packets and processes 10 ACKs"
+        );
+        assert!(
+            restart_calls > 0,
+            "windowed contrast must enter restart_roce_pacer"
+        );
+        assert!(
+            closing_calls > 0,
+            "windowed contrast must enter closing_send_should_park"
         );
     }
 
