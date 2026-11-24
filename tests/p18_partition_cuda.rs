@@ -1,0 +1,449 @@
+//! P18 stage 2b: device partitions are byte-identical to the Scalar oracle
+//! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
+//!
+//! Each fixture lowers through the Days AGO compiler and runs as CPU+CPU partitions (stage 2a's
+//! kind, the per-round oracle) and with device partitions: GPU+CPU (frames staged through the
+//! host), GPU+GPU on one device (two plans launched alternately by its one runner) and, on a host
+//! with more than one device, GPU+GPU across devices. Every run must have the CPU+CPU run's rounds,
+//! horizons, events and frames (FNV for FNV, so the device's export packs stage 2a's format byte
+//! for byte), the post-import audit (the least post-import pending time is every round's
+//! frontier), and complete state equal to Scalar.
+//!
+//! Device runs on one device serialize on its execution guard, and runs across devices take more
+//! than one guard: run this file with `--test-threads=1`.
+#![cfg(feature = "cuda")]
+
+use std::path::Path;
+
+use days::scenario::compile_config;
+use days_executor::partition::{
+    PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedRun, run_partitioned,
+};
+use days_executor::{
+    CpuConfig, CudaConfig, ObservationMode, RunResult, SimulationImage, cuda_device_count,
+    run_scalar_with_observations,
+};
+
+const FIXTURES: &[&str] = &[
+    "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
+    "configs/leanguard/tcp_reno.toml",
+    "configs/leanguard/pfc_switch.toml",
+    "configs/p17/nocc_mixed.toml",
+    "configs/p17/nocc_gbn_lossy.toml",
+    "configs/p16/rail_mini_roce.toml",
+    "configs/p16/rail_mini_tcp_allgather.toml",
+];
+
+const MAPS: &[PartitionPolicy] = &[
+    PartitionPolicy::Lpt,
+    PartitionPolicy::SeededRandom(0x5eed),
+    PartitionPolicy::RailAligned,
+];
+
+fn lower(relative: &str) -> SimulationImage {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    compile_config(&path).unwrap_or_else(|error| panic!("{relative} must lower: {error}"))
+}
+
+fn cpu() -> PartitionKind {
+    PartitionKind::Cpu {
+        config: CpuConfig {
+            workers: 1,
+            spin_before_park: 0,
+            ..CpuConfig::default()
+        },
+    }
+}
+
+fn gpu(device: usize) -> PartitionKind {
+    PartitionKind::Cuda {
+        config: CudaConfig {
+            device_index: device,
+            ..CudaConfig::default()
+        },
+    }
+}
+
+fn run(
+    image: &SimulationImage,
+    kinds: Vec<PartitionKind>,
+    policy: PartitionPolicy,
+    mode: ObservationMode,
+) -> PartitionedRun {
+    let config = PartitionedConfig {
+        kinds,
+        policy,
+        hint: None,
+        round_records: true,
+        cross_channel_capacity: None,
+    };
+    run_partitioned(image, None, &config, mode).unwrap_or_else(|error| {
+        panic!(
+            "{:?} {policy:?} failed: {error}",
+            config.kinds.iter().map(label).collect::<Vec<_>>()
+        )
+    })
+}
+
+fn label(kind: &PartitionKind) -> String {
+    match kind {
+        PartitionKind::Cpu { .. } => "cpu".into(),
+        PartitionKind::Cuda { config } => format!("gpu{}", config.device_index),
+    }
+}
+
+fn result(image: &SimulationImage, run: &PartitionedRun) -> RunResult {
+    run.result
+        .clone()
+        .into_run_result(image)
+        .expect("slices concatenate")
+}
+
+/// The device kinds of `k` partitions to check: GPU+CPU both ways, GPU+GPU on one device, and,
+/// with more devices, GPU+GPU across them.
+fn device_kinds(partitions: usize) -> Vec<Vec<PartitionKind>> {
+    let devices = cuda_device_count().expect("a CUDA device");
+    let mut kinds = match partitions {
+        2 => vec![
+            vec![gpu(0), cpu()],
+            vec![cpu(), gpu(0)],
+            vec![gpu(0), gpu(0)],
+        ],
+        _ => vec![
+            vec![gpu(0), cpu(), gpu(0)],
+            vec![cpu(), gpu(0), cpu()],
+            vec![gpu(0), gpu(0), gpu(0)],
+        ],
+    };
+    if devices > 1 {
+        kinds.push(
+            (0..partitions)
+                .map(|partition| gpu(partition % devices))
+                .collect(),
+        );
+    }
+    kinds
+}
+
+/// Compares `run`'s rounds with the CPU+CPU reference's, frame for frame, and names the first
+/// difference.
+fn assert_rounds_equal(
+    label: &str,
+    reference: &PartitionedRun,
+    run: &PartitionedRun,
+    audited: bool,
+) {
+    for (expected, actual) in reference.rounds.iter().zip(&run.rounds) {
+        assert_eq!(
+            (expected.frontier_ns, expected.exclusive_horizon_ns),
+            (actual.frontier_ns, actual.exclusive_horizon_ns),
+            "{label}: round {} horizon",
+            expected.round
+        );
+        for (left, right) in expected.frames.iter().zip(&actual.frames) {
+            assert_eq!(
+                left, right,
+                "{label}: round {} frame {} -> {}",
+                expected.round, left.source, left.target
+            );
+        }
+        assert_eq!(
+            expected.frames.len(),
+            actual.frames.len(),
+            "{label}: round {} frames",
+            expected.round
+        );
+        assert_eq!(
+            expected.events, actual.events,
+            "{label}: round {} events",
+            expected.round
+        );
+        // A CPU partition reports its post-import minimum under test hooks only.
+        if audited {
+            assert_eq!(
+                actual.post_import_minimum_ns,
+                Some(actual.frontier_ns),
+                "{label}: round {} post-import audit",
+                actual.round
+            );
+        }
+    }
+    assert_eq!(
+        reference.totals.rounds, run.totals.rounds,
+        "{label}: rounds"
+    );
+    assert_eq!(
+        reference.totals.events, run.totals.events,
+        "{label}: events"
+    );
+    assert_eq!(
+        reference.totals.cross_records, run.totals.cross_records,
+        "{label}: cross records"
+    );
+    assert_eq!(
+        reference.totals.seeded_events, run.totals.seeded_events,
+        "{label}: seeded events"
+    );
+}
+
+fn check_fixture(image: &SimulationImage, fixture: &str, partitions_list: &[usize]) {
+    let mut scalar = run_scalar_with_observations(image, None, ObservationMode::Full)
+        .unwrap_or_else(|error| panic!("{fixture}: Scalar failed: {error}"));
+    scalar.diagnostics = None;
+    for &partitions in partitions_list {
+        for policy in MAPS {
+            let reference = run(
+                image,
+                vec![cpu(); partitions],
+                *policy,
+                ObservationMode::Full,
+            );
+            for kinds in device_kinds(partitions) {
+                let label = format!(
+                    "{fixture} k = {partitions} {policy:?} {:?}",
+                    kinds.iter().map(label).collect::<Vec<_>>()
+                );
+                let audited = cfg!(feature = "test")
+                    || kinds
+                        .iter()
+                        .all(|kind| matches!(kind, PartitionKind::Cuda { .. }));
+                let run = run(image, kinds, *policy, ObservationMode::Full);
+                assert_rounds_equal(&label, &reference, &run, audited);
+                assert!(
+                    result(image, &run) == scalar,
+                    "{label}: differs from Scalar"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn device_partitions_equal_the_cpu_kind_frame_for_frame_and_scalar() {
+    for fixture in FIXTURES {
+        let image = lower(fixture);
+        check_fixture(&image, fixture, &[2, 3]);
+    }
+}
+
+/// A checkpoint seeds queues, in-service packets, in-flight events and TCP ledgers into the
+/// partitions' plans. A checkpoint is a `RunResult` and holds no partition content, so a k = 2
+/// checkpoint taken on GPU+CPU partitions resumes on one device (k = 1), on every device kind at
+/// k = 2 and k = 3, and on CPU+CPU partitions, to Scalar's state.
+#[test]
+fn device_partitions_resume_a_checkpoint() {
+    for fixture in FIXTURES {
+        let image = lower(fixture);
+        let half = image.stop_time_ns / 4;
+        let config = PartitionedConfig {
+            kinds: vec![gpu(0), cpu()],
+            policy: MAPS[1],
+            hint: None,
+            round_records: false,
+            cross_channel_capacity: None,
+        };
+        let checkpoint = run_partitioned(&image, Some(half), &config, ObservationMode::Summary)
+            .unwrap_or_else(|error| panic!("{fixture}: checkpoint failed: {error}"));
+        let checkpoint = result(&image, &checkpoint);
+        let expected =
+            run_scalar_with_observations(&image, Some(half), ObservationMode::Summary).unwrap();
+        assert!(checkpoint == expected, "{fixture}: the checkpoint differs");
+        let mut resumed = image.clone();
+        resumed.host_states.clone_from(&checkpoint.host_states);
+        resumed.switch_states.clone_from(&checkpoint.switch_states);
+        resumed
+            .initial_packets
+            .clone_from(&checkpoint.resident_packets);
+        resumed
+            .initial_events
+            .clone_from(&checkpoint.pending_events);
+        let mut whole = run_scalar_with_observations(&resumed, None, ObservationMode::Full)
+            .expect("Scalar resumes");
+        whole.diagnostics = None;
+        let one_device = run(&resumed, vec![gpu(0)], MAPS[0], ObservationMode::Full);
+        assert!(
+            result(&resumed, &one_device) == whole,
+            "{fixture}: resumed at k = 1 on a device"
+        );
+        check_fixture(&resumed, fixture, &[2, 3]);
+    }
+}
+
+/// Ruling R4(a): a capacity fault in a device partition (here every channel ring starts at three
+/// records, so the device partition faults and the CPU partition does not) restarts every
+/// partition from the window start with the fault's floor raised, and the result is unchanged.
+#[test]
+fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
+    for fixture in [FIXTURES[0], FIXTURES[5]] {
+        let image = lower(fixture);
+        let mut scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        scalar.diagnostics = None;
+        let tight = |device| PartitionKind::Cuda {
+            config: CudaConfig {
+                device_index: device,
+                max_channel_events_per_stream: Some(3),
+                max_capacity_retries: 1_000,
+                ..CudaConfig::default()
+            },
+        };
+        for kinds in [vec![tight(0), cpu()], vec![tight(0), tight(0)]] {
+            let run = run(&image, kinds, MAPS[1], ObservationMode::Full);
+            assert!(run.totals.capacity_restarts > 0, "{fixture}: no restart");
+            assert_eq!(
+                run.totals.capacity_restarts as usize,
+                run.device_retry_trace.len(),
+                "{fixture}: one retry record per restart"
+            );
+            assert!(
+                result(&image, &run) == scalar,
+                "{fixture}: differs after restarts"
+            );
+        }
+    }
+}
+
+/// Error parity (design §2.6): an injected zero-capacity arena faults on every attempt, so the run
+/// fails once its retry budget is spent; device partitions report the error a single device
+/// reports, retry trace included (the least errored LP's fault, every partition restarted per
+/// retry).
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn device_partitions_report_a_single_devices_error() {
+    let devices = cuda_device_count().expect("a CUDA device");
+    for fixture in [FIXTURES[0], FIXTURES[1]] {
+        let image = lower(fixture);
+        for arena in [
+            days_executor::CudaArena::ServiceStream,
+            days_executor::CudaArena::GeneratorStream,
+        ] {
+            let injected = |device| CudaConfig {
+                device_index: device,
+                max_capacity_retries: 3,
+                fault_injection: Some(arena),
+                ..CudaConfig::default()
+            };
+            let single = days_executor::run_cuda_with_observations(
+                &image,
+                None,
+                injected(0),
+                ObservationMode::Summary,
+            )
+            .expect_err("the injected arena faults");
+            let mut kinds = vec![
+                vec![
+                    PartitionKind::Cuda {
+                        config: injected(0)
+                    };
+                    2
+                ],
+                vec![
+                    PartitionKind::Cuda {
+                        config: injected(0)
+                    };
+                    3
+                ],
+            ];
+            if devices > 1 {
+                kinds.push(
+                    (0..3)
+                        .map(|partition| PartitionKind::Cuda {
+                            config: injected(partition % devices),
+                        })
+                        .collect(),
+                );
+            }
+            for kinds in kinds {
+                let config = PartitionedConfig {
+                    kinds,
+                    policy: MAPS[1],
+                    hint: None,
+                    round_records: false,
+                    cross_channel_capacity: None,
+                };
+                let error = run_partitioned(&image, None, &config, ObservationMode::Summary)
+                    .expect_err("the injected arena faults");
+                assert_eq!(
+                    error,
+                    days_executor::partition::PartitionError::Cuda(single.clone()),
+                    "{fixture} {arena:?} k = {}",
+                    config.kinds.len()
+                );
+            }
+        }
+    }
+}
+
+/// The device's export packs stage 2a's golden frame word for word from shadow rings holding its
+/// records (and skips a cross channel that wrote nothing this round).
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn the_device_export_packs_the_golden_frame() {
+    /// Stage 2a's golden frame (`executor/src/partition/frame.rs`): round 7, partition 1 to 2,
+    /// channel 3 with two records and channel 12 with one.
+    const GOLDEN: [u64; 45] = [
+        1,
+        7,
+        1,
+        2,
+        2,
+        3,
+        10000,
+        0,
+        3,
+        2,
+        10000,
+        3,
+        5,
+        0,
+        1000,
+        0,
+        64,
+        9223372036854775808,
+        0,
+        0,
+        0,
+        10001,
+        3,
+        5,
+        1,
+        1001,
+        1,
+        65,
+        1,
+        0,
+        0,
+        0,
+        12,
+        1,
+        10002,
+        3,
+        5,
+        2,
+        1002,
+        2,
+        66,
+        9223372036854775810,
+        9000,
+        1234,
+        1,
+    ];
+    let segments = vec![
+        (3, GOLDEN[10..32].to_vec()),
+        (7, Vec::new()),
+        (12, GOLDEN[34..45].to_vec()),
+    ];
+    let words = days_executor::cuda::pack_frame_on_device_for_testing(0, 7, 1, 2, &segments)
+        .expect("the device packs the frame");
+    assert_eq!(words, GOLDEN);
+    let fnv = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    assert_eq!(fnv, 0x6850_266f_eae3_7184);
+    let empty =
+        days_executor::cuda::pack_frame_on_device_for_testing(0, 4, 0, 1, &[(5, Vec::new())])
+            .expect("the device packs an empty frame");
+    assert_eq!(empty, [1, 4, 0, 1, 0, 0, u64::MAX, 0]);
+}
