@@ -288,6 +288,11 @@ pub enum ExecutionError {
         flow: FlowId,
         payload: PayloadId,
     },
+    /// A partitioned run's configuration or map is invalid (P18 stage 2).
+    InvalidPartition(&'static str),
+    /// A cross-partition frame or channel record is malformed, or names an event a channel record
+    /// cannot carry (P18 stage 2).
+    InvalidFrame(&'static str),
     Time(TimeError),
 }
 
@@ -827,6 +832,10 @@ impl fmt::Display for ExecutionError {
                 formatter,
                 "RoCE packet {payload:?} is inconsistent with flow {flow:?}'s queue pair"
             ),
+            Self::InvalidPartition(message) => {
+                write!(formatter, "invalid partitioned run: {message}")
+            }
+            Self::InvalidFrame(message) => write!(formatter, "invalid partition frame: {message}"),
             Self::Time(error) => error.fmt(formatter),
         }
     }
