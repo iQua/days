@@ -308,12 +308,19 @@ fn attempt(
 }
 
 /// The error a failed attempt reports: the earliest partition failure, ties to the lowest
-/// partition. A runner that stopped because a peer failed reports nothing of its own.
+/// partition. A runner that stopped because a peer failed reports nothing of its own, and a lost
+/// channel (a peer that had already stopped) only when no partition reports a cause.
 fn select_failure(failures: &[(usize, RunnerError)]) -> Option<ExecutionError> {
     failures
         .iter()
         .filter(|(_, failure)| !failure.peer)
-        .min_by_key(|(partition, failure)| (failure.exchange, *partition))
+        .min_by_key(|(partition, failure)| {
+            (
+                failure.error == ExecutionError::WorkerChannelDisconnected,
+                failure.exchange,
+                *partition,
+            )
+        })
         .map(|(_, failure)| failure.error)
 }
 

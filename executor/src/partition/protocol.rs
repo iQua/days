@@ -131,15 +131,15 @@ impl PeerLinks {
                 RoundStatus::Failed => RoundStatus::Failed,
                 RoundStatus::Capacity(faults) => RoundStatus::Capacity(faults.clone()),
             };
-            sender
-                .send(RoundMessage {
-                    exchange,
-                    source: self.me,
-                    status,
-                    minimum_ns,
-                    frame,
-                })
-                .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
+            // A peer that is gone has failed (its failure message is already queued here):
+            // the receive below decides.
+            let _ = sender.send(RoundMessage {
+                exchange,
+                source: self.me,
+                status,
+                minimum_ns,
+                frame,
+            });
         }
 
         let mut gathered = Gathered {
