@@ -2595,6 +2595,13 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: PlanOwnership<'_>,
     ) -> Result<Self, CudaError> {
+        // The legacy heap path stages remote events in a plane-wide outbox and merges them by
+        // producer; it has no channel rings, so no shadow ring to export.
+        if !config.streams_enabled {
+            return Err(CudaError::Validation(
+                "a partitioned plan needs the stream-decomposed FEL (streams_enabled)".into(),
+            ));
+        }
         Self::new_with_capacity_mode_and_tcp_floors(
             image,
             exclusive_horizon_ns,
