@@ -4719,11 +4719,11 @@ impl<'image> TransitionState<'image> {
                     // unless a variable window's controller has a rate-changing instant due by
                     // the floor (clause 3, ruling 2a) or the pair's armed retransmission deadline
                     // equals the floor (clause 4, ruling 4, whether pre-existing or armed here).
-                    if emission.is_some()
-                        && roce.window_bytes != 0
-                        && crate::roce::window_bound(&roce)
-                        && !(roce.variable_window && roce.controller.due_ns() <= next)
-                        && !(roce.rto_ns != 0 && roce.rto_deadline_ns == next)
+                    // Kept out of line behind `roce.window_bytes != 0` so windowless RoCE flows
+                    // do not pay for a second inlined window/due check on the hot path (M1).
+                    if roce.window_bytes != 0
+                        && emission.is_some()
+                        && closing_send_should_park(&roce, next)
                     {
                         roce.window_parked = true;
                     } else {
@@ -4911,7 +4911,18 @@ impl<'image> TransitionState<'image> {
                         roce.rto_deadline_ns = 0;
                     }
                 }
-                tick_ns = restart_roce_pacer(generator, &mut roce, now, stop_time_ns, true)?;
+                // Skip `restart_roce_pacer` when the pacer is already armed (`pacer_armed`
+                // implies `!window_parked`, pinned in `validate.rs`) or has no packets left to
+                // send (clearing `window_parked` inline on rewind-then-complete ACKs), so armed
+                // windowless ACKs pay no call or register-save overhead (M1).
+                if !roce.pacer_armed {
+                    if roce.next_psn < total && roce.snd_una < total {
+                        tick_ns =
+                            restart_roce_pacer(generator, &mut roce, now, stop_time_ns, true)?;
+                    } else {
+                        roce.window_parked = false;
+                    }
+                }
             }
             // A pair without congestion control (P17) has no controller to freeze or feed: its
             // inert controller is never armed, and its sender ignores the ECN echo, so neither
@@ -4939,19 +4950,8 @@ impl<'image> TransitionState<'image> {
                 // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by
                 // the floor of a variable-window pair still parked at or before its floor; re-arm
                 // the tick at the floor so the tick materializes and re-evaluates the window.
-                if roce.window_parked
-                    && roce.variable_window
-                    && now <= generator.next_emission.departure_time_ns
-                    && roce.controller.due_ns() <= generator.next_emission.departure_time_ns
-                {
-                    let floor = generator.next_emission.departure_time_ns;
-                    roce.window_parked = false;
-                    if floor <= stop_time_ns {
-                        roce.pacer_armed = true;
-                        tick_ns = Some(floor);
-                    } else {
-                        generator.next_emission.status = GeneratorStatus::Stopped;
-                    }
+                if roce.window_parked {
+                    recheck_window_park_due(generator, &mut roce, now, stop_time_ns, &mut tick_ns);
                 }
             }
             let dcqcn_transition = (full && (feedback || froze || advance.applied_rate_change()))
@@ -7848,6 +7848,44 @@ thread_local! {
     static ROCE_CLOSING_PARK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// P18 f2park (design §2.4 clauses 1, 3 and 4): whether a closing send on a windowed queue pair
+/// parks at the send instead of arming the would-be next tick at `floor`. Kept out of line so
+/// `host_roce_pacing_timer` does not inline a second `window_bound` / 128-bit division onto the
+/// windowless hot path (review 1 M1).
+#[cold]
+#[inline(never)]
+fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
+    #[cfg(test)]
+    ROCE_CLOSING_PARK_CALLS.with(|calls| calls.set(calls.get() + 1));
+    crate::roce::window_bound(roce)
+        && !(roce.variable_window && roce.controller.due_ns() <= floor)
+        && !(roce.rto_ns != 0 && roce.rto_deadline_ns == floor)
+}
+
+/// P18 f2park (§2.6 C2): post-`on_feedback` due recheck for a variable-window pair still parked
+/// at or before its floor. Kept out of line behind `roce.window_parked` so non-parked feedback
+/// stays on the fast path (review 1 M1).
+#[cold]
+#[inline(never)]
+fn recheck_window_park_due(
+    generator: &mut crate::FlowGeneratorState,
+    roce: &mut crate::RoceGenerator,
+    now_ns: u64,
+    stop_time_ns: u64,
+    tick_ns: &mut Option<u64>,
+) {
+    let floor = generator.next_emission.departure_time_ns;
+    if roce.variable_window && now_ns <= floor && roce.controller.due_ns() <= floor {
+        roce.window_parked = false;
+        if floor <= stop_time_ns {
+            roce.pacer_armed = true;
+            *tick_ns = Some(floor);
+        } else {
+            generator.next_emission.status = GeneratorStatus::Stopped;
+        }
+    }
+}
+
 /// Restarts a parked pacer that has packets to send again, on its next grid point after `now_ns`
 /// (ruling D3), or, when `feedback` (an ACK or NACK that moved `snd_una`) finds it parked by the
 /// window, by the floor rule (P18 f2park, design §2.4): at or before the floor kept in
@@ -8085,7 +8123,7 @@ mod tests {
         let source = include_str!("scalar.rs");
         assert!(
             source.contains(
-                "if !roce.pacer_armed {\n                    if roce.next_psn < total && roce.snd_una < total {\n                        tick_ns = restart_roce_pacer("
+                "if !roce.pacer_armed {\n                    if roce.next_psn < total && roce.snd_una < total {\n                        tick_ns =\n                            restart_roce_pacer("
             ),
             "host_roce_feedback_arrival must skip restart_roce_pacer when roce.pacer_armed or complete"
         );
