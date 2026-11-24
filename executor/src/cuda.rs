@@ -50,6 +50,11 @@ use crate::{
     TcpTimerState,
 };
 
+/// P18 stage 2b: the CUDA partition kind.
+pub(crate) mod partitioned;
+#[cfg(feature = "cuda-test-hooks")]
+pub use partitioned::pack_frame_on_device_for_testing;
+
 const LANES: usize = 1_024;
 const NODE_WORDS: usize = 11;
 const GENERATOR_WORDS: usize = 43;
@@ -794,7 +799,7 @@ fn decode_summary_rows(words: &[u64], node_count: usize) -> RunSummary {
 }
 
 /// Production CUDA execution failure. No partial [`RunResult`] is returned.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CudaError {
     Validation(String),
     Unavailable(String),
@@ -2711,6 +2716,16 @@ impl CudaPlan {
             image,
             &initial_by_payload,
         ));
+        // P18 stage 2b: an orphan is kept by the partition that owns its flow's source, so the
+        // partitions' slices hold each exactly once.
+        if let Some(ownership) = ownership {
+            orphan_packets.retain(|packet| {
+                image
+                    .flows
+                    .get(packet.flow.0 as usize)
+                    .is_none_or(|flow| ownership.owns(flow.source.0 as usize))
+            });
+        }
 
         let mut queue_caps = vec![1_usize; node_count];
         let mut aggregate_queue_packets = vec![0_usize; node_count];
@@ -5002,6 +5017,16 @@ impl CudaBuffers {
         plan: CudaPlan,
         provisioning: CudaProvisioning,
     ) -> Result<Self, CudaError> {
+        Self::upload(stream, plan, provisioning, None)
+    }
+
+    /// Uploads `plan`, and (P18 stage 2b) a partition's plane as the thirtieth plane.
+    fn upload(
+        stream: &std::sync::Arc<CudaStream>,
+        plan: CudaPlan,
+        provisioning: CudaProvisioning,
+        partition: Option<Vec<u64>>,
+    ) -> Result<Self, CudaError> {
         // P16 H4 (test hooks only): the RESUME-scan counter rows, one per LP, zeroed, after every
         // production word of `scheduler_state`, at params word 34 (`P_RESUME_SCAN_COUNT_OFFSET`).
         #[cfg(feature = "cuda-test-hooks")]
@@ -5077,6 +5102,7 @@ impl CudaBuffers {
             host(plan.tcp_state),
         ]
         .into_iter()
+        .chain(partition.map(PlaneSource::Host))
         .enumerate()
         .map(|(index, source)| {
             match source {
@@ -6174,9 +6200,19 @@ impl RoundModule {
     ///
     /// The caller holds the device's execution guard.
     fn load(direct: &DirectCuda, build: RoundKernel) -> Result<Self, CudaError> {
+        Self::load_from(direct, build, Self::fatbin(build))
+    }
+
+    /// [`Self::load`] from `fatbin`, a module whose round kernel is `build`'s (P18 stage 2b: the
+    /// partitioned module carries the mechanisms round kernel).
+    fn load_from(
+        direct: &DirectCuda,
+        build: RoundKernel,
+        fatbin: &'static [u8],
+    ) -> Result<Self, CudaError> {
         let module = direct
             .context
-            .load_module(Ptx::from_binary(Self::fatbin(build).to_vec()))
+            .load_module(Ptx::from_binary(fatbin.to_vec()))
             .map_err(|error| {
                 driver_error(
                     format!("embedded sm_121/sm_89/sm_86 {build:?} round-module fatbin load"),

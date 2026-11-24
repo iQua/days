@@ -20,12 +20,30 @@ use crossbeam::channel::{Receiver, Sender};
 use crate::partition::frame::Frame;
 use crate::scalar::ExecutionError;
 
-/// A cross-partition channel whose round batch exceeded its capacity.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) struct CapacityFault {
-    pub(crate) channel: usize,
-    /// The records the channel's batch needed.
-    pub(crate) records: u64,
+/// A capacity fault that aborts the attempt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CapacityFault {
+    /// The CPU kind's test-only cap: a cross-partition channel whose round batch exceeded it.
+    Channel {
+        channel: usize,
+        /// The records the channel's batch needed.
+        records: u64,
+    },
+    /// A device partition's capacity fault (P18 stage 2b).
+    #[cfg(feature = "cuda")]
+    Device(Box<crate::cuda::partitioned::DeviceFault>),
+}
+
+impl CapacityFault {
+    /// The order faults are listed in: the CPU kind's channel faults by channel, then device
+    /// faults by the LP whose error a single device would report (the least errored LP).
+    fn order(&self) -> (u8, u64, u64) {
+        match self {
+            Self::Channel { channel, records } => (0, *channel as u64, *records),
+            #[cfg(feature = "cuda")]
+            Self::Device(fault) => (1, fault.rank, fault.partition as u64),
+        }
+    }
 }
 
 pub(crate) enum RoundStatus {
@@ -119,18 +137,28 @@ impl PeerLinks {
         exchange: u64,
         status: RoundStatus,
         minimum_ns: Option<u64>,
-        mut frames: Vec<Option<Frame>>,
+        frames: Vec<Option<Frame>>,
     ) -> Result<Exchanged, ExecutionError> {
-        let mut faults = match &status {
-            RoundStatus::Capacity(faults) => faults.clone(),
-            RoundStatus::Running | RoundStatus::Failed => Vec::new(),
-        };
+        self.send(exchange, &status, minimum_ns, frames);
+        self.receive(exchange, status, minimum_ns)
+    }
+
+    /// The send half of [`Self::exchange`]. A runner that drives several partitions (one device
+    /// runner per device, P18 stage 2b) sends every partition's message before it receives any, so
+    /// its own partitions never wait on each other.
+    pub(crate) fn send(
+        &self,
+        exchange: u64,
+        status: &RoundStatus,
+        minimum_ns: Option<u64>,
+        mut frames: Vec<Option<Frame>>,
+    ) {
         for (peer, sender) in self.peers.iter().enumerate() {
             let Some(sender) = sender else {
                 continue;
             };
             let frame = frames.get_mut(peer).and_then(Option::take);
-            let status = match &status {
+            let status = match status {
                 RoundStatus::Running => RoundStatus::Running,
                 RoundStatus::Failed => RoundStatus::Failed,
                 RoundStatus::Capacity(faults) => RoundStatus::Capacity(faults.clone()),
@@ -145,7 +173,20 @@ impl PeerLinks {
                 frame,
             });
         }
+    }
 
+    /// The receive half of [`Self::exchange`], given this runner's own message's status and
+    /// minimum.
+    pub(crate) fn receive(
+        &mut self,
+        exchange: u64,
+        status: RoundStatus,
+        minimum_ns: Option<u64>,
+    ) -> Result<Exchanged, ExecutionError> {
+        let mut faults = match &status {
+            RoundStatus::Capacity(faults) => faults.clone(),
+            RoundStatus::Running | RoundStatus::Failed => Vec::new(),
+        };
         let mut gathered = Gathered {
             exchange,
             me: self.me,
@@ -191,7 +232,7 @@ impl PeerLinks {
             }
         }
         if !faults.is_empty() {
-            faults.sort_unstable();
+            faults.sort_by_key(CapacityFault::order);
             return Ok(Exchanged::Capacity(faults));
         }
         Ok(Exchanged::Continue {

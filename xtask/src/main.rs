@@ -28,8 +28,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
-        count: 44,
-        purpose: "CUDA-only fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks)",
+        count: 45,
+        purpose: "CUDA-only fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of P18 stage 2b's device frame-packing probe",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -48,6 +48,24 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         predicate: r#"feature = "planner-test-hooks""#,
         count: 9,
         purpose: "CUDA host-plan equality hook, P14 Lane B's mechanism-plane word probe, the P14 cuda-host PFC-state scan probe and P18 stage 2b's partition-plan report (its type, its reader and the one-partition identity check) are enabled by the standard test feature",
+    },
+    AllowedFeatureGate {
+        path: "cuda/partitioned.rs",
+        predicate: r#"feature = "cuda-test-hooks""#,
+        count: 1,
+        purpose: "P18 stage 2b's device frame-packing probe: the partitioned module's export kernel run on synthetic shadow rings, for the golden-frame test",
+    },
+    AllowedFeatureGate {
+        path: "partition/run.rs",
+        predicate: r#"feature = "cuda""#,
+        count: 29,
+        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share and its restart step, and the device retry trace on the result; a build without the CUDA backend keeps stage 2a's CPU kind",
+    },
+    AllowedFeatureGate {
+        path: "partition/protocol.rs",
+        predicate: r#"feature = "cuda""#,
+        count: 2,
+        purpose: "P18 stage 2b: a device partition's capacity fault in the round protocol, and its rank in the fault order",
     },
     AllowedFeatureGate {
         path: "device_pfc.rs",

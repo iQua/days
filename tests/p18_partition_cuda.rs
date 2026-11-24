@@ -269,8 +269,40 @@ fn device_partitions_resume_a_checkpoint() {
     }
 }
 
-/// Ruling R4(a): a capacity fault in a device partition (here every channel ring starts at three
-/// records, so the device partition faults and the CPU partition does not) restarts every
+/// One transition per LP per launch: a device round needs several launches, so the relaunch path
+/// (the graph launched again unarmed) runs, and changes nothing.
+#[test]
+fn relaunched_device_rounds_change_nothing() {
+    for fixture in [FIXTURES[0], FIXTURES[1], FIXTURES[5]] {
+        let image = lower(fixture);
+        let mut scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        scalar.diagnostics = None;
+        let reference = run(&image, vec![cpu(); 2], MAPS[1], ObservationMode::Full);
+        let stepped = |device| PartitionKind::Cuda {
+            config: CudaConfig {
+                device_index: device,
+                max_transitions_per_lp_per_round: 1,
+                ..CudaConfig::default()
+            },
+        };
+        for kinds in [vec![stepped(0), cpu()], vec![stepped(0), stepped(0)]] {
+            let label = format!(
+                "{fixture} {:?}",
+                kinds.iter().map(label).collect::<Vec<_>>()
+            );
+            let run = run(&image, kinds, MAPS[1], ObservationMode::Full);
+            assert!(run.totals.relaunches > 0, "{label}: no relaunch");
+            assert_rounds_equal(&label, &reference, &run, cfg!(feature = "test"));
+            assert!(
+                result(&image, &run) == scalar,
+                "{label}: differs from Scalar"
+            );
+        }
+    }
+}
+
+/// Ruling R4(a): a capacity fault in a device partition (here every channel ring starts at one
+/// record, so the device partition faults and the CPU partition does not) restarts every
 /// partition from the window start with the fault's floor raised, and the result is unchanged.
 #[test]
 fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
@@ -281,7 +313,7 @@ fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
         let tight = |device| PartitionKind::Cuda {
             config: CudaConfig {
                 device_index: device,
-                max_channel_events_per_stream: Some(3),
+                max_channel_events_per_stream: Some(1),
                 max_capacity_retries: 1_000,
                 ..CudaConfig::default()
             },
@@ -310,11 +342,20 @@ fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
 #[test]
 fn device_partitions_report_a_single_devices_error() {
     let devices = cuda_device_count().expect("a CUDA device");
+    let mut compared = 0;
     for fixture in [FIXTURES[0], FIXTURES[1]] {
         let image = lower(fixture);
-        for arena in [
-            days_executor::CudaArena::ServiceStream,
-            days_executor::CudaArena::GeneratorStream,
+        for (arena, mode) in [
+            (
+                days_executor::CudaArena::ServiceStream,
+                ObservationMode::Summary,
+            ),
+            (
+                days_executor::CudaArena::GeneratorStream,
+                ObservationMode::Summary,
+            ),
+            (days_executor::CudaArena::Departures, ObservationMode::Full),
+            (days_executor::CudaArena::Arrivals, ObservationMode::Full),
         ] {
             let injected = |device| CudaConfig {
                 device_index: device,
@@ -322,13 +363,13 @@ fn device_partitions_report_a_single_devices_error() {
                 fault_injection: Some(arena),
                 ..CudaConfig::default()
             };
-            let single = days_executor::run_cuda_with_observations(
-                &image,
-                None,
-                injected(0),
-                ObservationMode::Summary,
-            )
-            .expect_err("the injected arena faults");
+            // An arena the fixture never uses does not fault.
+            let Err(single) =
+                days_executor::run_cuda_with_observations(&image, None, injected(0), mode)
+            else {
+                continue;
+            };
+            compared += 1;
             let mut kinds = vec![
                 vec![
                     PartitionKind::Cuda {
@@ -360,7 +401,7 @@ fn device_partitions_report_a_single_devices_error() {
                     round_records: false,
                     cross_channel_capacity: None,
                 };
-                let error = run_partitioned(&image, None, &config, ObservationMode::Summary)
+                let error = run_partitioned(&image, None, &config, mode)
                     .expect_err("the injected arena faults");
                 assert_eq!(
                     error,
@@ -371,6 +412,7 @@ fn device_partitions_report_a_single_devices_error() {
             }
         }
     }
+    assert!(compared >= 4, "only {compared} injected arenas faulted");
 }
 
 /// The device's export packs stage 2a's golden frame word for word from shadow rings holding its
