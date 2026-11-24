@@ -85,8 +85,9 @@ pub use cuda::{
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
 pub use cuda::{
-    mechanism_plane_words_cuda_for_testing, pfc_state_scans_cuda_plan_for_testing,
-    size_cuda_plan_for_testing,
+    CudaPartitionPlanReport, cuda_partition_plan_report_for_testing,
+    cuda_single_partition_plan_is_whole_for_testing, mechanism_plane_words_cuda_for_testing,
+    pfc_state_scans_cuda_plan_for_testing, size_cuda_plan_for_testing,
 };
 pub use dcqcn::{
     DCQCN_ALPHA_ONE, DcqcnAdvance, DcqcnArithmeticError, DcqcnController, DcqcnControllerConfig,

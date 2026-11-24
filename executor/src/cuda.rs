@@ -1948,6 +1948,131 @@ pub fn size_cuda_plan_for_testing(
     .map_err(|error| CudaError::Validation(error.to_string()))
 }
 
+/// P18 stage 2b: one plan's arena capacities and seeded records, per LP and per stream (tests
+/// only). `partition` names the partition of `map` whose plan is read; `None` reads the whole
+/// image's plan.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CudaPartitionPlanReport {
+    pub fel_capacity: Vec<u64>,
+    /// Records seeded into each LP's FEL (the image's initial events).
+    pub fel_seeded: Vec<u64>,
+    pub queue_capacity: Vec<u64>,
+    /// Packets seeded into each LP's queue, and whether its in-service record was seeded.
+    pub queue_seeded: Vec<u64>,
+    pub in_service_seeded: Vec<bool>,
+    pub observation_capacity: Vec<u64>,
+    /// Per stream id: the channels, then one service stream per LP, then one generator stream per
+    /// flow.
+    pub stream_capacity: Vec<u64>,
+    pub service_stream_base: usize,
+    pub generator_stream_base: usize,
+    /// The streams each LP owns (its stream list's length).
+    pub lp_streams: Vec<u64>,
+    /// The outbound channel entries of each LP.
+    pub outbound_channels: Vec<u64>,
+    pub device_bytes: usize,
+}
+
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn cuda_partition_plan_report_for_testing(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+    partition: Option<(&crate::partition::PartitionMap, usize)>,
+) -> Result<CudaPartitionPlanReport, CudaError> {
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    validate_config(config)?;
+    let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+    let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+    let plan = match partition {
+        None => CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?,
+        Some((map, partition)) => CudaPlan::new_partitioned(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            &mut channel_floors,
+            &mut tcp_floors,
+            PlanOwnership::new(map, partition),
+        )?,
+    };
+    let nodes = image.nodes.len();
+    let layout = plan.stream_layout;
+    let in_service_seeded = (0..nodes)
+        .map(|lp| {
+            plan.in_service[lp * EVENT_WORDS..(lp + 1) * EVENT_WORDS]
+                .iter()
+                .any(|word| *word != 0)
+        })
+        .collect();
+    Ok(CudaPartitionPlanReport {
+        fel_capacity: (0..nodes)
+            .map(|lp| plan.fel_meta[lp * ARENA_META_WORDS + 1])
+            .collect(),
+        fel_seeded: (0..nodes)
+            .map(|lp| plan.fel_meta[lp * ARENA_META_WORDS + 3])
+            .collect(),
+        queue_capacity: (0..nodes)
+            .map(|lp| plan.queue_meta[lp * QUEUE_META_WORDS + 1])
+            .collect(),
+        queue_seeded: (0..nodes)
+            .map(|lp| plan.queue_meta[lp * QUEUE_META_WORDS + 3])
+            .collect(),
+        in_service_seeded,
+        observation_capacity: (0..nodes)
+            .map(|lp| plan.observation_meta[lp * OBSERVATION_META_WORDS + 1])
+            .collect(),
+        stream_capacity: (0..layout.stream_count)
+            .map(|stream| plan.stream_state[stream * ARENA_META_WORDS + 1])
+            .collect(),
+        service_stream_base: layout.service_stream_base,
+        generator_stream_base: layout.generator_stream_base,
+        lp_streams: (0..nodes)
+            .map(|lp| {
+                plan.stream_state[layout.lp_stream_meta_offset + lp * LP_STREAM_META_WORDS + 1]
+            })
+            .collect(),
+        outbound_channels: (0..nodes)
+            .map(|lp| plan.stream_state[layout.outbound_meta_offset + lp * OUTBOUND_META_WORDS + 1])
+            .collect(),
+        device_bytes: plan.device_bytes(),
+    })
+}
+
+/// P18 stage 2b: whether the plan of the one partition of a single-partition map is the whole
+/// image's plan, word for word (tests only): ownership of every LP changes nothing.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn cuda_single_partition_plan_is_whole_for_testing(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+) -> Result<bool, CudaError> {
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    validate_config(config)?;
+    let whole = CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?;
+    let map = crate::partition::PartitionMap::single(image.nodes.len());
+    let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+    let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+    let single = CudaPlan::new_partitioned(
+        image,
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        &mut channel_floors,
+        &mut tcp_floors,
+        PlanOwnership::new(&map, 0),
+    )?;
+    Ok(single == whole)
+}
+
 fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
     if config.attempts_per_graph_wave == 0 {
         return Err(CudaError::Validation(
@@ -2174,6 +2299,37 @@ struct StreamLayout {
     staging_channel_offset: usize,
     channel_target_offset: usize,
     round_scratch_offset: usize,
+}
+
+/// P18 stage 2b (ruling R1(a)): the LPs one partition's plan owns.
+///
+/// Every id stays global: per-flow rows (`generators`, `flows`, `routes`, `tcp_state`) and per-LP
+/// and per-stream metadata stay full-size at their global indices. Only the offset-addressed
+/// arenas follow ownership: FEL and queue headroom, observation logs, the LP stream lists, the
+/// service streams of owned LPs, the generator streams of owned sources and the rings of owned
+/// consumers; image state is seeded only into owned LPs. A channel whose consumer is foreign keeps
+/// a ring exactly when its producer is owned: that ring is the channel's shadow ring, which the
+/// producer writes (`append_remote` and its outbound entry are unchanged) and the export packs.
+/// A foreign LP has no stream list, so no kernel finds an event for it.
+#[derive(Clone, Copy)]
+pub(crate) struct PlanOwnership<'map> {
+    map: &'map crate::partition::PartitionMap,
+    partition: usize,
+}
+
+impl<'map> PlanOwnership<'map> {
+    pub(crate) fn new(map: &'map crate::partition::PartitionMap, partition: usize) -> Self {
+        Self { map, partition }
+    }
+
+    fn owns(self, slot: usize) -> bool {
+        self.map.owner(slot) == self.partition
+    }
+}
+
+/// Whether a plan built with `ownership` owns LP `slot`: every LP without one.
+fn plan_owns(ownership: Option<PlanOwnership<'_>>, slot: usize) -> bool {
+    ownership.is_none_or(|ownership| ownership.owns(slot))
 }
 
 struct PreparedStreams {
@@ -2409,6 +2565,29 @@ impl CudaPlan {
             PlannerCapacityMode::Precomputed,
             channel_capacity_floors,
             tcp_capacity_floors,
+            None,
+        )
+    }
+
+    /// P18 stage 2b: the plan of one partition, `ownership` (ruling R1(a)).
+    pub(crate) fn new_partitioned(
+        image: &SimulationImage,
+        exclusive_horizon_ns: Option<u64>,
+        config: CudaConfig,
+        observation_mode: ObservationMode,
+        channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
+        tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
+        ownership: PlanOwnership<'_>,
+    ) -> Result<Self, CudaError> {
+        Self::new_with_capacity_mode_and_tcp_floors(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            PlannerCapacityMode::Precomputed,
+            channel_capacity_floors,
+            tcp_capacity_floors,
+            Some(ownership),
         )
     }
 
@@ -2430,9 +2609,11 @@ impl CudaPlan {
             capacity_mode,
             &mut channel_capacity_floors,
             &mut tcp_capacity_floors,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // The one planner, with every capacity input.
     fn new_with_capacity_mode_and_tcp_floors(
         image: &SimulationImage,
         exclusive_horizon_ns: Option<u64>,
@@ -2441,7 +2622,9 @@ impl CudaPlan {
         capacity_mode: PlannerCapacityMode,
         channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
+        ownership: Option<PlanOwnership<'_>>,
     ) -> Result<Self, CudaError> {
+        let _ = ownership;
         let node_count = image.nodes.len();
         // Whether the image carries PFC state, decided by one walk of the switch LPs. Without it the
         // PFC region, the PFC frame bound and the PFC control lanes are all empty, and the plan skips
