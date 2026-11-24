@@ -50,17 +50,42 @@ fn sender_rows(result: &RunResult) -> Vec<RoceSenderRecord> {
         .collect()
 }
 
-/// Each window-blocked tick with the pair's next sender row: the transition that ends the park.
-fn window_park_ends(rows: &[RoceSenderRecord]) -> Vec<(RoceSenderRecord, RoceSenderRecord)> {
+/// If `row` begins a window park (either a window-blocked tick or a closing send under the P18
+/// f2park floor rule), returns its floor instant.
+fn window_park_floor(row: &RoceSenderRecord) -> Option<u64> {
+    if row.window_blocked {
+        Some(row.key.time_ns)
+    } else if row.kind == RoceSenderKind::Tick
+        && row.emitted.is_some()
+        && row.after.pacer == RocePacerState::Parked
+        && row.after.next_psn < row.total_bytes
+    {
+        Some(row.key.time_ns + row.pacing_interval_ns)
+    } else {
+        None
+    }
+}
+
+/// Each window park (its floor and starting row) paired with the transition that ends the park
+/// (leaves `Parked` or finishes; stale and still-bound early feedback keep the park).
+fn window_park_ends(rows: &[RoceSenderRecord]) -> Vec<(u64, RoceSenderRecord, RoceSenderRecord)> {
     let mut by_flow = BTreeMap::<FlowId, Vec<RoceSenderRecord>>::new();
     for row in rows {
         by_flow.entry(row.flow).or_default().push(*row);
     }
     let mut ends = Vec::new();
     for rows in by_flow.values() {
-        for pair in rows.windows(2) {
-            if pair[0].window_blocked {
-                ends.push((pair[0], pair[1]));
+        let mut active: Option<(u64, RoceSenderRecord)> = None;
+        for row in rows {
+            if let Some(floor) = window_park_floor(row) {
+                active = Some((floor, *row));
+            } else if let Some((floor, park)) = active {
+                if row.after.pacer != RocePacerState::Parked
+                    || row.after.status == days_executor::GeneratorStatus::Finished
+                {
+                    ends.push((floor, park, *row));
+                    active = None;
+                }
             }
         }
     }
@@ -87,8 +112,8 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
     let image = lower(relative);
     let result = run_full(&image);
     let rows = sender_rows(&result);
-    let mut restarted = 0;
-    for (park, end) in window_park_ends(&rows) {
+    let mut f2_restarted = 0;
+    for (floor, park, end) in window_park_ends(&rows) {
         let feedback = matches!(end.kind, RoceSenderKind::Ack | RoceSenderKind::Nack);
         let moved = end.after.snd_una > end.before.snd_una
             || (end.kind == RoceSenderKind::Nack && end.after.next_psn < end.before.next_psn);
@@ -96,29 +121,47 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
             continue;
         }
         let now = end.key.time_ns;
-        assert_eq!(
-            end.after.next_tick_ns,
-            Some(now),
-            "{relative}: the {:?} at {now} reopening the window of the pacer parked at {} \
-             restarts it at its own instant (F2)",
-            end.kind,
-            park.key.time_ns
-        );
-        let tick = next_tick(&rows, &end).expect("the restarted tick runs");
-        assert_eq!(tick.key.time_ns, now, "{relative}: {tick:?}");
-        assert!(tick.key > end.key, "the tick runs after the feedback");
-        assert_eq!(tick.before.next_tick_ns, Some(now));
-        // The grid is re-anchored there: the tick after it lies one interval later.
-        if tick.after.pacer == RocePacerState::Armed {
+        if now > floor {
             assert_eq!(
-                tick.after.next_tick_ns,
-                Some(now + tick.pacing_interval_ns),
-                "{relative}: {tick:?}"
+                end.after.next_tick_ns,
+                Some(now),
+                "{relative}: the {:?} at {now} (> floor {floor}) reopening the window of the \
+                 pacer parked at {} restarts it at its own instant (F2)",
+                end.kind,
+                park.key.time_ns
             );
+            assert_eq!(end.after.grid_anchor_ns, now, "{relative}: {end:?}");
+            let tick = next_tick(&rows, &end).expect("the restarted tick runs");
+            assert_eq!(tick.key.time_ns, now, "{relative}: {tick:?}");
+            assert!(tick.key > end.key, "the tick runs after the feedback");
+            assert_eq!(tick.before.next_tick_ns, Some(now));
+            // The grid is re-anchored there: the tick after it lies one interval later.
+            if tick.after.pacer == RocePacerState::Armed {
+                assert_eq!(
+                    tick.after.next_tick_ns,
+                    Some(now + tick.pacing_interval_ns),
+                    "{relative}: {tick:?}"
+                );
+            }
+            f2_restarted += 1;
+        } else {
+            // P18 f2park floor rule: feedback at or before the floor re-arms at the floor on the
+            // old grid without re-anchoring.
+            assert_eq!(
+                end.after.next_tick_ns,
+                Some(floor),
+                "{relative}: the {:?} at {now} (<= floor {floor}) re-arms at the floor",
+                end.kind
+            );
+            assert_eq!(
+                end.after.grid_anchor_ns, end.before.grid_anchor_ns,
+                "{relative}: {end:?}"
+            );
+            let tick = next_tick(&rows, &end).expect("the re-armed tick runs");
+            assert_eq!(tick.key.time_ns, floor, "{relative}: {tick:?}");
         }
-        restarted += 1;
     }
-    restarted
+    f2_restarted
 }
 
 #[test]
@@ -170,32 +213,46 @@ fn a_timeout_restarts_a_window_parked_pacer_on_its_old_grid() {
         .collect::<BTreeMap<_, _>>();
     let mut timeouts = 0;
     let mut feedback = 0;
-    for (index, row) in rows.iter().enumerate() {
-        let parked_by_window = rows[..index]
-            .iter()
-            .rev()
-            .find(|earlier| earlier.flow == row.flow)
-            .is_some_and(|earlier| earlier.window_blocked);
+    let mut parked_floor = BTreeMap::<FlowId, u64>::new();
+    for row in &rows {
         let anchor = anchors[&row.flow];
-        if parked_by_window && row.after.pacer == RocePacerState::Armed {
-            match row.kind {
-                RoceSenderKind::Timeout => {
-                    assert_eq!(
-                        row.after.next_tick_ns,
-                        Some(grid_point_after(
-                            anchor,
-                            row.pacing_interval_ns,
-                            row.key.time_ns
-                        )),
-                        "{row:?}"
-                    );
-                    timeouts += 1;
+        if let Some(floor) = window_park_floor(row) {
+            parked_floor.insert(row.flow, floor);
+            continue;
+        }
+        if let Some(&floor) = parked_floor.get(&row.flow) {
+            if row.after.pacer == RocePacerState::Armed {
+                match row.kind {
+                    RoceSenderKind::Timeout => {
+                        assert_eq!(
+                            row.after.next_tick_ns,
+                            Some(grid_point_after(
+                                anchor,
+                                row.pacing_interval_ns,
+                                row.key.time_ns
+                            )),
+                            "{row:?}"
+                        );
+                        assert_eq!(row.after.grid_anchor_ns, anchor, "{row:?}");
+                        timeouts += 1;
+                    }
+                    RoceSenderKind::Ack | RoceSenderKind::Nack => {
+                        if row.key.time_ns > floor {
+                            *anchors.get_mut(&row.flow).unwrap() = row.key.time_ns;
+                            assert_eq!(row.after.grid_anchor_ns, row.key.time_ns, "{row:?}");
+                        } else {
+                            assert_eq!(row.after.next_tick_ns, Some(floor), "{row:?}");
+                            assert_eq!(row.after.grid_anchor_ns, anchor, "{row:?}");
+                        }
+                        feedback += 1;
+                    }
+                    _ => {}
                 }
-                RoceSenderKind::Ack | RoceSenderKind::Nack => {
-                    *anchors.get_mut(&row.flow).unwrap() = row.key.time_ns;
-                    feedback += 1;
-                }
-                _ => {}
+            }
+            if row.after.pacer != RocePacerState::Parked
+                || row.after.status == days_executor::GeneratorStatus::Finished
+            {
+                parked_floor.remove(&row.flow);
             }
         }
     }
@@ -224,14 +281,15 @@ fn a_checkpoint_after_a_reanchored_restart_resumes_exactly() {
         let image = lower(relative);
         let full = run_full(&image);
         let rows = sender_rows(&full);
-        let (_, end) = window_park_ends(&rows)
+        let (_, _, end) = window_park_ends(&rows)
             .into_iter()
-            .filter(|(_, end)| {
+            .filter(|(floor, _, end)| {
                 matches!(end.kind, RoceSenderKind::Ack | RoceSenderKind::Nack)
                     && end.after.pacer == RocePacerState::Armed
+                    && end.key.time_ns > *floor
             })
-            .min_by_key(|(_, end)| end.key)
-            .expect("a feedback restart");
+            .min_by_key(|(_, _, end)| end.key)
+            .expect("an F2 feedback restart");
         // Between the restart and its tick nothing else runs at the pair; the checkpoint lands
         // after both, one nanosecond past the restart instant.
         let horizon = end.key.time_ns + 1;

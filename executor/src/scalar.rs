@@ -4714,7 +4714,21 @@ impl<'image> TransitionState<'image> {
                     .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
                 generator.next_emission.departure_time_ns = next;
                 if next <= stop_time_ns {
-                    roce.pacer_armed = true;
+                    // P18 f2park (floor rule, design §2.4 clauses 1, 3 and 4): a closing send
+                    // parks at the send with `next` kept in `departure_time_ns` as the floor,
+                    // unless a variable window's controller has a rate-changing instant due by
+                    // the floor (clause 3, ruling 2a) or the pair's armed retransmission deadline
+                    // equals the floor (clause 4, ruling 4, whether pre-existing or armed here).
+                    if emission.is_some()
+                        && roce.window_bytes != 0
+                        && crate::roce::window_bound(&roce)
+                        && !(roce.variable_window && roce.controller.due_ns() <= next)
+                        && !(roce.rto_ns != 0 && roce.rto_deadline_ns == next)
+                    {
+                        roce.window_parked = true;
+                    } else {
+                        roce.pacer_armed = true;
+                    }
                     GeneratorStatus::Blocked
                 } else {
                     GeneratorStatus::Stopped
@@ -4922,6 +4936,23 @@ impl<'image> TransitionState<'image> {
                 advance.alpha_ticks += fed.alpha_ticks;
                 advance.increase_fires += fed.increase_fires;
                 advance.decrease_cuts += fed.decrease_cuts;
+                // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by
+                // the floor of a variable-window pair still parked at or before its floor; re-arm
+                // the tick at the floor so the tick materializes and re-evaluates the window.
+                if roce.window_parked
+                    && roce.variable_window
+                    && now <= generator.next_emission.departure_time_ns
+                    && roce.controller.due_ns() <= generator.next_emission.departure_time_ns
+                {
+                    let floor = generator.next_emission.departure_time_ns;
+                    roce.window_parked = false;
+                    if floor <= stop_time_ns {
+                        roce.pacer_armed = true;
+                        tick_ns = Some(floor);
+                    } else {
+                        generator.next_emission.status = GeneratorStatus::Stopped;
+                    }
+                }
             }
             let dcqcn_transition = (full && (feedback || froze || advance.applied_rate_change()))
                 .then(|| {
@@ -7811,9 +7842,12 @@ pub fn take_control_insert_scans_for_testing() -> ControlInsertScans {
 
 /// Restarts a parked pacer that has packets to send again, on its next grid point after `now_ns`
 /// (ruling D3), or, when `feedback` (an ACK or NACK that moved `snd_una`) finds it parked by the
-/// window, at `now_ns` on a grid re-anchored there (P18 window-throttle design F2: ACK-clocked).
-/// Returns the tick to emit, or `None` when the pacer stays as it is; a restart beyond the stop
-/// time leaves it `Stopped` there.
+/// window, by the floor rule (P18 f2park, design §2.4): at or before the floor kept in
+/// `departure_time_ns`, stay parked while the window still binds (unless a variable window's
+/// controller has a rate-changing instant due by the floor) and otherwise re-arm at the floor on
+/// the existing grid; strictly after the floor, restart at `now_ns` on a grid re-anchored there
+/// (F2: ACK-clocked). Returns the tick to emit, or `None` when the pacer stays as it is; a restart
+/// beyond the stop time leaves it `Stopped` there.
 fn restart_roce_pacer(
     generator: &mut crate::FlowGeneratorState,
     roce: &mut crate::RoceGenerator,
@@ -7821,8 +7855,8 @@ fn restart_roce_pacer(
     stop_time_ns: u64,
     feedback: bool,
 ) -> Result<Option<u64>, ExecutionError> {
-    // Every restart attempt ends a window park (ruling D7): it runs only for an ACK or NACK that
-    // moves `snd_una` and for a timeout, whatever it then finds.
+    // Every restart attempt ends a window park (ruling D7), except feedback at or before the floor
+    // that finds the window still bound with no due variable-window rate change.
     let window_parked = std::mem::replace(&mut roce.window_parked, false);
     if roce.pacer_armed
         || roce.next_psn >= roce.pacer.total_bytes
@@ -7830,11 +7864,28 @@ fn restart_roce_pacer(
     {
         return Ok(None);
     }
+    if feedback && window_parked {
+        let floor = generator.next_emission.departure_time_ns;
+        if now_ns <= floor {
+            if crate::roce::window_bound(roce)
+                && !(roce.variable_window && roce.controller.due_ns() <= floor)
+            {
+                roce.window_parked = true;
+                return Ok(None);
+            }
+            if floor <= stop_time_ns {
+                roce.pacer_armed = true;
+                return Ok(Some(floor));
+            }
+            generator.next_emission.status = GeneratorStatus::Stopped;
+            return Ok(None);
+        }
+    }
     let time_ns = if feedback && window_parked {
         // F2: the tick runs at the feedback's instant, after it (a pacing timer is phase 1), and
-        // credits one interval as every tick does. The window-blocked tick that parked the pacer
-        // credited nothing and lay at least one interval after the last crediting tick, so
-        // crediting ticks stay at least one interval apart.
+        // credits one interval as every tick does. The floor (a window-blocked tick or a closing
+        // send's would-be next tick) lay at least one interval after the last crediting tick, and
+        // `now_ns > floor`, so crediting ticks stay at least one interval apart.
         roce.pacer.first_pacing_time_ns = now_ns;
         now_ns
     } else {

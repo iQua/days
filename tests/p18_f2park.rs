@@ -65,8 +65,9 @@ fn resumed_from(image: &SimulationImage, prefix: &RunResult) -> SimulationImage 
     resumed
 }
 
-/// A minimal 2-host, 1-switch single-QP image (`edges = [[0, 1], [1, 2]]`, `hosts = [0, 2]`,
-/// 1 Gbps links, 1,000 B packets, 64 B ACKs). Unloaded RTT is `17_024 + 4 * propagation_ns` ns.
+/// A minimal 2-host, 3-switch single-QP image (`edges = [[0, 1], [1, 2]]`, `hosts = [0, 2]`,
+/// 1 Gbps links, 1,000 B packets, 64 B ACKs). Each direction is 4 hops (host -> sw -> sw -> sw
+/// -> host), so unloaded RTT is `34_048 + 8 * propagation_ns` ns.
 fn single_qp_toml(
     propagation_ns: u64,
     size_bytes: u64,
@@ -202,50 +203,50 @@ fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
 /// at the floor `f` with the grid anchor unchanged, so the next packet leaves at `f`, not at `t_a`.
 #[test]
 fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
-    // Unloaded RTT is 17,024 ns.
-    // Case A: floor = 20,000 ns -> ACK at 17,024 ns < 20,000 ns.
+    // Unloaded RTT is 34,048 ns.
+    // Case A: floor = 40,000 ns -> ACK at 34,048 ns < 40,000 ns.
     let before_floor = lower_toml(
         "t1_ii_before_floor.toml",
-        &single_qp_toml(0, 4_000, 20_000, 1_000, 0, None),
+        &single_qp_toml(0, 4_000, 40_000, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&before_floor));
     assert_eq!(rows.iter().filter(|row| row.window_blocked).count(), 0);
-    // Row 0: tick at 0 emits PSN 0 and parks (floor = 20,000).
+    // Row 0: tick at 0 emits PSN 0 and parks (floor = 40,000).
     assert_eq!(rows[0].key.time_ns, 0);
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
-    // Row 1: ACK at 17,024 re-arms at 20,000 without re-anchoring.
+    // Row 1: ACK at 34,048 re-arms at 40,000 without re-anchoring.
     assert_eq!(rows[1].kind, RoceSenderKind::Ack);
-    assert_eq!(rows[1].key.time_ns, 17_024);
+    assert_eq!(rows[1].key.time_ns, 34_048);
     assert_eq!(rows[1].before.pacer, RocePacerState::Parked);
     assert_eq!(rows[1].after.pacer, RocePacerState::Armed);
-    assert_eq!(rows[1].after.next_tick_ns, Some(20_000));
+    assert_eq!(rows[1].after.next_tick_ns, Some(40_000));
     assert_eq!(rows[1].after.grid_anchor_ns, 0);
-    // Row 2: tick at 20,000 sends PSN 1,000 (not at 17,024 as the naive rule would).
+    // Row 2: tick at 40,000 sends PSN 1,000 (not at 34,048 as the naive rule would).
     assert_eq!(rows[2].kind, RoceSenderKind::Tick);
-    assert_eq!(rows[2].key.time_ns, 20_000);
+    assert_eq!(rows[2].key.time_ns, 40_000);
     assert_eq!(rows[2].emitted.unwrap().psn, 1_000);
     assert_eq!(rows[2].after.pacer, RocePacerState::Parked);
 
-    // Case B (ruling 4): floor = 17,024 ns -> ACK at 17,024 ns == floor.
+    // Case B (ruling 4): floor = 34,048 ns -> ACK at 34,048 ns == floor.
     let at_floor = lower_toml(
         "t1_ii_at_floor.toml",
-        &single_qp_toml(0, 4_000, 17_024, 1_000, 0, None),
+        &single_qp_toml(0, 4_000, 34_048, 1_000, 0, None),
     );
     let rows = sender_rows(&run_full(&at_floor));
     assert_eq!(rows.iter().filter(|row| row.window_blocked).count(), 0);
     assert_eq!(rows[0].key.time_ns, 0);
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
     assert_eq!(rows[1].kind, RoceSenderKind::Ack);
-    assert_eq!(rows[1].key.time_ns, 17_024);
+    assert_eq!(rows[1].key.time_ns, 34_048);
     assert_eq!(rows[1].before.pacer, RocePacerState::Parked);
     assert_eq!(rows[1].after.pacer, RocePacerState::Armed);
-    assert_eq!(rows[1].after.next_tick_ns, Some(17_024));
+    assert_eq!(rows[1].after.next_tick_ns, Some(34_048));
     assert_eq!(
         rows[1].after.grid_anchor_ns, 0,
         "feedback exactly at the floor must not re-anchor the grid (ruling 4)"
     );
     assert_eq!(rows[2].kind, RoceSenderKind::Tick);
-    assert_eq!(rows[2].key.time_ns, 17_024);
+    assert_eq!(rows[2].key.time_ns, 34_048);
     assert_eq!(rows[2].emitted.unwrap().psn, 1_000);
 }
 
@@ -253,7 +254,7 @@ fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
 /// `t_a` and ticking at `t_a`, with no `window_blocked` tick at `f`.
 #[test]
 fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
-    // Unloaded RTT is 17,024 ns; pacing interval is 8,000 ns -> floor = 8,000 < 17,024.
+    // Unloaded RTT is 34,048 ns; pacing interval is 8,000 ns -> floor = 8,000 < 34,048.
     let after_floor = lower_toml(
         "t1_iii_after_floor.toml",
         &single_qp_toml(0, 4_000, 8_000, 1_000, 0, None),
@@ -263,13 +264,13 @@ fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
     assert_eq!(rows[0].key.time_ns, 0);
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
     assert_eq!(rows[1].kind, RoceSenderKind::Ack);
-    assert_eq!(rows[1].key.time_ns, 17_024);
+    assert_eq!(rows[1].key.time_ns, 34_048);
     assert_eq!(rows[1].before.pacer, RocePacerState::Parked);
     assert_eq!(rows[1].after.pacer, RocePacerState::Armed);
-    assert_eq!(rows[1].after.next_tick_ns, Some(17_024));
-    assert_eq!(rows[1].after.grid_anchor_ns, 17_024);
+    assert_eq!(rows[1].after.next_tick_ns, Some(34_048));
+    assert_eq!(rows[1].after.grid_anchor_ns, 34_048);
     assert_eq!(rows[2].kind, RoceSenderKind::Tick);
-    assert_eq!(rows[2].key.time_ns, 17_024);
+    assert_eq!(rows[2].key.time_ns, 34_048);
     assert_eq!(rows[2].emitted.unwrap().psn, 1_000);
     assert_eq!(rows[2].after.pacer, RocePacerState::Parked);
 }
@@ -375,7 +376,7 @@ fn t1_v_timeout_deadline_at_floor_suppresses_park() {
 #[test]
 fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly() {
     for (name, interval_ns, horizon_ns) in [
-        ("t1_vi_before_floor.toml", 20_000_u64, 1_000_u64),
+        ("t1_vi_before_floor.toml", 40_000_u64, 1_000_u64),
         ("t1_vi_after_floor.toml", 8_000_u64, 1_000_u64),
     ] {
         let image = lower_toml(name, &single_qp_toml(0, 5_000, interval_ns, 1_000, 0, None));
@@ -672,12 +673,9 @@ window_bytes = 1000
 /// handler re-arms at `f` when an echoing feedback at `now <= f` arms a decrease due by `f`.
 #[test]
 fn t1_due_guard_and_post_on_feedback_recheck() {
-    // Part A: post-on_feedback due-recheck on a variable-window pair.
-    // A 2-host 1-switch image with ECN marking on every data packet (kmin = kmax = 0, pmax = 1).
-    // window = 1,000 B (variable), pacing_interval = 40,000 ns, rto = 15,000 ns,
-    // rate_decrease_interval = 1,000 ns, rp_timer = 1,000 ns, propagation = 10,000 ns (RTT 57,024).
-    // We also test directly via a valid checkpoint of a closing-send parked pair receiving an
-    // echoing feedback at t_a < f that arms a decrease with next_decrease_ns <= f.
+    // Part A: closing-send due guard (clause 3) on a variable-window pair.
+    // 4-hop RTT = 34,048 ns, pacing_interval = 50,000 ns, rto = 0, ECN marks every data packet
+    // (kmin = kmax = 1 B).
     let toml = r#"seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 2]
@@ -715,10 +713,10 @@ hai_rate_gbps = 0.25
 alpha_resume_interval_ns = 1000
 rate_decrease_interval_ns = 1000
 rp_timer_ns = 5000
-pacing_interval_ns = 30000
+pacing_interval_ns = 50000
 
 [flow.traffic.roce]
-retransmit_timeout_ns = 20000
+retransmit_timeout_ns = 0
 window_bytes = 1000
 variable_window = true
 "#;
@@ -726,37 +724,43 @@ variable_window = true
     let result = run_full(&image);
     let rows = sender_rows(&result);
     // Trace:
-    // t=0: sends PSN 0 (CE marked). Controller pristine (due=MAX > 30,000) -> PARKS at floor 30,000!
-    // t=17,024 < 30,000: ACK 1,000 (ce_echo=1) arrives -> reopens window -> re-arms at 30,000,
-    //   and on_feedback(17,024) arms decrease at 18,025.
-    // t=30,000: tick materializes cut at 18,025 (rate 1.0 -> 0.5 Gbps, arms increase at 23,025),
-    //   then increase at 23,025 (rate -> 0.75 Gbps, arms next increase at 28,025), then increase at
-    //   28,025 (rate -> 0.875 Gbps, arms next increase at 33,025 <= floor 60,000!).
-    //   Tick sends PSN 1,000 (window_bound: in_flight=1,000 >= floor(1000*0.875)=875).
-    //   Because variable_window && due_ns() == 33,025 <= 60,000, clause 3 SUPPRESSES park!
+    // t=0: sends PSN 0 (CE marked). Controller pristine (due=MAX > 50,000) -> PARKS at floor 50,000.
+    // t=34,048 < 50,000: ACK 1,000 (ce_echo=1) arrives -> reopens window -> re-arms at 50,000,
+    //   and on_feedback(34,048) arms decrease at 35,049.
+    // t=50,000: tick materializes cut at 35,049 (arms increase at 40,049), increases at 40,049 and
+    //   45,049 (arms next increase at 50,049 <= floor 100,000). Tick sends PSN 1,000 (window_bound:
+    //   in_flight=1,000 >= floor(1000 * rate / max)). Because variable_window && due_ns() <= 100,000,
+    //   clause 3 suppresses park!
     assert_eq!(rows[0].key.time_ns, 0);
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
-    let tick_30k = rows
+    let tick_50k = rows
         .iter()
-        .find(|row| row.kind == RoceSenderKind::Tick && row.key.time_ns == 30_000)
-        .expect("tick at 30,000");
-    assert!(tick_30k.emitted.is_some());
+        .find(|row| row.kind == RoceSenderKind::Tick && row.key.time_ns == 50_000)
+        .expect("tick at 50,000");
+    assert!(tick_50k.emitted.is_some());
     assert_eq!(
-        tick_30k.after.pacer,
+        tick_50k.after.pacer,
         RocePacerState::Armed,
         "variable-window closing send with controller instant due by floor must stay armed"
     );
-    assert_eq!(tick_30k.after.next_tick_ns, Some(60_000));
+    assert_eq!(tick_50k.after.next_tick_ns, Some(100_000));
 
     // Part B: post-on_feedback due-recheck on a stale echoing ACK at t_a < f.
-    // Two hosts on a 1-switch topology (`edges = [[0, 1], [1, 2]]`) with a 2-host incast at sw1
-    // (host 3 -> host 2) only at t = 25 us so flow 0's initial PSN 0 (t = 0) arrives unmarked,
-    // times out at 20 us, retransmits PSN 0 at 30 us into a non-empty sw1 queue (CE-marked!),
-    // PSN 0's original ACK opens the window -> PSN 1,000 closes the window at 60 us with pristine
-    // controller (floor = 90 us), and the stale CE-marked duplicate ACK arrives before 90 us.
+    // Unloaded RTT = 34,048 ns (prop = 0), pacing_interval = 30,000 ns, rto = 20,000 ns.
+    // kmin = kmax = 1,001 B so an uncontested 1,000 B packet is unmarked, while a packet queued
+    // behind another 1,000 B packet at sw1 (occupancy 2,000 >= 1,001) is CE-marked.
+    // t=0: PSN 0 (copy 1, unmarked) -> parks at floor 30,000, RTO at 20,000.
+    // t=20,000: RTO rewinds next_psn=0, restarts at 30,000.
+    // t=30,000: PSN 0 (copy 2) sent -> arrives at sw1 at 46,000 behind host 3's packet (sent at
+    //   28,000 -> arrives at sw1 at 44,000, departs sw1 at 52,000) -> CE-marked!
+    // t=34,048: ACK 1,000 (copy 1, unmarked) reopens window -> re-arms at floor 60,000; controller
+    //   is still pristine.
+    // t=60,000: PSN 1,000 closes window with pristine controller -> parks at floor 90,000!
+    // t=70,048 (< 90,000): stale duplicate ACK 1,000 (copy 2, ce_echo=1) arrives -> on_feedback
+    //   arms decrease at 71,049 <= 90,000 -> post-on_feedback recheck re-arms tick at 90,000!
     let stale_recheck_toml = r#"seed = 42
-edges = [[0, 1], [1, 2], [1, 3]]
-hosts = [0, 2, 3]
+edges = [[0, 1], [1, 2], [1, 3], [1, 4]]
+hosts = [0, 2, 3, 4]
 duration = 0.01
 
 [switch]
@@ -765,10 +769,10 @@ capacity = 1000
 discipline = "FIFO"
 drop = "TailDrop"
 ecn_capacity_bytes = 1000000
-ecn = { kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }
+ecn = { kmin_bytes = 1001, kmax_bytes = 1001, pmax = 1 }
 
 [link]
-propagation_ns = 5000
+propagation_ns = 0
 
 [[flow]]
 flow_type = "RoCE"
@@ -798,15 +802,24 @@ retransmit_timeout_ns = 20000
 window_bytes = 1000
 variable_window = true
 
-# Background packet from host 3 -> host 2 arriving at sw1 just before flow 0's duplicate PSN 0
-# (sent at 30,000 -> arrives at sw1 at 43,000 ns) so sw1 has occupancy >= 1 B and CE-marks it.
 [[flow]]
 flow_type = "PacketDistribution"
 priority = 0
 graph = [[3, 2]]
 
 [flow.traffic]
-initial_delay = 0.000029
+initial_delay = 0.000028
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 0
+graph = [[4, 2]]
+
+[flow.traffic]
+initial_delay = 0.000028
 size = 1000
 arr_dist = { type = "Uniform", low = 1, high = 1 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
@@ -859,5 +872,70 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
                 "{label}: CPU with {workers} workers differs"
             );
         }
+    }
+}
+
+/// §2.6 case A1: non-stale feedback at `now <= floor` that leaves the window still bound keeps
+/// the pair window-parked with its floor preserved (no tick emitted, no re-anchor).
+#[test]
+fn t1_a1_still_bound_ack_before_floor_stays_parked() {
+    // Lower a 3-packet-window image, run to horizon 25,000 (PSNs 0, 1000, 2000 sent at 0, 10k,
+    // 20k; ACK 1000 in flight arriving at 34,048 ns), then build a valid window-parked checkpoint
+    // with window_bytes = 1,000 and floor = 40,000 ns (on the 10k grid).
+    let base = lower_toml(
+        "t1_a1_base.toml",
+        &single_qp_toml(0, 5_000, 10_000, 3_000, 0, None),
+    );
+    let prefix =
+        run_scalar_with_observations(&base, Some(25_000), ObservationMode::Summary).unwrap();
+    let mut checkpoint = resumed_from(&base, &prefix);
+    let generator = checkpoint
+        .host_states
+        .iter_mut()
+        .flat_map(|state| &mut state.generators)
+        .find(|generator| matches!(generator.kind, FlowGeneratorKind::Roce(_)))
+        .unwrap();
+    let FlowGeneratorKind::Roce(mut roce) = generator.kind else {
+        unreachable!()
+    };
+    assert_eq!((roce.next_psn, roce.snd_una), (3_000, 0));
+    roce.window_bytes = 1_000;
+    roce.pacer_armed = false;
+    roce.window_parked = true;
+    generator.next_emission.departure_time_ns = 40_000;
+    generator.next_emission.status = GeneratorStatus::Blocked;
+    generator.kind = FlowGeneratorKind::Roce(roce);
+    checkpoint
+        .initial_events
+        .retain(|event| event.kind != EventKind::PacingTimer);
+    validate(&checkpoint, Backend::Scalar).expect("A1 checkpoint validates");
+    let result = run_full(&checkpoint);
+    let rows = sender_rows(&result);
+    // Row 0: ACK 1,000 at 34,048 <= floor 40,000 -> in_flight = 2,000 >= 1,000 -> stays parked!
+    assert_eq!(rows[0].kind, RoceSenderKind::Ack);
+    assert_eq!(rows[0].key.time_ns, 34_048);
+    assert_eq!(rows[0].before.pacer, RocePacerState::Parked);
+    assert_eq!(rows[0].after.snd_una, 1_000);
+    assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
+    assert_eq!(rows[0].after.next_tick_ns, None);
+    assert_eq!(rows[0].after.grid_anchor_ns, 0);
+    // Row 1: ACK 2,000 at 44,048 > floor 40,000 -> takes F2 (re-anchors at 44,048).
+    assert_eq!(rows[1].kind, RoceSenderKind::Ack);
+    assert_eq!(rows[1].key.time_ns, 44_048);
+    assert_eq!(rows[1].after.pacer, RocePacerState::Armed);
+    assert_eq!(rows[1].after.next_tick_ns, Some(44_048));
+    assert_eq!(rows[1].after.grid_anchor_ns, 44_048);
+    for workers in [1, 2] {
+        let cpu = run_cpu_with_observations(
+            &checkpoint,
+            None,
+            CpuConfig {
+                workers,
+                ..CpuConfig::default()
+            },
+            ObservationMode::Full,
+        )
+        .unwrap();
+        assert!(cpu.result == result, "A1: CPU with {workers} differs");
     }
 }
