@@ -2,7 +2,8 @@
 //! (`days-gpu/evidence/P17/partition/design.md` §7 stage 2), and M8: the cross-partition
 //! records per round of each map.
 //!
-//! - **b4** (committed): the window 25 to 29 ms, resumed from a CPU checkpoint at 25 ms.
+//! - **b4** (committed): the whole run (0.4 s), and the window 25 to 29 ms resumed from a CPU
+//!   checkpoint at 25 ms.
 //! - **M2s** (`DAYS_AICB_M2S` names days-gpu `evidence/P17/profile/tooling/scenarios/
 //!   m2s_tp2ep32.txt`): the window from the first compute segment's end (3,267,228 ns) to 4 ms
 //!   later, resumed from a checkpoint there.
@@ -144,6 +145,12 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 fn b4_window_partitions_equal_scalar() {
     let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
+}
+
+#[test]
+#[ignore = "P18 stage 2a release gate: b4's whole 0.4 s"]
+fn b4_full_partitions_equal_scalar() {
+    gate("b4-full", &aicb::lower("b4-simai.toml"), None);
 }
 
 #[test]

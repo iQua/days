@@ -45,9 +45,12 @@ fn lower(relative: &str) -> SimulationImage {
     compile_config(&path).unwrap_or_else(|error| panic!("{relative} must lower: {error}"))
 }
 
+/// A pool that parks at once: no result depends on the spin, and the suite's many threads do not
+/// poll on a small CI runner.
 fn cpu(workers: usize) -> CpuConfig {
     CpuConfig {
         workers,
+        spin_before_park: 0,
         ..CpuConfig::default()
     }
 }
