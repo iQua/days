@@ -58,8 +58,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "partition/run.rs",
         predicate: r#"feature = "cuda""#,
-        count: 30,
-        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share and its restart step, the device retry trace on the result and on a device error after restarts; a build without the CUDA backend keeps stage 2a's CPU kind",
+        count: 32,
+        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share, aggregation of their observed channel faults and its restart step, the device retry trace on the result and on a device error after restarts; a build without the CUDA backend keeps stage 2a's CPU kind",
     },
     AllowedFeatureGate {
         path: "partition/protocol.rs",
@@ -100,8 +100,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "device_capacity.rs",
         predicate: r#"any(test, feature = "cuda", all(feature = "metal", target_vendor = "apple"))"#,
-        count: 18,
+        count: 22,
         purpose: "shared device-arena cap, per-entity retry, and T20l warm-start replay helpers compile only for tests and device backends",
+    },
+    AllowedFeatureGate {
+        path: "device_capacity.rs",
+        predicate: r#"any(test, feature = "cuda")"#,
+        count: 1,
+        purpose: "only partitioned CUDA combines observed channel faults from peer devices",
     },
     AllowedFeatureGate {
         path: "device_event_record.rs",

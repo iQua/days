@@ -5272,7 +5272,7 @@ impl CudaBuffers {
                 let lp_state =
                     screen_plane_words(stream, self.planes[18].slice(..), "LP capacity faults")?;
                 let high_water = self.channel_high_water(direct)?;
-                for lp in lp_state.chunks_exact(LP_STATE_WORDS) {
+                for lp in lp_state.as_chunks::<LP_STATE_WORDS>().0 {
                     channel_faults.observe_lp(lp, &high_water);
                 }
             }
@@ -5848,9 +5848,12 @@ impl CudaBuffers {
                 pending_events.push(event);
             }
         }
-        for channel in 0..self.stream_layout.service_stream_base {
+        for (channel, descriptor) in image.channels[..self.stream_layout.service_stream_base]
+            .iter()
+            .enumerate()
+        {
             let base = channel_stream_plan.destination(channel);
-            let target = image.channels[channel].target.0;
+            let target = descriptor.target.0;
             for index in 0..channel_stream_plan.count(channel) {
                 let slot = base + index;
                 let offset = slot * CHANNEL_EVENT_WORDS;
@@ -5902,9 +5905,9 @@ impl CudaBuffers {
                 pending_events.push(event);
             }
         }
-        for flow in 0..flow_count {
+        for (flow, descriptor) in image.flows.iter().enumerate() {
             let base = generator_stream_plan.destination(flow);
-            let target = image.flows[flow].source.0;
+            let target = descriptor.source.0;
             for index in 0..generator_stream_plan.count(flow) {
                 let slot = base + index;
                 let offset = slot * GENERATOR_EVENT_WORDS;
