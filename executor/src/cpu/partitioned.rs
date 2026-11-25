@@ -17,6 +17,7 @@ use super::*;
 use crate::partition::codec::{decode_channel_record, encode_channel_record};
 use crate::partition::frame::{Frame, FrameBuilder};
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
+use crate::partition::run::{PartitionOutcome, PartitionRoundRecord, RunnerError};
 use crate::partition::slice::RunResultSlice;
 use crate::partition::{FrameRecord, PartitionMap};
 
@@ -34,38 +35,10 @@ pub(crate) struct CpuPartitionTask<'task> {
     pub(crate) capacity_floors: &'task BTreeMap<usize, u64>,
 }
 
-/// One partition's record of one round.
-#[derive(Clone, Debug)]
-pub(crate) struct PartitionRoundRecord {
-    pub(crate) frontier_ns: u64,
-    pub(crate) exclusive_horizon_ns: u128,
-    pub(crate) events: u64,
-    /// This partition's frames, ascending by target.
-    pub(crate) frames: Vec<FrameRecord>,
-    pub(crate) post_import_minimum_ns: Option<u64>,
-}
-
-pub(crate) struct CpuPartitionOutcome {
-    pub(crate) slice: RunResultSlice,
-    pub(crate) seeded_events: u64,
-    pub(crate) rounds: u64,
-    pub(crate) events: u128,
-    pub(crate) cross_records: u128,
-    pub(crate) records: Vec<PartitionRoundRecord>,
-}
-
 pub(crate) enum RunnerEnd {
-    Done(Box<CpuPartitionOutcome>),
+    Done(Box<PartitionOutcome>),
     /// Every partition's capacity faults of the aborted attempt.
     Capacity(Vec<CapacityFault>),
-}
-
-/// A runner's failure: its own error, or a peer's (it stopped because a peer failed).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RunnerError {
-    pub(crate) exchange: u64,
-    pub(crate) error: ExecutionError,
-    pub(crate) peer: bool,
 }
 
 /// The cross channels a partition produces: `(source LP, target LP) -> channel`, sorted.
@@ -112,11 +85,7 @@ pub(crate) fn run_cpu_partition(
     links: &mut PeerLinks,
 ) -> Result<RunnerEnd, RunnerError> {
     let me = links.partition();
-    let own = |error| RunnerError {
-        exchange: 0,
-        error,
-        peer: false,
-    };
+    let own = |error: ExecutionError| RunnerError::own(0, error.into());
     let setup = (|| {
         let (lps, seeded_events) = build_owned_lps(task.image, task.observation_mode, |slot| {
             task.map.owner(slot) == me
@@ -206,17 +175,9 @@ pub(crate) fn run_cpu_partition(
             Ok(end) => Ok(end),
             Err(Failure::Own(error)) => {
                 let error = drain_owned_worker_errors(&reply_rx, error);
-                Err(RunnerError {
-                    exchange,
-                    error,
-                    peer: false,
-                })
+                Err(RunnerError::own(exchange, error.into()))
             }
-            Err(Failure::Peer) => Err(RunnerError {
-                exchange,
-                error: ExecutionError::WorkerChannelDisconnected,
-                peer: true,
-            }),
+            Err(Failure::Peer) => Err(RunnerError::peer(exchange)),
         }
     });
     let end = match outcome {
@@ -235,13 +196,14 @@ pub(crate) fn run_cpu_partition(
             records,
         } => {
             let slice = collect_slice(task.image, lps, observation_mode, me).map_err(own)?;
-            RunnerEnd::Done(Box::new(CpuPartitionOutcome {
+            RunnerEnd::Done(Box::new(PartitionOutcome {
                 slice,
                 seeded_events,
                 rounds,
                 events,
                 cross_records,
                 records,
+                relaunches: 0,
             }))
         }
         Driven::Capacity(faults) => RunnerEnd::Capacity(faults),
@@ -598,7 +560,7 @@ impl<'image> Runner<'_, 'image> {
                 if last_of_channel {
                     if let Some(capacity) = self.capacity(channel) {
                         if run.1 > capacity {
-                            faults.push(CapacityFault {
+                            faults.push(CapacityFault::Channel {
                                 channel,
                                 records: run.1,
                             });

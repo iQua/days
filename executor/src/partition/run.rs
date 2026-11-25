@@ -6,10 +6,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::SimulationImage;
 use crate::cpu::partitioned::{
-    CpuPartitionOutcome, CpuPartitionTask, RunnerEnd, RunnerError, run_cpu_partition,
-    validate_partition_config,
+    CpuPartitionTask, RunnerEnd, run_cpu_partition, validate_partition_config,
 };
 use crate::cpu::{CpuConfig, CpuRunTotals, run_cpu_with_observations};
+#[cfg(feature = "cuda")]
+use crate::cuda::partitioned::{DeviceEnd, DeviceRetry, DeviceTask, run_device_partitions};
 use crate::partition::map::{PartitionHint, PartitionMap, PartitionPolicy};
 use crate::partition::protocol::{CapacityFault, PeerLinks};
 use crate::partition::slice::{FnvWriter, RunResultSlice, concatenate, fingerprint_slices};
@@ -17,9 +18,103 @@ use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 
 /// What runs one partition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)] // A configuration, held once per partition.
 pub enum PartitionKind {
     /// A CPU worker pool restricted to the partition's LPs: the static (unclassified) CPU pool.
     Cpu { config: CpuConfig },
+    /// A plan on the CUDA device `config.device_index` holding the partition's LPs (P18 stage 2b).
+    /// The partitions on one device are driven by one runner (design C5). Every device
+    /// partition's `config` must be equal but for the device index.
+    #[cfg(feature = "cuda")]
+    Cuda { config: crate::cuda::CudaConfig },
+}
+
+/// Why a partitioned run failed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PartitionError {
+    Execution(ExecutionError),
+    /// A device partition's error, or a capacity fault beyond its retry budget.
+    #[cfg(feature = "cuda")]
+    Cuda(crate::cuda::CudaError),
+}
+
+impl From<ExecutionError> for PartitionError {
+    fn from(error: ExecutionError) -> Self {
+        Self::Execution(error)
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl From<crate::cuda::CudaError> for PartitionError {
+    fn from(error: crate::cuda::CudaError) -> Self {
+        Self::Cuda(error)
+    }
+}
+
+impl fmt::Display for PartitionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Execution(error) => write!(formatter, "{error}"),
+            #[cfg(feature = "cuda")]
+            Self::Cuda(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PartitionError {}
+
+/// One partition's record of one round.
+#[derive(Clone, Debug)]
+pub(crate) struct PartitionRoundRecord {
+    pub(crate) frontier_ns: u64,
+    pub(crate) exclusive_horizon_ns: u128,
+    pub(crate) events: u64,
+    /// This partition's frames, ascending by target.
+    pub(crate) frames: Vec<FrameRecord>,
+    pub(crate) post_import_minimum_ns: Option<u64>,
+}
+
+/// What one partition's runner returns from a completed attempt.
+pub(crate) struct PartitionOutcome {
+    pub(crate) slice: RunResultSlice,
+    pub(crate) seeded_events: u64,
+    pub(crate) rounds: u64,
+    pub(crate) events: u128,
+    pub(crate) cross_records: u128,
+    pub(crate) records: Vec<PartitionRoundRecord>,
+    /// A device partition's round relaunches; 0 for a CPU partition.
+    pub(crate) relaunches: u64,
+}
+
+/// A runner's failure: its own error, or a peer's (it stopped because a peer failed).
+#[derive(Clone, Debug)]
+pub(crate) struct RunnerError {
+    pub(crate) exchange: u64,
+    pub(crate) error: PartitionError,
+    pub(crate) peer: bool,
+    /// Among failures at one exchange, the one a single device would report ranks first: a
+    /// device partition's errored LP with the least index. `u64::MAX` for every other failure.
+    pub(crate) rank: u64,
+}
+
+impl RunnerError {
+    pub(crate) fn own(exchange: u64, error: PartitionError) -> Self {
+        Self {
+            exchange,
+            error,
+            peer: false,
+            rank: u64::MAX,
+        }
+    }
+
+    pub(crate) fn peer(exchange: u64) -> Self {
+        Self {
+            exchange,
+            error: ExecutionError::WorkerChannelDisconnected.into(),
+            peer: true,
+            rank: u64::MAX,
+        }
+    }
 }
 
 /// A partitioned run's configuration.
@@ -96,6 +191,9 @@ pub struct PartitionedTotals {
     pub capacity_restarts: u64,
     /// The image events each partition seeded into its LPs; they sum to the image's events.
     pub seeded_events: Vec<u64>,
+    /// Device rounds launched again because a launch left an LP unfinished (its transitions per
+    /// launch are bounded), over every device partition.
+    pub relaunches: u64,
 }
 
 /// A partitioned run's output.
@@ -106,23 +204,28 @@ pub struct PartitionedRun {
     pub totals: PartitionedTotals,
     /// One record per round when `round_records` was set; otherwise empty.
     pub rounds: Vec<PartitionedRound>,
-    /// At `k = 1`: the CPU run's own totals.
+    /// At `k = 1` on a CPU partition: the CPU run's own totals.
     pub cpu_totals: Option<CpuRunTotals>,
+    /// The device capacity faults that restarted the run, in order (ruling R4(a)); at `k = 1` on
+    /// a device, the run's own retry trace.
+    #[cfg(feature = "cuda")]
+    pub device_retry_trace: Vec<crate::CapacityRetryRecord<crate::cuda::CudaArena>>,
 }
 
 impl PartitionedResult {
     /// The whole run's `RunResult`: the canonical concatenation of the slices.
-    pub fn into_run_result(self, image: &SimulationImage) -> Result<RunResult, ExecutionError> {
+    pub fn into_run_result(self, image: &SimulationImage) -> Result<RunResult, PartitionError> {
         match self {
             Self::Whole(result) => Ok(*result),
             Self::Sliced(slices) => {
                 concatenate(image.host_states.len(), image.switch_states.len(), slices)
+                    .map_err(Into::into)
             }
         }
     }
 
     /// FNV-1a-64 and byte count of the result's pretty `Debug` text, streamed from the slices.
-    pub fn fingerprint(&self, image: &SimulationImage) -> Result<(u64, u64), ExecutionError> {
+    pub fn fingerprint(&self, image: &SimulationImage) -> Result<(u64, u64), PartitionError> {
         match self {
             Self::Whole(result) => {
                 let mut writer = FnvWriter::new();
@@ -132,6 +235,7 @@ impl PartitionedResult {
             }
             Self::Sliced(slices) => {
                 fingerprint_slices(image.host_states.len(), image.switch_states.len(), slices)
+                    .map_err(Into::into)
             }
         }
     }
@@ -140,39 +244,84 @@ impl PartitionedResult {
 /// Runs `image` to `exclusive_horizon_ns` on the partitions `config` names.
 ///
 /// The map is computed once from the image, the partition count, the policy and the hint. At
-/// `k = 1` this is today's CPU run, unchanged (`run_cpu_with_observations`). At `k > 1` one
-/// runner per partition drives its pool; a capacity fault in any partition restarts every
-/// partition from the window start with the faulting channels' floors raised (ruling R4(a)).
+/// `k = 1` this is today's run of the one kind, unchanged (`run_cpu_with_observations` or
+/// `run_cuda_with_observations`). At `k > 1` one runner per CPU partition drives its pool and one
+/// runner per CUDA device drives every partition placed on it; a capacity fault in any partition
+/// restarts every partition from the window start with the fault's floor raised (ruling R4(a)).
 pub fn run_partitioned(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: &PartitionedConfig,
     observation_mode: ObservationMode,
-) -> Result<PartitionedRun, ExecutionError> {
+) -> Result<PartitionedRun, PartitionError> {
     let partitions = config.kinds.len();
     if partitions == 1 {
         // Zero cost when unused: the one partition owns every LP, so no policy runs.
         let map = PartitionMap::single(image.nodes.len());
-        let PartitionKind::Cpu { config: cpu } = config.kinds[0];
-        let run = run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
-        return Ok(PartitionedRun {
-            map,
-            result: PartitionedResult::Whole(Box::new(run.result)),
-            totals: PartitionedTotals {
-                rounds: run.totals.rounds,
-                events: run.totals.events,
-                cross_records: 0,
-                capacity_restarts: 0,
-                seeded_events: vec![image.initial_events.len() as u64],
-            },
-            rounds: Vec::new(),
-            cpu_totals: Some(run.totals),
-        });
+        return match config.kinds[0] {
+            PartitionKind::Cpu { config: cpu } => {
+                let run =
+                    run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
+                Ok(PartitionedRun {
+                    map,
+                    result: PartitionedResult::Whole(Box::new(run.result)),
+                    totals: PartitionedTotals {
+                        rounds: run.totals.rounds,
+                        events: run.totals.events,
+                        cross_records: 0,
+                        capacity_restarts: 0,
+                        seeded_events: vec![image.initial_events.len() as u64],
+                        relaunches: 0,
+                    },
+                    rounds: Vec::new(),
+                    cpu_totals: Some(run.totals),
+                    #[cfg(feature = "cuda")]
+                    device_retry_trace: Vec::new(),
+                })
+            }
+            #[cfg(feature = "cuda")]
+            PartitionKind::Cuda { config: cuda } => {
+                let run = crate::cuda::run_cuda_with_observations(
+                    image,
+                    exclusive_horizon_ns,
+                    cuda,
+                    observation_mode,
+                )?;
+                Ok(PartitionedRun {
+                    map,
+                    totals: PartitionedTotals {
+                        rounds: run.rounds,
+                        events: u128::from(run.transitions),
+                        cross_records: 0,
+                        capacity_restarts: run.capacity_retry_trace.len() as u64,
+                        seeded_events: vec![image.initial_events.len() as u64],
+                        relaunches: run.continuation_relaunches,
+                    },
+                    result: PartitionedResult::Whole(Box::new(run.result)),
+                    rounds: Vec::new(),
+                    cpu_totals: None,
+                    device_retry_trace: run.capacity_retry_trace,
+                })
+            }
+        };
     }
     let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
+    // The device partitions share one retry state, as one device's attempts do.
+    #[cfg(feature = "cuda")]
+    let mut device_retry: Option<DeviceRetry> = None;
     for kind in &config.kinds {
-        let PartitionKind::Cpu { config: cpu } = kind;
-        validate_partition_config(*cpu)?;
+        match kind {
+            PartitionKind::Cpu { config: cpu } => validate_partition_config(*cpu)?,
+            #[cfg(feature = "cuda")]
+            PartitionKind::Cuda { config: cuda } => match &mut device_retry {
+                Some(retry) => retry.admit(*cuda)?,
+                None => {
+                    crate::validate(image, crate::Backend::Cuda)
+                        .map_err(|error| crate::cuda::CudaError::Validation(error.to_string()))?;
+                    device_retry = Some(DeviceRetry::new(*cuda)?);
+                }
+            },
+        }
     }
     let minimum_lookahead_ns = image
         .channels
@@ -180,7 +329,7 @@ pub fn run_partitioned(
         .map(|channel| channel.min_delay_ns)
         .min();
     if minimum_lookahead_ns == Some(0) {
-        return Err(ExecutionError::NonPositiveLookahead);
+        return Err(ExecutionError::NonPositiveLookahead.into());
     }
     let run_end = exclusive_horizon_ns
         .map(u128::from)
@@ -190,20 +339,53 @@ pub fn run_partitioned(
     let mut floors = BTreeMap::new();
     let mut capacity_restarts = 0_u64;
     loop {
-        let outcomes = attempt(
+        let shared = Shared {
             image,
-            &map,
+            map: &map,
             config,
             observation_mode,
+            #[cfg(feature = "cuda")]
+            exclusive_horizon_ns,
             run_end,
             minimum_lookahead_ns,
-            &floors,
-        )?;
-        match outcomes {
-            Attempt::Capacity(faults) => {
+            floors: &floors,
+            #[cfg(feature = "cuda")]
+            device_retry: device_retry.as_ref(),
+        };
+        let attempted = attempt(&shared);
+        // As on one device, an error after capacity retries carries their trace.
+        #[cfg(feature = "cuda")]
+        let attempted = attempted.map_err(|error| match (error, device_retry.as_ref()) {
+            (PartitionError::Cuda(error), Some(retry)) => {
+                PartitionError::Cuda(error.with_retry_trace(retry.trace()))
+            }
+            (error, _) => error,
+        });
+        match attempted? {
+            Attempt::Capacity {
+                faults,
+                #[cfg(feature = "cuda")]
+                planned,
+            } => {
+                #[cfg(feature = "cuda")]
+                let mut device_fault = None;
                 for fault in faults {
-                    let floor = floors.entry(fault.channel).or_insert(0);
-                    *floor = (*floor).max(fault.records);
+                    match fault {
+                        CapacityFault::Channel { channel, records } => {
+                            let floor = floors.entry(channel).or_insert(0);
+                            *floor = (*floor).max(records);
+                        }
+                        // The faults are in rank order: the first is the one a single device
+                        // would have reported.
+                        #[cfg(feature = "cuda")]
+                        CapacityFault::Device(fault) => {
+                            device_fault.get_or_insert(fault);
+                        }
+                    }
+                }
+                #[cfg(feature = "cuda")]
+                if let (Some(fault), Some(retry)) = (device_fault, device_retry.as_mut()) {
+                    retry.apply(planned.map(|planned| *planned), *fault)?;
                 }
                 capacity_restarts += 1;
             }
@@ -213,59 +395,100 @@ pub fn run_partitioned(
                     map,
                     outcomes,
                     capacity_restarts,
-                    config.round_records,
+                    config,
+                    #[cfg(feature = "cuda")]
+                    device_retry,
                 );
             }
         }
     }
 }
 
-enum Attempt {
-    Done(Vec<CpuPartitionOutcome>),
-    Capacity(Vec<CapacityFault>),
-}
-
-/// One attempt: every runner from the window start.
-fn attempt(
-    image: &SimulationImage,
-    map: &PartitionMap,
-    config: &PartitionedConfig,
+/// What every runner of an attempt reads.
+struct Shared<'run> {
+    image: &'run SimulationImage,
+    map: &'run PartitionMap,
+    config: &'run PartitionedConfig,
     observation_mode: ObservationMode,
+    #[cfg(feature = "cuda")]
+    exclusive_horizon_ns: Option<u64>,
     run_end: u128,
     minimum_lookahead_ns: Option<u64>,
-    floors: &BTreeMap<usize, u64>,
-) -> Result<Attempt, ExecutionError> {
-    let links = PeerLinks::mesh(map.partitions());
+    floors: &'run BTreeMap<usize, u64>,
+    #[cfg(feature = "cuda")]
+    device_retry: Option<&'run DeviceRetry>,
+}
+
+enum Attempt {
+    /// Every partition's outcome, ascending by partition.
+    Done(Vec<PartitionOutcome>),
+    Capacity {
+        faults: Vec<CapacityFault>,
+        /// The device retry state the attempt planned with (its floors record each planned
+        /// entity's base capacity, which a retry step checks).
+        #[cfg(feature = "cuda")]
+        planned: Option<Box<DeviceRetry>>,
+    },
+}
+
+/// What one runner thread returns.
+enum Ended {
+    Done(Vec<PartitionOutcome>),
+    Capacity(Vec<CapacityFault>),
+    #[cfg(feature = "cuda")]
+    DeviceCapacity(Vec<CapacityFault>, Box<DeviceRetry>),
+}
+
+/// One attempt: every runner from the window start. CPU partitions get one runner each; the
+/// partitions on one CUDA device share that device's runner (design C5).
+fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
+    let mut links = PeerLinks::mesh(shared.map.partitions())
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    let mut runners: Vec<(Vec<usize>, Vec<PeerLinks>)> = Vec::new();
+    #[cfg(feature = "cuda")]
+    let mut devices: BTreeMap<usize, usize> = BTreeMap::new();
+    for (partition, kind) in shared.config.kinds.iter().enumerate() {
+        let link = links[partition].take().expect("one link per partition");
+        match kind {
+            PartitionKind::Cpu { .. } => runners.push((vec![partition], vec![link])),
+            #[cfg(feature = "cuda")]
+            PartitionKind::Cuda { config } => match devices.get(&config.device_index) {
+                Some(&runner) => {
+                    runners[runner].0.push(partition);
+                    runners[runner].1.push(link);
+                }
+                None => {
+                    devices.insert(config.device_index, runners.len());
+                    runners.push((vec![partition], vec![link]));
+                }
+            },
+        }
+    }
     let ends = crossbeam::scope(|scope| {
-        let handles = links
+        let handles = runners
             .into_iter()
-            .zip(&config.kinds)
-            .map(|(mut links, kind)| {
-                let PartitionKind::Cpu { config: cpu } = *kind;
-                let task = CpuPartitionTask {
-                    image,
-                    map,
-                    config: cpu,
-                    observation_mode,
-                    run_end,
-                    minimum_lookahead_ns,
-                    round_records: config.round_records,
-                    cross_channel_capacity: config.cross_channel_capacity,
-                    capacity_floors: floors,
-                };
+            .map(|(partitions, mut links)| {
                 scope.spawn(move |_| {
-                    let partition = links.partition();
-                    let end =
-                        catch_unwind(AssertUnwindSafe(|| run_cpu_partition(&task, &mut links)));
+                    let first = partitions[0];
+                    let end = catch_unwind(AssertUnwindSafe(|| {
+                        run_one(shared, &partitions, &mut links)
+                    }));
                     match end {
                         Ok(end) => end,
                         Err(_) => {
-                            links.broadcast_failure(u64::MAX);
-                            Err(RunnerError {
-                                exchange: u64::MAX,
-                                error: ExecutionError::WorkerPanicked { worker: partition },
-                                peer: false,
-                            })
+                            // The peers may be waiting on this runner's partitions: tell them.
+                            for link in &links {
+                                link.broadcast_failure(u64::MAX);
+                            }
+                            Err(vec![(
+                                first,
+                                RunnerError::own(
+                                    u64::MAX,
+                                    ExecutionError::WorkerPanicked { worker: first }.into(),
+                                ),
+                            )])
                         }
                     }
                 })
@@ -280,64 +503,132 @@ fn attempt(
 
     let mut done = Vec::new();
     let mut capacity = None;
+    #[cfg(feature = "cuda")]
+    let mut planned = None;
     let mut failures = Vec::new();
-    for (partition, end) in ends.into_iter().enumerate() {
+    for end in ends {
         match end.map_err(|_| ExecutionError::WorkerChannelDisconnected)? {
-            Ok(RunnerEnd::Done(outcome)) => done.push(*outcome),
-            Ok(RunnerEnd::Capacity(faults)) => capacity = Some(faults),
-            Err(error) => failures.push((partition, error)),
+            Ok(Ended::Done(outcomes)) => done.extend(outcomes),
+            Ok(Ended::Capacity(faults)) => capacity = Some(faults),
+            #[cfg(feature = "cuda")]
+            Ok(Ended::DeviceCapacity(faults, retry)) => {
+                capacity = Some(faults);
+                planned.get_or_insert(retry);
+            }
+            Err(errors) => failures.extend(errors),
         }
     }
     if let Some(error) = select_failure(&failures) {
         return Err(error);
     }
     if let Some(faults) = capacity {
-        return Ok(Attempt::Capacity(faults));
+        return Ok(Attempt::Capacity {
+            faults,
+            #[cfg(feature = "cuda")]
+            planned,
+        });
     }
-    if done.len() != map.partitions() {
-        return Err(ExecutionError::WorkerChannelDisconnected);
+    done.sort_by_key(|outcome| outcome.slice.partition);
+    if done.len() != shared.map.partitions() {
+        return Err(ExecutionError::WorkerChannelDisconnected.into());
     }
     Ok(Attempt::Done(done))
 }
 
-/// The error a failed attempt reports: the earliest partition failure, ties to the lowest
-/// partition. A runner that stopped because a peer failed reports nothing of its own, and a lost
-/// channel (a peer that had already stopped) only when no partition reports a cause.
-fn select_failure(failures: &[(usize, RunnerError)]) -> Option<ExecutionError> {
+/// Runs one runner: a CPU partition, or every partition of one device.
+fn run_one(
+    shared: &Shared<'_>,
+    partitions: &[usize],
+    links: &mut [PeerLinks],
+) -> Result<Ended, Vec<(usize, RunnerError)>> {
+    match shared.config.kinds[partitions[0]] {
+        PartitionKind::Cpu { config: cpu } => {
+            let task = CpuPartitionTask {
+                image: shared.image,
+                map: shared.map,
+                config: cpu,
+                observation_mode: shared.observation_mode,
+                run_end: shared.run_end,
+                minimum_lookahead_ns: shared.minimum_lookahead_ns,
+                round_records: shared.config.round_records,
+                cross_channel_capacity: shared.config.cross_channel_capacity,
+                capacity_floors: shared.floors,
+            };
+            match run_cpu_partition(&task, &mut links[0]) {
+                Ok(RunnerEnd::Done(outcome)) => Ok(Ended::Done(vec![*outcome])),
+                Ok(RunnerEnd::Capacity(faults)) => Ok(Ended::Capacity(faults)),
+                Err(error) => Err(vec![(partitions[0], error)]),
+            }
+        }
+        #[cfg(feature = "cuda")]
+        PartitionKind::Cuda { config } => {
+            let task = DeviceTask {
+                image: shared.image,
+                map: shared.map,
+                config,
+                partitions,
+                observation_mode: shared.observation_mode,
+                exclusive_horizon_ns: shared.exclusive_horizon_ns,
+                run_end: shared.run_end,
+                minimum_lookahead_ns: shared.minimum_lookahead_ns,
+                round_records: shared.config.round_records,
+                retry: shared
+                    .device_retry
+                    .expect("a device partition has a retry state")
+                    .clone(),
+            };
+            match run_device_partitions(task, links) {
+                Ok(DeviceEnd::Done(outcomes)) => Ok(Ended::Done(outcomes)),
+                Ok(DeviceEnd::Capacity(faults, retry)) => Ok(Ended::DeviceCapacity(faults, retry)),
+                Err(errors) => Err(errors),
+            }
+        }
+    }
+}
+
+/// The error a failed attempt reports: the earliest failure, ties to the one a single device
+/// would report (the least errored LP of a device partition), then to the lowest partition. A
+/// runner that stopped because a peer failed reports nothing of its own, and a lost channel (a
+/// peer that had already stopped) only when no partition reports a cause.
+fn select_failure(failures: &[(usize, RunnerError)]) -> Option<PartitionError> {
     failures
         .iter()
         .filter(|(_, failure)| !failure.peer)
         .min_by_key(|(partition, failure)| {
             (
-                failure.error == ExecutionError::WorkerChannelDisconnected,
+                failure.error
+                    == PartitionError::Execution(ExecutionError::WorkerChannelDisconnected),
                 failure.exchange,
+                failure.rank,
                 *partition,
             )
         })
-        .map(|(_, failure)| failure.error)
+        .map(|(_, failure)| failure.error.clone())
 }
 
-/// The run's output from every partition's outcome.
+/// The run's output from every partition's outcome (ascending by partition).
 fn finish(
     image: &SimulationImage,
     map: PartitionMap,
-    outcomes: Vec<CpuPartitionOutcome>,
+    outcomes: Vec<PartitionOutcome>,
     capacity_restarts: u64,
-    round_records: bool,
-) -> Result<PartitionedRun, ExecutionError> {
+    config: &PartitionedConfig,
+    #[cfg(feature = "cuda")] device_retry: Option<DeviceRetry>,
+) -> Result<PartitionedRun, PartitionError> {
+    let round_records = config.round_records;
     let disagree = ExecutionError::InvalidPartition("partitions disagree on the rounds");
     let rounds = outcomes[0].rounds;
     if outcomes.iter().any(|outcome| outcome.rounds != rounds) {
-        return Err(disagree);
+        return Err(disagree.into());
     }
     let seeded_events = outcomes
         .iter()
         .map(|outcome| outcome.seeded_events)
         .collect::<Vec<_>>();
     if seeded_events.iter().sum::<u64>() != image.initial_events.len() as u64 {
-        return Err(ExecutionError::InvalidPartition(
-            "every image event is seeded exactly once",
-        ));
+        return Err(
+            ExecutionError::InvalidPartition("every image event is seeded exactly once").into(),
+        );
     }
     let mut records = Vec::new();
     if round_records {
@@ -356,7 +647,7 @@ fn finish(
                 if (record.frontier_ns, record.exclusive_horizon_ns)
                     != (merged.frontier_ns, merged.exclusive_horizon_ns)
                 {
-                    return Err(disagree);
+                    return Err(disagree.into());
                 }
                 merged.events += record.events;
                 merged.frames.extend(record.frames.iter().copied());
@@ -375,15 +666,35 @@ fn finish(
         cross_records: outcomes.iter().map(|outcome| outcome.cross_records).sum(),
         capacity_restarts,
         seeded_events,
+        relaunches: outcomes.iter().map(|outcome| outcome.relaunches).sum(),
     };
+    // A run with any device partition has no diagnostic planes (devices produce none, design §6),
+    // so no partial certificate can pass as complete.
+    let any_device = config
+        .kinds
+        .iter()
+        .any(|kind| !matches!(kind, PartitionKind::Cpu { .. }));
     Ok(PartitionedRun {
         map,
         result: PartitionedResult::Sliced(
-            outcomes.into_iter().map(|outcome| outcome.slice).collect(),
+            outcomes
+                .into_iter()
+                .map(|outcome| {
+                    let mut slice = outcome.slice;
+                    if any_device {
+                        slice.diagnostics = None;
+                    }
+                    slice
+                })
+                .collect(),
         ),
         totals,
         rounds: records,
         cpu_totals: None,
+        #[cfg(feature = "cuda")]
+        device_retry_trace: device_retry
+            .map(DeviceRetry::into_trace)
+            .unwrap_or_default(),
     })
 }
 
@@ -394,8 +705,9 @@ mod tests {
     fn failure(exchange: u64, error: ExecutionError, peer: bool) -> RunnerError {
         RunnerError {
             exchange,
-            error,
+            error: error.into(),
             peer,
+            rank: u64::MAX,
         }
     }
 
@@ -414,7 +726,7 @@ mod tests {
             (1, failure(4, lost, true)),
             (2, failure(4, failed, false)),
         ];
-        assert_eq!(select_failure(&failures), Some(failed));
+        assert_eq!(select_failure(&failures), Some(failed.into()));
         let earlier = ExecutionError::UnknownNode(crate::NodeId(7));
         let failures = [
             (0, failure(5, failed, false)),
@@ -422,10 +734,14 @@ mod tests {
         ];
         assert_eq!(
             select_failure(&failures),
-            Some(earlier),
+            Some(earlier.into()),
             "the earliest exchange wins"
         );
         let failures = [(0, failure(4, lost, false)), (1, failure(4, lost, true))];
-        assert_eq!(select_failure(&failures), Some(lost), "only a lost channel");
+        assert_eq!(
+            select_failure(&failures),
+            Some(lost.into()),
+            "only a lost channel"
+        );
     }
 }

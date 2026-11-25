@@ -1,0 +1,1340 @@
+//! The CUDA partition kind (P18 stage 2b; `days-gpu/evidence/P17/partition/design.md` §2.3 to
+//! §2.7).
+//!
+//! A device partition is a plan of the partitioned module holding one partition's LPs (ruling
+//! R1(a), [`PlanOwnership`]), driven one round per graph launch with the horizon every runner
+//! computed (ruling R10(a)). One runner drives every partition placed on its device (design C5):
+//! it holds the device's execution guard and the partitioned module for the attempt and launches
+//! its partitions' plans in turn, so two partitions on one ordinal are two plans launched
+//! alternately by one thread. Runners are actors: a partition's planes belong to its runner, and
+//! only round messages, which carry the frames, cross between runners. A shadow ring is read (by
+//! `days_partition_end`) only after its producer's round is complete.
+//!
+//! Each round, per partition: the host writes the round's frontier and exclusive horizon into the
+//! control words, arms the round, stages the frames received after the previous round in the
+//! partition plane's import region and launches the round graph (`DAYS_ROUND_MODULE == 2` in
+//! `cuda_kernels.cu`); a round that needs a relaunch is launched again unarmed. It then reads the
+//! control words (the partition's least pending time, its transitions, each frame's length), copies
+//! the frames out and sends them with its least time; every runner computes the next frontier from
+//! the same messages. The last round's frames are imported before readback, which decodes only the
+//! owned LPs into the partition's [`RunResultSlice`].
+//!
+//! The device partitions of a run share one capacity-retry state ([`DeviceRetry`]), the one a
+//! single device's attempts share: its floors are keyed by global ids, so a fault raises the same
+//! floor for every partition, and a run whose single device would retry a fault restarts every
+//! partition with the same floor (ruling R4(a)).
+
+use super::*;
+use crate::partition::frame::Frame;
+use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
+use crate::partition::run::{PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError};
+use crate::partition::slice::RunResultSlice;
+use crate::partition::{CHANNEL_RECORD_WORDS, FRAME_HEADER_WORDS, FrameRecord, PartitionMap};
+use crate::scalar::ExecutionError;
+
+// The partitioned module's control words (`cuda_kernels.cu`).
+const C_PART_ARMED: usize = 20;
+const C_PART_IMPORT_MIN: usize = 21;
+const C_PART_IMPORT_VALID: usize = 22;
+const C_PART_LOCAL_MIN: usize = 23;
+const C_PART_LOCAL_VALID: usize = 24;
+const C_PART_TRANSITIONS: usize = 25;
+const C_PART_EXPORT_WORDS: usize = 26;
+const CONTROL_HORIZON_LO: usize = 5;
+const CONTROL_HORIZON_HI: usize = 6;
+const CONTROL_FRONTIER: usize = 16;
+
+// The partition plane's header.
+const PP_ME: usize = 0;
+const PP_IMPORT_LP_COUNT: usize = 1;
+const PP_IMPORT_LP_OFFSET: usize = 2;
+const PP_CHANNEL_SLOT_OFFSET: usize = 3;
+const PP_IMPORT_TABLE_OFFSET: usize = 4;
+const PP_IMPORT_RECORDS_OFFSET: usize = 5;
+const PP_EXPORT_DEST_COUNT: usize = 6;
+const PP_EXPORT_DEST_OFFSET: usize = 7;
+const PP_OWNED_COUNT: usize = 8;
+const PP_OWNED_OFFSET: usize = 9;
+const PP_HEADER_WORDS: usize = 10;
+const PP_EXPORT_DEST_WORDS: usize = 5;
+const PP_IMPORT_SLOT_WORDS: usize = 2;
+const SEGMENT_HEADER_WORDS: usize = 2;
+/// A shadow ring's word in the per-channel import-slot table (`cuda_kernels.cu`).
+const PP_SHADOW_CHANNEL: u64 = u64::MAX - 1;
+
+/// The partitioned module's fatbin: every shared kernel, the mechanisms round kernel and the
+/// partition kernels.
+fn partitioned_fatbin() -> &'static [u8] {
+    include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/days_cuda_kernels_partitioned.fatbin"
+    ))
+}
+
+const IMPORT_KERNEL_NAME: &str = "days_partition_import";
+const START_KERNEL_NAME: &str = "days_partition_start";
+const END_KERNEL_NAME: &str = "days_partition_end";
+
+/// The partitioned module, loaded by a run with more than one partition only.
+struct PartitionedModule {
+    round: RoundModule,
+    import: CudaFunction,
+    start: CudaFunction,
+    end: CudaFunction,
+}
+
+/// The partitioned module and the device's execution guard, held for one attempt. Fields drop in
+/// declaration order: the module is unloaded first, then the guard is released.
+struct HeldPartitionedModule<'device> {
+    module: PartitionedModule,
+    _execution_guard: MutexGuard<'device, ()>,
+}
+
+impl DirectCuda {
+    /// Takes the device's execution guard, then loads the partitioned module under it.
+    fn hold_partitioned_module(&self) -> Result<HeldPartitionedModule<'_>, CudaError> {
+        let execution_guard = self.execution_guard();
+        let round = RoundModule::load_from(self, RoundKernel::Mechanisms, partitioned_fatbin())?;
+        let load = |name: &str| {
+            round
+                ._module
+                .load_function(name)
+                .map_err(|error| driver_error(format!("kernel `{name}` load"), error))
+        };
+        let import = load(IMPORT_KERNEL_NAME)?;
+        let start = load(START_KERNEL_NAME)?;
+        let end = load(END_KERNEL_NAME)?;
+        for (name, function) in [
+            (IMPORT_KERNEL_NAME, &import),
+            (START_KERNEL_NAME, &start),
+            (END_KERNEL_NAME, &end),
+        ] {
+            let supported = function.max_threads_per_block().map_err(|error| {
+                driver_error(format!("kernel `{name}` thread limit query"), error)
+            })? as usize;
+            if supported < LANES {
+                return Err(CudaError::Unavailable(format!(
+                    "kernel `{name}` supports only {supported} threads per block; {LANES} are \
+                     required by its deterministic reduction"
+                )));
+            }
+        }
+        Ok(HeldPartitionedModule {
+            module: PartitionedModule {
+                round,
+                import,
+                start,
+                end,
+            },
+            _execution_guard: execution_guard,
+        })
+    }
+}
+
+/// A device partition's capacity fault, as the protocol carries it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DeviceFault {
+    /// The least errored LP of the faulting partition (the LP whose error a single device would
+    /// report), or `u64::MAX` for a fault no LP raised (an import).
+    pub(crate) rank: u64,
+    pub(crate) partition: usize,
+    pub(crate) error: CudaError,
+    pub(crate) ledger_high_water: Option<Vec<u32>>,
+}
+
+/// The capacity-retry state the device partitions of a run share (see the module comment).
+#[derive(Clone, Debug)]
+pub(crate) struct DeviceRetry {
+    config: CudaConfig,
+    channel_floors: crate::device_capacity::ChannelCapacityFloors,
+    tcp_floors: crate::device_capacity::TcpCapacityFloors,
+    trace: Vec<CapacityRetryRecord<CudaArena>>,
+}
+
+impl DeviceRetry {
+    /// The retry state of a run whose device partitions are configured by `config`.
+    pub(crate) fn new(config: CudaConfig) -> Result<Self, CudaError> {
+        validate_partition_config(config)?;
+        Ok(Self {
+            config,
+            channel_floors: Default::default(),
+            tcp_floors: Default::default(),
+            trace: Vec::new(),
+        })
+    }
+
+    /// Checks that another device partition's `config` is this run's, but for its device.
+    pub(crate) fn admit(&self, config: CudaConfig) -> Result<(), CudaError> {
+        validate_partition_config(config)?;
+        let same = CudaConfig {
+            device_index: self.config.device_index,
+            ..config
+        };
+        if same != self.config {
+            return Err(CudaError::Validation(
+                "every device partition's configuration must be equal but for its device".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// One retry step after an attempt whose least-ranked device fault is `fault`. `planned` is
+    /// the state the attempt planned with: its floors record each planned entity's base capacity.
+    pub(crate) fn apply(
+        &mut self,
+        planned: Option<DeviceRetry>,
+        fault: DeviceFault,
+    ) -> Result<(), CudaError> {
+        if let Some(planned) = planned {
+            self.channel_floors = planned.channel_floors;
+            self.tcp_floors = planned.tcp_floors;
+        }
+        let budget = self.config.max_capacity_retries;
+        RetryState {
+            config: &mut self.config,
+            channel_floors: &mut self.channel_floors,
+            tcp_floors: &mut self.tcp_floors,
+            trace: &mut self.trace,
+            budget,
+        }
+        .apply(AttemptFailure {
+            error: fault.error,
+            ledger_high_water: fault.ledger_high_water,
+        })
+    }
+
+    pub(crate) fn trace(&self) -> &[CapacityRetryRecord<CudaArena>] {
+        &self.trace
+    }
+
+    pub(crate) fn into_trace(self) -> Vec<CapacityRetryRecord<CudaArena>> {
+        self.trace
+    }
+}
+
+/// Checks a CUDA kind's configuration for a partitioned run.
+fn validate_partition_config(config: CudaConfig) -> Result<(), CudaError> {
+    validate_config(config)?;
+    if !config.streams_enabled {
+        return Err(CudaError::Validation(
+            "a device partition needs the stream-decomposed FEL (streams_enabled)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What one device runner runs.
+pub(crate) struct DeviceTask<'task> {
+    pub(crate) image: &'task SimulationImage,
+    pub(crate) map: &'task PartitionMap,
+    /// The device's configuration (its partitions' configurations are equal but for nothing).
+    pub(crate) config: CudaConfig,
+    /// The partitions on this device, ascending; `links` holds theirs in the same order.
+    pub(crate) partitions: &'task [usize],
+    pub(crate) observation_mode: ObservationMode,
+    pub(crate) exclusive_horizon_ns: Option<u64>,
+    pub(crate) run_end: u128,
+    pub(crate) minimum_lookahead_ns: Option<u64>,
+    pub(crate) round_records: bool,
+    /// The run's retry state, cloned for this attempt.
+    pub(crate) retry: DeviceRetry,
+}
+
+pub(crate) enum DeviceEnd {
+    /// The device's partitions' outcomes, ascending.
+    Done(Vec<PartitionOutcome>),
+    /// Every partition's capacity faults of the aborted attempt, and the retry state the
+    /// attempt planned with.
+    Capacity(Vec<CapacityFault>, Box<DeviceRetry>),
+}
+
+/// Where a partition's plane keeps what the host stages and reads each round.
+struct PlaneLayout {
+    /// Per channel: its import slot (an inbound cross channel), `PP_SHADOW_CHANNEL` (an outbound
+    /// cross channel), or `NONE`.
+    channel_slots: Vec<u64>,
+    slot_count: usize,
+    import_table_offset: usize,
+    import_records_offset: usize,
+    import_records_capacity: usize,
+    /// Per other partition, ascending: `(target, frame offset)`.
+    exports: Vec<(usize, usize)>,
+    /// The partition's LPs: the per-LP kernels' grid follows them.
+    owned_count: usize,
+}
+
+/// Builds partition `me`'s plane over `plan` (whose stream metadata holds the channel
+/// capacities), and the layout the host stages frames with.
+fn partition_plane(
+    image: &SimulationImage,
+    map: &PartitionMap,
+    me: usize,
+    plan: &CudaPlan,
+) -> Result<(Vec<u64>, PlaneLayout), CudaError> {
+    let owner = |node: NodeId| map.owner(node.0 as usize);
+    let capacity = |channel: usize| plan.stream_state[channel * ARENA_META_WORDS + 1] as usize;
+    let mut channel_slots = vec![NONE; image.channels.len()];
+    let mut inbound = Vec::new();
+    let mut import_lps = BTreeSet::new();
+    let mut outbound = vec![Vec::new(); map.partitions()];
+    for (channel, descriptor) in image.channels.iter().enumerate() {
+        let (source, target) = (owner(descriptor.source), owner(descriptor.target));
+        if target == me && source != me {
+            channel_slots[channel] = inbound.len() as u64;
+            inbound.push(channel);
+            import_lps.insert(descriptor.target.0);
+        } else if source == me && target != me {
+            channel_slots[channel] = PP_SHADOW_CHANNEL;
+            outbound[target].push(channel);
+        }
+    }
+    let words = |records: usize| -> Result<usize, CudaError> {
+        records
+            .checked_mul(CHANNEL_RECORD_WORDS)
+            .ok_or_else(|| CudaError::Validation("partition plane size overflows usize".into()))
+    };
+    let owned = (0..image.nodes.len())
+        .filter(|slot| map.owner(*slot) == me)
+        .map(|slot| slot as u64)
+        .collect::<Vec<_>>();
+    let mut next = PP_HEADER_WORDS;
+    let owned_offset = next;
+    next += owned.len();
+    let import_lp_offset = next;
+    next += import_lps.len();
+    let channel_slot_offset = next;
+    next += channel_slots.len();
+    let import_table_offset = next;
+    next += inbound.len() * PP_IMPORT_SLOT_WORDS;
+    let import_records_offset = next;
+    let import_records_capacity = inbound.iter().try_fold(0_usize, |total, channel| {
+        total
+            .checked_add(words(capacity(*channel))?)
+            .ok_or_else(|| CudaError::Validation("partition plane size overflows usize".into()))
+    })?;
+    next += import_records_capacity;
+    let destinations = (0..map.partitions())
+        .filter(|partition| *partition != me)
+        .collect::<Vec<_>>();
+    let export_dest_offset = next;
+    next += destinations.len() * PP_EXPORT_DEST_WORDS;
+    let mut lists = Vec::with_capacity(destinations.len());
+    for target in &destinations {
+        lists.push(next);
+        next += outbound[*target].len();
+    }
+    let mut exports = Vec::with_capacity(destinations.len());
+    let mut frames = Vec::with_capacity(destinations.len());
+    for target in &destinations {
+        let mut frame_words = FRAME_HEADER_WORDS;
+        for channel in &outbound[*target] {
+            frame_words += SEGMENT_HEADER_WORDS + words(capacity(*channel))?;
+        }
+        exports.push((*target, next));
+        frames.push(frame_words);
+        next += frame_words;
+    }
+
+    let mut plane = vec![0_u64; next];
+    plane[PP_ME] = me as u64;
+    plane[PP_IMPORT_LP_COUNT] = import_lps.len() as u64;
+    plane[PP_IMPORT_LP_OFFSET] = import_lp_offset as u64;
+    plane[PP_CHANNEL_SLOT_OFFSET] = channel_slot_offset as u64;
+    plane[PP_IMPORT_TABLE_OFFSET] = import_table_offset as u64;
+    plane[PP_IMPORT_RECORDS_OFFSET] = import_records_offset as u64;
+    plane[PP_EXPORT_DEST_COUNT] = destinations.len() as u64;
+    plane[PP_EXPORT_DEST_OFFSET] = export_dest_offset as u64;
+    plane[PP_OWNED_COUNT] = owned.len() as u64;
+    plane[PP_OWNED_OFFSET] = owned_offset as u64;
+    plane[owned_offset..owned_offset + owned.len()].copy_from_slice(&owned);
+    for (index, lp) in import_lps.iter().enumerate() {
+        plane[import_lp_offset + index] = *lp;
+    }
+    plane[channel_slot_offset..channel_slot_offset + channel_slots.len()]
+        .copy_from_slice(&channel_slots);
+    for (index, target) in destinations.iter().enumerate() {
+        let row = export_dest_offset + index * PP_EXPORT_DEST_WORDS;
+        plane[row] = *target as u64;
+        plane[row + 1] = lists[index] as u64;
+        plane[row + 2] = outbound[*target].len() as u64;
+        plane[row + 3] = exports[index].1 as u64;
+        plane[row + 4] = frames[index] as u64;
+        for (position, channel) in outbound[*target].iter().enumerate() {
+            plane[lists[index] + position] = *channel as u64;
+        }
+    }
+    Ok((
+        plane,
+        PlaneLayout {
+            channel_slots,
+            slot_count: inbound.len(),
+            import_table_offset,
+            import_records_offset,
+            import_records_capacity,
+            exports,
+            owned_count: owned.len(),
+        },
+    ))
+}
+
+/// One device partition during an attempt.
+struct DevicePartition {
+    partition: usize,
+    buffers: CudaBuffers,
+    graph: CudaGraph,
+    layout: PlaneLayout,
+    /// The control words as the last launch left them.
+    control: Vec<u64>,
+    /// Frames received for the next import, ascending by source.
+    inbound: Vec<Frame>,
+    seeded_events: u64,
+    rounds: u64,
+    transitions: u64,
+    events: u128,
+    cross_records: u128,
+    records: Vec<PartitionRoundRecord>,
+    owned_hosts: Vec<bool>,
+    owned_switches: Vec<bool>,
+}
+
+/// Runs the device's partitions to the end, an abort, or a failure. A failure is reported with
+/// the partition it ranks as (the device's least errored LP's).
+pub(crate) fn run_device_partitions(
+    task: DeviceTask<'_>,
+    links: &mut [PeerLinks],
+) -> Result<DeviceEnd, Vec<(usize, RunnerError)>> {
+    let first = task.partitions[0];
+    let fail_all = |links: &[PeerLinks], exchange: u64, error: PartitionError, rank: u64| {
+        for link in links {
+            link.broadcast_failure(exchange);
+        }
+        vec![(
+            first,
+            RunnerError {
+                exchange,
+                error,
+                peer: false,
+                rank,
+            },
+        )]
+    };
+    let mut retry = task.retry.clone();
+    let direct = match direct_cuda(task.config.device_index) {
+        Ok(direct) => direct,
+        Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
+    };
+    let held = match direct.hold_partitioned_module() {
+        Ok(held) => held,
+        Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
+    };
+    let module = &held.module;
+    let mut partitions = Vec::with_capacity(task.partitions.len());
+    // The device bytes this runner's earlier plans hold on the device (counted under managed
+    // provisioning, whose limit does not fall as plans are allocated).
+    let mut admitted = 0_usize;
+    for &partition in task.partitions {
+        match set_up(&task, &direct, module, partition, &mut retry, admitted) {
+            Ok((set_up, planned_bytes)) => {
+                admitted = admitted.saturating_add(planned_bytes);
+                partitions.push(set_up);
+            }
+            Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
+        }
+    }
+    let mut runner = DeviceRunner {
+        task: &task,
+        direct: &direct,
+        module,
+        exchange: 0,
+    };
+    match runner.drive(&mut partitions, links) {
+        Ok(Driven::Done) => {}
+        Ok(Driven::Capacity(faults)) => {
+            return Ok(DeviceEnd::Capacity(faults, Box::new(retry)));
+        }
+        Err(Failure::Peer) => {
+            return Err(vec![(first, RunnerError::peer(runner.exchange))]);
+        }
+        Err(Failure::Own {
+            exchange,
+            error,
+            rank,
+        }) => return Err(fail_all(links, exchange, error, rank)),
+    }
+    let mut outcomes = Vec::with_capacity(partitions.len());
+    for partition in partitions {
+        let me = partition.partition;
+        match read_back_slice(&task, &direct, &module.round, partition) {
+            Ok(outcome) => outcomes.push(outcome),
+            Err(error) => {
+                // The peers have finished their rounds; this failure is reported as the run's.
+                return Err(vec![(me, RunnerError::own(u64::MAX, error.into()))]);
+            }
+        }
+    }
+    Ok(DeviceEnd::Done(outcomes))
+}
+
+/// The bytes one more partition plan may place on its device (P18 stage 2b, GB10 fix):
+/// [`plan_memory_limit`]'s limit, with `admitted`, the device bytes of the plans this runner already
+/// admitted on the device, counted against it. On a discrete GPU `free` already excludes them (the
+/// limit is re-read after every allocation); under managed provisioning the limit is a fixed share
+/// of the total, so each earlier plan must be subtracted, or several plans on one GB10 would each be
+/// admitted against the whole device.
+fn partition_memory_limit(
+    provisioning: CudaProvisioning,
+    free: usize,
+    total: usize,
+    configured: Option<usize>,
+    host_bytes: usize,
+    admitted: usize,
+) -> usize {
+    let host_bytes = match provisioning {
+        CudaProvisioning::Device => host_bytes,
+        CudaProvisioning::Managed => host_bytes.saturating_add(admitted),
+    };
+    plan_memory_limit(provisioning, free, total, configured, host_bytes)
+}
+
+impl DirectCuda {
+    /// [`Self::device_memory_limit`] for one more partition plan, after this runner admitted
+    /// `admitted` device bytes on the device ([`partition_memory_limit`]).
+    fn partition_memory_limit(
+        &self,
+        configured: Option<usize>,
+        host_bytes: usize,
+        admitted: usize,
+    ) -> Result<usize, CudaError> {
+        self.stream
+            .synchronize()
+            .map_err(|error| driver_error("device memory query synchronization", error))?;
+        let (free, total) = self
+            .context
+            .mem_get_info()
+            .map_err(|error| driver_error("device memory query", error))?;
+        Ok(partition_memory_limit(
+            self.provisioning,
+            free,
+            total,
+            configured,
+            host_bytes,
+            admitted,
+        ))
+    }
+}
+
+/// Plans, uploads and captures partition `partition`, admitted against the device's memory less
+/// `admitted`; returns it with its device bytes.
+fn set_up(
+    task: &DeviceTask<'_>,
+    direct: &DirectCuda,
+    module: &PartitionedModule,
+    partition: usize,
+    retry: &mut DeviceRetry,
+    admitted: usize,
+) -> Result<(DevicePartition, usize), CudaError> {
+    let image = task.image;
+    let mut plan = CudaPlan::new_partitioned(
+        image,
+        task.exclusive_horizon_ns,
+        retry.config,
+        task.observation_mode,
+        &mut retry.channel_floors,
+        &mut retry.tcp_floors,
+        PlanOwnership::new(task.map, partition),
+    )?;
+    let (plane, layout) = partition_plane(image, task.map, partition, &plan)?;
+    plan.control
+        .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
+    let limit_bytes = direct.partition_memory_limit(
+        retry.config.max_device_bytes,
+        run_host_bytes(image, plan.host_bytes(), true),
+        admitted,
+    )?;
+    let planned_bytes = plan
+        .device_bytes()
+        .saturating_add(plane.len().saturating_mul(std::mem::size_of::<u64>()));
+    if planned_bytes > limit_bytes {
+        return Err(CudaError::DeviceMemoryExceeded {
+            planned_bytes,
+            limit_bytes,
+        });
+    }
+    let control = plan.control.clone();
+    let buffers = CudaBuffers::upload(&direct.stream, plan, direct.provisioning, Some(plane))?;
+    let graph = capture(direct, module, &buffers, retry.config, layout.owned_count)?;
+    let owner = |node: &crate::NodeDescriptor| task.map.owner(node.id.0 as usize) == partition;
+    let mut owned_hosts = vec![false; image.host_states.len()];
+    let mut owned_switches = vec![false; image.switch_states.len()];
+    for node in &image.nodes {
+        let owned = owner(node);
+        match node.kind {
+            NodeKind::Host => owned_hosts[node.state_slot as usize] = owned,
+            NodeKind::Switch => owned_switches[node.state_slot as usize] = owned,
+        }
+    }
+    let seeded_events = image
+        .initial_events
+        .iter()
+        .filter(|event| task.map.owner(event.target.0 as usize) == partition)
+        .count() as u64;
+    Ok((
+        DevicePartition {
+            partition,
+            buffers,
+            graph,
+            layout,
+            control,
+            inbound: Vec::new(),
+            seeded_events,
+            rounds: 0,
+            transitions: 0,
+            events: 0,
+            cross_records: 0,
+            records: Vec::new(),
+            owned_hosts,
+            owned_switches,
+        },
+        planned_bytes,
+    ))
+}
+
+/// Launches `function` with every plane of `buffers`, the partition plane included.
+fn launch(
+    stream: &CudaStream,
+    function: &CudaFunction,
+    buffers: &CudaBuffers,
+    config: LaunchConfig,
+) -> Result<(), cudarc::driver::DriverError> {
+    debug_assert_eq!(buffers.planes.len(), 30);
+    let mut arguments = stream.launch_builder(function);
+    for plane in &buffers.planes {
+        arguments.arg(plane);
+    }
+    unsafe {
+        arguments.launch(config)?;
+    }
+    Ok(())
+}
+
+/// One round's graph (see `cuda_kernels.cu`): the import and the post-import sweep and start, one
+/// attempt of the round without `days_horizon` and the staged exchange, then the sweep after the
+/// merge and the end.
+fn capture(
+    direct: &DirectCuda,
+    module: &PartitionedModule,
+    buffers: &CudaBuffers,
+    config: CudaConfig,
+    owned_lps: usize,
+) -> Result<CudaGraph, CudaError> {
+    let functions = module.round.attempt_functions();
+    let threads = config.round_threads_per_block;
+    let supported = PARALLEL_KERNELS
+        .iter()
+        .map(|index| {
+            functions[*index]
+                .max_threads_per_block()
+                .map(|value| value as usize)
+                .map_err(|error| driver_error("partition kernel thread limit query", error))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .min()
+        .unwrap_or(0);
+    if threads > supported {
+        return Err(CudaError::Validation(format!(
+            "round_threads_per_block {threads} exceeds the supported maximum {supported}"
+        )));
+    }
+    // The per-LP kernels sweep the owned LPs only (`OWNED_LP` in `cuda_kernels.cu`).
+    let blocks = u32::try_from(owned_lps.div_ceil(threads).max(1)).map_err(|_| {
+        CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
+    })?;
+    let configs = attempt_launch_configs(blocks, threads as u32);
+    let single = LaunchConfig {
+        grid_dim: (1, 1, 1),
+        block_dim: (LANES as u32, 1, 1),
+        shared_mem_bytes: 0,
+    };
+    let mut sequence: Vec<(&CudaFunction, LaunchConfig, &str)> = vec![
+        (&module.import, single, IMPORT_KERNEL_NAME),
+        (functions[0], configs[0], KERNEL_NAMES[0]),
+        (&module.start, single, START_KERNEL_NAME),
+    ];
+    for index in 2..KERNEL_NAMES.len() {
+        if !attempt_kernel_launched(index, buffers.finalize_sweep_required, false) {
+            continue;
+        }
+        sequence.push((
+            functions[index],
+            configs[index],
+            round_kernel_name(index, RoundKernel::Mechanisms),
+        ));
+    }
+    sequence.push((functions[0], configs[0], KERNEL_NAMES[0]));
+    sequence.push((&module.end, single, END_KERNEL_NAME));
+
+    let stream = &direct.stream;
+    stream
+        .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
+        .map_err(|error| driver_error("partition graph capture begin", error))?;
+    let captured = sequence.iter().try_for_each(|(function, config, name)| {
+        launch(stream, function, buffers, *config)
+            .map_err(|error| driver_error(format!("capture `{name}` launch"), error))
+    });
+    let ended = stream
+        .end_capture(sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY);
+    captured?;
+    let graph = ended
+        .map_err(|error| driver_error("partition graph capture end/instantiate", error))?
+        .ok_or_else(|| CudaError::Unavailable("CUDA Graph capture returned no graph".into()))?;
+    graph
+        .upload()
+        .map_err(|error| driver_error("partition graph upload", error))?;
+    Ok(graph)
+}
+
+enum Driven {
+    Done,
+    Capacity(Vec<CapacityFault>),
+}
+
+enum Failure {
+    /// A peer failed.
+    Peer,
+    /// This device failed, at `exchange`; `rank` orders it among failures there.
+    Own {
+        exchange: u64,
+        error: PartitionError,
+        rank: u64,
+    },
+}
+
+struct DeviceRunner<'run, 'image> {
+    task: &'run DeviceTask<'image>,
+    direct: &'run DirectCuda,
+    module: &'run PartitionedModule,
+    /// The next exchange's index.
+    exchange: u64,
+}
+
+/// What one partition reported after a round.
+struct Reported {
+    status: RoundStatus,
+    minimum_ns: Option<u64>,
+    frames: Vec<Option<Frame>>,
+}
+
+impl DeviceRunner<'_, '_> {
+    fn own(&self, error: impl Into<PartitionError>, rank: u64) -> Failure {
+        Failure::Own {
+            exchange: self.exchange,
+            error: error.into(),
+            rank,
+        }
+    }
+
+    /// Sends every partition's report, then receives every partition's exchange. Every partition
+    /// must see the same frontier.
+    fn exchange(
+        &mut self,
+        partitions: &mut [DevicePartition],
+        links: &mut [PeerLinks],
+        reports: Vec<Reported>,
+    ) -> Result<Result<Option<u64>, Vec<CapacityFault>>, Failure> {
+        let exchange = self.exchange;
+        self.exchange += 1;
+        let mut statuses = Vec::with_capacity(reports.len());
+        for (link, report) in links.iter().zip(reports) {
+            link.send(exchange, &report.status, report.minimum_ns, report.frames);
+            statuses.push((report.status, report.minimum_ns));
+        }
+        let mut frontier = None;
+        let mut faults = None;
+        for ((link, partition), (status, minimum_ns)) in
+            links.iter_mut().zip(partitions.iter_mut()).zip(statuses)
+        {
+            match link.receive(exchange, status, minimum_ns) {
+                Ok(Exchanged::Continue {
+                    frontier_ns,
+                    frames,
+                }) => {
+                    if frontier.is_some_and(|frontier| frontier != frontier_ns) {
+                        return Err(Failure::Own {
+                            exchange,
+                            error: ExecutionError::InvalidPartition(
+                                "partitions disagree on the rounds",
+                            )
+                            .into(),
+                            rank: u64::MAX,
+                        });
+                    }
+                    frontier = Some(frontier_ns);
+                    partition.inbound = frames;
+                }
+                Ok(Exchanged::Capacity(round_faults)) => faults = Some(round_faults),
+                Ok(Exchanged::PeerFailed) => return Err(Failure::Peer),
+                Err(error) => {
+                    return Err(Failure::Own {
+                        exchange,
+                        error: error.into(),
+                        rank: u64::MAX,
+                    });
+                }
+            }
+        }
+        if let Some(faults) = faults {
+            return Ok(Err(faults));
+        }
+        Ok(Ok(frontier.flatten()))
+    }
+
+    fn drive(
+        &mut self,
+        partitions: &mut [DevicePartition],
+        links: &mut [PeerLinks],
+    ) -> Result<Driven, Failure> {
+        // The setup exchange: each partition's least seeded time (its streams start empty).
+        let reports = partitions
+            .iter()
+            .map(|partition| Reported {
+                status: RoundStatus::Running,
+                minimum_ns: self
+                    .task
+                    .image
+                    .initial_events
+                    .iter()
+                    .filter(|event| {
+                        self.task.map.owner(event.target.0 as usize) == partition.partition
+                    })
+                    .map(|event| event.key.time_ns)
+                    .min(),
+                frames: Vec::new(),
+            })
+            .collect();
+        let mut frontier = match self.exchange(partitions, links, reports)? {
+            Ok(frontier) => frontier,
+            Err(_) => {
+                return Err(self.own(ExecutionError::WorkerChannelDisconnected, u64::MAX));
+            }
+        };
+        let mut round = 0_u64;
+        while let Some(frontier_ns) = frontier {
+            if u128::from(frontier_ns) >= self.task.run_end {
+                break;
+            }
+            let lookahead_end = self
+                .task
+                .minimum_lookahead_ns
+                .map_or(1_u128 << 64, |delay| {
+                    (u128::from(frontier_ns) + u128::from(delay)).min(1_u128 << 64)
+                });
+            let horizon = self.task.run_end.min(lookahead_end);
+            for partition in partitions.iter_mut() {
+                self.arm(partition, frontier_ns, horizon)?;
+                partition.graph.launch().map_err(|error| {
+                    self.own(driver_error("partition round launch", error), u64::MAX)
+                })?;
+            }
+            let mut reports = Vec::with_capacity(partitions.len());
+            let mut failures = Vec::new();
+            for partition in partitions.iter_mut() {
+                match self.complete(partition, round, frontier_ns, horizon) {
+                    Ok(report) => reports.push(report),
+                    Err(failure) => failures.push(failure),
+                }
+            }
+            if let Some(failure) = least_failure(failures) {
+                return Err(failure);
+            }
+            match self.exchange(partitions, links, reports)? {
+                Ok(next) => frontier = next,
+                Err(faults) => return Ok(Driven::Capacity(faults)),
+            }
+            round += 1;
+        }
+        // The last round's frames are imported before readback (design §2.4).
+        for partition in partitions.iter_mut() {
+            if partition.inbound.is_empty() {
+                continue;
+            }
+            let frontier_ns = partition.control[CONTROL_FRONTIER];
+            let horizon = u128::from(partition.control[CONTROL_HORIZON_LO])
+                | (u128::from(partition.control[CONTROL_HORIZON_HI]) << 64);
+            self.arm(partition, frontier_ns, horizon)?;
+            let single = LaunchConfig {
+                grid_dim: (1, 1, 1),
+                block_dim: (LANES as u32, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            launch(
+                &self.direct.stream,
+                &self.module.import,
+                &partition.buffers,
+                single,
+            )
+            .map_err(|error| self.own(driver_error("final import launch", error), u64::MAX))?;
+            partition.control = self.read_control(partition)?;
+            if partition.control[CONTROL_ERROR] != 0 {
+                // A capacity fault of the last import restarts the run like any other (the peers
+                // have finished; a capacity end outranks their outcomes).
+                return match partition.buffers.screen(self.direct, self.task.image) {
+                    Err(AttemptFailure {
+                        error: error @ CudaError::CapacityExceeded { .. },
+                        ledger_high_water,
+                    }) => Ok(Driven::Capacity(vec![CapacityFault::Device(Box::new(
+                        DeviceFault {
+                            rank: u64::MAX,
+                            partition: partition.partition,
+                            error,
+                            ledger_high_water,
+                        },
+                    ))])),
+                    Err(failure) => Err(self.own(failure.error, u64::MAX)),
+                    Ok(control) => Err(self.own(decode_device_error(&control), u64::MAX)),
+                };
+            }
+        }
+        Ok(Driven::Done)
+    }
+
+    /// Writes the round's frontier and horizon, arms it and stages the frames received after the
+    /// previous round in the partition plane.
+    fn arm(
+        &self,
+        partition: &mut DevicePartition,
+        frontier_ns: u64,
+        horizon: u128,
+    ) -> Result<(), Failure> {
+        let control = &mut partition.control;
+        control[CONTROL_FRONTIER] = frontier_ns;
+        control[CONTROL_HORIZON_LO] = horizon as u64;
+        control[CONTROL_HORIZON_HI] = (horizon >> 64) as u64;
+        control[C_PART_ARMED] = 1;
+        let layout = &partition.layout;
+        let mut table = vec![0_u64; layout.slot_count * PP_IMPORT_SLOT_WORDS];
+        let mut records = Vec::new();
+        for frame in std::mem::take(&mut partition.inbound) {
+            for (channel, words) in frame.segments() {
+                let slot = layout
+                    .channel_slots
+                    .get(channel)
+                    .copied()
+                    .filter(|slot| *slot < PP_SHADOW_CHANNEL)
+                    .ok_or_else(|| {
+                        self.own(
+                            ExecutionError::InvalidFrame(
+                                "a frame names a channel this partition does not consume",
+                            ),
+                            u64::MAX,
+                        )
+                    })? as usize;
+                table[slot * PP_IMPORT_SLOT_WORDS] = (words.len() / CHANNEL_RECORD_WORDS) as u64;
+                table[slot * PP_IMPORT_SLOT_WORDS + 1] = records.len() as u64;
+                records.extend_from_slice(words);
+            }
+        }
+        if records.len() > layout.import_records_capacity {
+            return Err(self.own(
+                ExecutionError::InvalidFrame("a round's frames exceed the import region"),
+                u64::MAX,
+            ));
+        }
+        let stream = &self.direct.stream;
+        let planes = &partition.buffers.planes;
+        write_words(stream, &planes[0], 0, &partition.control)
+            .and_then(|()| write_words(stream, &planes[29], layout.import_table_offset, &table))
+            .and_then(|()| write_words(stream, &planes[29], layout.import_records_offset, &records))
+            .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
+        // The staged words are copied before the launch that reads them returns: the stream is
+        // synchronized when the round completes, and `table` and `records` live until then.
+        stream.synchronize().map_err(|error| {
+            self.own(
+                driver_error("partition staging synchronization", error),
+                u64::MAX,
+            )
+        })?;
+        Ok(())
+    }
+
+    fn read_control(&self, partition: &DevicePartition) -> Result<Vec<u64>, Failure> {
+        screen_plane_words(
+            &self.direct.stream,
+            partition.buffers.planes[0].slice(..),
+            "partition control",
+        )
+        .map_err(|error| self.own(error, u64::MAX))
+    }
+
+    /// Waits for the partition's round (relaunching it while it needs to), then reads its least
+    /// time, its transitions and its frames.
+    fn complete(
+        &self,
+        partition: &mut DevicePartition,
+        round: u64,
+        frontier_ns: u64,
+        horizon: u128,
+    ) -> Result<Reported, Failure> {
+        let mut control = self.read_control(partition)?;
+        while control[CONTROL_ERROR] == 0 && control[CONTROL_CONTINUATION] == 1 {
+            partition
+                .graph
+                .launch()
+                .map_err(|error| self.own(driver_error("partition relaunch", error), u64::MAX))?;
+            control = self.read_control(partition)?;
+        }
+        partition.control = control;
+        let control = &partition.control;
+        if control[CONTROL_ERROR] != 0 {
+            let rank = self.least_errored_lp(partition)?;
+            return match partition.buffers.screen(self.direct, self.task.image) {
+                Err(AttemptFailure {
+                    error: error @ CudaError::CapacityExceeded { .. },
+                    ledger_high_water,
+                }) => Ok(Reported {
+                    status: RoundStatus::Capacity(vec![CapacityFault::Device(Box::new(
+                        DeviceFault {
+                            rank,
+                            partition: partition.partition,
+                            error,
+                            ledger_high_water,
+                        },
+                    ))]),
+                    minimum_ns: None,
+                    frames: Vec::new(),
+                }),
+                Err(failure) => Err(Failure::Own {
+                    exchange: self.exchange,
+                    error: failure.error.into(),
+                    rank,
+                }),
+                Ok(_) => Err(self.own(decode_device_error(control), rank)),
+            };
+        }
+        // The launch whose round brings the count to the plan's round capacity skips the sweep
+        // after the merge and `days_partition_end` (their guards stop at the capacity), so its
+        // least time, transitions and frames are not written. One device fails there too: it
+        // cannot launch the attempt that would find the run done. So does every partition, before
+        // it reads any of those words; the run attaches the retry trace (`run.rs`).
+        if control[CONTROL_ROUNDS] != round + 1
+            || control[CONTROL_ROUNDS] >= partition.buffers.round_capacity as u64
+        {
+            return Err(self.own(
+                CudaError::RoundLimitExceeded {
+                    capacity: partition.buffers.round_capacity,
+                },
+                u64::MAX,
+            ));
+        }
+        partition.rounds += 1;
+        let transitions = control[C_PART_TRANSITIONS];
+        let events = transitions.saturating_sub(partition.transitions);
+        partition.transitions = transitions;
+        partition.events += u128::from(events);
+        let mut minimum_ns =
+            (control[C_PART_LOCAL_VALID] != 0).then_some(control[C_PART_LOCAL_MIN]);
+        let post_import_minimum_ns =
+            (control[C_PART_IMPORT_VALID] != 0).then_some(control[C_PART_IMPORT_MIN]);
+        let mut frames = (0..self.task.map.partitions())
+            .map(|_| None)
+            .collect::<Vec<Option<Frame>>>();
+        let mut frame_records = Vec::with_capacity(partition.layout.exports.len());
+        for (index, (target, offset)) in partition.layout.exports.iter().enumerate() {
+            let length = control[C_PART_EXPORT_WORDS + index] as usize;
+            let words = screen_plane_words(
+                &self.direct.stream,
+                partition.buffers.planes[29].slice(*offset..*offset + length),
+                "partition frame",
+            )
+            .map_err(|error| self.own(error, u64::MAX))?;
+            let frame = Frame::parse(words).map_err(|error| self.own(error, u64::MAX))?;
+            let header = frame.header();
+            if header.round != round
+                || header.source != partition.partition
+                || header.target != *target
+            {
+                return Err(self.own(
+                    ExecutionError::InvalidFrame("a device frame's header names another round"),
+                    u64::MAX,
+                ));
+            }
+            minimum_ns = match (minimum_ns, header.min_time_ns) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
+            partition.cross_records += u128::from(header.records);
+            frame_records.push(FrameRecord {
+                source: header.source,
+                target: header.target,
+                segments: header.segments,
+                records: header.records,
+                fnv1a64: if self.task.round_records {
+                    frame.fnv1a64()
+                } else {
+                    0
+                },
+            });
+            frames[*target] = Some(frame);
+        }
+        if self.task.round_records {
+            partition.records.push(PartitionRoundRecord {
+                frontier_ns,
+                exclusive_horizon_ns: horizon,
+                events,
+                frames: frame_records,
+                post_import_minimum_ns,
+            });
+        }
+        Ok(Reported {
+            status: RoundStatus::Running,
+            minimum_ns,
+            frames,
+        })
+    }
+
+    /// The least LP whose error word is set, as `days_round_control` chooses the error a single
+    /// device reports, or `u64::MAX` when no LP raised it.
+    fn least_errored_lp(&self, partition: &DevicePartition) -> Result<u64, Failure> {
+        let lp_state = screen_plane_words(
+            &self.direct.stream,
+            partition.buffers.planes[18].slice(..),
+            "partition LP state",
+        )
+        .map_err(|error| self.own(error, u64::MAX))?;
+        Ok(lp_state
+            .as_chunks::<LP_STATE_WORDS>()
+            .0
+            .iter()
+            .take(self.task.image.nodes.len())
+            .position(|state| state[2] != 0)
+            .map_or(u64::MAX, |lp| lp as u64))
+    }
+}
+
+/// The failure of a round that ranks first: the least errored LP's, ties to the lowest partition
+/// (the failures are in partition order).
+fn least_failure(failures: Vec<Failure>) -> Option<Failure> {
+    failures.into_iter().min_by_key(|failure| match failure {
+        Failure::Own { rank, .. } => *rank,
+        Failure::Peer => u64::MAX,
+    })
+}
+
+/// Copies `words` to `plane` at word `offset` on `stream` (synchronous for pageable memory).
+fn write_words(
+    stream: &Arc<CudaStream>,
+    plane: &CudaBuffer,
+    offset: usize,
+    words: &[u64],
+) -> Result<(), cudarc::driver::DriverError> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    assert!(
+        offset + words.len() <= plane.len,
+        "partition staging is out of bounds"
+    );
+    let destination = plane.raw + (offset * std::mem::size_of::<u64>()) as u64;
+    stream.context().bind_to_thread()?;
+    unsafe { cudarc::driver::result::memcpy_htod_async(destination, words, stream.cu_stream()) }
+}
+
+/// Reads back partition `partition`'s share of the run's complete state.
+fn read_back_slice(
+    task: &DeviceTask<'_>,
+    direct: &DirectCuda,
+    module: &RoundModule,
+    partition: DevicePartition,
+) -> Result<PartitionOutcome, CudaError> {
+    let relaunches = partition.control[CONTROL_RELAUNCHES];
+    let DevicePartition {
+        partition: me,
+        buffers,
+        graph,
+        seeded_events,
+        rounds,
+        events,
+        cross_records,
+        records,
+        owned_hosts,
+        owned_switches,
+        ..
+    } = partition;
+    drop(graph);
+    buffers
+        .screen(direct, task.image)
+        .map_err(|failure| failure.error)?;
+    let owner = |lp: usize| task.map.owner(lp) == me;
+    let mut run_image = RunImage::Borrowed(task.image);
+    let (decoded, _gather) = buffers
+        .read_back(direct, module, &mut run_image, task.observation_mode, owner)
+        .map_err(|failure| failure.error)?;
+    let slice = RunResultSlice {
+        partition: me,
+        host_states: decoded
+            .host_states
+            .into_iter()
+            .enumerate()
+            .filter(|(slot, _)| owned_hosts[*slot])
+            .collect(),
+        switch_states: decoded
+            .switch_states
+            .into_iter()
+            .enumerate()
+            .filter(|(slot, _)| owned_switches[*slot])
+            .collect(),
+        summary: decoded.summary,
+        resident_packets: decoded.resident.into_values().collect(),
+        tcp_segment_ledger: decoded.ledger.into_values().collect(),
+        observed_packets: decoded.observed_packets.into_values().collect(),
+        departures: decoded.departures,
+        arrivals: decoded.arrivals,
+        diagnostics: None,
+        pending_events: decoded.pending_events,
+    };
+    Ok(PartitionOutcome {
+        slice,
+        seeded_events,
+        rounds,
+        events,
+        cross_records,
+        records,
+        relaunches,
+    })
+}
+
+/// Test-only: packs one frame on device `device_index` with the partitioned module's
+/// `days_partition_end`, from shadow rings holding `segments` (`(channel, record words)`, each a
+/// whole number of channel records, ascending by channel), as round `round` of partition `source`
+/// for partition `target`. Returns the frame's words.
+#[cfg(feature = "cuda-test-hooks")]
+#[doc(hidden)]
+pub fn pack_frame_on_device_for_testing(
+    device_index: usize,
+    round: u64,
+    source: usize,
+    target: usize,
+    segments: &[(usize, Vec<u64>)],
+) -> Result<Vec<u64>, CudaError> {
+    let direct = direct_cuda(device_index)?;
+    let held = direct.hold_partitioned_module()?;
+    let channels = segments
+        .iter()
+        .map(|(channel, _)| channel + 1)
+        .max()
+        .unwrap_or(1);
+    let records = segments
+        .iter()
+        .map(|(_, words)| words.len() / CHANNEL_RECORD_WORDS)
+        .collect::<Vec<_>>();
+    // `stream_state`: per channel `{offset, capacity, head 0, count 0}`, the batch words, then the
+    // round scratch (the sweep partials stay zero: no pending time).
+    let batch_offset = channels * ARENA_META_WORDS;
+    let scratch_offset = batch_offset + channels * CHANNEL_BATCH_WORDS;
+    let scratch_words = crate::device_sizing::round_scratch_words(0)
+        .ok_or_else(|| CudaError::Validation("round scratch overflows".into()))?;
+    let mut stream_state = vec![0_u64; scratch_offset + scratch_words];
+    let mut stream_records = Vec::new();
+    for ((channel, words), count) in segments.iter().zip(&records) {
+        stream_state[channel * ARENA_META_WORDS] = stream_records.len() as u64;
+        stream_state[channel * ARENA_META_WORDS + 1] = *count as u64;
+        stream_state[batch_offset + channel * CHANNEL_BATCH_WORDS] = *count as u64;
+        stream_records.extend_from_slice(words);
+    }
+    let mut params = vec![0_u64; 34];
+    params[13] = u64::MAX;
+    params[24] = batch_offset as u64;
+    params[30] = scratch_offset as u64;
+    params[PARAM_PFC_OFFSET] = NONE;
+    let mut control = vec![0_u64; C_PART_EXPORT_WORDS + 1];
+    control[CONTROL_ROUNDS] = round + 1;
+    let list_offset = PP_HEADER_WORDS + PP_EXPORT_DEST_WORDS;
+    let frame_offset = list_offset + segments.len();
+    let frame_words = FRAME_HEADER_WORDS
+        + records
+            .iter()
+            .map(|count| SEGMENT_HEADER_WORDS + count * CHANNEL_RECORD_WORDS)
+            .sum::<usize>();
+    let mut plane = vec![0_u64; frame_offset + frame_words];
+    plane[PP_ME] = source as u64;
+    plane[PP_EXPORT_DEST_COUNT] = 1;
+    plane[PP_EXPORT_DEST_OFFSET] = PP_HEADER_WORDS as u64;
+    plane[PP_HEADER_WORDS..PP_HEADER_WORDS + PP_EXPORT_DEST_WORDS].copy_from_slice(&[
+        target as u64,
+        list_offset as u64,
+        segments.len() as u64,
+        frame_offset as u64,
+        frame_words as u64,
+    ]);
+    for (index, (channel, _)) in segments.iter().enumerate() {
+        plane[list_offset + index] = *channel as u64;
+    }
+    let mut host_planes = (0..30).map(|_| vec![0_u64]).collect::<Vec<_>>();
+    host_planes[0] = control;
+    host_planes[1] = params;
+    host_planes[25] = stream_state;
+    host_planes[26] = stream_records;
+    host_planes[29] = plane;
+    let planes = host_planes
+        .into_iter()
+        .map(|words| {
+            CudaBuffer::from_host(&direct.stream, words, direct.provisioning)
+                .map_err(|error| driver_error("frame test plane", error))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut arguments = direct.stream.launch_builder(&held.module.end);
+    for plane in &planes {
+        arguments.arg(plane);
+    }
+    unsafe {
+        arguments.launch(LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (LANES as u32, 1, 1),
+            shared_mem_bytes: 0,
+        })
+    }
+    .map_err(|error| driver_error("frame test launch", error))?;
+    let control = screen_plane_words(&direct.stream, planes[0].slice(..), "frame test control")?;
+    if control[CONTROL_ERROR] != 0 {
+        return Err(decode_device_error(&control));
+    }
+    let length = control[C_PART_EXPORT_WORDS] as usize;
+    screen_plane_words(
+        &direct.stream,
+        planes[29].slice(frame_offset..frame_offset + length),
+        "frame test frame",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: usize = 1 << 30;
+
+    /// Two partition plans of 60% of a managed device's total each: the first fits, the second is
+    /// refused, because the limit counts the first.
+    #[test]
+    fn a_managed_device_admits_partition_plans_cumulatively() {
+        let total = 128 * GIB;
+        let plan = total / 10 * 6;
+        let first = partition_memory_limit(CudaProvisioning::Managed, 0, total, None, 0, 0);
+        assert!(plan <= first, "the first plan fits: {plan} against {first}");
+        let second = partition_memory_limit(CudaProvisioning::Managed, 0, total, None, 0, plan);
+        assert!(
+            plan > second,
+            "the second plan is refused: {plan} against {second}"
+        );
+        assert_eq!(first - second, plan);
+        // The per-plan cap still applies.
+        assert_eq!(
+            partition_memory_limit(CudaProvisioning::Managed, 0, total, Some(GIB), 0, plan),
+            GIB
+        );
+        // A discrete GPU's free memory already excludes the plans allocated on it.
+        assert_eq!(
+            partition_memory_limit(CudaProvisioning::Device, 20 * GIB, 24 * GIB, None, 0, plan),
+            20 * GIB
+        );
+    }
+}

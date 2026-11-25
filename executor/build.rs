@@ -17,9 +17,12 @@ fn main() {
     // P14 round 3: one complete module per round-kernel build, from one source. Each carries every
     // shared kernel and exactly one round kernel, so a run executes a module laid out like `main`'s
     // (plain) or the P14 control's (mechanisms).
+    // P18 stage 2b: a third module, the partitioned one, which only a run of more than one
+    // partition loads.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
+        ("2", out_dir.join("days_cuda_kernels_partitioned.fatbin")),
     ];
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()
@@ -58,7 +61,7 @@ fn main() {
     } else {
         &[]
     };
-    // The two compiles are independent: run them concurrently and wait for both.
+    // The compiles are independent: run them concurrently and wait for all of them.
     let compiling = modules.map(|(module, output)| {
         let child = Command::new(&nvcc)
             .arg("-std=c++17")

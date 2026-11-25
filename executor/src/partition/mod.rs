@@ -6,7 +6,7 @@ pub(crate) mod codec;
 pub(crate) mod frame;
 mod map;
 pub(crate) mod protocol;
-mod run;
+pub(crate) mod run;
 pub(crate) mod slice;
 
 pub use codec::CHANNEL_RECORD_WORDS;
@@ -15,7 +15,7 @@ pub use frame::{
 };
 pub use map::{PartitionHint, PartitionMap, PartitionPolicy};
 pub use run::{
-    FrameRecord, PartitionKind, PartitionedConfig, PartitionedResult, PartitionedRound,
-    PartitionedRun, PartitionedTotals, run_partitioned,
+    FrameRecord, PartitionError, PartitionKind, PartitionedConfig, PartitionedResult,
+    PartitionedRound, PartitionedRun, PartitionedTotals, run_partitioned,
 };
 pub use slice::{RunResultSlice, concatenate, fingerprint_slices, write_slices_debug};

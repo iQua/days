@@ -9,9 +9,12 @@
 // P14 round 3: this file is compiled once per round module (`executor/build.rs`). Each module is
 // complete (every shared kernel and the readback gather) and carries exactly one round kernel:
 // `DAYS_ROUND_MODULE` 0 is the plain module (`days_round`), 1 the mechanisms module
-// (`days_round_mechanisms`).
-#if !defined(DAYS_ROUND_MODULE) || (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1)
-#error "compile cuda_kernels.cu with -DDAYS_ROUND_MODULE=0 (plain) or -DDAYS_ROUND_MODULE=1 (mechanisms)"
+// (`days_round_mechanisms`). P18 stage 2b: 2 is the partitioned module, loaded only by a run with
+// more than one partition: the mechanisms round kernel, every shared kernel, and the partition
+// kernels at the end of this file, with the partition plane as a thirtieth kernel argument.
+#if !defined(DAYS_ROUND_MODULE) || \
+    (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1 && DAYS_ROUND_MODULE != 2)
+#error "compile cuda_kernels.cu with -DDAYS_ROUND_MODULE=0 (plain), 1 (mechanisms) or 2 (partitioned)"
 #endif
 
 using uint = uint32_t;
@@ -19,6 +22,13 @@ using ulong = uint64_t;
 
 #define min(left, right) ((left) < (right) ? (left) : (right))
 #define max(left, right) ((left) > (right) ? (left) : (right))
+
+// The partitioned module's kernels take one more plane, the partition plane (P18 stage 2b).
+#if DAYS_ROUND_MODULE == 2
+#define DAYS_PARTITION_BUFFER , ulong *__restrict__ partition
+#else
+#define DAYS_PARTITION_BUFFER
+#endif
 
 // `CudaBuffers::new` owns one allocation per entry in this exact order, including one-word
 // allocations for logically empty planes. Never bind one allocation at two entries: the complete
@@ -37,7 +47,7 @@ using ulong = uint64_t;
     const ulong *__restrict__ inbound_meta, const ulong *__restrict__ inbound_producers, \
     ulong *__restrict__ merge_cursors, ulong *__restrict__ stream_state, \
     ulong *__restrict__ stream_records, ulong *__restrict__ scheduler_state, \
-    ulong *__restrict__ tcp_state
+    ulong *__restrict__ tcp_state DAYS_PARTITION_BUFFER
 
 constexpr uint EVENT_WORDS = 14;
 constexpr uint CHANNEL_EVENT_WORDS = 11;
@@ -493,6 +503,54 @@ constexpr ulong ARENA_GENERATOR_STREAM = 10;
 constexpr ulong ARENA_TCP_RECEIVER = 11;
 constexpr ulong ARENA_TCP_SEGMENT_LEDGER = 12;
 constexpr ulong ARENA_REMOTE_STAGING = 13;
+
+#if DAYS_ROUND_MODULE == 2
+// P18 stage 2b: the partitioned module's control words and partition-plane layout (see the
+// partition kernels at the end of this file).
+constexpr uint C_PART_ARMED = 20;
+constexpr uint C_PART_IMPORT_MIN = 21;
+constexpr uint C_PART_IMPORT_VALID = 22;
+constexpr uint C_PART_LOCAL_MIN = 23;
+constexpr uint C_PART_LOCAL_VALID = 24;
+constexpr uint C_PART_TRANSITIONS = 25;
+constexpr uint C_PART_EXPORT_WORDS = 26;
+
+// The partition plane's header (`executor/src/cuda/partitioned.rs` writes it).
+constexpr uint PP_ME = 0;
+constexpr uint PP_IMPORT_LP_COUNT = 1;
+constexpr uint PP_IMPORT_LP_OFFSET = 2;
+constexpr uint PP_CHANNEL_SLOT_OFFSET = 3;
+constexpr uint PP_IMPORT_TABLE_OFFSET = 4;
+constexpr uint PP_IMPORT_RECORDS_OFFSET = 5;
+constexpr uint PP_EXPORT_DEST_COUNT = 6;
+constexpr uint PP_EXPORT_DEST_OFFSET = 7;
+// The owned LPs, ascending: the partitioned module's per-LP kernels sweep only them.
+constexpr uint PP_OWNED_COUNT = 8;
+constexpr uint PP_OWNED_OFFSET = 9;
+// One export destination: {target partition, channel list offset, channel count, frame offset,
+// frame capacity in words}.
+constexpr uint PP_EXPORT_DEST_WORDS = 5;
+constexpr uint PP_IMPORT_SLOT_WORDS = 2;
+// A channel's import-slot word for a shadow ring (an outbound cross channel): its ring is never
+// published here.
+constexpr ulong PP_SHADOW_CHANNEL = 0xfffffffffffffffeul;
+constexpr ulong FRAME_HEADER_WORDS = 8;
+constexpr ulong FRAME_VERSION = 1;
+
+// A shadow ring whose head or count is not 0 at export.
+constexpr ulong ERROR_SHADOW_RING = ERROR_SEMANTIC + 110;
+#endif
+
+// The LPs a per-LP kernel sweeps: every LP, or (P18 stage 2b) in the partitioned module only the
+// partition's owned LPs, ascending. A foreign LP has no stream list, FEL or queue there, so it has
+// nothing to sweep; the indirection makes each sweep's work follow the partition's size.
+#if DAYS_ROUND_MODULE == 2
+#define OWNED_LP_COUNT (partition[PP_OWNED_COUNT])
+#define OWNED_LP(index) (partition[partition[PP_OWNED_OFFSET] + (index)])
+#else
+#define OWNED_LP_COUNT (params[P_NODE_COUNT])
+#define OWNED_LP(index) (index)
+#endif
 
 constexpr uint L_FINISHED = 0;
 constexpr uint L_TRANSITIONS = 1;
@@ -7566,7 +7624,8 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong minimum = 0;
     bool valid = false;
-    for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
+    for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
+        ulong node = OWNED_LP(index);
         ulong candidate;
         bool present = fel_root_time(
             node,
@@ -7755,8 +7814,8 @@ extern "C" __global__ void days_round_reset(DAYS_BUFFERS) {
         }
     }
     ulong local_count = 0;
-    if (first < params[P_NODE_COUNT]) {
-        ulong node = first;
+    if (first < OWNED_LP_COUNT) {
+        ulong node = OWNED_LP(first);
         ulong state = node * LP_STATE_WORDS;
         lp_state[state + L_ERROR] = 0;
         lp_state[state + L_ERROR_NODE] = NONE;
@@ -7801,7 +7860,10 @@ extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
 
     ulong node = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(lane);
     ulong local_count = 0;
-    if (node < params[P_NODE_COUNT]) {
+    if (node < OWNED_LP_COUNT) {
+#if DAYS_ROUND_MODULE == 2
+        node = OWNED_LP(node);
+#endif
         ulong time;
         if (
             load_fel_root(stream_state, params, node, time) &&
@@ -8136,6 +8198,11 @@ __device__ void merge_audit(
     const ulong *fel_records,
     ulong *stream_state,
     const ulong *stream_records
+#if DAYS_ROUND_MODULE == 2
+    ,
+    const ulong *partition,
+    ulong owned_index
+#endif
 ) {
     ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
     ulong declared = stream_state[meta];
@@ -8215,16 +8282,32 @@ __device__ void merge_audit(
     // `count0 - pops + b`, from words no merge thread writes (`visibility_audit` checks that the
     // count before the publish is `count0 - pops`).
     ulong nonempty = 0;
+#if DAYS_ROUND_MODULE == 2
+    // The merge runs for the owned LPs only: thread `owned_index` takes streams `owned_index`,
+    // `owned_index + owned`, ..., so every stream is still counted once.
+    for (
+        ulong stream = owned_index;
+        stream < params[P_STREAM_COUNT];
+        stream += OWNED_LP_COUNT
+    ) {
+#else
     for (
         ulong stream = node;
         stream < params[P_STREAM_COUNT];
         stream += params[P_NODE_COUNT]
     ) {
+#endif
         ulong count = stream_state[stream * META_WORDS + 3];
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
             count = stream_state[batch + 2] - stream_state[VISIBILITY_ROW(params, stream) + 1] +
                 stream_state[batch];
+#if DAYS_ROUND_MODULE == 2
+            // P18 stage 2b: a shadow ring is never published in its producer's partition.
+            if (partition[partition[PP_CHANNEL_SLOT_OFFSET] + stream] == PP_SHADOW_CHANNEL) {
+                count = 0;
+            }
+#endif
         }
         nonempty += ulong(count != 0);
     }
@@ -8288,10 +8371,14 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
         control[C_CONTINUATION] != 2 ||
-        target >= params[P_NODE_COUNT]
+        target >= OWNED_LP_COUNT
     ) {
         return;
     }
+#if DAYS_ROUND_MODULE == 2
+    ulong owned_index = target;
+    target = uint(OWNED_LP(target));
+#endif
     if (params[P_STREAMS_ENABLED] != 0) {
         // P17 merge (`days-gpu/evidence/P17/merge/design.md`): processing keeps the LP's active
         // list exact for every local push, pop and timer removal; only remote delivery leaves a
@@ -8383,6 +8470,11 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
             fel_records,
             stream_state,
             stream_records
+#if DAYS_ROUND_MODULE == 2
+            ,
+            partition,
+            owned_index
+#endif
         );
 #endif
         return;
@@ -8483,7 +8575,8 @@ extern "C" __global__ void days_round_finalize_sweep(DAYS_BUFFERS) {
     ulong first_error = NONE;
     ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
-    for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
+    for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
+        ulong node = OWNED_LP(index);
         ulong state = node * LP_STATE_WORDS;
         if (first_error == NONE && lp_state[state + L_ERROR] != 0) {
             first_error = node;
@@ -8702,3 +8795,331 @@ extern "C" __global__ void days_compact_gather(
         }
     }
 }
+
+#if DAYS_ROUND_MODULE == 2
+// P18 stage 2b (`days-gpu/evidence/P17/partition/design.md` §2.3 to §2.5): the partitioned module.
+//
+// A partition's plan owns some LPs (ruling R1(a)); the shared attempt kernels run on it unchanged,
+// and these three kernels connect its rounds to the other partitions'. One graph launch is one
+// round (ruling R10(a)):
+//
+//   days_partition_import, days_horizon_sweep, days_partition_start, days_round_reset,
+//   days_round_prepare, days_round_mechanisms, days_round_control_sweep, days_round_control,
+//   days_exchange_merge, [days_round_finalize_sweep], days_round_finalize, days_horizon_sweep,
+//   days_partition_end
+//
+// The host writes the round's frontier and exclusive horizon into the control words and arms the
+// round (`C_PART_ARMED`) before the launch: the horizon is the minimum over every partition, so
+// `days_horizon`, which would compute it from this partition's LPs alone, is not launched. A launch
+// whose round needs a relaunch (`C_CONTINUATION == 1` after `days_round_control`) is launched again
+// unarmed: the import, both sweeps' first use, the start and the round's reset and prepare are
+// guarded off, so it resumes the round where the control left it.
+//
+// The import publishes the frames the other partitions sent after the previous round into the
+// rings of their owned consumers (§2.3.3): each record at `(head + count + j) % capacity`, then
+// `count += b`, with an active-list entry when the ring was empty, as `days_exchange_merge`
+// publishes a local channel. The sweep that follows refreshes every LP's cached root, so an LP
+// whose earliest event came in a frame is eligible exactly as on one device (§2.5 step 2), and
+// `days_partition_start` records that sweep's minimum: the post-import audit requires the least of
+// those over the partitions to be the round's frontier.
+//
+// After the round, `days_partition_end` records this partition's least pending time (the sweep
+// after the merge), its cumulative transitions, and packs one frame per other partition from the
+// shadow rings of its outbound cross channels (§2.3.2): the format of `executor/src/partition/
+// frame.rs`, segments ascending by channel, each a channel's records of the round in emission
+// order. A shadow ring has no consumer here and is never published, so its head and count stay 0
+// and its round's records sit at slots `0..b`.
+
+// The least valid value of the stock sweep's per-block partials (slots 0 and 1), as `days_horizon`
+// combines them. Every lane returns the result.
+__device__ void combine_sweep_partials(
+    const ulong *stream_state,
+    const ulong *params,
+    ulong *minima,
+    uint *validity,
+    ulong &minimum,
+    bool &valid
+) {
+    uint lane = threadIdx.x;
+    ulong local = 0;
+    bool present = false;
+    for (ulong block = lane; block < CONTROL_SWEEP_BLOCKS; block += blockDim.x) {
+        if (load_round_partial(stream_state, params, block, 1) == 0) {
+            continue;
+        }
+        ulong candidate = load_round_partial(stream_state, params, block, 0);
+        if (!present || candidate < local) {
+            local = candidate;
+            present = true;
+        }
+    }
+    minima[lane] = local;
+    validity[lane] = present ? 1 : 0;
+    __syncthreads();
+    for (uint stride = 512; stride != 0; stride >>= 1) {
+        if (lane < stride) {
+            if (
+                validity[lane + stride] != 0 &&
+                (validity[lane] == 0 || minima[lane + stride] < minima[lane])
+            ) {
+                minima[lane] = minima[lane + stride];
+                validity[lane] = 1;
+            }
+        }
+        __syncthreads();
+    }
+    minimum = minima[0];
+    valid = validity[0] != 0;
+    __syncthreads();
+}
+
+// One block of 1,024 lanes. Each lane takes whole LPs (the owned LPs with an inbound cross
+// channel), so an LP's active list has one writer; the capacity fault reported is the least
+// faulting channel's, whatever the lane split.
+extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BUFFERS) {
+    uint lane = threadIdx.x;
+    __shared__ ulong fault_channels[1024];
+    __shared__ ulong fault_capacities[1024];
+    __shared__ ulong fault_demands[1024];
+    if (control[C_ERROR] != 0 || control[C_PART_ARMED] == 0) {
+        return;
+    }
+    ulong slots = partition[PP_CHANNEL_SLOT_OFFSET];
+    ulong table = partition[PP_IMPORT_TABLE_OFFSET];
+    ulong records = partition[PP_IMPORT_RECORDS_OFFSET];
+    ulong lps = partition[PP_IMPORT_LP_OFFSET];
+    ulong fault = NONE;
+    ulong fault_capacity = 0;
+    ulong fault_demand = 0;
+    for (ulong index = lane; index < partition[PP_IMPORT_LP_COUNT]; index += blockDim.x) {
+        ulong node = partition[lps + index];
+        ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
+        ulong declared = stream_state[meta];
+        ulong declared_count = stream_state[meta + 1];
+        ulong active = stream_state[meta + 2];
+        ulong active_count = stream_state[meta + 3];
+        for (ulong position = 0; position < declared_count; ++position) {
+            ulong stream = stream_state[declared + position];
+            if (stream >= params[P_SERVICE_STREAM_BASE]) {
+                break;
+            }
+            ulong slot = partition[slots + stream];
+            if (slot >= PP_SHADOW_CHANNEL) {
+                continue;
+            }
+            ulong written = partition[table + slot * PP_IMPORT_SLOT_WORDS];
+            if (written == 0) {
+                continue;
+            }
+            ulong source = records + partition[table + slot * PP_IMPORT_SLOT_WORDS + 1];
+            ulong stream_base = stream * META_WORDS;
+            ulong offset = stream_state[stream_base];
+            ulong capacity = stream_state[stream_base + 1];
+            ulong head = stream_state[stream_base + 2];
+            ulong count = stream_state[stream_base + 3];
+            // `count <= capacity` is a ring invariant, so the subtraction cannot wrap.
+            if (written > capacity - count) {
+                if (stream < fault) {
+                    fault = stream;
+                    fault_capacity = capacity;
+                    fault_demand = count + written;
+                }
+                continue;
+            }
+            for (ulong record = 0; record < written; ++record) {
+                ulong physical = (head + count + record) % max(capacity, 1ul);
+                ulong target = offset + physical * CHANNEL_EVENT_WORDS;
+                ulong from = source + record * CHANNEL_EVENT_WORDS;
+                for (uint word = 0; word < CHANNEL_EVENT_WORDS; ++word) {
+                    stream_records[target + word] = partition[from + word];
+                }
+            }
+            stream_state[stream_base + 3] = count + written;
+            if (count == 0) {
+                ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
+                active_count += 1;
+                stream_state[entry] = stream;
+                ulong first = offset + (head % max(capacity, 1ul)) * CHANNEL_EVENT_WORDS;
+                for (uint word = 0; word < 4; ++word) {
+                    stream_state[entry + 1 + word] = stream_records[first + word];
+                }
+            }
+        }
+        stream_state[meta + 3] = active_count;
+    }
+    fault_channels[lane] = fault;
+    fault_capacities[lane] = fault_capacity;
+    fault_demands[lane] = fault_demand;
+    __syncthreads();
+    for (uint stride = 512; stride != 0; stride >>= 1) {
+        if (lane < stride && fault_channels[lane + stride] < fault_channels[lane]) {
+            fault_channels[lane] = fault_channels[lane + stride];
+            fault_capacities[lane] = fault_capacities[lane + stride];
+            fault_demands[lane] = fault_demands[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0 && fault_channels[0] != NONE) {
+        control[C_ERROR] = ERROR_CAPACITY;
+        control[C_ERROR_ARENA] = ARENA_CHANNEL_INBOX;
+        control[C_ERROR_NODE] = fault_channels[0];
+        control[C_ERROR_CAPACITY] = fault_capacities[0];
+        control[C_ERROR_DEMAND] = fault_demands[0];
+    }
+}
+
+// After the post-import sweep: its minimum (the audit), and the round disarmed. The guard is the
+// stock sweep's plus the arm, so it reads exactly the partials that sweep wrote.
+extern "C" __global__ __launch_bounds__(1024) void days_partition_start(DAYS_BUFFERS) {
+    __shared__ ulong minima[1024];
+    __shared__ uint validity[1024];
+    if (
+        control[C_ERROR] != 0 ||
+        control[C_DONE] != 0 ||
+        control[C_CONTINUATION] != 0 ||
+        control[C_PART_ARMED] == 0 ||
+        control[C_ROUNDS] >= params[P_ROUND_CAPACITY]
+    ) {
+        return;
+    }
+    ulong minimum;
+    bool valid;
+    combine_sweep_partials(stream_state, params, minima, validity, minimum, valid);
+    if (threadIdx.x == 0) {
+        control[C_PART_IMPORT_MIN] = valid ? minimum : 0;
+        control[C_PART_IMPORT_VALID] = valid ? 1 : 0;
+        control[C_PART_ARMED] = 0;
+    }
+}
+
+// After the round's merge and the sweep that follows it: the partition's least pending time, its
+// cumulative transitions, and its frames. One block; each lane takes a contiguous run of each
+// destination's channels, ascending, so the in-block prefix sum of the segments' words places the
+// segments in ascending channel order whatever the block size.
+extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFERS) {
+    uint lane = threadIdx.x;
+    __shared__ ulong minima[1024];
+    __shared__ uint validity[1024];
+    __shared__ ulong sums[1024];
+    __shared__ ulong records_sum[1024];
+    __shared__ ulong segments_sum[1024];
+    if (
+        control[C_ERROR] != 0 ||
+        control[C_DONE] != 0 ||
+        control[C_CONTINUATION] != 0 ||
+        control[C_PART_ARMED] != 0 ||
+        control[C_ROUNDS] >= params[P_ROUND_CAPACITY]
+    ) {
+        return;
+    }
+    ulong minimum;
+    bool valid;
+    combine_sweep_partials(stream_state, params, minima, validity, minimum, valid);
+
+    ulong transitions = 0;
+    for (ulong index = lane; index < OWNED_LP_COUNT; index += blockDim.x) {
+        transitions += lp_state[OWNED_LP(index) * LP_STATE_WORDS + L_TRANSITIONS];
+    }
+    sums[lane] = transitions;
+    __syncthreads();
+    for (uint stride = 512; stride != 0; stride >>= 1) {
+        if (lane < stride) {
+            sums[lane] += sums[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0) {
+        control[C_PART_LOCAL_MIN] = valid ? minimum : 0;
+        control[C_PART_LOCAL_VALID] = valid ? 1 : 0;
+        control[C_PART_TRANSITIONS] = sums[0];
+    }
+    __syncthreads();
+
+    ulong round = control[C_ROUNDS] - 1;
+    for (ulong destination = 0; destination < partition[PP_EXPORT_DEST_COUNT]; ++destination) {
+        ulong row = partition[PP_EXPORT_DEST_OFFSET] + destination * PP_EXPORT_DEST_WORDS;
+        ulong target = partition[row];
+        ulong list = partition[row + 1];
+        ulong channels = partition[row + 2];
+        ulong frame = partition[row + 3];
+        ulong chunk = channels / blockDim.x;
+        ulong remainder = channels % blockDim.x;
+        ulong start = ulong(lane) * chunk + min(ulong(lane), remainder);
+        ulong end = start + chunk + (ulong(lane) < remainder ? 1 : 0);
+        ulong local_words = 0;
+        ulong local_records = 0;
+        ulong local_segments = 0;
+        ulong local_minimum = NONE;
+        uint local_bad = 0;
+        for (ulong index = start; index < end; ++index) {
+            ulong channel = partition[list + index];
+            ulong stream_base = channel * META_WORDS;
+            local_bad |= uint(stream_state[stream_base + 2] != 0 || stream_state[stream_base + 3] != 0);
+            ulong written =
+                stream_state[params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS];
+            if (written != 0) {
+                local_words += 2 + written * CHANNEL_EVENT_WORDS;
+                local_records += written;
+                local_segments += 1;
+                local_minimum = min(local_minimum, stream_records[stream_state[stream_base]]);
+            }
+        }
+        sums[lane] = local_words;
+        records_sum[lane] = local_records;
+        segments_sum[lane] = local_segments;
+        minima[lane] = local_minimum;
+        validity[lane] = local_bad;
+        __syncthreads();
+        // Inclusive scan of the words; the other four are reductions carried by lane 1,023.
+        for (uint offset = 1; offset < 1024; offset <<= 1) {
+            ulong left_words = lane >= offset ? sums[lane - offset] : 0;
+            ulong left_records = lane >= offset ? records_sum[lane - offset] : 0;
+            ulong left_segments = lane >= offset ? segments_sum[lane - offset] : 0;
+            ulong left_minimum = lane >= offset ? minima[lane - offset] : NONE;
+            uint left_bad = lane >= offset ? validity[lane - offset] : 0;
+            __syncthreads();
+            sums[lane] += left_words;
+            records_sum[lane] += left_records;
+            segments_sum[lane] += left_segments;
+            minima[lane] = min(minima[lane], left_minimum);
+            validity[lane] |= left_bad;
+            __syncthreads();
+        }
+        if (validity[1023] != 0) {
+            if (lane == 0) {
+                control[C_ERROR] = ERROR_SHADOW_RING;
+                control[C_ERROR_NODE] = NONE;
+            }
+            return;
+        }
+        ulong write = frame + FRAME_HEADER_WORDS + sums[lane] - local_words;
+        for (ulong index = start; index < end; ++index) {
+            ulong channel = partition[list + index];
+            ulong written =
+                stream_state[params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS];
+            if (written == 0) {
+                continue;
+            }
+            partition[write] = channel;
+            partition[write + 1] = written;
+            ulong source = stream_state[channel * META_WORDS];
+            for (ulong word = 0; word < written * CHANNEL_EVENT_WORDS; ++word) {
+                partition[write + 2 + word] = stream_records[source + word];
+            }
+            write += 2 + written * CHANNEL_EVENT_WORDS;
+        }
+        if (lane == 0) {
+            partition[frame] = FRAME_VERSION;
+            partition[frame + 1] = round;
+            partition[frame + 2] = partition[PP_ME];
+            partition[frame + 3] = target;
+            partition[frame + 4] = segments_sum[1023];
+            partition[frame + 5] = records_sum[1023];
+            partition[frame + 6] = minima[1023];
+            partition[frame + 7] = 0;
+            control[C_PART_EXPORT_WORDS + destination] = FRAME_HEADER_WORDS + sums[1023];
+        }
+        __syncthreads();
+    }
+}
+#endif

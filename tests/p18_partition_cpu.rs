@@ -17,8 +17,8 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::partition::{
-    PartitionHint, PartitionMap, PartitionPolicy, PartitionedConfig, PartitionedResult,
-    PartitionedRun, run_partitioned,
+    PartitionError, PartitionHint, PartitionMap, PartitionPolicy, PartitionedConfig,
+    PartitionedResult, PartitionedRun, run_partitioned,
 };
 use days_executor::{
     CpuConfig, CpuFaultInjection, CpuFaultKind, ExecutionError, NodeKind, ObservationMode,
@@ -364,7 +364,10 @@ fn failures_stop_every_partition_and_bad_configurations_are_refused() {
         let error = run_partitioned(&image, None, &config, ObservationMode::Summary)
             .expect_err("an injected failure fails the run");
         assert!(
-            matches!(error, ExecutionError::WorkerFailed { round: 3, .. }),
+            matches!(
+                error,
+                PartitionError::Execution(ExecutionError::WorkerFailed { round: 3, .. })
+            ),
             "k = {partitions}: {error:?}"
         );
     }
@@ -377,7 +380,9 @@ fn failures_stop_every_partition_and_bad_configurations_are_refused() {
     };
     assert!(matches!(
         run_partitioned(&image, None, &classified, ObservationMode::Summary),
-        Err(ExecutionError::InvalidPartition(_))
+        Err(PartitionError::Execution(ExecutionError::InvalidPartition(
+            _
+        )))
     ));
     let empty = PartitionedConfig::cpu(0, MAPS[0], cpu(1));
     assert!(run_partitioned(&image, None, &empty, ObservationMode::Summary).is_err());
@@ -396,7 +401,10 @@ fn a_failure_is_reported_as_itself_and_not_as_a_lost_channel() {
         let error = run_partitioned(&image, None, &config, ObservationMode::Summary)
             .expect_err("an injected failure fails the run");
         assert!(
-            matches!(error, ExecutionError::WorkerFailed { round: 3, .. }),
+            matches!(
+                error,
+                PartitionError::Execution(ExecutionError::WorkerFailed { round: 3, .. })
+            ),
             "{error:?}"
         );
     }
