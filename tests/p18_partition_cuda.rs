@@ -489,3 +489,151 @@ fn the_device_export_packs_the_golden_frame() {
             .expect("the device packs an empty frame");
     assert_eq!(empty, [1, 4, 0, 1, 0, 0, u64::MAX, 0]);
 }
+
+/// A run that needs more rounds than `max_rounds` allows fails with the single device's error on
+/// every device kind: `RoundLimitExceeded` for the plan's round capacity, and, after capacity
+/// restarts (one-record rings), the same error inside `RetryFailed` with the restarts' trace.
+#[test]
+fn a_device_round_limit_reports_the_single_devices_error() {
+    use days_executor::CudaError;
+    use days_executor::partition::PartitionError;
+    let devices = cuda_device_count().expect("a CUDA device");
+    let image = lower(FIXTURES[0]);
+    let limited = |device: usize, rounds: usize, tight: bool| CudaConfig {
+        device_index: device,
+        max_rounds: Some(rounds),
+        max_channel_events_per_stream: tight.then_some(1),
+        max_capacity_retries: 1_000,
+        ..CudaConfig::default()
+    };
+    let needed = days_executor::run_cuda_with_observations(
+        &image,
+        None,
+        CudaConfig::default(),
+        ObservationMode::Summary,
+    )
+    .expect("the unlimited run succeeds")
+    .rounds as usize;
+    for (rounds, tight) in [
+        (needed / 2, false),
+        (needed, false),
+        (needed + 1, false),
+        (needed / 2, true),
+    ] {
+        let single = days_executor::run_cuda_with_observations(
+            &image,
+            None,
+            limited(0, rounds, tight),
+            ObservationMode::Summary,
+        );
+        let mut all = vec![
+            vec![
+                PartitionKind::Cuda {
+                    config: limited(0, rounds, tight)
+                };
+                2
+            ],
+            vec![
+                PartitionKind::Cuda {
+                    config: limited(0, rounds, tight),
+                },
+                cpu(),
+            ],
+        ];
+        if devices > 1 {
+            all.push(vec![
+                PartitionKind::Cuda {
+                    config: limited(0, rounds, tight),
+                },
+                PartitionKind::Cuda {
+                    config: limited(1, rounds, tight),
+                },
+            ]);
+        }
+        for kinds in all {
+            let label = format!(
+                "max_rounds {rounds} tight {tight} {:?}",
+                kinds.iter().map(label).collect::<Vec<_>>()
+            );
+            let config = PartitionedConfig {
+                kinds,
+                policy: MAPS[0],
+                hint: None,
+                round_records: false,
+                cross_channel_capacity: None,
+            };
+            let partitioned = run_partitioned(&image, None, &config, ObservationMode::Summary);
+            match (&single, partitioned) {
+                (Ok(single), Ok(run)) => {
+                    assert_eq!(run.totals.rounds, single.rounds, "{label}: rounds");
+                }
+                (Err(single @ CudaError::RoundLimitExceeded { .. }), Err(error)) => {
+                    assert_eq!(error, PartitionError::Cuda(single.clone()), "{label}");
+                }
+                (
+                    Err(CudaError::RetryFailed { error: single, .. }),
+                    Err(PartitionError::Cuda(CudaError::RetryFailed {
+                        error,
+                        capacity_retry_trace,
+                    })),
+                ) => {
+                    assert!(
+                        matches!(**single, CudaError::RoundLimitExceeded { .. }),
+                        "{label}: one device {single:?}"
+                    );
+                    assert_eq!(error, single.clone(), "{label}");
+                    assert!(!capacity_retry_trace.is_empty(), "{label}: the trace");
+                }
+                (single, partitioned) => {
+                    panic!("{label}: one device {single:?}, partitioned {partitioned:?}")
+                }
+            }
+        }
+    }
+}
+
+/// Ruling R4(a) (decision 141): the device partitions share one capacity-retry state, so a floor
+/// one partition's fault raises holds for every partition and every later attempt, and no retry
+/// raises the same stream at the same planned capacity twice. With one-record rings on the rail
+/// fixture, per-partition retry states (each partition growing only its own floors) re-raise a
+/// floor another partition already grew: the review's probe P5 measured 4 to 24 repeats.
+#[test]
+fn the_shared_device_retry_state_raises_each_floor_once() {
+    let devices = cuda_device_count().expect("a CUDA device");
+    let image = lower("configs/p16/rail_mini_tcp_allgather.toml");
+    let tight = |device: usize| PartitionKind::Cuda {
+        config: CudaConfig {
+            device_index: device,
+            max_channel_events_per_stream: Some(1),
+            max_capacity_retries: 1_000,
+            ..CudaConfig::default()
+        },
+    };
+    let mut all = vec![vec![tight(0), tight(0)], vec![tight(0), tight(0), tight(0)]];
+    if devices > 1 {
+        all.push(vec![tight(0), tight(1)]);
+    }
+    for kinds in all {
+        for policy in MAPS {
+            let label = format!(
+                "{policy:?} {:?}",
+                kinds.iter().map(label).collect::<Vec<_>>()
+            );
+            let run = run(&image, kinds.clone(), *policy, ObservationMode::Summary);
+            let mut raised = run
+                .device_retry_trace
+                .iter()
+                .map(|record| (record.arena, record.stream, record.flow, record.capacity))
+                .collect::<Vec<_>>();
+            let restarts = raised.len();
+            assert!(restarts > 0, "{label}: no restart");
+            raised.sort_by_key(|key| format!("{key:?}"));
+            raised.dedup();
+            assert_eq!(
+                raised.len(),
+                restarts,
+                "{label}: a retry raised one floor twice"
+            );
+        }
+    }
+}
