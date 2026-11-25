@@ -1558,6 +1558,13 @@ fn initial_event_keys_must_be_strictly_ascending() {
         rejection(&image, Backend::Scalar),
         "initial event 1 key EventKey { time_ns: 0, phase: 0, origin_node: NodeId(0), origin_seq: 1 } does not advance previous key EventKey { time_ns: 1, phase: 0, origin_node: NodeId(0), origin_seq: 0 }"
     );
+
+    image.initial_events.swap(0, 1);
+    image.initial_events.push(image.initial_events[0]);
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "duplicate event key EventKey { time_ns: 0, phase: 0, origin_node: NodeId(0), origin_seq: 1 } at initial event 2"
+    );
 }
 
 #[test]
