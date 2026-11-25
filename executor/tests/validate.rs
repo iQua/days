@@ -767,6 +767,47 @@ fn node_link_and_event_ids_must_be_unique_and_in_range() {
 }
 
 #[test]
+fn unknown_queued_payloads_are_reported_in_queue_order() {
+    let mut image = valid_image();
+    image.switch_states[0].queues[0].queue = VecDeque::from([PayloadId(9), PayloadId(3)]);
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "node NodeId(1) switch queue references unknown packet PayloadId(9)"
+    );
+}
+
+#[test]
+fn a_payload_in_two_queues_reports_both_owners_in_node_order() {
+    let mut image = wfq_waiting_image();
+    image.host_states[0].queue.push_back(PACKET);
+    image.host_states[0].tx_ready_pending = true;
+    let mut ready = image.initial_events[0];
+    ready.key.origin_node = SOURCE;
+    ready.target = SOURCE;
+    image.initial_events.insert(0, ready);
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "payload PayloadId(0) has duplicate mutable ownership at host NodeId(0) and switch NodeId(1) queue 0"
+    );
+}
+
+#[test]
+fn drr_frame_bound_includes_waiters_until_they_enter_service() {
+    let scheduler = SchedulerKind::deficit_round_robin(vec![u64::MAX]);
+    let mut waiting = wfq_waiting_image();
+    waiting.switch_states[0].queues[0].scheduler = scheduler.clone();
+    assert_eq!(
+        rejection(&waiting, Backend::Scalar),
+        "switch node NodeId(1) queue 0 DRR class 0 cannot accumulate enough deficit for a 2-byte packet without overflowing"
+    );
+
+    let mut in_service = wfq_in_service_image();
+    in_service.switch_states[0].queues[0].scheduler = scheduler;
+    validate(&in_service, Backend::Scalar)
+        .expect("the packet in service already passed DRR selection at this egress");
+}
+
+#[test]
 fn descriptor_ids_must_match_their_dense_table_indices() {
     let mut nodes = valid_image();
     nodes.nodes.swap(0, 1);

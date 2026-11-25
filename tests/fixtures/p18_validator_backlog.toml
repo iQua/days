@@ -1,0 +1,32 @@
+# A source emits 1,000 B packets every 10 ns on links that transmit one per microsecond.
+# The source queue grows proportionally with the checkpoint horizon.
+seed = 16
+edges = [[0, 2], [2, 3], [3, 1]]
+hosts = [0, 1]
+duration = 0.01
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+xoff = [0, 0, 0, 3000, 0, 0, 0, 0]
+xon = [0, 0, 0, 1000, 0, 0, 0, 0]
+pause_quanta = [0, 0, 0, 1, 0, 0, 0, 0]
+buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 3
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 6000000
+arr_dist = { type = "Uniform", low = 0.000000010, high = 0.000000010 }
+pkt_size_dist = { type = "Uniform", low = 1000, high = 1000 }
