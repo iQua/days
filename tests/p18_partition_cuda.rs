@@ -24,13 +24,15 @@ use days_executor::{
     run_scalar_with_observations,
 };
 
+const RAIL_MINI_ROCE: &str = "configs/p16/rail_mini_roce.toml";
+
 const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     "configs/leanguard/tcp_reno.toml",
     "configs/leanguard/pfc_switch.toml",
     "configs/p17/nocc_mixed.toml",
     "configs/p17/nocc_gbn_lossy.toml",
-    "configs/p16/rail_mini_roce.toml",
+    RAIL_MINI_ROCE,
     "configs/p16/rail_mini_tcp_allgather.toml",
 ];
 
@@ -306,7 +308,7 @@ fn relaunched_device_rounds_change_nothing() {
 /// partition from the window start with the fault's floor raised, and the result is unchanged.
 #[test]
 fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
-    for fixture in [FIXTURES[0], FIXTURES[5]] {
+    for fixture in [FIXTURES[0], RAIL_MINI_ROCE] {
         let image = lower(fixture);
         let mut scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
         scalar.diagnostics = None;
@@ -337,7 +339,7 @@ fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
             );
             run.totals.capacity_restarts
         });
-        if fixture == FIXTURES[5] {
+        if fixture == RAIL_MINI_ROCE {
             // Collecting the receiver's simultaneous import faults grows their rings together.
             let counts = format!(
                 "{fixture} restarts: GPU 0 + CPU {gpu_cpu} (limit 10), GPU 0 + GPU 0 {gpu_gpu} (limit 21)"
