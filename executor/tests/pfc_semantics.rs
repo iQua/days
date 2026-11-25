@@ -529,6 +529,20 @@ fn validator_accepts_rapid_pause_resume_in_flight() {
 }
 
 #[test]
+fn causal_mismatch_lists_only_the_first_controllers_actions_in_event_key_order() {
+    let mut image = branched_path_image();
+    // Both controllers disagree with their unasserted monitors. The first controller's
+    // descriptors store PAUSE before RESUME, but their arrival times put RESUME first.
+    add_control_from(&mut image, DOWNSTREAM, 3, 0, true);
+    add_control_from(&mut image, DOWNSTREAM_B, 2, 0, true);
+    add_control_from(&mut image, DOWNSTREAM, 1, 1, false);
+    assert_eq!(
+        validate(&image, Backend::Scalar).unwrap_err().to_string(),
+        "switch node NodeId(1) queue 0 PFC causal pause-state mismatch for controlled link LinkId(1) priority 3 and controller NodeId(2) queue 0: upstream paused=false, controller asserted=false, in-flight actions=[\"resume\", \"pause\"]"
+    );
+}
+
+#[test]
 fn multiple_controller_interleavings_preserve_each_assertion() {
     let mut image = branched_path_image();
     image.stop_time_ns = 5;

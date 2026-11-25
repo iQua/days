@@ -1,5 +1,4 @@
-//! At a fixed topology, four times as many waiting packets, PFC frames, or compute timers
-//! must take fewer than eight times as many instructions to validate.
+//! Instruction budgets for checkpoint validation as queues, events, classes and receiver tables grow.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use std::fmt::Write as _;
@@ -10,6 +9,13 @@ use days_executor::{
     Backend, EventKind, ObservationMode, SimulationImage, ValidatedImage,
     run_scalar_with_observations,
 };
+
+#[path = "support/validator_drr_scaling.rs"]
+mod drr;
+#[path = "support/validator_pfc_scaling.rs"]
+mod pfc;
+#[path = "support/validator_receiver_scaling.rs"]
+mod receivers;
 
 fn instructions() -> u64 {
     unsafe extern "C" {
@@ -155,6 +161,25 @@ drop = "TailDrop"
     image
 }
 
+/// The minimum of four borrowed Scalar validations, excluding image construction and teardown.
+fn scalar_instructions(image: &SimulationImage) -> u64 {
+    (0..4)
+        .map(|_| {
+            let start = instructions();
+            days_executor::validate(image, Backend::Scalar).expect("scaling fixture must validate");
+            instructions() - start
+        })
+        .min()
+        .unwrap()
+}
+
+fn fourfold_budget(name: &str, (small, large): (SimulationImage, SimulationImage)) -> bool {
+    let small = scalar_instructions(&small);
+    let large = scalar_instructions(&large);
+    eprintln!("{name}: {small} -> {large} instructions");
+    small > 0 && 2 * large <= 9 * small
+}
+
 // These budgets use the same process-wide instruction counter and must run sequentially.
 #[test]
 fn validation_scales_with_checkpoint_state() {
@@ -170,5 +195,16 @@ fn validation_scales_with_checkpoint_state() {
     assert!(
         small > 0 && large < 8 * small,
         "validating 1024 and 4096 pending compute timers used {small} and {large} instructions"
+    );
+    // Evaluate every workload even when one misses its budget so each failure is visible.
+    let budgets = [
+        fourfold_budget("DRR classes and residents", drr::images()),
+        fourfold_budget("PFC monitors and events", pfc::images()),
+        fourfold_budget("TCP flows and receivers", receivers::images()),
+        fourfold_budget("DCQCN flows and receivers", receivers::dcqcn_images()),
+    ];
+    assert!(
+        budgets.into_iter().all(|passed| passed),
+        "fourfold validation growth exceeded 4.5x"
     );
 }

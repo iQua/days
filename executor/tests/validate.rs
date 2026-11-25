@@ -808,6 +808,94 @@ fn drr_frame_bound_includes_waiters_until_they_enter_service() {
 }
 
 #[test]
+fn drr_class_order_precedes_later_frame_and_generator_errors() {
+    use days_executor::{
+        FlowGeneratorKind, FlowGeneratorState, GeneratorFeedbackState, GeneratorStatus,
+        RateGenerator, ScheduledEmission,
+    };
+
+    let mut image = valid_image();
+    let second_flow = FlowId(1);
+    image.flows.push(FlowDescriptor {
+        id: second_flow,
+        ..image.flows[0].clone()
+    });
+    // The first packet is class 1, but class 0's quantum must be checked first.
+    image.initial_packets.push(PacketDescriptor {
+        id: PayloadId(3),
+        ..image.initial_packets[0]
+    });
+    image.initial_packets[0].flow = second_flow;
+    image.initial_packets[0].size_bytes = 3;
+    let mut event = image.initial_events[0];
+    event.key.origin_seq = 1;
+    event.payload = PayloadId(3);
+    image.initial_events.push(event);
+    let set_quanta = |image: &mut SimulationImage, first| {
+        image.switch_states[0].queues[0].scheduler =
+            SchedulerKind::deficit_round_robin(vec![first, u64::MAX]);
+    };
+    let class_zero = "switch node NodeId(1) queue 0 DRR class 0 cannot accumulate enough deficit for a 2-byte packet without overflowing";
+    set_quanta(&mut image, u64::MAX);
+    assert_eq!(rejection(&image, Backend::Scalar), class_zero);
+    set_quanta(&mut image, 1);
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "switch node NodeId(1) queue 0 DRR class 1 cannot accumulate enough deficit for a 3-byte packet without overflowing"
+    );
+
+    // The rate source has emitted one three-byte packet but records only one byte. Computing
+    // its executable frame bound fails in class 1, ahead of that class's quantum check.
+    image.initial_events[0].kind = EventKind::RemoteArrival;
+    image.initial_events[0].key.phase = event_phase(EventKind::RemoteArrival);
+    image.initial_events[0].target = SWITCH;
+    let token = PayloadId(6);
+    image.initial_packets.push(PacketDescriptor {
+        id: token,
+        ..image.initial_packets[0]
+    });
+    event.kind = EventKind::PacingTimer;
+    event.key.phase = event_phase(event.kind);
+    event.key.origin_seq = 2;
+    event.payload = token;
+    image.initial_events.push(event);
+    let host = &mut image.host_states[0];
+    host.next_payload_seq = 3;
+    host.next_origin_seq = 3;
+    host.generators.push(FlowGeneratorState {
+        flow: second_flow,
+        packets_emitted: 1,
+        bytes_emitted: 1,
+        rng_state: 7,
+        next_emission: ScheduledEmission {
+            status: GeneratorStatus::Blocked,
+            departure_time_ns: 0,
+            payload: token,
+        },
+        feedback: GeneratorFeedbackState {
+            arrivals: 0,
+            outstanding_bytes: 0,
+            unacknowledged_bytes: 0,
+        },
+        kind: FlowGeneratorKind::Rate(RateGenerator {
+            first_pacing_time_ns: 0,
+            pacing_interval_ns: 1,
+            packet_size_bytes: 3,
+            total_bytes: 30,
+            rate_numerator_bits_per_second: 1,
+            rate_denominator: 1,
+            credit_quanta: 0,
+        }),
+    });
+    assert_eq!(
+        rejection(&image, Backend::Scalar),
+        "flow FlowId(1) rate source records 1 emitted bytes, expected 3"
+    );
+    set_quanta(&mut image, u64::MAX);
+    assert_eq!(rejection(&image, Backend::Scalar), class_zero);
+}
+
+#[test]
 fn descriptor_ids_must_match_their_dense_table_indices() {
     let mut nodes = valid_image();
     nodes.nodes.swap(0, 1);
