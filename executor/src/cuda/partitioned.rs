@@ -1011,7 +1011,14 @@ impl DeviceRunner<'_, '_> {
                 Ok(_) => Err(self.own(decode_device_error(control), rank)),
             };
         }
-        if control[CONTROL_ROUNDS] != round + 1 {
+        // The launch whose round brings the count to the plan's round capacity skips the sweep
+        // after the merge and `days_partition_end` (their guards stop at the capacity), so its
+        // least time, transitions and frames are not written. One device fails there too: it
+        // cannot launch the attempt that would find the run done. So does every partition, before
+        // it reads any of those words; the run attaches the retry trace (`run.rs`).
+        if control[CONTROL_ROUNDS] != round + 1
+            || control[CONTROL_ROUNDS] >= partition.buffers.round_capacity as u64
+        {
             return Err(self.own(
                 CudaError::RoundLimitExceeded {
                     capacity: partition.buffers.round_capacity,
