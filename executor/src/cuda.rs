@@ -3922,33 +3922,26 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    let track_channel_high_water = crate::device_capacity::bound_channel_capacities(
-        &mut channel_caps,
-        notify.map_or(&[][..], |notify| notify.lanes.as_slice()),
-        config.max_channel_events_per_stream,
-        config.capacity_caps.channel_events_per_stream,
-        config.capacity_floors.channel_events_per_stream,
-    );
-    for (stream, capacity) in channel_caps.iter_mut().enumerate() {
-        *capacity = channel_capacity_floors
-            .channel(stream, *capacity)
-            .ok_or_else(|| {
-                CudaError::Validation(format!(
-                    "channel stream {stream} starting capacity changed between retry attempts"
-                ))
-            })?;
-    }
-    // P18 stage 2b (R1(a)): an owned consumer's ring, or an owned producer's shadow ring of a
-    // cross channel, at the channel's own capacity; no ring otherwise.
-    if let Some(ownership) = ownership {
-        for (capacity, descriptor) in channel_caps.iter_mut().zip(&image.channels) {
-            if !ownership.owns(descriptor.target.0 as usize)
-                && !ownership.owns(descriptor.source.0 as usize)
-            {
-                *capacity = 0;
-            }
-        }
-    }
+    let track_channel_high_water = channel_capacity_floors
+        .plan_channels(
+            &mut channel_caps,
+            notify.map_or(&[], |notify| notify.lanes.as_slice()),
+            config.max_channel_events_per_stream,
+            config.capacity_caps.channel_events_per_stream,
+            config.capacity_floors.channel_events_per_stream,
+            |stream| {
+                ownership.is_none_or(|owner| {
+                    // Allocate the receiver ring or the owned producer's shadow ring.
+                    let channel = &image.channels[stream];
+                    owner.owns(channel.target.0 as usize) || owner.owns(channel.source.0 as usize)
+                })
+            },
+        )
+        .map_err(|stream| {
+            CudaError::Validation(format!(
+                "channel stream {stream} starting capacity changed between retry attempts"
+            ))
+        })?;
     let channel_stream_capacity_distribution =
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_capacity = injected_capacity(

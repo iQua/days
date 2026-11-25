@@ -3096,22 +3096,20 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    let track_high_water = crate::device_capacity::bound_channel_capacities(
-        &mut channel_caps,
-        notify.map_or(&[], |notify| notify.lanes.as_slice()),
-        config.max_channel_events_per_stream,
-        config.capacity_caps.channel_events_per_stream,
-        config.capacity_floors.channel_events_per_stream,
-    );
-    for (stream, capacity) in channel_caps.iter_mut().enumerate() {
-        *capacity = channel_capacity_floors
-            .channel(stream, *capacity)
-            .ok_or_else(|| {
-                MetalError::Validation(format!(
-                    "channel stream {stream} starting capacity changed between retry attempts"
-                ))
-            })?;
-    }
+    let track_high_water = channel_capacity_floors
+        .plan_channels(
+            &mut channel_caps,
+            notify.map_or(&[], |notify| notify.lanes.as_slice()),
+            config.max_channel_events_per_stream,
+            config.capacity_caps.channel_events_per_stream,
+            config.capacity_floors.channel_events_per_stream,
+            |_| true,
+        )
+        .map_err(|stream| {
+            MetalError::Validation(format!(
+                "channel stream {stream} starting capacity changed between retry attempts"
+            ))
+        })?;
     let channel_stream_capacity_distribution =
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_caps =

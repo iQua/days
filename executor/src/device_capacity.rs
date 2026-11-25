@@ -262,6 +262,40 @@ impl ChannelCapacityFloors {
         result
     }
 
+    /// Size each ring and report whether an allocated ring still falls below its derived demand.
+    /// All partitions remember the same immutable base, including for rings they do not allocate.
+    pub(crate) fn plan_channels(
+        &mut self,
+        capacities: &mut [usize],
+        notify_lanes: &[(usize, usize)],
+        injected: Option<usize>,
+        cap: Option<usize>,
+        floor: usize,
+        allocated: impl Fn(usize) -> bool,
+    ) -> Result<bool, usize> {
+        let mut clipped = false;
+        let mut notifies = notify_lanes.iter().copied().peekable();
+        for (stream, capacity) in capacities.iter_mut().enumerate() {
+            // Notify lanes are sorted by channel. They keep their full derived capacity unless
+            // an exact override was supplied, while the stock cap applies to data lanes.
+            let bounded = if let Some((_, count)) = notifies.next_if(|&(lane, _)| lane == stream) {
+                *capacity = capacity.saturating_add(count);
+                *capacity
+            } else {
+                (*capacity).min(cap.unwrap_or(usize::MAX))
+            };
+            let base = injected.unwrap_or(bounded).max(floor);
+            let planned = self.channel(stream, base).ok_or(stream)?;
+            if allocated(stream) {
+                clipped |= planned < *capacity;
+                *capacity = planned;
+            } else {
+                *capacity = 0;
+            }
+        }
+        Ok(clipped)
+    }
+
     pub(crate) fn channel(&mut self, stream: usize, base: usize) -> Option<usize> {
         if self.base_by_stream.len() <= stream {
             self.base_by_stream.resize(stream.saturating_add(1), None);
@@ -404,50 +438,6 @@ impl ChannelFaults {
                     || floors.raise(stream, capacity, grown_capacity(capacity, demand))
             })
     }
-}
-
-/// Apply the existing channel sizing policy and flag plans on which a channel cap clips demand.
-/// Stock caps apply only to data rings. Exact overrides also affect notify lanes.
-#[cfg(any(
-    test,
-    feature = "cuda",
-    all(feature = "metal", target_vendor = "apple")
-))]
-pub(crate) fn bound_channel_capacities(
-    capacities: &mut [usize],
-    notify_lanes: &[(usize, usize)],
-    injected: Option<usize>,
-    cap: Option<usize>,
-    floor: usize,
-) -> bool {
-    let mut clipped = false;
-    let bound_data = |data: &mut [usize]| {
-        let mut clipped = false;
-        if let Some(limit) = injected {
-            let bound = limit.max(floor);
-            for value in data {
-                clipped |= *value > bound;
-                *value = bound;
-            }
-        } else if cap.is_some() || floor != 0 {
-            for value in data {
-                let bound = bound_derived_capacity(*value, cap, floor, 0);
-                clipped |= *value > bound;
-                *value = bound;
-            }
-        }
-        clipped
-    };
-    // NotifyCapacities lists its unique lanes in ascending channel order.
-    let mut start = 0;
-    for &(stream, count) in notify_lanes {
-        clipped |= bound_data(&mut capacities[start..stream]);
-        let derived = capacities[stream].saturating_add(count);
-        capacities[stream] = injected.unwrap_or(derived).max(floor);
-        clipped |= capacities[stream] < derived;
-        start = stream + 1;
-    }
-    clipped | bound_data(&mut capacities[start..])
 }
 
 /// Retry-time TCP floors: receiver ranges by planned-capacity class, segment ledgers per flow.
@@ -947,30 +937,68 @@ mod tests {
     fn channel_high_water_activates_only_when_an_effective_cap_clips_a_ring() {
         let mut caps = [1, 2, 8, 2];
         let notify = [(2, 8)];
-        assert!(!super::bound_channel_capacities(
-            &mut caps,
-            &notify,
-            None,
-            Some(2),
-            0
-        ));
+        assert_eq!(
+            ChannelCapacityFloors::default().plan_channels(
+                &mut caps,
+                &notify,
+                None,
+                Some(2),
+                0,
+                |_| true
+            ),
+            Ok(false)
+        );
         assert_eq!(caps, [1, 2, 16, 2]);
-        assert!(super::bound_channel_capacities(
-            &mut caps,
-            &[],
-            None,
-            Some(2),
-            1
-        ));
+        assert_eq!(
+            ChannelCapacityFloors::default().plan_channels(
+                &mut caps,
+                &[],
+                None,
+                Some(2),
+                1,
+                |_| true
+            ),
+            Ok(true)
+        );
         assert_eq!(caps, [1, 2, 2, 2]);
-        assert!(!super::bound_channel_capacities(
-            &mut caps,
-            &[],
-            Some(1),
-            None,
-            2
-        ));
+        assert_eq!(
+            ChannelCapacityFloors::default().plan_channels(
+                &mut caps,
+                &[],
+                Some(1),
+                None,
+                2,
+                |_| true
+            ),
+            Ok(false)
+        );
         assert_eq!(caps, [2; 4]);
+    }
+
+    #[test]
+    fn channel_tracking_depends_on_the_final_capacity_of_allocated_rings() {
+        let mut floors = ChannelCapacityFloors::warm_started(&[(0, 6)]);
+        let mut caps = [5, 5];
+        assert_eq!(
+            floors.plan_channels(&mut caps, &[], None, Some(2), 0, |stream| stream == 0),
+            Ok(false)
+        );
+        assert_eq!(caps, [6, 0]);
+
+        let mut caps = [5, 5];
+        assert_eq!(
+            floors.plan_channels(&mut caps, &[], None, Some(2), 0, |_| true),
+            Ok(true)
+        );
+        assert_eq!(caps, [6, 2]);
+        assert!(floors.raise(1, 2, 5));
+
+        let mut caps = [5, 5];
+        assert_eq!(
+            floors.plan_channels(&mut caps, &[], None, Some(2), 0, |_| true),
+            Ok(false)
+        );
+        assert_eq!(caps, [6, 5]);
     }
 
     #[test]
