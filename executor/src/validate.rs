@@ -5283,12 +5283,13 @@ fn executable_resident_packets<'a>(
     image
         .initial_packets
         .iter()
+        .filter(|packet| {
+            !matches!(packet.kind, PacketKind::Pfc(_)) && !packet.kind.is_timer_token()
+        })
         .filter(|packet| !scheduled_payloads.contains(&packet.id))
         .filter(|packet| {
             !matches!(packet.kind, PacketKind::TcpData(_)) || live_payloads.contains(&packet.id)
         })
-        .filter(|packet| !matches!(packet.kind, PacketKind::Pfc(_)))
-        .filter(|packet| !packet.kind.is_timer_token())
         .collect()
 }
 
@@ -6062,18 +6063,22 @@ fn validate_events(
             )
         })
         .collect::<BTreeSet<_>>();
-    let mut keys = BTreeSet::new();
     let mut semantic_events = BTreeSet::new();
     let mut previous = None;
     for (index, event) in image.initial_events.iter().enumerate() {
-        if !keys.insert(event.key) {
-            return Err(ValidationError::new(format!(
-                "duplicate event key {:?} at initial event {index}",
-                event.key
-            )));
-        }
         if let Some(previous) = previous {
             if event.key <= previous {
+                // The accepted prefix is strictly increasing. Only an out-of-order key can
+                // duplicate a previous one, and duplicates take diagnostic precedence.
+                if image.initial_events[..index]
+                    .binary_search_by_key(&event.key, |prior| prior.key)
+                    .is_ok()
+                {
+                    return Err(ValidationError::new(format!(
+                        "duplicate event key {:?} at initial event {index}",
+                        event.key
+                    )));
+                }
                 return Err(ValidationError::new(format!(
                     "initial event {index} key {:?} does not advance previous key {previous:?}",
                     event.key
@@ -6707,9 +6712,9 @@ fn validate_global_time_capacity(
         .map(|generator| generator.next_emission.payload)
         .collect::<BTreeSet<_>>();
     for packet in &image.initial_packets {
-        if scheduled_payloads.contains(&packet.id)
+        if matches!(packet.kind, PacketKind::Pfc(_))
+            || scheduled_payloads.contains(&packet.id)
             || matches!(packet.kind, PacketKind::TcpData(_)) && !live_payloads.contains(&packet.id)
-            || matches!(packet.kind, PacketKind::Pfc(_))
             || service_payloads
                 .as_ref()
                 .is_some_and(|payloads| !payloads.contains(&packet.id))
