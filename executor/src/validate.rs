@@ -134,6 +134,8 @@ struct FlowIndex {
     // Shared only by the passes of this validation. Position queries are optional (PFC/DRR/ECN).
     live_payloads: OnceCell<BTreeSet<PayloadId>>,
     positions: OnceCell<HashMap<PayloadId, PacketPosition>>,
+    /// Origin of the sole RemoteArrival for a PFC packet; a present None means multiple arrivals.
+    pfc_arrival_origins: BTreeMap<PayloadId, Option<NodeId>>,
     /// CSR offsets into `packet_items`; one entry per dense flow slot plus a terminator.
     packet_offsets: Vec<usize>,
     /// `initial_packets` indices grouped by flow slot, ascending inside every group.
@@ -210,6 +212,7 @@ impl FlowIndex {
         }
 
         let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
+        let mut pfc_arrival_origins = BTreeMap::new();
         let mut retransmission_timeouts = BTreeMap::<(NodeId, PayloadId, u64), u64>::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
         for event in &image.initial_events {
@@ -233,6 +236,13 @@ impl FlowIndex {
             let Some(packet) = packet(image, event.payload) else {
                 continue;
             };
+            if matches!(packet.kind, PacketKind::Pfc(_)) {
+                pfc_arrival_origins
+                    .entry(event.payload)
+                    .and_modify(|origin| *origin = None)
+                    .or_insert(Some(event.key.origin_node));
+                continue;
+            }
             if !matches!(packet.kind, PacketKind::TcpAck(_)) {
                 continue;
             }
@@ -262,6 +272,7 @@ impl FlowIndex {
         Self {
             live_payloads: OnceCell::new(),
             positions: OnceCell::new(),
+            pfc_arrival_origins,
             packet_offsets,
             packet_items,
             unindexed_packets,
@@ -1652,20 +1663,15 @@ fn validate_pfc(
 
     validate_pfc_deadlock_scope(image, &controlled_priorities)?;
 
-    let pfc_events = image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == EventKind::RemoteArrival)
-        .fold(BTreeMap::<PayloadId, usize>::new(), |mut counts, event| {
-            *counts.entry(event.payload).or_default() += 1;
-            counts
-        });
     for packet in image
         .initial_packets
         .iter()
         .filter(|packet| matches!(packet.kind, PacketKind::Pfc(_)))
     {
-        if pfc_events.get(&packet.id).copied() != Some(1) {
+        if !matches!(
+            flow_index.pfc_arrival_origins.get(&packet.id),
+            Some(Some(_))
+        ) {
             return Err(ValidationError::new(format!(
                 "initial PFC packet {:?} must own exactly one RemoteArrival event",
                 packet.id
@@ -2459,6 +2465,7 @@ fn validate_generators(
                     flow,
                     generator,
                     *stage,
+                    &pacing_counts,
                     &mut collective_positions,
                     &mut compute_positions,
                 )?;
@@ -3775,6 +3782,7 @@ fn validate_collective_stage(
     flow: &crate::FlowDescriptor,
     generator: StagedGenerator<'_>,
     stage: crate::CollectiveStage,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
     positions: &mut BTreeMap<CollectivePosition, crate::FlowId>,
     compute_positions: &mut BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
@@ -3790,6 +3798,7 @@ fn validate_collective_stage(
                 generator,
                 compute,
                 stage,
+                pacing_counts,
                 compute_positions,
             );
         }
@@ -4317,6 +4326,7 @@ fn validate_compute_stage(
     generator: StagedGenerator<'_>,
     compute: crate::ComputeStage,
     stage: crate::CollectiveStage,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
     positions: &mut BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     let dependencies = stage.dependencies;
@@ -4372,17 +4382,8 @@ fn validate_compute_stage(
                         && token.kind == PacketKind::Data
                         && !token.ecn_marked
                 })
-                && image
-                    .initial_events
-                    .iter()
-                    .filter(|event| {
-                        event.kind == crate::EventKind::PacingTimer
-                            && event.target == flow.source
-                            && event.payload == emission.payload
-                            && event.key.time_ns == emission.departure_time_ns
-                    })
-                    .count()
-                    == 1
+                && pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns))
+                    == Some(&1)
         }
     };
     if !consistent {
@@ -7983,13 +7984,11 @@ fn validate_payload_sequences(
             let sequence = packet.id.0 / node_count;
             let flow = flow(image, packet.flow).expect("packet validation established the flow");
             if let PacketKind::Pfc(_) = packet.kind {
-                let control_origin = image
-                    .initial_events
-                    .iter()
-                    .find(|event| {
-                        event.payload == packet.id && event.kind == EventKind::RemoteArrival
-                    })
-                    .map(|event| event.key.origin_node);
+                let control_origin = flow_index
+                    .pfc_arrival_origins
+                    .get(&packet.id)
+                    .copied()
+                    .flatten();
                 if control_origin != Some(NodeId(owner)) {
                     return Err(ValidationError::new(format!(
                         "PFC packet {:?} is not allocated by its control-lane origin {:?}",
