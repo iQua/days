@@ -2286,6 +2286,32 @@ fn route_target(
         .or_else(|| (index + 1 == route.len()).then_some(terminal))
 }
 
+/// A generator can precede validation of its target host's receiver table. Index the
+/// first record in table order even for malformed, duplicated or unsorted flow IDs.
+fn first_receiver<'a, T>(
+    by_target: &mut BTreeMap<u32, HashMap<crate::FlowId, &'a T>>,
+    target_slot: u32,
+    records: &'a [T],
+    id: crate::FlowId,
+    flow_of: impl Fn(&T) -> crate::FlowId,
+) -> Option<&'a T> {
+    match records {
+        [] => None,
+        [only] => (flow_of(only) == id).then_some(only),
+        _ => by_target
+            .entry(target_slot)
+            .or_insert_with(|| {
+                let mut first = HashMap::with_capacity(records.len());
+                for record in records {
+                    first.entry(flow_of(record)).or_insert(record);
+                }
+                first
+            })
+            .get(&id)
+            .copied(),
+    }
+}
+
 fn validate_generators(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -2320,6 +2346,8 @@ fn validate_generators(
     let mut receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut dcqcn_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
+    let mut tcp_receivers = BTreeMap::new();
+    let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
     let mut claimed_tcp_timers = BTreeMap::<(NodeId, PayloadId, u64), crate::FlowId>::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
@@ -2588,16 +2616,19 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = image.host_states[target.state_slot as usize]
-                    .tcp_receivers
-                    .iter()
-                    .find(|receiver| receiver.flow == flow.id)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} TCP generator has no receiver state at target node {:?}",
-                            flow.id, flow.target
-                        ))
-                    })?;
+                let receiver = first_receiver(
+                    &mut tcp_receivers,
+                    target.state_slot,
+                    &image.host_states[target.state_slot as usize].tcp_receivers,
+                    flow.id,
+                    |receiver| receiver.flow,
+                )
+                .ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "flow {:?} TCP generator has no receiver state at target node {:?}",
+                        flow.id, flow.target
+                    ))
+                })?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -2988,16 +3019,19 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = image.host_states[target.state_slot as usize]
-                    .dcqcn_receivers
-                    .iter()
-                    .find(|receiver| receiver.flow == flow.id)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} DCQCN has no receiver state at target {:?}",
-                            flow.id, flow.target
-                        ))
-                    })?;
+                let receiver = first_receiver(
+                    &mut dcqcn_receivers,
+                    target.state_slot,
+                    &image.host_states[target.state_slot as usize].dcqcn_receivers,
+                    flow.id,
+                    |receiver| receiver.flow,
+                )
+                .ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "flow {:?} DCQCN has no receiver state at target {:?}",
+                        flow.id, flow.target
+                    ))
+                })?;
                 if receiver.cnp_size_bytes != dcqcn.cnp_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN receiver and sender CNP sizes disagree",
