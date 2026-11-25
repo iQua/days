@@ -186,6 +186,17 @@ fn warm_start_map(pairs: &[(usize, usize)]) -> BTreeMap<usize, usize> {
     merged
 }
 
+#[cfg(feature = "planner-test-hooks")]
+thread_local! {
+    static CHANNEL_HIGH_WATER_WORDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of channel peaks in the last successful device readback on this thread.
+#[cfg(feature = "planner-test-hooks")]
+pub fn channel_high_water_words_read_for_testing() -> usize {
+    CHANNEL_HIGH_WATER_WORDS_READ.get()
+}
+
 /// Retry-time channel floors keyed by the immutable channel-stream index in the image.
 ///
 /// Channel streams deliberately do not grow by starting-cap class: a capped frontier image puts
@@ -231,6 +242,8 @@ impl ChannelCapacityFloors {
 
     /// Merge the successful attempt's sparse high-water marks and previously learned floors.
     pub(crate) fn converged_with_high_water(&self, high_water: &[u64]) -> Vec<(usize, usize)> {
+        #[cfg(feature = "planner-test-hooks")]
+        CHANNEL_HIGH_WATER_WORDS_READ.set(high_water.len());
         if high_water.is_empty() {
             return self.converged_capacities();
         }

@@ -99,6 +99,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     },
     AllowedFeatureGate {
         path: "device_capacity.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 3,
+        purpose: "the thread-local readback length, its recorder and its accessor verify channel tracking dormancy in standard tests",
+    },
+    AllowedFeatureGate {
+        path: "device_capacity.rs",
         predicate: r#"any(test, feature = "cuda", all(feature = "metal", target_vendor = "apple"))"#,
         count: 22,
         purpose: "shared device-arena cap, per-entity retry, and T20l warm-start replay helpers compile only for tests and device backends",
@@ -226,8 +232,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "lib.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 4,
-        purpose: "validator flow-index equality hook, the P16 H1 per-host stage-width probe, the P18 CPU batch-buffer counters and the P18 control-insert scan counter are exported only for standard tests",
+        count: 5,
+        purpose: "the channel high-water readback length, validator flow-index equality hook, the P16 H1 per-host stage-width probe, the P18 CPU batch-buffer counters and the P18 control-insert scan counter are exported only for standard tests",
     },
     AllowedFeatureGate {
         path: "cpu.rs",
