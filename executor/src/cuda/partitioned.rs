@@ -423,27 +423,21 @@ pub(crate) fn run_device_partitions(
         Ok(direct) => direct,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
-    if direct.provisioning == CudaProvisioning::Managed {
-        // Managed (integrated-memory) provisioning is not supported by the partitioned path yet.
-        return Err(fail_all(
-            links,
-            0,
-            CudaError::Unavailable(
-                "device partitions on managed-memory provisioning are not supported".into(),
-            )
-            .into(),
-            u64::MAX,
-        ));
-    }
     let held = match direct.hold_partitioned_module() {
         Ok(held) => held,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
     let module = &held.module;
     let mut partitions = Vec::with_capacity(task.partitions.len());
+    // The device bytes this runner's earlier plans hold on the device (counted under managed
+    // provisioning, whose limit does not fall as plans are allocated).
+    let mut admitted = 0_usize;
     for &partition in task.partitions {
-        match set_up(&task, &direct, module, partition, &mut retry) {
-            Ok(set_up) => partitions.push(set_up),
+        match set_up(&task, &direct, module, partition, &mut retry, admitted) {
+            Ok((set_up, planned_bytes)) => {
+                admitted = admitted.saturating_add(planned_bytes);
+                partitions.push(set_up);
+            }
             Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
         }
     }
@@ -495,18 +489,50 @@ fn partition_memory_limit(
     host_bytes: usize,
     admitted: usize,
 ) -> usize {
-    let _ = admitted;
+    let host_bytes = match provisioning {
+        CudaProvisioning::Device => host_bytes,
+        CudaProvisioning::Managed => host_bytes.saturating_add(admitted),
+    };
     plan_memory_limit(provisioning, free, total, configured, host_bytes)
 }
 
-/// Plans, uploads and captures partition `partition`.
+impl DirectCuda {
+    /// [`Self::device_memory_limit`] for one more partition plan, after this runner admitted
+    /// `admitted` device bytes on the device ([`partition_memory_limit`]).
+    fn partition_memory_limit(
+        &self,
+        configured: Option<usize>,
+        host_bytes: usize,
+        admitted: usize,
+    ) -> Result<usize, CudaError> {
+        self.stream
+            .synchronize()
+            .map_err(|error| driver_error("device memory query synchronization", error))?;
+        let (free, total) = self
+            .context
+            .mem_get_info()
+            .map_err(|error| driver_error("device memory query", error))?;
+        Ok(partition_memory_limit(
+            self.provisioning,
+            free,
+            total,
+            configured,
+            host_bytes,
+            admitted,
+        ))
+    }
+}
+
+/// Plans, uploads and captures partition `partition`, admitted against the device's memory less
+/// `admitted`; returns it with its device bytes.
 fn set_up(
     task: &DeviceTask<'_>,
     direct: &DirectCuda,
     module: &PartitionedModule,
     partition: usize,
     retry: &mut DeviceRetry,
-) -> Result<DevicePartition, CudaError> {
+    admitted: usize,
+) -> Result<(DevicePartition, usize), CudaError> {
     let image = task.image;
     let mut plan = CudaPlan::new_partitioned(
         image,
@@ -520,9 +546,10 @@ fn set_up(
     let (plane, layout) = partition_plane(image, task.map, partition, &plan)?;
     plan.control
         .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
-    let limit_bytes = direct.device_memory_limit(
+    let limit_bytes = direct.partition_memory_limit(
         retry.config.max_device_bytes,
         run_host_bytes(image, plan.host_bytes(), true),
+        admitted,
     )?;
     let planned_bytes = plan
         .device_bytes()
@@ -551,22 +578,25 @@ fn set_up(
         .iter()
         .filter(|event| task.map.owner(event.target.0 as usize) == partition)
         .count() as u64;
-    Ok(DevicePartition {
-        partition,
-        buffers,
-        graph,
-        layout,
-        control,
-        inbound: Vec::new(),
-        seeded_events,
-        rounds: 0,
-        transitions: 0,
-        events: 0,
-        cross_records: 0,
-        records: Vec::new(),
-        owned_hosts,
-        owned_switches,
-    })
+    Ok((
+        DevicePartition {
+            partition,
+            buffers,
+            graph,
+            layout,
+            control,
+            inbound: Vec::new(),
+            seeded_events,
+            rounds: 0,
+            transitions: 0,
+            events: 0,
+            cross_records: 0,
+            records: Vec::new(),
+            owned_hosts,
+            owned_switches,
+        },
+        planned_bytes,
+    ))
 }
 
 /// Launches `function` with every plane of `buffers`, the partition plane included.
