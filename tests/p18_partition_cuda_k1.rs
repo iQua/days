@@ -60,7 +60,7 @@ fn k1_on_a_device_is_todays_cuda_run() {
     }
 
     let image = compile_config(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("configs/benchmarks/baseline/fattree_k4_f8_st.toml"),
     )
     .expect("the k = 4 fat tree lowers");
