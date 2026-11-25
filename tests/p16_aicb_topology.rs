@@ -1,8 +1,10 @@
 //! P16 H3 (aicb): SimAI topology file names onto H2's `[topology.spectrum_x]` (design note §4.1).
 //!
-//! The adapter knows the three SimAI files H2 pinned (`days-gpu/evidence/P16/railtopo-design/
-//! baseline/pinned/`) by name, with their parameters and sha256. A scenario that names one must
-//! declare exactly those parameters, and H2's renderer must reproduce the file byte for byte.
+//! The adapter knows the four SimAI files pinned in `days-gpu/evidence/P16/railtopo-design/
+//! baseline/pinned/` by name, with their parameters and sha256: H2's three, and the 2,048-GPU
+//! file of P17's 2K workload (`days-gpu/evidence/P17/scale/2k/topology/`). A scenario that names
+//! one must declare exactly those parameters, and H2's renderer must reproduce the file byte for
+//! byte.
 
 use days::topos::config::SpectrumXConfig;
 use days::workload::aicb::{RailShape, check_simai_topology, simai_topology};
@@ -23,8 +25,13 @@ fn config(gpus: u64, gpu_type: &str, nic_gbps: u64, nvlink_gbps: u64) -> Spectru
 }
 
 #[test]
-fn the_three_pinned_files_map_and_render_exactly() {
+fn the_four_pinned_files_map_and_render_exactly() {
     for (name, expected, digest) in [
+        (
+            "Spectrum-X_2048g_8gps_400Gbps_H100",
+            config(2048, "H100", 400, 2880),
+            "a769aab6fc5d1235b6b1c1ded0c16e639f25cc5d3c08ec6ea369a01ef7d3d91e",
+        ),
         (
             "Spectrum-X_1024g_8gps_400Gbps_H100",
             config(1024, "H100", 400, 2880),
