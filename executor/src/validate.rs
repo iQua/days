@@ -1,6 +1,7 @@
 //! Load-time validation for backend-neutral simulation images.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 
@@ -130,6 +131,9 @@ struct PreloadedTcpAcks {
 /// stages ask it, or ask for the stage at a collective position, so [`StageLookups`] is built only
 /// for an image with a stage generator; any other image skips the walk that fills it.
 struct FlowIndex {
+    // Shared only by the passes of this validation. Position queries are optional (PFC/DRR/ECN).
+    live_payloads: OnceCell<BTreeSet<PayloadId>>,
+    positions: OnceCell<HashMap<PayloadId, PacketPosition>>,
     /// CSR offsets into `packet_items`; one entry per dense flow slot plus a terminator.
     packet_offsets: Vec<usize>,
     /// `initial_packets` indices grouped by flow slot, ascending inside every group.
@@ -256,6 +260,8 @@ impl FlowIndex {
             .then(|| StageLookups::build(image));
 
         Self {
+            live_payloads: OnceCell::new(),
+            positions: OnceCell::new(),
             packet_offsets,
             packet_items,
             unindexed_packets,
@@ -264,6 +270,19 @@ impl FlowIndex {
             first_admissible_event_time_ns,
             stage_lookups,
         }
+    }
+
+    fn live_payloads(&self, image: &SimulationImage) -> &BTreeSet<PayloadId> {
+        self.live_payloads
+            .get_or_init(|| crate::tcp_ledger::initial_live_payloads(image))
+    }
+
+    fn position(&self, image: &SimulationImage, id: PayloadId) -> PacketPosition {
+        self.positions
+            .get_or_init(|| packet_positions(image))
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Whether any generator carries a stage.
@@ -744,7 +763,7 @@ fn validate_passes(
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image, &flow_index)?;
     validate_owned_service_state(image, &flow_index, backend)?;
-    let pfc_channels = validate_pfc(image)?;
+    let pfc_channels = validate_pfc(image, &flow_index)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     let out_of_band_channels = if lane_channels.is_empty() {
         pfc_channels
@@ -1233,16 +1252,17 @@ fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
 /// O(monitors x flows) (P16 H3 part 2B).
 fn derived_pfc_max_frame_bytes(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     links: &BTreeSet<LinkId>,
 ) -> Result<BTreeMap<LinkId, [u64; 8]>, ValidationError> {
     let mut maxima = links
         .iter()
         .map(|&link| (link, [0_u64; 8]))
         .collect::<BTreeMap<_, _>>();
-    let resident_packets = executable_resident_packets(image);
+    let resident_packets = executable_resident_packets(image, flow_index);
     let live_dcqcn_cnp_flows = resident_packets
         .iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, packet))
+        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     for packet in resident_packets {
@@ -1255,7 +1275,7 @@ fn derived_pfc_max_frame_bytes(
             let Some(maximum) = maxima.get_mut(&link) else {
                 continue;
             };
-            if packet_can_still_cross_link(image, packet, link) {
+            if flow_index.position(image, packet.id).can_cross(index) {
                 let priority = usize::from(flow.packet_priority(packet.kind));
                 maximum[priority] = maximum[priority].max(packet.size_bytes);
             }
@@ -1315,7 +1335,10 @@ fn derived_pfc_max_frame_bytes(
     Ok(maxima)
 }
 
-fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationError> {
+fn validate_pfc(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+) -> Result<BTreeSet<usize>, ValidationError> {
     // Each controlled link's frame bound, computed for every link at the first monitor.
     let mut frame_bounds: Option<BTreeMap<LinkId, [u64; 8]>> = None;
     let mut control_lanes = BTreeSet::new();
@@ -1436,7 +1459,11 @@ fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationEr
                         .flat_map(|pfc| &pfc.ingresses)
                         .map(|ingress| ingress.controlled_link)
                         .collect::<BTreeSet<_>>();
-                    frame_bounds = Some(derived_pfc_max_frame_bytes(image, &controlled_links)?);
+                    frame_bounds = Some(derived_pfc_max_frame_bytes(
+                        image,
+                        flow_index,
+                        &controlled_links,
+                    )?);
                 }
                 let reachable_frame_bytes = frame_bounds
                     .as_ref()
@@ -4606,21 +4633,21 @@ fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
 ) -> Result<DerivedChannelDelays, ValidationError> {
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     let live_tcp_data_flows = image
         .initial_packets
         .iter()
         .filter(|packet| {
-            live_payloads.contains(&packet.id) && matches!(packet.kind, PacketKind::TcpData(_))
+            matches!(packet.kind, PacketKind::TcpData(_)) && live_payloads.contains(&packet.id)
         })
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     // A CE packet already admitted into the image can still create its CNP after the source has
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = executable_resident_packets(image)
+    let live_dcqcn_cnp_flows = executable_resident_packets(image, flow_index)
         .into_iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, packet))
+        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
@@ -5211,6 +5238,7 @@ fn route_outgoing_index(
 
 fn packet_can_still_reach_egress(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     packet: &crate::PacketDescriptor,
     egress: LinkId,
 ) -> bool {
@@ -5225,56 +5253,13 @@ fn packet_can_still_reach_egress(
         return false;
     };
 
-    for node in &image.nodes {
-        let (waiting, in_service) = match node.kind {
-            NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                (
-                    state.queue.contains(&packet.id),
-                    state.in_service == Some(packet.id),
-                )
-            }
-            NodeKind::Switch => {
-                let state = &image.switch_states[node.state_slot as usize];
-                (
-                    state
-                        .queues
-                        .iter()
-                        .any(|queue| queue.queue.contains(&packet.id)),
-                    state
-                        .queues
-                        .iter()
-                        .any(|queue| queue.in_service == Some(packet.id)),
-                )
-            }
-        };
-        let Some(outgoing_index) = route_outgoing_index(image, route, node.id) else {
-            continue;
-        };
-        if waiting && egress_index >= outgoing_index || in_service && egress_index > outgoing_index
-        {
-            return true;
-        }
-    }
-
-    image.initial_events.iter().any(|event| {
-        if event.payload != packet.id {
-            return false;
-        }
-        let Some(outgoing_index) = route_outgoing_index(image, route, event.target) else {
-            return false;
-        };
-        match event.kind {
-            EventKind::PacketArrival | EventKind::TxReady | EventKind::RemoteArrival => {
-                egress_index >= outgoing_index
-            }
-            EventKind::TxComplete => egress_index > outgoing_index,
-            EventKind::PacingTimer | EventKind::RetransmissionTimeout => false,
-        }
-    })
+    flow_index.position(image, packet.id).first_selection <= egress_index
 }
 
-fn executable_resident_packets(image: &SimulationImage) -> Vec<&crate::PacketDescriptor> {
+fn executable_resident_packets<'a>(
+    image: &'a SimulationImage,
+    flow_index: &FlowIndex,
+) -> Vec<&'a crate::PacketDescriptor> {
     let scheduled_payloads = image
         .host_states
         .iter()
@@ -5288,7 +5273,7 @@ fn executable_resident_packets(image: &SimulationImage) -> Vec<&crate::PacketDes
         })
         .map(|generator| generator.next_emission.payload)
         .collect::<BTreeSet<_>>();
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     image
         .initial_packets
         .iter()
@@ -5303,6 +5288,7 @@ fn executable_resident_packets(image: &SimulationImage) -> Vec<&crate::PacketDes
 
 fn dcqcn_data_can_still_emit_cnp(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     packet: &crate::PacketDescriptor,
 ) -> bool {
     if packet.kind != PacketKind::Data {
@@ -5337,71 +5323,105 @@ fn dcqcn_data_can_still_emit_cnp(
                     queue.egress_link == Some(candidate)
                         && queue.drop_mark != crate::DropMarkPolicy::TailDrop
                 })
-            && packet_can_still_reach_egress(image, packet, candidate)
+            && packet_can_still_reach_egress(image, flow_index, packet, candidate)
     })
 }
 
-/// Returns whether a resident packet can still cross `candidate` from its checkpoint position.
-/// Unknown positions remain reachable so API images retain a conservative bound.
-fn packet_can_still_cross_link(
-    image: &SimulationImage,
-    packet: &crate::PacketDescriptor,
-    candidate: LinkId,
-) -> bool {
-    let Some(flow) = flow(image, packet.flow) else {
-        return false;
-    };
-    let route = packet_route(flow, packet.kind);
-    let Some(candidate_index) = route.iter().position(|link_id| *link_id == candidate) else {
-        return false;
-    };
-    let mut has_position = false;
-    let mut reachable = false;
+/// The earliest route hop allowed by any placement of this payload. Before ownership and
+/// event validation, even inconsistent placements must contribute to the same bounds.
+#[derive(Clone, Copy)]
+struct PacketPosition {
+    first_crossing: usize,
+    first_selection: usize,
+}
 
-    for node in &image.nodes {
-        let owns_packet = match node.kind {
+impl Default for PacketPosition {
+    fn default() -> Self {
+        Self {
+            first_crossing: usize::MAX,
+            first_selection: usize::MAX,
+        }
+    }
+}
+
+impl PacketPosition {
+    fn can_cross(self, index: usize) -> bool {
+        // A resident with no known position keeps the conservative PFC bound.
+        self.first_crossing == usize::MAX || self.first_crossing <= index
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Placement {
+    Waiting,
+    InService,
+    RemoteArrival(crate::Event),
+}
+
+/// Reduce every queue slot and pending event once. Both former existential scans are suffix
+/// tests on the route, so taking each minimum includes all owners and transmission siblings.
+fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPosition> {
+    let mut positions = HashMap::<PayloadId, PacketPosition>::new();
+    let mut record = |id, owner, placement| {
+        let Some(packet) = packet(image, id) else {
+            return;
+        };
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            return;
+        }
+        let Some(flow) = flow(image, packet.flow) else {
+            return;
+        };
+        let route = packet_route(flow, packet.kind);
+        let outgoing = route_outgoing_index(image, route, owner);
+        let crossing = match placement {
+            // PFC still counts the incoming transmission; scheduler selection is at the target.
+            Placement::RemoteArrival(event) => remote_arrival_link(image, event)
+                .and_then(|incoming| route.iter().position(|link| *link == incoming)),
+            Placement::Waiting | Placement::InService => outgoing,
+        };
+        let position = positions.entry(id).or_default();
+        if let Some(index) = crossing {
+            position.first_crossing = position.first_crossing.min(index);
+        }
+        if let Some(index) = outgoing {
+            // An in-service packet has already passed selection on its current hop.
+            let first = index + usize::from(matches!(placement, Placement::InService));
+            position.first_selection = position.first_selection.min(first);
+        }
+    };
+
+    for owner in &image.nodes {
+        let mut queue_positions = |queue: &VecDeque<PayloadId>, in_service| {
+            for &payload in queue {
+                record(payload, owner.id, Placement::Waiting);
+            }
+            if let Some(payload) = in_service {
+                record(payload, owner.id, Placement::InService);
+            }
+        };
+        match owner.kind {
             NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                state.queue.contains(&packet.id) || state.in_service == Some(packet.id)
+                let state = &image.host_states[owner.state_slot as usize];
+                queue_positions(&state.queue, state.in_service);
             }
-            NodeKind::Switch => image.switch_states[node.state_slot as usize]
-                .queues
-                .iter()
-                .any(|queue| {
-                    queue.queue.contains(&packet.id) || queue.in_service == Some(packet.id)
-                }),
-        };
-        if !owns_packet {
-            continue;
-        }
-        if let Some(outgoing_index) = route_outgoing_index(image, route, node.id) {
-            has_position = true;
-            reachable |= candidate_index >= outgoing_index;
+            NodeKind::Switch => {
+                for queue in &image.switch_states[owner.state_slot as usize].queues {
+                    queue_positions(&queue.queue, queue.in_service);
+                }
+            }
         }
     }
-
-    for event in image
-        .initial_events
-        .iter()
-        .filter(|event| event.payload == packet.id)
-    {
-        let position = match event.kind {
-            EventKind::PacketArrival | EventKind::TxReady => {
-                route_outgoing_index(image, route, event.target)
-            }
-            EventKind::TxComplete => event_egress(image, event)
-                .and_then(|egress| route.iter().position(|link_id| *link_id == egress)),
-            EventKind::RemoteArrival => remote_arrival_link(image, *event)
-                .and_then(|incoming| route.iter().position(|link_id| *link_id == incoming)),
-            EventKind::PacingTimer | EventKind::RetransmissionTimeout => None,
+    for &event in &image.initial_events {
+        let placement = match event.kind {
+            EventKind::PacketArrival | EventKind::TxReady => Placement::Waiting,
+            EventKind::TxComplete => Placement::InService,
+            EventKind::RemoteArrival => Placement::RemoteArrival(event),
+            EventKind::PacingTimer | EventKind::RetransmissionTimeout => continue,
         };
-        if let Some(position) = position {
-            has_position = true;
-            reachable |= candidate_index >= position;
-        }
+        record(event.payload, event.target, placement);
     }
-
-    !has_position || reachable
+    positions
 }
 
 fn tcp_future_data_max_frame(
@@ -5446,7 +5466,7 @@ fn maximum_drr_frame_bytes(
         .initial_packets
         .iter()
         .filter(|packet| scheduler_class(image, packet.id, class_count) == Some(class))
-        .filter(|packet| packet_can_still_reach_egress(image, packet, egress))
+        .filter(|packet| packet_can_still_reach_egress(image, flow_index, packet, egress))
         .map(|packet| packet.size_bytes)
         .max()
         .unwrap_or(0);
@@ -6579,7 +6599,7 @@ fn validate_global_time_capacity(
     backend: Backend,
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     let service_payloads = if matches!(backend, Backend::Metal | Backend::Cuda) {
         let mut payloads = image
             .host_states
@@ -7187,7 +7207,7 @@ fn future_work(
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
     let mut dcqcn_cnp_by_flow = vec![0_u64; image.flows.len()];
-    let resident_packets = executable_resident_packets(image);
+    let resident_packets = executable_resident_packets(image, flow_index);
     for packet in &resident_packets {
         let counts = if packet.kind.is_data() {
             &mut data_by_flow
@@ -7272,6 +7292,11 @@ fn future_work(
                 });
             // The packets of one flow and kind that can still enter the controller.
             let reachable = |flow: &FlowDescriptor, data: bool| -> Result<u64, ValidationError> {
+                let route = if data {
+                    &flow.route
+                } else {
+                    &flow.reverse_route
+                };
                 let past_resident = u64::try_from(
                     resident_groups
                         .group(image, &resident_packets, flow.id)
@@ -7283,7 +7308,12 @@ fn future_work(
                             }
                         })
                         .filter(|packet| {
-                            !packet_can_still_cross_link(image, packet, ingress.controlled_link)
+                            route
+                                .iter()
+                                .position(|link| *link == ingress.controlled_link)
+                                .is_none_or(|index| {
+                                    !flow_index.position(image, packet.id).can_cross(index)
+                                })
                         })
                         .count(),
                 )
@@ -8714,7 +8744,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 
     // `future_work`'s PFC reservation groups the *derived* resident table, so it is compared the
     // same way: element sequence per flow, plus the partition property.
-    let residents = executable_resident_packets(image);
+    let residents = executable_resident_packets(image, &flow_index);
     let resident_groups = ResidentFlowGroups::build(image, &residents);
     let mut grouped_residents = 0_usize;
     for descriptor in &image.flows {
