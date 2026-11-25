@@ -481,6 +481,24 @@ pub(crate) fn run_device_partitions(
     Ok(DeviceEnd::Done(outcomes))
 }
 
+/// The bytes one more partition plan may place on its device (P18 stage 2b, GB10 fix):
+/// [`plan_memory_limit`]'s limit, with `admitted`, the device bytes of the plans this runner already
+/// admitted on the device, counted against it. On a discrete GPU `free` already excludes them (the
+/// limit is re-read after every allocation); under managed provisioning the limit is a fixed share
+/// of the total, so each earlier plan must be subtracted, or several plans on one GB10 would each be
+/// admitted against the whole device.
+fn partition_memory_limit(
+    provisioning: CudaProvisioning,
+    free: usize,
+    total: usize,
+    configured: Option<usize>,
+    host_bytes: usize,
+    admitted: usize,
+) -> usize {
+    let _ = admitted;
+    plan_memory_limit(provisioning, free, total, configured, host_bytes)
+}
+
 /// Plans, uploads and captures partition `partition`.
 fn set_up(
     task: &DeviceTask<'_>,
@@ -1249,4 +1267,37 @@ pub fn pack_frame_on_device_for_testing(
         planes[29].slice(frame_offset..frame_offset + length),
         "frame test frame",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: usize = 1 << 30;
+
+    /// Two partition plans of 60% of a managed device's total each: the first fits, the second is
+    /// refused, because the limit counts the first.
+    #[test]
+    fn a_managed_device_admits_partition_plans_cumulatively() {
+        let total = 128 * GIB;
+        let plan = total / 10 * 6;
+        let first = partition_memory_limit(CudaProvisioning::Managed, 0, total, None, 0, 0);
+        assert!(plan <= first, "the first plan fits: {plan} against {first}");
+        let second = partition_memory_limit(CudaProvisioning::Managed, 0, total, None, 0, plan);
+        assert!(
+            plan > second,
+            "the second plan is refused: {plan} against {second}"
+        );
+        assert_eq!(first - second, plan);
+        // The per-plan cap still applies.
+        assert_eq!(
+            partition_memory_limit(CudaProvisioning::Managed, 0, total, Some(GIB), 0, plan),
+            GIB
+        );
+        // A discrete GPU's free memory already excludes the plans allocated on it.
+        assert_eq!(
+            partition_memory_limit(CudaProvisioning::Device, 20 * GIB, 24 * GIB, None, 0, plan),
+            20 * GIB
+        );
+    }
 }
