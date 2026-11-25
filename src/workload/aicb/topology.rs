@@ -1,7 +1,7 @@
 //! SimAI topology file names onto H2's `[topology.spectrum_x]` (design note §4.1).
 //!
 //! SimAI's `gen_Topo_Template.py` writes each Spectrum-X file from a handful of parameters; H2's
-//! renderer reproduces the three files the P16 runs use byte for byte. A scenario that names a
+//! renderer reproduces the four pinned files byte for byte. A scenario that names a
 //! SimAI file must declare exactly its parameters, and the rendering of what it declares must
 //! hash to the pinned file's sha256, so the SimAI run and the Days run share one fabric.
 
@@ -12,9 +12,10 @@ use crate::utils::sha256::sha256_hex;
 use super::{AicbError, RailShape};
 
 /// `(name, gpus, gpu_type, NIC Gb/s, NVLink Gb/s, sha256)` of the pinned SimAI files
-/// (`days-gpu/evidence/P16/railtopo-design/baseline/pinned/`); every one has 8 GPUs per server,
-/// 64 NICs per ASW, 64 PSWs, 400 Gb/s uplinks, 500 ns links and 25 ns NVLink.
-const PINNED: [(&str, u64, &str, u64, u64, &str); 3] = [
+/// (`days-gpu/evidence/P16/railtopo-design/baseline/pinned/`: the P16 runs' three and the 2,048-GPU
+/// file of P17's 2K workload); every one has 8 GPUs per server, 64 NICs per ASW, 64 PSWs,
+/// 400 Gb/s uplinks, 500 ns links and 25 ns NVLink.
+const PINNED: [(&str, u64, &str, u64, u64, &str); 4] = [
     (
         "Spectrum-X_1024g_8gps_400Gbps_H100",
         1024,
@@ -38,6 +39,14 @@ const PINNED: [(&str, u64, &str, u64, u64, &str); 3] = [
         100,
         2400,
         "db2114fe21ffb5092432407eac13bf91ba7cefcc7cfcd7471fd483b0bf7e2705",
+    ),
+    (
+        "Spectrum-X_2048g_8gps_400Gbps_H100",
+        2048,
+        "H100",
+        400,
+        2880,
+        "a769aab6fc5d1235b6b1c1ded0c16e639f25cc5d3c08ec6ea369a01ef7d3d91e",
     ),
 ];
 
