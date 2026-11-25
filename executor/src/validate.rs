@@ -134,6 +134,7 @@ struct FlowIndex {
     // Shared only by the passes of this validation. Position queries are optional (PFC/DRR/ECN).
     live_payloads: OnceCell<BTreeSet<PayloadId>>,
     positions: OnceCell<HashMap<PayloadId, PacketPosition>>,
+    drr_frames: OnceCell<DrrFrameBounds>,
     /// Origin of the sole RemoteArrival for a PFC packet; a present None means multiple arrivals.
     pfc_arrival_origins: BTreeMap<PayloadId, Option<NodeId>>,
     /// CSR offsets into `packet_items`; one entry per dense flow slot plus a terminator.
@@ -272,6 +273,7 @@ impl FlowIndex {
         Self {
             live_payloads: OnceCell::new(),
             positions: OnceCell::new(),
+            drr_frames: OnceCell::new(),
             pfc_arrival_origins,
             packet_offsets,
             packet_items,
@@ -5453,84 +5455,140 @@ fn tcp_future_data_max_frame(
     fresh.max(retransmission)
 }
 
-fn maximum_drr_frame_bytes(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
-    egress: LinkId,
-    class_count: usize,
-    class: usize,
-) -> Result<u64, ValidationError> {
-    let class_count_u64 = u64::try_from(class_count).map_err(|_| {
-        ValidationError::new("DRR class count exceeds the u64 scheduler-class domain")
-    })?;
-    let mut maximum = image
-        .initial_packets
-        .iter()
-        .filter(|packet| scheduler_class(image, packet.id, class_count) == Some(class))
-        .filter(|packet| packet_can_still_reach_egress(image, flow_index, packet, egress))
-        .map(|packet| packet.size_bytes)
-        .max()
-        .unwrap_or(0);
+/// A bound (or the first generator error) for each class of each DRR egress. Validation reads
+/// these in the original queue and class order, even when several quanta or generators are bad.
+type DrrFrameBounds = HashMap<LinkId, Vec<Result<u64, ValidationError>>>;
 
-    for generator in image.host_states.iter().flat_map(staged_generators) {
-        let Some(generator_class) = usize::try_from(generator.flow.0 % class_count_u64).ok() else {
+fn record_drr_frame(
+    bounds: &mut DrrFrameBounds,
+    route: &[LinkId],
+    flow: crate::FlowId,
+    size: Result<u64, &ValidationError>,
+) {
+    if size == Ok(0) {
+        return;
+    }
+    for link in route {
+        let Some(classes) = bounds.get_mut(link) else {
             continue;
         };
-        if generator_class != class {
-            continue;
-        }
-        let flow = flow(image, generator.flow)
-            .expect("generator validation precedes scheduler-state validation");
-        let forward_reaches = flow.route.contains(&egress);
-        let reverse_reaches = flow.reverse_route.contains(&egress);
-        match generator.kind {
-            FlowGeneratorKind::Constant(constant) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(constant.packet_size_bytes);
-                }
-            }
-            FlowGeneratorKind::Rate(rate) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(
-                        rate.packet_size_bytes
-                            .min(rate.total_bytes - generator.bytes_emitted),
-                    );
-                }
-            }
-            FlowGeneratorKind::Tcp(tcp) => {
-                let future_data = tcp_future_data_max_frame(image, flow_index, generator, tcp);
-                if forward_reaches {
-                    maximum = maximum.max(future_data);
-                }
-                if reverse_reaches && (future_data != 0 || tcp.bytes_in_flight != 0) {
-                    maximum = maximum.max(tcp.ack_size_bytes);
-                }
-            }
-            FlowGeneratorKind::Dcqcn(dcqcn) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(
-                        dcqcn
-                            .rate
-                            .packet_size_bytes
-                            .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
-                    );
-                }
-                if reverse_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(dcqcn.cnp_size_bytes);
-                }
-            }
-            FlowGeneratorKind::Roce(roce) => {
-                let executable = executable_generator_packets(image, generator)? != 0;
-                if forward_reaches && executable {
-                    maximum = maximum.max(roce_future_data_max_bytes(roce));
-                }
-                if reverse_reaches && (executable || roce.snd_una < generator.bytes_emitted) {
-                    maximum = maximum.max(roce_feedback_max_bytes(image, flow));
-                }
+        let class = (flow.0 % classes.len() as u64) as usize;
+        if let Ok(maximum) = &mut classes[class] {
+            match size {
+                Ok(bytes) => *maximum = (*maximum).max(bytes),
+                Err(error) => classes[class] = Err(error.clone()),
             }
         }
     }
-    Ok(maximum)
+}
+
+fn drr_generator_frames(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    flow: &FlowDescriptor,
+    generator: StagedGenerator<'_>,
+) -> Result<(u64, u64), ValidationError> {
+    if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
+        let data = tcp_future_data_max_frame(image, flow_index, generator, tcp);
+        let ack = if data != 0 || tcp.bytes_in_flight != 0 {
+            tcp.ack_size_bytes
+        } else {
+            0
+        };
+        return Ok((data, ack));
+    }
+    let active = executable_generator_packets(image, generator)? != 0;
+    let (data, feedback) = match generator.kind {
+        FlowGeneratorKind::Constant(constant) => (constant.packet_size_bytes, 0),
+        FlowGeneratorKind::Rate(rate) => (
+            rate.packet_size_bytes
+                .min(rate.total_bytes - generator.bytes_emitted),
+            0,
+        ),
+        FlowGeneratorKind::Dcqcn(dcqcn) => (
+            dcqcn
+                .rate
+                .packet_size_bytes
+                .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
+            if active { dcqcn.cnp_size_bytes } else { 0 },
+        ),
+        FlowGeneratorKind::Roce(roce) => (
+            roce_future_data_max_bytes(roce),
+            if active || roce.snd_una < generator.bytes_emitted {
+                roce_feedback_max_bytes(image, flow)
+            } else {
+                0
+            },
+        ),
+        FlowGeneratorKind::Tcp(_) => unreachable!("TCP bounds use the segment ledger"),
+    };
+    Ok((if active { data } else { 0 }, feedback))
+}
+
+fn drr_frame_bounds(image: &SimulationImage, flow_index: &FlowIndex) -> DrrFrameBounds {
+    let mut bounds = DrrFrameBounds::new();
+    for node in image
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Switch)
+    {
+        for queue in &image.switch_states[node.state_slot as usize].queues {
+            let (Some(egress), SchedulerKind::DeficitRoundRobin(state)) =
+                (queue.egress_link, &queue.scheduler)
+            else {
+                continue;
+            };
+            if !state.quanta_bytes.is_empty() {
+                // Duplicate egresses are rejected before their scheduler is checked. Use the
+                // first owner's class count, in the same node order as the structural checks.
+                bounds
+                    .entry(egress)
+                    .or_insert_with(|| vec![Ok(0); state.quanta_bytes.len()]);
+            }
+        }
+    }
+    for packet in &image.initial_packets {
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            continue;
+        }
+        let flow = flow(image, packet.flow).expect("validated packet flow");
+        let route = packet_route(flow, packet.kind);
+        let first = flow_index.position(image, packet.id).first_selection;
+        if let Some(remaining) = route.get(first..) {
+            record_drr_frame(&mut bounds, remaining, packet.flow, Ok(packet.size_bytes));
+        }
+    }
+    for generator in image.host_states.iter().flat_map(staged_generators) {
+        let flow = flow(image, generator.flow).expect("validated generator flow");
+        let reverse: &[LinkId] = match generator.kind {
+            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => &[],
+            _ => &flow.reverse_route,
+        };
+        // The old RoCE branch also checked its executable count off-route. Its only fallible
+        // step, remaining_generator_packets, already passed in validate_roce_generator.
+        if !flow
+            .route
+            .iter()
+            .chain(reverse)
+            .any(|link| bounds.contains_key(link))
+        {
+            continue;
+        }
+        let sizes = drr_generator_frames(image, flow_index, flow, generator);
+        record_drr_frame(
+            &mut bounds,
+            &flow.route,
+            flow.id,
+            sizes.as_ref().map(|pair| pair.0),
+        );
+        record_drr_frame(
+            &mut bounds,
+            reverse,
+            flow.id,
+            sizes.as_ref().map(|pair| pair.1),
+        );
+    }
+    bounds
 }
 
 fn validate_scheduler_state(
@@ -5720,20 +5778,16 @@ fn validate_scheduler_state(
                     "switch node {owner:?} queue {queue_index} DRR requires positive quanta, matching deficits, and an in-range current class"
                 )));
             }
-            for (class, quantum) in state.quanta_bytes.iter().copied().enumerate() {
-                let maximum_frame = queue
-                    .egress_link
-                    .map(|egress| {
-                        maximum_drr_frame_bytes(
-                            image,
-                            flow_index,
-                            egress,
-                            state.quanta_bytes.len(),
-                            class,
-                        )
-                    })
-                    .transpose()?
-                    .unwrap_or(0);
+            let egress = queue
+                .egress_link
+                .expect("owned service validation established the egress");
+            let bounds = flow_index
+                .drr_frames
+                .get_or_init(|| drr_frame_bounds(image, flow_index));
+            for (class, (&quantum, frame)) in
+                state.quanta_bytes.iter().zip(&bounds[&egress]).enumerate()
+            {
+                let maximum_frame = *frame.as_ref().map_err(Clone::clone)?;
                 if maximum_frame == 0 {
                     continue;
                 }
