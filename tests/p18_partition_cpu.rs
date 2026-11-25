@@ -416,7 +416,11 @@ struct PartitionedConfigKind(Vec<days_executor::partition::PartitionKind>);
 impl PartitionedConfigKind {
     fn with_fault(config: &PartitionedConfig, partition: usize) -> Self {
         let mut kinds = config.kinds.clone();
-        let days_executor::partition::PartitionKind::Cpu { config: cpu } = kinds[partition];
+        // Irrefutable without the CUDA feature, refutable with it (`PartitionKind::Cuda`).
+        #[allow(irrefutable_let_patterns)]
+        let days_executor::partition::PartitionKind::Cpu { config: cpu } = kinds[partition] else {
+            unreachable!("the CPU suite's partitions are CPU partitions");
+        };
         kinds[partition] = days_executor::partition::PartitionKind::Cpu {
             config: CpuConfig {
                 fault_injection: Some(CpuFaultInjection {
