@@ -24,6 +24,7 @@ use objc2_metal::{
     MTLResourceOptions, MTLSize,
 };
 
+use crate::device_capacity::{ChannelCapacityFloors, ChannelFaults};
 use crate::device_compaction::{
     CompactionEntity, CompactionPlan, CompactionShape, metadata_region,
 };
@@ -77,12 +78,12 @@ use crate::tcp_ledger_ring::{
 
 /// One failed device attempt, carrying the retry-sizing evidence the failure produced.
 ///
-/// A TCP segment-ledger capacity fault attaches the per-flow occupancy high-water vector read back
-/// from the same plane the fault aborted on. Every other failure carries `None`, so the retry loop
-/// falls back to the first-offender growth it always used.
+/// Capacity faults carry the observed channel overflows and, for a ledger fault, the per-flow
+/// occupancy vector from the failed attempt.
 struct AttemptFailure {
     error: MetalError,
     ledger_high_water: Option<Vec<u32>>,
+    channel_faults: ChannelFaults,
 }
 
 impl From<MetalError> for AttemptFailure {
@@ -90,6 +91,7 @@ impl From<MetalError> for AttemptFailure {
         Self {
             error,
             ledger_high_water: None,
+            channel_faults: ChannelFaults::default(),
         }
     }
 }
@@ -300,9 +302,9 @@ impl AttemptKernel {
     }
 }
 
-/// Every Metal pipeline. [`DirectMetal`] compiles the source into one library and creates exactly
-/// these pipelines from it, stored at `kernel as usize`. `days_round` yields two pipelines, one per
-/// value of the `DAYS_MECHANISMS` function constant.
+/// The always-available Metal pipelines, stored at `kernel as usize`. Capped runs specialize
+/// the same exchange-merge entry point for channel high-water. `days_round` has two builds,
+/// one per value of the `DAYS_MECHANISMS` function constant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetalKernel {
     /// T21 fix 1: the Θ(N) FEL-root sweep, on the full grid.
@@ -368,7 +370,7 @@ impl MetalKernel {
     }
 
     /// The `DAYS_MECHANISMS` function-constant value this pipeline is specialized with, for the
-    /// `days_round` builds; `None` for every entry point that does not read the constant.
+    /// `days_round` builds; `None` for every entry point that does not read that constant.
     const fn mechanisms_constant(self) -> Option<bool> {
         match self {
             Self::Round => Some(false),
@@ -743,15 +745,14 @@ pub struct MetalConfig {
     #[doc(hidden)]
     pub capacity_floors: DeviceCapacityFloors,
     /// Maximum number of all-or-nothing replacement attempts after capacity faults. Zero selects
-    /// strict single-shot execution. The deterministic first-writer latch reports one entity per
-    /// failed attempt, so this also bounds how many targeted stream growths can be learned.
+    /// strict single-shot execution. Each retry can grow several observed channel overflows.
     pub max_capacity_retries: usize,
     /// Optional exact per-LP FEL capacity override. Raising the derived default consumes more
     /// device memory; lowering it retains an explicit device capacity fault on overflow.
     pub max_fel_events_per_lp: Option<usize>,
     /// Optional exact starting capacity applied independently to every incoming-channel stream.
-    /// Lowering it retains an explicit device capacity fault; targeted retries may raise one
-    /// stream, and it has no effect when streams are disabled.
+    /// Lowering it retains an explicit device capacity fault; targeted retries raise the observed streams.
+    /// This has no effect when streams are disabled.
     pub max_channel_events_per_stream: Option<usize>,
     /// Optional exact per-LP packet-queue capacity override, with the same memory/fault tradeoff.
     pub max_queue_packets_per_lp: Option<usize>,
@@ -1313,6 +1314,7 @@ impl MetalExecutor {
             image.flows.len(),
         );
         let mut retry_trace = Vec::new();
+        let mut high_water_pipeline = None;
         loop {
             let attempt = (|| {
                 let image = run_image.image();
@@ -1345,11 +1347,22 @@ impl MetalExecutor {
                 let buffers = MetalBuffers::new(&self.direct.device, plan)?;
                 crate::phase_marks::mark("uploaded", planned_bytes);
                 let _execution_guard = metal_device_execution_guard();
-                let timing = self.direct.run(&buffers, attempt_config, round_kernel)?;
+                let timing = self.direct.run(
+                    &buffers,
+                    attempt_config,
+                    round_kernel,
+                    &mut high_water_pipeline,
+                )?;
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
                 panic_after_execution_if_requested();
-                let run = buffers.finish(&self.direct, &mut run_image, observation_mode, timing)?;
+                let run = buffers.finish(
+                    &self.direct,
+                    &mut run_image,
+                    observation_mode,
+                    timing,
+                    &channel_capacity_floors,
+                )?;
                 crate::phase_marks::mark("read_back", planned_bytes);
                 Ok(run)
             })();
@@ -1358,7 +1371,7 @@ impl MetalExecutor {
                     run.capacity_retry_trace = retry_trace;
                     run.capacity_warm_start = CapacityWarmStart {
                         floors: converged_capacity_floors(&attempt_config),
-                        channel_events_by_stream: channel_capacity_floors.converged_capacities(),
+                        channel_events_by_stream: run.capacity_warm_start.channel_events_by_stream,
                         tcp_receiver_ranges_by_base: tcp_capacity_floors
                             .converged_receiver_ranges(),
                         tcp_ledger_segments_by_flow: tcp_capacity_floors
@@ -1370,6 +1383,7 @@ impl MetalExecutor {
                     let AttemptFailure {
                         error,
                         ledger_high_water,
+                        channel_faults,
                     } = failure;
                     let (arena, node, flow, stream, capacity, demand) = match error {
                         MetalError::CapacityExceeded {
@@ -1394,6 +1408,10 @@ impl MetalExecutor {
                         .with_retry_trace(&retry_trace));
                     }
                     let grown_capacity = match arena {
+                        MetalArena::ChannelInbox => crate::device_capacity::grown_capacity(
+                            capacity,
+                            stream.map_or(demand, |stream| channel_faults.demand(stream, demand)),
+                        ),
                         MetalArena::TcpReceiverRanges => {
                             crate::device_capacity::grown_capacity_with_slack(
                                 capacity,
@@ -1460,7 +1478,9 @@ impl MetalExecutor {
                             true
                         }
                     };
-                    if !entity_floor_raised {
+                    if !entity_floor_raised
+                        || !channel_faults.raise_others(&mut channel_capacity_floors, stream)
+                    {
                         return Err(MetalError::Validation(
                             "capacity fault did not match its immutable planned entity".into(),
                         )
@@ -1787,7 +1807,7 @@ struct StreamLayout {
     outbound_entries_offset: usize,
     channel_batch_offset: usize,
     staging_channel_offset: usize,
-    channel_target_offset: usize,
+    channel_high_water_offset: usize,
     round_scratch_offset: usize,
 }
 
@@ -2537,7 +2557,7 @@ impl MetalPlan {
             streams.layout.outbound_entries_offset as u64,
             streams.layout.channel_batch_offset as u64,
             streams.layout.staging_channel_offset as u64,
-            streams.layout.channel_target_offset as u64,
+            streams.layout.channel_high_water_offset as u64,
             u64::from(cfg!(debug_assertions)),
             tcp_state.layout.receiver_offset as u64,
             tcp_state.layout.ledger_meta_offset as u64,
@@ -3076,33 +3096,13 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    // P16 H2: each unfired stage notify puts one event on its host pair's lane.
-    for &(channel, count) in notify.map_or(&[][..], |notify| &notify.lanes) {
-        channel_caps[channel] = channel_caps[channel].saturating_add(count);
-    }
-    if let Some(capacity) = config.max_channel_events_per_stream {
-        channel_caps.fill(capacity.max(config.capacity_floors.channel_events_per_stream));
-    } else {
-        // P18 c1: the cap bounds the data rings. A notify lane holds at most its host pair's
-        // unfired notifies, a count lowering fixes, so it keeps that exact capacity.
-        let floor = config.capacity_floors.channel_events_per_stream;
-        let lanes = notify
-            .map_or(&[][..], |notify| &notify.lanes)
-            .iter()
-            .map(|&(channel, _)| (channel, channel_caps[channel].max(floor)))
-            .collect::<Vec<_>>();
-        for capacity in &mut channel_caps {
-            *capacity = crate::device_capacity::bound_derived_capacity(
-                *capacity,
-                config.capacity_caps.channel_events_per_stream,
-                floor,
-                0,
-            );
-        }
-        for (channel, capacity) in lanes {
-            channel_caps[channel] = capacity;
-        }
-    }
+    let track_high_water = crate::device_capacity::bound_channel_capacities(
+        &mut channel_caps,
+        notify.map_or(&[], |notify| notify.lanes.as_slice()),
+        config.max_channel_events_per_stream,
+        config.capacity_caps.channel_events_per_stream,
+        config.capacity_floors.channel_events_per_stream,
+    );
     for (stream, capacity) in channel_caps.iter_mut().enumerate() {
         *capacity = channel_capacity_floors
             .channel(stream, *capacity)
@@ -3197,6 +3197,14 @@ fn prepare_streams(
         })?;
 
     let mut next = stream_meta.len();
+    // Reuse the retired channel identity table. Adjacency lets successful readback copy ring
+    // metadata and high-water together. A zero offset selects the ordinary merge pipeline.
+    let channel_high_water_offset = take_words(&mut next, channel_count, 1)?;
+    let channel_high_water_offset = if track_high_water {
+        channel_high_water_offset
+    } else {
+        0
+    };
     let lp_stream_meta_offset = take_words(&mut next, node_count, LP_STREAM_META_WORDS)?;
     let lp_stream_ids_offset = take_words(&mut next, lp_stream_id_words, 1)?;
     let lp_active_ids_offset = take_words(&mut next, lp_active_id_words, 1)?;
@@ -3205,7 +3213,6 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
-    let channel_target_offset = take_words(&mut next, channel_count, 1)?;
     // T21 fix 2: the per-round FEL root cache, two words per LP.
     let round_scratch_offset = take_words(
         &mut next,
@@ -3252,10 +3259,6 @@ fn prepare_streams(
         let batch = channel_batch_offset + channel * CHANNEL_BATCH_WORDS;
         state[batch + 1] = NONE;
         state[batch + 2] = NONE;
-        // The kernel's legacy `P_CHANNEL_TARGET_OFFSET` name is retained for ABI stability. This
-        // diagnostic-only word carries the immutable channel-stream index so host retry can grow
-        // precisely the ring selected by the deterministic exchange-prefix reduction.
-        state[channel_target_offset + channel] = channel as u64;
     }
     state[staging_channel_offset..staging_channel_offset + remote_staging_slots].fill(NONE);
 
@@ -3288,7 +3291,7 @@ fn prepare_streams(
             outbound_entries_offset,
             channel_batch_offset,
             staging_channel_offset,
-            channel_target_offset,
+            channel_high_water_offset,
             round_scratch_offset,
         },
         memory_layout: MetalMemoryLayout {
@@ -4168,11 +4171,15 @@ impl SharedBuffer {
         Ok(Self { raw, words })
     }
 
-    fn read(&self) -> Vec<u64> {
+    /// Borrows unified-memory words during readback, after the command buffer has completed.
+    fn as_slice(&self) -> &[u64] {
         unsafe {
             std::slice::from_raw_parts(self.raw.contents().cast::<u64>().as_ptr(), self.words)
-                .to_vec()
         }
+    }
+
+    fn read(&self) -> Vec<u64> {
+        self.as_slice().to_vec()
     }
 
     /// Copies `len` words starting at `start`, clamped to the buffer.
@@ -4454,22 +4461,13 @@ impl MetalBuffers {
         run_image: &mut RunImage<'_>,
         observation_mode: ObservationMode,
         timing: MetalTiming,
+        channel_capacity_floors: &ChannelCapacityFloors,
     ) -> Result<MetalRun, AttemptFailure> {
         let image = run_image.image();
         // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
         //
-        // The control plane is a few dozen words; the result arena is 18.6-19.2 GB at the RQ9
-        // frontier. T20l phase 1 §4.3 measured every one of the four attempts paying that copy in
-        // full, three of which are discarded unread, at 5.08 s/attempt on an RTX 4090 and
-        // 1.14 s/attempt on Apple unified memory. A capacity fault needs the control plane and —
-        // for a ledger fault only — the per-flow occupancy metadata carrying the T20i vector, so
-        // those are fetched here and everything else is fetched only once the attempt is known to
-        // have succeeded.
-        //
-        // This changes WHEN bytes cross the bus and nothing else. On the success path the same
-        // planes are read, in the same order, into the same `planes` vector; on the failure path
-        // the same `AttemptFailure` is produced from the same words. Complete state, retry traces
-        // and fault payloads are byte-identical either way.
+        // On a capacity fault read the LP error records in place; only observed channels and
+        // the segment ledger's occupancy vector can affect the next attempt.
         let control = self.planes[0].read();
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
@@ -4493,9 +4491,22 @@ impl MetalBuffers {
                 );
                 ledger_high_water_vector(&meta, 0, image.flows.len())
             });
+            let mut channel_faults = ChannelFaults::default();
+            if matches!(error, MetalError::CapacityExceeded { .. }) {
+                let offset = self.stream_layout.channel_high_water_offset;
+                let high_water = if offset != 0 {
+                    &self.planes[25].as_slice()[offset..offset + self.stream_layout.channel_count]
+                } else {
+                    &[]
+                };
+                for lp in self.planes[18].as_slice().as_chunks::<LP_STATE_WORDS>().0 {
+                    channel_faults.observe_lp(lp, high_water);
+                }
+            }
             return Err(AttemptFailure {
                 error,
                 ledger_high_water,
+                channel_faults,
             });
         }
         if control[CONTROL_DONE] == 0 {
@@ -4573,22 +4584,24 @@ impl MetalBuffers {
         let summary_words = live_plane(&planes, 14).read();
         let lp_state = live_plane(&planes, 18).read();
         let observation_meta = live_plane(&planes, 21).read();
-        // Only the per-stream ring metadata prefix of `stream_state` is decoded; the LP stream
-        // lists, outbound metadata, channel batches, staging channels and channel targets that
-        // follow it are device scratch. At the frontier that prefix is 1,667,976 of the plane's
-        // 52,426,754 words. The extent is the planner's own `stream_count` — the same bound the
-        // decode loop below already walks — not an inferred one.
+        // The prefix contains ring metadata and, on capped plans, the adjacent high-water words.
+        let meta_words = self.stream_layout.stream_count * ARENA_META_WORDS;
+        let high_water_count = if self.stream_layout.channel_high_water_offset != 0 {
+            self.stream_layout.channel_count
+        } else {
+            0
+        };
         let stream_meta_range = metadata_region(
             live_plane(&planes, 25).words,
             0,
-            self.stream_layout
-                .stream_count
-                .saturating_mul(ARENA_META_WORDS),
-            "per-stream ring metadata",
+            meta_words + high_water_count,
+            "per-stream ring metadata and channel high-water",
         )
         .map_err(compaction_error)?;
         let stream_state =
             live_plane(&planes, 25).read_range(stream_meta_range.start, stream_meta_range.len());
+        let channel_events_by_stream =
+            channel_capacity_floors.converged_with_high_water(&stream_state[meta_words..]);
         let scheduler_state = live_plane(&planes, 27).read();
         release_planes(&mut planes, &WHOLE_PLANES);
 
@@ -5036,9 +5049,12 @@ impl MetalBuffers {
                 pending_events.push(event);
             }
         }
-        for channel in 0..self.stream_layout.service_stream_base {
+        for (channel, descriptor) in image.channels[..self.stream_layout.service_stream_base]
+            .iter()
+            .enumerate()
+        {
             let base = channel_stream_plan.destination(channel);
-            let target = image.channels[channel].target.0;
+            let target = descriptor.target.0;
             for index in 0..channel_stream_plan.count(channel) {
                 let slot = base + index;
                 let offset = slot * CHANNEL_EVENT_WORDS;
@@ -5092,9 +5108,9 @@ impl MetalBuffers {
                 pending_events.push(event);
             }
         }
-        for flow in 0..flow_count {
+        for (flow, descriptor) in image.flows.iter().enumerate() {
             let base = generator_stream_plan.destination(flow);
-            let target = image.flows[flow].source.0;
+            let target = descriptor.source.0;
             for index in 0..generator_stream_plan.count(flow) {
                 let slot = base + index;
                 let offset = slot * GENERATOR_EVENT_WORDS;
@@ -5221,7 +5237,10 @@ impl MetalBuffers {
                 pending_events,
             },
             capacity_retry_trace: Vec::new(),
-            capacity_warm_start: CapacityWarmStart::default(),
+            capacity_warm_start: CapacityWarmStart {
+                channel_events_by_stream,
+                ..Default::default()
+            },
             channel_stream_capacity_distribution: self.channel_stream_capacity_distribution.clone(),
             rounds: control[CONTROL_ROUNDS],
             transitions: lp_state
@@ -5694,18 +5713,8 @@ impl DirectMetal {
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
-        #[cfg(feature = "metal-test-hooks")]
-        let instrumented_source = format!(
-            "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n\
-             #define DAYS_MERGE_AUDIT 1\n{}",
-            include_str!("metal_kernels.metal")
-        );
-        #[cfg(feature = "metal-test-hooks")]
-        let source = instrumented_source.as_str();
-        #[cfg(not(feature = "metal-test-hooks"))]
-        let source = include_str!("metal_kernels.metal");
         let pipeline_started = Instant::now();
-        let library = compile_library(&device, source)?;
+        let library = compile_library(&device, false)?;
         // Each pipeline is compiled on its own scoped thread, which returns it through its join
         // handle: the two `days_round` builds dominate creation and compile concurrently. The
         // result, including which error is reported first, is in `MetalKernel::ALL` order.
@@ -5858,6 +5867,7 @@ impl DirectMetal {
         buffers: &MetalBuffers,
         config: MetalConfig,
         round_kernel: RoundKernel,
+        high_water_pipeline: &mut Option<MetalPipeline>,
     ) -> Result<MetalTiming, MetalError> {
         let round_threads = config.round_threads_per_threadgroup;
         let execution_width = self
@@ -5870,6 +5880,39 @@ impl DirectMetal {
             )));
         }
         self.check_limits(Some(round_threads), Some(round_kernel))?;
+        // Choose the pipelines once per attempt. Uncapped runs use the original merge, with
+        // the high-water instructions compiled out. Only a capped run creates a specialization.
+        let merge = if buffers.stream_layout.channel_high_water_offset != 0 {
+            let active = match high_water_pipeline {
+                Some(pipeline) => pipeline,
+                None => {
+                    let library = compile_library(&self.device, true)?;
+                    high_water_pipeline.insert(create_pipeline(
+                        &self.device,
+                        &library,
+                        MetalKernel::ExchangeMerge,
+                    )?)
+                }
+            };
+            MetalKernel::ExchangeMerge.check_limits(
+                PipelineLimits {
+                    max_total_threads: active.maxTotalThreadsPerThreadgroup(),
+                    static_threadgroup_memory: active.staticThreadgroupMemoryLength(),
+                    device_threadgroup_memory: self.device.maxThreadgroupMemoryLength(),
+                },
+                Some(round_threads),
+            )?;
+            &**active
+        } else {
+            self.pipeline(MetalKernel::ExchangeMerge)
+        };
+        let pipelines = ATTEMPT_DISPATCHES.map(|(kernel, _)| {
+            if kernel == AttemptKernel::TargetMerge {
+                merge
+            } else {
+                self.pipeline(kernel.metal_kernel_for(round_kernel))
+            }
+        });
         let wall_started = Instant::now();
         let mut host_encode_submit_ns = 0_u64;
         let mut device_ns = 0_u64;
@@ -5927,7 +5970,7 @@ impl DirectMetal {
                     self.encode_attempt(
                         &encoder,
                         buffers,
-                        round_kernel,
+                        &pipelines,
                         control_grid,
                         sweep_grid,
                         control_group,
@@ -5998,7 +6041,7 @@ impl DirectMetal {
         &self,
         encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
         buffers: &MetalBuffers,
-        round_kernel: RoundKernel,
+        pipelines: &[&ProtocolObject<dyn MTLComputePipelineState>; ATTEMPT_DISPATCHES.len()],
         control_grid: MTLSize,
         sweep_grid: MTLSize,
         control_group: MTLSize,
@@ -6007,11 +6050,11 @@ impl DirectMetal {
     ) {
         let staged_exchange_required =
             crate::device_sizing::staged_exchange_required(buffers.memory_layout.streams_enabled);
-        for (kernel, geometry) in ATTEMPT_DISPATCHES {
+        for ((kernel, geometry), &pipeline) in ATTEMPT_DISPATCHES.iter().zip(pipelines) {
             if !kernel.encoded(buffers.finalize_sweep_required, staged_exchange_required) {
                 continue;
             }
-            encoder.setComputePipelineState(self.pipeline(kernel.metal_kernel_for(round_kernel)));
+            encoder.setComputePipelineState(pipeline);
             match geometry {
                 DispatchGeometry::FixedControl => {
                     encoder.dispatchThreadgroups_threadsPerThreadgroup(control_grid, control_group);
@@ -6110,11 +6153,28 @@ fn gpu_family_outcome(verdict: GpuFamilyVerdict, device_name: &str) -> Result<()
     }
 }
 
-/// Compiles the MSL source once; every pipeline is created from this one library.
+/// Compiles the MSL source for the shared pipelines or a capped run's merge specialization.
 fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
-    source: &str,
+    channel_high_water: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
+    #[cfg(feature = "metal-test-hooks")]
+    let instrumented_source = format!(
+        "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n\
+         #define DAYS_MERGE_AUDIT 1\n{}",
+        include_str!("metal_kernels.metal")
+    );
+    #[cfg(feature = "metal-test-hooks")]
+    let source = instrumented_source.as_str();
+    #[cfg(not(feature = "metal-test-hooks"))]
+    let source = include_str!("metal_kernels.metal");
+    let active_source;
+    let source = if channel_high_water {
+        active_source = format!("#define DAYS_CHANNEL_HIGH_WATER 1\n{source}");
+        &active_source
+    } else {
+        source
+    };
     let source = NSString::from_str(source);
     device
         .newLibraryWithSource_options_error(&source, None)
@@ -6472,8 +6532,7 @@ mod tests {
         let mut pipeline_kernels = MetalKernel::ALL.map(MetalKernel::entry_point).to_vec();
         pipeline_kernels.sort_unstable();
         pipeline_kernels.dedup();
-        // P14: `days_round` is the one entry point with two pipelines, one per value of the
-        // `DAYS_MECHANISMS` function constant; every other entry point has exactly one.
+        // Among the eagerly created pipelines only `days_round` has two builds.
         assert_eq!(pipeline_kernels.len() + 1, MetalKernel::ALL.len());
         assert_eq!(source_kernels, pipeline_kernels);
         let specialized = MetalKernel::ALL
