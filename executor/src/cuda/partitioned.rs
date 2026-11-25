@@ -203,6 +203,10 @@ impl DeviceRetry {
         })
     }
 
+    pub(crate) fn trace(&self) -> &[CapacityRetryRecord<CudaArena>] {
+        &self.trace
+    }
+
     pub(crate) fn into_trace(self) -> Vec<CapacityRetryRecord<CudaArena>> {
         self.trace
     }

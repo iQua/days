@@ -949,7 +949,10 @@ impl Error for CudaError {
 }
 
 impl CudaError {
-    fn with_retry_trace(self, capacity_retry_trace: &[CapacityRetryRecord<CudaArena>]) -> Self {
+    pub(crate) fn with_retry_trace(
+        self,
+        capacity_retry_trace: &[CapacityRetryRecord<CudaArena>],
+    ) -> Self {
         if capacity_retry_trace.is_empty() {
             self
         } else {

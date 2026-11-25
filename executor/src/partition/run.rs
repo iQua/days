@@ -352,7 +352,16 @@ pub fn run_partitioned(
             #[cfg(feature = "cuda")]
             device_retry: device_retry.as_ref(),
         };
-        match attempt(&shared)? {
+        let attempted = attempt(&shared);
+        // As on one device, an error after capacity retries carries their trace.
+        #[cfg(feature = "cuda")]
+        let attempted = attempted.map_err(|error| match (error, device_retry.as_ref()) {
+            (PartitionError::Cuda(error), Some(retry)) => {
+                PartitionError::Cuda(error.with_retry_trace(retry.trace()))
+            }
+            (error, _) => error,
+        });
+        match attempted? {
             Attempt::Capacity {
                 faults,
                 #[cfg(feature = "cuda")]

@@ -58,8 +58,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "partition/run.rs",
         predicate: r#"feature = "cuda""#,
-        count: 29,
-        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share and its restart step, and the device retry trace on the result; a build without the CUDA backend keeps stage 2a's CPU kind",
+        count: 30,
+        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share and its restart step, the device retry trace on the result and on a device error after restarts; a build without the CUDA backend keeps stage 2a's CPU kind",
     },
     AllowedFeatureGate {
         path: "partition/protocol.rs",

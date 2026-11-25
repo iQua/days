@@ -314,8 +314,10 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// (`evidence/P14/modprobe-ab.md`: a module holding both moved the code placed after them).
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
+    // P18 stage 2b: module 2, the partitioned module, takes the mechanisms branch below.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1)\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || \\\n    \
+         (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1 && DAYS_ROUND_MODULE != 2)\n#error"
     ));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
@@ -343,6 +345,7 @@ fn each_round_kernel_is_built_into_its_own_module() {
     for (module, fatbin) in [
         ("0", "days_cuda_kernels.fatbin"),
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
+        ("2", "days_cuda_kernels_partitioned.fatbin"),
     ] {
         assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
     }
@@ -358,6 +361,15 @@ fn each_round_kernel_is_built_into_its_own_module() {
             "{fatbin} is loaded once"
         );
     }
+    // The partitioned module is embedded only by the device partition kind.
+    assert!(!cuda_host.contains("days_cuda_kernels_partitioned.fatbin"));
+    let partitioned = include_str!("../src/cuda/partitioned.rs");
+    assert_eq!(
+        partitioned
+            .matches("\"/days_cuda_kernels_partitioned.fatbin\"")
+            .count(),
+        1
+    );
 }
 
 /// The plain build carries no mechanism code: every Lane B entry point is guarded by the constant
