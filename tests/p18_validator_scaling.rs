@@ -1,12 +1,14 @@
-//! A fourfold larger PFC checkpoint must take fewer than eight times as many instructions
-//! to validate. A per-resident scan of the growing host queue exceeds this bound.
+//! At a fixed topology, four times as many waiting packets, PFC frames, or compute timers
+//! must take fewer than eight times as many instructions to validate.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, ObservationMode, SimulationImage, ValidatedImage, run_scalar_with_observations,
+    Backend, EventKind, ObservationMode, SimulationImage, ValidatedImage,
+    run_scalar_with_observations,
 };
 
 fn instructions() -> u64 {
@@ -47,11 +49,14 @@ fn validation_instructions(image: SimulationImage) -> u64 {
     count
 }
 
-#[test]
-fn validation_scales_with_the_checkpoint_queue() {
+fn backlog_scenario() -> SimulationImage {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/p18_validator_backlog.toml");
-    let base = compile_config(fixture).expect("PFC backlog scenario");
+    compile_config(fixture).expect("PFC backlog scenario")
+}
+
+fn check_checkpoint_queue() {
+    let base = backlog_scenario();
     let small = checkpoint(&base, 10_000);
     let large = checkpoint(&base, 40_000);
     let small_queued = small.host_states[0].queue.len();
@@ -62,5 +67,108 @@ fn validation_scales_with_the_checkpoint_queue() {
     assert!(
         small_count > 0 && large_count < 8 * small_count,
         "validation of {small_queued} and {large_queued} waiting packets used {small_count} and {large_count} instructions"
+    );
+}
+
+/// Any number of alternating control edges may be in flight on one lane. The last resume
+/// reconciles an empty ingress with an unpaused upstream queue.
+fn pfc_controls(count: u64) -> SimulationImage {
+    use days_executor::{
+        Event, EventKey, PacketDescriptor, PacketKind, PayloadId, PfcHeader, event_phase,
+    };
+
+    let mut image = backlog_scenario();
+    let ingress = image
+        .switch_states
+        .iter()
+        .flat_map(|state| &state.queues)
+        .filter_map(|queue| queue.pfc.as_ref())
+        .flat_map(|pfc| &pfc.ingresses)
+        .next()
+        .expect("controlled ingress");
+    let lane = image.channels[ingress.control_channel_index as usize];
+    let controlled_link = ingress.controlled_link;
+    for seq in 0..count {
+        let id = PayloadId::from_node_sequence(lane.source, image.nodes.len() as u64, seq).unwrap();
+        image.initial_packets.push(PacketDescriptor {
+            id,
+            flow: image.flows[0].id,
+            size_bytes: 64,
+            ecn_marked: false,
+            kind: PacketKind::Pfc(PfcHeader {
+                controlled_link,
+                priority: 3,
+                pause: seq % 2 == 0,
+            }),
+        });
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: lane.source,
+                origin_seq: seq,
+            },
+            target: lane.target,
+            kind: EventKind::RemoteArrival,
+            payload: id,
+        });
+    }
+    let slot = image.nodes[lane.source.0 as usize].state_slot as usize;
+    image.switch_states[slot].next_origin_seq = count;
+    image
+}
+
+/// Each independent root issues one timer on the same host. The rest of the topology is fixed.
+fn compute_timers(count: usize) -> SimulationImage {
+    let mut scenario = String::from(
+        r#"
+seed = 17
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 1.0
+
+[switch]
+port_rate = 1000000000
+capacity = 8
+discipline = "FIFO"
+drop = "TailDrop"
+"#,
+    );
+    for index in 0..count {
+        writeln!(
+            scenario,
+            "\n[[compute]]\nname = \"root{index}\"\nhosts = [0]\nduration_ns = 5000"
+        )
+        .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("compute.toml");
+    std::fs::write(&path, scenario).unwrap();
+    let image = compile_config(path).expect("independent compute stages");
+    assert_eq!(image.initial_events.len(), count);
+    assert!(
+        image
+            .initial_events
+            .iter()
+            .all(|event| event.kind == EventKind::PacingTimer)
+    );
+    image
+}
+
+// These budgets use the same process-wide instruction counter and must run sequentially.
+#[test]
+fn validation_scales_with_checkpoint_state() {
+    check_checkpoint_queue();
+    let small = validation_instructions(pfc_controls(2048));
+    let large = validation_instructions(pfc_controls(8192));
+    assert!(
+        small > 0 && large < 8 * small,
+        "validating 2048 and 8192 in-flight PFC frames used {small} and {large} instructions"
+    );
+    let small = validation_instructions(compute_timers(1024));
+    let large = validation_instructions(compute_timers(4096));
+    assert!(
+        small > 0 && large < 8 * small,
+        "validating 1024 and 4096 pending compute timers used {small} and {large} instructions"
     );
 }

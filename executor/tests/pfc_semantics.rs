@@ -1030,6 +1030,26 @@ fn validator_requires_pfc_state_on_the_controlled_upstream_queue() {
 }
 
 #[test]
+fn validator_reports_the_first_misallocated_pfc_payload_and_its_actual_origin() {
+    let mut image = path_image();
+    add_control(&mut image, 6, 0, false);
+    add_control(&mut image, 5, 1, false);
+    // Keep event order opposite to packet order. Both payloads encode the sink as their owner,
+    // while the declared control lane originates at the downstream switch.
+    for packet in &mut image.initial_packets[1..] {
+        packet.id.0 += 1;
+    }
+    for event in &mut image.initial_events {
+        event.payload.0 += 1;
+    }
+    let error = validate(&image, Backend::Scalar).expect_err("wrong control payload owners");
+    assert_eq!(
+        error.to_string(),
+        "PFC packet PayloadId(3) is not allocated by its control-lane origin Some(NodeId(2))"
+    );
+}
+
+#[test]
 fn validator_rejects_control_for_a_disabled_priority() {
     let mut image = path_image();
     add_control(&mut image, 1, 0, true);
