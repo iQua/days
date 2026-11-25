@@ -85,11 +85,12 @@ use crate::tcp_ledger_ring::{
 /// One failed device attempt, carrying the retry-sizing evidence the failure produced.
 ///
 /// A TCP segment-ledger capacity fault attaches the per-flow occupancy high-water vector read back
-/// from the same plane the fault aborted on. Every other failure carries `None`, so the retry loop
-/// falls back to the first-offender growth it always used.
+/// from the same plane the fault aborted on. Channel faults observed by other LPs can share the retry.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AttemptFailure {
     error: CudaError,
     ledger_high_water: Option<Vec<u32>>,
+    pub(crate) channel_faults: crate::device_capacity::ChannelFaults,
 }
 
 impl From<CudaError> for AttemptFailure {
@@ -97,6 +98,7 @@ impl From<CudaError> for AttemptFailure {
         Self {
             error,
             ledger_high_water: None,
+            channel_faults: Default::default(),
         }
     }
 }
@@ -980,12 +982,12 @@ pub struct CudaConfig {
     #[doc(hidden)]
     pub capacity_floors: DeviceCapacityFloors,
     /// Maximum number of all-or-nothing replacement attempts after capacity faults. Zero selects
-    /// strict single-shot execution. The deterministic first-writer latch reports one entity per
-    /// failed attempt, so this also bounds how many targeted stream growths can be learned.
+    /// strict single-shot execution. Each retry grows the selected arena and the channel
+    /// overflows observed by that attempt, subject to the bounded fault list.
     pub max_capacity_retries: usize,
     pub max_fel_events_per_lp: Option<usize>,
-    /// Optional exact starting capacity for every incoming-channel stream. Targeted retries may
-    /// raise one stream without changing the others.
+    /// Optional exact starting capacity for every incoming-channel stream. Retries raise the
+    /// floors of the streams that overflow.
     pub max_channel_events_per_stream: Option<usize>,
     pub max_queue_packets_per_lp: Option<usize>,
     pub max_outbox_events: Option<usize>,
@@ -1171,14 +1173,14 @@ impl CudaMemoryLayout {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CudaRun {
     pub result: RunResult,
-    /// Capacity faults from discarded attempts, in deterministic retry order.
+    /// The selected capacity fault from each discarded attempt, in deterministic retry order.
     pub capacity_retry_trace: Vec<CapacityRetryRecord<CudaArena>>,
     /// The capacity this run converged on, replayable as a later run's starting capacity.
     ///
     /// T20l fix 3: handing this back to
     /// [`CudaExecutor::run_with_observations_warm_started`] makes the same image plan right on its
     /// first attempt. It is a sizing hint for host planning, derived output of this run's own
-    /// retry chain, and unrelated to any compiled-image or pipeline cache.
+    /// retry chain and observed channel occupancy.
     pub capacity_warm_start: CapacityWarmStart,
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -1671,6 +1673,7 @@ impl CudaExecutor {
                     &mut run_image,
                     observation_mode,
                     timing,
+                    &channel_capacity_floors,
                 )?;
                 crate::phase_marks::mark("read_back", planned_bytes);
                 run.module_load_ns = held.load_ns;
@@ -1681,11 +1684,11 @@ impl CudaExecutor {
                     run.capacity_retry_trace = retry_trace;
                     run.capacity_warm_start = CapacityWarmStart {
                         floors: converged_capacity_floors(&attempt_config),
-                        channel_events_by_stream: channel_capacity_floors.converged_capacities(),
                         tcp_receiver_ranges_by_base: tcp_capacity_floors
                             .converged_receiver_ranges(),
                         tcp_ledger_segments_by_flow: tcp_capacity_floors
                             .converged_ledger_segments(),
+                        ..run.capacity_warm_start
                     };
                     return Ok(run);
                 }
@@ -1716,12 +1719,12 @@ pub(crate) struct RetryState<'state> {
 }
 
 impl RetryState<'_> {
-    /// Raises the floor a failed attempt's capacity fault names, for a retry; any other failure,
-    /// an exhausted budget or a fault that cannot grow is the run's error.
+    /// Raises the selected floor and the other observed channel floors for one replacement attempt.
     pub(crate) fn apply(&mut self, failure: AttemptFailure) -> Result<(), CudaError> {
         let AttemptFailure {
             error,
             ledger_high_water,
+            channel_faults,
         } = failure;
         let retry_trace = &mut *self.trace;
         let retry_budget = self.budget;
@@ -1760,6 +1763,10 @@ impl RetryState<'_> {
                     ledger_high_water.as_deref(),
                     flow,
                 ),
+            ),
+            CudaArena::ChannelInbox => crate::device_capacity::grown_capacity(
+                capacity,
+                stream.map_or(demand, |stream| channel_faults.demand(stream, demand)),
             ),
             _ => crate::device_capacity::grown_capacity(capacity, demand),
         };
@@ -1809,7 +1816,7 @@ impl RetryState<'_> {
                 true
             }
         };
-        if !entity_floor_raised {
+        if !entity_floor_raised || !channel_faults.raise_others(self.channel_floors, stream) {
             return Err(CudaError::Validation(
                 "capacity fault did not match its immutable planned entity".into(),
             )
@@ -2345,7 +2352,7 @@ struct StreamLayout {
     outbound_entries_offset: usize,
     channel_batch_offset: usize,
     staging_channel_offset: usize,
-    channel_target_offset: usize,
+    channel_high_water_offset: usize,
     round_scratch_offset: usize,
 }
 
@@ -3393,7 +3400,7 @@ impl CudaPlan {
             streams.layout.outbound_entries_offset as u64,
             streams.layout.channel_batch_offset as u64,
             streams.layout.staging_channel_offset as u64,
-            streams.layout.channel_target_offset as u64,
+            streams.layout.channel_high_water_offset as u64,
             u64::from(cfg!(debug_assertions)),
             tcp_layout.receiver_offset as u64,
             tcp_layout.ledger_meta_offset as u64,
@@ -3915,33 +3922,13 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    // P16 H2: each unfired stage notify puts one event on its host pair's lane.
-    for &(channel, count) in notify.map_or(&[][..], |notify| &notify.lanes) {
-        channel_caps[channel] = channel_caps[channel].saturating_add(count);
-    }
-    if let Some(capacity) = config.max_channel_events_per_stream {
-        channel_caps.fill(capacity.max(config.capacity_floors.channel_events_per_stream));
-    } else {
-        // P18 c1: the cap bounds the data rings. A notify lane holds at most its host pair's
-        // unfired notifies, a count lowering fixes, so it keeps that exact capacity.
-        let floor = config.capacity_floors.channel_events_per_stream;
-        let lanes = notify
-            .map_or(&[][..], |notify| &notify.lanes)
-            .iter()
-            .map(|&(channel, _)| (channel, channel_caps[channel].max(floor)))
-            .collect::<Vec<_>>();
-        for capacity in &mut channel_caps {
-            *capacity = crate::device_capacity::bound_derived_capacity(
-                *capacity,
-                config.capacity_caps.channel_events_per_stream,
-                floor,
-                0,
-            );
-        }
-        for (channel, capacity) in lanes {
-            channel_caps[channel] = capacity;
-        }
-    }
+    let track_channel_high_water = crate::device_capacity::bound_channel_capacities(
+        &mut channel_caps,
+        notify.map_or(&[][..], |notify| notify.lanes.as_slice()),
+        config.max_channel_events_per_stream,
+        config.capacity_caps.channel_events_per_stream,
+        config.capacity_floors.channel_events_per_stream,
+    );
     for (stream, capacity) in channel_caps.iter_mut().enumerate() {
         *capacity = channel_capacity_floors
             .channel(stream, *capacity)
@@ -4079,6 +4066,14 @@ fn prepare_streams(
         })?;
 
     let mut next = stream_meta.len();
+    // Reuse the retired per-channel identity words. A clipped plan reads their peaks back with
+    // the ring metadata in the same copy. Other plans never touch the region after upload.
+    let channel_high_water_offset = take_words(&mut next, channel_count, 1)?;
+    let channel_high_water_offset = if track_channel_high_water {
+        channel_high_water_offset
+    } else {
+        0
+    };
     let lp_stream_meta_offset = take_words(&mut next, node_count, LP_STREAM_META_WORDS)?;
     let lp_stream_ids_offset = take_words(&mut next, lp_stream_id_words, 1)?;
     let lp_active_ids_offset = take_words(&mut next, lp_active_id_words, 1)?;
@@ -4087,7 +4082,6 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
-    let channel_target_offset = take_words(&mut next, channel_count, 1)?;
     // T21 fix 2: the per-round FEL root cache, two words per LP.
     let round_scratch_offset = take_words(
         &mut next,
@@ -4134,10 +4128,6 @@ fn prepare_streams(
         let batch = channel_batch_offset + channel * CHANNEL_BATCH_WORDS;
         state[batch + 1] = NONE;
         state[batch + 2] = NONE;
-        // The kernel's legacy `P_CHANNEL_TARGET_OFFSET` name is retained for ABI stability. This
-        // diagnostic-only word carries the immutable channel-stream index so host retry can grow
-        // precisely the ring selected by the deterministic exchange-prefix reduction.
-        state[channel_target_offset + channel] = channel as u64;
     }
     state[staging_channel_offset..staging_channel_offset + remote_staging_slots].fill(NONE);
 
@@ -4170,7 +4160,7 @@ fn prepare_streams(
             outbound_entries_offset,
             channel_batch_offset,
             staging_channel_offset,
-            channel_target_offset,
+            channel_high_water_offset,
             round_scratch_offset,
         },
         memory_layout: CudaMemoryLayout {
@@ -5135,6 +5125,7 @@ impl CudaBuffers {
         run_image: &mut RunImage<'_>,
         observation_mode: ObservationMode,
         timing: CudaTiming,
+        channel_floors: &crate::device_capacity::ChannelCapacityFloors,
     ) -> Result<CudaRun, AttemptFailure> {
         let control = self.screen(direct, run_image.image())?;
         if control[CONTROL_DONE] == 0 {
@@ -5146,8 +5137,14 @@ impl CudaBuffers {
         let memory_layout = self.memory_layout;
         let channel_stream_capacity_distribution =
             self.channel_stream_capacity_distribution.clone();
-        let (decoded, _gather) =
-            self.read_back(direct, module, run_image, observation_mode, |_| true)?;
+        let (decoded, _gather) = self.read_back(
+            direct,
+            module,
+            run_image,
+            observation_mode,
+            |_| true,
+            Some(channel_floors),
+        )?;
         let Decoded {
             host_states,
             switch_states,
@@ -5159,6 +5156,7 @@ impl CudaBuffers {
             arrivals,
             pending_events,
             lp_state,
+            channel_warm_start,
         } = decoded;
         // A ledger seed is resident only where no other resident packet has its id.
         for (id, packet) in ledger {
@@ -5181,7 +5179,10 @@ impl CudaBuffers {
                 pending_events,
             },
             capacity_retry_trace: Vec::new(),
-            capacity_warm_start: CapacityWarmStart::default(),
+            capacity_warm_start: CapacityWarmStart {
+                channel_events_by_stream: channel_warm_start,
+                ..CapacityWarmStart::default()
+            },
             channel_stream_capacity_distribution,
             rounds: control[CONTROL_ROUNDS],
             transitions: lp_state
@@ -5231,17 +5232,8 @@ impl CudaBuffers {
         let stream = &direct.stream;
         // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
         //
-        // The control plane is a few dozen words; the result arena is 18.6-19.2 GB at the RQ9
-        // frontier. T20l phase 1 §4.3 measured every one of the four attempts paying that copy in
-        // full, three of which are discarded unread, at 5.08 s/attempt on an RTX 4090. A capacity
-        // fault needs the control plane and — for a ledger fault only — the per-flow occupancy
-        // metadata carrying the T20i vector, so those are fetched here and everything else is
-        // fetched only once the attempt is known to have succeeded.
-        //
-        // This changes WHEN bytes cross the bus and nothing else. On the success path the same
-        // planes are read, in the same order, into the same `planes` vector; on the failure path
-        // the same `AttemptFailure` is produced from the same words. Complete state, retry traces
-        // and fault payloads are byte-identical either way.
+        // A capacity failure reads the LP errors and channel peaks, plus TCP ledger metadata
+        // when the selected fault needs it. The simulation's result arenas stay on the device.
         let control = screen_plane_words(stream, self.planes[0].slice(..), "control plane screen")?;
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
@@ -5273,12 +5265,41 @@ impl CudaBuffers {
                 Ok::<_, CudaError>(ledger_high_water_vector(&meta, 0, image.flows.len()))
             })
             .transpose()?;
+            let mut channel_faults = crate::device_capacity::ChannelFaults::default();
+            if self.stream_layout.channel_count != 0
+                && matches!(error, CudaError::CapacityExceeded { .. })
+            {
+                let lp_state =
+                    screen_plane_words(stream, self.planes[18].slice(..), "LP capacity faults")?;
+                let high_water = self.channel_high_water(direct)?;
+                for lp in lp_state.chunks_exact(LP_STATE_WORDS) {
+                    channel_faults.observe_lp(lp, &high_water);
+                }
+            }
             return Err(AttemptFailure {
                 error,
                 ledger_high_water,
+                channel_faults,
             });
         }
         Ok(control)
+    }
+
+    fn channel_high_water(&self, direct: &DirectCuda) -> Result<Vec<u64>, AttemptFailure> {
+        let start = self.stream_layout.channel_high_water_offset;
+        if start == 0 {
+            return Ok(Vec::new());
+        }
+        let [peaks] = bounded_plane_words(
+            &direct.stream,
+            [(
+                &self.planes[25],
+                start,
+                self.stream_layout.channel_count,
+                "channel high-water",
+            )],
+        )?;
+        Ok(peaks)
     }
 
     /// Reads back and decodes a successful attempt's complete state: every LP's, or (P18 stage 2b)
@@ -5291,6 +5312,7 @@ impl CudaBuffers {
         run_image: &mut RunImage<'_>,
         observation_mode: ObservationMode,
         owned: impl Fn(usize) -> bool,
+        channel_floors: Option<&crate::device_capacity::ChannelCapacityFloors>,
     ) -> Result<(Decoded, &'module CudaFunction), AttemptFailure> {
         let image = run_image.image();
         let stream = &direct.stream;
@@ -5371,11 +5393,15 @@ impl CudaBuffers {
 
         let node_count = image.nodes.len();
         let flow_count = image.flows.len();
-        // Only the per-stream ring metadata prefix of `stream_state` is decoded; the LP stream
-        // lists, outbound metadata, channel batches, staging channels and channel targets that
-        // follow it are device scratch. At the frontier that prefix is 1,667,976 of the plane's
-        // 52,426,754 words. The extent is the planner's own `stream_count` — the same bound the
-        // decode loop below already walks — not an inferred one.
+        // A whole run also emits a channel warm start when the plan clipped a ring. Its peaks
+        // immediately follow the ring metadata, so the same readback covers both.
+        let meta_words = self.stream_layout.stream_count * ARENA_META_WORDS;
+        let peak_words =
+            if channel_floors.is_some() && self.stream_layout.channel_high_water_offset != 0 {
+                self.stream_layout.channel_count
+            } else {
+                0
+            };
         let [receiver_state, ledger_meta, stream_state] = bounded_plane_words(
             stream,
             [
@@ -5394,13 +5420,14 @@ impl CudaBuffers {
                 (
                     live_plane(&planes, 25),
                     0,
-                    self.stream_layout
-                        .stream_count
-                        .saturating_mul(ARENA_META_WORDS),
+                    meta_words + peak_words,
                     "per-stream ring metadata",
                 ),
             ],
         )?;
+        let channel_warm_start = channel_floors
+            .map(|floors| floors.converged_with_high_water(&stream_state[meta_words..]))
+            .unwrap_or_default();
         // P16 G1: the stage rows, read only when the plan holds a stage region (a stageless image
         // issues the same readback requests as before).
         let stage_rows = if params[PARAM_STAGE_OFFSET] != NONE {
@@ -5995,6 +6022,7 @@ impl CudaBuffers {
                 arrivals,
                 pending_events,
                 lp_state,
+                channel_warm_start,
             },
             gather,
         ))
@@ -6015,6 +6043,7 @@ struct Decoded {
     arrivals: Vec<(EventKey, PacketArrivalObservation)>,
     pending_events: Vec<Event>,
     lp_state: Vec<u64>,
+    channel_warm_start: Vec<(usize, usize)>,
 }
 
 /// The maximum attempt DAG, in launch order.

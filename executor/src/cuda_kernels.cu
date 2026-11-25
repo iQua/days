@@ -131,7 +131,7 @@ constexpr uint P_OUTBOUND_META_OFFSET = 22;
 constexpr uint P_OUTBOUND_ENTRIES_OFFSET = 23;
 constexpr uint P_CHANNEL_BATCH_OFFSET = 24;
 constexpr uint P_STAGING_CHANNEL_OFFSET = 25;
-constexpr uint P_CHANNEL_TARGET_OFFSET = 26;
+constexpr uint P_CHANNEL_HIGH_WATER_OFFSET = 26;
 constexpr uint P_STREAM_ORDER_CHECKS = 27;
 constexpr uint P_TCP_RECEIVER_OFFSET = 28;
 constexpr uint P_TCP_LEDGER_META_OFFSET = 29;
@@ -534,6 +534,7 @@ constexpr uint PP_IMPORT_SLOT_WORDS = 2;
 // A channel's import-slot word for a shadow ring (an outbound cross channel): its ring is never
 // published here.
 constexpr ulong PP_SHADOW_CHANNEL = 0xfffffffffffffffeul;
+constexpr ulong PP_IMPORT_OVERFLOW = 1ul << 63;
 constexpr ulong FRAME_HEADER_WORDS = 8;
 constexpr ulong FRAME_VERSION = 1;
 
@@ -8365,6 +8366,16 @@ __device__ void visibility_audit(
 }
 #endif
 
+// The producer owns its batch; the receiver records published occupancy after its pops.
+__device__ __forceinline__ void record_channel_high_water(
+    const ulong *params, ulong *stream_state, ulong channel, ulong occupancy
+) {
+    ulong offset = params[P_CHANNEL_HIGH_WATER_OFFSET];
+    if (offset != 0) {
+        stream_state[offset + channel] = max(stream_state[offset + channel], occupancy);
+    }
+}
+
 extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
     uint target = blockIdx.x * blockDim.x + threadIdx.x;
     if (
@@ -8443,6 +8454,7 @@ extern "C" __global__ void days_exchange_merge(DAYS_BUFFERS) {
             ulong stream_base = stream * META_WORDS;
             ulong count = stream_state[stream_base + 3];
             stream_state[stream_base + 3] = count + written;
+            record_channel_high_water(params, stream_state, stream, count + written);
             if (count == 0) {
                 ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
                 active_count += 1;
@@ -8919,6 +8931,10 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
             ulong count = stream_state[stream_base + 3];
             // `count <= capacity` is a ring invariant, so the subtraction cannot wrap.
             if (written > capacity - count) {
+                // This row belongs to the receiver and is restaged before every import. On
+                // failure return its capacity and demand in place of the input count and offset.
+                partition[table + slot * PP_IMPORT_SLOT_WORDS] = PP_IMPORT_OVERFLOW | capacity;
+                partition[table + slot * PP_IMPORT_SLOT_WORDS + 1] = count + written;
                 if (stream < fault) {
                     fault = stream;
                     fault_capacity = capacity;
@@ -8935,6 +8951,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
                 }
             }
             stream_state[stream_base + 3] = count + written;
+            record_channel_high_water(params, stream_state, stream, count + written);
             if (count == 0) {
                 ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
                 active_count += 1;

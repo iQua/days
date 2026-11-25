@@ -152,7 +152,7 @@ impl DeviceCapacityFloors {
 pub struct CapacityWarmStart {
     /// Converged lower bounds for the arenas that are sized plane-wide rather than per entity.
     pub floors: DeviceCapacityFloors,
-    /// `(immutable channel index, capacity)` for every channel-inbox stream a retry grew.
+    /// Per-channel retry floors and observed high-water marks, keyed by immutable channel index.
     pub channel_events_by_stream: Vec<(usize, usize)>,
     /// `(planned base capacity, capacity)` for every TCP receiver-range class a retry grew.
     pub tcp_receiver_ranges_by_base: Vec<(usize, usize)>,
@@ -190,8 +190,7 @@ fn warm_start_map(pairs: &[(usize, usize)]) -> BTreeMap<usize, usize> {
 ///
 /// Channel streams deliberately do not grow by starting-cap class: a capped frontier image puts
 /// almost every stream in the same class, which would recreate the plane-wide allocation this
-/// retry state exists to avoid. The device reports one deterministic stream per failed attempt,
-/// and only that stream receives a higher floor for its replacement plan.
+/// retry state exists to avoid. Each channel observed overflowing in an attempt grows independently.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -230,6 +229,26 @@ impl ChannelCapacityFloors {
             .collect()
     }
 
+    /// Merge the successful attempt's sparse high-water marks and previously learned floors.
+    pub(crate) fn converged_with_high_water(&self, high_water: &[u64]) -> Vec<(usize, usize)> {
+        if high_water.is_empty() {
+            return self.converged_capacities();
+        }
+        let mut floors = self.capacity_by_stream.iter().peekable();
+        let mut result = Vec::new();
+        for (stream, &water) in high_water.iter().enumerate() {
+            let floor = floors
+                .next_if(|entry| *entry.0 == stream)
+                .map_or(0, |(_, &floor)| floor);
+            let capacity = (water as usize).max(floor);
+            if capacity > 0 {
+                result.push((stream, capacity));
+            }
+        }
+        result.extend(floors.map(|(&stream, &floor)| (stream, floor)));
+        result
+    }
+
     pub(crate) fn channel(&mut self, stream: usize, base: usize) -> Option<usize> {
         if self.base_by_stream.len() <= stream {
             self.base_by_stream.resize(stream.saturating_add(1), None);
@@ -257,6 +276,165 @@ impl ChannelCapacityFloors {
             .or_insert(grown);
         true
     }
+}
+
+/// A failed attempt can contribute channel faults from several LPs and device partitions.
+#[cfg(any(
+    test,
+    feature = "cuda",
+    all(feature = "metal", target_vendor = "apple")
+))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ChannelFaults {
+    // None means the list overflowed. Retain the original control-plane fault in that case.
+    entries: Option<Vec<(usize, usize, usize)>>,
+}
+
+#[cfg(any(
+    test,
+    feature = "cuda",
+    all(feature = "metal", target_vendor = "apple")
+))]
+impl Default for ChannelFaults {
+    fn default() -> Self {
+        Self {
+            entries: Some(Vec::new()),
+        }
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "cuda",
+    all(feature = "metal", target_vendor = "apple")
+))]
+impl ChannelFaults {
+    const LIMIT: usize = 64;
+
+    pub(crate) fn observe(
+        &mut self,
+        stream: usize,
+        capacity: usize,
+        demand: usize,
+        high_water: usize,
+    ) {
+        let Some(entries) = &mut self.entries else {
+            return;
+        };
+        let required = demand.max(high_water);
+        match entries.binary_search_by_key(&stream, |entry| entry.0) {
+            Ok(index) => {
+                debug_assert_eq!(entries[index].1, capacity);
+                entries[index].2 = entries[index].2.max(required);
+            }
+            Err(index) if entries.len() < Self::LIMIT => {
+                entries.insert(index, (stream, capacity, required))
+            }
+            Err(_) => self.entries = None,
+        }
+    }
+
+    /// LP state words 2..7 hold the error code, arena, entity, capacity and demand.
+    pub(crate) fn observe_lp(&mut self, row: &[u64], high_water: &[u64]) {
+        const CAPACITY_ERROR: u64 = 1;
+        const CHANNEL_INBOX: u64 = 8;
+        if let [
+            _,
+            _,
+            CAPACITY_ERROR,
+            CHANNEL_INBOX,
+            stream,
+            capacity,
+            demand,
+        ] = row
+        {
+            let stream = *stream as usize;
+            let water = high_water.get(stream).copied().unwrap_or(0);
+            self.observe(stream, *capacity as usize, *demand as usize, water as usize);
+        }
+    }
+
+    #[cfg(any(test, feature = "cuda"))]
+    pub(crate) fn extend(&mut self, other: &Self) {
+        if let Some(entries) = &other.entries {
+            for &(stream, capacity, required) in entries {
+                self.observe(stream, capacity, required, 0);
+            }
+        } else {
+            self.entries = None;
+        }
+    }
+
+    pub(crate) fn demand(&self, stream: usize, selected_demand: usize) -> usize {
+        self.entries
+            .as_ref()
+            .and_then(|entries| {
+                entries
+                    .binary_search_by_key(&stream, |entry| entry.0)
+                    .ok()
+                    .map(|index| entries[index].2)
+            })
+            .unwrap_or(0)
+            .max(selected_demand)
+    }
+
+    pub(crate) fn raise_others(
+        &self,
+        floors: &mut ChannelCapacityFloors,
+        selected: Option<usize>,
+    ) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .all(|&(stream, capacity, demand)| {
+                selected == Some(stream)
+                    || floors.raise(stream, capacity, grown_capacity(capacity, demand))
+            })
+    }
+}
+
+/// Apply the existing channel sizing policy and flag plans on which a channel cap clips demand.
+/// Stock caps apply only to data rings. Exact overrides also affect notify lanes.
+#[cfg(any(
+    test,
+    feature = "cuda",
+    all(feature = "metal", target_vendor = "apple")
+))]
+pub(crate) fn bound_channel_capacities(
+    capacities: &mut [usize],
+    notify_lanes: &[(usize, usize)],
+    injected: Option<usize>,
+    cap: Option<usize>,
+    floor: usize,
+) -> bool {
+    let mut clipped = false;
+    let bound_data = |data: &mut [usize]| {
+        let mut clipped = false;
+        if let Some(limit) = injected {
+            let bound = limit.max(floor);
+            for value in data {
+                clipped |= *value > bound;
+                *value = bound;
+            }
+        } else if cap.is_some() || floor != 0 {
+            for value in data {
+                let bound = bound_derived_capacity(*value, cap, floor, 0);
+                clipped |= *value > bound;
+                *value = bound;
+            }
+        }
+        clipped
+    };
+    // NotifyCapacities lists its unique lanes in ascending channel order.
+    let mut start = 0;
+    for &(stream, count) in notify_lanes {
+        clipped |= bound_data(&mut capacities[start..stream]);
+        let derived = capacities[stream].saturating_add(count);
+        capacities[stream] = injected.unwrap_or(derived).max(floor);
+        clipped |= capacities[stream] < derived;
+        start = stream + 1;
+    }
+    clipped | bound_data(&mut capacities[start..])
 }
 
 /// Retry-time TCP floors: receiver ranges by planned-capacity class, segment ledgers per flow.
@@ -707,6 +885,79 @@ mod tests {
                 capacity
             })
             .collect()
+    }
+
+    #[test]
+    fn channel_faults_grow_distinct_streams_and_fold_duplicate_reports() {
+        let mut floors = ChannelCapacityFloors::default();
+        for stream in 0..4 {
+            floors.channel(stream, 2).unwrap();
+        }
+        let mut faults = super::ChannelFaults::default();
+        faults.observe_lp(&[0, 0, 1, 8, 2, 2, 4], &[0, 0, 5]);
+        faults.observe_lp(&[0, 0, 0, 8, 3, 2, 9], &[]);
+        let mut peer = super::ChannelFaults::default();
+        peer.observe(2, 2, 3, 0);
+        peer.observe(1, 2, 6, 0);
+        faults.extend(&peer);
+        assert_eq!(faults.demand(2, 3), 5);
+        assert!(floors.raise(2, 2, 10));
+        assert!(faults.raise_others(&mut floors, Some(2)));
+        assert_eq!(floors.converged_capacities(), vec![(1, 12), (2, 10)]);
+        assert_eq!(
+            floors.converged_with_high_water(&[1, 4, 5, 0]),
+            vec![(0, 1), (1, 12), (2, 10)]
+        );
+    }
+
+    #[test]
+    fn a_full_channel_fault_list_falls_back_on_the_first_excess_distinct_channel() {
+        let mut faults = super::ChannelFaults::default();
+        let limit = super::ChannelFaults::LIMIT;
+        for stream in 0..limit {
+            faults.observe(stream, 1, 4, 0);
+        }
+        faults.observe(0, 1, 6, 0);
+        assert_eq!(faults.demand(0, 2), 6);
+        let mut peer = super::ChannelFaults::default();
+        peer.observe(limit, 1, 4, 0);
+        faults.extend(&peer);
+        assert_eq!(faults.demand(0, 2), 2);
+        let mut floors = ChannelCapacityFloors::default();
+        assert!(faults.raise_others(&mut floors, Some(0)));
+        assert!(floors.converged_capacities().is_empty());
+        peer.extend(&faults);
+        assert_eq!(peer.demand(limit, 2), 2);
+    }
+
+    #[test]
+    fn channel_high_water_activates_only_when_an_effective_cap_clips_a_ring() {
+        let mut caps = [1, 2, 8, 2];
+        let notify = [(2, 8)];
+        assert!(!super::bound_channel_capacities(
+            &mut caps,
+            &notify,
+            None,
+            Some(2),
+            0
+        ));
+        assert_eq!(caps, [1, 2, 16, 2]);
+        assert!(super::bound_channel_capacities(
+            &mut caps,
+            &[],
+            None,
+            Some(2),
+            1
+        ));
+        assert_eq!(caps, [1, 2, 2, 2]);
+        assert!(!super::bound_channel_capacities(
+            &mut caps,
+            &[],
+            Some(1),
+            None,
+            2
+        ));
+        assert_eq!(caps, [2; 4]);
     }
 
     #[test]

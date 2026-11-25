@@ -58,6 +58,9 @@ const PP_OWNED_OFFSET: usize = 9;
 const PP_HEADER_WORDS: usize = 10;
 const PP_EXPORT_DEST_WORDS: usize = 5;
 const PP_IMPORT_SLOT_WORDS: usize = 2;
+// A staged record count fits in the addressable plane. The import reuses its high bit
+// to flag an overflowing row and returns (capacity, demand) in its two words.
+const PP_IMPORT_OVERFLOW: u64 = 1 << 63;
 const SEGMENT_HEADER_WORDS: usize = 2;
 /// A shadow ring's word in the per-channel import-slot table (`cuda_kernels.cu`).
 const PP_SHADOW_CHANNEL: u64 = u64::MAX - 1;
@@ -138,8 +141,7 @@ pub(crate) struct DeviceFault {
     /// report), or `u64::MAX` for a fault no LP raised (an import).
     pub(crate) rank: u64,
     pub(crate) partition: usize,
-    pub(crate) error: CudaError,
-    pub(crate) ledger_high_water: Option<Vec<u32>>,
+    pub(crate) failure: AttemptFailure,
 }
 
 /// The capacity-retry state the device partitions of a run share (see the module comment).
@@ -197,10 +199,7 @@ impl DeviceRetry {
             trace: &mut self.trace,
             budget,
         }
-        .apply(AttemptFailure {
-            error: fault.error,
-            ledger_high_water: fault.ledger_high_water,
-        })
+        .apply(fault.failure)
     }
 
     pub(crate) fn trace(&self) -> &[CapacityRetryRecord<CudaArena>] {
@@ -854,6 +853,7 @@ impl DeviceRunner<'_, '_> {
             round += 1;
         }
         // The last round's frames are imported before readback (design §2.4).
+        let mut faults = Vec::new();
         for partition in partitions.iter_mut() {
             if partition.inbound.is_empty() {
                 continue;
@@ -876,26 +876,14 @@ impl DeviceRunner<'_, '_> {
             .map_err(|error| self.own(driver_error("final import launch", error), u64::MAX))?;
             partition.control = self.read_control(partition)?;
             if partition.control[CONTROL_ERROR] != 0 {
-                // A capacity fault of the last import restarts the run like any other (the peers
-                // have finished; a capacity end outranks their outcomes).
-                return match partition.buffers.screen(self.direct, self.task.image) {
-                    Err(AttemptFailure {
-                        error: error @ CudaError::CapacityExceeded { .. },
-                        ledger_high_water,
-                    }) => Ok(Driven::Capacity(vec![CapacityFault::Device(Box::new(
-                        DeviceFault {
-                            rank: u64::MAX,
-                            partition: partition.partition,
-                            error,
-                            ledger_high_water,
-                        },
-                    ))])),
-                    Err(failure) => Err(self.own(failure.error, u64::MAX)),
-                    Ok(control) => Err(self.own(decode_device_error(&control), u64::MAX)),
-                };
+                faults.push(self.capacity_fault(partition, u64::MAX)?);
             }
         }
-        Ok(Driven::Done)
+        if faults.is_empty() {
+            Ok(Driven::Done)
+        } else {
+            Ok(Driven::Capacity(faults))
+        }
     }
 
     /// Writes the round's frontier and horizon, arms it and stages the frames received after the
@@ -966,6 +954,49 @@ impl DeviceRunner<'_, '_> {
         .map_err(|error| self.own(error, u64::MAX))
     }
 
+    /// Screens the LP errors and, when the import itself stopped the launch, its rejected rows.
+    fn capacity_fault(
+        &self,
+        partition: &DevicePartition,
+        rank: u64,
+    ) -> Result<CapacityFault, Failure> {
+        let mut failure = match partition.buffers.screen(self.direct, self.task.image) {
+            Err(failure) if matches!(failure.error, CudaError::CapacityExceeded { .. }) => failure,
+            Err(failure) => return Err(self.own(failure.error, rank)),
+            Ok(control) => return Err(self.own(decode_device_error(&control), rank)),
+        };
+        // The partition start disarms a successful import before processing. A failed import
+        // leaves the arm set, including when it is the final import before readback.
+        if partition.control[C_PART_ARMED] != 0 {
+            let layout = &partition.layout;
+            let rows = screen_plane_words(
+                &self.direct.stream,
+                partition.buffers.planes[29]
+                    .slice(layout.import_table_offset..layout.import_records_offset),
+                "partition import faults",
+            )
+            .map_err(|error| self.own(error, rank))?;
+            for (stream, &slot) in layout.channel_slots.iter().enumerate() {
+                if slot >= PP_SHADOW_CHANNEL {
+                    continue;
+                }
+                let row = slot as usize * PP_IMPORT_SLOT_WORDS;
+                if rows[row] & PP_IMPORT_OVERFLOW != 0 {
+                    let capacity = (rows[row] & !PP_IMPORT_OVERFLOW) as usize;
+                    let demand = rows[row + 1] as usize;
+                    // Successful publications stayed within capacity, so this rejected demand
+                    // already exceeds every previous high-water for the same ring.
+                    failure.channel_faults.observe(stream, capacity, demand, 0);
+                }
+            }
+        }
+        Ok(CapacityFault::Device(Box::new(DeviceFault {
+            rank,
+            partition: partition.partition,
+            failure,
+        })))
+    }
+
     /// Waits for the partition's round (relaunching it while it needs to), then reads its least
     /// time, its transitions and its frames.
     fn complete(
@@ -987,29 +1018,11 @@ impl DeviceRunner<'_, '_> {
         let control = &partition.control;
         if control[CONTROL_ERROR] != 0 {
             let rank = self.least_errored_lp(partition)?;
-            return match partition.buffers.screen(self.direct, self.task.image) {
-                Err(AttemptFailure {
-                    error: error @ CudaError::CapacityExceeded { .. },
-                    ledger_high_water,
-                }) => Ok(Reported {
-                    status: RoundStatus::Capacity(vec![CapacityFault::Device(Box::new(
-                        DeviceFault {
-                            rank,
-                            partition: partition.partition,
-                            error,
-                            ledger_high_water,
-                        },
-                    ))]),
-                    minimum_ns: None,
-                    frames: Vec::new(),
-                }),
-                Err(failure) => Err(Failure::Own {
-                    exchange: self.exchange,
-                    error: failure.error.into(),
-                    rank,
-                }),
-                Ok(_) => Err(self.own(decode_device_error(control), rank)),
-            };
+            return Ok(Reported {
+                status: RoundStatus::Capacity(vec![self.capacity_fault(partition, rank)?]),
+                minimum_ns: None,
+                frames: Vec::new(),
+            });
         }
         // The launch whose round brings the count to the plan's round capacity skips the sweep
         // after the merge and `days_partition_end` (their guards stop at the capacity), so its
@@ -1167,7 +1180,14 @@ fn read_back_slice(
     let owner = |lp: usize| task.map.owner(lp) == me;
     let mut run_image = RunImage::Borrowed(task.image);
     let (decoded, _gather) = buffers
-        .read_back(direct, module, &mut run_image, task.observation_mode, owner)
+        .read_back(
+            direct,
+            module,
+            &mut run_image,
+            task.observation_mode,
+            owner,
+            None,
+        )
         .map_err(|failure| failure.error)?;
     let slice = RunResultSlice {
         partition: me,
