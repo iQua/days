@@ -45,6 +45,12 @@ const RAIL_1024G: RailShape = RailShape {
     nvlink_delay_ns: 25,
 };
 
+/// `Spectrum-X_2048g_8gps_400Gbps_H100` (P17's 2K workload).
+const RAIL_2048G: RailShape = RailShape {
+    gpus: 2048,
+    ..RAIL_1024G
+};
+
 /// `Spectrum-X_128g_8gps_100Gbps_A100`.
 const RAIL_128G: RailShape = RailShape {
     gpus: 128,
@@ -138,6 +144,33 @@ fn the_1024g_fabric_equals_g1_and_h2() {
     assert_eq!(roce.ack_size_bytes, 60);
     assert_eq!((roce.window_bytes, roce.variable_window), (236_000, true));
     assert_eq!(roce.feedback_priority, 3);
+}
+
+/// SimAI's own PFC thresholds for its 2048g file (`common.h:841-870`, `switch-mmu.cc`): every
+/// switch port is 400 Gb/s with 500 ns links, so its headroom is 400e9 x 500 / 8 / 1e9 x 3 =
+/// 75,000 B, its reserve 4,096 B and its shift 3 (no port is faster than `nic_rate`, the first
+/// host's 2,880 Gb/s NVLink). The file's 32 ASWs have 128 ports (64 NICs, 64 PSWs), as at 1024g;
+/// its 64 PSWs have 32 ports (one per ASW), against 16 at 1024g. XOFF = (32 MiB - ports x
+/// 79,096) >> 3 and XON = XOFF - 3,072: ASW (33,554,432 - 10,124,288) >> 3 = 2,928,768 and PSW
+/// (33,554,432 - 2,531,072) >> 3 = 3,877,920.
+#[test]
+fn the_2048g_pfc_tiers_equal_simais() {
+    let fabric = derive_fabric(&conf(&shipped()), &RAIL_2048G, 236_000).unwrap();
+    assert_eq!(
+        fabric.pfc_asw,
+        PfcTier {
+            xoff_bytes: 2_928_768,
+            xon_bytes: 2_925_696
+        }
+    );
+    assert_eq!(
+        fabric.pfc_psw,
+        PfcTier {
+            xoff_bytes: 3_877_920,
+            xon_bytes: 3_874_848
+        }
+    );
+    assert_eq!(fabric.headroom_by_rate, BTreeMap::from([(400 * G, 75_000)]));
 }
 
 #[test]
