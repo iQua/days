@@ -5594,21 +5594,28 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
         if links.is_empty() {
             return;
         }
-        let route = routes
+        let Some(route) = routes
             .entry((flow.id, packet.kind.is_data()))
             .or_insert_with(|| {
+                // Cache disjoint routes too, so later placements need no further scan.
+                if !links.iter().any(|link| bounds.egresses.contains_key(link)) {
+                    return None;
+                }
                 // Validated routes visit each physical node at most once.
                 let outgoing = links
                     .iter()
                     .enumerate()
                     .map(|(hop, id)| (image.links[id.0 as usize].source, hop))
                     .collect();
-                DrrRoute {
+                Some(DrrRoute {
                     links,
                     outgoing,
                     at_hop: vec![0; links.len()],
-                }
-            });
+                })
+            })
+        else {
+            return;
+        };
         if let Some(&hop) = route.outgoing.get(&owner) {
             let first = hop + usize::from(matches!(placement, Placement::InService));
             if let Some(maximum) = route.at_hop.get_mut(first) {
@@ -5619,6 +5626,7 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
     // A packet can have multiple initial placements. From its earliest eligible hop onward
     // its size is already in the prefix maximum, so later placements cannot change the bound.
     for ((flow, _), route) in routes {
+        let Some(route) = route else { continue };
         let mut maximum = 0;
         for (&egress, bytes) in route.links.iter().zip(route.at_hop) {
             maximum = maximum.max(bytes);
