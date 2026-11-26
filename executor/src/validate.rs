@@ -959,19 +959,24 @@ fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
 }
 
 fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    for (index, packet) in image.initial_packets.iter().enumerate() {
-        if !seen.insert(packet.id) {
+    for (previous_index, pair) in image.initial_packets.windows(2).enumerate() {
+        let previous = pair[0].id;
+        let id = pair[1].id;
+        if id <= previous {
+            let index = previous_index + 1;
+            // The preceding IDs are strictly ascending. Recover the original duplicate
+            // diagnostic from this prefix only when a descriptor breaks that order.
+            if previous == id
+                || image.initial_packets[..previous_index]
+                    .binary_search_by_key(&id, |packet| packet.id)
+                    .is_ok()
+            {
+                return Err(ValidationError::new(format!(
+                    "duplicate packet ID {id:?} at descriptor {index}"
+                )));
+            }
             return Err(ValidationError::new(format!(
-                "duplicate packet ID {:?} at descriptor {index}",
-                packet.id
-            )));
-        }
-        if index > 0 && image.initial_packets[index - 1].id >= packet.id {
-            return Err(ValidationError::new(format!(
-                "packet ID {:?} at descriptor {index} does not advance previous packet ID {:?}",
-                packet.id,
-                image.initial_packets[index - 1].id
+                "packet ID {id:?} at descriptor {index} does not advance previous packet ID {previous:?}"
             )));
         }
     }
