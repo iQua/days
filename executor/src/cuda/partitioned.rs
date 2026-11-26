@@ -677,6 +677,23 @@ fn capture(
     sequence.push((functions[0], configs[0], KERNEL_NAMES[0]));
     sequence.push((&module.end, single, END_KERNEL_NAME));
 
+    #[cfg(feature = "cuda-test-hooks")]
+    {
+        // Check the handles in the assembled launch sequence, independently of their labels.
+        let original = KERNEL_NAMES[EXCHANGE_MERGE_KERNEL_INDEX];
+        let expected = if buffers.stream_layout.channel_high_water_offset == 0 {
+            original
+        } else {
+            TRACKED_MERGE_KERNEL_NAME
+        };
+        let merges: Vec<_> = sequence
+            .iter()
+            .filter_map(|(handle, _, _)| module.round.identify(handle))
+            .filter(|&name| name == original || name == TRACKED_MERGE_KERNEL_NAME)
+            .collect();
+        assert_eq!(merges, [expected], "partition graph merge handle");
+    }
+
     let stream = &direct.stream;
     stream
         .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)

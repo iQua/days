@@ -150,7 +150,11 @@ mod cuda {
     use super::*;
     use days_executor::{CudaConfig, CudaExecutor};
 
-    fn run(image: &SimulationImage, cap: Option<usize>, warm: &CapacityWarmStart) -> Outcome {
+    fn run<const TRACKED: bool>(
+        image: &SimulationImage,
+        cap: Option<usize>,
+        warm: &CapacityWarmStart,
+    ) -> Outcome {
         let config = CudaConfig {
             capacity_caps: DeviceCapacityCaps {
                 channel_events_per_stream: cap,
@@ -162,6 +166,23 @@ mod cuda {
             .unwrap()
             .run_with_observations_warm_started(image, None, config, ObservationMode::Summary, warm)
             .unwrap();
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            let expected = if TRACKED {
+                "days_exchange_merge_tracked"
+            } else {
+                "days_exchange_merge"
+            };
+            assert_eq!(
+                run.launched_kernels
+                    .iter()
+                    .copied()
+                    .filter(|(_, name)| name.starts_with("days_exchange_merge"))
+                    .collect::<Vec<_>>(),
+                [(run.round_kernel, expected)],
+                "captured merge for the successful packet-train plan"
+            );
+        }
         Outcome {
             result: run.result,
             retries: run.capacity_retry_trace.len(),
@@ -172,11 +193,13 @@ mod cuda {
 
     #[test]
     fn fully_restored_warm_replay_skips_channel_tracking() {
-        check_warm_replay(run);
+        // The uncapped plan and both successful six-slot plans cover all five derived slots.
+        check_warm_replay(run::<false>);
     }
 
     #[test]
     fn zero_retry_run_publishes_channel_peaks() {
-        check_published_peaks(run);
+        // The two-slot rings clip the derived three-slot capacity without triggering a retry.
+        check_published_peaks(run::<true>);
     }
 }

@@ -6598,12 +6598,16 @@ impl DirectCuda {
 
         let wall_started = Instant::now();
         let capture_started = Instant::now();
+        #[cfg(feature = "cuda-test-hooks")]
+        let mut launched_kernels = Vec::new();
         let graph = self.capture_graph(
             buffers,
             &functions,
             round_kernel,
             &configs,
             config.attempts_per_graph_wave,
+            #[cfg(feature = "cuda-test-hooks")]
+            |function| launched_kernels.push(identify(&[module], function)),
         )?;
         let graph_capture_ns = duration_ns(capture_started.elapsed());
         record_run_step("graph_captured");
@@ -6676,14 +6680,7 @@ impl DirectCuda {
             wall_ns: duration_ns(wall_started.elapsed()),
             round_kernel,
             #[cfg(feature = "cuda-test-hooks")]
-            launched_kernels: launch_record(
-                &[module],
-                &functions,
-                buffers.finalize_sweep_required,
-                crate::device_sizing::staged_exchange_required(
-                    buffers.memory_layout.streams_enabled,
-                ),
-            ),
+            launched_kernels,
             #[cfg(feature = "cuda-test-hooks")]
             round_modules_at_capture,
         })
@@ -6696,6 +6693,7 @@ impl DirectCuda {
         round_kernel: RoundKernel,
         configs: &[LaunchConfig; KERNEL_NAMES.len()],
         attempts: usize,
+        #[cfg(feature = "cuda-test-hooks")] mut record: impl FnMut(&CudaFunction),
     ) -> Result<CudaGraph, CudaError> {
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
@@ -6704,7 +6702,7 @@ impl DirectCuda {
         let staged_exchange_required =
             crate::device_sizing::staged_exchange_required(buffers.memory_layout.streams_enabled);
         let captured = (|| {
-            for _ in 0..attempts {
+            for _attempt in 0..attempts {
                 for (index, (function, config)) in functions.iter().zip(configs).enumerate() {
                     if !attempt_kernel_launched(
                         index,
@@ -6713,7 +6711,20 @@ impl DirectCuda {
                     ) {
                         continue;
                     }
-                    launch_uniform(&self.stream, function, buffers, *config).map_err(|error| {
+                    launch_uniform(
+                        &self.stream,
+                        function,
+                        buffers,
+                        *config,
+                        #[cfg(feature = "cuda-test-hooks")]
+                        |launched| {
+                            // Each wave repeats this DAG. Record its handles once.
+                            if _attempt == 0 {
+                                record(launched);
+                            }
+                        },
+                    )
+                    .map_err(|error| {
                         driver_error(
                             format!(
                                 "capture `{}` launch",
@@ -6834,6 +6845,7 @@ fn launch_uniform(
     function: &CudaFunction,
     buffers: &CudaBuffers,
     config: LaunchConfig,
+    #[cfg(feature = "cuda-test-hooks")] record: impl FnOnce(&CudaFunction),
 ) -> Result<(), cudarc::driver::DriverError> {
     debug_assert_eq!(buffers.planes.len(), 29);
     let mut arguments = stream.launch_builder(function);
@@ -6843,6 +6855,8 @@ fn launch_uniform(
     unsafe {
         arguments.launch(config)?;
     }
+    #[cfg(feature = "cuda-test-hooks")]
+    record(function);
     Ok(())
 }
 
