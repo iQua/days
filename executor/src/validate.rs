@@ -5369,7 +5369,7 @@ enum Placement {
 /// tests on the route, so taking each minimum includes all owners and transmission siblings.
 fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPosition> {
     let mut positions = HashMap::<PayloadId, PacketPosition>::new();
-    let mut record = |id, owner, placement| {
+    visit_packet_placements(image, |id, owner, placement| {
         let Some(packet) = packet(image, id) else {
             return;
         };
@@ -5396,8 +5396,14 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
             let first = index + usize::from(matches!(placement, Placement::InService));
             position.first_selection = position.first_selection.min(first);
         }
-    };
+    });
+    positions
+}
 
+fn visit_packet_placements(
+    image: &SimulationImage,
+    mut record: impl FnMut(PayloadId, NodeId, Placement),
+) {
     for owner in &image.nodes {
         let mut queue_positions = |queue: &VecDeque<PayloadId>, in_service| {
             for &payload in queue {
@@ -5428,7 +5434,6 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
         };
         record(event.payload, event.target, placement);
     }
-    positions
 }
 
 fn tcp_future_data_max_frame(
@@ -5563,7 +5568,63 @@ fn drr_generator_frames(
     Ok((if active { data } else { 0 }, feedback))
 }
 
-fn drr_frame_bounds(image: &SimulationImage, flow_index: &FlowIndex) -> DrrFrameBounds {
+/// For one flow and direction, the largest resident frame first eligible at each hop.
+struct DrrRoute<'a> {
+    links: &'a [LinkId],
+    outgoing: HashMap<NodeId, usize>,
+    at_hop: Vec<u64>,
+}
+
+fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
+    let mut routes = HashMap::new();
+    visit_packet_placements(image, |id, owner, placement| {
+        let Some(packet) = packet(image, id) else {
+            return;
+        };
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            return;
+        }
+        let flow = flow(image, packet.flow).expect("validated packet flow");
+        let links = packet_route(flow, packet.kind);
+        if links.is_empty() {
+            return;
+        }
+        let route = routes
+            .entry((flow.id, packet.kind.is_data()))
+            .or_insert_with(|| {
+                // Validated routes visit each physical node at most once.
+                let outgoing = links
+                    .iter()
+                    .enumerate()
+                    .map(|(hop, id)| (image.links[id.0 as usize].source, hop))
+                    .collect();
+                DrrRoute {
+                    links,
+                    outgoing,
+                    at_hop: vec![0; links.len()],
+                }
+            });
+        if let Some(&hop) = route.outgoing.get(&owner) {
+            let first = hop + usize::from(matches!(placement, Placement::InService));
+            if let Some(maximum) = route.at_hop.get_mut(first) {
+                *maximum = (*maximum).max(packet.size_bytes);
+            }
+        }
+    });
+    // A packet can have multiple initial placements. From its earliest eligible hop onward
+    // its size is already in the prefix maximum, so later placements cannot change the bound.
+    for ((flow, _), route) in routes {
+        let mut maximum = 0;
+        for (&egress, bytes) in route.links.iter().zip(route.at_hop) {
+            maximum = maximum.max(bytes);
+            if let Some(class) = bounds.class_mut(egress, flow) {
+                class.resident_max = class.resident_max.max(maximum);
+            }
+        }
+    }
+}
+
+fn drr_frame_bounds(image: &SimulationImage) -> DrrFrameBounds {
     let mut bounds = DrrFrameBounds::default();
     for node in image
         .nodes
@@ -5587,21 +5648,7 @@ fn drr_frame_bounds(image: &SimulationImage, flow_index: &FlowIndex) -> DrrFrame
             }
         }
     }
-    for packet in &image.initial_packets {
-        if matches!(packet.kind, PacketKind::Pfc(_)) {
-            continue;
-        }
-        let flow = flow(image, packet.flow).expect("validated packet flow");
-        let route = packet_route(flow, packet.kind);
-        let first = flow_index.position(image, packet.id).first_selection;
-        if let Some(remaining) = route.get(first..) {
-            for &egress in remaining {
-                if let Some(class) = bounds.class_mut(egress, packet.flow) {
-                    class.resident_max = class.resident_max.max(packet.size_bytes);
-                }
-            }
-        }
-    }
+    index_drr_residents(image, &mut bounds);
     for (host_slot, state) in image.host_states.iter().enumerate() {
         for (position, generator) in staged_generators(state).enumerate() {
             let flow = flow(image, generator.flow).expect("validated generator flow");
@@ -5826,7 +5873,7 @@ fn validate_scheduler_state(
                 .expect("owned service validation established the egress");
             let bounds = flow_index
                 .drr_frames
-                .get_or_init(|| drr_frame_bounds(image, flow_index));
+                .get_or_init(|| drr_frame_bounds(image));
             for (class, (&quantum, frame)) in state
                 .quanta_bytes
                 .iter()

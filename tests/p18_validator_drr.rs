@@ -66,3 +66,56 @@ fn shared_drr_reports_class_zero_before_a_later_class_with_acknowledged_tcp_data
 fn shared_drr_accepts_fully_acknowledged_resident_tcp_data() {
     validate(&reno_checkpoint(1), Backend::Scalar).unwrap();
 }
+
+#[test]
+fn drr_bounds_include_a_larger_in_service_frame_only_downstream() {
+    use days_executor::{ObservationMode, run_scalar_with_observations};
+
+    // Two 1000-byte frames traverse the backlog fixture's path without PFC.
+    let template = include_str!("fixtures/p18_validator_backlog.toml");
+    let (topology, rest) = template.split_once("[link]").unwrap();
+    let (_, traffic) = rest.split_once("[[flow]]").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two-frames.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "{topology}[[flow]]{}",
+            traffic.replace("size = 6000000", "size = 2000")
+        ),
+    )
+    .unwrap();
+    let mut image = compile_config(path).unwrap();
+    let cut = run_scalar_with_observations(&image, Some(1500), ObservationMode::Summary).unwrap();
+    image.host_states = cut.host_states;
+    image.switch_states = cut.switch_states;
+    image.initial_packets = cut.resident_packets;
+    image.initial_events = cut.pending_events;
+    assert_eq!(image.initial_packets.len(), 2);
+
+    let route = &image.flows[0].route;
+    let early_owner = image.links[route[1].0 as usize].source;
+    let late_owner = image.links[route[2].0 as usize].source;
+    let early = image.nodes[early_owner.0 as usize].state_slot as usize;
+    let late = image.nodes[late_owner.0 as usize].state_slot as usize;
+    let in_service = image.switch_states[early].queues[0].in_service.unwrap();
+    image
+        .initial_packets
+        .iter_mut()
+        .find(|p| p.id == in_service)
+        .unwrap()
+        .size_bytes = 1001;
+
+    // The early scheduler has already selected the larger frame. Its remaining 1000-byte
+    // frame can accumulate its quantum without overflow. The downstream scheduler must select both.
+    let near_limit = SchedulerKind::deficit_round_robin(vec![u64::MAX - 999]);
+    image.switch_states[early].queues[0].scheduler = near_limit.clone();
+    validate(&image, Backend::Scalar).unwrap();
+    image.switch_states[late].queues[0].scheduler = near_limit;
+    assert_eq!(
+        validate(&image, Backend::Scalar).unwrap_err().to_string(),
+        format!(
+            "switch node {late_owner:?} queue 0 DRR class 0 cannot accumulate enough deficit for a 1001-byte packet without overflowing"
+        )
+    );
+}
