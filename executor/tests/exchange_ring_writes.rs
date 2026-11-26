@@ -174,6 +174,54 @@ fn merge_publishes_the_inbound_channel_prefix() {
     }
 }
 
+#[test]
+fn cuda_captures_the_tracked_merge_only_when_final_ring_capacities_clip() {
+    const HOST: &str = include_str!("../src/cuda.rs");
+    const PARTITION: &str = include_str!("../src/cuda/partitioned.rs");
+    let eager_names = kernel_body(HOST, "const KERNEL_NAMES:", "\n];");
+    let eager = kernel_body(HOST, "    fn load_from(", "\n    }");
+    assert!(eager_names.contains("\"days_exchange_merge\""));
+    assert!(!eager_names.contains("days_exchange_merge_tracked"));
+    assert!(!eager.contains("TRACKED_MERGE_KERNEL_NAME"));
+
+    let selector = kernel_body(HOST, "    fn attempt_functions(", "\n    }");
+    let (default, clipped) = selector
+        .split_once("if buffers.stream_layout.channel_high_water_offset != 0 {")
+        .expect("only a clipped attempt may resolve the tracked merge");
+    assert!(default.contains("&self.functions[index]"));
+    let (clipped, _) = clipped.split_once("\n        }").expect("clipped branch");
+    assert!(clipped.contains("functions[EXCHANGE_MERGE_KERNEL_INDEX] ="));
+    assert!(clipped.contains(".load_function(TRACKED_MERGE_KERNEL_NAME)"));
+    assert!(
+        HOST.contains("const TRACKED_MERGE_KERNEL_NAME: &str = \"days_exchange_merge_tracked\";")
+    );
+    assert_eq!(
+        HOST.matches(".load_function(TRACKED_MERGE_KERNEL_NAME)")
+            .count(),
+        1
+    );
+    assert!(
+        kernel_body(HOST, "    fn run(\n", "\n    }")
+            .contains("module.attempt_functions(buffers)?")
+    );
+    assert!(
+        kernel_body(PARTITION, "fn capture(\n", "\n}")
+            .contains("module.round.attempt_functions(buffers)?")
+    );
+
+    for (name, tracked) in [
+        ("days_exchange_merge", false),
+        ("days_exchange_merge_tracked", true),
+    ] {
+        let declaration = format!("extern \"C\" __global__ void {name}(DAYS_BUFFERS)");
+        let entry = kernel_body(CUDA, &declaration, "\n}");
+        assert!(entry.contains(&format!(
+            "constexpr bool TRACK_CHANNEL_HIGH_WATER = {tracked};"
+        )));
+        assert!(entry.contains("#include \"cuda_exchange_merge_body.inc\""));
+    }
+}
+
 /// The staged exchange is the legacy heap path's alone: no kernel reads a staging record in the
 /// 12-word streams layout, and the streams-only prefix sweep is gone.
 #[test]
