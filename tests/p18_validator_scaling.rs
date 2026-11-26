@@ -6,7 +6,7 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, EventKind, ObservationMode, SimulationImage, ValidatedImage,
+    Backend, EventKind, ObservationMode, SchedulerKind, SimulationImage, ValidatedImage,
     run_scalar_with_observations,
 };
 
@@ -161,16 +161,67 @@ drop = "TailDrop"
     image
 }
 
+fn scalar_sample(image: &SimulationImage) -> u64 {
+    let start = instructions();
+    days_executor::validate(image, Backend::Scalar).expect("scaling fixture must validate");
+    instructions() - start
+}
+
 /// The minimum of four borrowed Scalar validations, excluding image construction and teardown.
 fn scalar_instructions(image: &SimulationImage) -> u64 {
-    (0..4)
-        .map(|_| {
-            let start = instructions();
-            days_executor::validate(image, Backend::Scalar).expect("scaling fixture must validate");
-            instructions() - start
-        })
-        .min()
-        .unwrap()
+    (0..4).map(|_| scalar_sample(image)).min().unwrap()
+}
+
+/// Subtract validation work common to FIFO and DRR on the very same checkpoint. Alternate
+/// measurement order across warm pairs and take the median difference to suppress counter noise.
+fn shared_route_drr_instructions(mut image: SimulationImage) -> i64 {
+    let link = image.flows[0].route[1];
+    let owner = image.links[link.0 as usize].source;
+    let switch = image.nodes[owner.0 as usize].state_slot as usize;
+    let queue = image.switch_states[switch]
+        .queues
+        .iter()
+        .position(|q| q.egress_link == Some(link))
+        .unwrap();
+    assert_eq!(
+        image.switch_states[switch].queues[queue].scheduler,
+        SchedulerKind::Fifo
+    );
+    let mut alternate = SchedulerKind::deficit_round_robin(vec![1]);
+    let mut toggle = |image: &mut SimulationImage| {
+        std::mem::swap(
+            &mut image.switch_states[switch].queues[queue].scheduler,
+            &mut alternate,
+        );
+    };
+    scalar_sample(&image);
+    toggle(&mut image);
+    scalar_sample(&image);
+    toggle(&mut image);
+
+    let mut differences = [0_i64; 7];
+    for (pair, difference) in differences.iter_mut().enumerate() {
+        // The first sample starts at FIFO on even pairs and DRR on odd pairs.
+        let first = scalar_sample(&image) as i64;
+        toggle(&mut image);
+        let second = scalar_sample(&image) as i64;
+        let (fifo, drr) = if pair % 2 == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        *difference = drr - fifo;
+        eprintln!(
+            "links={} pair={pair} fifo={fifo} drr={drr}",
+            image.flows[0].route.len()
+        );
+    }
+    differences.sort_unstable();
+    eprintln!(
+        "shared route with {} links: paired DRR-minus-FIFO instructions {differences:?}",
+        image.flows[0].route.len()
+    );
+    differences[differences.len() / 2]
 }
 
 fn fourfold_budget(name: &str, (small, large): (SimulationImage, SimulationImage)) -> bool {
@@ -195,6 +246,12 @@ fn validation_scales_with_checkpoint_state() {
     assert!(
         small > 0 && large < 8 * small,
         "validating 1024 and 4096 pending compute timers used {small} and {large} instructions"
+    );
+    let short = shared_route_drr_instructions(drr::chain_checkpoint(32, 5_000));
+    let long = shared_route_drr_instructions(drr::chain_checkpoint(128, 20_000));
+    assert!(
+        short > 0 && long > 0 && 2 * long <= 9 * short,
+        "shared-route incremental DRR cost exceeded 4.5x: {short} -> {long} instructions"
     );
     // Evaluate every workload even when one misses its budget so each failure is visible.
     let budgets = [

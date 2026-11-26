@@ -25,3 +25,34 @@ pub(super) fn images() -> (SimulationImage, SimulationImage) {
         with_classes(20_000, 2_048, 1_986),
     )
 }
+
+/// The backlog fixture on a single shared route with `switches` intermediate switches.
+pub(super) fn chain_checkpoint(switches: usize, horizon_ns: u64) -> SimulationImage {
+    let template = include_str!("../fixtures/p18_validator_backlog.toml");
+    let (fabric, traffic) = template.split_once("[link]").unwrap();
+    let (_, flow) = traffic.split_once("[[flow]]").unwrap();
+    let path: Vec<_> = std::iter::once(0)
+        .chain(2..2 + switches)
+        .chain([1])
+        .collect();
+    let edges: Vec<_> = path.windows(2).map(|pair| [pair[0], pair[1]]).collect();
+    let old_edges = fabric
+        .lines()
+        .find(|line| line.starts_with("edges ="))
+        .unwrap();
+    // Leave out the [link] and [link.pfc] sections to isolate scheduler cost on a fabric without PFC.
+    let fabric = fabric.replace(old_edges, &format!("edges = {edges:?}"));
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("chain.toml");
+    std::fs::write(&config, format!("{fabric}[[flow]]{flow}")).unwrap();
+    let base = compile_config(config).expect("shared route backlog");
+    let image = super::checkpoint(&base, horizon_ns);
+    let flow = &image.flows[0];
+    assert_eq!(flow.route.len(), switches + 3);
+    let source = &image.nodes[flow.source.0 as usize];
+    assert_eq!(
+        image.host_states[source.state_slot as usize].queue.len(),
+        (horizon_ns / 10 - horizon_ns / 1000) as usize
+    );
+    image
+}
