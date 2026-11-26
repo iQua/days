@@ -93,6 +93,9 @@ pub use dcqcn::{
     DCQCN_ALPHA_ONE, DcqcnAdvance, DcqcnArithmeticError, DcqcnController, DcqcnControllerConfig,
     DcqcnTransitionKind, DcqcnTransitionRecord,
 };
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub use device_capacity::channel_high_water_words_read_for_testing;
 pub use device_capacity::{
     CapacityRetryRecord, CapacityWarmStart, ChannelStreamCapacityLevel, DeviceCapacityCaps,
     DeviceCapacityFloors,

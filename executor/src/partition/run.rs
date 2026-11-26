@@ -505,6 +505,8 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
     let mut capacity = None;
     #[cfg(feature = "cuda")]
     let mut planned = None;
+    #[cfg(feature = "cuda")]
+    let mut channel_faults = crate::device_capacity::ChannelFaults::default();
     let mut failures = Vec::new();
     for end in ends {
         match end.map_err(|_| ExecutionError::WorkerChannelDisconnected)? {
@@ -512,6 +514,13 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
             Ok(Ended::Capacity(faults)) => capacity = Some(faults),
             #[cfg(feature = "cuda")]
             Ok(Ended::DeviceCapacity(faults, retry)) => {
+                // Regular rounds broadcast the same reports to each runner; final imports
+                // report only that runner's partitions. Union by global stream in either case.
+                for fault in &faults {
+                    if let CapacityFault::Device(fault) = fault {
+                        channel_faults.extend(&fault.failure.channel_faults);
+                    }
+                }
                 capacity = Some(faults);
                 planned.get_or_insert(retry);
             }
@@ -520,6 +529,14 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
     }
     if let Some(error) = select_failure(&failures) {
         return Err(error);
+    }
+    #[cfg(feature = "cuda")]
+    if let Some(CapacityFault::Device(primary)) = capacity
+        .iter_mut()
+        .flatten()
+        .find(|fault| matches!(fault, CapacityFault::Device(_)))
+    {
+        primary.failure.channel_faults = channel_faults;
     }
     if let Some(faults) = capacity {
         return Ok(Attempt::Capacity {

@@ -665,9 +665,53 @@ fn retry_images() -> Vec<(&'static str, SimulationImage)> {
     ]
 }
 
+/// Base 63fd55ab takes 33 attempts with the CLI's stock caps and a two-record data ring.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+fn check_cap_two_allgather(
+    backend: &str,
+    run: impl FnOnce(
+        &SimulationImage,
+        days_executor::DeviceCapacityCaps,
+    ) -> (days_executor::RunResult, usize),
+) {
+    let image = lower("configs/p16/rail_mini_tcp_allgather.toml");
+    let caps = days_executor::DeviceCapacityCaps {
+        channel_events_per_stream: Some(2),
+        ..days::STOCK_CAPACITY_CAPS
+    };
+    let (result, retries) = run(&image, caps);
+    let mut expected = days_executor::run_scalar(&image, None).unwrap();
+    expected.diagnostics = None;
+    assert_eq!(result, expected);
+    let attempts = retries + 1;
+    eprintln!("record=cap_two_allgather backend={backend} attempts={attempts}");
+    assert!(
+        (2..33).contains(&attempts),
+        "cap-2 allgather took {attempts} attempts"
+    );
+}
+
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 mod metal {
     use days_executor::{MetalConfig, ObservationMode, run_metal_with_observations, run_scalar};
+
+    #[test]
+    fn metal_cap_two_allgather_grows_observed_faults_together() {
+        super::check_cap_two_allgather("metal", |image, capacity_caps| {
+            let run = run_metal_with_observations(
+                image,
+                None,
+                MetalConfig {
+                    capacity_caps,
+                    max_capacity_retries: 256,
+                    ..MetalConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("the cap-2 allgather must converge");
+            (run.result, run.capacity_retry_trace.len())
+        });
+    }
 
     #[test]
     fn metal_queue_pair_images_pin_their_retries() {
@@ -693,6 +737,24 @@ mod metal {
 #[cfg(feature = "cuda")]
 mod cuda {
     use days_executor::{CudaConfig, ObservationMode, run_cuda_with_observations, run_scalar};
+
+    #[test]
+    fn cuda_cap_two_allgather_grows_observed_faults_together() {
+        super::check_cap_two_allgather("cuda", |image, capacity_caps| {
+            let run = run_cuda_with_observations(
+                image,
+                None,
+                CudaConfig {
+                    capacity_caps,
+                    max_capacity_retries: 256,
+                    ..CudaConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("the cap-2 allgather must converge");
+            (run.result, run.capacity_retry_trace.len())
+        });
+    }
 
     #[test]
     fn cuda_queue_pair_images_pin_their_retries() {

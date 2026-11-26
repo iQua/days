@@ -92,7 +92,7 @@ constant uint P_OUTBOUND_META_OFFSET = 22;
 constant uint P_OUTBOUND_ENTRIES_OFFSET = 23;
 constant uint P_CHANNEL_BATCH_OFFSET = 24;
 constant uint P_STAGING_CHANNEL_OFFSET = 25;
-constant uint P_CHANNEL_TARGET_OFFSET = 26;
+constant uint P_CHANNEL_HIGH_WATER_OFFSET = 26;
 constant uint P_STREAM_ORDER_CHECKS = 27;
 constant uint P_TCP_RECEIVER_OFFSET = 28;
 constant uint P_TCP_LEDGER_META_OFFSET = 29;
@@ -8608,6 +8608,10 @@ kernel void days_exchange_merge(
             ulong stream_base = stream * META_WORDS;
             ulong count = stream_state[stream_base + 3];
             stream_state[stream_base + 3] = count + written;
+#ifdef DAYS_CHANNEL_HIGH_WATER
+            ulong slot = params[P_CHANNEL_HIGH_WATER_OFFSET] + stream;
+            stream_state[slot] = max(stream_state[slot], count + written);
+#endif
             RECORD_STREAM_HIGH_WATER(params, stream_state, stream, count + written);
             if (count == 0) {
                 ulong entry = active + active_count * ACTIVE_STREAM_ENTRY_WORDS;
