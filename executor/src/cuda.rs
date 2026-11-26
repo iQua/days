@@ -6913,6 +6913,32 @@ mod tests {
     };
     use crate::CapacityRetryRecord;
 
+    #[cfg(feature = "planner-test-hooks")]
+    #[test]
+    fn unclipped_stream_plan_preserves_round_table_offsets() {
+        let image = crate::cpu::target_interleaved_outbox_image();
+        let plan = super::CudaPlan::new(
+            &image,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+        )
+        .unwrap();
+        let layout = plan.stream_layout;
+        assert!(layout.channel_count > 0);
+        assert_eq!(layout.channel_high_water_offset, 0);
+        assert_eq!(
+            layout.lp_stream_meta_offset,
+            layout.stream_count * super::ARENA_META_WORDS,
+            "LP metadata immediately follows ring metadata on an unclipped plan"
+        );
+        assert_eq!(
+            layout.round_scratch_offset,
+            layout.staging_channel_offset + layout.channel_count,
+            "the retired identity words preserve the round scratch address"
+        );
+    }
+
     /// P18 c6 after c5: the admission's host heap counts the readback's copy of the states only
     /// when readback makes one (a borrowed image), and the plan's host planes when they are larger.
     #[test]

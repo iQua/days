@@ -4745,7 +4745,7 @@ use crate::{
 };
 
 #[cfg(test)]
-fn target_interleaved_outbox_image() -> SimulationImage {
+pub(crate) fn target_interleaved_outbox_image() -> SimulationImage {
     let source_link = LinkDescriptor {
         id: LinkId(0),
         source: NodeId(0),
