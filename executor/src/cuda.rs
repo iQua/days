@@ -6915,15 +6915,16 @@ mod tests {
     };
     use crate::CapacityRetryRecord;
 
-    #[cfg(feature = "planner-test-hooks")]
     #[test]
     fn unclipped_stream_plan_preserves_round_table_offsets() {
         let image = crate::cpu::target_interleaved_outbox_image();
-        let plan = super::CudaPlan::new(
+        let plan = super::CudaPlan::new_with_entity_capacity_floors(
             &image,
             None,
             super::CudaConfig::default(),
             crate::ObservationMode::Summary,
+            &mut Default::default(),
+            &mut Default::default(),
         )
         .unwrap();
         let layout = plan.stream_layout;
