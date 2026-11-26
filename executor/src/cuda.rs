@@ -6323,8 +6323,7 @@ impl RoundModule {
         {
             return Some(round_kernel_name(index, self.build, false));
         }
-        if let Some(Ok(tracked)) = self.tracked_merge.get()
-            && std::ptr::eq(tracked, function)
+        if matches!(self.tracked_merge.get(), Some(Ok(tracked)) if std::ptr::eq(tracked, function))
         {
             return Some(TRACKED_MERGE_KERNEL_NAME);
         }
