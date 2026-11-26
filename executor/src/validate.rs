@@ -1,6 +1,7 @@
 //! Load-time validation for backend-neutral simulation images.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 
@@ -130,6 +131,12 @@ struct PreloadedTcpAcks {
 /// stages ask it, or ask for the stage at a collective position, so [`StageLookups`] is built only
 /// for an image with a stage generator; any other image skips the walk that fills it.
 struct FlowIndex {
+    // Shared only by the passes of this validation. Position queries are optional (PFC/DRR/ECN).
+    live_payloads: OnceCell<BTreeSet<PayloadId>>,
+    positions: OnceCell<HashMap<PayloadId, PacketPosition>>,
+    drr_frames: OnceCell<DrrFrameBounds>,
+    /// Origin of the sole RemoteArrival for a PFC packet; a present None means multiple arrivals.
+    pfc_arrival_origins: HashMap<PayloadId, Option<NodeId>>,
     /// CSR offsets into `packet_items`; one entry per dense flow slot plus a terminator.
     packet_offsets: Vec<usize>,
     /// `initial_packets` indices grouped by flow slot, ascending inside every group.
@@ -206,6 +213,7 @@ impl FlowIndex {
         }
 
         let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
+        let mut pfc_arrival_origins = HashMap::new();
         let mut retransmission_timeouts = BTreeMap::<(NodeId, PayloadId, u64), u64>::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
         for event in &image.initial_events {
@@ -229,6 +237,13 @@ impl FlowIndex {
             let Some(packet) = packet(image, event.payload) else {
                 continue;
             };
+            if matches!(packet.kind, PacketKind::Pfc(_)) {
+                pfc_arrival_origins
+                    .entry(event.payload)
+                    .and_modify(|origin| *origin = None)
+                    .or_insert(Some(event.key.origin_node));
+                continue;
+            }
             if !matches!(packet.kind, PacketKind::TcpAck(_)) {
                 continue;
             }
@@ -256,6 +271,10 @@ impl FlowIndex {
             .then(|| StageLookups::build(image));
 
         Self {
+            live_payloads: OnceCell::new(),
+            positions: OnceCell::new(),
+            drr_frames: OnceCell::new(),
+            pfc_arrival_origins,
             packet_offsets,
             packet_items,
             unindexed_packets,
@@ -264,6 +283,19 @@ impl FlowIndex {
             first_admissible_event_time_ns,
             stage_lookups,
         }
+    }
+
+    fn live_payloads(&self, image: &SimulationImage) -> &BTreeSet<PayloadId> {
+        self.live_payloads
+            .get_or_init(|| crate::tcp_ledger::initial_live_payloads(image))
+    }
+
+    fn position(&self, image: &SimulationImage, id: PayloadId) -> PacketPosition {
+        self.positions
+            .get_or_init(|| packet_positions(image))
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Whether any generator carries a stage.
@@ -744,16 +776,12 @@ fn validate_passes(
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image, &flow_index)?;
     validate_owned_service_state(image, &flow_index, backend)?;
-    let pfc_channels = validate_pfc(image)?;
+    let (mut out_of_band_channels, pfc_ingresses) = validate_pfc(image, &flow_index)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
-    let out_of_band_channels = if lane_channels.is_empty() {
-        pfc_channels
-    } else {
-        pfc_channels.union(&lane_channels).copied().collect()
-    };
+    out_of_band_channels.extend(lane_channels.iter().copied());
     validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
-    validate_events(image, &out_of_band_channels, &lane_channels)?;
-    validate_pfc_causal_consistency(image)?;
+    let actions = validate_events(image, &out_of_band_channels, &lane_channels, &pfc_ingresses)?;
+    validate_pfc_causal_consistency(image, &actions)?;
     // `future_work` is a pure function of the image and was previously recomputed by
     // `validate_counters`. It is computed at its first consumer so that a rejection raised while
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
@@ -763,7 +791,7 @@ fn validate_passes(
     validate_origin_sequences(image, &flow_index, &future_work)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
     validate_preloaded_arrival_capacity(image)?;
-    validate_initial_payload_positions(image)?;
+    validate_initial_payload_positions(image, &pfc_ingresses)?;
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
@@ -931,19 +959,24 @@ fn validate_flow_ids(image: &SimulationImage) -> Result<(), ValidationError> {
 }
 
 fn validate_packet_ids(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut seen = BTreeSet::new();
-    for (index, packet) in image.initial_packets.iter().enumerate() {
-        if !seen.insert(packet.id) {
+    for (previous_index, pair) in image.initial_packets.windows(2).enumerate() {
+        let previous = pair[0].id;
+        let id = pair[1].id;
+        if id <= previous {
+            let index = previous_index + 1;
+            // The preceding IDs are strictly ascending. Recover the original duplicate
+            // diagnostic from this prefix only when a descriptor breaks that order.
+            if previous == id
+                || image.initial_packets[..previous_index]
+                    .binary_search_by_key(&id, |packet| packet.id)
+                    .is_ok()
+            {
+                return Err(ValidationError::new(format!(
+                    "duplicate packet ID {id:?} at descriptor {index}"
+                )));
+            }
             return Err(ValidationError::new(format!(
-                "duplicate packet ID {:?} at descriptor {index}",
-                packet.id
-            )));
-        }
-        if index > 0 && image.initial_packets[index - 1].id >= packet.id {
-            return Err(ValidationError::new(format!(
-                "packet ID {:?} at descriptor {index} does not advance previous packet ID {:?}",
-                packet.id,
-                image.initial_packets[index - 1].id
+                "packet ID {id:?} at descriptor {index} does not advance previous packet ID {previous:?}"
             )));
         }
     }
@@ -1233,16 +1266,17 @@ fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
 /// O(monitors x flows) (P16 H3 part 2B).
 fn derived_pfc_max_frame_bytes(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     links: &BTreeSet<LinkId>,
 ) -> Result<BTreeMap<LinkId, [u64; 8]>, ValidationError> {
     let mut maxima = links
         .iter()
         .map(|&link| (link, [0_u64; 8]))
         .collect::<BTreeMap<_, _>>();
-    let resident_packets = executable_resident_packets(image);
+    let resident_packets = executable_resident_packets(image, flow_index);
     let live_dcqcn_cnp_flows = resident_packets
         .iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, packet))
+        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     for packet in resident_packets {
@@ -1255,7 +1289,7 @@ fn derived_pfc_max_frame_bytes(
             let Some(maximum) = maxima.get_mut(&link) else {
                 continue;
             };
-            if packet_can_still_cross_link(image, packet, link) {
+            if flow_index.position(image, packet.id).can_cross(index) {
                 let priority = usize::from(flow.packet_priority(packet.kind));
                 maximum[priority] = maximum[priority].max(packet.size_bytes);
             }
@@ -1315,10 +1349,19 @@ fn derived_pfc_max_frame_bytes(
     Ok(maxima)
 }
 
-fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationError> {
+/// Each validated monitor maps its controller, upstream LP and controlled link to one lane.
+type PfcIngresses<'image> = HashMap<(NodeId, NodeId, LinkId), &'image crate::PfcIngressState>;
+/// In-flight assignments per control lane and priority, in ascending event-key order.
+type PfcActions = HashMap<(u32, u8), Vec<bool>>;
+
+fn validate_pfc<'image>(
+    image: &'image SimulationImage,
+    flow_index: &FlowIndex,
+) -> Result<(BTreeSet<usize>, PfcIngresses<'image>), ValidationError> {
     // Each controlled link's frame bound, computed for every link at the first monitor.
     let mut frame_bounds: Option<BTreeMap<LinkId, [u64; 8]>> = None;
     let mut control_lanes = BTreeSet::new();
+    let mut ingresses = PfcIngresses::new();
     let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
     let mut controlled_priorities = BTreeSet::<(LinkId, u8)>::new();
     let mut controllers_by_link_priority = BTreeMap::<LinkId, [BTreeSet<NodeId>; 8]>::new();
@@ -1406,6 +1449,10 @@ fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationEr
                         owner.id, controlled.source
                     )));
                 }
+                // Event validation needs the reverse lookup only for in-flight control frames.
+                if !flow_index.pfc_arrival_origins.is_empty() {
+                    ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
+                }
                 if physical_location(image, reverse.source) != physical_location(image, owner.id)
                     || physical_location(image, reverse.target)
                         != physical_location(image, controlled.source)
@@ -1436,7 +1483,11 @@ fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationEr
                         .flat_map(|pfc| &pfc.ingresses)
                         .map(|ingress| ingress.controlled_link)
                         .collect::<BTreeSet<_>>();
-                    frame_bounds = Some(derived_pfc_max_frame_bytes(image, &controlled_links)?);
+                    frame_bounds = Some(derived_pfc_max_frame_bytes(
+                        image,
+                        flow_index,
+                        &controlled_links,
+                    )?);
                 }
                 let reachable_frame_bytes = frame_bounds
                     .as_ref()
@@ -1591,9 +1642,9 @@ fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationEr
         let Some(pfc) = state.pfc.as_deref() else {
             continue;
         };
-        if !controller_monitors
-            .iter()
-            .any(|(link, _)| *link == state.egress_link)
+        if !frame_bounds
+            .as_ref()
+            .is_some_and(|bounds| bounds.contains_key(&state.egress_link))
         {
             return Err(ValidationError::new(format!(
                 "host node {:?} owns egress PFC state, but its egress link is not PFC-controlled ({:?})",
@@ -1625,27 +1676,22 @@ fn validate_pfc(image: &SimulationImage) -> Result<BTreeSet<usize>, ValidationEr
 
     validate_pfc_deadlock_scope(image, &controlled_priorities)?;
 
-    let pfc_events = image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == EventKind::RemoteArrival)
-        .fold(BTreeMap::<PayloadId, usize>::new(), |mut counts, event| {
-            *counts.entry(event.payload).or_default() += 1;
-            counts
-        });
     for packet in image
         .initial_packets
         .iter()
         .filter(|packet| matches!(packet.kind, PacketKind::Pfc(_)))
     {
-        if pfc_events.get(&packet.id).copied() != Some(1) {
+        if !matches!(
+            flow_index.pfc_arrival_origins.get(&packet.id),
+            Some(Some(_))
+        ) {
             return Err(ValidationError::new(format!(
                 "initial PFC packet {:?} must own exactly one RemoteArrival event",
                 packet.id
             )));
         }
     }
-    Ok(control_lanes)
+    Ok((control_lanes, ingresses))
 }
 
 /// Whether `priority` is paused at host `owner`'s egress (host-link PFC).
@@ -2133,7 +2179,10 @@ fn validate_pfc_deadlock_scope(
     Ok(())
 }
 
-fn validate_pfc_causal_consistency(image: &SimulationImage) -> Result<(), ValidationError> {
+fn validate_pfc_causal_consistency(
+    image: &SimulationImage,
+    actions: &PfcActions,
+) -> Result<(), ValidationError> {
     for controller in image
         .nodes
         .iter()
@@ -2177,32 +2226,14 @@ fn validate_pfc_causal_consistency(image: &SimulationImage) -> Result<(), Valida
                         .get(priority)
                         .is_some_and(|controllers| controllers.contains(&controller.id));
                     let asserted = ingress.pause_asserted[priority];
-                    let mut actions = image
-                        .initial_events
-                        .iter()
-                        .filter_map(|event| {
-                            if event.kind != EventKind::RemoteArrival
-                                || event.key.origin_node != controller.id
-                                || event.target != upstream.id
-                            {
-                                return None;
-                            }
-                            let packet = packet(image, event.payload)
-                                .expect("event validation established the PFC payload");
-                            let PacketKind::Pfc(header) = packet.kind else {
-                                return None;
-                            };
-                            (header.controlled_link == controlled.id
-                                && usize::from(header.priority) == priority)
-                                .then_some((event.key, header.pause))
-                        })
-                        .collect::<Vec<_>>();
-                    actions.sort_unstable_by_key(|(key, _)| *key);
-                    let reconciled = actions.iter().fold(upstream_paused, |_, (_, pause)| *pause);
+                    let pending = actions
+                        .get(&(ingress.control_channel_index, priority as u8))
+                        .map_or(&[][..], Vec::as_slice);
+                    let reconciled = pending.last().copied().unwrap_or(upstream_paused);
                     if reconciled != asserted {
-                        let pending = actions
+                        let pending = pending
                             .iter()
-                            .map(|(_, pause)| if *pause { "pause" } else { "resume" })
+                            .map(|pause| if *pause { "pause" } else { "resume" })
                             .collect::<Vec<_>>();
                         return Err(ValidationError::new(format!(
                             "switch node {:?} queue {upstream_queue_index} PFC causal pause-state mismatch for controlled link {:?} priority {priority} and controller {:?} queue {controller_queue_index}: upstream paused={upstream_paused}, controller asserted={asserted}, in-flight actions={pending:?}",
@@ -2216,28 +2247,6 @@ fn validate_pfc_causal_consistency(image: &SimulationImage) -> Result<(), Valida
     Ok(())
 }
 
-fn pfc_channel_ingress(
-    image: &SimulationImage,
-    channel_index: usize,
-) -> Option<&crate::PfcIngressState> {
-    image
-        .switch_states
-        .iter()
-        .flat_map(|state| &state.queues)
-        .flat_map(|queue| {
-            queue
-                .pfc
-                .as_ref()
-                .into_iter()
-                .flat_map(|pfc| &pfc.ingresses)
-        })
-        .find(|ingress| ingress.control_channel_index as usize == channel_index)
-}
-
-fn pfc_channel_controls(image: &SimulationImage, channel_index: usize) -> Option<LinkId> {
-    pfc_channel_ingress(image, channel_index).map(|ingress| ingress.controlled_link)
-}
-
 fn route_target(
     image: &SimulationImage,
     route: &[LinkId],
@@ -2249,6 +2258,32 @@ fn route_target(
         .and_then(|next| link(image, *next))
         .map(|next| next.source)
         .or_else(|| (index + 1 == route.len()).then_some(terminal))
+}
+
+/// A generator can precede validation of its target host's receiver table. Index the
+/// first record in table order even for malformed, duplicated or unsorted flow IDs.
+fn first_receiver<'a, T>(
+    by_target: &mut BTreeMap<u32, HashMap<crate::FlowId, &'a T>>,
+    target_slot: u32,
+    records: &'a [T],
+    id: crate::FlowId,
+    flow_of: impl Fn(&T) -> crate::FlowId,
+) -> Option<&'a T> {
+    match records {
+        [] => None,
+        [only] => (flow_of(only) == id).then_some(only),
+        _ => by_target
+            .entry(target_slot)
+            .or_insert_with(|| {
+                let mut first = HashMap::with_capacity(records.len());
+                for record in records {
+                    first.entry(flow_of(record)).or_insert(record);
+                }
+                first
+            })
+            .get(&id)
+            .copied(),
+    }
 }
 
 fn validate_generators(
@@ -2285,6 +2320,8 @@ fn validate_generators(
     let mut receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut dcqcn_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
     let mut roce_receiver_owners = BTreeMap::<crate::FlowId, NodeId>::new();
+    let mut tcp_receivers = BTreeMap::new();
+    let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
     let mut claimed_tcp_timers = BTreeMap::<(NodeId, PayloadId, u64), crate::FlowId>::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
@@ -2432,6 +2469,7 @@ fn validate_generators(
                     flow,
                     generator,
                     *stage,
+                    &pacing_counts,
                     &mut collective_positions,
                     &mut compute_positions,
                 )?;
@@ -2552,16 +2590,19 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = image.host_states[target.state_slot as usize]
-                    .tcp_receivers
-                    .iter()
-                    .find(|receiver| receiver.flow == flow.id)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} TCP generator has no receiver state at target node {:?}",
-                            flow.id, flow.target
-                        ))
-                    })?;
+                let receiver = first_receiver(
+                    &mut tcp_receivers,
+                    target.state_slot,
+                    &image.host_states[target.state_slot as usize].tcp_receivers,
+                    flow.id,
+                    |receiver| receiver.flow,
+                )
+                .ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "flow {:?} TCP generator has no receiver state at target node {:?}",
+                        flow.id, flow.target
+                    ))
+                })?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -2952,16 +2993,19 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = image.host_states[target.state_slot as usize]
-                    .dcqcn_receivers
-                    .iter()
-                    .find(|receiver| receiver.flow == flow.id)
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} DCQCN has no receiver state at target {:?}",
-                            flow.id, flow.target
-                        ))
-                    })?;
+                let receiver = first_receiver(
+                    &mut dcqcn_receivers,
+                    target.state_slot,
+                    &image.host_states[target.state_slot as usize].dcqcn_receivers,
+                    flow.id,
+                    |receiver| receiver.flow,
+                )
+                .ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "flow {:?} DCQCN has no receiver state at target {:?}",
+                        flow.id, flow.target
+                    ))
+                })?;
                 if receiver.cnp_size_bytes != dcqcn.cnp_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN receiver and sender CNP sizes disagree",
@@ -3748,6 +3792,7 @@ fn validate_collective_stage(
     flow: &crate::FlowDescriptor,
     generator: StagedGenerator<'_>,
     stage: crate::CollectiveStage,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
     positions: &mut BTreeMap<CollectivePosition, crate::FlowId>,
     compute_positions: &mut BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
@@ -3763,6 +3808,7 @@ fn validate_collective_stage(
                 generator,
                 compute,
                 stage,
+                pacing_counts,
                 compute_positions,
             );
         }
@@ -4290,6 +4336,7 @@ fn validate_compute_stage(
     generator: StagedGenerator<'_>,
     compute: crate::ComputeStage,
     stage: crate::CollectiveStage,
+    pacing_counts: &BTreeMap<(NodeId, PayloadId, u64), usize>,
     positions: &mut BTreeMap<(u64, u32), crate::FlowId>,
 ) -> Result<(), ValidationError> {
     let dependencies = stage.dependencies;
@@ -4345,17 +4392,8 @@ fn validate_compute_stage(
                         && token.kind == PacketKind::Data
                         && !token.ecn_marked
                 })
-                && image
-                    .initial_events
-                    .iter()
-                    .filter(|event| {
-                        event.kind == crate::EventKind::PacingTimer
-                            && event.target == flow.source
-                            && event.payload == emission.payload
-                            && event.key.time_ns == emission.departure_time_ns
-                    })
-                    .count()
-                    == 1
+                && pacing_counts.get(&(flow.source, emission.payload, emission.departure_time_ns))
+                    == Some(&1)
         }
     };
     if !consistent {
@@ -4606,21 +4644,21 @@ fn validate_packets_and_derive_delays(
     image: &SimulationImage,
     flow_index: &FlowIndex,
 ) -> Result<DerivedChannelDelays, ValidationError> {
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     let live_tcp_data_flows = image
         .initial_packets
         .iter()
         .filter(|packet| {
-            live_payloads.contains(&packet.id) && matches!(packet.kind, PacketKind::TcpData(_))
+            matches!(packet.kind, PacketKind::TcpData(_)) && live_payloads.contains(&packet.id)
         })
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     // A CE packet already admitted into the image can still create its CNP after the source has
     // finished producing data.  Its reverse path is therefore live independently of generator
     // status, just as an in-flight TCP data packet keeps its ACK path live.
-    let live_dcqcn_cnp_flows = executable_resident_packets(image)
+    let live_dcqcn_cnp_flows = executable_resident_packets(image, flow_index)
         .into_iter()
-        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, packet))
+        .filter(|packet| dcqcn_data_can_still_emit_cnp(image, flow_index, packet))
         .map(|packet| packet.flow)
         .collect::<BTreeSet<_>>();
     let mut possible = BTreeMap::<(LinkId, NodeId), u64>::new();
@@ -5211,6 +5249,7 @@ fn route_outgoing_index(
 
 fn packet_can_still_reach_egress(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     packet: &crate::PacketDescriptor,
     egress: LinkId,
 ) -> bool {
@@ -5225,56 +5264,13 @@ fn packet_can_still_reach_egress(
         return false;
     };
 
-    for node in &image.nodes {
-        let (waiting, in_service) = match node.kind {
-            NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                (
-                    state.queue.contains(&packet.id),
-                    state.in_service == Some(packet.id),
-                )
-            }
-            NodeKind::Switch => {
-                let state = &image.switch_states[node.state_slot as usize];
-                (
-                    state
-                        .queues
-                        .iter()
-                        .any(|queue| queue.queue.contains(&packet.id)),
-                    state
-                        .queues
-                        .iter()
-                        .any(|queue| queue.in_service == Some(packet.id)),
-                )
-            }
-        };
-        let Some(outgoing_index) = route_outgoing_index(image, route, node.id) else {
-            continue;
-        };
-        if waiting && egress_index >= outgoing_index || in_service && egress_index > outgoing_index
-        {
-            return true;
-        }
-    }
-
-    image.initial_events.iter().any(|event| {
-        if event.payload != packet.id {
-            return false;
-        }
-        let Some(outgoing_index) = route_outgoing_index(image, route, event.target) else {
-            return false;
-        };
-        match event.kind {
-            EventKind::PacketArrival | EventKind::TxReady | EventKind::RemoteArrival => {
-                egress_index >= outgoing_index
-            }
-            EventKind::TxComplete => egress_index > outgoing_index,
-            EventKind::PacingTimer | EventKind::RetransmissionTimeout => false,
-        }
-    })
+    flow_index.position(image, packet.id).first_selection <= egress_index
 }
 
-fn executable_resident_packets(image: &SimulationImage) -> Vec<&crate::PacketDescriptor> {
+fn executable_resident_packets<'a>(
+    image: &'a SimulationImage,
+    flow_index: &FlowIndex,
+) -> Vec<&'a crate::PacketDescriptor> {
     let scheduled_payloads = image
         .host_states
         .iter()
@@ -5288,21 +5284,23 @@ fn executable_resident_packets(image: &SimulationImage) -> Vec<&crate::PacketDes
         })
         .map(|generator| generator.next_emission.payload)
         .collect::<BTreeSet<_>>();
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     image
         .initial_packets
         .iter()
+        .filter(|packet| {
+            !matches!(packet.kind, PacketKind::Pfc(_)) && !packet.kind.is_timer_token()
+        })
         .filter(|packet| !scheduled_payloads.contains(&packet.id))
         .filter(|packet| {
             !matches!(packet.kind, PacketKind::TcpData(_)) || live_payloads.contains(&packet.id)
         })
-        .filter(|packet| !matches!(packet.kind, PacketKind::Pfc(_)))
-        .filter(|packet| !packet.kind.is_timer_token())
         .collect()
 }
 
 fn dcqcn_data_can_still_emit_cnp(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     packet: &crate::PacketDescriptor,
 ) -> bool {
     if packet.kind != PacketKind::Data {
@@ -5337,71 +5335,110 @@ fn dcqcn_data_can_still_emit_cnp(
                     queue.egress_link == Some(candidate)
                         && queue.drop_mark != crate::DropMarkPolicy::TailDrop
                 })
-            && packet_can_still_reach_egress(image, packet, candidate)
+            && packet_can_still_reach_egress(image, flow_index, packet, candidate)
     })
 }
 
-/// Returns whether a resident packet can still cross `candidate` from its checkpoint position.
-/// Unknown positions remain reachable so API images retain a conservative bound.
-fn packet_can_still_cross_link(
+/// The earliest route hop allowed by any placement of this payload. Before ownership and
+/// event validation, even inconsistent placements must contribute to the same bounds.
+#[derive(Clone, Copy)]
+struct PacketPosition {
+    first_crossing: usize,
+    first_selection: usize,
+}
+
+impl Default for PacketPosition {
+    fn default() -> Self {
+        Self {
+            first_crossing: usize::MAX,
+            first_selection: usize::MAX,
+        }
+    }
+}
+
+impl PacketPosition {
+    fn can_cross(self, index: usize) -> bool {
+        // A resident with no known position keeps the conservative PFC bound.
+        self.first_crossing == usize::MAX || self.first_crossing <= index
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Placement {
+    Waiting,
+    InService,
+    RemoteArrival(crate::Event),
+}
+
+/// Reduce every queue slot and pending event once. Both former existential scans are suffix
+/// tests on the route, so taking each minimum includes all owners and transmission siblings.
+fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPosition> {
+    let mut positions = HashMap::<PayloadId, PacketPosition>::new();
+    visit_packet_placements(image, |id, owner, placement| {
+        let Some(packet) = packet(image, id) else {
+            return;
+        };
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            return;
+        }
+        let Some(flow) = flow(image, packet.flow) else {
+            return;
+        };
+        let route = packet_route(flow, packet.kind);
+        let outgoing = route_outgoing_index(image, route, owner);
+        let crossing = match placement {
+            // PFC still counts the incoming transmission; scheduler selection is at the target.
+            Placement::RemoteArrival(event) => routed_arrival_link(image, event, packet)
+                .and_then(|incoming| route.iter().position(|link| *link == incoming)),
+            Placement::Waiting | Placement::InService => outgoing,
+        };
+        let position = positions.entry(id).or_default();
+        if let Some(index) = crossing {
+            position.first_crossing = position.first_crossing.min(index);
+        }
+        if let Some(index) = outgoing {
+            // An in-service packet has already passed selection on its current hop.
+            let first = index + usize::from(matches!(placement, Placement::InService));
+            position.first_selection = position.first_selection.min(first);
+        }
+    });
+    positions
+}
+
+fn visit_packet_placements(
     image: &SimulationImage,
-    packet: &crate::PacketDescriptor,
-    candidate: LinkId,
-) -> bool {
-    let Some(flow) = flow(image, packet.flow) else {
-        return false;
-    };
-    let route = packet_route(flow, packet.kind);
-    let Some(candidate_index) = route.iter().position(|link_id| *link_id == candidate) else {
-        return false;
-    };
-    let mut has_position = false;
-    let mut reachable = false;
-
-    for node in &image.nodes {
-        let owns_packet = match node.kind {
+    mut record: impl FnMut(PayloadId, NodeId, Placement),
+) {
+    for owner in &image.nodes {
+        let mut queue_positions = |queue: &VecDeque<PayloadId>, in_service| {
+            for &payload in queue {
+                record(payload, owner.id, Placement::Waiting);
+            }
+            if let Some(payload) = in_service {
+                record(payload, owner.id, Placement::InService);
+            }
+        };
+        match owner.kind {
             NodeKind::Host => {
-                let state = &image.host_states[node.state_slot as usize];
-                state.queue.contains(&packet.id) || state.in_service == Some(packet.id)
+                let state = &image.host_states[owner.state_slot as usize];
+                queue_positions(&state.queue, state.in_service);
             }
-            NodeKind::Switch => image.switch_states[node.state_slot as usize]
-                .queues
-                .iter()
-                .any(|queue| {
-                    queue.queue.contains(&packet.id) || queue.in_service == Some(packet.id)
-                }),
-        };
-        if !owns_packet {
-            continue;
-        }
-        if let Some(outgoing_index) = route_outgoing_index(image, route, node.id) {
-            has_position = true;
-            reachable |= candidate_index >= outgoing_index;
+            NodeKind::Switch => {
+                for queue in &image.switch_states[owner.state_slot as usize].queues {
+                    queue_positions(&queue.queue, queue.in_service);
+                }
+            }
         }
     }
-
-    for event in image
-        .initial_events
-        .iter()
-        .filter(|event| event.payload == packet.id)
-    {
-        let position = match event.kind {
-            EventKind::PacketArrival | EventKind::TxReady => {
-                route_outgoing_index(image, route, event.target)
-            }
-            EventKind::TxComplete => event_egress(image, event)
-                .and_then(|egress| route.iter().position(|link_id| *link_id == egress)),
-            EventKind::RemoteArrival => remote_arrival_link(image, *event)
-                .and_then(|incoming| route.iter().position(|link_id| *link_id == incoming)),
-            EventKind::PacingTimer | EventKind::RetransmissionTimeout => None,
+    for &event in &image.initial_events {
+        let placement = match event.kind {
+            EventKind::PacketArrival | EventKind::TxReady => Placement::Waiting,
+            EventKind::TxComplete => Placement::InService,
+            EventKind::RemoteArrival => Placement::RemoteArrival(event),
+            EventKind::PacingTimer | EventKind::RetransmissionTimeout => continue,
         };
-        if let Some(position) = position {
-            has_position = true;
-            reachable |= candidate_index >= position;
-        }
+        record(event.payload, event.target, placement);
     }
-
-    !has_position || reachable
 }
 
 fn tcp_future_data_max_frame(
@@ -5425,91 +5462,236 @@ fn tcp_future_data_max_frame(
             };
             let end = header.sequence.checked_add(packet.size_bytes)?;
             (header.sequence < tcp.next_sequence && end > tcp.highest_ack)
-                .then_some(end - header.sequence.max(tcp.highest_ack))
+                .then(|| end - header.sequence.max(tcp.highest_ack))
         })
         .max()
         .unwrap_or(0);
     fresh.max(retransmission)
 }
 
-fn maximum_drr_frame_bytes(
+/// Residents supply an infallible bound. Generator bounds are evaluated on demand, in the
+/// original host/generator order, when the validator reaches this egress and class.
+#[derive(Default)]
+struct DrrClass {
+    resident_max: u64,
+    generators: Vec<DrrContribution>,
+}
+
+struct DrrContribution {
+    generator_index: usize,
+    feedback: bool,
+}
+
+struct DrrGenerator {
+    host_slot: usize,
+    position: usize,
+    frames: OnceCell<Result<(u64, u64), ValidationError>>,
+}
+
+#[derive(Default)]
+struct DrrFrameBounds {
+    egresses: HashMap<LinkId, Vec<DrrClass>>,
+    generators: Vec<DrrGenerator>,
+}
+
+impl DrrFrameBounds {
+    fn class_mut(&mut self, egress: LinkId, flow: crate::FlowId) -> Option<&mut DrrClass> {
+        let classes = self.egresses.get_mut(&egress)?;
+        let class = (flow.0 % classes.len() as u64) as usize;
+        Some(&mut classes[class])
+    }
+
+    fn maximum_frame(
+        &self,
+        image: &SimulationImage,
+        flow_index: &FlowIndex,
+        class: &DrrClass,
+    ) -> Result<u64, ValidationError> {
+        let mut maximum = class.resident_max;
+        for contribution in &class.generators {
+            let source = &self.generators[contribution.generator_index];
+            let &(data, feedback) = source
+                .frames
+                .get_or_init(|| {
+                    let generator =
+                        staged_generator(&image.host_states[source.host_slot], source.position);
+                    let flow = flow(image, generator.flow).expect("validated generator flow");
+                    drr_generator_frames(image, flow_index, flow, generator)
+                })
+                .as_ref()
+                .map_err(Clone::clone)?;
+            maximum = maximum.max(if contribution.feedback {
+                feedback
+            } else {
+                data
+            });
+        }
+        Ok(maximum)
+    }
+}
+
+fn drr_generator_frames(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-    egress: LinkId,
-    class_count: usize,
-    class: usize,
-) -> Result<u64, ValidationError> {
-    let class_count_u64 = u64::try_from(class_count).map_err(|_| {
-        ValidationError::new("DRR class count exceeds the u64 scheduler-class domain")
-    })?;
-    let mut maximum = image
-        .initial_packets
-        .iter()
-        .filter(|packet| scheduler_class(image, packet.id, class_count) == Some(class))
-        .filter(|packet| packet_can_still_reach_egress(image, packet, egress))
-        .map(|packet| packet.size_bytes)
-        .max()
-        .unwrap_or(0);
-
-    for generator in image.host_states.iter().flat_map(staged_generators) {
-        let Some(generator_class) = usize::try_from(generator.flow.0 % class_count_u64).ok() else {
-            continue;
+    flow: &FlowDescriptor,
+    generator: StagedGenerator<'_>,
+) -> Result<(u64, u64), ValidationError> {
+    if let FlowGeneratorKind::Tcp(tcp) = generator.kind {
+        let data = tcp_future_data_max_frame(image, flow_index, generator, tcp);
+        let ack = if data != 0 || tcp.bytes_in_flight != 0 {
+            tcp.ack_size_bytes
+        } else {
+            0
         };
-        if generator_class != class {
-            continue;
+        return Ok((data, ack));
+    }
+    let active = executable_generator_packets(image, generator)? != 0;
+    let (data, feedback) = match generator.kind {
+        FlowGeneratorKind::Constant(constant) => (constant.packet_size_bytes, 0),
+        FlowGeneratorKind::Rate(rate) => (
+            rate.packet_size_bytes
+                .min(rate.total_bytes - generator.bytes_emitted),
+            0,
+        ),
+        FlowGeneratorKind::Dcqcn(dcqcn) => (
+            dcqcn
+                .rate
+                .packet_size_bytes
+                .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
+            if active { dcqcn.cnp_size_bytes } else { 0 },
+        ),
+        FlowGeneratorKind::Roce(roce) => (
+            roce_future_data_max_bytes(roce),
+            if active || roce.snd_una < generator.bytes_emitted {
+                roce_feedback_max_bytes(image, flow)
+            } else {
+                0
+            },
+        ),
+        FlowGeneratorKind::Tcp(_) => unreachable!("TCP bounds use the segment ledger"),
+    };
+    Ok((if active { data } else { 0 }, feedback))
+}
+
+/// For one flow and direction, the largest resident frame first eligible at each hop.
+struct DrrRoute<'a> {
+    links: &'a [LinkId],
+    outgoing: HashMap<NodeId, usize>,
+    at_hop: Vec<u64>,
+}
+
+fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
+    let mut routes = HashMap::new();
+    visit_packet_placements(image, |id, owner, placement| {
+        let Some(packet) = packet(image, id) else {
+            return;
+        };
+        if matches!(packet.kind, PacketKind::Pfc(_)) {
+            return;
         }
-        let flow = flow(image, generator.flow)
-            .expect("generator validation precedes scheduler-state validation");
-        let forward_reaches = flow.route.contains(&egress);
-        let reverse_reaches = flow.reverse_route.contains(&egress);
-        match generator.kind {
-            FlowGeneratorKind::Constant(constant) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(constant.packet_size_bytes);
+        let flow = flow(image, packet.flow).expect("validated packet flow");
+        let links = packet_route(flow, packet.kind);
+        if links.is_empty() {
+            return;
+        }
+        let Some(route) = routes
+            .entry((flow.id, packet.kind.is_data()))
+            .or_insert_with(|| {
+                // Cache disjoint routes too, so later placements need no further scan.
+                if !links.iter().any(|link| bounds.egresses.contains_key(link)) {
+                    return None;
                 }
+                // Validated routes visit each physical node at most once.
+                let outgoing = links
+                    .iter()
+                    .enumerate()
+                    .map(|(hop, id)| (image.links[id.0 as usize].source, hop))
+                    .collect();
+                Some(DrrRoute {
+                    links,
+                    outgoing,
+                    at_hop: vec![0; links.len()],
+                })
+            })
+        else {
+            return;
+        };
+        if let Some(&hop) = route.outgoing.get(&owner) {
+            let first = hop + usize::from(matches!(placement, Placement::InService));
+            if let Some(maximum) = route.at_hop.get_mut(first) {
+                *maximum = (*maximum).max(packet.size_bytes);
             }
-            FlowGeneratorKind::Rate(rate) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(
-                        rate.packet_size_bytes
-                            .min(rate.total_bytes - generator.bytes_emitted),
-                    );
-                }
-            }
-            FlowGeneratorKind::Tcp(tcp) => {
-                let future_data = tcp_future_data_max_frame(image, flow_index, generator, tcp);
-                if forward_reaches {
-                    maximum = maximum.max(future_data);
-                }
-                if reverse_reaches && (future_data != 0 || tcp.bytes_in_flight != 0) {
-                    maximum = maximum.max(tcp.ack_size_bytes);
-                }
-            }
-            FlowGeneratorKind::Dcqcn(dcqcn) => {
-                if forward_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(
-                        dcqcn
-                            .rate
-                            .packet_size_bytes
-                            .min(dcqcn.rate.total_bytes - generator.bytes_emitted),
-                    );
-                }
-                if reverse_reaches && executable_generator_packets(image, generator)? != 0 {
-                    maximum = maximum.max(dcqcn.cnp_size_bytes);
-                }
-            }
-            FlowGeneratorKind::Roce(roce) => {
-                let executable = executable_generator_packets(image, generator)? != 0;
-                if forward_reaches && executable {
-                    maximum = maximum.max(roce_future_data_max_bytes(roce));
-                }
-                if reverse_reaches && (executable || roce.snd_una < generator.bytes_emitted) {
-                    maximum = maximum.max(roce_feedback_max_bytes(image, flow));
-                }
+        }
+    });
+    // A packet can have multiple initial placements. From its earliest eligible hop onward
+    // its size is already in the prefix maximum, so later placements cannot change the bound.
+    for ((flow, _), route) in routes {
+        let Some(route) = route else { continue };
+        let mut maximum = 0;
+        for (&egress, bytes) in route.links.iter().zip(route.at_hop) {
+            maximum = maximum.max(bytes);
+            if let Some(class) = bounds.class_mut(egress, flow) {
+                class.resident_max = class.resident_max.max(maximum);
             }
         }
     }
-    Ok(maximum)
+}
+
+fn drr_frame_bounds(image: &SimulationImage) -> DrrFrameBounds {
+    let mut bounds = DrrFrameBounds::default();
+    for node in image
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Switch)
+    {
+        for queue in &image.switch_states[node.state_slot as usize].queues {
+            let (Some(egress), SchedulerKind::DeficitRoundRobin(state)) =
+                (queue.egress_link, &queue.scheduler)
+            else {
+                continue;
+            };
+            if !state.quanta_bytes.is_empty() {
+                // Duplicate egresses are rejected before their scheduler is checked. Use the
+                // first owner's class count, in the same node order as the structural checks.
+                bounds.egresses.entry(egress).or_insert_with(|| {
+                    (0..state.quanta_bytes.len())
+                        .map(|_| DrrClass::default())
+                        .collect()
+                });
+            }
+        }
+    }
+    index_drr_residents(image, &mut bounds);
+    for (host_slot, state) in image.host_states.iter().enumerate() {
+        for (position, generator) in staged_generators(state).enumerate() {
+            let flow = flow(image, generator.flow).expect("validated generator flow");
+            let reverse: &[LinkId] = match generator.kind {
+                FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => &[],
+                _ => &flow.reverse_route,
+            };
+            let generator_index = bounds.generators.len();
+            let mut contributes = false;
+            for (route, feedback) in [(flow.route.as_slice(), false), (reverse, true)] {
+                for &egress in route {
+                    if let Some(class) = bounds.class_mut(egress, flow.id) {
+                        class.generators.push(DrrContribution {
+                            generator_index,
+                            feedback,
+                        });
+                        contributes = true;
+                    }
+                }
+            }
+            if contributes {
+                bounds.generators.push(DrrGenerator {
+                    host_slot,
+                    position,
+                    frames: OnceCell::new(),
+                });
+            }
+        }
+    }
+    bounds
 }
 
 fn validate_scheduler_state(
@@ -5699,20 +5881,19 @@ fn validate_scheduler_state(
                     "switch node {owner:?} queue {queue_index} DRR requires positive quanta, matching deficits, and an in-range current class"
                 )));
             }
-            for (class, quantum) in state.quanta_bytes.iter().copied().enumerate() {
-                let maximum_frame = queue
-                    .egress_link
-                    .map(|egress| {
-                        maximum_drr_frame_bytes(
-                            image,
-                            flow_index,
-                            egress,
-                            state.quanta_bytes.len(),
-                            class,
-                        )
-                    })
-                    .transpose()?
-                    .unwrap_or(0);
+            let egress = queue
+                .egress_link
+                .expect("owned service validation established the egress");
+            let bounds = flow_index
+                .drr_frames
+                .get_or_init(|| drr_frame_bounds(image));
+            for (class, (&quantum, frame)) in state
+                .quanta_bytes
+                .iter()
+                .zip(&bounds.egresses[&egress])
+                .enumerate()
+            {
+                let maximum_frame = bounds.maximum_frame(image, flow_index, frame)?;
                 if maximum_frame == 0 {
                     continue;
                 }
@@ -5965,14 +6146,16 @@ fn validate_notify_lanes(
 
 fn validate_events(
     image: &SimulationImage,
-    pfc_channels: &BTreeSet<usize>,
+    out_of_band_channels: &BTreeSet<usize>,
     lane_channels: &BTreeSet<usize>,
-) -> Result<(), ValidationError> {
+    pfc_ingresses: &PfcIngresses<'_>,
+) -> Result<PfcActions, ValidationError> {
+    let mut actions = PfcActions::new();
     let declared_route_channels = image
         .channels
         .iter()
         .enumerate()
-        .filter(|(index, _)| !pfc_channels.contains(index))
+        .filter(|(index, _)| !out_of_band_channels.contains(index))
         .map(|(_, channel)| {
             (
                 channel.source,
@@ -5982,18 +6165,22 @@ fn validate_events(
             )
         })
         .collect::<BTreeSet<_>>();
-    let mut keys = BTreeSet::new();
     let mut semantic_events = BTreeSet::new();
     let mut previous = None;
     for (index, event) in image.initial_events.iter().enumerate() {
-        if !keys.insert(event.key) {
-            return Err(ValidationError::new(format!(
-                "duplicate event key {:?} at initial event {index}",
-                event.key
-            )));
-        }
         if let Some(previous) = previous {
             if event.key <= previous {
+                // The accepted prefix is strictly increasing. Only an out-of-order key can
+                // duplicate a previous one, and duplicates take diagnostic precedence.
+                if image.initial_events[..index]
+                    .binary_search_by_key(&event.key, |prior| prior.key)
+                    .is_ok()
+                {
+                    return Err(ValidationError::new(format!(
+                        "duplicate event key {:?} at initial event {index}",
+                        event.key
+                    )));
+                }
                 return Err(ValidationError::new(format!(
                     "initial event {index} key {:?} does not advance previous key {previous:?}",
                     event.key
@@ -6111,32 +6298,27 @@ fn validate_events(
                         )));
                     }
                 } else if let PacketKind::Pfc(header) = packet.kind {
-                    let matching_lane = pfc_channels.iter().copied().find(|channel_index| {
-                        let channel = &image.channels[*channel_index];
-                        channel.source == origin.id
-                            && channel.target == event.target
-                            && pfc_channel_controls(image, *channel_index)
-                                == Some(header.controlled_link)
-                    });
-                    let Some(channel_index) = matching_lane else {
+                    let Some(ingress) =
+                        pfc_ingresses.get(&(origin.id, event.target, header.controlled_link))
+                    else {
                         return Err(ValidationError::new(format!(
                             "PFC RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
                             origin.id, event.target, header.controlled_link
                         )));
                     };
-                    let enabled = pfc_channel_ingress(image, channel_index)
-                        .and_then(|ingress| {
-                            ingress
-                                .xoff_threshold_bytes
-                                .get(usize::from(header.priority))
-                        })
-                        .is_some_and(|xoff| *xoff != 0);
+                    let channel_index = ingress.control_channel_index;
+                    let enabled = ingress.xoff_threshold_bytes[usize::from(header.priority)] != 0;
                     if !enabled {
                         return Err(ValidationError::new(format!(
                             "PFC RemoteArrival event {index} uses disabled priority {} on control lane {channel_index}",
                             header.priority
                         )));
                     }
+                    // The key-order check above preserves the order used by causal diagnostics.
+                    actions
+                        .entry((channel_index, header.priority))
+                        .or_default()
+                        .push(header.pause);
                 } else {
                     if !packet_route(flow, packet.kind).iter().any(|link_id| {
                         declared_route_channels.contains(&(
@@ -6181,7 +6363,7 @@ fn validate_events(
             EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
         }
     }
-    Ok(())
+    Ok(actions)
 }
 
 fn validate_remaining_route_time(
@@ -6579,7 +6761,7 @@ fn validate_global_time_capacity(
     backend: Backend,
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
-    let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+    let live_payloads = flow_index.live_payloads(image);
     let service_payloads = if matches!(backend, Backend::Metal | Backend::Cuda) {
         let mut payloads = image
             .host_states
@@ -6632,9 +6814,9 @@ fn validate_global_time_capacity(
         .map(|generator| generator.next_emission.payload)
         .collect::<BTreeSet<_>>();
     for packet in &image.initial_packets {
-        if scheduled_payloads.contains(&packet.id)
+        if matches!(packet.kind, PacketKind::Pfc(_))
+            || scheduled_payloads.contains(&packet.id)
             || matches!(packet.kind, PacketKind::TcpData(_)) && !live_payloads.contains(&packet.id)
-            || matches!(packet.kind, PacketKind::Pfc(_))
             || service_payloads
                 .as_ref()
                 .is_some_and(|payloads| !payloads.contains(&packet.id))
@@ -6970,7 +7152,10 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     Ok(())
 }
 
-fn validate_initial_payload_positions(image: &SimulationImage) -> Result<(), ValidationError> {
+fn validate_initial_payload_positions(
+    image: &SimulationImage,
+    pfc_ingresses: &PfcIngresses<'_>,
+) -> Result<(), ValidationError> {
     let mut events_by_payload = BTreeMap::<PayloadId, Vec<(usize, crate::Event)>>::new();
     for (index, event) in image.initial_events.iter().copied().enumerate() {
         events_by_payload
@@ -6988,7 +7173,13 @@ fn validate_initial_payload_positions(image: &SimulationImage) -> Result<(), Val
                 .iter()
                 .find(|(_, event)| event.kind != EventKind::PacketArrival)
             {
-                return incompatible_initial_positions(image, payload, *packet_arrival, *other);
+                return incompatible_initial_positions(
+                    image,
+                    pfc_ingresses,
+                    payload,
+                    *packet_arrival,
+                    *other,
+                );
             }
         }
 
@@ -6999,6 +7190,7 @@ fn validate_initial_payload_positions(image: &SimulationImage) -> Result<(), Val
         if completions.len() > 1 {
             return incompatible_initial_positions(
                 image,
+                pfc_ingresses,
                 payload,
                 *completions[0],
                 *completions[1],
@@ -7012,6 +7204,7 @@ fn validate_initial_payload_positions(image: &SimulationImage) -> Result<(), Val
         if remote_arrivals.len() > 1 {
             return incompatible_initial_positions(
                 image,
+                pfc_ingresses,
                 payload,
                 *remote_arrivals[0],
                 *remote_arrivals[1],
@@ -7024,7 +7217,13 @@ fn validate_initial_payload_positions(image: &SimulationImage) -> Result<(), Val
             let completion = **completion;
             let remote_arrival = **remote_arrival;
             if !same_transmission_siblings(image, completion.1, remote_arrival.1) {
-                return incompatible_initial_positions(image, payload, completion, remote_arrival);
+                return incompatible_initial_positions(
+                    image,
+                    pfc_ingresses,
+                    payload,
+                    completion,
+                    remote_arrival,
+                );
             }
         }
     }
@@ -7053,18 +7252,24 @@ fn same_transmission_siblings(
 
 fn incompatible_initial_positions(
     image: &SimulationImage,
+    pfc_ingresses: &PfcIngresses<'_>,
     payload: PayloadId,
     first: (usize, crate::Event),
     second: (usize, crate::Event),
 ) -> Result<(), ValidationError> {
     Err(ValidationError::new(format!(
         "payload {payload:?} has causally incompatible initial positions: {} and {}",
-        describe_initial_position(image, first.0, first.1),
-        describe_initial_position(image, second.0, second.1)
+        describe_initial_position(image, pfc_ingresses, first.0, first.1),
+        describe_initial_position(image, pfc_ingresses, second.0, second.1)
     )))
 }
 
-fn describe_initial_position(image: &SimulationImage, index: usize, event: crate::Event) -> String {
+fn describe_initial_position(
+    image: &SimulationImage,
+    pfc_ingresses: &PfcIngresses<'_>,
+    index: usize,
+    event: crate::Event,
+) -> String {
     match event.kind {
         EventKind::PacketArrival => {
             format!("PacketArrival event {index} at node {:?}", event.target)
@@ -7074,8 +7279,16 @@ fn describe_initial_position(image: &SimulationImage, index: usize, event: crate
             format!("TxComplete event {index} at node {:?}", event.target)
         }
         EventKind::RemoteArrival => {
-            let link = remote_arrival_link(image, event)
-                .expect("event validation established the route channel");
+            let packet =
+                packet(image, event.payload).expect("event validation established the payload");
+            let link = if let PacketKind::Pfc(header) = packet.kind {
+                let ingress =
+                    pfc_ingresses[&(event.key.origin_node, event.target, header.controlled_link)];
+                image.channels[ingress.control_channel_index as usize].link
+            } else {
+                routed_arrival_link(image, event, packet)
+                    .expect("event validation established the route channel")
+            };
             format!(
                 "RemoteArrival event {index} on link {link:?} from {:?} to {:?}",
                 event.key.origin_node, event.target
@@ -7093,20 +7306,11 @@ fn describe_initial_position(image: &SimulationImage, index: usize, event: crate
     }
 }
 
-fn remote_arrival_link(image: &SimulationImage, event: crate::Event) -> Option<LinkId> {
-    let packet = packet(image, event.payload)?;
-    if let PacketKind::Pfc(header) = packet.kind {
-        return image
-            .channels
-            .iter()
-            .enumerate()
-            .find_map(|(index, channel)| {
-                (channel.source == event.key.origin_node
-                    && channel.target == event.target
-                    && pfc_channel_controls(image, index) == Some(header.controlled_link))
-                .then_some(channel.link)
-            });
-    }
+fn routed_arrival_link(
+    image: &SimulationImage,
+    event: crate::Event,
+    packet: &crate::PacketDescriptor,
+) -> Option<LinkId> {
     let flow = flow(image, packet.flow)?;
     let route = packet_route(flow, packet.kind);
     let terminal = packet_terminal(flow, packet.kind);
@@ -7187,7 +7391,7 @@ fn future_work(
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
     let mut dcqcn_cnp_by_flow = vec![0_u64; image.flows.len()];
-    let resident_packets = executable_resident_packets(image);
+    let resident_packets = executable_resident_packets(image, flow_index);
     for packet in &resident_packets {
         let counts = if packet.kind.is_data() {
             &mut data_by_flow
@@ -7272,6 +7476,11 @@ fn future_work(
                 });
             // The packets of one flow and kind that can still enter the controller.
             let reachable = |flow: &FlowDescriptor, data: bool| -> Result<u64, ValidationError> {
+                let route = if data {
+                    &flow.route
+                } else {
+                    &flow.reverse_route
+                };
                 let past_resident = u64::try_from(
                     resident_groups
                         .group(image, &resident_packets, flow.id)
@@ -7283,7 +7492,12 @@ fn future_work(
                             }
                         })
                         .filter(|packet| {
-                            !packet_can_still_cross_link(image, packet, ingress.controlled_link)
+                            route
+                                .iter()
+                                .position(|link| *link == ingress.controlled_link)
+                                .is_none_or(|index| {
+                                    !flow_index.position(image, packet.id).can_cross(index)
+                                })
                         })
                         .count(),
                 )
@@ -7953,13 +8167,11 @@ fn validate_payload_sequences(
             let sequence = packet.id.0 / node_count;
             let flow = flow(image, packet.flow).expect("packet validation established the flow");
             if let PacketKind::Pfc(_) = packet.kind {
-                let control_origin = image
-                    .initial_events
-                    .iter()
-                    .find(|event| {
-                        event.payload == packet.id && event.kind == EventKind::RemoteArrival
-                    })
-                    .map(|event| event.key.origin_node);
+                let control_origin = flow_index
+                    .pfc_arrival_origins
+                    .get(&packet.id)
+                    .copied()
+                    .flatten();
                 if control_origin != Some(NodeId(owner)) {
                     return Err(ValidationError::new(format!(
                         "PFC packet {:?} is not allocated by its control-lane origin {:?}",
@@ -8412,7 +8624,7 @@ mod legacy_scans {
                 };
                 let end = header.sequence.checked_add(packet.size_bytes)?;
                 (header.sequence < tcp.next_sequence && end > tcp.highest_ack)
-                    .then_some(end - header.sequence.max(tcp.highest_ack))
+                    .then(|| end - header.sequence.max(tcp.highest_ack))
             })
             .max()
             .unwrap_or(0);
@@ -8714,7 +8926,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 
     // `future_work`'s PFC reservation groups the *derived* resident table, so it is compared the
     // same way: element sequence per flow, plus the partition property.
-    let residents = executable_resident_packets(image);
+    let residents = executable_resident_packets(image, &flow_index);
     let resident_groups = ResidentFlowGroups::build(image, &residents);
     let mut grouped_residents = 0_usize;
     for descriptor in &image.flows {
