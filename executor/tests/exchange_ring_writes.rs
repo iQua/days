@@ -3,6 +3,7 @@
 //! scatter left it.
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
+const CUDA_MERGE: &str = include_str!("../src/cuda_exchange_merge_body.inc");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
 
 const CHANNEL_EVENT_WORDS: usize = 11;
@@ -137,8 +138,8 @@ fn merge_publishes_the_inbound_channel_prefix() {
         (
             "CUDA",
             kernel_body(
-                CUDA,
-                "extern \"C\" __global__ void days_exchange_merge",
+                CUDA_MERGE,
+                "uint target =",
                 "    ulong inbound_base = ulong(target) * INBOUND_META_WORDS;",
             ),
         ),
@@ -226,7 +227,7 @@ fn cuda_captures_the_tracked_merge_only_when_final_ring_capacities_clip() {
 /// 12-word streams layout, and the streams-only prefix sweep is gone.
 #[test]
 fn the_staged_exchange_serves_only_the_legacy_path() {
-    for (backend, source) in [("CUDA", CUDA), ("Metal", METAL)] {
+    for (backend, source) in [("CUDA", CUDA), ("CUDA merge", CUDA_MERGE), ("Metal", METAL)] {
         for retired in [
             "days_exchange_prefix_sweep",
             "REMOTE_STAGING_EVENT_WORDS",

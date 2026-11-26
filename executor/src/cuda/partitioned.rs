@@ -100,7 +100,7 @@ impl DirectCuda {
         let round = RoundModule::load_from(self, RoundKernel::Mechanisms, partitioned_fatbin())?;
         let load = |name: &str| {
             round
-                ._module
+                .handle
                 .load_function(name)
                 .map_err(|error| driver_error(format!("kernel `{name}` load"), error))
         };
@@ -626,7 +626,7 @@ fn capture(
     config: CudaConfig,
     owned_lps: usize,
 ) -> Result<CudaGraph, CudaError> {
-    let functions = module.round.attempt_functions();
+    let functions = module.round.attempt_functions(buffers)?;
     let threads = config.round_threads_per_block;
     let supported = PARALLEL_KERNELS
         .iter()
@@ -667,7 +667,11 @@ fn capture(
         sequence.push((
             functions[index],
             configs[index],
-            round_kernel_name(index, RoundKernel::Mechanisms),
+            round_kernel_name(
+                index,
+                RoundKernel::Mechanisms,
+                buffers.stream_layout.channel_high_water_offset != 0,
+            ),
         ));
     }
     sequence.push((functions[0], configs[0], KERNEL_NAMES[0]));

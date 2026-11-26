@@ -12,6 +12,7 @@
 
 #[cfg(feature = "cuda-test-hooks")]
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -1350,11 +1351,15 @@ impl CudaExecutor {
             .direct
             .hold_round_module(build)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
-        let module = &held.module._module;
+        let module = &held.module.handle;
         KERNEL_NAMES
             .iter()
             .copied()
-            .chain([MECHANISMS_ROUND_KERNEL_NAME, COMPACT_KERNEL_NAME])
+            .chain([
+                MECHANISMS_ROUND_KERNEL_NAME,
+                COMPACT_KERNEL_NAME,
+                TRACKED_MERGE_KERNEL_NAME,
+            ])
             .filter(|name| module.load_function(name).is_ok())
             .collect()
     }
@@ -6090,6 +6095,8 @@ const SWEEP_KERNELS: [usize; 3] = [0, 5, 10];
 const PARALLEL_KERNELS: [usize; 5] = [2, 3, 4, 8, 9];
 const EXCHANGE_PREFIX_KERNEL_INDEX: usize = 7;
 const EXCHANGE_SCATTER_KERNEL_INDEX: usize = 8;
+const EXCHANGE_MERGE_KERNEL_INDEX: usize = 9;
+const TRACKED_MERGE_KERNEL_NAME: &str = "days_exchange_merge_tracked";
 const FINALIZE_SWEEP_KERNEL_INDEX: usize = 10;
 
 /// Whether the attempt DAG of a plan launches entry `index` of [`KERNEL_NAMES`]. Both inputs are
@@ -6124,10 +6131,9 @@ struct DirectCuda {
 
 /// P14 round 4: one loaded CUDA module and the kernels a run launches from it. A run owns it.
 ///
-/// Each round-kernel build has its own complete module: the 12 shared attempt kernels, the readback
-/// gather, and that build's round kernel. A run loads its build's module when it starts, before it
-/// plans its first attempt and so before it allocates a buffer or captures its graph, launches
-/// every kernel from it, and drops it when the run ends.
+/// Each build supplies the 12 attempt slots, including its own round kernel, plus the readback
+/// gather and the merge specialization for clipped attempts. A run loads its module before
+/// planning or allocating buffers, captures its graphs from that module, and drops it at the end.
 /// The executor holds no module, and no other round module is loaded in the context while a run
 /// sets up or executes ([`HeldRoundModule`]).
 ///
@@ -6156,9 +6162,10 @@ struct DirectCuda {
 struct RoundModule {
     /// The round-kernel build this module carries.
     build: RoundKernel,
-    /// The loaded module (its functions hold it too); the test hook probes it by name. Dropping
-    /// the `RoundModule` drops every holder and unloads it.
-    _module: Arc<CudaModule>,
+    /// The resident module. Its functions share this handle and unload with it.
+    handle: Arc<CudaModule>,
+    /// Resolved on the first clipped attempt and reused by this run.
+    tracked_merge: OnceCell<Result<CudaFunction, cudarc::driver::DriverError>>,
     /// The attempt DAG in [`KERNEL_NAMES`] order, with this module's round kernel at
     /// [`ROUND_KERNEL_INDEX`].
     functions: Vec<CudaFunction>,
@@ -6199,7 +6206,7 @@ impl Drop for LiveRoundModule {
 /// its own module, so it cannot load the other build's module during this run's setup, between
 /// its capacity-retry attempts, or during its rounds.
 ///
-/// A value the run owns and drops; nothing is shared or lazily initialized. Fields drop in
+/// A value the run owns and drops. Fields drop in
 /// declaration order: the module is unloaded first, then the guard is released.
 struct HeldRoundModule<'device> {
     module: RoundModule,
@@ -6222,7 +6229,7 @@ impl RoundModule {
         }
     }
 
-    /// Loads `build`'s module into the device's context, resolves every kernel a run launches, and
+    /// Loads `build`'s module into the device's context, resolves the default DAG and gather, and
     /// checks the control kernels' thread limits. Fail-closed: any failure is returned before a
     /// kernel can be launched from the module.
     ///
@@ -6249,7 +6256,7 @@ impl RoundModule {
             })?;
         let functions = (0..KERNEL_NAMES.len())
             .map(|index| {
-                let name = round_kernel_name(index, build);
+                let name = round_kernel_name(index, build, false);
                 module
                     .load_function(name)
                     .map_err(|error| driver_error(format!("kernel `{name}` load"), error))
@@ -6260,7 +6267,8 @@ impl RoundModule {
             .map_err(|error| driver_error(format!("kernel `{COMPACT_KERNEL_NAME}` load"), error))?;
         let loaded = Self {
             build,
-            _module: module,
+            handle: module,
+            tracked_merge: OnceCell::new(),
             functions,
             compact_function,
             #[cfg(feature = "cuda-test-hooks")]
@@ -6287,8 +6295,21 @@ impl RoundModule {
     }
 
     /// The attempt DAG's functions in [`KERNEL_NAMES`] order, all from this module.
-    fn attempt_functions(&self) -> [&CudaFunction; KERNEL_NAMES.len()] {
-        std::array::from_fn(|index| &self.functions[index])
+    fn attempt_functions(
+        &self,
+        buffers: &CudaBuffers,
+    ) -> Result<[&CudaFunction; KERNEL_NAMES.len()], CudaError> {
+        let mut functions = std::array::from_fn(|index| &self.functions[index]);
+        if buffers.stream_layout.channel_high_water_offset != 0 {
+            functions[EXCHANGE_MERGE_KERNEL_INDEX] = self
+                .tracked_merge
+                .get_or_init(|| self.handle.load_function(TRACKED_MERGE_KERNEL_NAME))
+                .as_ref()
+                .map_err(|error| {
+                    driver_error(format!("kernel `{TRACKED_MERGE_KERNEL_NAME}` load"), *error)
+                })?;
+        }
+        Ok(functions)
     }
 
     /// Test-only: the kernel `function` is, if this module's vectors hold this very
@@ -6300,7 +6321,12 @@ impl RoundModule {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, function))
         {
-            return Some(round_kernel_name(index, self.build));
+            return Some(round_kernel_name(index, self.build, false));
+        }
+        if let Some(Ok(tracked)) = self.tracked_merge.get()
+            && std::ptr::eq(tracked, function)
+        {
+            return Some(TRACKED_MERGE_KERNEL_NAME);
         }
         std::ptr::eq(&self.compact_function, function).then_some(COMPACT_KERNEL_NAME)
     }
@@ -6529,7 +6555,7 @@ impl DirectCuda {
         module: &RoundModule,
     ) -> Result<CudaTiming, CudaError> {
         let round_kernel = module.build;
-        let functions = module.attempt_functions();
+        let functions = module.attempt_functions(buffers)?;
         let parallel_threads = config.round_threads_per_block;
         let supported_parallel_threads = PARALLEL_KERNELS
             .iter()
@@ -6541,7 +6567,11 @@ impl DirectCuda {
                         driver_error(
                             format!(
                                 "kernel `{}` thread limit query",
-                                round_kernel_name(*index, round_kernel)
+                                round_kernel_name(
+                                    *index,
+                                    round_kernel,
+                                    buffers.stream_layout.channel_high_water_offset != 0
+                                )
                             ),
                             error,
                         )
@@ -6688,7 +6718,11 @@ impl DirectCuda {
                         driver_error(
                             format!(
                                 "capture `{}` launch",
-                                round_kernel_name(index, round_kernel)
+                                round_kernel_name(
+                                    index,
+                                    round_kernel,
+                                    buffers.stream_layout.channel_high_water_offset != 0
+                                )
                             ),
                             error,
                         )
@@ -6750,9 +6784,15 @@ fn identify(modules: &[&RoundModule], function: &CudaFunction) -> (RoundKernel, 
 }
 
 /// The entry point launched at `index` of the attempt DAG for `round_kernel`.
-fn round_kernel_name(index: usize, round_kernel: RoundKernel) -> &'static str {
+fn round_kernel_name(
+    index: usize,
+    round_kernel: RoundKernel,
+    track_channel_high_water: bool,
+) -> &'static str {
     if index == ROUND_KERNEL_INDEX && round_kernel == RoundKernel::Mechanisms {
         MECHANISMS_ROUND_KERNEL_NAME
+    } else if index == EXCHANGE_MERGE_KERNEL_INDEX && track_channel_high_water {
+        TRACKED_MERGE_KERNEL_NAME
     } else {
         KERNEL_NAMES[index]
     }
