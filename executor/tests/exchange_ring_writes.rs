@@ -181,7 +181,15 @@ fn cuda_captures_the_tracked_merge_only_when_final_ring_capacities_clip() {
     const PARTITION: &str = include_str!("../src/cuda/partitioned.rs");
     let eager_names = kernel_body(HOST, "const KERNEL_NAMES:", "\n];");
     let eager = kernel_body(HOST, "    fn load_from(", "\n    }");
-    assert!(eager_names.contains("\"days_exchange_merge\""));
+    let merge_index = eager_names
+        .lines()
+        .skip(1)
+        .position(|name| name.trim() == "\"days_exchange_merge\",")
+        .expect("default DAG includes the original merge");
+    assert!(HOST.contains(&format!(
+        "const EXCHANGE_MERGE_KERNEL_INDEX: usize = {merge_index};"
+    )));
+    assert!(eager.contains("let name = round_kernel_name(index, build, false);"));
     assert!(!eager_names.contains("days_exchange_merge_tracked"));
     assert!(!eager.contains("TRACKED_MERGE_KERNEL_NAME"));
 
