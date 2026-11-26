@@ -4064,11 +4064,9 @@ fn prepare_streams(
         })?;
 
     let mut next = stream_meta.len();
-    // Reuse the retired per-channel identity words. A clipped plan reads their peaks back with
-    // the ring metadata in the same copy. Other plans never touch the region after upload.
-    let channel_high_water_offset = take_words(&mut next, channel_count, 1)?;
+    // A clipped plan reads its peaks and ring metadata in the same copy.
     let channel_high_water_offset = if track_channel_high_water {
-        channel_high_water_offset
+        take_words(&mut next, channel_count, 1)?
     } else {
         0
     };
@@ -4080,6 +4078,10 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
+    if !track_channel_high_water {
+        // Keep the retired identity slot here to preserve every unclipped round-table address.
+        take_words(&mut next, channel_count, 1)?;
+    }
     // T21 fix 2: the per-round FEL root cache, two words per LP.
     let round_scratch_offset = take_words(
         &mut next,
