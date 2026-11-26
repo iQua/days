@@ -940,6 +940,13 @@ fn descriptor_ids_must_match_their_dense_table_indices() {
         rejection(&packets, Backend::Scalar),
         "packet ID PayloadId(0) at descriptor 1 does not advance previous packet ID PayloadId(1)"
     );
+
+    packets.initial_packets.swap(0, 1);
+    packets.initial_packets.push(packets.initial_packets[0]);
+    assert_eq!(
+        rejection(&packets, Backend::Scalar),
+        "duplicate packet ID PayloadId(0) at descriptor 2"
+    );
 }
 
 #[test]
