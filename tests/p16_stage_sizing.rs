@@ -752,6 +752,16 @@ mod cuda {
                 ObservationMode::Summary,
             )
             .expect("the cap-2 allgather must converge");
+            #[cfg(feature = "cuda-test-hooks")]
+            assert_eq!(
+                run.launched_kernels
+                    .iter()
+                    .copied()
+                    .filter(|(_, name)| name.starts_with("days_exchange_merge"))
+                    .collect::<Vec<_>>(),
+                [(run.round_kernel, "days_exchange_merge_tracked")],
+                "the successful cap-2 allgather plan still has clipped rings"
+            );
             (run.result, run.capacity_retry_trace.len())
         });
     }

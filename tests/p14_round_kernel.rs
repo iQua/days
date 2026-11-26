@@ -490,7 +490,9 @@ mod cuda {
 
     use super::{DISCIPLINES, fixture, lower, refused_images, scalar, scheduler_image};
 
-    /// The kernels of one round module, in attempt-DAG order, then the readback gather.
+    const TRACKED_MERGE: &str = "days_exchange_merge_tracked";
+
+    /// The default attempt DAG, then the readback gather and the alternate merge entry.
     fn module_kernels(round: &'static str) -> Vec<&'static str> {
         vec![
             "days_horizon_sweep",
@@ -506,6 +508,7 @@ mod cuda {
             "days_round_finalize_sweep",
             "days_round_finalize",
             "days_compact_gather",
+            TRACKED_MERGE,
         ]
     }
 
@@ -521,7 +524,7 @@ mod cuda {
         assert_eq!(
             executor.round_module_kernels_for_testing(RoundKernel::Plain),
             plain,
-            "the plain module holds exactly main's kernels"
+            "the plain module holds the complete DAG and its alternate merge"
         );
         let mut held = executor.round_module_kernels_for_testing(RoundKernel::Mechanisms);
         // The probe lists the attempt kernels in DAG order with the plain round kernel's slot
@@ -645,14 +648,18 @@ mod cuda {
                 RoundKernel::Plain => &plain,
                 RoundKernel::Mechanisms => &mechanisms,
             };
+            // Readback observes the final attempt, including any floors learned during retries.
+            let tracked = days_executor::channel_high_water_words_read_for_testing() != 0;
             assert_eq!(
                 run.launched_kernels,
                 expected
                     .iter()
-                    .filter(|kernel| {
-                        !matches!(**kernel, "days_exchange_prefix" | "days_exchange_scatter")
+                    .copied()
+                    .filter_map(|kernel| match kernel {
+                        "days_exchange_prefix" | "days_exchange_scatter" | TRACKED_MERGE => None,
+                        "days_exchange_merge" if tracked => Some((build, TRACKED_MERGE)),
+                        _ => Some((build, kernel)),
                     })
-                    .map(|kernel| (build, *kernel))
                     .collect::<Vec<_>>(),
                 "{name}: every launched kernel comes from the {build:?} module"
             );

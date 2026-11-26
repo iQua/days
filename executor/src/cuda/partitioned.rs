@@ -100,7 +100,7 @@ impl DirectCuda {
         let round = RoundModule::load_from(self, RoundKernel::Mechanisms, partitioned_fatbin())?;
         let load = |name: &str| {
             round
-                ._module
+                .handle
                 .load_function(name)
                 .map_err(|error| driver_error(format!("kernel `{name}` load"), error))
         };
@@ -626,7 +626,7 @@ fn capture(
     config: CudaConfig,
     owned_lps: usize,
 ) -> Result<CudaGraph, CudaError> {
-    let functions = module.round.attempt_functions();
+    let functions = module.round.attempt_functions(buffers)?;
     let threads = config.round_threads_per_block;
     let supported = PARALLEL_KERNELS
         .iter()
@@ -667,11 +667,32 @@ fn capture(
         sequence.push((
             functions[index],
             configs[index],
-            round_kernel_name(index, RoundKernel::Mechanisms),
+            round_kernel_name(
+                index,
+                RoundKernel::Mechanisms,
+                buffers.stream_layout.channel_high_water_offset != 0,
+            ),
         ));
     }
     sequence.push((functions[0], configs[0], KERNEL_NAMES[0]));
     sequence.push((&module.end, single, END_KERNEL_NAME));
+
+    #[cfg(feature = "cuda-test-hooks")]
+    {
+        // Check the handles in the assembled launch sequence, independently of their labels.
+        let original = KERNEL_NAMES[EXCHANGE_MERGE_KERNEL_INDEX];
+        let expected = if buffers.stream_layout.channel_high_water_offset == 0 {
+            original
+        } else {
+            TRACKED_MERGE_KERNEL_NAME
+        };
+        let merges: Vec<_> = sequence
+            .iter()
+            .filter_map(|(handle, _, _)| module.round.identify(handle))
+            .filter(|&name| name == original || name == TRACKED_MERGE_KERNEL_NAME)
+            .collect();
+        assert_eq!(merges, [expected], "partition graph merge handle");
+    }
 
     let stream = &direct.stream;
     stream
