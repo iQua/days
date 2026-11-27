@@ -78,6 +78,7 @@ fn run(
         policy,
         hint: None,
         round_records: true,
+        timing: false,
         cross_channel_capacity: None,
     };
     run_partitioned(image, None, &config, mode).unwrap_or_else(|error| {
@@ -132,6 +133,15 @@ fn cuda_partition_clocks_are_opt_in_and_preserve_state() {
                 "LPT fixture exchanges records"
             );
 
+            if partitions == 2 {
+                // Untimed k = 2 LPT totals at 37e83567, on one and two devices.
+                assert_eq!(off.totals.rounds, 36);
+                assert_eq!(off.totals.events, 278);
+                assert_eq!(off.totals.cross_records, 52);
+                assert_eq!(off.totals.capacity_restarts, 0);
+                assert_eq!(off.totals.seeded_events, [1, 2]);
+                assert_eq!(off.totals.relaunches, 0);
+            }
             config.timing = true;
             let mut on = run_partitioned(&image, None, &config, mode).expect("timed CUDA runs");
             assert_eq!(on.result.fingerprint(&image).unwrap(), fingerprint);
@@ -297,6 +307,7 @@ fn device_partitions_resume_a_checkpoint() {
             policy: MAPS[1],
             hint: None,
             round_records: false,
+            timing: false,
             cross_channel_capacity: None,
         };
         let checkpoint = run_partitioned(&image, Some(half), &config, ObservationMode::Summary)
@@ -470,6 +481,7 @@ fn device_partitions_report_a_single_devices_error() {
                     policy: MAPS[1],
                     hint: None,
                     round_records: false,
+                    timing: false,
                     cross_channel_capacity: None,
                 };
                 let error = run_partitioned(&image, None, &config, mode)
@@ -631,6 +643,7 @@ fn a_device_round_limit_reports_the_single_devices_error() {
                 policy: MAPS[0],
                 hint: None,
                 round_records: false,
+                timing: false,
                 cross_channel_capacity: None,
             };
             let partitioned = run_partitioned(&image, None, &config, ObservationMode::Summary);
