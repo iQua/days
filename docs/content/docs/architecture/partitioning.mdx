@@ -1,0 +1,126 @@
+---
+title: Partitioned Execution
+description: How Days AGO splits one simulation across CPU pools and CUDA devices and exchanges cross-partition events as frames, with byte-identical results.
+---
+
+**Scope: Days AGO.** A partitioned run splits one simulation image into `k` partitions. Each partition owns whole LPs and runs on its own CPU worker pool or CUDA plan. The partitions run the same safe-horizon rounds as a single backend, and between rounds they exchange the events that cross from one partition to another. The complete state of a partitioned run is byte-identical to the Scalar oracle's for every `k`, map, and mix of partition kinds.
+
+Partitioned execution is a library interface: `days_executor::partition::run_partitioned`. The `days` CLI and scenario files have no partition option yet. The CLI's `--static-partition` flag is a different setting: it chooses how one CPU backend assigns LPs to its own workers.
+
+## When to partition
+
+A single GB10 holds a full 2,048-GPU MoE training iteration at `k = 1`, so partitioning is not needed to fit the models Days AGO targets today on one device. It exists for runs that span several devices or hosts, and for mixed CPU and GPU runs. At `k = 1`, `run_partitioned` calls the single CPU or CUDA backend directly: no map, frame, or exchange code runs, and the result is that backend's own.
+
+## The partition map
+
+A map gives every LP exactly one owner partition. The map is a deterministic function of the image, the partition count, the policy, and an optional hint, computed once per run. A map holds only ids, never simulated state, so no map can change a result; it changes only how much traffic crosses between partitions.
+
+| policy | assignment |
+|---|---|
+| `RailAligned` | Whole leaf switches. Hosts are grouped by the switch their egress link feeds, and whole groups go to partitions in contiguous runs balanced by host count. A switch port goes with the switch it feeds when that switch is on a lower tier, otherwise with its own switch. |
+| `Lpt` | Longest-processing-time assignment by image-only offered load along flow routes: the CPU backend's `RouteLoad` worker policy, applied to partitions. |
+
+A `PartitionHint` pins a named set of LPs to one partition, for example the deep LPs a profile run assigns to a CPU partition. Every partition must own at least one LP.
+
+How much a map cuts depends on the workload. On the 1,024-GPU Qwen3-like MoE flagship (EP32, TP2) at `k = 2`, the LPT map carries about 9,800 cross-partition records per round in its 1 ms measurement window, and the rail-aligned map carries none in the same window.
+
+## Rounds and the exchange
+
+Every partition runs the round protocol of the single backends:
+
+```text
+[frontier, frontier + minimum_channel_lookahead)
+```
+
+After round `r`, every partition runner sends one round message to every other runner. The message carries the runner's status, its least pending or sent time, and the frame addressed to that runner. Every runner then holds the same `k` messages, so each computes the same next frontier with no coordinator. Exchange 0 carries the initial minima, and exchange `r + 1` follows round `r`.
+
+That the least of the runners' minima is the frontier after a complete exchange is ruling R11(a), proved as `minimumLPFrontier_after_completeCanonicalExchange` in `lean/DaysExecutor/PartitionFrontier.lean`.
+
+Runners are actors. A partition's state belongs to its runner, and only round messages cross between runners: there are no locks and no shared mutable state.
+
+### Frames
+
+A frame is the batch of one round's events from one partition to one other partition. A frame is a flat run of `u64` words, the same on every transport and for every partition kind:
+
+```text
+header (8 words): [FRAME_VERSION, round, source partition, target partition,
+                   segment count, record count, min time (NO_TIME when empty), 0]
+segment:          [channel, b], then b channel records of 11 words each
+```
+
+- Segments ascend by channel id, and a segment holds at least one record.
+- A segment's records are its channel's emissions of the round in emission order. That order is strictly increasing by event key, because a channel has one producer LP and keys are monotone per producer.
+- `min time` is the least record time, and it feeds the next horizon.
+- A frame's identity is the FNV-1a-64 of its little-endian bytes. The partition tests compare these identities across kinds and transports.
+
+A channel record is the 11-word record a device keeps in a channel ring:
+
+```text
+[time, phase, origin node, origin seq, payload (= packet id), flow, size,
+ kind word (packet-kind code | ECN flag << 63), meta0, meta1, meta2]
+```
+
+The target LP and the event kind are implicit: the channel names the target, and a channel carries only `RemoteArrival` events. One codec therefore serves every producer and consumer of either kind.
+
+## Partition kinds
+
+`PartitionedConfig.kinds` lists one `PartitionKind` per partition, and its length is `k`.
+
+**CPU.** A CPU partition is the static CPU worker pool restricted to the partition's LPs. Its runner is the pool's coordinator, and it also owns every foreign LP. A worker's envelope for another partition's LP therefore reaches the runner as an ordinary owner batch, an export. The round's imports reach the workers as ordinary owner batches from the runner. The worker loop is the single backend's, unchanged.
+
+**CUDA.** A device partition is a plan of the partitioned CUDA module that holds one partition's LPs, driven one round per graph launch with the horizon every runner computed.
+- Each round, the runner:
+  1. writes the frontier and horizon into the plan's control words;
+  2. stages the frames received after the previous round in the plan's import region;
+  3. launches the round graph;
+  4. reads back the partition's least pending time and frame lengths;
+  5. copies the frames out and sends them.
+- One runner drives every partition placed on its device, so two partitions on one GPU are two plans launched alternately by one thread.
+- The export and import kernels live in a separate module that only `k > 1` loads. The `k = 1` kernels compile to the same SASS as before partitioning existed.
+
+A run may mix kinds: CPU and CUDA partitions together, several partitions on one GPU, or partitions on several GPUs.
+
+## Capacity faults and retries
+
+Device plans use bounded arenas. A partition whose round exceeds an arena reports a capacity fault in that round's message, so every runner sees the same set of faults at the same exchange and aborts the attempt there. The run then restarts every partition from the window start with the faulted floors raised (ruling R4(a)).
+
+All device partitions of a run share one capacity-retry state, the same state a single device's attempts share. Its floors are keyed by global ids, so a fault raises the same floor in every partition. A run therefore retries exactly the faults its single-device run would. Every observed overflow grows in the same retry.
+
+On a GB10, whose CPU and GPU share one memory, admission is cumulative under managed provisioning. Each plan a device runner admits is counted against the device's fixed limit before the next plan is sized. The 1,024-GPU flagship fits at `k = 2` on one GB10 with no capacity restart.
+
+## Results and fingerprints
+
+At `k > 1`, the result is sliced. Each partition returns a `RunResultSlice` of its own LPs. A slice keeps the state slots it filled, the event keys of its departures and arrivals, and its resident packets, so that the canonical concatenation of the slices equals the whole run's `RunResult`.
+
+- `PartitionedResult::into_run_result` builds that concatenation.
+- `PartitionedResult::fingerprint` streams the pretty `Debug` text of the concatenation into FNV-1a-64 without assembling it. The text is byte-equal to `format!("{result:#?}")` of the whole result, so a sliced fingerprint compares directly with a Scalar, CPU, Metal, or CUDA fingerprint.
+
+A checkpoint taken from a partitioned run's concatenated result resumes at any `k`. The partition tests resume a `k = 2` checkpoint at `k = 1` and `k = 3`, and resume windows of b4, M2s and the htsim twins from CPU checkpoints at `k = 1`, 2 and 3 under every map. Each result equals Scalar's, and the round and event counts equal the `k = 1` run's.
+
+## Using the interface
+
+```rust
+use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
+use days_executor::{CpuConfig, ObservationMode};
+
+// Two CPU partitions of eight workers each, split by whole leaf switches.
+let cpu = CpuConfig { workers: 8, ..CpuConfig::default() };
+let config = PartitionedConfig::cpu(2, PartitionPolicy::RailAligned, cpu);
+let run = run_partitioned(&image, Some(horizon_ns), &config, ObservationMode::Summary)?;
+
+let (fnv, bytes) = run.result.fingerprint(&image)?;
+println!(
+    "rounds={} events={} cross_records={} fnv={fnv:016x} bytes={bytes}",
+    run.totals.rounds, run.totals.events, run.totals.cross_records,
+);
+```
+
+- **CUDA partitions:** set `kinds` to `PartitionKind::Cuda { config }` entries. Every CUDA entry's `config` must be equal apart from `device_index`.
+- **Per-round records:** `round_records: true` keeps one `PartitionedRound` per round, with its frontier, horizon, event count and frames. Tests and probes use it.
+- **Totals:** `PartitionedTotals` reports rounds, events, cross-partition records (`cross_records`), capacity restarts, relaunches, and the image events each partition seeded.
+
+## Where to read more
+
+- **Design:** `days-gpu/evidence/P17/partition/design.md`.
+- **Code:** `executor/src/partition/` (map, protocol, frame, codec, slices), `executor/src/cpu/partitioned.rs`, `executor/src/cuda/partitioned.rs`.
+- **Tests:** `tests/p18_partition_*.rs`.

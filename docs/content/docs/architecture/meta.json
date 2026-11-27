@@ -6,12 +6,14 @@
     "simulation-engine",
     "executor-scope",
     "topology-build",
-    "time-concurrency"
+    "time-concurrency",
+    "partitioning"
   ],
   "overview": "Overview",
   "simulation-engine": "Simulation Engine",
   "executor-scope": "Exact Executor",
   "topology-build": "Topology Build Pipeline",
   "code-tour": "Code Tour",
-  "time-concurrency": "Time & Concurrency"
+  "time-concurrency": "Time & Concurrency",
+  "partitioning": "Partitioned Execution"
 }
