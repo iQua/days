@@ -132,6 +132,7 @@ fn k1_is_todays_cpu_run_at_todays_cost() {
         "PeerLinks",
         "run_cpu_partition",
         "validate_partition_config",
+        "config.timing",
     ] {
         assert!(
             !branch.contains(absent),
@@ -145,7 +146,8 @@ fn k1_is_todays_cpu_run_at_todays_cost() {
         spin_before_park: 0,
         ..CpuConfig::default()
     };
-    let config = PartitionedConfig::cpu(1, PartitionPolicy::Lpt, cpu);
+    let mut config = PartitionedConfig::cpu(1, PartitionPolicy::Lpt, cpu);
+    config.timing = true;
     let measure = |run: &dyn Fn()| {
         let (allocations_before, instructions_before) = (allocations(), instructions());
         run();
@@ -159,8 +161,9 @@ fn k1_is_todays_cpu_run_at_todays_cost() {
             .expect("the CPU run succeeds");
     };
     let partitioned = || {
-        run_partitioned(&image, None, &config, ObservationMode::Summary)
+        let run = run_partitioned(&image, None, &config, ObservationMode::Summary)
             .expect("the k = 1 run succeeds");
+        assert_eq!(run.totals.partition_clocks.capacity(), 0);
     };
     direct();
     partitioned();

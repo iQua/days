@@ -46,6 +46,7 @@ fn k1_on_a_device_is_todays_cuda_run() {
         "PeerLinks",
         "run_device_partitions",
         "DeviceRetry",
+        "config.timing",
     ] {
         assert!(!k1.contains(absent), "the k = 1 branch reaches {absent}");
     }
@@ -77,6 +78,7 @@ fn k1_on_a_device_is_todays_cuda_run() {
             policy: PartitionPolicy::Lpt,
             hint: None,
             round_records: false,
+            timing: true,
             cross_channel_capacity: None,
         },
         ObservationMode::Summary,
@@ -94,6 +96,7 @@ fn k1_on_a_device_is_todays_cuda_run() {
     );
     assert_eq!(partitioned.totals.rounds, direct.rounds);
     assert_eq!(partitioned.totals.events, u128::from(direct.transitions));
+    assert_eq!(partitioned.totals.partition_clocks.capacity(), 0);
     let PartitionedResult::Whole(result) = partitioned.result else {
         panic!("k = 1 is whole");
     };

@@ -17,7 +17,8 @@ use std::path::Path;
 
 use days::scenario::compile_config;
 use days_executor::partition::{
-    PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedRun, run_partitioned,
+    PartitionKind, PartitionPolicy, PartitionedConfig, PartitionedResult, PartitionedRun,
+    run_partitioned,
 };
 use days_executor::{
     CpuConfig, CudaConfig, ObservationMode, RunResult, SimulationImage, cuda_device_count,
@@ -99,6 +100,60 @@ fn result(image: &SimulationImage, run: &PartitionedRun) -> RunResult {
         .clone()
         .into_run_result(image)
         .expect("slices concatenate")
+}
+
+#[test]
+fn cuda_partition_clocks_are_opt_in_and_preserve_state() {
+    let image = lower("configs/leanguard/pfc_switch.toml");
+    let mode = ObservationMode::Summary;
+    let scalar = run_scalar_with_observations(&image, None, mode).expect("Scalar runs");
+    let fingerprint = PartitionedResult::Whole(Box::new(scalar))
+        .fingerprint(&image)
+        .unwrap();
+    let devices = cuda_device_count().expect("CUDA devices");
+    assert!(devices > 0);
+    for partitions in [2, 3] {
+        for devices in 1..=devices.min(2) {
+            let mut config = PartitionedConfig {
+                kinds: (0..partitions)
+                    .map(|partition| gpu(partition % devices))
+                    .collect(),
+                policy: PartitionPolicy::Lpt,
+                hint: None,
+                round_records: false,
+                timing: false,
+                cross_channel_capacity: None,
+            };
+            let off = run_partitioned(&image, None, &config, mode).expect("untimed CUDA runs");
+            assert_eq!(off.totals.partition_clocks.capacity(), 0);
+            assert_eq!(off.result.fingerprint(&image).unwrap(), fingerprint);
+            assert!(
+                off.totals.cross_records > 0,
+                "LPT fixture exchanges records"
+            );
+
+            config.timing = true;
+            let mut on = run_partitioned(&image, None, &config, mode).expect("timed CUDA runs");
+            assert_eq!(on.result.fingerprint(&image).unwrap(), fingerprint);
+            let clocks = std::mem::take(&mut on.totals.partition_clocks);
+            assert_eq!(off.totals, on.totals);
+            assert_eq!(clocks.len(), partitions);
+            for (device, first) in clocks[..devices].iter().enumerate() {
+                let mut runner_host_ns = 0;
+                for clock in clocks.iter().skip(device).step_by(devices) {
+                    assert!(clock.loop_wall_ns > 0);
+                    assert_eq!(clock.loop_wall_ns, first.loop_wall_ns);
+                    assert!(clock.graph_device_ns.unwrap() > 0);
+                    assert!(clock.exchange_host_ns > 0);
+                    let frame_copy_ns = clock.frame_copy_ns.unwrap();
+                    assert!(frame_copy_ns > 0);
+                    runner_host_ns +=
+                        clock.exchange_host_ns + clock.exchange_wait_ns + frame_copy_ns;
+                }
+                assert!(runner_host_ns <= first.loop_wall_ns);
+            }
+        }
+    }
 }
 
 /// The device kinds of `k` partitions to check: GPU+CPU both ways, GPU+GPU on one device, and,
