@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
 
 use crate::SimulationImage;
 use crate::cpu::partitioned::{
@@ -126,6 +127,8 @@ pub struct PartitionedConfig {
     pub hint: Option<PartitionHint>,
     /// Keep one `PartitionedRound` per round (tests and probes); otherwise totals only.
     pub round_records: bool,
+    /// Measure the round loop and the host frame exchange when there is more than one partition.
+    pub timing: bool,
     /// Test-only: the records one cross-partition channel may carry in one round's frame, like a
     /// device shadow ring's capacity. Exceeding it is a capacity fault that restarts every
     /// partition from the window start with that channel's floor raised (ruling R4(a)).
@@ -141,6 +144,7 @@ impl PartitionedConfig {
             policy,
             hint: None,
             round_records: false,
+            timing: false,
             cross_channel_capacity: None,
         }
     }
@@ -194,6 +198,39 @@ pub struct PartitionedTotals {
     /// Device rounds launched again because a launch left an LP unfinished (its transitions per
     /// launch are bounded), over every device partition.
     pub relaunches: u64,
+    /// Clocks for the successful attempt, ascending by partition. Empty if timing is off or
+    /// there is only one partition.
+    pub partition_clocks: Vec<PartitionClock>,
+}
+
+/// Elapsed nanoseconds during the partitioned round loop.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PartitionClock {
+    /// One wall interval in `Runner::drive` or `DeviceRunner::drive`, from the start of the
+    /// first round through the last round's exchange. Every partition on one CUDA runner shares
+    /// that runner-wide value. Excludes setup, upload, capture, CUDA's terminal import, state
+    /// readback and fingerprinting. Zero if the attempt runs no rounds.
+    pub loop_wall_ns: u64,
+    /// Same-stream CUDA event time around each `DeviceRunner::launch_round` graph launch,
+    /// including relaunches and the import, start and export kernels inside the graph.
+    /// `None` on CPU.
+    pub graph_device_ns: Option<u64>,
+    /// Host wall time for `DeviceRunner::arm`'s import-table and frame-record `write_words`
+    /// calls and `DeviceRunner::complete`'s outbound frame `screen_plane_words` calls. The latter
+    /// include their existing synchronization. Excludes control copies and the terminal import.
+    /// `None` on CPU.
+    pub frame_copy_ns: Option<u64>,
+    /// CPU wall time in `Runner::drive` from `collect_exports` through frame construction,
+    /// `exchange` and `import`. CUDA wall time in `DeviceRunner::arm` frame preparation,
+    /// `DeviceRunner::complete` frame decoding and `DeviceRunner::exchange` frame handling.
+    /// Excludes frame copies and peer waits.
+    pub exchange_host_ns: u64,
+    /// Wall time in `PeerLinks::receive`'s blocking receive calls after an empty inbox check.
+    pub exchange_wait_ns: u64,
+}
+
+pub(crate) fn elapsed_ns(started: Instant) -> u64 {
+    started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
 /// A partitioned run's output.
@@ -272,6 +309,7 @@ pub fn run_partitioned(
                         capacity_restarts: 0,
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: 0,
+                        partition_clocks: Vec::new(),
                     },
                     rounds: Vec::new(),
                     cpu_totals: Some(run.totals),
@@ -296,6 +334,7 @@ pub fn run_partitioned(
                         capacity_restarts: run.capacity_retry_trace.len() as u64,
                         seeded_events: vec![image.initial_events.len() as u64],
                         relaunches: run.continuation_relaunches,
+                        partition_clocks: Vec::new(),
                     },
                     result: PartitionedResult::Whole(Box::new(run.result)),
                     rounds: Vec::new(),
@@ -389,11 +428,12 @@ pub fn run_partitioned(
                 }
                 capacity_restarts += 1;
             }
-            Attempt::Done(outcomes) => {
+            Attempt::Done(outcomes, partition_clocks) => {
                 return finish(
                     image,
                     map,
                     outcomes,
+                    partition_clocks,
                     capacity_restarts,
                     config,
                     #[cfg(feature = "cuda")]
@@ -421,7 +461,7 @@ struct Shared<'run> {
 
 enum Attempt {
     /// Every partition's outcome, ascending by partition.
-    Done(Vec<PartitionOutcome>),
+    Done(Vec<PartitionOutcome>, Vec<PartitionClock>),
     Capacity {
         faults: Vec<CapacityFault>,
         /// The device retry state the attempt planned with (its floors record each planned
@@ -434,9 +474,15 @@ enum Attempt {
 /// What one runner thread returns.
 enum Ended {
     Done(Vec<PartitionOutcome>),
+    TimedDone(Box<TimedOutcomes>),
     Capacity(Vec<CapacityFault>),
     #[cfg(feature = "cuda")]
     DeviceCapacity(Vec<CapacityFault>, Box<DeviceRetry>),
+}
+
+struct TimedOutcomes {
+    outcomes: Vec<PartitionOutcome>,
+    clocks: Vec<(usize, PartitionClock)>,
 }
 
 /// One attempt: every runner from the window start. CPU partitions get one runner each; the
@@ -502,6 +548,7 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
     .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
 
     let mut done = Vec::new();
+    let mut clocks = Vec::new();
     let mut capacity = None;
     #[cfg(feature = "cuda")]
     let mut planned = None;
@@ -511,6 +558,10 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
     for end in ends {
         match end.map_err(|_| ExecutionError::WorkerChannelDisconnected)? {
             Ok(Ended::Done(outcomes)) => done.extend(outcomes),
+            Ok(Ended::TimedDone(timed)) => {
+                done.extend(timed.outcomes);
+                clocks.extend(timed.clocks);
+            }
             Ok(Ended::Capacity(faults)) => capacity = Some(faults),
             #[cfg(feature = "cuda")]
             Ok(Ended::DeviceCapacity(faults, retry)) => {
@@ -549,7 +600,11 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
     if done.len() != shared.map.partitions() {
         return Err(ExecutionError::WorkerChannelDisconnected.into());
     }
-    Ok(Attempt::Done(done))
+    clocks.sort_unstable_by_key(|&(partition, _)| partition);
+    Ok(Attempt::Done(
+        done,
+        clocks.into_iter().map(|(_, clock)| clock).collect(),
+    ))
 }
 
 /// Runs one runner: a CPU partition, or every partition of one device.
@@ -568,11 +623,18 @@ fn run_one(
                 run_end: shared.run_end,
                 minimum_lookahead_ns: shared.minimum_lookahead_ns,
                 round_records: shared.config.round_records,
+                timing: shared.config.timing,
                 cross_channel_capacity: shared.config.cross_channel_capacity,
                 capacity_floors: shared.floors,
             };
             match run_cpu_partition(&task, &mut links[0]) {
-                Ok(RunnerEnd::Done(outcome)) => Ok(Ended::Done(vec![*outcome])),
+                Ok(RunnerEnd::Done(outcome, None)) => Ok(Ended::Done(vec![*outcome])),
+                Ok(RunnerEnd::Done(outcome, Some(clock))) => {
+                    Ok(Ended::TimedDone(Box::new(TimedOutcomes {
+                        outcomes: vec![*outcome],
+                        clocks: vec![(partitions[0], clock)],
+                    })))
+                }
                 Ok(RunnerEnd::Capacity(faults)) => Ok(Ended::Capacity(faults)),
                 Err(error) => Err(vec![(partitions[0], error)]),
             }
@@ -589,13 +651,22 @@ fn run_one(
                 run_end: shared.run_end,
                 minimum_lookahead_ns: shared.minimum_lookahead_ns,
                 round_records: shared.config.round_records,
+                timing: shared.config.timing,
                 retry: shared
                     .device_retry
                     .expect("a device partition has a retry state")
                     .clone(),
             };
             match run_device_partitions(task, links) {
-                Ok(DeviceEnd::Done(outcomes)) => Ok(Ended::Done(outcomes)),
+                Ok(DeviceEnd::Done(outcomes, clocks)) if clocks.is_empty() => {
+                    Ok(Ended::Done(outcomes))
+                }
+                Ok(DeviceEnd::Done(outcomes, clocks)) => {
+                    Ok(Ended::TimedDone(Box::new(TimedOutcomes {
+                        outcomes,
+                        clocks,
+                    })))
+                }
                 Ok(DeviceEnd::Capacity(faults, retry)) => Ok(Ended::DeviceCapacity(faults, retry)),
                 Err(errors) => Err(errors),
             }
@@ -628,6 +699,7 @@ fn finish(
     image: &SimulationImage,
     map: PartitionMap,
     outcomes: Vec<PartitionOutcome>,
+    partition_clocks: Vec<PartitionClock>,
     capacity_restarts: u64,
     config: &PartitionedConfig,
     #[cfg(feature = "cuda")] device_retry: Option<DeviceRetry>,
@@ -684,6 +756,7 @@ fn finish(
         capacity_restarts,
         seeded_events,
         relaunches: outcomes.iter().map(|outcome| outcome.relaunches).sum(),
+        partition_clocks,
     };
     // A run with any device partition has no diagnostic planes (devices produce none, design §6),
     // so no partial certificate can pass as complete.

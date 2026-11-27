@@ -24,12 +24,16 @@
 //! floor for every partition, and a run whose single device would retry a fault restarts every
 //! partition with the same floor (ruling R4(a)).
 
+use cudarc::driver::CudaEvent;
+
 use super::*;
 use crate::partition::frame::Frame;
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
 use crate::partition::run::{PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError};
 use crate::partition::slice::RunResultSlice;
-use crate::partition::{CHANNEL_RECORD_WORDS, FRAME_HEADER_WORDS, FrameRecord, PartitionMap};
+use crate::partition::{
+    CHANNEL_RECORD_WORDS, FRAME_HEADER_WORDS, FrameRecord, PartitionClock, PartitionMap,
+};
 use crate::scalar::ExecutionError;
 
 // The partitioned module's control words (`cuda_kernels.cu`).
@@ -235,13 +239,14 @@ pub(crate) struct DeviceTask<'task> {
     pub(crate) run_end: u128,
     pub(crate) minimum_lookahead_ns: Option<u64>,
     pub(crate) round_records: bool,
+    pub(crate) timing: bool,
     /// The run's retry state, cloned for this attempt.
     pub(crate) retry: DeviceRetry,
 }
 
 pub(crate) enum DeviceEnd {
-    /// The device's partitions' outcomes, ascending.
-    Done(Vec<PartitionOutcome>),
+    /// The device's outcomes and opt-in clocks, each ascending by partition.
+    Done(Vec<PartitionOutcome>, Vec<(usize, PartitionClock)>),
     /// Every partition's capacity faults of the aborted attempt, and the retry state the
     /// attempt planned with.
     Capacity(Vec<CapacityFault>, Box<DeviceRetry>),
@@ -396,6 +401,35 @@ struct DevicePartition {
     owned_switches: Vec<bool>,
 }
 
+/// Only timed attempts allocate this side table. Timestamps stay paired with their partition
+/// until the round loop has completed.
+#[derive(Default)]
+struct DeviceClock {
+    clock: PartitionClock,
+    frame_copy_ns: u64,
+    graph_events: Vec<(CudaEvent, CudaEvent)>,
+}
+
+impl DeviceClock {
+    fn finish(self) -> Result<PartitionClock, CudaError> {
+        let mut graph_device_ns = 0_u64;
+        // As at k = 1, elapsed_ms synchronizes both events. The existing control readbacks
+        // already completed them, and we make these calls only after the round loop.
+        for (start, end) in self.graph_events {
+            let elapsed_ms = start
+                .elapsed_ms(&end)
+                .map_err(|error| driver_error("partition graph elapsed time", error))?;
+            graph_device_ns =
+                graph_device_ns.saturating_add((f64::from(elapsed_ms) * 1_000_000.0) as u64);
+        }
+        Ok(PartitionClock {
+            graph_device_ns: Some(graph_device_ns),
+            frame_copy_ns: Some(self.frame_copy_ns),
+            ..self.clock
+        })
+    }
+}
+
 /// Runs the device's partitions to the end, an abort, or a failure. A failure is reported with
 /// the partition it ranks as (the device's least errored LP's).
 pub(crate) fn run_device_partitions(
@@ -446,7 +480,14 @@ pub(crate) fn run_device_partitions(
         module,
         exchange: 0,
     };
-    match runner.drive(&mut partitions, links) {
+    let mut timing = if task.timing {
+        (0..partitions.len())
+            .map(|_| DeviceClock::default())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    match runner.drive(&mut partitions, links, &mut timing) {
         Ok(Driven::Done) => {}
         Ok(Driven::Capacity(faults)) => {
             return Ok(DeviceEnd::Capacity(faults, Box::new(retry)));
@@ -460,6 +501,13 @@ pub(crate) fn run_device_partitions(
             rank,
         }) => return Err(fail_all(links, exchange, error, rank)),
     }
+    let mut clocks = Vec::with_capacity(timing.len());
+    for (&partition, timing) in task.partitions.iter().zip(timing) {
+        let clock = timing
+            .finish()
+            .map_err(|error| vec![(partition, RunnerError::own(u64::MAX, error.into()))])?;
+        clocks.push((partition, clock));
+    }
     let mut outcomes = Vec::with_capacity(partitions.len());
     for partition in partitions {
         let me = partition.partition;
@@ -471,7 +519,7 @@ pub(crate) fn run_device_partitions(
             }
         }
     }
-    Ok(DeviceEnd::Done(outcomes))
+    Ok(DeviceEnd::Done(outcomes, clocks))
 }
 
 /// The bytes one more partition plan may place on its device (P18 stage 2b, GB10 fix):
@@ -754,6 +802,33 @@ impl DeviceRunner<'_, '_> {
         }
     }
 
+    fn launch_round(
+        &self,
+        partition: &DevicePartition,
+        timing: Option<&mut DeviceClock>,
+        context: &str,
+    ) -> Result<(), Failure> {
+        let record = || {
+            self.direct
+                .stream
+                .record_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT))
+                .map_err(|error| self.own(driver_error("partition graph event", error), u64::MAX))
+        };
+        let start = if timing.is_some() {
+            Some(record()?)
+        } else {
+            None
+        };
+        partition
+            .graph
+            .launch()
+            .map_err(|error| self.own(driver_error(context, error), u64::MAX))?;
+        if let (Some(timing), Some(start)) = (timing, start) {
+            timing.graph_events.push((start, record()?));
+        }
+        Ok(())
+    }
+
     /// Sends every partition's report, then receives every partition's exchange. Every partition
     /// must see the same frontier.
     fn exchange(
@@ -761,20 +836,41 @@ impl DeviceRunner<'_, '_> {
         partitions: &mut [DevicePartition],
         links: &mut [PeerLinks],
         reports: Vec<Reported>,
+        timing: &mut [DeviceClock],
     ) -> Result<Result<Option<u64>, Vec<CapacityFault>>, Failure> {
         let exchange = self.exchange;
         self.exchange += 1;
         let mut statuses = Vec::with_capacity(reports.len());
-        for (link, report) in links.iter().zip(reports) {
+        for (index, (link, report)) in links.iter().zip(reports).enumerate() {
+            let clock = timing.get_mut(index).map(|timing| &mut timing.clock);
+            let started = clock.as_ref().map(|_| Instant::now());
             link.send(exchange, &report.status, report.minimum_ns, report.frames);
             statuses.push((report.status, report.minimum_ns));
+            if let (Some(clock), Some(started)) = (clock, started) {
+                clock.exchange_host_ns += duration_ns(started.elapsed());
+            }
         }
         let mut frontier = None;
         let mut faults = None;
-        for ((link, partition), (status, minimum_ns)) in
-            links.iter_mut().zip(partitions.iter_mut()).zip(statuses)
+        for (index, ((link, partition), (status, minimum_ns))) in links
+            .iter_mut()
+            .zip(partitions.iter_mut())
+            .zip(statuses)
+            .enumerate()
         {
-            match link.receive(exchange, status, minimum_ns) {
+            let mut clock = timing.get_mut(index).map(|timing| &mut timing.clock);
+            let started = clock
+                .as_ref()
+                .map(|clock| (Instant::now(), clock.exchange_wait_ns));
+            let received = link.receive(
+                exchange,
+                status,
+                minimum_ns,
+                clock
+                    .as_deref_mut()
+                    .map(|clock| &mut clock.exchange_wait_ns),
+            );
+            match received {
                 Ok(Exchanged::Continue {
                     frontier_ns,
                     frames,
@@ -802,6 +898,10 @@ impl DeviceRunner<'_, '_> {
                     });
                 }
             }
+            if let (Some(clock), Some((started, prior_wait_ns))) = (clock, started) {
+                let wait_ns = clock.exchange_wait_ns - prior_wait_ns;
+                clock.exchange_host_ns += duration_ns(started.elapsed()).saturating_sub(wait_ns);
+            }
         }
         if let Some(faults) = faults {
             return Ok(Err(faults));
@@ -813,7 +913,17 @@ impl DeviceRunner<'_, '_> {
         &mut self,
         partitions: &mut [DevicePartition],
         links: &mut [PeerLinks],
+        timing: &mut [DeviceClock],
     ) -> Result<Driven, Failure> {
+        if !timing.is_empty() {
+            // Graph upload is queued on the runner's stream. Finish setup before the clock.
+            self.direct.stream.synchronize().map_err(|error| {
+                self.own(
+                    driver_error("partition timing setup synchronization", error),
+                    u64::MAX,
+                )
+            })?;
+        }
         // The setup exchange: each partition's least seeded time (its streams start empty).
         let reports = partitions
             .iter()
@@ -832,12 +942,15 @@ impl DeviceRunner<'_, '_> {
                 frames: Vec::new(),
             })
             .collect();
-        let mut frontier = match self.exchange(partitions, links, reports)? {
+        let mut frontier = match self.exchange(partitions, links, reports, &mut [])? {
             Ok(frontier) => frontier,
             Err(_) => {
                 return Err(self.own(ExecutionError::WorkerChannelDisconnected, u64::MAX));
             }
         };
+        let wall_started = (!timing.is_empty()
+            && frontier.is_some_and(|frontier| u128::from(frontier) < self.task.run_end))
+        .then(Instant::now);
         let mut round = 0_u64;
         while let Some(frontier_ns) = frontier {
             if u128::from(frontier_ns) >= self.task.run_end {
@@ -850,16 +963,21 @@ impl DeviceRunner<'_, '_> {
                     (u128::from(frontier_ns) + u128::from(delay)).min(1_u128 << 64)
                 });
             let horizon = self.task.run_end.min(lookahead_end);
-            for partition in partitions.iter_mut() {
-                self.arm(partition, frontier_ns, horizon)?;
-                partition.graph.launch().map_err(|error| {
-                    self.own(driver_error("partition round launch", error), u64::MAX)
-                })?;
+            for (index, partition) in partitions.iter_mut().enumerate() {
+                let mut clock = timing.get_mut(index);
+                self.arm(partition, frontier_ns, horizon, clock.as_deref_mut())?;
+                self.launch_round(partition, clock, "partition round launch")?;
             }
             let mut reports = Vec::with_capacity(partitions.len());
             let mut failures = Vec::new();
-            for partition in partitions.iter_mut() {
-                match self.complete(partition, round, frontier_ns, horizon) {
+            for (index, partition) in partitions.iter_mut().enumerate() {
+                match self.complete(
+                    partition,
+                    round,
+                    frontier_ns,
+                    horizon,
+                    timing.get_mut(index),
+                ) {
                     Ok(report) => reports.push(report),
                     Err(failure) => failures.push(failure),
                 }
@@ -867,11 +985,17 @@ impl DeviceRunner<'_, '_> {
             if let Some(failure) = least_failure(failures) {
                 return Err(failure);
             }
-            match self.exchange(partitions, links, reports)? {
+            match self.exchange(partitions, links, reports, timing)? {
                 Ok(next) => frontier = next,
                 Err(faults) => return Ok(Driven::Capacity(faults)),
             }
             round += 1;
+        }
+        if let Some(started) = wall_started {
+            let loop_wall_ns = duration_ns(started.elapsed());
+            for timing in timing {
+                timing.clock.loop_wall_ns = loop_wall_ns;
+            }
         }
         // The last round's frames are imported before readback (design §2.4).
         let mut faults = Vec::new();
@@ -882,7 +1006,7 @@ impl DeviceRunner<'_, '_> {
             let frontier_ns = partition.control[CONTROL_FRONTIER];
             let horizon = u128::from(partition.control[CONTROL_HORIZON_LO])
                 | (u128::from(partition.control[CONTROL_HORIZON_HI]) << 64);
-            self.arm(partition, frontier_ns, horizon)?;
+            self.arm(partition, frontier_ns, horizon, None)?;
             let single = LaunchConfig {
                 grid_dim: (1, 1, 1),
                 block_dim: (LANES as u32, 1, 1),
@@ -914,12 +1038,14 @@ impl DeviceRunner<'_, '_> {
         partition: &mut DevicePartition,
         frontier_ns: u64,
         horizon: u128,
+        mut timing: Option<&mut DeviceClock>,
     ) -> Result<(), Failure> {
         let control = &mut partition.control;
         control[CONTROL_FRONTIER] = frontier_ns;
         control[CONTROL_HORIZON_LO] = horizon as u64;
         control[CONTROL_HORIZON_HI] = (horizon >> 64) as u64;
         control[C_PART_ARMED] = 1;
+        let frame_started = timing.as_ref().map(|_| Instant::now());
         let layout = &partition.layout;
         let mut table = vec![0_u64; layout.slot_count * PP_IMPORT_SLOT_WORDS];
         let mut records = Vec::new();
@@ -949,12 +1075,20 @@ impl DeviceRunner<'_, '_> {
                 u64::MAX,
             ));
         }
+        if let (Some(timing), Some(started)) = (timing.as_deref_mut(), frame_started) {
+            timing.clock.exchange_host_ns += duration_ns(started.elapsed());
+        }
         let stream = &self.direct.stream;
         let planes = &partition.buffers.planes;
         write_words(stream, &planes[0], 0, &partition.control)
-            .and_then(|()| write_words(stream, &planes[29], layout.import_table_offset, &table))
+            .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
+        let copy_started = timing.as_ref().map(|_| Instant::now());
+        write_words(stream, &planes[29], layout.import_table_offset, &table)
             .and_then(|()| write_words(stream, &planes[29], layout.import_records_offset, &records))
             .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
+        if let (Some(timing), Some(started)) = (timing, copy_started) {
+            timing.frame_copy_ns += duration_ns(started.elapsed());
+        }
         // The staged words are copied before the launch that reads them returns: the stream is
         // synchronized when the round completes, and `table` and `records` live until then.
         stream.synchronize().map_err(|error| {
@@ -1026,13 +1160,11 @@ impl DeviceRunner<'_, '_> {
         round: u64,
         frontier_ns: u64,
         horizon: u128,
+        mut timing: Option<&mut DeviceClock>,
     ) -> Result<Reported, Failure> {
         let mut control = self.read_control(partition)?;
         while control[CONTROL_ERROR] == 0 && control[CONTROL_CONTINUATION] == 1 {
-            partition
-                .graph
-                .launch()
-                .map_err(|error| self.own(driver_error("partition relaunch", error), u64::MAX))?;
+            self.launch_round(partition, timing.as_deref_mut(), "partition relaunch")?;
             control = self.read_control(partition)?;
         }
         partition.control = control;
@@ -1069,18 +1201,25 @@ impl DeviceRunner<'_, '_> {
             (control[C_PART_LOCAL_VALID] != 0).then_some(control[C_PART_LOCAL_MIN]);
         let post_import_minimum_ns =
             (control[C_PART_IMPORT_VALID] != 0).then_some(control[C_PART_IMPORT_MIN]);
+        let frame_started = timing
+            .as_ref()
+            .map(|timing| (Instant::now(), timing.frame_copy_ns));
         let mut frames = (0..self.task.map.partitions())
             .map(|_| None)
             .collect::<Vec<Option<Frame>>>();
         let mut frame_records = Vec::with_capacity(partition.layout.exports.len());
         for (index, (target, offset)) in partition.layout.exports.iter().enumerate() {
             let length = control[C_PART_EXPORT_WORDS + index] as usize;
+            let copy_started = timing.as_ref().map(|_| Instant::now());
             let words = screen_plane_words(
                 &self.direct.stream,
                 partition.buffers.planes[29].slice(*offset..*offset + length),
                 "partition frame",
             )
             .map_err(|error| self.own(error, u64::MAX))?;
+            if let (Some(timing), Some(started)) = (timing.as_deref_mut(), copy_started) {
+                timing.frame_copy_ns += duration_ns(started.elapsed());
+            }
             let frame = Frame::parse(words).map_err(|error| self.own(error, u64::MAX))?;
             let header = frame.header();
             if header.round != round
@@ -1109,6 +1248,10 @@ impl DeviceRunner<'_, '_> {
                 },
             });
             frames[*target] = Some(frame);
+        }
+        if let (Some(timing), Some((started, prior_copy_ns))) = (timing, frame_started) {
+            let copy_ns = timing.frame_copy_ns - prior_copy_ns;
+            timing.clock.exchange_host_ns += duration_ns(started.elapsed()).saturating_sub(copy_ns);
         }
         if self.task.round_records {
             partition.records.push(PartitionRoundRecord {

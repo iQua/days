@@ -121,6 +121,7 @@ fn partitioned(
         policy,
         hint: None,
         round_records: true,
+        timing: false,
         cross_channel_capacity: None,
     };
     match run_partitioned(image, horizon, &config, ObservationMode::Summary) {

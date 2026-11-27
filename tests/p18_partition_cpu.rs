@@ -97,6 +97,49 @@ fn text_fingerprint(text: &str) -> (u64, u64) {
 }
 
 #[test]
+fn cpu_partition_clocks_are_opt_in_and_preserve_state() {
+    let image = lower("configs/leanguard/pfc_switch.toml");
+    let mode = ObservationMode::Summary;
+    let scalar = run_scalar_with_observations(&image, None, mode).expect("Scalar runs");
+    let fingerprint = text_fingerprint(&format!("{scalar:#?}"));
+
+    for partitions in [2, 3] {
+        let mut config = PartitionedConfig::cpu(partitions, PartitionPolicy::Lpt, cpu(1));
+        assert!(!config.timing);
+        let off = run(&image, None, &config, mode);
+        assert_eq!(off.totals.partition_clocks.capacity(), 0);
+        assert_eq!(off.result.fingerprint(&image).unwrap(), fingerprint);
+        assert!(
+            off.totals.cross_records > 0,
+            "LPT fixture exchanges records"
+        );
+        if partitions == 2 {
+            // Untimed k = 2 LPT totals at 37e83567.
+            assert_eq!(off.totals.rounds, 36);
+            assert_eq!(off.totals.events, 278);
+            assert_eq!(off.totals.cross_records, 52);
+            assert_eq!(off.totals.capacity_restarts, 0);
+            assert_eq!(off.totals.seeded_events, [1, 2]);
+            assert_eq!(off.totals.relaunches, 0);
+        }
+
+        config.timing = true;
+        let mut on = run(&image, None, &config, mode);
+        assert_eq!(on.result.fingerprint(&image).unwrap(), fingerprint);
+        let clocks = std::mem::take(&mut on.totals.partition_clocks);
+        assert_eq!(off.totals, on.totals);
+        assert_eq!(clocks.len(), partitions);
+        for clock in clocks {
+            assert!(clock.loop_wall_ns > 0);
+            assert!(clock.exchange_host_ns > 0);
+            assert!(clock.exchange_host_ns + clock.exchange_wait_ns <= clock.loop_wall_ns);
+            assert_eq!(clock.graph_device_ns, None);
+            assert_eq!(clock.frame_copy_ns, None);
+        }
+    }
+}
+
+#[test]
 fn cpu_partitions_equal_scalar_on_every_fixture_map_and_count() {
     for fixture in FIXTURES {
         let image = lower(fixture);

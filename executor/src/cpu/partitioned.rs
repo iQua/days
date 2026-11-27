@@ -12,14 +12,15 @@
 //! frames it received, and starts the next round at the frontier every runner computed alike.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use super::*;
 use crate::partition::codec::{decode_channel_record, encode_channel_record};
 use crate::partition::frame::{Frame, FrameBuilder};
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
-use crate::partition::run::{PartitionOutcome, PartitionRoundRecord, RunnerError};
+use crate::partition::run::{PartitionOutcome, PartitionRoundRecord, RunnerError, elapsed_ns};
 use crate::partition::slice::RunResultSlice;
-use crate::partition::{FrameRecord, PartitionMap};
+use crate::partition::{FrameRecord, PartitionClock, PartitionMap};
 
 /// What one CPU partition runs.
 pub(crate) struct CpuPartitionTask<'task> {
@@ -30,13 +31,14 @@ pub(crate) struct CpuPartitionTask<'task> {
     pub(crate) run_end: u128,
     pub(crate) minimum_lookahead_ns: Option<u64>,
     pub(crate) round_records: bool,
+    pub(crate) timing: bool,
     /// The records each cross channel may carry in one round (test-only), and raised floors.
     pub(crate) cross_channel_capacity: Option<u64>,
     pub(crate) capacity_floors: &'task BTreeMap<usize, u64>,
 }
 
 pub(crate) enum RunnerEnd {
-    Done(Box<PartitionOutcome>),
+    Done(Box<PartitionOutcome>, Option<PartitionClock>),
     /// Every partition's capacity faults of the aborted attempt.
     Capacity(Vec<CapacityFault>),
 }
@@ -167,7 +169,11 @@ pub(crate) fn run_cpu_partition(
             import_buffers: (0..workers).map(|_| Vec::new()).collect(),
             frame_buffers: Vec::new(),
         };
-        let result = runner.drive();
+        let result = if task.timing {
+            runner.drive::<true>()
+        } else {
+            runner.drive::<false>()
+        };
         let exchange = runner.exchange;
         drop(runner);
         drop(commands);
@@ -194,17 +200,21 @@ pub(crate) fn run_cpu_partition(
             events,
             cross_records,
             records,
+            clock,
         } => {
             let slice = collect_slice(task.image, lps, observation_mode, me).map_err(own)?;
-            RunnerEnd::Done(Box::new(PartitionOutcome {
-                slice,
-                seeded_events,
-                rounds,
-                events,
-                cross_records,
-                records,
-                relaunches: 0,
-            }))
+            RunnerEnd::Done(
+                Box::new(PartitionOutcome {
+                    slice,
+                    seeded_events,
+                    rounds,
+                    events,
+                    cross_records,
+                    records,
+                    relaunches: 0,
+                }),
+                clock,
+            )
         }
         Driven::Capacity(faults) => RunnerEnd::Capacity(faults),
     })
@@ -217,6 +227,7 @@ enum Driven<'image> {
         events: u128,
         cross_records: u128,
         records: Vec<PartitionRoundRecord>,
+        clock: Option<PartitionClock>,
     },
     Capacity(Vec<CapacityFault>),
 }
@@ -252,7 +263,7 @@ impl<'image> Runner<'_, 'image> {
         Failure::Own(error)
     }
 
-    fn drive(&mut self) -> Result<Driven<'image>, Failure> {
+    fn drive<const TIMING: bool>(&mut self) -> Result<Driven<'image>, Failure> {
         let workers = self.workers;
         let mut minimum = None;
         let mut ready = vec![false; workers];
@@ -266,7 +277,7 @@ impl<'image> Runner<'_, 'image> {
                 Ok(_) => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
             }
         }
-        let mut frontier = match self.exchange(RoundStatus::Running, minimum, Vec::new())? {
+        let mut frontier = match self.exchange(RoundStatus::Running, minimum, Vec::new(), None)? {
             Exchanged::Continue { frontier_ns, .. } => frontier_ns,
             Exchanged::Capacity(_) => {
                 return Err(self.fail(ExecutionError::WorkerChannelDisconnected));
@@ -278,6 +289,10 @@ impl<'image> Runner<'_, 'image> {
         let mut completed = vec![false; workers];
         let mut records = Vec::new();
         let (mut round, mut events_total, mut cross_records) = (0_u64, 0_u128, 0_u128);
+        let mut clock = PartitionClock::default();
+        let loop_started = (TIMING
+            && frontier.is_some_and(|frontier| u128::from(frontier) < self.task.run_end))
+        .then(Instant::now);
         while let Some(frontier_ns) = frontier {
             if u128::from(frontier_ns) >= self.task.run_end {
                 break;
@@ -334,6 +349,8 @@ impl<'image> Runner<'_, 'image> {
                     Ok(_) => return Err(self.fail(ExecutionError::WorkerChannelDisconnected)),
                 }
             }
+            let exchange_started = TIMING.then(Instant::now);
+            let wait_before = clock.exchange_wait_ns;
             let exports = self.collect_exports(export_batches, round)?;
             let (frames, faults) = self.build_frames(&exports, round)?;
             drop(exports);
@@ -364,7 +381,12 @@ impl<'image> Runner<'_, 'image> {
             } else {
                 RoundStatus::Capacity(faults)
             };
-            match self.exchange(status, minimum, frames)? {
+            match self.exchange(
+                status,
+                minimum,
+                frames,
+                TIMING.then_some(&mut clock.exchange_wait_ns),
+            )? {
                 Exchanged::Continue {
                     frontier_ns,
                     frames,
@@ -374,6 +396,10 @@ impl<'image> Runner<'_, 'image> {
                 }
                 Exchanged::Capacity(faults) => return Ok(Driven::Capacity(faults)),
                 Exchanged::PeerFailed => return Err(Failure::Peer),
+            }
+            if let Some(started) = exchange_started {
+                let waited = clock.exchange_wait_ns - wait_before;
+                clock.exchange_host_ns += elapsed_ns(started).saturating_sub(waited);
             }
             events_total += u128::from(events);
             if self.task.round_records {
@@ -388,6 +414,9 @@ impl<'image> Runner<'_, 'image> {
             round = round
                 .checked_add(1)
                 .ok_or_else(|| self.fail(ExecutionError::CounterOverflow(NodeId(0))))?;
+        }
+        if let Some(started) = loop_started {
+            clock.loop_wall_ns = elapsed_ns(started);
         }
 
         for (worker, command) in self.commands.iter().enumerate() {
@@ -431,6 +460,7 @@ impl<'image> Runner<'_, 'image> {
             events: events_total,
             cross_records,
             records,
+            clock: TIMING.then_some(clock),
         })
     }
 
@@ -439,11 +469,12 @@ impl<'image> Runner<'_, 'image> {
         status: RoundStatus,
         minimum_ns: Option<u64>,
         frames: Vec<Option<Frame>>,
+        wait_ns: Option<&mut u64>,
     ) -> Result<Exchanged, Failure> {
         let exchange = self.exchange;
         self.exchange += 1;
         self.links
-            .exchange(exchange, status, minimum_ns, frames)
+            .exchange(exchange, status, minimum_ns, frames, wait_ns)
             .map_err(|error| self.fail(error))
     }
 

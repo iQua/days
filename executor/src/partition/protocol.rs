@@ -15,9 +15,12 @@
 //! no peer waits on it; capacity faults travel in the round's own messages, so every runner sees
 //! the same set at the same exchange and aborts the attempt there (ruling R4(a)).
 
-use crossbeam::channel::{Receiver, Sender};
+use std::time::Instant;
+
+use crossbeam::channel::{Receiver, Sender, TryRecvError};
 
 use crate::partition::frame::Frame;
+use crate::partition::run::elapsed_ns;
 use crate::scalar::ExecutionError;
 
 /// A capacity fault that aborts the attempt.
@@ -138,9 +141,10 @@ impl PeerLinks {
         status: RoundStatus,
         minimum_ns: Option<u64>,
         frames: Vec<Option<Frame>>,
+        wait_ns: Option<&mut u64>,
     ) -> Result<Exchanged, ExecutionError> {
         self.send(exchange, &status, minimum_ns, frames);
-        self.receive(exchange, status, minimum_ns)
+        self.receive(exchange, status, minimum_ns, wait_ns)
     }
 
     /// The send half of [`Self::exchange`]. A runner that drives several partitions (one device
@@ -182,6 +186,7 @@ impl PeerLinks {
         exchange: u64,
         status: RoundStatus,
         minimum_ns: Option<u64>,
+        mut wait_ns: Option<&mut u64>,
     ) -> Result<Exchanged, ExecutionError> {
         let mut faults = match &status {
             RoundStatus::Capacity(faults) => faults.clone(),
@@ -200,10 +205,24 @@ impl PeerLinks {
         }
         let peers = self.peers.len() - 1;
         while gathered.count < peers && !gathered.failed {
-            let message = self
-                .inbox
-                .recv()
-                .map_err(|_| ExecutionError::WorkerChannelDisconnected)?;
+            let message = if let Some(wait_ns) = wait_ns.as_deref_mut() {
+                match self.inbox.try_recv() {
+                    Ok(message) => message,
+                    Err(TryRecvError::Empty) => {
+                        let started = Instant::now();
+                        let received = self.inbox.recv();
+                        *wait_ns += elapsed_ns(started);
+                        received.map_err(|_| ExecutionError::WorkerChannelDisconnected)?
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        return Err(ExecutionError::WorkerChannelDisconnected);
+                    }
+                }
+            } else {
+                self.inbox
+                    .recv()
+                    .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
+            };
             gathered.take(message)?;
         }
         let Gathered {
