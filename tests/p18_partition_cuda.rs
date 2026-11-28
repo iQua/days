@@ -103,8 +103,8 @@ fn result(image: &SimulationImage, run: &PartitionedRun) -> RunResult {
         .expect("slices concatenate")
 }
 
-/// With round records enabled the CUDA test hooks compare each partition's actual kernel work
-/// with its incoming and outgoing frame segment counts, including the terminal import.
+/// Test hooks count both traversals of the outbound channels (discovery and payload copy)
+/// independently against the sent segments, and the imports against the received segments.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
 fn exchange_visits_only_the_rounds_touched_channels() {
@@ -522,6 +522,47 @@ fn device_partitions_report_a_single_devices_error() {
         }
     }
     assert!(compared >= 4, "only {compared} injected arenas faulted");
+}
+
+/// The base import publishes an LP's newly active channel rings in ascending channel order,
+/// including when the partition receives the higher channel id from an earlier peer.
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn two_peer_imports_publish_in_channel_order() {
+    use days_executor::partition::{Frame, PartitionMap};
+
+    let image = lower("configs/leanguard/pfc_switch.toml");
+    let (low, high) = image
+        .channels
+        .iter()
+        .enumerate()
+        .find_map(|(low, a)| {
+            (low + 1..image.channels.len()).find_map(|high| {
+                let b = &image.channels[high];
+                (a.target == b.target && a.source != b.source).then_some((low, high))
+            })
+        })
+        .expect("two producers send into the same LP");
+    let node = image.channels[low].target;
+    let mut owners = vec![2; image.nodes.len()];
+    let frames = [high, low].map(|channel| {
+        let source = image.channels[channel].source;
+        let peer = usize::from(channel == low);
+        owners[source.0 as usize] = peer;
+        // One data packet per ring. The event keys include their distinct producer ids.
+        let mut words = vec![1, 0, peer as u64, 2, 1, 1, 100, 0, channel as u64, 1];
+        words.extend([100, 3, source.0, 0, channel as u64, 0, 64, 0, 0, 0, 0]);
+        Frame::parse(words).expect("valid peer frame")
+    });
+    let map = PartitionMap::from_owners(owners, 3).expect("two peers and one receiver");
+    let published =
+        days_executor::cuda::imported_channels_on_device_for_testing(&image, &map, node, &frames)
+            .expect("device import succeeds");
+    assert_eq!(
+        published,
+        [low as u64, high as u64],
+        "device publication order"
+    );
 }
 
 /// The device's export packs stage 2a's golden frame word for word from shadow rings holding its

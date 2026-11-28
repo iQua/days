@@ -48,7 +48,9 @@ const C_PART_EXPORT_VISITS: usize = 26;
 #[cfg(feature = "cuda-test-hooks")]
 const C_PART_IMPORT_VISITS: usize = 27;
 #[cfg(feature = "cuda-test-hooks")]
-const C_PART_EXPORT_WORDS: usize = 28;
+const C_PART_COPY_VISITS: usize = 28;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_EXPORT_WORDS: usize = 29;
 #[cfg(not(feature = "cuda-test-hooks"))]
 const C_PART_EXPORT_WORDS: usize = 26;
 const CONTROL_HORIZON_LO: usize = 5;
@@ -1154,6 +1156,7 @@ impl DeviceRunner<'_, '_> {
         {
             control[C_PART_EXPORT_VISITS] = 0;
             control[C_PART_IMPORT_VISITS] = 0;
+            control[C_PART_COPY_VISITS] = 0;
             partition.staged_segments = partition.inbound.iter().map(|f| f.header().segments).sum();
         }
         let frame_started = timing.as_ref().map(|_| Instant::now());
@@ -1366,13 +1369,14 @@ impl DeviceRunner<'_, '_> {
     ) -> Result<(), Failure> {
         let actual = (
             partition.control[C_PART_EXPORT_VISITS],
+            partition.control[C_PART_COPY_VISITS],
             partition.control[C_PART_IMPORT_VISITS],
         );
-        let expected = (exported, partition.staged_segments);
+        let expected = (exported, exported, partition.staged_segments);
         if actual != expected {
             return Err(self.own(
                 CudaError::Validation(format!(
-                    "partition {} after {} rounds: (export, import) channel visits {actual:?}, frame segments {expected:?}",
+                    "partition {} after {} rounds: (export discovery, payload copy, import) channel visits {actual:?}, frame segments {expected:?}",
                     partition.partition, partition.rounds
                 )),
                 u64::MAX,
@@ -1497,6 +1501,83 @@ fn read_back_slice(
         records,
         relaunches,
     })
+}
+
+/// Stage the peer frames in a fresh partition, launch only its import, and return the stream
+/// ids appended to the specified LP's active list in device publication order.
+#[cfg(feature = "cuda-test-hooks")]
+#[doc(hidden)]
+pub fn imported_channels_on_device_for_testing(
+    image: &SimulationImage,
+    map: &PartitionMap,
+    node: NodeId,
+    frames: &[Frame],
+) -> Result<Vec<u64>, CudaError> {
+    let config = CudaConfig {
+        max_channel_events_per_stream: Some(2),
+        ..CudaConfig::default()
+    };
+    let direct = direct_cuda(config.device_index)?;
+    let held = direct.hold_partitioned_module()?;
+    let me = map.owner(node.0 as usize);
+    let mut plan = CudaPlan::new_partitioned(
+        image,
+        None,
+        config,
+        ObservationMode::Summary,
+        &mut Default::default(),
+        &mut Default::default(),
+        PlanOwnership::new(map, me),
+    )?;
+    let (mut plane, mut layout) = partition_plane(image, map, me, &mut plan)?;
+    layout
+        .stage_import(frames, image)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    let start = layout.import_table_offset;
+    plane[start..start + layout.import_words.len()].copy_from_slice(&layout.import_words);
+    plan.control
+        .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
+    plan.control[C_PART_ARMED] = 1;
+    let meta = plan.stream_layout.lp_stream_meta_offset + node.0 as usize * LP_STREAM_META_WORDS;
+    let active = plan.stream_state[meta + 2] as usize;
+    let before = plan.stream_state[meta + 3] as usize;
+    let buffers = CudaBuffers::upload(&direct.stream, plan, direct.provisioning, Some(plane))?;
+    launch(
+        &direct.stream,
+        &held.module.import,
+        &buffers,
+        LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (LANES as u32, 1, 1),
+            shared_mem_bytes: 0,
+        },
+    )
+    .map_err(|error| driver_error("import order test launch", error))?;
+    let control = screen_plane_words(
+        &direct.stream,
+        buffers.planes[0].slice(..),
+        "import control",
+    )?;
+    if control[CONTROL_ERROR] != 0 {
+        return Err(decode_device_error(&control));
+    }
+    let state = &buffers.planes[25];
+    let count = screen_plane_words(
+        &direct.stream,
+        state.slice(meta + 3..meta + 4),
+        "active count",
+    )?;
+    let added = active + before * ACTIVE_STREAM_ENTRY_WORDS
+        ..active + count[0] as usize * ACTIVE_STREAM_ENTRY_WORDS;
+    let entries = screen_plane_words(
+        &direct.stream,
+        state.slice(added),
+        "imported active entries",
+    )?;
+    Ok(entries
+        .chunks_exact(ACTIVE_STREAM_ENTRY_WORDS)
+        .map(|entry| entry[0])
+        .collect())
 }
 
 /// Test-only: packs one frame on device `device_index` with the partitioned module's

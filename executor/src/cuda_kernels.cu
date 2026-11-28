@@ -516,7 +516,8 @@ constexpr uint C_PART_TRANSITIONS = 25;
 #ifdef DAYS_MERGE_AUDIT
 constexpr uint C_PART_EXPORT_VISITS = 26;
 constexpr uint C_PART_IMPORT_VISITS = 27;
-constexpr uint C_PART_EXPORT_WORDS = 28;
+constexpr uint C_PART_COPY_VISITS = 28;
+constexpr uint C_PART_EXPORT_WORDS = 29;
 #else
 constexpr uint C_PART_EXPORT_WORDS = 26;
 #endif
