@@ -29,7 +29,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
         count: 51,
-        purpose: "CUDA-only actual graph capture handle recording, fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of P18 stage 2b's device frame-packing probe",
+        purpose: "CUDA-only actual graph capture handle recording, fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of the P18 device frame-packing and import-order probes",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -53,7 +53,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         path: "cuda/partitioned.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
         count: 2,
-        purpose: "the partition graph's captured merge handle assertion and P18 stage 2b's device frame-packing probe: the partitioned module's export kernel run on synthetic shadow rings, for the golden-frame test",
+        purpose: "the partition graph's captured merge handle assertion and the module selector for exchange visit counters and device frame-packing and import-order probes",
     },
     AllowedFeatureGate {
         path: "partition/run.rs",
