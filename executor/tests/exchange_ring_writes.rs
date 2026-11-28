@@ -35,62 +35,86 @@ fn production(body: &str) -> String {
     kept
 }
 
-/// Check the module-2-only blocks and return the producer shared by modules 0 and 1.
-fn check_cuda_bitmap_hook(mut body: &str) -> String {
-    const FIRST_APPEND: &str = "        if (written == 0) {
-            ulong bit = remote_meta[params[P_NODE_COUNT] * META_WORDS + channel];
-            if (bit != NONE) {
-                atomicOr(reinterpret_cast<unsigned long long *>(remote_meta + bit / 64),
-                         1ull << (bit % 64));
-            }
-        }";
+/// Compare the hook's words and punctuation independently of layout and C++ comments.
+fn hook_tokens(mut text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    loop {
+        text = text.trim_start();
+        let Some(first) = text.chars().next() else {
+            return tokens;
+        };
+        if let Some(comment) = text.strip_prefix("//") {
+            text = comment.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            text = comment
+                .split_once("*/")
+                .expect("unterminated hook comment")
+                .1;
+        } else {
+            let word = text
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(text.len());
+            let (token, rest) = text.split_at(word.max(first.len_utf8()));
+            tokens.push(token);
+            text = rest;
+        }
+    }
+}
+
+fn module_2_guard(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+        && hook_tokens(line) == ["#", "if", "DAYS_ROUND_MODULE", "=", "=", "2"]
+}
+
+/// Check all partition-only code in the streams branch and return its shared source.
+fn check_cuda_bitmap_hook(streams: &str) -> String {
+    const FIRST_APPEND: &str = "if (written == 0) {
+        ulong bit = remote_meta[params[P_NODE_COUNT] * META_WORDS + channel];
+        if (bit != NONE) {
+            atomicOr(reinterpret_cast<unsigned long long *>(remote_meta + bit / 64),
+                     1ull << (bit % 64));
+        }
+    }";
     let mut shared = String::new();
-    let mut hooks = 0;
-    while let Some((before, guarded)) = body.split_once("\n#if DAYS_ROUND_MODULE == 2\n") {
-        let (block, after) = guarded
-            .split_once("#endif")
-            .expect("unterminated module-2 producer block");
-        assert!(
-            (block.is_empty() || block.ends_with('\n')) && after.starts_with('\n'),
-            "expected #endif on its own line"
-        );
-        assert!(
-            !block.lines().any(|line| line.trim_start().starts_with('#')),
-            "expected an unconditional module-2 producer block"
-        );
-        if block.contains(FIRST_APPEND) {
+    let mut found_hook = false;
+    let mut lines = streams.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !module_2_guard(line) {
             assert!(
-                before
+                !(line.trim_start().starts_with('#') && line.contains("DAYS_ROUND_MODULE")),
+                "unexpected producer module guard"
+            );
+            shared.push_str(line);
+            continue;
+        }
+        let mut block = String::new();
+        loop {
+            let line = lines.next().expect("unterminated module-2 producer block");
+            if line.trim_start().starts_with('#') && hook_tokens(line) == ["#", "endif"] {
+                break;
+            }
+            block.push_str(line);
+        }
+        // CUDA splices continued lines before recognizing comments.
+        let block = block.replace("\\\n", "");
+        let tokens = hook_tokens(&block);
+        if !tokens.is_empty() {
+            assert_eq!(
+                tokens,
+                hook_tokens(FIRST_APPEND),
+                "unexpected module-2 producer code"
+            );
+            assert!(!found_hook, "duplicate first-append bitmap hook");
+            assert!(
+                shared
                     .trim_end()
                     .ends_with("stream_state[batch] = written + 1;"),
                 "publish the touched-channel bit after the successful append"
             );
+            found_hook = true;
         }
-        hooks += block.matches(FIRST_APPEND).count();
-        let remaining = block.replace(FIRST_APPEND, "");
-        for forbidden in [
-            "atomic",
-            "volatile",
-            "threadfence",
-            "memory_order",
-            "remote_staging",
-            "remote_meta",
-            "% max(",
-        ] {
-            assert!(
-                !remaining.contains(forbidden),
-                "module-2 producer contains `{forbidden}` outside the bitmap hook"
-            );
-        }
-        shared.push_str(before);
-        // Keep the newline before a consecutive partition-only block.
-        body = after;
     }
-    assert_eq!(
-        hooks, 1,
-        "expected exactly one first-append bitmap atomicOr"
-    );
-    shared.push_str(body);
+    assert!(found_hook, "missing first-append bitmap hook");
     shared
 }
 
@@ -114,14 +138,20 @@ fn producers_write_their_rings_without_atomics_or_a_modulo() {
         ),
     ] {
         let body = kernel_body(source, start, end);
-        let shared = (backend == "CUDA").then(|| check_cuda_bitmap_hook(body));
-        let body = shared.as_deref().unwrap_or(body);
-        let streams = production(
-            body.split("    if (params[P_STREAMS_ENABLED] != 0) {")
-                .nth(1)
-                .and_then(|branch| branch.split("    ulong base = node * META_WORDS;").next())
-                .expect("the streams branch precedes the legacy staging path"),
+        let streams = kernel_body(
+            body,
+            "    if (params[P_STREAMS_ENABLED] != 0) {",
+            "    ulong base = node * META_WORDS;",
         );
+        let shared = (backend == "CUDA").then(|| {
+            assert_eq!(
+                body.lines().filter(|line| module_2_guard(line)).count(),
+                streams.lines().filter(|line| module_2_guard(line)).count(),
+                "partition-only producer code belongs in the streams branch"
+            );
+            check_cuda_bitmap_hook(streams)
+        });
+        let streams = production(shared.as_deref().unwrap_or(streams));
         for fragment in [
             "ulong tail = stream_state[batch + 1];",
             "ulong pending = stream_state[batch + 2];",
