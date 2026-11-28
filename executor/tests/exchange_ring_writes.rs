@@ -35,6 +35,160 @@ fn production(body: &str) -> String {
     kept
 }
 
+/// Keep literals intact so comment markers and directive names within them are ordinary text.
+fn cpp_tokens(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let first = text.chars().next()?;
+        let len = if text.starts_with("//") {
+            text.find('\n').unwrap_or(text.len())
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            2 + comment.find("*/").expect("unterminated block comment") + 2
+        } else if text.starts_with("%:") {
+            2 // The C++ alternative spelling of the # token.
+        } else if matches!(first, '"' | '\'') {
+            let mut chars = text[1..].char_indices();
+            loop {
+                let (index, ch) = chars.next().expect("unterminated quoted literal");
+                if ch == first {
+                    break index + 2;
+                }
+                if ch == '\\' {
+                    chars.next();
+                }
+            }
+        } else {
+            let word = text
+                .find(|c: char| {
+                    !(c.is_ascii_alphanumeric()
+                        || c == '_'
+                        || (first.is_ascii_digit() && c == '\''))
+                })
+                .unwrap_or(text.len());
+            let (prefix, rest) = text.split_at(word);
+            if matches!(prefix, "R" | "u8R" | "uR" | "UR" | "LR") && rest.starts_with('"') {
+                let (delimiter, contents) =
+                    rest[1..].split_once('(').expect("raw string delimiter");
+                let close = format!("){delimiter}\"");
+                let (_, after) = contents
+                    .split_once(&close)
+                    .expect("unterminated raw string");
+                text.len() - after.len()
+            } else {
+                word.max(first.len_utf8())
+            }
+        };
+        let (token, rest) = text.split_at(len);
+        text = rest;
+        Some(token)
+    })
+}
+
+/// C++ splices physical lines before replacing each comment with one space. A line
+/// comment leaves its terminating newline; a block comment may span physical lines.
+fn uncommented_source(source: &str) -> String {
+    let source = source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut spliced = String::with_capacity(source.len());
+    for physical in source.split_inclusive('\n') {
+        let continued = physical.strip_suffix('\n').and_then(|line| {
+            line.trim_end_matches([' ', '\t', '\x0b', '\x0c'])
+                .strip_suffix('\\')
+        });
+        spliced.push_str(continued.unwrap_or(physical));
+    }
+    let mut out = String::with_capacity(spliced.len());
+    for token in cpp_tokens(&spliced) {
+        if token.starts_with("//") || token.starts_with("/*") {
+            out.push(' ');
+        } else if token == "%:" {
+            out.push('#');
+        } else if token.len() > 1 && token.contains('\n') {
+            // Keep a multiline literal on one scanner line, including its delimiters.
+            out.push_str(&token.replace('\n', "\\n"));
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+fn hook_tokens(text: &str) -> Vec<&str> {
+    cpp_tokens(text)
+        .filter(|token| !token.trim().is_empty())
+        .collect()
+}
+
+fn check_directive_positions(body: &str) {
+    const DIRECTIVES: &[&str] = &[
+        "if", "ifdef", "ifndef", "elif", "else", "endif", "define", "undef", "pragma",
+    ];
+    for line in body.lines().filter(|line| line.contains('#')) {
+        let tokens = hook_tokens(line);
+        for (index, pair) in tokens.windows(2).enumerate() {
+            if pair[0] == "#" && DIRECTIVES.contains(&pair[1]) {
+                assert_eq!(
+                    index, 0,
+                    "misplaced preprocessor directive in producer: {line}"
+                );
+            }
+        }
+    }
+}
+
+fn module_2_guard(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+        && hook_tokens(line) == ["#", "if", "DAYS_ROUND_MODULE", "=", "=", "2"]
+}
+
+/// Check all partition-only code in the streams branch and return its shared source.
+fn check_cuda_bitmap_hook(streams: &str) -> String {
+    const FIRST_APPEND: &str = "if (written == 0) {
+        ulong bit = remote_meta[params[P_NODE_COUNT] * META_WORDS + channel];
+        if (bit != NONE) {
+            atomicOr(reinterpret_cast<unsigned long long *>(remote_meta + bit / 64),
+                     1ull << (bit % 64));
+        }
+    }";
+    let mut shared = String::new();
+    let mut found_hook = false;
+    let mut lines = streams.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        if !module_2_guard(line) {
+            assert!(
+                !(line.trim_start().starts_with('#') && line.contains("DAYS_ROUND_MODULE")),
+                "unexpected producer module guard"
+            );
+            shared.push_str(line);
+            continue;
+        }
+        let mut block = String::new();
+        loop {
+            let line = lines.next().expect("unterminated module-2 producer block");
+            if line.trim_start().starts_with('#') && hook_tokens(line) == ["#", "endif"] {
+                break;
+            }
+            block.push_str(line);
+        }
+        let tokens = hook_tokens(&block);
+        if !tokens.is_empty() {
+            assert_eq!(
+                tokens,
+                hook_tokens(FIRST_APPEND),
+                "unexpected module-2 producer code"
+            );
+            assert!(!found_hook, "duplicate first-append bitmap hook");
+            assert!(
+                shared
+                    .trim_end()
+                    .ends_with("stream_state[batch] = written + 1;"),
+                "publish the touched-channel bit after the successful append"
+            );
+            found_hook = true;
+        }
+    }
+    assert!(found_hook, "missing first-append bitmap hook");
+    shared
+}
+
 /// The producer path writes the ring with plain stores: one writer per batch word (the channel's
 /// unique producer LP), no atomics or fences, and the slot from the reset's snapshot with one
 /// conditional subtraction instead of a 64-bit modulo on the round kernel's hot path.
@@ -44,23 +198,33 @@ fn producers_write_their_rings_without_atomics_or_a_modulo() {
         (
             "CUDA",
             CUDA,
-            "__device__ __forceinline__ bool append_remote(",
-            "__device__ __forceinline__ bool build_child(",
+            "\n__device__ __forceinline__ bool append_remote(",
+            "\n__device__ __forceinline__ bool build_child(",
         ),
         (
             "Metal",
             METAL,
-            "inline bool append_remote(",
-            "inline bool emit_child(",
+            "\ninline bool append_remote(",
+            "\ninline bool emit_child(",
         ),
     ] {
-        let body = kernel_body(source, start, end);
-        let streams = production(
-            body.split("    if (params[P_STREAMS_ENABLED] != 0) {")
-                .nth(1)
-                .and_then(|branch| branch.split("    ulong base = node * META_WORDS;").next())
-                .expect("the streams branch precedes the legacy staging path"),
+        let source = uncommented_source(source);
+        let body = kernel_body(&source, start, end);
+        check_directive_positions(body);
+        let streams = kernel_body(
+            body,
+            "\n    if (params[P_STREAMS_ENABLED] != 0) {",
+            "\n    ulong base = node * META_WORDS;",
         );
+        let shared = (backend == "CUDA").then(|| {
+            assert_eq!(
+                body.lines().filter(|line| module_2_guard(line)).count(),
+                streams.lines().filter(|line| module_2_guard(line)).count(),
+                "partition-only producer code belongs in the streams branch"
+            );
+            check_cuda_bitmap_hook(streams)
+        });
+        let streams = production(shared.as_deref().unwrap_or(streams));
         for fragment in [
             "ulong tail = stream_state[batch + 1];",
             "ulong pending = stream_state[batch + 2];",
