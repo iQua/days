@@ -48,8 +48,12 @@ fn check_cuda_bitmap_hook(mut body: &str) -> String {
     let mut hooks = 0;
     while let Some((before, guarded)) = body.split_once("\n#if DAYS_ROUND_MODULE == 2\n") {
         let (block, after) = guarded
-            .split_once("#endif\n")
+            .split_once("#endif")
             .expect("unterminated module-2 producer block");
+        assert!(
+            (block.is_empty() || block.ends_with('\n')) && after.starts_with('\n'),
+            "expected #endif on its own line"
+        );
         assert!(
             !block.lines().any(|line| line.trim_start().starts_with('#')),
             "expected an unconditional module-2 producer block"
@@ -79,7 +83,7 @@ fn check_cuda_bitmap_hook(mut body: &str) -> String {
             );
         }
         shared.push_str(before);
-        shared.push('\n');
+        // Keep the newline before a consecutive partition-only block.
         body = after;
     }
     assert_eq!(
