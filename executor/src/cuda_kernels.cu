@@ -523,20 +523,17 @@ constexpr uint C_PART_EXPORT_WORDS = 26;
 
 // The partition plane's header (`executor/src/cuda/partitioned.rs` writes it).
 constexpr uint PP_ME = 0;
-constexpr uint PP_IMPORT_LP_COUNT = 1;
-constexpr uint PP_IMPORT_LP_OFFSET = 2;
 constexpr uint PP_CHANNEL_SLOT_OFFSET = 3;
 constexpr uint PP_IMPORT_TABLE_OFFSET = 4;
-constexpr uint PP_IMPORT_RECORDS_OFFSET = 5;
 constexpr uint PP_EXPORT_DEST_COUNT = 6;
 constexpr uint PP_EXPORT_DEST_OFFSET = 7;
 // The owned LPs, ascending: the partitioned module's per-LP kernels sweep only them.
 constexpr uint PP_OWNED_COUNT = 8;
 constexpr uint PP_OWNED_OFFSET = 9;
 // One export destination: {target partition, channel list offset, channel count, frame offset,
-// frame capacity in words}.
+// bitmap word offset in remote_meta}.
 constexpr uint PP_EXPORT_DEST_WORDS = 5;
-constexpr uint PP_IMPORT_SLOT_WORDS = 2;
+constexpr uint IMPORT_ROW_WORDS = 3;
 // A channel's import-slot word for a shadow ring (an outbound cross channel): its ring is never
 // published here.
 constexpr ulong PP_SHADOW_CHANNEL = 0xfffffffffffffffeul;
@@ -2105,6 +2102,16 @@ __device__ __forceinline__ bool append_remote(
         ulong word = offset + slot * CHANNEL_EVENT_WORDS;
         encode_channel_record(record, stream_records + word);
         stream_state[batch] = written + 1;
+#if DAYS_ROUND_MODULE == 2
+        // One producer owns each channel. Distinct producers can set bits in the same word.
+        if (written == 0) {
+            ulong bit = remote_meta[params[P_NODE_COUNT] * META_WORDS + channel];
+            if (bit != NONE) {
+                atomicOr(reinterpret_cast<unsigned long long *>(remote_meta + bit / 64),
+                         1ull << (bit % 64));
+            }
+        }
+#endif
 #ifdef DAYS_MERGE_AUDIT
         {
             ulong row = VISIBILITY_ROW(params, channel);
@@ -8724,9 +8731,8 @@ __device__ void combine_sweep_partials(
     __syncthreads();
 }
 
-// One block of 1,024 lanes. Each lane takes whole LPs (the owned LPs with an inbound cross
-// channel), so an LP's active list has one writer; the capacity fault reported is the least
-// faulting channel's, whatever the lane split.
+// One lane owns each touched LP's active list. Its contiguous group of segment descriptors
+// may span several peer frames. The reduction reports the least faulting channel across groups.
 extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
     __shared__ ulong fault_channels[1024];
@@ -8735,40 +8741,33 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
     if (control[C_ERROR] != 0 || control[C_PART_ARMED] == 0) {
         return;
     }
-    ulong slots = partition[PP_CHANNEL_SLOT_OFFSET];
-    ulong table = partition[PP_IMPORT_TABLE_OFFSET];
-    ulong records = partition[PP_IMPORT_RECORDS_OFFSET];
-    ulong lps = partition[PP_IMPORT_LP_OFFSET];
+    ulong base = partition[PP_IMPORT_TABLE_OFFSET];
+    ulong group_count = partition[base];
+    if (group_count == 0) {
+        return;
+    }
+    ulong groups = base + 1;
+    ulong rows = groups + group_count * 2 + 1;
     ulong fault = NONE;
     ulong fault_capacity = 0;
     ulong fault_demand = 0;
 #ifdef DAYS_MERGE_AUDIT
     ulong visits = 0;
 #endif
-    for (ulong index = lane; index < partition[PP_IMPORT_LP_COUNT]; index += blockDim.x) {
-        ulong node = partition[lps + index];
+    for (ulong index = lane; index < group_count; index += blockDim.x) {
+        ulong group = groups + index * 2;
+        ulong node = partition[group + 1];
         ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
-        ulong declared = stream_state[meta];
-        ulong declared_count = stream_state[meta + 1];
         ulong active = stream_state[meta + 2];
         ulong active_count = stream_state[meta + 3];
-        for (ulong position = 0; position < declared_count; ++position) {
-            ulong stream = stream_state[declared + position];
-            if (stream >= params[P_SERVICE_STREAM_BASE]) {
-                break;
-            }
-            ulong slot = partition[slots + stream];
-            if (slot >= PP_SHADOW_CHANNEL) {
-                continue;
-            }
+        ulong end = rows + partition[group + 2] * IMPORT_ROW_WORDS;
+        for (ulong row = rows + partition[group] * IMPORT_ROW_WORDS; row < end; row += IMPORT_ROW_WORDS) {
 #ifdef DAYS_MERGE_AUDIT
             ++visits;
 #endif
-            ulong written = partition[table + slot * PP_IMPORT_SLOT_WORDS];
-            if (written == 0) {
-                continue;
-            }
-            ulong source = records + partition[table + slot * PP_IMPORT_SLOT_WORDS + 1];
+            ulong stream = partition[row];
+            ulong written = partition[row + 1];
+            ulong source = base + partition[row + 2];
             ulong stream_base = stream * META_WORDS;
             ulong offset = stream_state[stream_base];
             ulong capacity = stream_state[stream_base + 1];
@@ -8778,8 +8777,8 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
             if (written > capacity - count) {
                 // This row belongs to the receiver and is restaged before every import. On
                 // failure return its capacity and demand in place of the input count and offset.
-                partition[table + slot * PP_IMPORT_SLOT_WORDS] = PP_IMPORT_OVERFLOW | capacity;
-                partition[table + slot * PP_IMPORT_SLOT_WORDS + 1] = count + written;
+                partition[row + 1] = PP_IMPORT_OVERFLOW | capacity;
+                partition[row + 2] = count + written;
                 if (stream < fault) {
                     fault = stream;
                     fault_capacity = capacity;
@@ -8817,6 +8816,9 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
         atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_IMPORT_VISITS), visits);
     }
 #endif
+    if (!__syncthreads_or(fault != NONE)) {
+        return;
+    }
     fault_channels[lane] = fault;
     fault_capacities[lane] = fault_capacity;
     fault_demands[lane] = fault_demand;
@@ -8860,6 +8862,17 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_start(DAYS_BUF
         control[C_PART_IMPORT_VALID] = valid ? 1 : 0;
         control[C_PART_ARMED] = 0;
     }
+}
+
+// Set bits of this bitmap word belonging to [start, end). Neighbouring lanes can split a
+// word on small cuts, so one busy word can still use the whole warp.
+static __device__ inline ulong shadow_bits_in_range(
+    const ulong *bitmap, ulong word, ulong start, ulong end
+) {
+    ulong base = word * 64;
+    ulong first = max(start, base) - base;
+    ulong limit = min(end - base, 64ul);
+    return bitmap[word] & (~0ul << first) & (~0ul >> (64 - limit));
 }
 
 // After the round's merge and the sweep that follows it: the partition's least pending time, its
@@ -8912,6 +8925,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
         ulong list = partition[row + 1];
         ulong channels = partition[row + 2];
         ulong frame = partition[row + 3];
+        ulong *bitmap = remote_meta + partition[row + 4];
         ulong chunk = channels / blockDim.x;
         ulong remainder = channels % blockDim.x;
         ulong start = ulong(lane) * chunk + min(ulong(lane), remainder);
@@ -8924,20 +8938,25 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
 #ifdef DAYS_MERGE_AUDIT
         ulong visits = 0;
 #endif
-        for (ulong index = start; index < end; ++index) {
+        for (ulong word = start / 64; start < end && word * 64 < end; ++word) {
+            ulong bits = shadow_bits_in_range(bitmap, word, start, end);
+            while (bits != 0) {
 #ifdef DAYS_MERGE_AUDIT
-            ++visits;
+                ++visits;
 #endif
-            ulong channel = partition[list + index];
-            ulong stream_base = channel * META_WORDS;
-            local_bad |= uint(stream_state[stream_base + 2] != 0 || stream_state[stream_base + 3] != 0);
-            ulong written =
-                stream_state[params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS];
-            if (written != 0) {
-                local_words += 2 + written * CHANNEL_EVENT_WORDS;
-                local_records += written;
-                local_segments += 1;
-                local_minimum = min(local_minimum, stream_records[stream_state[stream_base]]);
+                ulong slot = word * 64 + ulong(__ffsll(bits) - 1);
+                bits &= bits - 1;
+                ulong channel = partition[list + slot];
+                ulong stream_base = channel * META_WORDS;
+                local_bad |= uint(stream_state[stream_base + 2] != 0 || stream_state[stream_base + 3] != 0);
+                ulong written =
+                    stream_state[params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS];
+                if (written != 0) {
+                    local_words += 2 + written * CHANNEL_EVENT_WORDS;
+                    local_records += written;
+                    local_segments += 1;
+                    local_minimum = min(local_minimum, stream_records[stream_state[stream_base]]);
+                }
             }
         }
 #ifdef DAYS_MERGE_AUDIT
@@ -8950,44 +8969,76 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
         segments_sum[lane] = local_segments;
         minima[lane] = local_minimum;
         validity[lane] = local_bad;
-        __syncthreads();
-        // Inclusive scan of the words; the other four are reductions carried by lane 1,023.
-        for (uint offset = 1; offset < 1024; offset <<= 1) {
-            ulong left_words = lane >= offset ? sums[lane - offset] : 0;
-            ulong left_records = lane >= offset ? records_sum[lane - offset] : 0;
-            ulong left_segments = lane >= offset ? segments_sum[lane - offset] : 0;
-            ulong left_minimum = lane >= offset ? minima[lane - offset] : NONE;
-            uint left_bad = lane >= offset ? validity[lane - offset] : 0;
+        // Entirely empty frames need only their header and book-keeping.
+        if (__syncthreads_or(local_words != 0 || local_bad != 0)) {
+            // Inclusive scan of the words; the other four are reductions carried by lane 1,023.
+            for (uint offset = 1; offset < 1024; offset <<= 1) {
+                ulong left_words = lane >= offset ? sums[lane - offset] : 0;
+                ulong left_records = lane >= offset ? records_sum[lane - offset] : 0;
+                ulong left_segments = lane >= offset ? segments_sum[lane - offset] : 0;
+                ulong left_minimum = lane >= offset ? minima[lane - offset] : NONE;
+                uint left_bad = lane >= offset ? validity[lane - offset] : 0;
+                __syncthreads();
+                sums[lane] += left_words;
+                records_sum[lane] += left_records;
+                segments_sum[lane] += left_segments;
+                minima[lane] = min(minima[lane], left_minimum);
+                validity[lane] |= left_bad;
+                __syncthreads();
+            }
+            if (validity[1023] != 0) {
+                if (lane == 0) {
+                    control[C_ERROR] = ERROR_SHADOW_RING;
+                    control[C_ERROR_NODE] = NONE;
+                }
+                return;
+            }
+
+            // Each eight-lane group takes one scan lane's ordered range at a time. Its frame
+            // offset is already fixed. The group copies consecutive words of a segment together.
+            constexpr uint COPY_LANES = 8;
+            uint copy_lane = lane % COPY_LANES;
+            for (
+                ulong owner = lane / COPY_LANES;
+                owner < blockDim.x;
+                owner += blockDim.x / COPY_LANES
+            ) {
+                ulong prefix = owner == 0 ? 0 : sums[owner - 1];
+                if (prefix == sums[owner]) {
+                    continue;
+                }
+                ulong write = frame + FRAME_HEADER_WORDS + prefix;
+                ulong first = owner * chunk + min(owner, remainder);
+                ulong limit = first + chunk + ulong(owner < remainder);
+                for (ulong word = first / 64; word * 64 < limit; ++word) {
+                    ulong bits = shadow_bits_in_range(bitmap, word, first, limit);
+                    while (bits != 0) {
+                        ulong slot = word * 64 + ulong(__ffsll(bits) - 1);
+                        bits &= bits - 1;
+                        ulong channel = partition[list + slot];
+                        ulong batch = params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS;
+                        ulong written = stream_state[batch];
+                        ulong source = stream_state[channel * META_WORDS];
+                        if (copy_lane == 0) {
+                            partition[write] = channel;
+                            partition[write + 1] = written;
+                        }
+                        ulong words = written * CHANNEL_EVENT_WORDS;
+                        for (ulong part = copy_lane; part < words; part += COPY_LANES) {
+                            partition[write + 2 + part] = stream_records[source + part];
+                        }
+                        write += 2 + words;
+                    }
+                }
+            }
+            // The preceding ranges may share a bitmap word. Clear each nonempty word with a
+            // single writer after every range has read it, ready for the next round.
             __syncthreads();
-            sums[lane] += left_words;
-            records_sum[lane] += left_records;
-            segments_sum[lane] += left_segments;
-            minima[lane] = min(minima[lane], left_minimum);
-            validity[lane] |= left_bad;
-            __syncthreads();
-        }
-        if (validity[1023] != 0) {
-            if (lane == 0) {
-                control[C_ERROR] = ERROR_SHADOW_RING;
-                control[C_ERROR_NODE] = NONE;
+            for (ulong word = lane; word * 64 < channels; word += blockDim.x) {
+                if (bitmap[word] != 0) {
+                    bitmap[word] = 0;
+                }
             }
-            return;
-        }
-        ulong write = frame + FRAME_HEADER_WORDS + sums[lane] - local_words;
-        for (ulong index = start; index < end; ++index) {
-            ulong channel = partition[list + index];
-            ulong written =
-                stream_state[params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS];
-            if (written == 0) {
-                continue;
-            }
-            partition[write] = channel;
-            partition[write + 1] = written;
-            ulong source = stream_state[channel * META_WORDS];
-            for (ulong word = 0; word < written * CHANNEL_EVENT_WORDS; ++word) {
-                partition[write + 2 + word] = stream_records[source + word];
-            }
-            write += 2 + written * CHANNEL_EVENT_WORDS;
         }
         if (lane == 0) {
             partition[frame] = FRAME_VERSION;
