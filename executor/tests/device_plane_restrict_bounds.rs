@@ -68,9 +68,9 @@ fn cuda_round_bound_and_geometry_sweep_match_the_production_limit() {
         ),
         "days_round must accept the full 256-thread block size",
     );
-    assert!(
-        CUDA_HOST.contains("const DEFAULT_ROUND_THREADS_PER_BLOCK: usize = 64;"),
-        "the CUDA production default must launch 64 threads per block",
+    assert_eq!(
+        days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
+        64
     );
     assert!(
         CUDA_HOST

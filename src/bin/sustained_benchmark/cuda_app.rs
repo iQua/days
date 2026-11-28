@@ -581,7 +581,7 @@ pub fn main() {
     let mut fixture_was_set = false;
     let mut samples = COMPARISON_SAMPLES;
     let mut best_workers = 19_usize;
-    let mut round_threads_per_block = 256_usize;
+    let mut round_threads_per_block = CudaConfig::default().round_threads_per_block;
     let mut worker_sweep = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {

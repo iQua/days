@@ -7932,6 +7932,12 @@ extern "C" __global__ void days_round_prepare(DAYS_BUFFERS) {
     }
 }
 
+// Also included by the Rust graph builder. Each participating lane owns one worklist entry.
+constexpr uint ROUND_LPS_PER_WARP = uint(
+#include "cuda_round_lps_per_warp.inc"
+);
+static_assert(ROUND_LPS_PER_WARP >= 1 && ROUND_LPS_PER_WARP <= 32);
+
 // P14: the round kernel, built twice from one body (`cuda_round_body.inc`, included verbatim).
 // `MECHANISMS` selects whether the DCQCN and PFC transitions are compiled in; every Lane B entry
 // point is guarded by it, so in the plain build the compiler proves each mechanism branch dead. The
