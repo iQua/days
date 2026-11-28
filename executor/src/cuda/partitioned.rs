@@ -59,20 +59,19 @@ const CONTROL_FRONTIER: usize = 16;
 
 // The partition plane's header.
 const PP_ME: usize = 0;
-const PP_CHANNEL_SLOT_OFFSET: usize = 3;
-const PP_IMPORT_TABLE_OFFSET: usize = 4;
-const PP_EXPORT_DEST_COUNT: usize = 6;
-const PP_EXPORT_DEST_OFFSET: usize = 7;
-const PP_OWNED_COUNT: usize = 8;
-const PP_OWNED_OFFSET: usize = 9;
-const PP_HEADER_WORDS: usize = 10;
+const PP_IMPORT_TABLE_OFFSET: usize = 1;
+const PP_EXPORT_DEST_COUNT: usize = 2;
+const PP_EXPORT_DEST_OFFSET: usize = 3;
+const PP_OWNED_COUNT: usize = 4;
+const PP_OWNED_OFFSET: usize = 5;
+const PP_HEADER_WORDS: usize = 6;
 const PP_EXPORT_DEST_WORDS: usize = 5;
 const IMPORT_ROW_WORDS: usize = 3;
 // The import replaces an overflowing segment's count and payload offset with its
 // flagged capacity and demand. The channel id in its first word stays intact.
 const PP_IMPORT_OVERFLOW: u64 = 1 << 63;
 const SEGMENT_HEADER_WORDS: usize = 2;
-/// A shadow ring's word in the per-channel import-slot table (`cuda_kernels.cu`).
+/// A shadow ring's word in the host's per-channel import-slot table.
 const PP_SHADOW_CHANNEL: u64 = u64::MAX - 1;
 
 /// The partitioned module's fatbin: every shared kernel, the mechanisms round kernel and the
@@ -277,6 +276,28 @@ struct PlaneLayout {
     owned_count: usize,
 }
 
+/// Put one LP's incoming descriptors in the ascending channel order of its declared streams.
+/// Each split resolves the highest differing bit, bounding recursion depth at 64.
+/// Payloads stay in place: their offsets travel with the descriptors.
+fn order_import_rows(rows: &mut [[u64; IMPORT_ROW_WORDS]]) {
+    if rows.is_sorted_by_key(|row| row[0]) {
+        return;
+    }
+    let first = rows[0][0];
+    let different = rows.iter().fold(0, |bits, row| bits | (row[0] ^ first));
+    let bit = 1_u64 << different.ilog2();
+    let mut split = 0;
+    for index in 0..rows.len() {
+        if rows[index][0] & bit == 0 {
+            rows.swap(split, index);
+            split += 1;
+        }
+    }
+    let (lower, upper) = rows.split_at_mut(split);
+    order_import_rows(lower);
+    order_import_rows(upper);
+}
+
 impl PlaneLayout {
     /// Pack one contiguous upload. Count segments per touched LP, prefix-sum their ranges, then
     /// scatter each descriptor to its LP's range. Payloads stay in frame order. All frames for
@@ -347,6 +368,23 @@ impl PlaneLayout {
                 words.extend_from_slice(payload);
             }
         }
+        // Each peer already sends its channels in ascending order. Only groups assembled
+        // from multiple nonempty frames can need reordering. At k = 2 there is one peer.
+        if frames.len() > 1
+            && frames
+                .iter()
+                .filter(|f| f.header().segments != 0)
+                .nth(1)
+                .is_some()
+        {
+            for group in 0..group_count {
+                let first = words[1 + 2 * group] as usize;
+                let end = words[3 + 2 * group] as usize;
+                let range =
+                    rows_start + first * IMPORT_ROW_WORDS..rows_start + end * IMPORT_ROW_WORDS;
+                order_import_rows(words[range].as_chunks_mut::<IMPORT_ROW_WORDS>().0);
+            }
+        }
         for &node in &self.import_nodes {
             self.import_cursors[node] = 0;
         }
@@ -391,8 +429,6 @@ fn partition_plane(
     let mut next = PP_HEADER_WORDS;
     let owned_offset = next;
     next += owned.len();
-    let channel_slot_offset = next;
-    next += channel_slots.len();
     let import_table_offset = next;
     // Group count, (first row, LP) pairs and a terminal row index, then segment rows and payload.
     next += 2 + 2 * import_lps.len() + inbound.len() * IMPORT_ROW_WORDS;
@@ -424,15 +460,12 @@ fn partition_plane(
 
     let mut plane = vec![0_u64; next];
     plane[PP_ME] = me as u64;
-    plane[PP_CHANNEL_SLOT_OFFSET] = channel_slot_offset as u64;
     plane[PP_IMPORT_TABLE_OFFSET] = import_table_offset as u64;
     plane[PP_EXPORT_DEST_COUNT] = destinations.len() as u64;
     plane[PP_EXPORT_DEST_OFFSET] = export_dest_offset as u64;
     plane[PP_OWNED_COUNT] = owned.len() as u64;
     plane[PP_OWNED_OFFSET] = owned_offset as u64;
     plane[owned_offset..owned_offset + owned.len()].copy_from_slice(&owned);
-    plane[channel_slot_offset..channel_slot_offset + channel_slots.len()]
-        .copy_from_slice(&channel_slots);
     // append_remote already has the remote metadata plane. After the fixed LP prefix, give
     // each channel its bitmap bit address (NONE for local and incoming channels), followed by
     // one word-aligned bitmap per destination. An export sees the same ascending channel order

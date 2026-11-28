@@ -524,20 +524,16 @@ constexpr uint C_PART_EXPORT_WORDS = 26;
 
 // The partition plane's header (`executor/src/cuda/partitioned.rs` writes it).
 constexpr uint PP_ME = 0;
-constexpr uint PP_CHANNEL_SLOT_OFFSET = 3;
-constexpr uint PP_IMPORT_TABLE_OFFSET = 4;
-constexpr uint PP_EXPORT_DEST_COUNT = 6;
-constexpr uint PP_EXPORT_DEST_OFFSET = 7;
+constexpr uint PP_IMPORT_TABLE_OFFSET = 1;
+constexpr uint PP_EXPORT_DEST_COUNT = 2;
+constexpr uint PP_EXPORT_DEST_OFFSET = 3;
 // The owned LPs, ascending: the partitioned module's per-LP kernels sweep only them.
-constexpr uint PP_OWNED_COUNT = 8;
-constexpr uint PP_OWNED_OFFSET = 9;
+constexpr uint PP_OWNED_COUNT = 4;
+constexpr uint PP_OWNED_OFFSET = 5;
 // One export destination: {target partition, channel list offset, channel count, frame offset,
 // bitmap word offset in remote_meta}.
 constexpr uint PP_EXPORT_DEST_WORDS = 5;
 constexpr uint IMPORT_ROW_WORDS = 3;
-// A channel's import-slot word for a shadow ring (an outbound cross channel): its ring is never
-// published here.
-constexpr ulong PP_SHADOW_CHANNEL = 0xfffffffffffffffeul;
 constexpr ulong PP_IMPORT_OVERFLOW = 1ul << 63;
 constexpr ulong FRAME_HEADER_WORDS = 8;
 constexpr ulong FRAME_VERSION = 1;
@@ -8216,6 +8212,7 @@ __device__ void merge_audit(
 #if DAYS_ROUND_MODULE == 2
     ,
     const ulong *partition,
+    const ulong *remote_meta,
     ulong owned_index
 #endif
 ) {
@@ -8319,7 +8316,7 @@ __device__ void merge_audit(
                 stream_state[batch];
 #if DAYS_ROUND_MODULE == 2
             // P18 stage 2b: a shadow ring is never published in its producer's partition.
-            if (partition[partition[PP_CHANNEL_SLOT_OFFSET] + stream] == PP_SHADOW_CHANNEL) {
+            if (remote_meta[params[P_NODE_COUNT] * META_WORDS + stream] != NONE) {
                 count = 0;
             }
 #endif
@@ -8999,6 +8996,9 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
             // offset is already fixed. The group copies consecutive words of a segment together.
             constexpr uint COPY_LANES = 8;
             uint copy_lane = lane % COPY_LANES;
+#ifdef DAYS_MERGE_AUDIT
+            ulong copy_visits = 0;
+#endif
             for (
                 ulong owner = lane / COPY_LANES;
                 owner < blockDim.x;
@@ -9016,6 +9016,10 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
                     while (bits != 0) {
                         ulong slot = word * 64 + ulong(__ffsll(bits) - 1);
                         bits &= bits - 1;
+#ifdef DAYS_MERGE_AUDIT
+                        // The group inspects one channel here, regardless of its payload size.
+                        copy_visits += ulong(copy_lane == 0);
+#endif
                         ulong channel = partition[list + slot];
                         ulong batch = params[P_CHANNEL_BATCH_OFFSET] + channel * CHANNEL_BATCH_WORDS;
                         ulong written = stream_state[batch];
@@ -9032,6 +9036,11 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
                     }
                 }
             }
+#ifdef DAYS_MERGE_AUDIT
+            if (copy_visits != 0) {
+                atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_COPY_VISITS), copy_visits);
+            }
+#endif
             // The preceding ranges may share a bitmap word. Clear each nonempty word with a
             // single writer after every range has read it, ready for the next round.
             __syncthreads();
