@@ -6,6 +6,7 @@ mod kernel_span;
 use kernel_span::{METAL_MARKER, kernel_body};
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
+const CUDA_ROUND_BODY: &str = include_str!("../src/cuda_round_body.inc");
 const CUDA_HOST: &str = include_str!("../src/cuda.rs");
 const CUDA_CONFORMANCE: &str = include_str!("cuda_conformance.rs");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
@@ -91,6 +92,24 @@ fn cuda_round_kernels_and_host_share_the_lps_per_warp() {
     assert_eq!(lanes.trim(), "8");
     assert!(CUDA_HOST.contains(r#"include!("cuda_round_lps_per_warp.inc")"#));
     assert!(CUDA.contains(r#"#include "cuda_round_lps_per_warp.inc""#));
+
+    // A dense kernel on the widened grid still drains every LP and passes Scalar identity.
+    // Pin the owning lanes and their worklist ranks in the body shared by all three modules.
+    let body = CUDA_ROUND_BODY
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for statement in [
+        "uint lane = threadIdx.x % 32;",
+        "if (lane >= ROUND_LPS_PER_WARP) { return; }",
+        "uint lps_per_block = (blockDim.x / 32) * ROUND_LPS_PER_WARP + min(blockDim.x % 32, ROUND_LPS_PER_WARP);",
+        "ulong active_index = ulong(blockIdx.x) * lps_per_block + (threadIdx.x / 32) * ROUND_LPS_PER_WARP + lane;",
+    ] {
+        assert!(
+            body.contains(statement),
+            "missing round mapping: {statement}"
+        );
+    }
 }
 
 #[test]
