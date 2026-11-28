@@ -485,6 +485,40 @@ struct TimedOutcomes {
     clocks: Vec<(usize, PartitionClock)>,
 }
 
+/// Startup only. Closing the sender lets the next ordinal acquire its device guard.
+#[derive(Default)]
+pub(crate) struct DeviceTurn {
+    previous: Option<crossbeam::channel::Receiver<()>>,
+    next: Option<crossbeam::channel::Sender<()>>,
+}
+
+impl DeviceTurn {
+    #[cfg(feature = "cuda")]
+    pub(crate) fn wait(self) -> Option<crossbeam::channel::Sender<()>> {
+        if let Some(previous) = self.previous {
+            let _ = previous.recv();
+        }
+        self.next
+    }
+}
+
+#[derive(Default)]
+struct Runner {
+    partitions: Vec<usize>,
+    links: Vec<PeerLinks>,
+    turn: DeviceTurn,
+}
+
+/// Link adjacent CUDA workers in ascending device order, independent of partition placement.
+/// A CPU worker or a lone CUDA device needs no channel.
+fn order_device_runners(devices: &BTreeMap<usize, usize>, runners: &mut [Runner]) {
+    for (&lower, &higher) in devices.values().zip(devices.values().skip(1)) {
+        let (release, wait) = crossbeam::channel::bounded(0);
+        runners[lower].turn.next = Some(release);
+        runners[higher].turn.previous = Some(wait);
+    }
+}
+
 /// One attempt: every runner from the window start. CPU partitions get one runner each; the
 /// partitions on one CUDA device share that device's runner (design C5).
 fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
@@ -492,40 +526,44 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
         .into_iter()
         .map(Some)
         .collect::<Vec<_>>();
-    let mut runners: Vec<(Vec<usize>, Vec<PeerLinks>)> = Vec::new();
-    #[cfg(feature = "cuda")]
-    let mut devices: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut runners = Vec::<Runner>::new();
+    let mut devices = BTreeMap::<usize, usize>::new();
     for (partition, kind) in shared.config.kinds.iter().enumerate() {
         let link = links[partition].take().expect("one link per partition");
-        match kind {
-            PartitionKind::Cpu { .. } => runners.push((vec![partition], vec![link])),
+        let ordinal = match kind {
+            PartitionKind::Cpu { .. } => None,
             #[cfg(feature = "cuda")]
-            PartitionKind::Cuda { config } => match devices.get(&config.device_index) {
-                Some(&runner) => {
-                    runners[runner].0.push(partition);
-                    runners[runner].1.push(link);
-                }
-                None => {
-                    devices.insert(config.device_index, runners.len());
-                    runners.push((vec![partition], vec![link]));
-                }
-            },
+            PartitionKind::Cuda { config } => Some(config.device_index),
+        };
+        let runner = ordinal.map_or(runners.len(), |device| {
+            *devices.entry(device).or_insert(runners.len())
+        });
+        if runner == runners.len() {
+            runners.push(Runner {
+                partitions: vec![partition],
+                links: vec![link],
+                turn: DeviceTurn::default(),
+            });
+        } else {
+            runners[runner].partitions.push(partition);
+            runners[runner].links.push(link);
         }
     }
+    order_device_runners(&devices, &mut runners);
     let ends = crossbeam::scope(|scope| {
         let handles = runners
             .into_iter()
-            .map(|(partitions, mut links)| {
+            .map(|mut runner| {
                 scope.spawn(move |_| {
-                    let first = partitions[0];
+                    let first = runner.partitions[0];
                     let end = catch_unwind(AssertUnwindSafe(|| {
-                        run_one(shared, &partitions, &mut links)
+                        run_one(shared, &runner.partitions, &mut runner.links, runner.turn)
                     }));
                     match end {
                         Ok(end) => end,
                         Err(_) => {
                             // The peers may be waiting on this runner's partitions: tell them.
-                            for link in &links {
+                            for link in &runner.links {
                                 link.broadcast_failure(u64::MAX);
                             }
                             Err(vec![(
@@ -612,6 +650,7 @@ fn run_one(
     shared: &Shared<'_>,
     partitions: &[usize],
     links: &mut [PeerLinks],
+    _turn: DeviceTurn,
 ) -> Result<Ended, Vec<(usize, RunnerError)>> {
     match shared.config.kinds[partitions[0]] {
         PartitionKind::Cpu { config: cpu } => {
@@ -657,7 +696,7 @@ fn run_one(
                     .expect("a device partition has a retry state")
                     .clone(),
             };
-            match run_device_partitions(task, links) {
+            match run_device_partitions(task, links, _turn) {
                 Ok(DeviceEnd::Done(outcomes, clocks)) if clocks.is_empty() => {
                     Ok(Ended::Done(outcomes))
                 }
@@ -791,6 +830,32 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn higher_device_runners_wait_for_the_lower_ordinals() {
+        use crossbeam::channel::TryRecvError::{Disconnected, Empty};
+
+        // GPU 0 is runner 3, GPU 2 is runner 0 and GPU 5 is runner 2. Runner 1 is CPU.
+        let mut runners = [(); 4].map(|_| Runner::default());
+        order_device_runners(&BTreeMap::from([(5, 2), (0, 3), (2, 0)]), &mut runners);
+        let [middle, cpu, high, low] = runners.map(|runner| runner.turn);
+        assert!(cpu.previous.is_none() && cpu.next.is_none());
+        assert!(low.previous.is_none() && high.next.is_none());
+        let middle_wait = middle.previous.as_ref().unwrap();
+        let high_wait = high.previous.as_ref().unwrap();
+        assert_eq!(middle_wait.try_recv(), Err(Empty));
+        assert_eq!(high_wait.try_recv(), Err(Empty));
+
+        drop(low);
+        assert_eq!(middle_wait.try_recv(), Err(Disconnected));
+        assert_eq!(high_wait.try_recv(), Err(Empty));
+        drop(middle);
+        assert_eq!(high_wait.try_recv(), Err(Disconnected));
+
+        let mut lone = [Runner::default()];
+        order_device_runners(&BTreeMap::from([(5, 0)]), &mut lone);
+        assert!(lone[0].turn.previous.is_none() && lone[0].turn.next.is_none());
+    }
 
     fn failure(exchange: u64, error: ExecutionError, peer: bool) -> RunnerError {
         RunnerError {
