@@ -513,7 +513,13 @@ constexpr uint C_PART_IMPORT_VALID = 22;
 constexpr uint C_PART_LOCAL_MIN = 23;
 constexpr uint C_PART_LOCAL_VALID = 24;
 constexpr uint C_PART_TRANSITIONS = 25;
+#ifdef DAYS_MERGE_AUDIT
+constexpr uint C_PART_EXPORT_VISITS = 26;
+constexpr uint C_PART_IMPORT_VISITS = 27;
+constexpr uint C_PART_EXPORT_WORDS = 28;
+#else
 constexpr uint C_PART_EXPORT_WORDS = 26;
+#endif
 
 // The partition plane's header (`executor/src/cuda/partitioned.rs` writes it).
 constexpr uint PP_ME = 0;
@@ -8736,6 +8742,9 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
     ulong fault = NONE;
     ulong fault_capacity = 0;
     ulong fault_demand = 0;
+#ifdef DAYS_MERGE_AUDIT
+    ulong visits = 0;
+#endif
     for (ulong index = lane; index < partition[PP_IMPORT_LP_COUNT]; index += blockDim.x) {
         ulong node = partition[lps + index];
         ulong meta = params[P_LP_STREAM_META_OFFSET] + node * LP_STREAM_META_WORDS;
@@ -8752,6 +8761,9 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
             if (slot >= PP_SHADOW_CHANNEL) {
                 continue;
             }
+#ifdef DAYS_MERGE_AUDIT
+            ++visits;
+#endif
             ulong written = partition[table + slot * PP_IMPORT_SLOT_WORDS];
             if (written == 0) {
                 continue;
@@ -8800,6 +8812,11 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
         }
         stream_state[meta + 3] = active_count;
     }
+#ifdef DAYS_MERGE_AUDIT
+    if (visits != 0) {
+        atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_IMPORT_VISITS), visits);
+    }
+#endif
     fault_channels[lane] = fault;
     fault_capacities[lane] = fault_capacity;
     fault_demands[lane] = fault_demand;
@@ -8904,7 +8921,13 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
         ulong local_segments = 0;
         ulong local_minimum = NONE;
         uint local_bad = 0;
+#ifdef DAYS_MERGE_AUDIT
+        ulong visits = 0;
+#endif
         for (ulong index = start; index < end; ++index) {
+#ifdef DAYS_MERGE_AUDIT
+            ++visits;
+#endif
             ulong channel = partition[list + index];
             ulong stream_base = channel * META_WORDS;
             local_bad |= uint(stream_state[stream_base + 2] != 0 || stream_state[stream_base + 3] != 0);
@@ -8917,6 +8940,11 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
                 local_minimum = min(local_minimum, stream_records[stream_state[stream_base]]);
             }
         }
+#ifdef DAYS_MERGE_AUDIT
+        if (visits != 0) {
+            atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_EXPORT_VISITS), visits);
+        }
+#endif
         sums[lane] = local_words;
         records_sum[lane] = local_records;
         segments_sum[lane] = local_segments;

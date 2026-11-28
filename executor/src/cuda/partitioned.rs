@@ -43,6 +43,13 @@ const C_PART_IMPORT_VALID: usize = 22;
 const C_PART_LOCAL_MIN: usize = 23;
 const C_PART_LOCAL_VALID: usize = 24;
 const C_PART_TRANSITIONS: usize = 25;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_EXPORT_VISITS: usize = 26;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_IMPORT_VISITS: usize = 27;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_EXPORT_WORDS: usize = 28;
+#[cfg(not(feature = "cuda-test-hooks"))]
 const C_PART_EXPORT_WORDS: usize = 26;
 const CONTROL_HORIZON_LO: usize = 5;
 const CONTROL_HORIZON_HI: usize = 6;
@@ -391,6 +398,8 @@ struct DevicePartition {
     control: Vec<u64>,
     /// Frames received for the next import, ascending by source.
     inbound: Vec<Frame>,
+    #[cfg(feature = "cuda-test-hooks")]
+    staged_segments: u64,
     seeded_events: u64,
     rounds: u64,
     transitions: u64,
@@ -633,6 +642,8 @@ fn set_up(
             layout,
             control,
             inbound: Vec::new(),
+            #[cfg(feature = "cuda-test-hooks")]
+            staged_segments: 0,
             seeded_events,
             rounds: 0,
             transitions: 0,
@@ -1022,6 +1033,11 @@ impl DeviceRunner<'_, '_> {
             partition.control = self.read_control(partition)?;
             if partition.control[CONTROL_ERROR] != 0 {
                 faults.push(self.capacity_fault(partition, u64::MAX)?);
+                continue;
+            }
+            #[cfg(feature = "cuda-test-hooks")]
+            if self.task.round_records {
+                self.audit_exchange_visits(partition, 0)?;
             }
         }
         if faults.is_empty() {
@@ -1045,6 +1061,12 @@ impl DeviceRunner<'_, '_> {
         control[CONTROL_HORIZON_LO] = horizon as u64;
         control[CONTROL_HORIZON_HI] = (horizon >> 64) as u64;
         control[C_PART_ARMED] = 1;
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            control[C_PART_EXPORT_VISITS] = 0;
+            control[C_PART_IMPORT_VISITS] = 0;
+            partition.staged_segments = partition.inbound.iter().map(|f| f.header().segments).sum();
+        }
         let frame_started = timing.as_ref().map(|_| Instant::now());
         let layout = &partition.layout;
         let mut table = vec![0_u64; layout.slot_count * PP_IMPORT_SLOT_WORDS];
@@ -1254,6 +1276,8 @@ impl DeviceRunner<'_, '_> {
             timing.clock.exchange_host_ns += duration_ns(started.elapsed()).saturating_sub(copy_ns);
         }
         if self.task.round_records {
+            #[cfg(feature = "cuda-test-hooks")]
+            self.audit_exchange_visits(partition, frame_records.iter().map(|f| f.segments).sum())?;
             partition.records.push(PartitionRoundRecord {
                 frontier_ns,
                 exclusive_horizon_ns: horizon,
@@ -1267,6 +1291,30 @@ impl DeviceRunner<'_, '_> {
             minimum_ns,
             frames,
         })
+    }
+
+    /// Compare the kernels' visited channels with the segment counts on the wire.
+    #[cfg(feature = "cuda-test-hooks")]
+    fn audit_exchange_visits(
+        &self,
+        partition: &DevicePartition,
+        exported: u64,
+    ) -> Result<(), Failure> {
+        let actual = (
+            partition.control[C_PART_EXPORT_VISITS],
+            partition.control[C_PART_IMPORT_VISITS],
+        );
+        let expected = (exported, partition.staged_segments);
+        if actual != expected {
+            return Err(self.own(
+                CudaError::Validation(format!(
+                    "partition {} after {} rounds: (export, import) channel visits {actual:?}, frame segments {expected:?}",
+                    partition.partition, partition.rounds
+                )),
+                u64::MAX,
+            ));
+        }
+        Ok(())
     }
 
     /// The least LP whose error word is set, as `days_round_control` chooses the error a single

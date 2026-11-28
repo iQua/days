@@ -103,6 +103,32 @@ fn result(image: &SimulationImage, run: &PartitionedRun) -> RunResult {
         .expect("slices concatenate")
 }
 
+/// With round records enabled the CUDA test hooks compare each partition's actual kernel work
+/// with its incoming and outgoing frame segment counts, including the terminal import.
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn exchange_visits_only_the_rounds_touched_channels() {
+    let image = lower(FIXTURES[0]);
+    let run = run(
+        &image,
+        vec![gpu(0); 2],
+        PartitionPolicy::Lpt,
+        ObservationMode::Summary,
+    );
+    let cut = image
+        .channels
+        .iter()
+        .filter(|c| run.map.owner(c.source.0 as usize) != run.map.owner(c.target.0 as usize))
+        .count() as u64;
+    assert!(
+        run.rounds.iter().any(|round| {
+            let touched: u64 = round.frames.iter().map(|frame| frame.segments).sum();
+            touched > 0 && touched * 8 <= cut
+        }),
+        "exercise a nonempty round that touches at most an eighth of the cut"
+    );
+}
+
 #[test]
 fn cuda_partition_clocks_are_opt_in_and_preserve_state() {
     let image = lower("configs/leanguard/pfc_switch.toml");
