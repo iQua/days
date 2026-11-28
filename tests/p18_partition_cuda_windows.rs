@@ -240,6 +240,52 @@ fn b4_window_device_partitions_equal_scalar() {
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
+/// b4 has 640 channels. The producer bitmap directory replaces the original device directory.
+/// Per partition, LPT has three bitmap words, 160 inbound channels and 96 receiving LPs.
+/// Rail has none. The two empty-import words and three audit counters cost five words,
+/// and the compact partition-plane header saves four relative to the base.
+#[cfg(feature = "cuda-test-hooks")]
+#[test]
+fn b4_partition_admission_uses_one_channel_directory() {
+    let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
+    assert_eq!(image.channels.len(), 640);
+    for (policy, base_bytes, cut_words) in [
+        (PartitionPolicy::RailAligned, 27_558_704, 0),
+        (PartitionPolicy::Lpt, 40_575_792, 3 + 160 + 96),
+    ] {
+        let expected_bytes = base_bytes + (cut_words + 1) * size_of::<u64>();
+        for partition in 0..2 {
+            let mut kinds = vec![cpu(); 2];
+            kinds[partition] = PartitionKind::Cuda {
+                config: CudaConfig {
+                    max_device_bytes: Some(1),
+                    capacity_caps: days::STOCK_CAPACITY_CAPS,
+                    ..CudaConfig::default()
+                },
+            };
+            let config = PartitionedConfig {
+                kinds,
+                policy,
+                hint: None,
+                round_records: false,
+                timing: false,
+                cross_channel_capacity: None,
+            };
+            let error =
+                run_partitioned(&image, Some(29_000_000), &config, ObservationMode::Summary)
+                    .expect_err("the one-byte limit must refuse the plan");
+            assert_eq!(
+                error,
+                PartitionError::Cuda(CudaError::DeviceMemoryExceeded {
+                    planned_bytes: expected_bytes,
+                    limit_bytes: 1,
+                }),
+                "{policy:?} partition {partition}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "P18 stage 2b release gate; set DAYS_AICB_M2S"]
 fn m2s_window_device_partitions_equal_scalar() {

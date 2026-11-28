@@ -54,7 +54,7 @@ use crate::{
 /// P18 stage 2b: the CUDA partition kind.
 pub(crate) mod partitioned;
 #[cfg(feature = "cuda-test-hooks")]
-pub use partitioned::pack_frame_on_device_for_testing;
+pub use partitioned::{imported_channels_on_device_for_testing, pack_frame_on_device_for_testing};
 
 const LANES: usize = 1_024;
 const NODE_WORDS: usize = 11;

@@ -111,6 +111,7 @@
 #if DAYS_ROUND_MODULE == 2
             ,
             partition,
+            remote_meta,
             owned_index
 #endif
         );

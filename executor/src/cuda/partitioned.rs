@@ -43,6 +43,15 @@ const C_PART_IMPORT_VALID: usize = 22;
 const C_PART_LOCAL_MIN: usize = 23;
 const C_PART_LOCAL_VALID: usize = 24;
 const C_PART_TRANSITIONS: usize = 25;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_EXPORT_VISITS: usize = 26;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_IMPORT_VISITS: usize = 27;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_COPY_VISITS: usize = 28;
+#[cfg(feature = "cuda-test-hooks")]
+const C_PART_EXPORT_WORDS: usize = 29;
+#[cfg(not(feature = "cuda-test-hooks"))]
 const C_PART_EXPORT_WORDS: usize = 26;
 const CONTROL_HORIZON_LO: usize = 5;
 const CONTROL_HORIZON_HI: usize = 6;
@@ -50,23 +59,19 @@ const CONTROL_FRONTIER: usize = 16;
 
 // The partition plane's header.
 const PP_ME: usize = 0;
-const PP_IMPORT_LP_COUNT: usize = 1;
-const PP_IMPORT_LP_OFFSET: usize = 2;
-const PP_CHANNEL_SLOT_OFFSET: usize = 3;
-const PP_IMPORT_TABLE_OFFSET: usize = 4;
-const PP_IMPORT_RECORDS_OFFSET: usize = 5;
-const PP_EXPORT_DEST_COUNT: usize = 6;
-const PP_EXPORT_DEST_OFFSET: usize = 7;
-const PP_OWNED_COUNT: usize = 8;
-const PP_OWNED_OFFSET: usize = 9;
-const PP_HEADER_WORDS: usize = 10;
+const PP_IMPORT_TABLE_OFFSET: usize = 1;
+const PP_EXPORT_DEST_COUNT: usize = 2;
+const PP_EXPORT_DEST_OFFSET: usize = 3;
+const PP_OWNED_COUNT: usize = 4;
+const PP_OWNED_OFFSET: usize = 5;
+const PP_HEADER_WORDS: usize = 6;
 const PP_EXPORT_DEST_WORDS: usize = 5;
-const PP_IMPORT_SLOT_WORDS: usize = 2;
-// A staged record count fits in the addressable plane. The import reuses its high bit
-// to flag an overflowing row and returns (capacity, demand) in its two words.
+const IMPORT_ROW_WORDS: usize = 3;
+// The import replaces an overflowing segment's count and payload offset with its
+// flagged capacity and demand. The channel id in its first word stays intact.
 const PP_IMPORT_OVERFLOW: u64 = 1 << 63;
 const SEGMENT_HEADER_WORDS: usize = 2;
-/// A shadow ring's word in the per-channel import-slot table (`cuda_kernels.cu`).
+/// A shadow ring's word in the host's per-channel import-slot table.
 const PP_SHADOW_CHANNEL: u64 = u64::MAX - 1;
 
 /// The partitioned module's fatbin: every shared kernel, the mechanisms round kernel and the
@@ -259,12 +264,132 @@ struct PlaneLayout {
     channel_slots: Vec<u64>,
     slot_count: usize,
     import_table_offset: usize,
-    import_records_offset: usize,
+    // Indexed by target LP. Only cursors of LPs present in the current frames are used or reset.
+    import_cursors: Vec<usize>,
+    import_nodes: Vec<usize>,
+    import_words: Vec<u64>,
+    staged_rows: std::ops::Range<usize>,
     import_records_capacity: usize,
     /// Per other partition, ascending: `(target, frame offset)`.
     exports: Vec<(usize, usize)>,
     /// The partition's LPs: the per-LP kernels' grid follows them.
     owned_count: usize,
+}
+
+/// Put one LP's incoming descriptors in the ascending channel order of its declared streams.
+/// Each split resolves the highest differing bit, bounding recursion depth at 64.
+/// Payloads stay in place: their offsets travel with the descriptors.
+fn order_import_rows(rows: &mut [[u64; IMPORT_ROW_WORDS]]) {
+    if rows.is_sorted_by_key(|row| row[0]) {
+        return;
+    }
+    let first = rows[0][0];
+    let different = rows.iter().fold(0, |bits, row| bits | (row[0] ^ first));
+    let bit = 1_u64 << different.ilog2();
+    let mut split = 0;
+    for index in 0..rows.len() {
+        if rows[index][0] & bit == 0 {
+            rows.swap(split, index);
+            split += 1;
+        }
+    }
+    let (lower, upper) = rows.split_at_mut(split);
+    order_import_rows(lower);
+    order_import_rows(upper);
+}
+
+impl PlaneLayout {
+    /// Pack one contiguous upload. Count segments per touched LP, prefix-sum their ranges, then
+    /// scatter each descriptor to its LP's range. Payloads stay in frame order. All frames for
+    /// the same LP share one group even when several peer partitions sent them.
+    fn stage_import(
+        &mut self,
+        frames: &[Frame],
+        image: &SimulationImage,
+    ) -> Result<(), ExecutionError> {
+        self.import_nodes.clear();
+        let mut segments = 0;
+        let mut payload_words = 0;
+        for frame in frames {
+            for (channel, payload) in frame.segments() {
+                if self
+                    .channel_slots
+                    .get(channel)
+                    .is_none_or(|&slot| slot >= PP_SHADOW_CHANNEL)
+                {
+                    return Err(ExecutionError::InvalidFrame(
+                        "a frame names a channel this partition does not consume",
+                    ));
+                }
+                let node = image.channels[channel].target.0 as usize;
+                if self.import_cursors[node] == 0 {
+                    self.import_nodes.push(node);
+                }
+                self.import_cursors[node] += 1;
+                segments += 1;
+                payload_words += payload.len();
+            }
+        }
+        if segments > self.slot_count || payload_words > self.import_records_capacity {
+            return Err(ExecutionError::InvalidFrame(
+                "a round's frames exceed the import region",
+            ));
+        }
+
+        let group_count = self.import_nodes.len();
+        let rows_start = 2 + 2 * group_count;
+        let rows_end = rows_start + segments * IMPORT_ROW_WORDS;
+        self.staged_rows =
+            self.import_table_offset + rows_start..self.import_table_offset + rows_end;
+        let words = &mut self.import_words;
+        words.clear();
+        words.reserve(rows_end + payload_words);
+        words.push(group_count as u64);
+        let mut first = 0;
+        for &node in &self.import_nodes {
+            words.extend_from_slice(&[first as u64, node as u64]);
+            let count = self.import_cursors[node];
+            self.import_cursors[node] = first;
+            first += count;
+        }
+        words.push(first as u64);
+        words.resize(rows_end, 0);
+        for frame in frames {
+            for (channel, payload) in frame.segments() {
+                let node = image.channels[channel].target.0 as usize;
+                let row = rows_start + self.import_cursors[node] * IMPORT_ROW_WORDS;
+                self.import_cursors[node] += 1;
+                let offset = words.len() as u64;
+                words[row..row + IMPORT_ROW_WORDS].copy_from_slice(&[
+                    channel as u64,
+                    (payload.len() / CHANNEL_RECORD_WORDS) as u64,
+                    offset,
+                ]);
+                words.extend_from_slice(payload);
+            }
+        }
+        // Each peer already sends its channels in ascending order. Only groups assembled
+        // from multiple nonempty frames can need reordering. At k = 2 there is one peer.
+        if frames.len() > 1
+            && frames
+                .iter()
+                .filter(|f| f.header().segments != 0)
+                .nth(1)
+                .is_some()
+        {
+            for group in 0..group_count {
+                let first = words[1 + 2 * group] as usize;
+                let end = words[3 + 2 * group] as usize;
+                let range =
+                    rows_start + first * IMPORT_ROW_WORDS..rows_start + end * IMPORT_ROW_WORDS;
+                order_import_rows(words[range].as_chunks_mut::<IMPORT_ROW_WORDS>().0);
+            }
+        }
+        for &node in &self.import_nodes {
+            self.import_cursors[node] = 0;
+        }
+        Ok(())
+    }
 }
 
 /// Builds partition `me`'s plane over `plan` (whose stream metadata holds the channel
@@ -273,7 +398,7 @@ fn partition_plane(
     image: &SimulationImage,
     map: &PartitionMap,
     me: usize,
-    plan: &CudaPlan,
+    plan: &mut CudaPlan,
 ) -> Result<(Vec<u64>, PlaneLayout), CudaError> {
     let owner = |node: NodeId| map.owner(node.0 as usize);
     let capacity = |channel: usize| plan.stream_state[channel * ARENA_META_WORDS + 1] as usize;
@@ -304,13 +429,9 @@ fn partition_plane(
     let mut next = PP_HEADER_WORDS;
     let owned_offset = next;
     next += owned.len();
-    let import_lp_offset = next;
-    next += import_lps.len();
-    let channel_slot_offset = next;
-    next += channel_slots.len();
     let import_table_offset = next;
-    next += inbound.len() * PP_IMPORT_SLOT_WORDS;
-    let import_records_offset = next;
+    // Group count, (first row, LP) pairs and a terminal row index, then segment rows and payload.
+    next += 2 + 2 * import_lps.len() + inbound.len() * IMPORT_ROW_WORDS;
     let import_records_capacity = inbound.iter().try_fold(0_usize, |total, channel| {
         total
             .checked_add(words(capacity(*channel))?)
@@ -328,43 +449,50 @@ fn partition_plane(
         next += outbound[*target].len();
     }
     let mut exports = Vec::with_capacity(destinations.len());
-    let mut frames = Vec::with_capacity(destinations.len());
     for target in &destinations {
         let mut frame_words = FRAME_HEADER_WORDS;
         for channel in &outbound[*target] {
             frame_words += SEGMENT_HEADER_WORDS + words(capacity(*channel))?;
         }
         exports.push((*target, next));
-        frames.push(frame_words);
         next += frame_words;
     }
 
     let mut plane = vec![0_u64; next];
     plane[PP_ME] = me as u64;
-    plane[PP_IMPORT_LP_COUNT] = import_lps.len() as u64;
-    plane[PP_IMPORT_LP_OFFSET] = import_lp_offset as u64;
-    plane[PP_CHANNEL_SLOT_OFFSET] = channel_slot_offset as u64;
     plane[PP_IMPORT_TABLE_OFFSET] = import_table_offset as u64;
-    plane[PP_IMPORT_RECORDS_OFFSET] = import_records_offset as u64;
     plane[PP_EXPORT_DEST_COUNT] = destinations.len() as u64;
     plane[PP_EXPORT_DEST_OFFSET] = export_dest_offset as u64;
     plane[PP_OWNED_COUNT] = owned.len() as u64;
     plane[PP_OWNED_OFFSET] = owned_offset as u64;
     plane[owned_offset..owned_offset + owned.len()].copy_from_slice(&owned);
-    for (index, lp) in import_lps.iter().enumerate() {
-        plane[import_lp_offset + index] = *lp;
-    }
-    plane[channel_slot_offset..channel_slot_offset + channel_slots.len()]
-        .copy_from_slice(&channel_slots);
+    // append_remote already has the remote metadata plane. After the fixed LP prefix, give
+    // each channel its bitmap bit address (NONE for local and incoming channels), followed by
+    // one word-aligned bitmap per destination. An export sees the same ascending channel order
+    // as the list the frame format uses, including when adjacent bits have different producers.
+    let bit_table = plan.remote_meta.len();
+    debug_assert_eq!(bit_table, image.nodes.len() * ARENA_META_WORDS);
+    plan.remote_meta
+        .resize(bit_table + image.channels.len(), NONE);
     for (index, target) in destinations.iter().enumerate() {
+        let bitmap = plan.remote_meta.len();
+        plan.remote_meta
+            .resize(bitmap + outbound[*target].len().div_ceil(64), 0);
         let row = export_dest_offset + index * PP_EXPORT_DEST_WORDS;
         plane[row] = *target as u64;
         plane[row + 1] = lists[index] as u64;
         plane[row + 2] = outbound[*target].len() as u64;
         plane[row + 3] = exports[index].1 as u64;
-        plane[row + 4] = frames[index] as u64;
-        for (position, channel) in outbound[*target].iter().enumerate() {
-            plane[lists[index] + position] = *channel as u64;
+        plane[row + 4] = bitmap as u64;
+        for (position, &channel) in outbound[*target].iter().enumerate() {
+            plane[lists[index] + position] = channel as u64;
+            plan.remote_meta[bit_table + channel] = (bitmap as u64) * 64 + position as u64;
+            // A shadow ring has no consumer, so its head and count never change. If its
+            // initial header is invalid, ensure the first export reports ERROR_SHADOW_RING.
+            let header = channel * ARENA_META_WORDS;
+            if plan.stream_state[header + 2] != 0 || plan.stream_state[header + 3] != 0 {
+                plan.remote_meta[bitmap + position / 64] |= 1 << (position % 64);
+            }
         }
     }
     Ok((
@@ -373,7 +501,10 @@ fn partition_plane(
             channel_slots,
             slot_count: inbound.len(),
             import_table_offset,
-            import_records_offset,
+            import_cursors: vec![0; image.nodes.len()],
+            import_nodes: Vec::new(),
+            import_words: Vec::new(),
+            staged_rows: 0..0,
             import_records_capacity,
             exports,
             owned_count: owned.len(),
@@ -391,6 +522,8 @@ struct DevicePartition {
     control: Vec<u64>,
     /// Frames received for the next import, ascending by source.
     inbound: Vec<Frame>,
+    #[cfg(feature = "cuda-test-hooks")]
+    staged_segments: u64,
     seeded_events: u64,
     rounds: u64,
     transitions: u64,
@@ -590,7 +723,7 @@ fn set_up(
         &mut retry.tcp_floors,
         PlanOwnership::new(task.map, partition),
     )?;
-    let (plane, layout) = partition_plane(image, task.map, partition, &plan)?;
+    let (plane, layout) = partition_plane(image, task.map, partition, &mut plan)?;
     plan.control
         .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
     let limit_bytes = direct.partition_memory_limit(
@@ -633,6 +766,8 @@ fn set_up(
             layout,
             control,
             inbound: Vec::new(),
+            #[cfg(feature = "cuda-test-hooks")]
+            staged_segments: 0,
             seeded_events,
             rounds: 0,
             transitions: 0,
@@ -1022,6 +1157,11 @@ impl DeviceRunner<'_, '_> {
             partition.control = self.read_control(partition)?;
             if partition.control[CONTROL_ERROR] != 0 {
                 faults.push(self.capacity_fault(partition, u64::MAX)?);
+                continue;
+            }
+            #[cfg(feature = "cuda-test-hooks")]
+            if self.task.round_records {
+                self.audit_exchange_visits(partition, 0)?;
             }
         }
         if faults.is_empty() {
@@ -1045,36 +1185,19 @@ impl DeviceRunner<'_, '_> {
         control[CONTROL_HORIZON_LO] = horizon as u64;
         control[CONTROL_HORIZON_HI] = (horizon >> 64) as u64;
         control[C_PART_ARMED] = 1;
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            control[C_PART_EXPORT_VISITS] = 0;
+            control[C_PART_IMPORT_VISITS] = 0;
+            control[C_PART_COPY_VISITS] = 0;
+            partition.staged_segments = partition.inbound.iter().map(|f| f.header().segments).sum();
+        }
         let frame_started = timing.as_ref().map(|_| Instant::now());
-        let layout = &partition.layout;
-        let mut table = vec![0_u64; layout.slot_count * PP_IMPORT_SLOT_WORDS];
-        let mut records = Vec::new();
-        for frame in std::mem::take(&mut partition.inbound) {
-            for (channel, words) in frame.segments() {
-                let slot = layout
-                    .channel_slots
-                    .get(channel)
-                    .copied()
-                    .filter(|slot| *slot < PP_SHADOW_CHANNEL)
-                    .ok_or_else(|| {
-                        self.own(
-                            ExecutionError::InvalidFrame(
-                                "a frame names a channel this partition does not consume",
-                            ),
-                            u64::MAX,
-                        )
-                    })? as usize;
-                table[slot * PP_IMPORT_SLOT_WORDS] = (words.len() / CHANNEL_RECORD_WORDS) as u64;
-                table[slot * PP_IMPORT_SLOT_WORDS + 1] = records.len() as u64;
-                records.extend_from_slice(words);
-            }
-        }
-        if records.len() > layout.import_records_capacity {
-            return Err(self.own(
-                ExecutionError::InvalidFrame("a round's frames exceed the import region"),
-                u64::MAX,
-            ));
-        }
+        let layout = &mut partition.layout;
+        layout
+            .stage_import(&partition.inbound, self.task.image)
+            .map_err(|error| self.own(error, u64::MAX))?;
+        partition.inbound.clear();
         if let (Some(timing), Some(started)) = (timing.as_deref_mut(), frame_started) {
             timing.clock.exchange_host_ns += duration_ns(started.elapsed());
         }
@@ -1083,14 +1206,17 @@ impl DeviceRunner<'_, '_> {
         write_words(stream, &planes[0], 0, &partition.control)
             .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
         let copy_started = timing.as_ref().map(|_| Instant::now());
-        write_words(stream, &planes[29], layout.import_table_offset, &table)
-            .and_then(|()| write_words(stream, &planes[29], layout.import_records_offset, &records))
-            .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
+        write_words(
+            stream,
+            &planes[29],
+            layout.import_table_offset,
+            &layout.import_words,
+        )
+        .map_err(|error| self.own(driver_error("partition round staging", error), u64::MAX))?;
         if let (Some(timing), Some(started)) = (timing, copy_started) {
             timing.frame_copy_ns += duration_ns(started.elapsed());
         }
-        // The staged words are copied before the launch that reads them returns: the stream is
-        // synchronized when the round completes, and `table` and `records` live until then.
+        // Finish staging before the graph consumes the partition plane.
         stream.synchronize().map_err(|error| {
             self.own(
                 driver_error("partition staging synchronization", error),
@@ -1126,19 +1252,15 @@ impl DeviceRunner<'_, '_> {
             let layout = &partition.layout;
             let rows = screen_plane_words(
                 &self.direct.stream,
-                partition.buffers.planes[29]
-                    .slice(layout.import_table_offset..layout.import_records_offset),
+                partition.buffers.planes[29].slice(layout.staged_rows.clone()),
                 "partition import faults",
             )
             .map_err(|error| self.own(error, rank))?;
-            for (stream, &slot) in layout.channel_slots.iter().enumerate() {
-                if slot >= PP_SHADOW_CHANNEL {
-                    continue;
-                }
-                let row = slot as usize * PP_IMPORT_SLOT_WORDS;
-                if rows[row] & PP_IMPORT_OVERFLOW != 0 {
-                    let capacity = (rows[row] & !PP_IMPORT_OVERFLOW) as usize;
-                    let demand = rows[row + 1] as usize;
+            for &[channel, count, offset] in rows.as_chunks::<IMPORT_ROW_WORDS>().0 {
+                if count & PP_IMPORT_OVERFLOW != 0 {
+                    let stream = channel as usize;
+                    let capacity = (count & !PP_IMPORT_OVERFLOW) as usize;
+                    let demand = offset as usize;
                     // Successful publications stayed within capacity, so this rejected demand
                     // already exceeds every previous high-water for the same ring.
                     failure.channel_faults.observe(stream, capacity, demand, 0);
@@ -1254,6 +1376,8 @@ impl DeviceRunner<'_, '_> {
             timing.clock.exchange_host_ns += duration_ns(started.elapsed()).saturating_sub(copy_ns);
         }
         if self.task.round_records {
+            #[cfg(feature = "cuda-test-hooks")]
+            self.audit_exchange_visits(partition, frame_records.iter().map(|f| f.segments).sum())?;
             partition.records.push(PartitionRoundRecord {
                 frontier_ns,
                 exclusive_horizon_ns: horizon,
@@ -1267,6 +1391,31 @@ impl DeviceRunner<'_, '_> {
             minimum_ns,
             frames,
         })
+    }
+
+    /// Compare the kernels' visited channels with the segment counts on the wire.
+    #[cfg(feature = "cuda-test-hooks")]
+    fn audit_exchange_visits(
+        &self,
+        partition: &DevicePartition,
+        exported: u64,
+    ) -> Result<(), Failure> {
+        let actual = (
+            partition.control[C_PART_EXPORT_VISITS],
+            partition.control[C_PART_COPY_VISITS],
+            partition.control[C_PART_IMPORT_VISITS],
+        );
+        let expected = (exported, exported, partition.staged_segments);
+        if actual != expected {
+            return Err(self.own(
+                CudaError::Validation(format!(
+                    "partition {} after {} rounds: (export discovery, payload copy, import) channel visits {actual:?}, frame segments {expected:?}",
+                    partition.partition, partition.rounds
+                )),
+                u64::MAX,
+            ));
+        }
+        Ok(())
     }
 
     /// The least LP whose error word is set, as `days_round_control` chooses the error a single
@@ -1387,6 +1536,83 @@ fn read_back_slice(
     })
 }
 
+/// Stage the peer frames in a fresh partition, launch only its import, and return the stream
+/// ids appended to the specified LP's active list in device publication order.
+#[cfg(feature = "cuda-test-hooks")]
+#[doc(hidden)]
+pub fn imported_channels_on_device_for_testing(
+    image: &SimulationImage,
+    map: &PartitionMap,
+    node: NodeId,
+    frames: &[Frame],
+) -> Result<Vec<u64>, CudaError> {
+    let config = CudaConfig {
+        max_channel_events_per_stream: Some(2),
+        ..CudaConfig::default()
+    };
+    let direct = direct_cuda(config.device_index)?;
+    let held = direct.hold_partitioned_module()?;
+    let me = map.owner(node.0 as usize);
+    let mut plan = CudaPlan::new_partitioned(
+        image,
+        None,
+        config,
+        ObservationMode::Summary,
+        &mut Default::default(),
+        &mut Default::default(),
+        PlanOwnership::new(map, me),
+    )?;
+    let (mut plane, mut layout) = partition_plane(image, map, me, &mut plan)?;
+    layout
+        .stage_import(frames, image)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    let start = layout.import_table_offset;
+    plane[start..start + layout.import_words.len()].copy_from_slice(&layout.import_words);
+    plan.control
+        .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
+    plan.control[C_PART_ARMED] = 1;
+    let meta = plan.stream_layout.lp_stream_meta_offset + node.0 as usize * LP_STREAM_META_WORDS;
+    let active = plan.stream_state[meta + 2] as usize;
+    let before = plan.stream_state[meta + 3] as usize;
+    let buffers = CudaBuffers::upload(&direct.stream, plan, direct.provisioning, Some(plane))?;
+    launch(
+        &direct.stream,
+        &held.module.import,
+        &buffers,
+        LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (LANES as u32, 1, 1),
+            shared_mem_bytes: 0,
+        },
+    )
+    .map_err(|error| driver_error("import order test launch", error))?;
+    let control = screen_plane_words(
+        &direct.stream,
+        buffers.planes[0].slice(..),
+        "import control",
+    )?;
+    if control[CONTROL_ERROR] != 0 {
+        return Err(decode_device_error(&control));
+    }
+    let state = &buffers.planes[25];
+    let count = screen_plane_words(
+        &direct.stream,
+        state.slice(meta + 3..meta + 4),
+        "active count",
+    )?;
+    let added = active + before * ACTIVE_STREAM_ENTRY_WORDS
+        ..active + count[0] as usize * ACTIVE_STREAM_ENTRY_WORDS;
+    let entries = screen_plane_words(
+        &direct.stream,
+        state.slice(added),
+        "imported active entries",
+    )?;
+    Ok(entries
+        .chunks_exact(ACTIVE_STREAM_ENTRY_WORDS)
+        .map(|entry| entry[0])
+        .collect())
+}
+
 /// Test-only: packs one frame on device `device_index` with the partitioned module's
 /// `days_partition_end`, from shadow rings holding `segments` (`(channel, record words)`, each a
 /// whole number of channel records, ascending by channel), as round `round` of partition `source`
@@ -1448,14 +1674,19 @@ pub fn pack_frame_on_device_for_testing(
         list_offset as u64,
         segments.len() as u64,
         frame_offset as u64,
-        frame_words as u64,
+        0, // The fixture only runs the export, so its bitmap starts at word zero.
     ]);
-    for (index, (channel, _)) in segments.iter().enumerate() {
+    let mut bitmap = vec![0; segments.len().div_ceil(64).max(1)];
+    for (index, ((channel, _), count)) in segments.iter().zip(&records).enumerate() {
         plane[list_offset + index] = *channel as u64;
+        if *count != 0 {
+            bitmap[index / 64] |= 1 << (index % 64);
+        }
     }
     let mut host_planes = (0..30).map(|_| vec![0_u64]).collect::<Vec<_>>();
     host_planes[0] = control;
     host_planes[1] = params;
+    host_planes[19] = bitmap;
     host_planes[25] = stream_state;
     host_planes[26] = stream_records;
     host_planes[29] = plane;
