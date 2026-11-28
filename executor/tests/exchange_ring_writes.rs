@@ -35,6 +35,61 @@ fn production(body: &str) -> String {
     kept
 }
 
+/// Check the module-2-only blocks and return the producer shared by modules 0 and 1.
+fn check_cuda_bitmap_hook(mut body: &str) -> String {
+    const FIRST_APPEND: &str = "        if (written == 0) {
+            ulong bit = remote_meta[params[P_NODE_COUNT] * META_WORDS + channel];
+            if (bit != NONE) {
+                atomicOr(reinterpret_cast<unsigned long long *>(remote_meta + bit / 64),
+                         1ull << (bit % 64));
+            }
+        }";
+    let mut shared = String::new();
+    let mut hooks = 0;
+    while let Some((before, guarded)) = body.split_once("\n#if DAYS_ROUND_MODULE == 2\n") {
+        let (block, after) = guarded
+            .split_once("#endif\n")
+            .expect("unterminated module-2 producer block");
+        assert!(
+            !block.lines().any(|line| line.trim_start().starts_with('#')),
+            "expected an unconditional module-2 producer block"
+        );
+        if block.contains(FIRST_APPEND) {
+            assert!(
+                before
+                    .trim_end()
+                    .ends_with("stream_state[batch] = written + 1;"),
+                "publish the touched-channel bit after the successful append"
+            );
+        }
+        hooks += block.matches(FIRST_APPEND).count();
+        let remaining = block.replace(FIRST_APPEND, "");
+        for forbidden in [
+            "atomic",
+            "volatile",
+            "threadfence",
+            "memory_order",
+            "remote_staging",
+            "remote_meta",
+            "% max(",
+        ] {
+            assert!(
+                !remaining.contains(forbidden),
+                "module-2 producer contains `{forbidden}` outside the bitmap hook"
+            );
+        }
+        shared.push_str(before);
+        shared.push('\n');
+        body = after;
+    }
+    assert_eq!(
+        hooks, 1,
+        "expected exactly one first-append bitmap atomicOr"
+    );
+    shared.push_str(body);
+    shared
+}
+
 /// The producer path writes the ring with plain stores: one writer per batch word (the channel's
 /// unique producer LP), no atomics or fences, and the slot from the reset's snapshot with one
 /// conditional subtraction instead of a 64-bit modulo on the round kernel's hot path.
@@ -55,6 +110,8 @@ fn producers_write_their_rings_without_atomics_or_a_modulo() {
         ),
     ] {
         let body = kernel_body(source, start, end);
+        let shared = (backend == "CUDA").then(|| check_cuda_bitmap_hook(body));
+        let body = shared.as_deref().unwrap_or(body);
         let streams = production(
             body.split("    if (params[P_STREAMS_ENABLED] != 0) {")
                 .nth(1)
