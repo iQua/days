@@ -29,7 +29,9 @@ use cudarc::driver::CudaEvent;
 use super::*;
 use crate::partition::frame::Frame;
 use crate::partition::protocol::{CapacityFault, Exchanged, PeerLinks, RoundStatus};
-use crate::partition::run::{PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError};
+use crate::partition::run::{
+    DeviceTurn, PartitionError, PartitionOutcome, PartitionRoundRecord, RunnerError,
+};
 use crate::partition::slice::RunResultSlice;
 use crate::partition::{
     CHANNEL_RECORD_WORDS, FRAME_HEADER_WORDS, FrameRecord, PartitionClock, PartitionMap,
@@ -97,10 +99,23 @@ struct HeldPartitionedModule<'device> {
     _execution_guard: MutexGuard<'device, ()>,
 }
 
+/// Release the next ordinal after acquiring this guard. Unwinding also releases its waiter.
+fn acquire_in_turn<G>(
+    next: Option<crossbeam::channel::Sender<()>>,
+    acquire: impl FnOnce() -> G,
+) -> G {
+    let guard = acquire();
+    drop(next);
+    guard
+}
+
 impl DirectCuda {
     /// Takes the device's execution guard, then loads the partitioned module under it.
-    fn hold_partitioned_module(&self) -> Result<HeldPartitionedModule<'_>, CudaError> {
-        let execution_guard = self.execution_guard();
+    fn hold_partitioned_module(
+        &self,
+        next_device: Option<crossbeam::channel::Sender<()>>,
+    ) -> Result<HeldPartitionedModule<'_>, CudaError> {
+        let execution_guard = acquire_in_turn(next_device, || self.execution_guard());
         let round = RoundModule::load_from(self, RoundKernel::Mechanisms, partitioned_fatbin())?;
         let load = |name: &str| {
             round
@@ -562,6 +577,7 @@ impl DeviceClock {
 pub(crate) fn run_device_partitions(
     task: DeviceTask<'_>,
     links: &mut [PeerLinks],
+    turn: DeviceTurn,
 ) -> Result<DeviceEnd, Vec<(usize, RunnerError)>> {
     let first = task.partitions[0];
     let fail_all = |links: &[PeerLinks], exchange: u64, error: PartitionError, rank: u64| {
@@ -579,11 +595,12 @@ pub(crate) fn run_device_partitions(
         )]
     };
     let mut retry = task.retry.clone();
+    let next_device = turn.wait();
     let direct = match direct_cuda(task.config.device_index) {
         Ok(direct) => direct,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
-    let held = match direct.hold_partitioned_module() {
+    let held = match direct.hold_partitioned_module(next_device) {
         Ok(held) => held,
         Err(error) => return Err(fail_all(links, 0, error.into(), u64::MAX)),
     };
@@ -1499,6 +1516,31 @@ fn read_back_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_device_is_released_only_after_guard_acquisition() {
+        use crossbeam::channel::TryRecvError::{Disconnected, Empty};
+
+        let lock = std::sync::Mutex::new(());
+        let (next, higher) = crossbeam::channel::bounded(0);
+        let guard = acquire_in_turn(Some(next), || {
+            let guard = lock.try_lock().unwrap();
+            assert_eq!(higher.try_recv(), Err(Empty));
+            guard
+        });
+        assert_eq!(higher.try_recv(), Err(Disconnected));
+        assert!(lock.try_lock().is_err());
+        drop(guard);
+
+        let (next, higher) = crossbeam::channel::bounded(0);
+        assert!(
+            std::panic::catch_unwind(|| acquire_in_turn(Some(next), || panic!(
+                "acquisition failed"
+            )))
+            .is_err()
+        );
+        assert_eq!(higher.try_recv(), Err(Disconnected));
+    }
 
     const GIB: usize = 1 << 30;
 

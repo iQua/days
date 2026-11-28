@@ -60,7 +60,7 @@ pub fn imported_channels_on_device_for_testing(
         ..CudaConfig::default()
     };
     let direct = direct_cuda(config.device_index)?;
-    let held = direct.hold_partitioned_module()?;
+    let held = direct.hold_partitioned_module(None)?;
     let me = map.owner(node.0 as usize);
     let mut plan = CudaPlan::new_partitioned(
         image,
@@ -137,7 +137,7 @@ pub fn pack_frame_on_device_for_testing(
     segments: &[(usize, Vec<u64>)],
 ) -> Result<Vec<u64>, CudaError> {
     let direct = direct_cuda(device_index)?;
-    let held = direct.hold_partitioned_module()?;
+    let held = direct.hold_partitioned_module(None)?;
     let channels = segments
         .iter()
         .map(|(channel, _)| channel + 1)

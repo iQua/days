@@ -9,8 +9,7 @@
 //! for byte), the post-import audit (the least post-import pending time is every round's
 //! frontier), and complete state equal to Scalar.
 //!
-//! Device runs on one device serialize on its execution guard, and runs across devices take more
-//! than one guard: run this file with `--test-threads=1`.
+//! Concurrent runs acquire their device guards in ascending ordinal order.
 #![cfg(feature = "cuda")]
 
 use std::path::Path;
