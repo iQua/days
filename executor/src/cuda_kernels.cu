@@ -8729,6 +8729,26 @@ __device__ void combine_sweep_partials(
     __syncthreads();
 }
 
+#ifdef DAYS_MERGE_AUDIT
+// Import and export each launch one block. Reuse its scratch and give lane zero
+// the sole write to each visit counter.
+static __device__ inline void store_partition_visits(ulong *counter, ulong *scratch, ulong visits) {
+    uint lane = threadIdx.x;
+    scratch[lane] = visits;
+    __syncthreads();
+    for (uint stride = blockDim.x / 2; stride != 0; stride >>= 1) {
+        if (lane < stride) {
+            scratch[lane] += scratch[lane + stride];
+        }
+        __syncthreads();
+    }
+    if (lane == 0) {
+        *counter = scratch[0];
+    }
+    __syncthreads();
+}
+#endif
+
 // One lane owns each touched LP's active list. Its contiguous group of segment descriptors
 // may span several peer frames. The reduction reports the least faulting channel across groups.
 extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BUFFERS) {
@@ -8810,9 +8830,7 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_import(DAYS_BU
         stream_state[meta + 3] = active_count;
     }
 #ifdef DAYS_MERGE_AUDIT
-    if (visits != 0) {
-        atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_IMPORT_VISITS), visits);
-    }
+    store_partition_visits(control + C_PART_IMPORT_VISITS, fault_channels, visits);
 #endif
     if (!__syncthreads_or(fault != NONE)) {
         return;
@@ -8916,6 +8934,10 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
     }
     __syncthreads();
 
+#ifdef DAYS_MERGE_AUDIT
+    ulong discovery_visits = 0;
+    ulong copy_visits = 0;
+#endif
     ulong round = control[C_ROUNDS] - 1;
     for (ulong destination = 0; destination < partition[PP_EXPORT_DEST_COUNT]; ++destination) {
         ulong row = partition[PP_EXPORT_DEST_OFFSET] + destination * PP_EXPORT_DEST_WORDS;
@@ -8933,14 +8955,11 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
         ulong local_segments = 0;
         ulong local_minimum = NONE;
         uint local_bad = 0;
-#ifdef DAYS_MERGE_AUDIT
-        ulong visits = 0;
-#endif
         for (ulong word = start / 64; start < end && word * 64 < end; ++word) {
             ulong bits = shadow_bits_in_range(bitmap, word, start, end);
             while (bits != 0) {
 #ifdef DAYS_MERGE_AUDIT
-                ++visits;
+                ++discovery_visits;
 #endif
                 ulong slot = word * 64 + ulong(__ffsll(bits) - 1);
                 bits &= bits - 1;
@@ -8957,11 +8976,6 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
                 }
             }
         }
-#ifdef DAYS_MERGE_AUDIT
-        if (visits != 0) {
-            atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_EXPORT_VISITS), visits);
-        }
-#endif
         sums[lane] = local_words;
         records_sum[lane] = local_records;
         segments_sum[lane] = local_segments;
@@ -8996,9 +9010,6 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
             // offset is already fixed. The group copies consecutive words of a segment together.
             constexpr uint COPY_LANES = 8;
             uint copy_lane = lane % COPY_LANES;
-#ifdef DAYS_MERGE_AUDIT
-            ulong copy_visits = 0;
-#endif
             for (
                 ulong owner = lane / COPY_LANES;
                 owner < blockDim.x;
@@ -9036,11 +9047,6 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
                     }
                 }
             }
-#ifdef DAYS_MERGE_AUDIT
-            if (copy_visits != 0) {
-                atomicAdd(reinterpret_cast<unsigned long long *>(control + C_PART_COPY_VISITS), copy_visits);
-            }
-#endif
             // The preceding ranges may share a bitmap word. Clear each nonempty word with a
             // single writer after every range has read it, ready for the next round.
             __syncthreads();
@@ -9063,5 +9069,9 @@ extern "C" __global__ __launch_bounds__(1024) void days_partition_end(DAYS_BUFFE
         }
         __syncthreads();
     }
+#ifdef DAYS_MERGE_AUDIT
+    store_partition_visits(control + C_PART_EXPORT_VISITS, sums, discovery_visits);
+    store_partition_visits(control + C_PART_COPY_VISITS, sums, copy_visits);
+#endif
 }
 #endif
