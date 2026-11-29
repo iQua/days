@@ -6,6 +6,7 @@ mod kernel_span;
 use kernel_span::{METAL_MARKER, kernel_body};
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
+const CUDA_ROUND_BODY: &str = include_str!("../src/cuda_round_body.inc");
 const CUDA_HOST: &str = include_str!("../src/cuda.rs");
 const CUDA_CONFORMANCE: &str = include_str!("cuda_conformance.rs");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
@@ -66,11 +67,11 @@ fn cuda_round_bound_and_geometry_sweep_match_the_production_limit() {
         CUDA.contains(
             "extern \"C\" __global__ __launch_bounds__(256) void days_round(DAYS_BUFFERS)",
         ),
-        "days_round must be compiled for the production 256-thread geometry",
+        "days_round must accept the full 256-thread block size",
     );
-    assert!(
-        CUDA_HOST.contains("const DEFAULT_ROUND_THREADS_PER_BLOCK: usize = 256;"),
-        "the CUDA production default must remain 256 threads",
+    assert_eq!(
+        days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
+        64
     );
     assert!(
         CUDA_HOST
@@ -78,9 +79,37 @@ fn cuda_round_bound_and_geometry_sweep_match_the_production_limit() {
         "oversized CUDA geometry must retain its pre-launch validation error",
     );
     assert!(
-        CUDA_CONFORMANCE.contains("[1, 32, 64, 128, 256]"),
-        "CUDA geometry independence must cover five legal block sizes",
+        CUDA_CONFORMANCE.contains("[1, 7, 32, 37, 64, 128, 256]"),
+        "CUDA geometry independence must cover sub-warp, partial-warp and full-warp blocks",
     );
+}
+
+#[test]
+fn cuda_round_kernels_and_host_share_the_lps_per_warp() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lanes = std::fs::read_to_string(source.join("cuda_round_lps_per_warp.inc"))
+        .expect("the CUDA round kernels and launch code need a shared LP count");
+    assert_eq!(lanes.trim(), "8");
+    assert!(CUDA_HOST.contains(r#"include!("cuda_round_lps_per_warp.inc")"#));
+    assert!(CUDA.contains(r#"#include "cuda_round_lps_per_warp.inc""#));
+
+    // A dense kernel on the widened grid still drains every LP and passes Scalar identity.
+    // Pin the owning lanes and their worklist ranks in the body shared by all three modules.
+    let body = CUDA_ROUND_BODY
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for statement in [
+        "uint lane = threadIdx.x % 32;",
+        "if (lane >= ROUND_LPS_PER_WARP) { return; }",
+        "uint lps_per_block = (blockDim.x / 32) * ROUND_LPS_PER_WARP + min(blockDim.x % 32, ROUND_LPS_PER_WARP);",
+        "ulong active_index = ulong(blockIdx.x) * lps_per_block + (threadIdx.x / 32) * ROUND_LPS_PER_WARP + lane;",
+    ] {
+        assert!(
+            body.contains(statement),
+            "missing round mapping: {statement}"
+        );
+    }
 }
 
 #[test]

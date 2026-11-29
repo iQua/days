@@ -1,7 +1,15 @@
 // P14: the body of both round kernels, `days_round` and `days_round_mechanisms` in
 // `cuda_kernels.cu`, included verbatim by each after its block-scope `constexpr bool MECHANISMS`.
 // Statements only: the including kernel supplies the `DAYS_BUFFERS` parameters.
-    uint active_index = blockIdx.x * blockDim.x + threadIdx.x;
+    uint lane = threadIdx.x % 32;
+    if (lane >= ROUND_LPS_PER_WARP) {
+        return;
+    }
+    // The last warp in a block may have fewer than ROUND_LPS_PER_WARP physical lanes.
+    uint lps_per_block = (blockDim.x / 32) * ROUND_LPS_PER_WARP +
+        min(blockDim.x % 32, ROUND_LPS_PER_WARP);
+    ulong active_index = ulong(blockIdx.x) * lps_per_block +
+        (threadIdx.x / 32) * ROUND_LPS_PER_WARP + lane;
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||

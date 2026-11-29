@@ -106,7 +106,7 @@ impl From<CudaError> for AttemptFailure {
     }
 }
 const DEFAULT_TRANSITIONS_PER_DISPATCH: usize = 4_096;
-const DEFAULT_ROUND_THREADS_PER_BLOCK: usize = 256;
+const ROUND_LPS_PER_WARP: usize = include!("cuda_round_lps_per_warp.inc");
 const DEFAULT_ATTEMPTS_PER_GRAPH_WAVE: usize = 64;
 const MAX_ATTEMPTS_PER_GRAPH_WAVE: usize = 16_384;
 const NONE: u64 = u64::MAX;
@@ -1033,7 +1033,7 @@ impl Default for CudaConfig {
             max_outbox_events: None,
             max_observations: None,
             max_transitions_per_lp_per_round: DEFAULT_TRANSITIONS_PER_DISPATCH,
-            round_threads_per_block: DEFAULT_ROUND_THREADS_PER_BLOCK,
+            round_threads_per_block: crate::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
             attempts_per_graph_wave: DEFAULT_ATTEMPTS_PER_GRAPH_WAVE,
             max_rounds: None,
             max_device_bytes: None,
@@ -6591,14 +6591,7 @@ impl DirectCuda {
             )));
         }
 
-        let parallel_blocks = buffers.node_count.div_ceil(parallel_threads).max(1);
-        let parallel_blocks = u32::try_from(parallel_blocks).map_err(|_| {
-            CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
-        })?;
-        let parallel_threads = u32::try_from(parallel_threads).map_err(|_| {
-            CudaError::Validation("round_threads_per_block does not fit in u32".into())
-        })?;
-        let configs = attempt_launch_configs(parallel_blocks, parallel_threads);
+        let configs = attempt_launch_configs(buffers.node_count, parallel_threads)?;
 
         let wall_started = Instant::now();
         let capture_started = Instant::now();
@@ -6814,13 +6807,23 @@ fn round_kernel_name(
 
 /// One [`LaunchConfig`] per entry of [`KERNEL_NAMES`], in launch order.
 ///
-/// Three geometries: width-1 control (the combines and the retained legacy node-ordered scan), the
-/// T21 full-grid sweep at a fixed [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] blocks, and the
-/// configurable per-LP parallel grid (including both O1.4 compaction dispatches).
+/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp.
+/// Compaction and exchange still use one LP per thread.
 fn attempt_launch_configs(
-    parallel_blocks: u32,
-    parallel_threads: u32,
-) -> [LaunchConfig; KERNEL_NAMES.len()] {
+    lp_count: usize,
+    threads: usize,
+) -> Result<[LaunchConfig; KERNEL_NAMES.len()], CudaError> {
+    let blocks_for = |lps_per_block| {
+        u32::try_from(lp_count.div_ceil(lps_per_block).max(1)).map_err(|_| {
+            CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
+        })
+    };
+    let parallel_blocks = blocks_for(threads)?;
+    let round_lps_per_block =
+        (threads / 32) * ROUND_LPS_PER_WARP + (threads % 32).min(ROUND_LPS_PER_WARP);
+    let round_blocks = blocks_for(round_lps_per_block)?;
+    let parallel_threads = u32::try_from(threads)
+        .map_err(|_| CudaError::Validation("round_threads_per_block does not fit in u32".into()))?;
     let control = LaunchConfig {
         grid_dim: (1, 1, 1),
         block_dim: (LANES as u32, 1, 1),
@@ -6841,7 +6844,8 @@ fn attempt_launch_configs(
             shared_mem_bytes: 0,
         };
     }
-    configs
+    configs[ROUND_KERNEL_INDEX].grid_dim = (round_blocks, 1, 1);
+    Ok(configs)
 }
 
 fn launch_uniform(
@@ -6916,6 +6920,31 @@ mod tests {
         plan_memory_limit, run_host_bytes, select_cuda_provisioning,
     };
     use crate::CapacityRetryRecord;
+
+    #[test]
+    fn cuda_round_grid_covers_the_worklist() {
+        // Enumerate physical lanes independently of the launch arithmetic, including partial warps.
+        for threads in 1..=256 {
+            let owners = (0..threads)
+                .filter(|thread| thread % 32 < super::ROUND_LPS_PER_WARP)
+                .count();
+            for lps in [0, 1, owners, owners + 1, 4096] {
+                let configs = super::attempt_launch_configs(lps, threads).unwrap();
+                for index in super::PARALLEL_KERNELS {
+                    let capacity = if index == super::ROUND_KERNEL_INDEX {
+                        owners
+                    } else {
+                        threads
+                    };
+                    assert_eq!(
+                        configs[index].grid_dim,
+                        (lps.div_ceil(capacity).max(1) as u32, 1, 1)
+                    );
+                    assert_eq!(configs[index].block_dim, (threads as u32, 1, 1));
+                }
+            }
+        }
+    }
 
     #[test]
     fn unclipped_stream_plan_preserves_round_table_offsets() {

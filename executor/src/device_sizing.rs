@@ -67,6 +67,9 @@ pub(crate) const STREAMS_OUTBOX_RECORD_SLOTS: usize = 1;
 /// never part of complete state.
 pub const ROUND_SCRATCH_CACHE_WORDS: usize = 2;
 
+/// Stock block size for CUDA round and exchange dispatches.
+pub const DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK: usize = 64;
+
 /// Threadgroups (Metal) / blocks (CUDA) in every re-gridded control sweep — T21 fix 1.
 ///
 /// `evidence/P12/aterm-fixes.md` §3.4 replaced the first attempt's in-dispatch cross-block combine

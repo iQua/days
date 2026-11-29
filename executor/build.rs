@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NVCC");
     println!("cargo:rerun-if-changed=src/cuda_kernels.cu");
     println!("cargo:rerun-if-changed=src/cuda_round_body.inc");
+    println!("cargo:rerun-if-changed=src/cuda_round_lps_per_warp.inc");
     println!("cargo:rerun-if-changed=src/cuda_exchange_merge_body.inc");
 
     if env::var_os("CARGO_FEATURE_CUDA").is_none() {

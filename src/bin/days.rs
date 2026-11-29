@@ -36,7 +36,7 @@ const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const CAPACITY_CAPS: DeviceCapacityCaps = days::STOCK_CAPACITY_CAPS;
 
 const DEFAULT_MAX_CAPACITY_RETRIES: usize = 16;
-const DEFAULT_ROUND_THREADS_PER_BLOCK: usize = 256;
+const DEFAULT_METAL_ROUND_THREADS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Engine {
@@ -917,9 +917,14 @@ fn print_protocol(cli: &Cli) {
 /// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinal the
 /// run uses, and `none` on Metal.
 fn protocol_record(cli: &Cli) -> String {
-    let cuda_device = match cli.engine {
-        Engine::Cuda => cli.cuda_device().to_string(),
-        Engine::Scalar | Engine::Cpu | Engine::Metal => "none".to_owned(),
+    let (cuda_device, default_threads) = match cli.engine {
+        Engine::Cuda => (
+            cli.cuda_device().to_string(),
+            days_executor::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
+        ),
+        Engine::Scalar | Engine::Cpu | Engine::Metal => {
+            ("none".to_owned(), DEFAULT_METAL_ROUND_THREADS)
+        }
     };
     format!(
         "record=days_protocol fixture={} engine={} \
@@ -938,7 +943,7 @@ fn protocol_record(cli: &Cli) -> String {
             .as_ref()
             .map_or_else(|| "none".to_owned(), |path| path.display().to_string()),
         cli.channel_events_per_stream,
-        effective_round_threads(cli, DEFAULT_ROUND_THREADS_PER_BLOCK),
+        effective_round_threads(cli, default_threads),
     )
 }
 
@@ -1330,7 +1335,7 @@ mod tests {
         assert_eq!(default.check_options(), Ok(()));
         assert_eq!(default.cuda_device(), 0);
         assert!(
-            protocol_record(&default).ends_with(" cuda_device=0"),
+            protocol_record(&default).ends_with(" round_threads_per_block=64 cuda_device=0"),
             "{}",
             protocol_record(&default)
         );
@@ -1341,7 +1346,7 @@ mod tests {
         assert!(protocol_record(&second).ends_with(" cuda_device=2"));
 
         let metal = parse(&["--engine", "metal"]);
-        assert!(protocol_record(&metal).ends_with(" cuda_device=none"));
+        assert!(protocol_record(&metal).ends_with(" round_threads_per_block=256 cuda_device=none"));
 
         for engine in ["scalar", "metal"] {
             let error = parse(&["--engine", engine, "--cuda-device", "1"])

@@ -839,10 +839,7 @@ fn capture(
         )));
     }
     // The per-LP kernels sweep the owned LPs only (`OWNED_LP` in `cuda_kernels.cu`).
-    let blocks = u32::try_from(owned_lps.div_ceil(threads).max(1)).map_err(|_| {
-        CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
-    })?;
-    let configs = attempt_launch_configs(blocks, threads as u32);
+    let configs = attempt_launch_configs(owned_lps, threads)?;
     let single = LaunchConfig {
         grid_dim: (1, 1, 1),
         block_dim: (LANES as u32, 1, 1),
