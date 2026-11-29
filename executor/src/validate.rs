@@ -172,13 +172,12 @@ struct FlowIndex {
     unindexed_packets: Vec<usize>,
     /// Preloaded TCP ACK arrival counts per dense flow slot.
     preloaded_tcp_acks: Vec<PreloadedTcpAcks>,
-    /// Retransmission-timeout counts by `(payload, deadline_ns, target)`, grouping every target
-    /// of a TCP timer identity or persistent RoCE token in one ordered range.
+    /// Retransmission-timeout event counts per `(target, payload, deadline_ns)` identity.
     ///
     /// A `BTreeMap` rather than a flow-slot vector because the query key is a timer's executable
     /// identity, not a flow: the same key is what `validate_generators` uses to reject two flows
     /// whose active timers would consume the same event.
-    retransmission_timeouts: BTreeMap<(PayloadId, u64, NodeId), u64>,
+    retransmission_timeouts: BTreeMap<(NodeId, PayloadId, u64), u64>,
     /// Smallest initial event time at or below the stop time; invariant across generators.
     first_admissible_event_time_ns: Option<u64>,
     /// The generator lookups; `None` exactly when no generator carries a stage.
@@ -256,7 +255,7 @@ impl FlowIndex {
             if event.kind == EventKind::RetransmissionTimeout {
                 // Bounded by `initial_events.len()`, so the count cannot leave `u64`.
                 *retransmission_timeouts
-                    .entry((event.payload, event.key.time_ns, event.target))
+                    .entry((event.target, event.payload, event.key.time_ns))
                     .or_insert(0) += 1;
             }
             if event.kind != EventKind::RemoteArrival {
@@ -481,32 +480,18 @@ impl FlowIndex {
         deadline_ns: u64,
     ) -> u64 {
         self.retransmission_timeouts
-            .get(&(attempt, deadline_ns, owner))
+            .get(&(owner, attempt, deadline_ns))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Count a generator's imported timer records and reject a token placed on another host.
-    /// A TCP attempt owns its exact deadline. A RoCE pacing token belongs to its queue pair
-    /// at every deadline, including before its first send.
-    fn owned_timeout_count(
-        &self,
-        owner: NodeId,
-        flow: crate::FlowId,
-        payload: PayloadId,
-        deadlines: std::ops::RangeInclusive<u64>,
-    ) -> Result<u64, ValidationError> {
+    /// Returns how many initial retransmission-timeout events carry `payload` at `owner`, at any
+    /// deadline: one ordered range of the same buckets.
+    fn retransmission_timeout_events_with_payload(&self, owner: NodeId, payload: PayloadId) -> u64 {
         self.retransmission_timeouts
-            .range(
-                (payload, *deadlines.start(), NodeId(0))
-                    ..=(payload, *deadlines.end(), NodeId(u64::MAX)),
-            )
-            .try_fold(0, |total, ((_, _, target), count)| {
-                if *target != owner {
-                    return Err(foreign_timeout_token(payload, flow, owner, *target));
-                }
-                Ok(total + count)
-            })
+            .range((owner, payload, 0)..=(owner, payload, u64::MAX))
+            .map(|(_, count)| *count)
+            .sum()
     }
 }
 
@@ -813,6 +798,9 @@ fn validate_passes(
     validate_state_ownership(image)?;
     validate_links(image)?;
     validate_flows(image, &flow_index)?;
+    if !flow_index.retransmission_timeouts.is_empty() {
+        validate_timeout_owners(image, &flow_index)?;
+    }
     validate_generators(image, &flow_index)?;
     validate_backend_capabilities(image, backend)?;
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
@@ -2070,7 +2058,7 @@ fn validate_roce_generator(
     // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
     // pending timeout event carries the pacing token, at the deadline.
     let timer_events =
-        flow_index.owned_timeout_count(owner, flow.id, roce.pacing_timer_payload, 0..=u64::MAX)?;
+        flow_index.retransmission_timeout_events_with_payload(owner, roce.pacing_timer_payload);
     if roce.rto_ns == 0 || outstanding == 0 {
         if timer_events != 0 || roce.rto_deadline_ns != 0 {
             return Err(invalid("owns a retransmission timer while none is armed"));
@@ -2326,6 +2314,61 @@ fn first_receiver<'a, T>(
             .get(&id)
             .copied(),
     }
+}
+
+/// A resident emission belongs to its flow's source. A TCP attempt can have outlived its
+/// packet: only the armed (payload, deadline) pair at its allocating host then identifies it.
+fn validate_timeout_owners(
+    image: &SimulationImage,
+    index: &FlowIndex,
+) -> Result<(), ValidationError> {
+    let mut active_tcp_by_host = BTreeMap::new();
+    for &(target, payload, deadline) in index.retransmission_timeouts.keys() {
+        let foreign_flow = packet(image, payload)
+            .and_then(|resident| flow(image, resident.flow))
+            .filter(|flow| flow.source != target);
+        if let Some(flow) = foreign_flow {
+            let source = node(image, flow.source).expect("flow validation established source");
+            let generator =
+                ascending_generator(&image.host_states[source.state_slot as usize], flow.id);
+            if generator.is_some_and(|g| {
+                matches!(g.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == payload)
+                    || pending_emission_payload(g) == Some(payload)
+            }) {
+                return Err(foreign_timeout_token(payload, flow.id, flow.source, target));
+            }
+        }
+
+        let Some(allocator) = payload.0.checked_rem(image.nodes.len() as u64).map(NodeId) else {
+            continue;
+        };
+        if allocator == target {
+            continue;
+        }
+        let owner = &image.nodes[allocator.0 as usize];
+        if owner.kind != NodeKind::Host {
+            continue;
+        }
+        // Only a timeout stored away from its allocating host needs this index. Build each
+        // such host once, including when a checkpoint contains many harmless stale attempts.
+        let active = active_tcp_by_host.entry(allocator).or_insert_with(|| {
+            image.host_states[owner.state_slot as usize]
+                .generators
+                .iter()
+                .filter_map(|g| {
+                    let FlowGeneratorKind::Tcp(tcp) = g.kind else {
+                        return None;
+                    };
+                    tcp.active_timer
+                        .map(|timer| ((timer.attempt, timer.deadline_ns), g.flow))
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        if let Some(&flow) = active.get(&(payload, deadline)) {
+            return Err(foreign_timeout_token(payload, flow, allocator, target));
+        }
+    }
+    Ok(())
 }
 
 fn validate_generators(
@@ -4616,12 +4659,8 @@ fn validate_blocked_tcp_timer(
             timer.attempt
         )));
     }
-    let matching_events = flow_index.owned_timeout_count(
-        owner,
-        flow,
-        timer.attempt,
-        timer.deadline_ns..=timer.deadline_ns,
-    )?;
+    let matching_events =
+        flow_index.retransmission_timeout_events(owner, timer.attempt, timer.deadline_ns);
     // Timeout events do not encode a generation. When an ACK replaces a timer with the same
     // attempt and deadline, the first indistinguishable event consumes the current timer and the
     // remaining events are stale runtime no-ops. The state-generation check above identifies the
@@ -6288,27 +6327,6 @@ fn validate_events(
                 return Err(ValidationError::new(format!(
                     "RetransmissionTimeout event {index} must be owned by one host node"
                 )));
-            }
-            // A scheduled packet or a credit-blocked pacing tick is also a generator token.
-            // Other resident packets and expired TCP attempts can be harmless imported residue.
-            if let Some(resident) = packet(image, event.payload) {
-                let flow =
-                    flow(image, resident.flow).expect("packet validation established the flow");
-                if flow.source != target.id {
-                    let source =
-                        node(image, flow.source).expect("flow validation established source");
-                    if ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
-                        .and_then(pending_emission_payload)
-                        == Some(event.payload)
-                    {
-                        return Err(foreign_timeout_token(
-                            event.payload,
-                            flow.id,
-                            flow.source,
-                            target.id,
-                        ));
-                    }
-                }
             }
             continue;
         }

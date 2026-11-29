@@ -151,6 +151,37 @@ fn imported_tcp_timeout_only_claims_the_armed_attempt_and_deadline() {
 }
 
 #[test]
+fn moving_the_only_armed_timeout_reports_the_foreign_owner() {
+    for fixture in [
+        "configs/leanguard/tcp_reno.toml",
+        "configs/p17/nocc_gbn_lossy.toml",
+    ] {
+        let mut image = days::scenario::compile_config(fixture).unwrap();
+        let cut = image.initial_events[0].key.time_ns + 1;
+        let prefix = days_executor::run_scalar(&image, Some(cut)).unwrap();
+        image.host_states = prefix.host_states;
+        image.switch_states = prefix.switch_states;
+        image.initial_packets = prefix.resident_packets;
+        image.initial_events = prefix.pending_events;
+        let index = image
+            .initial_events
+            .iter()
+            .position(|e| e.kind == EventKind::RetransmissionTimeout)
+            .expect("first sends arm a retransmission timeout");
+        let event = image.initial_events.remove(index);
+        let source = event.target;
+        let target = image
+            .flows
+            .iter()
+            .find(|flow| flow.source == source && flow.target != source)
+            .expect("flow crosses hosts")
+            .target;
+        import_timeout(&mut image, target, event.payload, event.key.time_ns);
+        assert_foreign_token_rejected(&image, source, target);
+    }
+}
+
+#[test]
 fn ordinary_validation_errors_keep_their_layout_and_diagnostic() {
     assert_eq!(size_of::<ValidationError>(), size_of::<String>());
     assert_eq!(
