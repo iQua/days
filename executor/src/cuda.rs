@@ -2475,29 +2475,26 @@ impl<'a> FlowRows<'a> {
     }
 }
 
-fn plan_params(image: &SimulationImage, ownership: Option<PlanOwnership<'_>>) -> Vec<u64> {
-    let mut params = vec![0; PARAM_STAGE_OFFSET + 1];
+fn partition_params(image: &SimulationImage, owner: PlanOwnership<'_>) -> Vec<u64> {
+    let mut params = vec![0; PARAM_FLOW_BLOCKS + image.flows.len().div_ceil(64) * 4];
     params[1] = image.flows.len() as u64;
-    if let Some(owner) = ownership.filter(|owner| owner.map.partitions() > 1) {
-        params.resize(PARAM_FLOW_BLOCKS + image.flows.len().div_ceil(64) * 4, 0);
-        let (mut sources, mut targets) = (0, 0);
-        for (flows, words) in image
-            .flows
-            .chunks(64)
-            .zip(params[PARAM_FLOW_BLOCKS..].as_chunks_mut::<4>().0)
-        {
-            words[1] = sources;
-            words[3] = targets;
-            for (bit, flow) in flows.iter().enumerate() {
-                words[0] |= u64::from(owner.owns(flow.source.0 as usize)) << bit;
-                words[2] |= u64::from(owner.owns(flow.target.0 as usize)) << bit;
-            }
-            sources += u64::from(words[0].count_ones());
-            targets += u64::from(words[2].count_ones());
+    let (mut sources, mut targets) = (0, 0);
+    for (flows, words) in image
+        .flows
+        .chunks(64)
+        .zip(params[PARAM_FLOW_BLOCKS..].as_chunks_mut::<4>().0)
+    {
+        words[1] = sources;
+        words[3] = targets;
+        for (bit, flow) in flows.iter().enumerate() {
+            words[0] |= u64::from(owner.owns(flow.source.0 as usize)) << bit;
+            words[2] |= u64::from(owner.owns(flow.target.0 as usize)) << bit;
         }
-        params[PARAM_FLOW_COUNTS] = sources;
-        params[PARAM_FLOW_COUNTS + 1] = targets;
+        sources += u64::from(words[0].count_ones());
+        targets += u64::from(words[2].count_ones());
     }
+    params[PARAM_FLOW_COUNTS] = sources;
+    params[PARAM_FLOW_COUNTS + 1] = targets;
     params
 }
 
@@ -2839,8 +2836,18 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: Option<PlanOwnership<'_>>,
     ) -> Result<Self, CudaError> {
-        let mut params = plan_params(image, ownership);
-        let flow_rows = FlowRows::from_params(&params);
+        // Whole-image plans allocate their parameters after the arenas, as before partitioning.
+        let mut params = ownership
+            .filter(|owner| owner.map.partitions() > 1)
+            .map_or_else(Vec::new, |owner| partition_params(image, owner));
+        let flow_rows = if params.is_empty() {
+            FlowRows {
+                flow_count: image.flows.len(),
+                directory: &[],
+            }
+        } else {
+            FlowRows::from_params(&params)
+        };
         let node_count = image.nodes.len();
         // Whether the image carries PFC state, decided by one walk of the switch LPs. Without it the
         // PFC region, the PFC frame bound and the PFC control lanes are all empty, and the plan skips
@@ -3537,7 +3544,7 @@ impl CudaPlan {
         let worklist_capacity = node_count
             .max(1)
             .max(config.capacity_floors.worklist_entries_total);
-        params[..=PARAM_STAGE_OFFSET].copy_from_slice(&[
+        let common_params = [
             node_count as u64,
             image.flows.len() as u64,
             image.links.len() as u64,
@@ -3572,7 +3579,12 @@ impl CudaPlan {
             pfc_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.roce_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.stage_offset.map_or(NONE, |offset| offset as u64),
-        ]);
+        ];
+        if params.is_empty() {
+            params = common_params.to_vec();
+        } else {
+            params[..=PARAM_STAGE_OFFSET].copy_from_slice(&common_params);
+        }
 
         Ok(Self {
             control,
@@ -4128,16 +4140,20 @@ fn prepare_streams(
             }
         })
         .collect::<Vec<_>>();
-    let mut stream_caps = Vec::with_capacity(stream_count);
-    stream_caps.extend_from_slice(&channel_caps);
-    stream_caps.extend_from_slice(&service_caps);
-    // Generator metadata follows the source ranks. The LP active lists still carry global IDs.
-    stream_caps.resize(stream_count, generator_capacity);
+    // Generator metadata follows source-rank order. The LP active lists keep global IDs.
+    let stream_caps = channel_caps
+        .iter()
+        .chain(&service_caps)
+        .copied()
+        .chain(std::iter::repeat_n(
+            generator_capacity,
+            flow_rows.source_count(),
+        ));
 
     let mut stream_meta = vec![0_u64; stream_count * ARENA_META_WORDS];
     let stream_record_words = assign_stream_offsets(
         &mut stream_meta,
-        &stream_caps,
+        stream_caps,
         service_stream_base,
         generator_stream_base,
     )?;
@@ -4283,10 +4299,9 @@ fn prepare_streams(
 
     let channel_stream_event_slots = checked_sum_usize(&channel_caps, "channel stream slots")?;
     let service_stream_event_slots = checked_sum_usize(&service_caps, "service stream slots")?;
-    let generator_stream_event_slots = checked_sum_usize(
-        &stream_caps[generator_stream_base..],
-        "generator stream slots",
-    )?;
+    let generator_stream_event_slots = generator_capacity
+        .checked_mul(flow_rows.source_count())
+        .ok_or_else(|| CudaError::Validation("generator stream slots overflow usize".into()))?;
     let stream_arena_bytes = stream_record_words
         .checked_mul(std::mem::size_of::<u64>())
         .and_then(|bytes| {
@@ -4623,12 +4638,12 @@ fn assign_arena_offsets(meta: &mut [u64], capacities: &[usize]) -> Result<usize,
 
 fn assign_stream_offsets(
     meta: &mut [u64],
-    capacities: &[usize],
+    capacities: impl Iterator<Item = usize>,
     service_stream_base: usize,
     generator_stream_base: usize,
 ) -> Result<usize, CudaError> {
     let mut offset = 0_usize;
-    for (stream, capacity) in capacities.iter().copied().enumerate() {
+    for (stream, capacity) in capacities.enumerate() {
         let base = stream * ARENA_META_WORDS;
         meta[base] = offset as u64;
         meta[base + 1] = capacity as u64;
