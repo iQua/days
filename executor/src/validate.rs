@@ -82,26 +82,53 @@ impl fmt::Display for Backend {
 }
 
 /// A specific malformed, unsound, or backend-incompatible image property.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ValidationError {
-    message: String,
+    detail: ValidationDetail,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum ValidationDetail {
+    Message(String),
+    Execution(Box<crate::ExecutionError>),
 }
 
 impl ValidationError {
     fn new(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
+            detail: ValidationDetail::Message(message.into()),
         }
     }
 }
 
 impl fmt::Display for ValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        match &self.detail {
+            ValidationDetail::Message(message) => formatter.write_str(message),
+            ValidationDetail::Execution(error) => fmt::Display::fmt(error, formatter),
+        }
     }
 }
 
-impl Error for ValidationError {}
+impl fmt::Debug for ValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("ValidationError");
+        match &self.detail {
+            ValidationDetail::Message(message) => debug.field("message", message),
+            ValidationDetail::Execution(error) => debug.field("source", error),
+        }
+        .finish()
+    }
+}
+
+impl Error for ValidationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.detail {
+            ValidationDetail::Message(_) => None,
+            ValidationDetail::Execution(error) => Some(error.as_ref()),
+        }
+    }
+}
 
 /// Per-flow counts of preloaded TCP acknowledgment arrivals.
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -6174,10 +6201,16 @@ fn foreign_timeout_token(
     owner: NodeId,
     target: NodeId,
 ) -> ValidationError {
-    let error = crate::ExecutionError::UnknownGenerator { node: target, flow };
-    ValidationError::new(format!(
-        "RetransmissionTimeout for token {payload:?} targets {target:?}, but its generator owner is {owner:?}: {error}"
-    ))
+    ValidationError {
+        detail: ValidationDetail::Execution(Box::new(
+            crate::ExecutionError::TimeoutOwnerMismatch {
+                payload,
+                flow,
+                owner,
+                target,
+            },
+        )),
+    }
 }
 
 fn validate_events(

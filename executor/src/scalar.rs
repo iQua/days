@@ -200,6 +200,13 @@ pub enum ExecutionError {
         node: NodeId,
         flow: FlowId,
     },
+    /// An imported timeout carried a generator token to a different host.
+    TimeoutOwnerMismatch {
+        payload: PayloadId,
+        flow: FlowId,
+        owner: NodeId,
+        target: NodeId,
+    },
     UnexpectedGeneratorEmission {
         node: NodeId,
         flow: FlowId,
@@ -697,6 +704,15 @@ impl fmt::Display for ExecutionError {
                     "host node {node:?} does not own generator for flow {flow:?}"
                 )
             }
+            Self::TimeoutOwnerMismatch {
+                payload,
+                flow,
+                owner,
+                target,
+            } => write!(
+                formatter,
+                "RetransmissionTimeout for flow {flow:?} token {payload:?} targets {target:?}, but its generator owner is {owner:?}"
+            ),
             Self::UnexpectedGeneratorEmission {
                 node,
                 flow,

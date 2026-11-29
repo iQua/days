@@ -46,10 +46,11 @@ fn assert_foreign_token_rejected(image: &SimulationImage, source: NodeId, target
                 && message.contains(&format!("{target:?}")),
             "{backend}: {error}",
         );
-        if error
+        let cause = error
             .source()
-            .and_then(|cause| cause.downcast_ref::<ExecutionError>())
-            .is_none()
+            .and_then(|cause| cause.downcast_ref::<ExecutionError>());
+        if !matches!(cause, Some(ExecutionError::TimeoutOwnerMismatch { owner, target: actual, .. })
+            if *owner == source && *actual == target)
         {
             missing_cause.push(backend);
         }
@@ -152,6 +153,10 @@ fn imported_tcp_timeout_only_claims_the_armed_attempt_and_deadline() {
 #[test]
 fn ordinary_validation_errors_keep_their_layout_and_diagnostic() {
     assert_eq!(size_of::<ValidationError>(), size_of::<String>());
+    assert_eq!(
+        size_of::<Result<(), ValidationError>>(),
+        size_of::<Result<(), String>>()
+    );
     let image =
         days::scenario::compile_config(Path::new("configs/p17/nocc_gbn_lossy.toml")).unwrap();
     let error = validate(&image, Backend::Cpu { workers: 0 }).unwrap_err();
