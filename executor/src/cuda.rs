@@ -2018,8 +2018,13 @@ pub struct CudaPartitionPlanReport {
     pub lp_streams: Vec<u64>,
     /// The outbound channel entries of each LP.
     pub outbound_channels: Vec<u64>,
+    /// Rows in the physical stream metadata prefix.
+    pub physical_stream_count: usize,
+    /// Admission including the partition's exchange storage and control words.
+    pub planned_bytes: usize,
+    /// Plane bytes before adding the partition exchange.
     pub device_bytes: usize,
-    /// The replicated planes, whole: `node_state`, `generators`, `flows`, `routes`, `links`.
+    /// Physical plane contents in ABI order: node state, generators, flows, routes and links.
     pub replicated: [Vec<u64>; 5],
     pub tcp_state: Vec<u64>,
     /// Where the per-flow TCP ledger metadata starts in `tcp_state`, and its words per flow.
@@ -2041,7 +2046,7 @@ pub fn cuda_partition_plan_report_for_testing(
     validate_config(config)?;
     let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
     let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
-    let plan = match partition {
+    let mut plan = match partition {
         None => CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?,
         Some((map, partition)) => CudaPlan::new_partitioned(
             image,
@@ -2053,8 +2058,33 @@ pub fn cuda_partition_plan_report_for_testing(
             PlanOwnership::new(map, partition),
         )?,
     };
+    let device_bytes = plan.device_bytes();
+    let planned_bytes = match partition {
+        Some((map, me)) if map.partitions() > 1 => {
+            partitioned::prepare_exchange(image, map, me, &mut plan)?.2
+        }
+        _ => device_bytes,
+    };
     let nodes = image.nodes.len();
     let layout = plan.stream_layout;
+    let flow_rows = FlowRows::from_params(&plan.params);
+    // This hook reports capacities by logical stream ID, including zero for an absent flow.
+    let stream_capacity = (0..layout.generator_stream_base)
+        .map(|stream| plan.stream_state[stream * ARENA_META_WORDS + 1])
+        .chain(
+            (0..if config.streams_enabled {
+                image.flows.len()
+            } else {
+                0
+            })
+                .map(|flow| {
+                    flow_rows.source(flow).map_or(0, |row| {
+                        plan.stream_state
+                            [(layout.generator_stream_base + row) * ARENA_META_WORDS + 1]
+                    })
+                }),
+        )
+        .collect();
     let in_service_seeded = (0..nodes)
         .map(|lp| {
             plan.in_service[lp * EVENT_WORDS..(lp + 1) * EVENT_WORDS]
@@ -2079,9 +2109,7 @@ pub fn cuda_partition_plan_report_for_testing(
         observation_capacity: (0..nodes)
             .map(|lp| plan.observation_meta[lp * OBSERVATION_META_WORDS + 1])
             .collect(),
-        stream_capacity: (0..layout.stream_count)
-            .map(|stream| plan.stream_state[stream * ARENA_META_WORDS + 1])
-            .collect(),
+        stream_capacity,
         service_stream_base: layout.service_stream_base,
         generator_stream_base: layout.generator_stream_base,
         lp_streams: (0..nodes)
@@ -2092,15 +2120,17 @@ pub fn cuda_partition_plan_report_for_testing(
         outbound_channels: (0..nodes)
             .map(|lp| plan.stream_state[layout.outbound_meta_offset + lp * OUTBOUND_META_WORDS + 1])
             .collect(),
-        device_bytes: plan.device_bytes(),
+        physical_stream_count: layout.stream_count,
+        planned_bytes,
+        device_bytes,
         replicated: [
-            plan.node_state.clone(),
-            plan.generators.clone(),
-            plan.flows.clone(),
-            plan.routes.clone(),
-            plan.links.clone(),
+            plan.node_state,
+            plan.generators,
+            plan.flows,
+            plan.routes,
+            plan.links,
         ],
-        tcp_state: plan.tcp_state.clone(),
+        tcp_state: plan.tcp_state,
         ledger_meta_offset: plan.params[PARAM_LEDGER_META_OFFSET] as usize,
         ledger_meta_words: TCP_LEDGER_META_WORDS,
     })
@@ -2365,14 +2395,9 @@ struct StreamLayout {
 
 /// P18 stage 2b (ruling R1(a)): the LPs one partition's plan owns.
 ///
-/// Every id stays global: per-flow rows (`generators`, `flows`, `routes`, `tcp_state`) and per-LP
-/// and per-stream metadata stay full-size at their global indices. Only the offset-addressed
-/// arenas follow ownership: FEL and queue headroom, observation logs, the LP stream lists, the
-/// service streams of owned LPs, the generator streams of owned sources and the rings of owned
-/// consumers; image state is seeded only into owned LPs. A channel whose consumer is foreign keeps
-/// a ring exactly when its producer is owned: that ring is the channel's shadow ring, which the
-/// producer writes (`append_remote` and its outbound entry are unchanged) and the export packs.
-/// A foreign LP has no stream list, so no kernel finds an event for it.
+/// LP, packet and stream identifiers stay global. Source- and destination-owned tables use
+/// compact rows; routing descriptors, stage dependencies and PFC class words stay replicated.
+/// A cut channel has both its consumer's ring and its producer's shadow ring.
 #[derive(Clone, Copy)]
 pub(crate) struct PlanOwnership<'map> {
     map: &'map crate::partition::PartitionMap,
@@ -2392,6 +2417,88 @@ impl<'map> PlanOwnership<'map> {
 /// Whether a plan built with `ownership` owns LP `slot`: every LP without one.
 fn plan_owns(ownership: Option<PlanOwnership<'_>>, slot: usize) -> bool {
     ownership.is_none_or(|ownership| ownership.owns(slot))
+}
+
+/// The first 34 words are the original parameters. Test hooks use words 34 and 35.
+const PARAM_FLOW_COUNTS: usize = 36;
+const PARAM_FLOW_BLOCKS: usize = PARAM_FLOW_COUNTS + 2;
+
+/// In a partition each group of 64 flows has a source mask and prefix count, followed by
+/// a target mask and prefix count. Present rows keep global flow order within each table.
+#[derive(Clone, Copy)]
+struct FlowRows<'a> {
+    flow_count: usize,
+    directory: &'a [u64],
+}
+
+impl<'a> FlowRows<'a> {
+    fn from_params(params: &'a [u64]) -> Self {
+        Self {
+            flow_count: params[1] as usize,
+            directory: params.get(PARAM_FLOW_COUNTS..).unwrap_or_default(),
+        }
+    }
+
+    fn is_partitioned(self) -> bool {
+        !self.directory.is_empty()
+    }
+
+    fn source_count(self) -> usize {
+        self.directory
+            .first()
+            .map_or(self.flow_count, |&n| n as usize)
+    }
+
+    fn target_count(self) -> usize {
+        self.directory
+            .get(1)
+            .map_or(self.flow_count, |&n| n as usize)
+    }
+
+    fn source(self, flow: usize) -> Option<usize> {
+        self.rank(flow, 0)
+    }
+
+    fn target(self, flow: usize) -> Option<usize> {
+        self.rank(flow, 2)
+    }
+
+    fn rank(self, flow: usize, side: usize) -> Option<usize> {
+        if !self.is_partitioned() {
+            return Some(flow);
+        }
+        let block = 2 + (flow / 64) * 4 + side;
+        let mask = self.directory[block];
+        let bit = 1_u64 << (flow % 64);
+        (mask & bit != 0)
+            .then(|| self.directory[block + 1] as usize + (mask & (bit - 1)).count_ones() as usize)
+    }
+}
+
+fn plan_params(image: &SimulationImage, ownership: Option<PlanOwnership<'_>>) -> Vec<u64> {
+    let mut params = vec![0; PARAM_STAGE_OFFSET + 1];
+    params[1] = image.flows.len() as u64;
+    if let Some(owner) = ownership.filter(|owner| owner.map.partitions() > 1) {
+        params.resize(PARAM_FLOW_BLOCKS + image.flows.len().div_ceil(64) * 4, 0);
+        let (mut sources, mut targets) = (0, 0);
+        for (flows, words) in image
+            .flows
+            .chunks(64)
+            .zip(params[PARAM_FLOW_BLOCKS..].as_chunks_mut::<4>().0)
+        {
+            words[1] = sources;
+            words[3] = targets;
+            for (bit, flow) in flows.iter().enumerate() {
+                words[0] |= u64::from(owner.owns(flow.source.0 as usize)) << bit;
+                words[2] |= u64::from(owner.owns(flow.target.0 as usize)) << bit;
+            }
+            sources += u64::from(words[0].count_ones());
+            targets += u64::from(words[2].count_ones());
+        }
+        params[PARAM_FLOW_COUNTS] = sources;
+        params[PARAM_FLOW_COUNTS + 1] = targets;
+    }
+    params
 }
 
 struct PreparedStreams {
@@ -2442,22 +2549,39 @@ fn encode_control(control: TcpCongestionControl, words: &mut [u64]) {
     }
 }
 
+fn seed_tcp_ledger(
+    image: &SimulationImage,
+) -> Result<crate::tcp_ledger::TcpSegmentLedger, CudaError> {
+    crate::tcp_ledger::seed_image(image).map_err(|conflict| {
+        CudaError::Validation(format!(
+            "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
+            conflict.flow,
+            conflict.sequence,
+            conflict.original_size_bytes,
+            conflict.replacement_size_bytes
+        ))
+    })
+}
+
 fn prepare_tcp_state(
     image: &SimulationImage,
+    flow_rows: FlowRows<'_>,
     has_stages: bool,
     capacity_context: &PlannerCapacityContext,
     data_counts: &[usize],
-    capacity_caps: DeviceCapacityCaps,
-    capacity_floors: DeviceCapacityFloors,
+    config: &CudaConfig,
     tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
 ) -> Result<(Vec<u64>, TcpLayout), CudaError> {
-    let flow_count = image.flows.len().max(1);
+    // The whole-image layout reserves both metadata sentinels on an empty image.
+    let minimum_rows = usize::from(!flow_rows.is_partitioned());
+    let receivers = flow_rows.target_count().max(minimum_rows);
+    let ledgers = flow_rows.source_count().max(minimum_rows);
     let receiver_offset = 0;
-    let ledger_meta_offset = flow_count
+    let ledger_meta_offset = receivers
         .checked_mul(TCP_RECEIVER_WORDS)
         .ok_or_else(|| CudaError::Validation("TCP receiver plane size overflows usize".into()))?;
     let mut next = ledger_meta_offset
-        .checked_add(flow_count * TCP_LEDGER_META_WORDS)
+        .checked_add(ledgers * TCP_LEDGER_META_WORDS)
         .ok_or_else(|| CudaError::Validation("TCP ledger metadata size overflows usize".into()))?;
     let mut state = vec![0_u64; next.max(1)];
 
@@ -2466,7 +2590,10 @@ fn prepare_tcp_state(
         .iter()
         .flat_map(|host| &host.dcqcn_receivers)
     {
-        let row = receiver_offset + receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
+        let Some(local) = flow_rows.target(receiver.flow.0 as usize) else {
+            continue;
+        };
+        let row = receiver_offset + local * TCP_RECEIVER_WORDS;
         crate::device_mechanism::encode_dcqcn_receiver(
             receiver,
             &mut state[row..row + TCP_RECEIVER_WORDS],
@@ -2481,13 +2608,12 @@ fn prepare_tcp_state(
             .map_or(NONE, |node| node.0);
         for receiver in &host.tcp_receivers {
             let flow = receiver.flow.0 as usize;
-            let row = receiver_offset + flow * TCP_RECEIVER_WORDS;
             let base_capacity = crate::device_capacity::bound_derived_capacity(
                 capacity_context
                     .tcp_receiver_range_bound(image, flow, data_counts[flow])
                     .max(receiver.out_of_order.len()),
-                capacity_caps.tcp_receiver_ranges_per_flow,
-                capacity_floors.tcp_receiver_ranges_per_flow,
+                config.capacity_caps.tcp_receiver_ranges_per_flow,
+                config.capacity_floors.tcp_receiver_ranges_per_flow,
                 receiver.out_of_order.len(),
             );
             let capacity = tcp_capacity_floors
@@ -2497,6 +2623,12 @@ fn prepare_tcp_state(
                         "TCP receiver capacity class changed between retry attempts".into(),
                     )
                 })?;
+            // Any runner's retry state may size a fault on another runner. Every plan records
+            // every global base capacity; only the owning plan allocates the rows and records.
+            let Some(local) = flow_rows.target(flow) else {
+                continue;
+            };
+            let row = receiver_offset + local * TCP_RECEIVER_WORDS;
             let range_offset = next;
             next = next
                 .checked_add(capacity.saturating_mul(2))
@@ -2518,25 +2650,17 @@ fn prepare_tcp_state(
         }
     }
 
-    let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
-        CudaError::Validation(format!(
-            "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
-            conflict.flow,
-            conflict.sequence,
-            conflict.original_size_bytes,
-            conflict.replacement_size_bytes
-        ))
-    })?;
+    let ledger = seed_tcp_ledger(image)?;
     for (flow, data_count) in data_counts.iter().copied().enumerate() {
         let packets = ledger
-            .get(&crate::FlowId(flow as u64))
+            .get(&FlowId(flow as u64))
             .map_or_else(Vec::new, |segments| segments.values().copied().collect());
         let base_capacity = crate::device_capacity::bound_derived_capacity(
             capacity_context
                 .tcp_ledger_segment_bound(image, flow, data_count)
                 .max(packets.len()),
-            capacity_caps.tcp_ledger_segments_per_flow,
-            capacity_floors.tcp_ledger_segments_per_flow,
+            config.capacity_caps.tcp_ledger_segments_per_flow,
+            config.capacity_floors.tcp_ledger_segments_per_flow,
             packets.len(),
         );
         let capacity = tcp_capacity_floors
@@ -2546,7 +2670,10 @@ fn prepare_tcp_state(
                     "TCP ledger capacity class changed between retry attempts".into(),
                 )
             })?;
-        let row = ledger_meta_offset + flow * TCP_LEDGER_META_WORDS;
+        let Some(local) = flow_rows.source(flow) else {
+            continue;
+        };
+        let row = ledger_meta_offset + local * TCP_LEDGER_META_WORDS;
         let record_offset = next;
         next = next
             .checked_add(capacity.saturating_mul(TCP_LEDGER_RECORD_WORDS))
@@ -2578,8 +2705,27 @@ fn prepare_tcp_state(
     // P16 G1: the stage region precedes the RoCE region, which stays the tail of `tcp_state`.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut state)
         .map_err(|error| CudaError::Validation(error.into()))?;
-    let roce_offset =
-        crate::device_mechanism::append_roce_region(image, receiver_offset, &mut state);
+    let roce_offset = if flow_rows.is_partitioned() {
+        let receivers = image
+            .host_states
+            .iter()
+            .filter_map(|host| host.roce_receivers.as_deref())
+            .flatten()
+            .filter_map(|receiver| {
+                flow_rows
+                    .target(receiver.flow.0 as usize)
+                    .map(|row| (receiver, row))
+            });
+        let words = receivers.clone().count() * crate::device_mechanism::ROCE_RECEIVER_WORDS;
+        crate::device_mechanism::append_roce_receiver_rows(
+            receivers,
+            words,
+            receiver_offset,
+            &mut state,
+        )
+    } else {
+        crate::device_mechanism::append_roce_region(image, receiver_offset, &mut state)
+    };
     Ok((
         state,
         TcpLayout {
@@ -2693,6 +2839,8 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: Option<PlanOwnership<'_>>,
     ) -> Result<Self, CudaError> {
+        let mut params = plan_params(image, ownership);
+        let flow_rows = FlowRows::from_params(&params);
         let node_count = image.nodes.len();
         // Whether the image carries PFC state, decided by one walk of the switch LPs. Without it the
         // PFC region, the PFC frame bound and the PFC control lanes are all empty, and the plan skips
@@ -3006,7 +3154,12 @@ impl CudaPlan {
         let mut queue_records = zero_words(queue_slots, EVENT_WORDS)?;
         let mut in_service = zero_words(node_count, EVENT_WORDS)?;
         let mut node_state = vec![0_u64; node_count * NODE_WORDS];
-        let mut generators = vec![0_u64; image.flows.len().max(1) * GENERATOR_WORDS];
+        let generator_words = if flow_rows.is_partitioned() {
+            (flow_rows.source_count() * GENERATOR_WORDS).max(1)
+        } else {
+            image.flows.len().max(1) * GENERATOR_WORDS
+        };
+        let mut generators = vec![0_u64; generator_words];
 
         for node in &image.nodes {
             let slot = node.id.0 as usize;
@@ -3039,7 +3192,9 @@ impl CudaPlan {
                         write_record(&mut in_service, slot, packet_record(packet));
                     }
                     for generator in &state.generators {
-                        let index = generator.flow.0 as usize;
+                        let Some(index) = flow_rows.source(generator.flow.0 as usize) else {
+                            continue;
+                        };
                         let offset = index * GENERATOR_WORDS;
                         generators[offset] = 1;
                         generators[offset + 1] = node.id.0;
@@ -3282,6 +3437,7 @@ impl CudaPlan {
             channel_capacity_floors,
             notify.as_ref(),
             ownership,
+            flow_rows,
         )?;
         let event_bound = derived_transition_bound(image, &flow_packet_counts, pfc_state)?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
@@ -3346,19 +3502,20 @@ impl CudaPlan {
         }
         let (mut tcp_state, tcp_layout) = prepare_tcp_state(
             image,
+            flow_rows,
             concurrency
                 .as_ref()
                 .is_some_and(|concurrency| concurrency.has_stages()),
             &capacity_context,
             &flow_data_counts,
-            config.capacity_caps,
-            config.capacity_floors,
+            &config,
             tcp_capacity_floors,
         )?;
         publish_live_timer_slots(
             &fel_meta,
             &fel_records,
             node_count,
+            flow_rows,
             tcp_layout.ledger_meta_offset,
             &mut tcp_state,
         );
@@ -3380,7 +3537,7 @@ impl CudaPlan {
         let worklist_capacity = node_count
             .max(1)
             .max(config.capacity_floors.worklist_entries_total);
-        let params = vec![
+        params[..=PARAM_STAGE_OFFSET].copy_from_slice(&[
             node_count as u64,
             image.flows.len() as u64,
             image.links.len() as u64,
@@ -3415,7 +3572,7 @@ impl CudaPlan {
             pfc_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.roce_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.stage_offset.map_or(NONE, |offset| offset as u64),
-        ];
+        ]);
 
         Ok(Self {
             control,
@@ -3876,6 +4033,7 @@ fn prepare_streams(
     channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
     notify: Option<&crate::device_sizing::NotifyCapacities>,
     ownership: Option<PlanOwnership<'_>>,
+    flow_rows: FlowRows<'_>,
 ) -> Result<PreparedStreams, CudaError> {
     let legacy_heap_event_slots = checked_sum_usize(legacy_fel_caps, "legacy FEL slots")?;
     let fallback_heap_event_slots = checked_sum_usize(fallback_fel_caps, "fallback FEL slots")?;
@@ -3920,7 +4078,7 @@ fn prepare_streams(
         .checked_add(node_count)
         .ok_or_else(|| CudaError::Validation("service stream count overflows usize".into()))?;
     let stream_count = generator_stream_base
-        .checked_add(image.flows.len())
+        .checked_add(flow_rows.source_count())
         .ok_or_else(|| CudaError::Validation("generator stream count overflows usize".into()))?;
     let mut channel_caps = derived_channel_stream_capacities(
         image,
@@ -3970,21 +4128,11 @@ fn prepare_streams(
             }
         })
         .collect::<Vec<_>>();
-    let generator_caps = image
-        .flows
-        .iter()
-        .map(|flow| {
-            if plan_owns(ownership, flow.source.0 as usize) {
-                generator_capacity
-            } else {
-                0
-            }
-        })
-        .collect::<Vec<_>>();
     let mut stream_caps = Vec::with_capacity(stream_count);
     stream_caps.extend_from_slice(&channel_caps);
     stream_caps.extend_from_slice(&service_caps);
-    stream_caps.extend_from_slice(&generator_caps);
+    // Generator metadata follows the source ranks. The LP active lists still carry global IDs.
+    stream_caps.resize(stream_count, generator_capacity);
 
     let mut stream_meta = vec![0_u64; stream_count * ARENA_META_WORDS];
     let stream_record_words = assign_stream_offsets(
@@ -4135,8 +4283,10 @@ fn prepare_streams(
 
     let channel_stream_event_slots = checked_sum_usize(&channel_caps, "channel stream slots")?;
     let service_stream_event_slots = checked_sum_usize(&service_caps, "service stream slots")?;
-    let generator_stream_event_slots =
-        checked_sum_usize(&generator_caps, "generator stream slots")?;
+    let generator_stream_event_slots = checked_sum_usize(
+        &stream_caps[generator_stream_base..],
+        "generator stream slots",
+    )?;
     let stream_arena_bytes = stream_record_words
         .checked_mul(std::mem::size_of::<u64>())
         .and_then(|bytes| {
@@ -4686,6 +4836,7 @@ fn publish_live_timer_slots(
     fel_meta: &[u64],
     fel_records: &[u64],
     node_count: usize,
+    flow_rows: FlowRows<'_>,
     ledger_meta_offset: usize,
     tcp_words: &mut [u64],
 ) {
@@ -4719,7 +4870,10 @@ fn publish_live_timer_slots(
         }
     }
     for (flow, (_, slot)) in owners {
-        let base = ledger_meta_offset + flow as usize * TCP_LEDGER_META_WORDS;
+        let local = flow_rows
+            .source(flow as usize)
+            .expect("validated timer belongs to its source");
+        let base = ledger_meta_offset + local * TCP_LEDGER_META_WORDS;
         tcp_words[base + 3] = slot as u64 + 1;
     }
 }
@@ -5034,8 +5188,10 @@ impl CudaBuffers {
                         .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
                 0,
             );
-            assert_eq!(plan.params.len(), PARAM_RESUME_SCAN_COUNT_OFFSET);
-            plan.params.push(offset as u64);
+            if plan.params.len() == PARAM_RESUME_SCAN_COUNT_OFFSET {
+                plan.params.resize(PARAM_MERGE_AUDIT_OFFSET + 1, 0);
+            }
+            plan.params[PARAM_RESUME_SCAN_COUNT_OFFSET] = offset as u64;
             // P17 merge: the merge counter rows and the flow-source table (params word 35).
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
@@ -5046,8 +5202,7 @@ impl CudaBuffers {
                 plan.stream_layout.channel_count,
             );
             plan.stream_state.extend(region);
-            assert_eq!(plan.params.len(), PARAM_MERGE_AUDIT_OFFSET);
-            plan.params.push(merge_audit_offset as u64);
+            plan.params[PARAM_MERGE_AUDIT_OFFSET] = merge_audit_offset as u64;
             plan
         };
         let round_capacity = plan.round_capacity;
@@ -5254,17 +5409,39 @@ impl CudaBuffers {
             .then(|| {
                 let params =
                     screen_plane_words(stream, self.planes[1].slice(..), "params plane screen")?;
+                let flow_rows = FlowRows::from_params(&params);
                 let ledger = &self.planes[28];
                 let start = (params[PARAM_LEDGER_META_OFFSET] as usize).min(ledger.len());
                 let end = start
-                    .saturating_add(image.flows.len().saturating_mul(TCP_LEDGER_META_WORDS))
+                    .saturating_add(
+                        flow_rows
+                            .source_count()
+                            .saturating_mul(TCP_LEDGER_META_WORDS),
+                    )
                     .min(ledger.len());
                 let meta = screen_plane_words(
                     stream,
                     ledger.slice(start..end),
                     "ledger occupancy screen",
                 )?;
-                Ok::<_, CudaError>(ledger_high_water_vector(&meta, 0, image.flows.len()))
+                let local = ledger_high_water_vector(&meta, 0, flow_rows.source_count());
+                let by_flow = if flow_rows.is_partitioned() {
+                    let mut peaks: Vec<_> = (0..image.flows.len())
+                        .map(|flow| flow_rows.source(flow).map_or(0, |row| local[row]))
+                        .collect();
+                    // Foreign ledger rows in a full plan never advance past their seeded count.
+                    // Preserve those peaks in the global retry input without storing their rows.
+                    for (flow, segments) in seed_tcp_ledger(image)? {
+                        let global = flow.0 as usize;
+                        if flow_rows.source(global).is_none() {
+                            peaks[global] = u32::try_from(segments.len()).unwrap_or(u32::MAX);
+                        }
+                    }
+                    peaks
+                } else {
+                    local
+                };
+                Ok::<_, CudaError>(by_flow)
             })
             .transpose()?;
             let mut channel_faults = crate::device_capacity::ChannelFaults::default();
@@ -5395,6 +5572,7 @@ impl CudaBuffers {
 
         let node_count = image.nodes.len();
         let flow_count = image.flows.len();
+        let flow_rows = FlowRows::from_params(&params);
         // A whole run also emits a channel warm start when the plan clipped a ring. Its peaks
         // immediately follow the ring metadata, so the same readback covers both.
         let meta_words = self.stream_layout.stream_count * ARENA_META_WORDS;
@@ -5410,13 +5588,15 @@ impl CudaBuffers {
                 (
                     live_plane(&planes, 28),
                     params[PARAM_RECEIVER_OFFSET] as usize,
-                    flow_count.saturating_mul(TCP_RECEIVER_WORDS),
+                    flow_rows.target_count().saturating_mul(TCP_RECEIVER_WORDS),
                     "per-flow TCP receiver state",
                 ),
                 (
                     live_plane(&planes, 28),
                     params[PARAM_LEDGER_META_OFFSET] as usize,
-                    flow_count.saturating_mul(TCP_LEDGER_META_WORDS),
+                    flow_rows
+                        .source_count()
+                        .saturating_mul(TCP_LEDGER_META_WORDS),
                     "per-flow TCP ledger metadata",
                 ),
                 (
@@ -5454,7 +5634,9 @@ impl CudaBuffers {
                 [(
                     live_plane(&planes, 28),
                     params[PARAM_ROCE_OFFSET] as usize,
-                    crate::device_mechanism::roce_region_words(image),
+                    live_plane(&planes, 28)
+                        .len()
+                        .saturating_sub(params[PARAM_ROCE_OFFSET] as usize),
                     "RoCE receiver region",
                 )],
             )?;
@@ -5525,7 +5707,7 @@ impl CudaBuffers {
             "TCP segment ledger",
             CompactionShape::Ring,
             TCP_LEDGER_RECORD_WORDS,
-            (0..flow_count)
+            (0..flow_rows.source_count())
                 .map(|flow| {
                     let base = flow * TCP_LEDGER_META_WORDS;
                     CompactionEntity {
@@ -5543,7 +5725,7 @@ impl CudaBuffers {
             "TCP receiver range",
             CompactionShape::Linear,
             TCP_RANGE_WORDS,
-            (0..flow_count)
+            (0..flow_rows.target_count())
                 .map(|flow| {
                     let base = flow * TCP_RECEIVER_WORDS;
                     CompactionEntity {
@@ -5680,7 +5862,10 @@ impl CudaBuffers {
                     state.departed_packets = node_state[base + 8];
                     state.received_packets = node_state[base + 9];
                     for generator in &mut state.generators {
-                        let offset = generator.flow.0 as usize * GENERATOR_WORDS;
+                        let offset = flow_rows
+                            .source(generator.flow.0 as usize)
+                            .expect("owned host owns its generator")
+                            * GENERATOR_WORDS;
                         generator.packets_emitted = generators[offset + 2];
                         generator.bytes_emitted = generators[offset + 3];
                         generator.next_emission.status =
@@ -5761,12 +5946,14 @@ impl CudaBuffers {
                     for receiver in &mut state.tcp_receivers {
                         // T20l fix 2: the receiver state region is contiguous and read whole, so
                         // it is rebased to its own start; the out-of-order ranges are gathered.
-                        let flow = receiver.flow.0 as usize;
-                        let row = flow * TCP_RECEIVER_WORDS;
+                        let local = flow_rows
+                            .target(receiver.flow.0 as usize)
+                            .expect("receiver belongs to its host");
+                        let row = local * TCP_RECEIVER_WORDS;
                         receiver.ack_size_bytes = receiver_state[row + 2];
                         receiver.next_expected_sequence = receiver_state[row + 3];
-                        let range_base = receiver_range_plan.destination(flow);
-                        receiver.out_of_order = (0..receiver_range_plan.count(flow))
+                        let range_base = receiver_range_plan.destination(local);
+                        receiver.out_of_order = (0..receiver_range_plan.count(local))
                             .map(|index| {
                                 let offset = (range_base + index) * TCP_RANGE_WORDS;
                                 TcpReceiveRange {
@@ -5777,7 +5964,10 @@ impl CudaBuffers {
                             .collect();
                     }
                     for receiver in &mut state.dcqcn_receivers {
-                        let row = receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
+                        let row = flow_rows
+                            .target(receiver.flow.0 as usize)
+                            .expect("receiver belongs to its host")
+                            * TCP_RECEIVER_WORDS;
                         crate::device_mechanism::decode_dcqcn_receiver(
                             &receiver_state[row..row + TCP_RECEIVER_WORDS],
                             receiver,
@@ -5830,12 +6020,20 @@ impl CudaBuffers {
             }
         }
         if let Some(region) = &roce_region {
-            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
-                |_| CudaError::DeviceExecution {
-                    code: 96,
-                    node: None,
-                },
-            )?;
+            let decoded = if flow_rows.is_partitioned() {
+                let receivers = host_states
+                    .iter_mut()
+                    .filter_map(|host| host.roce_receivers.as_deref_mut())
+                    .flatten()
+                    .filter(|receiver| flow_rows.target(receiver.flow.0 as usize).is_some());
+                crate::device_mechanism::decode_roce_receiver_rows(region, receivers)
+            } else {
+                crate::device_mechanism::decode_roce_receivers(region, &mut host_states)
+            };
+            decoded.map_err(|_| CudaError::DeviceExecution {
+                code: 96,
+                node: None,
+            })?;
         }
 
         let mut pending_events = Vec::new();
@@ -5908,9 +6106,12 @@ impl CudaBuffers {
             }
         }
         for (flow, descriptor) in image.flows.iter().enumerate() {
-            let base = generator_stream_plan.destination(flow);
+            let Some(row) = flow_rows.source(flow) else {
+                continue;
+            };
+            let base = generator_stream_plan.destination(row);
             let target = descriptor.source.0;
-            for index in 0..generator_stream_plan.count(flow) {
+            for index in 0..generator_stream_plan.count(row) {
                 let slot = base + index;
                 let offset = slot * GENERATOR_EVENT_WORDS;
                 let record = decode_event_record(
@@ -5927,11 +6128,14 @@ impl CudaBuffers {
         }
         pending_events.sort_unstable_by_key(|event| event.key);
         let mut ledger = BTreeMap::new();
-        for flow in (0..flow_count).filter(|flow| owned(image.flows[*flow].source.0 as usize)) {
+        for flow in 0..flow_count {
+            let Some(local) = flow_rows.source(flow) else {
+                continue;
+            };
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.
-            let base = ledger_plan.destination(flow);
-            for index in 0..ledger_plan.count(flow) {
+            let base = ledger_plan.destination(local);
+            for index in 0..ledger_plan.count(local) {
                 let record = (base + index) * TCP_LEDGER_RECORD_WORDS;
                 let packet = PacketDescriptor {
                     id: PayloadId(ledger_records[record]),

@@ -855,24 +855,39 @@ pub(crate) fn append_roce_region(
     receiver_offset: usize,
     tcp_state: &mut Vec<u64>,
 ) -> Option<usize> {
-    let words = roce_region_words(image);
+    let receivers = image
+        .host_states
+        .iter()
+        .filter_map(|state| state.roce_receivers.as_deref())
+        .flatten()
+        .map(|receiver| (receiver, receiver.flow.0 as usize));
+    append_roce_receiver_rows(
+        receivers,
+        roce_region_words(image),
+        receiver_offset,
+        tcp_state,
+    )
+}
+
+/// Append receiver records in host order, installing their pointers in the supplied row slots.
+pub(crate) fn append_roce_receiver_rows<'a>(
+    receivers: impl Iterator<Item = (&'a crate::RoceReceiverState, usize)>,
+    words: usize,
+    receiver_offset: usize,
+    tcp_state: &mut Vec<u64>,
+) -> Option<usize> {
     if words == 0 {
         return None;
     }
     let region = tcp_state.len();
     tcp_state.resize(region + words, 0);
     let mut record = region;
-    for receiver in image
-        .host_states
-        .iter()
-        .filter_map(|state| state.roce_receivers.as_deref())
-        .flatten()
-    {
+    for (receiver, local) in receivers {
         encode_roce_receiver(
             receiver,
             &mut tcp_state[record..record + ROCE_RECEIVER_WORDS],
         );
-        let row = receiver_offset + receiver.flow.0 as usize * PLAN_TCP_RECEIVER_WORDS;
+        let row = receiver_offset + local * PLAN_TCP_RECEIVER_WORDS;
         roce_receiver_row(record, &mut tcp_state[row..row + PLAN_TCP_RECEIVER_WORDS]);
         record += ROCE_RECEIVER_WORDS;
     }
@@ -885,12 +900,20 @@ pub(crate) fn decode_roce_receivers(
     region: &[u64],
     host_states: &mut [crate::HostState],
 ) -> Result<(), &'static str> {
-    let mut record = 0;
-    for receiver in host_states
+    let receivers = host_states
         .iter_mut()
         .filter_map(|state| state.roce_receivers.as_deref_mut())
-        .flatten()
-    {
+        .flatten();
+    decode_roce_receiver_rows(region, receivers)
+}
+
+/// Decode the receiver records in the same host order the plan used to encode them.
+pub(crate) fn decode_roce_receiver_rows<'a>(
+    region: &[u64],
+    receivers: impl Iterator<Item = &'a mut crate::RoceReceiverState>,
+) -> Result<(), &'static str> {
+    let mut record = 0;
+    for receiver in receivers {
         let words = region
             .get(record..record + ROCE_RECEIVER_WORDS)
             .ok_or("RoCE region is shorter than its receivers")?;

@@ -240,20 +240,19 @@ fn b4_window_device_partitions_equal_scalar() {
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
-/// b4 has 640 channels. The producer bitmap directory replaces the original device directory.
-/// Per partition, LPT has three bitmap words, 160 inbound channels and 96 receiving LPs.
-/// Rail has none. The two empty-import words and three audit counters cost five words,
-/// and the compact partition-plane header saves four relative to the base.
+/// Each partition's stock b4 plan, including its compact flow tables and channel directory.
+/// The host component probe independently accounts for the production bytes. The test-hook
+/// module adds three export/import counters to the control plane before admission.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
 fn b4_partition_admission_uses_one_channel_directory() {
     let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
     assert_eq!(image.channels.len(), 640);
-    for (policy, base_bytes, cut_words) in [
-        (PartitionPolicy::RailAligned, 27_558_704, 0),
-        (PartitionPolicy::Lpt, 40_575_792, 3 + 160 + 96),
+    for (policy, production_bytes) in [
+        (PartitionPolicy::RailAligned, 26_950_464),
+        (PartitionPolicy::Lpt, 39_969_624),
     ] {
-        let expected_bytes = base_bytes + (cut_words + 1) * size_of::<u64>();
+        let expected_bytes = production_bytes + 3 * size_of::<u64>();
         for partition in 0..2 {
             let mut kinds = vec![cpu(); 2];
             kinds[partition] = PartitionKind::Cuda {

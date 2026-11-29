@@ -67,6 +67,9 @@ fn normalize(source: &str) -> String {
 
 #[test]
 fn the_metal_and_cuda_ledger_kernels_are_transliterations_of_each_other() {
+    // The partitioned CUDA module packs ledger metadata by source ownership. For whole plans
+    // the address remains the global flow ID, just as it is in Metal.
+    assert!(CUDA.contains("#else\n#define SOURCE_FLOW_ROW(flow, params) flow\n"));
     for name in LEDGER_FUNCTIONS {
         let metal = normalize(&extract(METAL, &["inline ulong ", "inline bool "], name));
         let cuda = normalize(&extract(
@@ -76,7 +79,11 @@ fn the_metal_and_cuda_ledger_kernels_are_transliterations_of_each_other() {
                 "__device__ __forceinline__ bool ",
             ],
             name,
-        ));
+        ))
+        .replace(
+            "params[P_TCP_LEDGER_META_OFFSET] + SOURCE_FLOW_ROW(flow, params) * TCP_LEDGER_META_WORDS",
+            "params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS",
+        );
         assert_eq!(
             metal, cuda,
             "{name} must be identical across the Metal and CUDA kernels once the language \

@@ -223,6 +223,14 @@ fn check_partition(
         (source * 43).max(1),
         "{label}: generator words"
     );
+    assert_eq!(
+        part.physical_stream_count,
+        part.generator_stream_base + source
+    );
+    assert!(
+        part.planned_bytes > part.device_bytes,
+        "{label}: exchange storage"
+    );
     for (flow, descriptor) in image.flows.iter().enumerate() {
         let stream = whole.generator_stream_base + flow;
         let expected = if owns(descriptor.source.0 as usize) {

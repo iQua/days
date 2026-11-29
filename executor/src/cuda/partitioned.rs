@@ -268,7 +268,7 @@ pub(crate) enum DeviceEnd {
 }
 
 /// Where a partition's plane keeps what the host stages and reads each round.
-struct PlaneLayout {
+pub(super) struct PlaneLayout {
     /// Per channel: its import slot (an inbound cross channel), `PP_SHADOW_CHANNEL` (an outbound
     /// cross channel), or `NONE`.
     channel_slots: Vec<u64>,
@@ -714,6 +714,22 @@ impl DirectCuda {
     }
 }
 
+/// Materialize the same exchange storage for device admission and host-only sizing.
+pub(super) fn prepare_exchange(
+    image: &SimulationImage,
+    map: &PartitionMap,
+    partition: usize,
+    plan: &mut CudaPlan,
+) -> Result<(Vec<u64>, PlaneLayout, usize), CudaError> {
+    let (plane, layout) = partition_plane(image, map, partition, plan)?;
+    plan.control
+        .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
+    let planned_bytes = plan
+        .device_bytes()
+        .saturating_add(plane.len().saturating_mul(std::mem::size_of::<u64>()));
+    Ok((plane, layout, planned_bytes))
+}
+
 /// Plans, uploads and captures partition `partition`, admitted against the device's memory less
 /// `admitted`; returns it with its device bytes.
 fn set_up(
@@ -734,17 +750,12 @@ fn set_up(
         &mut retry.tcp_floors,
         PlanOwnership::new(task.map, partition),
     )?;
-    let (plane, layout) = partition_plane(image, task.map, partition, &mut plan)?;
-    plan.control
-        .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
+    let (plane, layout, planned_bytes) = prepare_exchange(image, task.map, partition, &mut plan)?;
     let limit_bytes = direct.partition_memory_limit(
         retry.config.max_device_bytes,
         run_host_bytes(image, plan.host_bytes(), true),
         admitted,
     )?;
-    let planned_bytes = plan
-        .device_bytes()
-        .saturating_add(plane.len().saturating_mul(std::mem::size_of::<u64>()));
     if planned_bytes > limit_bytes {
         return Err(CudaError::DeviceMemoryExceeded {
             planned_bytes,
