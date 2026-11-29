@@ -1,9 +1,11 @@
 //! Imported generator tokens must stay on their source before execution or partitioning.
+use std::error::Error;
+use std::mem::size_of;
 use std::path::Path;
 
 use days_executor::{
-    Backend, Event, EventKey, EventKind, FlowGeneratorKind, NodeId, PayloadId, SimulationImage,
-    event_phase, validate,
+    Backend, Event, EventKey, EventKind, ExecutionError, FlowGeneratorKind, NodeId, PayloadId,
+    SimulationImage, ValidationError, event_phase, validate,
 };
 
 const BACKENDS: [Backend; 4] = [
@@ -32,6 +34,7 @@ fn import_timeout(image: &mut SimulationImage, host: NodeId, payload: PayloadId,
 }
 
 fn assert_foreign_token_rejected(image: &SimulationImage, source: NodeId, target: NodeId) {
+    let mut missing_cause = Vec::new();
     for backend in BACKENDS {
         let error =
             validate(image, backend).expect_err("foreign timeout token must fail validation");
@@ -43,7 +46,18 @@ fn assert_foreign_token_rejected(image: &SimulationImage, source: NodeId, target
                 && message.contains(&format!("{target:?}")),
             "{backend}: {error}",
         );
+        if error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<ExecutionError>())
+            .is_none()
+        {
+            missing_cause.push(backend);
+        }
     }
+    assert!(
+        missing_cause.is_empty(),
+        "missing typed ExecutionError on {missing_cause:?}"
+    );
 }
 
 #[test]
@@ -133,4 +147,17 @@ fn imported_tcp_timeout_only_claims_the_armed_attempt_and_deadline() {
     }
     import_timeout(&mut image, target, timer.attempt, timer.deadline_ns);
     assert_foreign_token_rejected(&image, source, target);
+}
+
+#[test]
+fn ordinary_validation_errors_keep_their_layout_and_diagnostic() {
+    assert_eq!(size_of::<ValidationError>(), size_of::<String>());
+    let image =
+        days::scenario::compile_config(Path::new("configs/p17/nocc_gbn_lossy.toml")).unwrap();
+    let error = validate(&image, Backend::Cpu { workers: 0 }).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "parallel backend Cpu requires at least one worker"
+    );
+    assert!(error.source().is_none());
 }
