@@ -145,12 +145,13 @@ struct FlowIndex {
     unindexed_packets: Vec<usize>,
     /// Preloaded TCP ACK arrival counts per dense flow slot.
     preloaded_tcp_acks: Vec<PreloadedTcpAcks>,
-    /// Retransmission-timeout event counts per `(target, payload, deadline_ns)` identity.
+    /// Retransmission-timeout counts by `(payload, deadline_ns, target)`, grouping every target
+    /// of a TCP timer identity or persistent RoCE token in one ordered range.
     ///
     /// A `BTreeMap` rather than a flow-slot vector because the query key is a timer's executable
     /// identity, not a flow: the same key is what `validate_generators` uses to reject two flows
     /// whose active timers would consume the same event.
-    retransmission_timeouts: BTreeMap<(NodeId, PayloadId, u64), u64>,
+    retransmission_timeouts: BTreeMap<(PayloadId, u64, NodeId), u64>,
     /// Smallest initial event time at or below the stop time; invariant across generators.
     first_admissible_event_time_ns: Option<u64>,
     /// The generator lookups; `None` exactly when no generator carries a stage.
@@ -214,7 +215,7 @@ impl FlowIndex {
 
         let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
         let mut pfc_arrival_origins = HashMap::new();
-        let mut retransmission_timeouts = BTreeMap::<(NodeId, PayloadId, u64), u64>::new();
+        let mut retransmission_timeouts = BTreeMap::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
         for event in &image.initial_events {
             let admissible = event.key.time_ns <= image.stop_time_ns;
@@ -228,7 +229,7 @@ impl FlowIndex {
             if event.kind == EventKind::RetransmissionTimeout {
                 // Bounded by `initial_events.len()`, so the count cannot leave `u64`.
                 *retransmission_timeouts
-                    .entry((event.target, event.payload, event.key.time_ns))
+                    .entry((event.payload, event.key.time_ns, event.target))
                     .or_insert(0) += 1;
             }
             if event.kind != EventKind::RemoteArrival {
@@ -453,18 +454,32 @@ impl FlowIndex {
         deadline_ns: u64,
     ) -> u64 {
         self.retransmission_timeouts
-            .get(&(owner, attempt, deadline_ns))
+            .get(&(attempt, deadline_ns, owner))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Returns how many initial retransmission-timeout events carry `payload` at `owner`, at any
-    /// deadline: one ordered range of the same buckets.
-    fn retransmission_timeout_events_with_payload(&self, owner: NodeId, payload: PayloadId) -> u64 {
+    /// Count a generator's imported timer records and reject a token placed on another host.
+    /// A TCP attempt owns its exact deadline. A RoCE pacing token belongs to its queue pair
+    /// at every deadline, including before its first send.
+    fn owned_timeout_count(
+        &self,
+        owner: NodeId,
+        flow: crate::FlowId,
+        payload: PayloadId,
+        deadlines: std::ops::RangeInclusive<u64>,
+    ) -> Result<u64, ValidationError> {
         self.retransmission_timeouts
-            .range((owner, payload, 0)..=(owner, payload, u64::MAX))
-            .map(|(_, count)| *count)
-            .sum()
+            .range(
+                (payload, *deadlines.start(), NodeId(0))
+                    ..=(payload, *deadlines.end(), NodeId(u64::MAX)),
+            )
+            .try_fold(0, |total, ((_, _, target), count)| {
+                if *target != owner {
+                    return Err(foreign_timeout_token(payload, flow, owner, *target));
+                }
+                Ok(total + count)
+            })
     }
 }
 
@@ -2028,7 +2043,7 @@ fn validate_roce_generator(
     // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
     // pending timeout event carries the pacing token, at the deadline.
     let timer_events =
-        flow_index.retransmission_timeout_events_with_payload(owner, roce.pacing_timer_payload);
+        flow_index.owned_timeout_count(owner, flow.id, roce.pacing_timer_payload, 0..=u64::MAX)?;
     if roce.rto_ns == 0 || outstanding == 0 {
         if timer_events != 0 || roce.rto_deadline_ns != 0 {
             return Err(invalid("owns a retransmission timer while none is armed"));
@@ -4574,8 +4589,12 @@ fn validate_blocked_tcp_timer(
             timer.attempt
         )));
     }
-    let matching_events =
-        flow_index.retransmission_timeout_events(owner, timer.attempt, timer.deadline_ns);
+    let matching_events = flow_index.owned_timeout_count(
+        owner,
+        flow,
+        timer.attempt,
+        timer.deadline_ns..=timer.deadline_ns,
+    )?;
     // Timeout events do not encode a generation. When an ACK replaces a timer with the same
     // attempt and deadline, the first indistinguishable event consumes the current timer and the
     // remaining events are stale runtime no-ops. The state-generation check above identifies the
@@ -5267,6 +5286,18 @@ fn packet_can_still_reach_egress(
     flow_index.position(image, packet.id).first_selection <= egress_index
 }
 
+/// The packet reserved for a scheduled emission, including a tick waiting on pacing credit.
+fn pending_emission_payload(generator: &crate::FlowGeneratorState) -> Option<PayloadId> {
+    let status = generator.next_emission.status;
+    (status == GeneratorStatus::Scheduled
+        || status == GeneratorStatus::Blocked
+            && matches!(
+                generator.kind,
+                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
+            ))
+    .then_some(generator.next_emission.payload)
+}
+
 fn executable_resident_packets<'a>(
     image: &'a SimulationImage,
     flow_index: &FlowIndex,
@@ -5275,14 +5306,7 @@ fn executable_resident_packets<'a>(
         .host_states
         .iter()
         .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || matches!(
-                    generator.kind,
-                    FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                ) && generator.next_emission.status == GeneratorStatus::Blocked
-        })
-        .map(|generator| generator.next_emission.payload)
+        .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
     let live_payloads = flow_index.live_payloads(image);
     image
@@ -6144,6 +6168,18 @@ fn validate_notify_lanes(
     Ok(lanes)
 }
 
+fn foreign_timeout_token(
+    payload: PayloadId,
+    flow: crate::FlowId,
+    owner: NodeId,
+    target: NodeId,
+) -> ValidationError {
+    let error = crate::ExecutionError::UnknownGenerator { node: target, flow };
+    ValidationError::new(format!(
+        "RetransmissionTimeout for token {payload:?} targets {target:?}, but its generator owner is {owner:?}: {error}"
+    ))
+}
+
 fn validate_events(
     image: &SimulationImage,
     out_of_band_channels: &BTreeSet<usize>,
@@ -6219,6 +6255,27 @@ fn validate_events(
                 return Err(ValidationError::new(format!(
                     "RetransmissionTimeout event {index} must be owned by one host node"
                 )));
+            }
+            // A scheduled packet or a credit-blocked pacing tick is also a generator token.
+            // Other resident packets and expired TCP attempts can be harmless imported residue.
+            if let Some(resident) = packet(image, event.payload) {
+                let flow =
+                    flow(image, resident.flow).expect("packet validation established the flow");
+                if flow.source != target.id {
+                    let source =
+                        node(image, flow.source).expect("flow validation established source");
+                    if ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
+                        .and_then(pending_emission_payload)
+                        == Some(event.payload)
+                    {
+                        return Err(foreign_timeout_token(
+                            event.payload,
+                            flow.id,
+                            flow.source,
+                            target.id,
+                        ));
+                    }
+                }
             }
             continue;
         }
@@ -6803,15 +6860,7 @@ fn validate_global_time_capacity(
         .host_states
         .iter()
         .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || generator.next_emission.status == GeneratorStatus::Blocked
-                    && matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                    )
-        })
-        .map(|generator| generator.next_emission.payload)
+        .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
     for packet in &image.initial_packets {
         if matches!(packet.kind, PacketKind::Pfc(_))
