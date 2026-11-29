@@ -103,3 +103,21 @@ fn drr_does_not_allocate_hop_tables_for_disjoint_flows() {
         "one DRR egress added more than 64 allocations"
     );
 }
+
+#[test]
+fn mixed_checkpoint_keeps_the_live_timer_validation_allocation_budget() {
+    let mut image =
+        compile_config("configs/benchmarks/lookahead/rq9_mixed_k16.toml").expect("fixture lowers");
+    let cut = image.initial_events[0].key.time_ns + 1;
+    let prefix = days_executor::run_scalar(&image, Some(cut)).expect("first sends run");
+    image.host_states = prefix.host_states;
+    image.switch_states = prefix.switch_states;
+    image.initial_events = prefix.pending_events;
+    image.initial_packets = prefix.resident_packets;
+    let allocations = validation_allocations(&image);
+    // Measured on the frozen validator with the same 1,024-flow fixture and checkpoint.
+    assert!(
+        allocations <= 30_085,
+        "mixed checkpoint made {allocations} allocations"
+    );
+}

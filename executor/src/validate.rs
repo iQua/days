@@ -82,26 +82,53 @@ impl fmt::Display for Backend {
 }
 
 /// A specific malformed, unsound, or backend-incompatible image property.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ValidationError {
-    message: String,
+    detail: ValidationDetail,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum ValidationDetail {
+    Message(String),
+    Execution(Box<crate::ExecutionError>),
 }
 
 impl ValidationError {
     fn new(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
+            detail: ValidationDetail::Message(message.into()),
         }
     }
 }
 
 impl fmt::Display for ValidationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        match &self.detail {
+            ValidationDetail::Message(message) => formatter.write_str(message),
+            ValidationDetail::Execution(error) => fmt::Display::fmt(error, formatter),
+        }
     }
 }
 
-impl Error for ValidationError {}
+impl fmt::Debug for ValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("ValidationError");
+        match &self.detail {
+            ValidationDetail::Message(message) => debug.field("message", message),
+            ValidationDetail::Execution(error) => debug.field("source", error),
+        }
+        .finish()
+    }
+}
+
+impl Error for ValidationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.detail {
+            ValidationDetail::Message(_) => None,
+            ValidationDetail::Execution(error) => Some(error.as_ref()),
+        }
+    }
+}
 
 /// Per-flow counts of preloaded TCP acknowledgment arrivals.
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -214,7 +241,7 @@ impl FlowIndex {
 
         let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
         let mut pfc_arrival_origins = HashMap::new();
-        let mut retransmission_timeouts = BTreeMap::<(NodeId, PayloadId, u64), u64>::new();
+        let mut retransmission_timeouts = BTreeMap::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
         for event in &image.initial_events {
             let admissible = event.key.time_ns <= image.stop_time_ns;
@@ -771,6 +798,9 @@ fn validate_passes(
     validate_state_ownership(image)?;
     validate_links(image)?;
     validate_flows(image, &flow_index)?;
+    if !flow_index.retransmission_timeouts.is_empty() {
+        validate_timeout_owners(image, &flow_index)?;
+    }
     validate_generators(image, &flow_index)?;
     validate_backend_capabilities(image, backend)?;
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
@@ -2284,6 +2314,61 @@ fn first_receiver<'a, T>(
             .get(&id)
             .copied(),
     }
+}
+
+/// A resident emission belongs to its flow's source. A TCP attempt can have outlived its
+/// packet: only the armed (payload, deadline) pair at its allocating host then identifies it.
+fn validate_timeout_owners(
+    image: &SimulationImage,
+    index: &FlowIndex,
+) -> Result<(), ValidationError> {
+    let mut active_tcp_by_host = BTreeMap::new();
+    for &(target, payload, deadline) in index.retransmission_timeouts.keys() {
+        let foreign_flow = packet(image, payload)
+            .and_then(|resident| flow(image, resident.flow))
+            .filter(|flow| flow.source != target);
+        if let Some(flow) = foreign_flow {
+            let source = node(image, flow.source).expect("flow validation established source");
+            let generator =
+                ascending_generator(&image.host_states[source.state_slot as usize], flow.id);
+            if generator.is_some_and(|g| {
+                matches!(g.kind, FlowGeneratorKind::Roce(roce) if roce.pacing_timer_payload == payload)
+                    || pending_emission_payload(g) == Some(payload)
+            }) {
+                return Err(foreign_timeout_token(payload, flow.id, flow.source, target));
+            }
+        }
+
+        let Some(allocator) = payload.0.checked_rem(image.nodes.len() as u64).map(NodeId) else {
+            continue;
+        };
+        if allocator == target {
+            continue;
+        }
+        let owner = &image.nodes[allocator.0 as usize];
+        if owner.kind != NodeKind::Host {
+            continue;
+        }
+        // Only a timeout stored away from its allocating host needs this index. Build each
+        // such host once, including when a checkpoint contains many harmless stale attempts.
+        let active = active_tcp_by_host.entry(allocator).or_insert_with(|| {
+            image.host_states[owner.state_slot as usize]
+                .generators
+                .iter()
+                .filter_map(|g| {
+                    let FlowGeneratorKind::Tcp(tcp) = g.kind else {
+                        return None;
+                    };
+                    tcp.active_timer
+                        .map(|timer| ((timer.attempt, timer.deadline_ns), g.flow))
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        if let Some(&flow) = active.get(&(payload, deadline)) {
+            return Err(foreign_timeout_token(payload, flow, allocator, target));
+        }
+    }
+    Ok(())
 }
 
 fn validate_generators(
@@ -5267,6 +5352,18 @@ fn packet_can_still_reach_egress(
     flow_index.position(image, packet.id).first_selection <= egress_index
 }
 
+/// The packet reserved for a scheduled emission, including a tick waiting on pacing credit.
+fn pending_emission_payload(generator: &crate::FlowGeneratorState) -> Option<PayloadId> {
+    let status = generator.next_emission.status;
+    (status == GeneratorStatus::Scheduled
+        || status == GeneratorStatus::Blocked
+            && matches!(
+                generator.kind,
+                FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
+            ))
+    .then_some(generator.next_emission.payload)
+}
+
 fn executable_resident_packets<'a>(
     image: &'a SimulationImage,
     flow_index: &FlowIndex,
@@ -5275,14 +5372,7 @@ fn executable_resident_packets<'a>(
         .host_states
         .iter()
         .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || matches!(
-                    generator.kind,
-                    FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                ) && generator.next_emission.status == GeneratorStatus::Blocked
-        })
-        .map(|generator| generator.next_emission.payload)
+        .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
     let live_payloads = flow_index.live_payloads(image);
     image
@@ -6144,6 +6234,24 @@ fn validate_notify_lanes(
     Ok(lanes)
 }
 
+fn foreign_timeout_token(
+    payload: PayloadId,
+    flow: crate::FlowId,
+    owner: NodeId,
+    target: NodeId,
+) -> ValidationError {
+    ValidationError {
+        detail: ValidationDetail::Execution(Box::new(
+            crate::ExecutionError::TimeoutOwnerMismatch {
+                payload,
+                flow,
+                owner,
+                target,
+            },
+        )),
+    }
+}
+
 fn validate_events(
     image: &SimulationImage,
     out_of_band_channels: &BTreeSet<usize>,
@@ -6803,15 +6911,7 @@ fn validate_global_time_capacity(
         .host_states
         .iter()
         .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || generator.next_emission.status == GeneratorStatus::Blocked
-                    && matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                    )
-        })
-        .map(|generator| generator.next_emission.payload)
+        .filter_map(|generator| pending_emission_payload(&generator))
         .collect::<BTreeSet<_>>();
     for packet in &image.initial_packets {
         if matches!(packet.kind, PacketKind::Pfc(_))

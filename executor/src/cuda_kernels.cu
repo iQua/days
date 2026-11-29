@@ -153,6 +153,24 @@ constexpr uint P_ROCE_OFFSET = 32;
 // P16 G1: absolute offset of the stage region in `tcp_state`, or NONE without collective or compute
 // stages. Layout in `executor/src/device_stage.rs`.
 constexpr uint P_STAGE_OFFSET = 33;
+// The partition planner places two ownership masks and their prefix counts per 64 flow IDs
+// after the two hook slots and the endpoint counts. Events and error reports keep global IDs.
+#if DAYS_ROUND_MODULE == 2
+__device__ __forceinline__ ulong partition_flow_row(ulong flow, const ulong *params, uint side) {
+    if (flow >= params[P_FLOW_COUNT]) {
+        return NONE;
+    }
+    const ulong *block = params + 38 + (flow / 64) * 4 + side;
+    ulong bit = 1ull << (flow % 64);
+    ulong mask = block[0];
+    return (mask & bit) ? block[1] + __popcll(mask & (bit - 1)) : NONE;
+}
+#define SOURCE_FLOW_ROW(flow, params) partition_flow_row(flow, params, 0)
+#define TARGET_FLOW_ROW(flow, params) partition_flow_row(flow, params, 2)
+#else
+#define SOURCE_FLOW_ROW(flow, params) flow
+#define TARGET_FLOW_ROW(flow, params) flow
+#endif
 // P16 H4 (test hooks only): the RESUME-scan counters. `CudaBuffers::new` appends one row of
 // RESUME_SCAN_COUNT_WORDS words per LP to `scheduler_state`, after every production word, and its
 // offset as params word 34: {RESUMEs scanned, queue pairs examined, parked-bitset words read}. A
@@ -681,13 +699,27 @@ __device__ __forceinline__ uint stream_record_words(ulong stream, const ulong *p
     return GENERATOR_EVENT_WORDS;
 }
 
+// Keep global stream IDs in active lists and events. Only the generator metadata suffix
+// is dense by source ownership. Channel and service stream metadata use their stream ID.
+#if DAYS_ROUND_MODULE == 2
+__device__ __forceinline__ ulong stream_meta_row(ulong stream, const ulong *params) {
+    ulong base = params[P_GENERATOR_STREAM_BASE];
+    return stream < base ? stream : base + SOURCE_FLOW_ROW(stream - base, params);
+}
+#define STREAM_META_ROW(stream, params) stream_meta_row(stream, params)
+#define LOGICAL_STREAM_COUNT(params) ((params)[P_GENERATOR_STREAM_BASE] + (params)[P_FLOW_COUNT])
+#else
+#define STREAM_META_ROW(stream, params) stream
+#define LOGICAL_STREAM_COUNT(params) params[P_STREAM_COUNT]
+#endif
+
 __device__ __forceinline__ ulong stream_record_offset(
     ulong stream,
     ulong physical,
     const ulong *params,
     const ulong *stream_state
 ) {
-    return stream_state[stream * META_WORDS] +
+    return stream_state[STREAM_META_ROW(stream, params) * META_WORDS] +
         physical * ulong(stream_record_words(stream, params));
 }
 
@@ -828,7 +860,7 @@ __device__ __forceinline__ void set_wfq_arithmetic_error(ulong *error, ulong nod
 // conditioned on the moved record already being the flow's recorded owner, so legacy-import residue
 // carrying the same flow can never steal ownership.
 __device__ __forceinline__ ulong tcp_timer_slot_word(ulong flow, const ulong *params) {
-    return params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS + 3;
+    return params[P_TCP_LEDGER_META_OFFSET] + SOURCE_FLOW_ROW(flow, params) * TCP_LEDGER_META_WORDS + 3;
 }
 
 __device__ __forceinline__ ulong heap_timer_owner(
@@ -1238,7 +1270,7 @@ __device__ __forceinline__ bool stream_push(
     ulong *stream_state,
     ulong *stream_records
 ) {
-    ulong base = stream * META_WORDS;
+    ulong base = STREAM_META_ROW(stream, params) * META_WORDS;
     ulong offset = stream_state[base];
     ulong capacity = stream_state[base + 1];
     ulong head = stream_state[base + 2];
@@ -1421,7 +1453,7 @@ __device__ __forceinline__ bool fel_peek(
         }
         copy_device_to_thread(fel_records, fel_meta[heap_base], record);
     } else {
-        ulong base = selected_stream * META_WORDS;
+        ulong base = STREAM_META_ROW(selected_stream, params) * META_WORDS;
         if (stream_state[base + 3] == 0) {
             return false;
         }
@@ -1526,7 +1558,7 @@ __device__ __forceinline__ bool fel_pop_selected(
         }
         return true;
     }
-    ulong base = selected_stream * META_WORDS;
+    ulong base = STREAM_META_ROW(selected_stream, params) * META_WORDS;
     ulong capacity = stream_state[base + 1];
     ulong head = stream_state[base + 2];
     ulong count = stream_state[base + 3] - 1;
@@ -4062,7 +4094,7 @@ __device__ __forceinline__ bool tcp_ledger_find(
     const ulong *tcp_state,
     ulong &record
 ) {
-    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS;
+    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + SOURCE_FLOW_ROW(flow, params) * TCP_LEDGER_META_WORDS;
     ulong offset = tcp_state[meta];
     ulong capacity = tcp_state[meta + 1];
     ulong count = tcp_state[meta + 2];
@@ -4085,7 +4117,7 @@ __device__ __forceinline__ bool tcp_ledger_insert(
     const ulong *params,
     ulong *tcp_state
 ) {
-    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS;
+    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + SOURCE_FLOW_ROW(flow, params) * TCP_LEDGER_META_WORDS;
     ulong offset = tcp_state[meta];
     ulong capacity = tcp_state[meta + 1];
     ulong count = tcp_state[meta + 2];
@@ -4146,7 +4178,7 @@ __device__ __forceinline__ bool tcp_ledger_acknowledge(
     const ulong *params,
     ulong *tcp_state
 ) {
-    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS;
+    ulong meta = params[P_TCP_LEDGER_META_OFFSET] + SOURCE_FLOW_ROW(flow, params) * TCP_LEDGER_META_WORDS;
     ulong offset = tcp_state[meta];
     ulong capacity = tcp_state[meta + 1];
     ulong count = tcp_state[meta + 2];
@@ -4199,7 +4231,7 @@ __device__ __forceinline__ bool tcp_receive_range(
     const ulong *params,
     ulong *tcp_state
 ) {
-    ulong row = params[P_TCP_RECEIVER_OFFSET] + flow * TCP_RECEIVER_WORDS;
+    ulong row = params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
     ulong next = tcp_state[row + 3];
     if (end <= start || end <= next) {
         return true;
@@ -4298,7 +4330,7 @@ __device__ __forceinline__ bool tcp_enqueue_attempt(
         !record_sourced(node, packet, error, params, summary, observation_meta, observed)) {
         return false;
     }
-    ulong generator = flow * GENERATOR_WORDS;
+    ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     generators[generator + G_TCP_LAST_ATTEMPT] = payload;
     if (!retransmission) {
         if (generators[generator + G_PACKETS] == NONE ||
@@ -4344,7 +4376,7 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
     ulong *observed,
     ulong *tcp_state
 ) {
-    ulong generator = flow * GENERATOR_WORDS;
+    ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (retransmit && retransmit_sequence < generators[generator + G_TCP_TOTAL]) {
         ulong record;
         if (!tcp_ledger_find(flow, retransmit_sequence, params, tcp_state, record)) {
@@ -4636,7 +4668,7 @@ __device__ __forceinline__ bool dcqcn_pacing_timer(
 ) {
     ulong node_base = node * NODE_WORDS;
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     ulong status = row[G_STATUS];
     if ((status != 0 && status != 1) || row[G_PAYLOAD] != event[E_PAYLOAD] ||
         row[G_DEPARTURE] != event[E_TIME]) {
@@ -4773,7 +4805,7 @@ __device__ __forceinline__ bool dcqcn_cnp_arrival(
     ulong *arrivals
 ) {
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
         row[G_VALID] == 0 || row[G_OWNER] != node || row[G_FEEDBACK] == NONE) {
         set_semantic_error(error, 66, node);
@@ -4816,7 +4848,7 @@ __device__ __forceinline__ bool dcqcn_data_arrival(
 ) {
     ulong node_base = node * NODE_WORDS;
     ulong *receiver = tcp_state + params[P_TCP_RECEIVER_OFFSET] +
-        event[PK_FLOW] * TCP_RECEIVER_WORDS;
+        TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS;
     if (node_state[node_base + N_COUNTER_2] == NONE) {
         set_semantic_error(error, 68, node);
         return false;
@@ -5301,7 +5333,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
 ) {
     ulong node_base = node * NODE_WORDS;
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 || row[G_OWNER] != node ||
         row[G_KIND] != GENERATOR_KIND_ROCE || row[G_ROCE_PACER_ARMED] == 0 ||
         row[G_PAYLOAD] != event[E_PAYLOAD] || row[G_DEPARTURE] != event[E_TIME]) {
@@ -5467,7 +5499,7 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     ulong *tcp_state
 ) {
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS] != node ||
         row[G_VALID] == 0 || row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_ROCE ||
         row[G_FEEDBACK] == NONE) {
@@ -5560,7 +5592,7 @@ __device__ __forceinline__ bool roce_timeout(
     ulong *tcp_state
 ) {
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     ulong now = event[E_TIME];
     bool armed = row[G_OWNER] == node && row[G_ROCE_RTO] != 0 &&
         row[G_ROCE_SND_UNA] < row[G_BYTES] && row[G_ROCE_RTO_DEADLINE] == now &&
@@ -5682,7 +5714,7 @@ __device__ __forceinline__ bool roce_data_arrival(
     ulong node_base = node * NODE_WORDS;
     ulong flow = event[PK_FLOW];
     const ulong *receiver_row =
-        tcp_state + params[P_TCP_RECEIVER_OFFSET] + flow * TCP_RECEIVER_WORDS;
+        tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
     if (flow >= params[P_FLOW_COUNT] || flows[flow * FLOW_WORDS + 1] != node ||
         receiver_row[0] != ROCE_RECEIVER_MARKER ||
         node_state[node_base + N_COUNTER_2] == NONE) {
@@ -5812,7 +5844,7 @@ __device__ __forceinline__ bool roce_resume_parked(
             bits &= bits - 1;
             RECORD_RESUME_SCAN(params, scheduler_state, node, 1, 1);
             ulong flow = scheduler_state[list + 1 + slot];
-            ulong *generator = generators + flow * GENERATOR_WORDS;
+            ulong *generator = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
             ulong total = generator[G_RATE_TOTAL];
             if (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
                 generator[G_STATUS] == 3 || generator[G_ROCE_NEXT_PSN] >= total ||
@@ -5993,7 +6025,7 @@ __device__ __forceinline__ bool stage_release(
     ulong *observed,
     ulong *tcp_state
 ) {
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (row[G_VALID] == 0 || row[G_OWNER] != node || row[G_STATUS] != 1) {
         set_semantic_error(error, 102, node);
         return false;
@@ -6060,7 +6092,7 @@ __device__ __forceinline__ bool compute_timer(
         0) {
         return true;
     }
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     if (row[G_STATUS] != 0 || row[G_PAYLOAD] != event[E_PAYLOAD] ||
         row[G_DEPARTURE] != event[E_TIME]) {
         set_semantic_error(error, 103, node);
@@ -6091,7 +6123,7 @@ __device__ __forceinline__ bool notify_timer(
     ulong *tcp_state
 ) {
     ulong flow = event[PK_FLOW];
-    ulong *row = generators + flow * GENERATOR_WORDS;
+    ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
     ulong arrival;
     if (params[P_STAGE_OFFSET] == NONE || flow >= params[P_FLOW_COUNT] || row[G_VALID] == 0 ||
         row[G_OWNER] != node || row[G_KIND] != GENERATOR_KIND_CONSTANT || row[G_STATUS] != 0 ||
@@ -6172,10 +6204,10 @@ __device__ __forceinline__ bool stage_after_event(
         frontier = event[PK_SIZE];
     } else if (inbound) {
         const ulong *receiver =
-            tcp_state + params[P_TCP_RECEIVER_OFFSET] + flow * TCP_RECEIVER_WORDS;
+            tcp_state + params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
         frontier = packet == TCP_DATA_PACKET ? receiver[3] : tcp_state[receiver[1] + RR_EXPECTED];
     } else {
-        const ulong *row = generators + flow * GENERATOR_WORDS;
+        const ulong *row = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
         bool complete = row[G_KIND] == 1 ? row[G_TCP_HIGHEST_ACK] >= row[G_TCP_TOTAL]
             : row[G_KIND] == GENERATOR_KIND_ROCE ? row[G_ROCE_SND_UNA] >= row[G_RATE_TOTAL]
             : row[G_KIND] == GENERATOR_KIND_CONSTANT && row[G_STATUS] == 2;
@@ -6295,7 +6327,7 @@ __device__ __forceinline__ bool dispatch_event(
 
     if (kind == PACING_TIMER && role == HOST) {
         ulong flow = event[PK_FLOW];
-        ulong generator = flow * GENERATOR_WORDS;
+        ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
         // P15: a queue pair's pacing token is tested first (one tag compare ahead of today's paths,
         // as Scalar's `host_pacing_timer` does).
         if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == ROCE_PACING_TIMER_PACKET) {
@@ -6470,7 +6502,7 @@ __device__ __forceinline__ bool dispatch_event(
             set_semantic_error(error, 3, node);
             return false;
         }
-        ulong generator_base = event[PK_FLOW] * GENERATOR_WORDS;
+        ulong generator_base = SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS;
         bool owns_generator =
             event[PK_FLOW] < params[P_FLOW_COUNT] &&
             generators[generator_base] != 0 &&
@@ -7170,7 +7202,7 @@ __device__ __forceinline__ bool dispatch_event(
         (event[PK_KIND] & PK_KIND_MASK) == TCP_DATA_PACKET) {
         ulong flow = event[PK_FLOW];
         ulong flow_base = flow * FLOW_WORDS;
-        ulong receiver = params[P_TCP_RECEIVER_OFFSET] + flow * TCP_RECEIVER_WORDS;
+        ulong receiver = params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(flow, params) * TCP_RECEIVER_WORDS;
         if (flow >= params[P_FLOW_COUNT] || flows[flow_base + 1] != node ||
             tcp_state[receiver] == 0 || tcp_state[receiver + 1] != node ||
             event[PK_META_0] > NONE - event[PK_SIZE]) {
@@ -7226,7 +7258,7 @@ __device__ __forceinline__ bool dispatch_event(
         (event[PK_KIND] & PK_KIND_MASK) == TCP_ACK_PACKET) {
         ulong flow = event[PK_FLOW];
         ulong flow_base = flow * FLOW_WORDS;
-        ulong generator = flow * GENERATOR_WORDS;
+        ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
         if (flow >= params[P_FLOW_COUNT] || flows[flow_base] != node ||
             generators[generator + G_VALID] == 0 ||
             generators[generator + G_OWNER] != node || generators[generator + G_KIND] != 1) {
@@ -7352,8 +7384,8 @@ __device__ __forceinline__ bool dispatch_event(
     // a timeout record a queue pair owns.
     if (MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
         event[PK_FLOW] < params[P_FLOW_COUNT] &&
-        generators[event[PK_FLOW] * GENERATOR_WORDS + G_VALID] != 0 &&
-        generators[event[PK_FLOW] * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_ROCE) {
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_VALID] != 0 &&
+        generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + G_KIND] == GENERATOR_KIND_ROCE) {
         return roce_timeout(
             node, event, popped_timer_owner, error, params, node_state, generators, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
@@ -7361,7 +7393,7 @@ __device__ __forceinline__ bool dispatch_event(
 
     if (kind == RETRANSMISSION_TIMEOUT && role == HOST) {
         ulong flow = event[PK_FLOW];
-        ulong generator = flow * GENERATOR_WORDS;
+        ulong generator = SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
         bool armed = flow < params[P_FLOW_COUNT] && generators[generator + G_VALID] != 0 &&
             generators[generator + G_OWNER] == node && generators[generator + G_KIND] == 1 &&
             generators[generator + G_TCP_TIMER_ACTIVE] != 0 &&
@@ -7434,7 +7466,7 @@ __device__ __forceinline__ bool dispatch_event(
         if (MECHANISMS && packet_kind == DATA_PACKET &&
             event[PK_FLOW] < params[P_FLOW_COUNT] &&
             flows[flow_base + 1] == node &&
-            tcp_state[params[P_TCP_RECEIVER_OFFSET] + event[PK_FLOW] * TCP_RECEIVER_WORDS] >=
+            tcp_state[params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS] >=
                 DCQCN_RECEIVER_NO_CNP) {
             return dcqcn_data_arrival(
                 node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
@@ -7445,10 +7477,10 @@ __device__ __forceinline__ bool dispatch_event(
         if (
             (event[PK_KIND] & PK_KIND_MASK) == FEEDBACK_PACKET &&
             event[PK_FLOW] < params[P_FLOW_COUNT] &&
-            generators[event[PK_FLOW] * GENERATOR_WORDS] != 0 &&
-            generators[event[PK_FLOW] * GENERATOR_WORDS + 1] == node
+            generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS] != 0 &&
+            generators[SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS + 1] == node
         ) {
-            ulong generator_base = event[PK_FLOW] * GENERATOR_WORDS;
+            ulong generator_base = SOURCE_FLOW_ROW(event[PK_FLOW], params) * GENERATOR_WORDS;
             if (generators[generator_base + 8] == NONE) {
                 set_semantic_error(error, 22, node);
                 return false;
@@ -8264,7 +8296,7 @@ __device__ void merge_audit(
                 }
             } else if (stream < params[P_GENERATOR_STREAM_BASE]) {
                 owned = stream == params[P_SERVICE_STREAM_BASE] + node;
-            } else if (stream < params[P_STREAM_COUNT]) {
+            } else if (stream < LOGICAL_STREAM_COUNT(params)) {
                 // The hooks region's per-flow source table follows the LP rows.
                 owned = stream_state[
                     params[P_MERGE_AUDIT_OFFSET] +
@@ -8272,9 +8304,9 @@ __device__ void merge_audit(
                     stream - params[P_GENERATOR_STREAM_BASE]
                 ] == node;
             }
-            if (owned && stream_state[stream * META_WORDS + 3] != 0) {
-                ulong capacity = stream_state[stream * META_WORDS + 1];
-                ulong physical = stream_state[stream * META_WORDS + 2] % max(capacity, 1ul);
+            if (owned && stream_state[STREAM_META_ROW(stream, params) * META_WORDS + 3] != 0) {
+                ulong capacity = stream_state[STREAM_META_ROW(stream, params) * META_WORDS + 1];
+                ulong physical = stream_state[STREAM_META_ROW(stream, params) * META_WORDS + 2] % max(capacity, 1ul);
                 record = stream_record_offset(stream, physical, params, stream_state);
             }
         }
@@ -8301,8 +8333,7 @@ __device__ void merge_audit(
     // count before the publish is `count0 - pops`).
     ulong nonempty = 0;
 #if DAYS_ROUND_MODULE == 2
-    // The merge runs for the owned LPs only: thread `owned_index` takes streams `owned_index`,
-    // `owned_index + owned`, ..., so every stream is still counted once.
+    // Stripe physical metadata rows across the owned LPs. Only the channel prefix needs an ID.
     for (
         ulong stream = owned_index;
         stream < params[P_STREAM_COUNT];

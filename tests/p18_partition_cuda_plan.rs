@@ -1,12 +1,9 @@
 //! P18 stage 2b: the CUDA planner's partition split (ruling R1(a),
 //! `days-gpu/evidence/P17/partition/design.md` §2.2 and §2.3.1).
 //!
-//! A partition's plan keeps every per-flow row and every per-LP and per-stream metadata word at its
-//! global index, and sizes only the offset-addressed arenas for what it owns: the FEL and queue
-//! headroom, observation logs, stream lists and service streams of owned LPs, the generator streams
-//! of owned sources, and the rings of owned consumers. A cross channel (owned producer, foreign
-//! consumer) keeps a ring in the producer's plan: its shadow ring. Image state is seeded only into
-//! owned LPs, so every image event is seeded exactly once across the partitions.
+//! Each partition keeps source-owned generator, stream and ledger rows, and destination-owned
+//! receiver rows. Routing descriptors remain global. A cut channel has a producer shadow and
+//! a receiver ring. Each LP seeds only its own events, queues and service state.
 //!
 //! The k = 1 gate: the plan of a one-partition map is the whole image's plan, word for word.
 #![cfg(all(feature = "test", any(feature = "cuda", feature = "cuda-planner-test")))]
@@ -161,34 +158,79 @@ fn check_partition(
             "{label}: channel {channel}"
         );
     }
-    // Ruling R1(a): the per-flow and per-LP rows stay whole, at their global indices.
-    assert!(
-        part.replicated == whole.replicated,
-        "{label}: replicated rows"
-    );
-    // `tcp_state` is replicated too, except a live timer's armed-slot word (ledger metadata word
-    // 3): the timer's slot in its plan's FEL arena, whose offsets follow ownership. A flow whose
-    // source is foreign has no live timer in this partition.
-    assert_eq!(
-        part.tcp_state.len(),
-        whole.tcp_state.len(),
-        "{label}: tcp_state"
-    );
-    for (word, (left, right)) in part.tcp_state.iter().zip(&whole.tcp_state).enumerate() {
-        if left == right {
-            continue;
-        }
-        let armed_flow = word
-            .checked_sub(whole.ledger_meta_offset)
-            .filter(|relative| relative % whole.ledger_meta_words == 3)
-            .map(|relative| relative / whole.ledger_meta_words)
-            .filter(|flow| *flow < image.flows.len());
-        assert!(
-            armed_flow
-                .is_some_and(|flow| { owns(image.flows[flow].source.0 as usize) == (*left != 0) }),
-            "{label}: tcp_state word {word}: {left} against {right}"
+    for plane in [0, 2, 3, 4] {
+        assert_eq!(
+            part.replicated[plane], whole.replicated[plane],
+            "{label}: plane {plane}"
         );
     }
+    let mut source = 0;
+    let mut target = 0;
+    for (flow, descriptor) in image.flows.iter().enumerate() {
+        if owns(descriptor.source.0 as usize) {
+            let rows = |report: &CudaPartitionPlanReport, row| {
+                report.ledger_meta_offset + row * report.ledger_meta_words
+            };
+            let local = rows(part, source);
+            let global = rows(whole, flow);
+            assert_eq!(
+                &part.replicated[1][source * 43..(source + 1) * 43],
+                &whole.replicated[1][flow * 43..(flow + 1) * 43],
+                "{label}: generator {flow}"
+            );
+            let local_meta = &part.tcp_state[local..local + part.ledger_meta_words];
+            let global_meta = &whole.tcp_state[global..global + whole.ledger_meta_words];
+            assert_eq!(
+                local_meta[1..3],
+                global_meta[1..3],
+                "{label}: ledger capacity/count"
+            );
+            assert_eq!(
+                local_meta[3] != 0,
+                global_meta[3] != 0,
+                "{label}: armed timer"
+            );
+            assert_eq!(
+                local_meta[4..],
+                global_meta[4..],
+                "{label}: ledger head/peak"
+            );
+            let words = global_meta[1] as usize * 5;
+            let local_start = local_meta[0] as usize;
+            let global_start = global_meta[0] as usize;
+            assert_eq!(
+                part.tcp_state[local_start..local_start + words],
+                whole.tcp_state[global_start..global_start + words]
+            );
+            source += 1;
+        }
+        if owns(descriptor.target.0 as usize) {
+            assert_eq!(
+                part.tcp_state[target * 7],
+                whole.tcp_state[flow * 7],
+                "{label}: receiver kind"
+            );
+            target += 1;
+        }
+    }
+    assert_eq!(
+        part.ledger_meta_offset,
+        target * 7,
+        "{label}: compact receiver rows"
+    );
+    assert_eq!(
+        part.replicated[1].len(),
+        (source * 43).max(1),
+        "{label}: generator words"
+    );
+    assert_eq!(
+        part.physical_stream_count,
+        part.generator_stream_base + source
+    );
+    assert!(
+        part.planned_bytes > part.device_bytes,
+        "{label}: exchange storage"
+    );
     for (flow, descriptor) in image.flows.iter().enumerate() {
         let stream = whole.generator_stream_base + flow;
         let expected = if owns(descriptor.source.0 as usize) {
