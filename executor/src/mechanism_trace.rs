@@ -204,6 +204,27 @@ pub struct WfqTransitionRecord {
     pub pfc_priority: u8,
 }
 
+/// One observed transition at a switch FIFO egress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FifoTransitionKind {
+    Enqueue,
+    Schedule { departure_time_ns: u64 },
+    Depart,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FifoTransitionRecord {
+    pub key: EventKey,
+    pub node: NodeId,
+    pub queue_id: u64,
+    pub kind: FifoTransitionKind,
+    pub packet: SchedulerPacket,
+    /// The flow's packet priority when a PFC monitor is present, zero otherwise.
+    pub pfc_priority: u8,
+    /// The PFC classes paused at the egress at this event, in ascending order.
+    pub paused_priorities: Vec<u8>,
+}
+
 /// Which Static Priority transition an [`SpTransitionRecord`] records, by the event that performs
 /// it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -336,6 +357,8 @@ pub enum MechanismTransitionRecord {
     Wfq(Box<WfqTransitionRecord>),
     /// A Static Priority transition (P16 L2).
     Sp(SpTransitionRecord),
+    /// A FIFO service transition under the egress queue's current PFC pause state.
+    Fifo(FifoTransitionRecord),
 }
 
 impl MechanismTransitionRecord {
@@ -351,6 +374,7 @@ impl MechanismTransitionRecord {
             Self::Roce(record) => record.key(),
             Self::Wfq(record) => record.key,
             Self::Sp(record) => record.key,
+            Self::Fifo(record) => record.key,
         }
     }
 
@@ -367,6 +391,7 @@ impl MechanismTransitionRecord {
             Self::Roce(record) => (7, record.flow().0),
             Self::Wfq(_) => (8, 0),
             Self::Sp(_) => (9, 0),
+            Self::Fifo(_) => (10, 0),
         };
         (self.key(), tag, ordinal)
     }
@@ -1275,7 +1300,7 @@ pub fn wrr_transitions_csv(
     Ok(csv)
 }
 
-/// Why a WFQ or Static Priority certificate cannot be written.
+/// Why a switch scheduler certificate cannot be written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerTraceError {
     Duplicate(MechanismTraceError),
@@ -1360,7 +1385,7 @@ fn initial_packet(
     Some((packet, class))
 }
 
-fn paused_priorities(queue: &SwitchQueueState) -> Vec<u8> {
+pub(crate) fn paused_priorities(queue: &SwitchQueueState) -> Vec<u8> {
     queue.pfc.as_ref().map_or_else(Vec::new, |pfc| {
         (0..8_u8)
             .filter(|priority| pfc.is_paused(usize::from(*priority)))
@@ -1569,6 +1594,114 @@ pub fn wfq_transitions_csv(
             record.after.last_updated_ns,
             rationals(&record.after.finish_times),
             naturals(&record.after.active_packets),
+        )
+        .expect("writing to String cannot fail");
+    }
+    Ok(csv)
+}
+
+/// The FIFO certificate for switch egress queues. Each queue declares its link rate, PFC monitor
+/// and initial pause state. Checkpoint packets precede the canonical, event-keyed transitions.
+/// Priority lists are semicolon-separated. A scheduled packet's departure time excludes propagation.
+pub fn fifo_transitions_csv(
+    records: &[MechanismTransitionRecord],
+    image: &SimulationImage,
+) -> Result<String, SchedulerTraceError> {
+    let records = canonical(
+        "FIFO",
+        records
+            .iter()
+            .filter_map(|record| match record {
+                MechanismTransitionRecord::Fifo(record) => Some((record.key, record)),
+                _ => None,
+            })
+            .collect(),
+    )?;
+    let mut csv = String::from(
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns\n",
+    );
+    let rates: BTreeMap<_, _> = image
+        .links
+        .iter()
+        .map(|link| (link.id, link.rate_bps))
+        .collect();
+    let mut configs = BTreeMap::new();
+    for (node, queue_id, queue) in image_switch_queues(image) {
+        let (SchedulerKind::Fifo, Some(egress)) = (&queue.scheduler, queue.egress_link) else {
+            continue;
+        };
+        let invalid = SchedulerTraceError::InitialState { node, queue_id };
+        let rate = rates.get(&egress).ok_or(invalid)?;
+        let monitor = bit(queue.pfc.is_some());
+        configs.insert((node, queue_id), (*rate, monitor));
+        writeln!(
+            csv,
+            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},",
+            node.0,
+            priorities_list(&paused_priorities(queue))
+        )
+        .expect("writing to String cannot fail");
+
+        let mut initial = |kind: &str, payload, departure| -> Result<(), SchedulerTraceError> {
+            let (packet, priority) = initial_packet(image, queue, payload).ok_or(invalid)?;
+            writeln!(
+                csv,
+                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{}",
+                node.0,
+                payload.0,
+                packet.flow.0,
+                packet.size_bytes,
+                optional_u64(departure)
+            )
+            .expect("writing to String cannot fail");
+            Ok(())
+        };
+        if let Some(payload) = queue.in_service {
+            let completion = image
+                .initial_events
+                .iter()
+                .find(|event| {
+                    event.kind == EventKind::TxComplete
+                        && event.target == node
+                        && event.payload == payload
+                })
+                .ok_or(invalid)?;
+            initial("initial_in_service", payload, Some(completion.key.time_ns))?;
+        }
+        for &payload in &queue.queue {
+            initial("initial_queued", payload, None)?;
+        }
+    }
+    for record in records {
+        let (rate, monitor) = configs.get(&(record.node, record.queue_id)).ok_or(
+            SchedulerTraceError::InitialState {
+                node: record.node,
+                queue_id: record.queue_id,
+            },
+        )?;
+        let key = record.key;
+        let (kind, departure) = match record.kind {
+            FifoTransitionKind::Enqueue => ("enqueue", None),
+            FifoTransitionKind::Schedule { departure_time_ns } => {
+                ("schedule", Some(departure_time_ns))
+            }
+            FifoTransitionKind::Depart => ("depart", Some(key.time_ns)),
+        };
+        writeln!(
+            csv,
+            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{}",
+            key.time_ns,
+            key.phase,
+            key.origin_node.0,
+            key.origin_seq,
+            record.node.0,
+            record.queue_id,
+            record.packet.payload.0,
+            record.packet.flow.0,
+            record.packet.size_bytes,
+            record.pfc_priority,
+            priorities_list(&record.paused_priorities),
+            optional_u64(departure)
         )
         .expect("writing to String cannot fail");
     }

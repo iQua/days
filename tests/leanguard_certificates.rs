@@ -14,9 +14,9 @@ use days::scenario::compile_config;
 use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
 use days_executor::{
     CpuConfig, DiagnosticPlanes, MechanismTransitionRecord, ObservationMode, RunResult,
-    SimulationImage, aqm_transitions_csv, drr_transitions_csv, pfc_transitions_csv,
-    run_cpu_with_observations, run_scalar_with_observations, sp_transitions_csv,
-    tcp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
+    SimulationImage, aqm_transitions_csv, drr_transitions_csv, fifo_transitions_csv,
+    pfc_transitions_csv, run_cpu_with_observations, run_scalar_with_observations,
+    sp_transitions_csv, tcp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
 
 /// Which certificate family a fixture writes.
@@ -27,6 +27,7 @@ enum Family {
     Drr,
     Wrr,
     Wfq,
+    Fifo,
     Sp,
     Aqm,
 }
@@ -42,6 +43,7 @@ impl Family {
             Self::Drr => drr_transitions_csv(records).unwrap(),
             Self::Wrr => wrr_transitions_csv(records).unwrap(),
             Self::Wfq => wfq_transitions_csv(records, image).unwrap(),
+            Self::Fifo => fifo_transitions_csv(records, image).unwrap(),
             Self::Sp => sp_transitions_csv(records, image).unwrap(),
             Self::Aqm => aqm_transitions_csv(
                 &diagnostics.aqm_transitions,
@@ -456,10 +458,80 @@ fn the_wfq_record_does_not_grow_the_mechanism_record() {
 
 #[test]
 fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
-    let image = lower("sched_fifo");
-    let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
-    assert!(
-        !full.diagnostics.unwrap().mechanism_transitions.is_empty(),
-        "the FIFO egress produced no transitions"
-    );
+    let csv = certificate("sched_fifo", Family::Fifo);
+    for kind in ["enqueue", "schedule", "depart"] {
+        assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
+    }
+    assert_fixture(&csv, "p10c/fifo_compiled_executor_accept.csv");
+}
+
+#[test]
+fn resumed_fifo_certificate_starts_with_the_queue_and_in_service_packet() {
+    let (image, _) = resumed(&lower("sched_fifo"), 3_000);
+    let csv = certificates("resumed FIFO", &image, &[Family::Fifo]).remove(0);
+    for kind in ["initial_queued", "initial_in_service", "depart"] {
+        assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
+    }
+    assert_fixture(&csv, "p10c/fifo_resumed_executor_accept.csv");
+}
+
+#[test]
+fn compiled_fifo_certificate_schedules_an_unpaused_class_under_pfc() {
+    let image = lower("fifo_pfc");
+    let csvs = certificates("FIFO with PFC", &image, &[Family::Fifo, Family::Pfc]);
+    let mut reader = csv::Reader::from_reader(csvs[0].as_bytes());
+    let header = reader.headers().unwrap().clone();
+    let column = |name: &str| header.iter().position(|field| field == name).unwrap();
+    let mut queues = std::collections::BTreeMap::new();
+    let mut bypassed_paused_head = false;
+    for row in reader.records() {
+        let row = row.unwrap();
+        let field = |name| &row[column(name)];
+        let queue = queues
+            .entry((field("node_id").to_owned(), field("queue_id").to_owned()))
+            .or_insert_with(Vec::new);
+        match field("kind") {
+            "enqueue" => queue.push((
+                field("payload").to_owned(),
+                field("pfc_priority").to_owned(),
+            )),
+            "schedule" => {
+                let pos = queue
+                    .iter()
+                    .position(|(id, _)| id == field("payload"))
+                    .unwrap();
+                if pos > 0 {
+                    assert!(queue[..pos].iter().all(|(_, priority)| {
+                        field("paused_priorities").split(';').any(|p| p == priority)
+                    }));
+                    bypassed_paused_head = true;
+                }
+                queue.remove(pos);
+            }
+            _ => {}
+        }
+    }
+    assert!(bypassed_paused_head, "the fixture must exercise PFC bypass");
+    assert!(rows_with(&csvs[1], "control_action", "resume") > 0);
+    assert_fixture(&csvs[0], "p10c/fifo_pfc_compiled_executor_accept.csv");
+    assert_fixture(&csvs[1], "p10c/fifo_pfc_compiled_executor_accept.pfc.csv");
+}
+
+#[test]
+fn fifo_summary_retains_no_certificate_rows() {
+    let image = lower("fifo_pfc");
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    let cpu = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap();
+    assert!(scalar.summary.departed_packets > 0);
+    assert!(scalar.diagnostics.is_none());
+    assert!(cpu.result.diagnostics.is_none());
 }
