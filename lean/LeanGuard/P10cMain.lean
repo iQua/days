@@ -1,9 +1,9 @@
-import LeanGuard.P10c.MechanismEventLog
+import LeanGuard.P10c.FifoEventLog
 
 open LeanGuard.P10c.MechanismEventLog
 
 def usage : String :=
-  "usage: p10c_mechanisms_check <rate|pfc|drr|wrr|wfq> <events.csv> | p10c_mechanisms_check wfq <wfq_events.csv> <pfc_events.csv>"
+  "usage: p10c_mechanisms_check <rate|pfc|drr|wrr|wfq|fifo> <events.csv> | p10c_mechanisms_check <wfq|fifo> <events.csv> <pfc_events.csv>"
 
 def main (args : List String) : IO UInt32 := do
   match args with
@@ -16,6 +16,7 @@ def main (args : List String) : IO UInt32 := do
         | "drr" => DrrLog.parseCsv content >>= DrrLog.checkRows
         | "wrr" => WrrLog.parseCsv content >>= WrrLog.checkRows
         | "wfq" => WfqLog.parseCsv content >>= (WfqLog.checkRows · none)
+        | "fifo" => FifoLog.parseCsv content >>= (FifoLog.checkRows · none)
         | other => .error s!"invalid mechanism: {other}"
       match result with
       | .ok _ =>
@@ -24,12 +25,16 @@ def main (args : List String) : IO UInt32 := do
       | .error error =>
           IO.eprintln s!"REJECT: {error}"
           pure 1
-  | ["wfq", path, pfcPath] =>
+  | [mechanism, path, pfcPath] =>
+      unless mechanism = "wfq" || mechanism = "fifo" do
+        IO.eprintln usage
+        return 2
       let content ← IO.FS.readFile path
       let pfcContent ← IO.FS.readFile pfcPath
       let result := do
         let pfc ← PfcLog.parseCsv pfcContent
-        WfqLog.parseCsv content >>= (WfqLog.checkRows · (some pfc))
+        if mechanism = "wfq" then WfqLog.parseCsv content >>= (WfqLog.checkRows · (some pfc))
+        else FifoLog.parseCsv content >>= (FifoLog.checkRows · (some pfc))
       match result with
       | .ok _ =>
           IO.println "ACCEPT"

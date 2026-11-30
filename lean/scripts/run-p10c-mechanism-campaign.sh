@@ -12,11 +12,10 @@ fixture_dir="$lean_dir/fixtures/p10c"
 failures=0
 checked=0
 
-for mechanism in rate pfc drr wrr wfq; do
+for mechanism in rate pfc drr wrr wfq fifo; do
   for csv in "$fixture_dir"/"${mechanism}"_*.csv; do
     [[ -e "$csv" ]] || continue
-    # A WFQ certificate's `<name>.pfc.csv` companion is the run's PFC certificate, which the WFQ
-    # checker joins; it is not a fixture of its own.
+    # The scheduler checker reads each .pfc.csv companion with its primary fixture.
     [[ "$csv" == *.pfc.csv ]] && continue
     companion=()
     [[ -e "${csv%.csv}.pfc.csv" ]] && companion=("${csv%.csv}.pfc.csv")

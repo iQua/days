@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 5: FIFO served paused priority 3 for payload 10

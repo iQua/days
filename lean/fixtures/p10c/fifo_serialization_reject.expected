@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 4: FIFO serialization deadline must be 3 ns
