@@ -62,7 +62,7 @@ global_batch = 1024
 activation_bytes = 2
 parameter_bytes = 2
 gradient_bytes = 4
-optimizer = { model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+optimizer = { profile = "megatron_distributed_optimizer", model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
 loss = { cross_entropy = "unfused", per_token_normalization = false }
 parallelism = { tp = 2, ep = 32, pp = 1, dp = 512 }
 

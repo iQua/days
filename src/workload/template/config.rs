@@ -25,6 +25,7 @@ pub(super) struct Config {
     pub sizes: Sizes,
     pub activation_bytes: u64,
     pub gradient_bytes: u64,
+    pub gradient_sync_profile: GradientSyncProfile,
 }
 
 impl Config {
@@ -208,9 +209,18 @@ struct Replicas {
     other: u64,
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum GradientSyncProfile {
+    #[default]
+    MegatronDistributedOptimizer,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Optimizer {
+    #[serde(default)]
+    profile: GradientSyncProfile,
     model_dtype: String,
     loss_scaling: String,
     clip_grad: f64,
@@ -572,5 +582,6 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
         },
         activation_bytes: t.activation_bytes,
         gradient_bytes: t.gradient_bytes,
+        gradient_sync_profile: t.optimizer.profile,
     })
 }
