@@ -71,9 +71,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy  # a pinned toolchain installs the minimal profile; @stable had them preinstalled on the runner
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
@@ -103,7 +103,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Check the shard layout covers every test target once
         id: plan
@@ -127,7 +127,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
       # Each shard warms its own cache: the matrix entries share one job id, so without `key`
       # they would race to save a single entry holding whichever shard's dependencies finished
       # first.
@@ -180,7 +180,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Run executor smoke examples
@@ -206,7 +206,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       # Complexity gate for host-side work. Each case times a phase at two sizes and bounds the
@@ -255,7 +255,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       - name: Check Metal backend

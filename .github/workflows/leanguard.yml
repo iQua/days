@@ -161,7 +161,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo build artifacts
         uses: actions/cache@v4
