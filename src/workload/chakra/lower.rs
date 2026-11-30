@@ -12,7 +12,6 @@ use crate::workload::fusion::{PendingSegment, fused_duration_ns};
 use super::{AttributeValue, ChakraError, Node, Trace};
 
 const DEPENDENCIES: &str = "UnsupportedChakraDependencies";
-const AMBIGUOUS: &str = "AmbiguousChakraCollectiveOrder";
 const MISMATCH: &str = "ChakraCollectiveMismatch";
 
 struct Group {
@@ -248,6 +247,44 @@ impl Graph {
         }
         Ok(Self { parents, order })
     }
+
+    fn check_communication_order(
+        &self,
+        nodes: &[Node],
+        steps: &[Step],
+        rank: u64,
+    ) -> Result<(), ChakraError> {
+        // By transitivity, the collectives form a chain if every consecutive
+        // pair in topological order is connected. Track the latest collective
+        // ancestor, including the node itself, using 1-based positions (0 means none).
+        let mut latest = vec![0; nodes.len()];
+        let mut prior_position = 0;
+        let mut prior_id = 0;
+        for (position, &i) in self.order.iter().enumerate() {
+            let ancestor = self.parents[i]
+                .iter()
+                .map(|&p| latest[p])
+                .max()
+                .unwrap_or(0);
+            latest[i] = if matches!(steps[i], Step::Collective(_)) {
+                let id = nodes[i].id;
+                if ancestor < prior_position {
+                    return Err(ChakraError::new(
+                        DEPENDENCIES,
+                        format!(
+                            "rank {rank} communication nodes {prior_id} and {id} are unordered"
+                        ),
+                    ));
+                }
+                prior_position = position + 1;
+                prior_id = id;
+                prior_position
+            } else {
+                ancestor
+            };
+        }
+        Ok(())
+    }
 }
 
 fn plan_rank(
@@ -261,6 +298,7 @@ fn plan_rank(
         .map(|node| parse_step(node, rank, groups))
         .collect::<Result<Vec<_>, _>>()?;
     let graph = Graph::new(&trace.nodes, rank)?;
+    graph.check_communication_order(&trace.nodes, &steps, rank)?;
     let error = |i: usize, kind, text| node_error(kind, rank, trace.nodes[i].id, text);
 
     // The model includes every COMP and every ancestor of a COMP.
@@ -276,7 +314,6 @@ fn plan_rank(
     let mut model = Vec::new();
     let mut model_position = vec![None; steps.len()];
     let mut last_model = None;
-    let mut last_on_model = BTreeMap::new();
     for i in graph.order.iter().copied().filter(|&i| in_model[i]) {
         if graph.parents[i].as_slice() != last_model.as_slice() {
             return Err(error(
@@ -285,11 +322,7 @@ fn plan_rank(
                 "model dependencies do not form one chain",
             ));
         }
-        let position = model.len();
-        model_position[i] = Some(position);
-        if let Step::Collective(c) = steps[i] {
-            last_on_model.insert(c.pg, position);
-        }
+        model_position[i] = Some(model.len());
         model.push(steps[i]);
         last_model = Some(i);
     }
@@ -300,24 +333,21 @@ fn plan_rank(
         ));
     }
 
+    // The graph check orders the terminal collectives. Each must also have
+    // exactly one compute anchor and at most one queue predecessor.
     let mut queue = Vec::new();
-    let mut last_queue = None;
-    let mut first_unserialized = None;
-    let mut last_on_queue = BTreeMap::new();
-    let mut queue_parent = vec![None; steps.len()];
-    let mut latest_anchor = vec![0; steps.len()];
     for i in graph.order.iter().copied().filter(|&i| !in_model[i]) {
         let Step::Collective(c) = steps[i] else {
             unreachable!("every compute is in the model")
         };
         let mut anchor = None;
-        let mut previous = None;
+        let mut has_queue_parent = false;
         for &p in &graph.parents[i] {
             match model_position[p] {
                 Some(pos) if anchor.is_none() && matches!(steps[p], Step::Compute(_)) => {
                     anchor = Some(pos);
                 }
-                None if previous.is_none() => previous = Some(p),
+                None if !has_queue_parent => has_queue_parent = true,
                 _ => {
                     return Err(error(
                         i,
@@ -329,64 +359,10 @@ fn plan_rank(
         }
         let anchor = anchor
             .ok_or_else(|| error(i, DEPENDENCIES, "terminal collective has no compute anchor"))?;
-        queue_parent[i] = previous;
-        latest_anchor[i] = previous.map_or(anchor, |p| anchor.max(latest_anchor[p]));
-        if last_on_model
-            .get(&c.pg)
-            .is_some_and(|&pos| pos > latest_anchor[i])
-        {
-            return Err(error(
-                i,
-                AMBIGUOUS,
-                "model and terminal collectives lack a dependency order",
-            ));
-        }
-        // ASTRA-sim uses one GPU communication slot for both branches. A later
-        // anchor inherited through the queue already orders the two collectives.
-        if latest_anchor[i] == anchor
-            && matches!(model.get(anchor + 1), Some(Step::Collective(c)) if !groups[&c.pg].local)
-        {
-            return Err(error(
-                i,
-                DEPENDENCIES,
-                "model and terminal collectives share a compute predecessor. Cross-stream communication ordering is unsupported",
-            ));
-        }
-        if previous != last_queue {
-            first_unserialized.get_or_insert(i);
-        }
-        if let Some(&earlier) = last_on_queue
-            .get(&c.pg)
-            .filter(|_| first_unserialized.is_some())
-        {
-            let mut ancestor = previous;
-            while let Some(parent) = ancestor {
-                if parent == earlier {
-                    break;
-                }
-                ancestor = queue_parent[parent];
-            }
-            if ancestor.is_none() {
-                return Err(error(
-                    i,
-                    AMBIGUOUS,
-                    "terminal collectives lack a dependency order",
-                ));
-            }
-        }
-        last_on_queue.insert(c.pg, i);
-        last_queue = Some(i);
         queue.push(QueueStep {
             anchor,
             collective: c,
         });
-    }
-    if let Some(i) = first_unserialized {
-        return Err(error(
-            i,
-            DEPENDENCIES,
-            "terminal dependencies do not form one serialized queue",
-        ));
     }
     Ok(RankPlan { model, queue })
 }

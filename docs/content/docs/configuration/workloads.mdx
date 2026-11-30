@@ -136,12 +136,14 @@ The ET files supply the workload timing. `comm_groups` maps numeric communicator
 IDs to rank lists. Omit it when all collectives use the default all-rank
 communicator.
 
-Days accepts a shared model chain with an optional terminal data queue whose
-order is given by dependencies. Each rank can use its own node IDs. Collective
-instances match by communicator and dependency order, and every member must agree
-on kind and byte size. Supported operations are compute, AllReduce, AllGather,
-ReduceScatter, and AllToAll. Unsupported nodes, DAG shapes, and ambiguous
-communicator order fail with named errors.
+Days accepts a shared model chain with an optional serialized terminal data
+queue. Every pair of collectives on a rank must be ordered by a path through
+data and control edges. `UnsupportedChakraDependencies` identifies the rank
+and both node IDs of an unordered pair. Each rank can use its own node IDs.
+Collective instances match by communicator and dependency order, and every
+member must agree on kind and byte size. Supported operations are compute,
+AllReduce, AllGather, ReduceScatter, and AllToAll. Unsupported nodes and DAG
+shapes fail with named errors.
 
 Days replays a positive compute duration in microseconds and uses 1 ns for a
 zero-duration compute node. Server-local collectives use the AICB delay rule.
