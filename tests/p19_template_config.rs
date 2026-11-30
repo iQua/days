@@ -1,6 +1,8 @@
 //! P19 serial training templates through the public scenario entry points.
 //! The release-only gates use the full parameter counts, including the four-rank completion run.
 
+#[path = "support/image_fnv.rs"]
+mod image_fnv;
 #[path = "support/aicb.rs"]
 mod support;
 
@@ -19,7 +21,7 @@ use days_executor::{
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/p19_template")
+        .join("configs/p19")
         .join(name)
 }
 
@@ -172,6 +174,9 @@ fn invalid_layer_ranges_parameter_ledgers_and_group_geometry_are_refused() {
     for (path, value, field) in [
         ("layers.1.repeat", 0, "repeat"),
         ("layers.1.count", 0, "count"),
+        ("layers.1.repeat", i64::from(u32::MAX), "repeat"),
+        ("layers.2.first", i64::from(u32::MAX), "first"),
+        ("sequence_length", i64::MAX, "activation"),
         (
             "routed_expert_parameters",
             26_070_385_153,
@@ -204,6 +209,12 @@ fn invalid_layer_ranges_parameter_ledgers_and_group_geometry_are_refused() {
     config["workload"]["template"]["layers"][2]["first"] = toml::Value::Integer(6);
     config["workload"]["template"]["layers"][2]["kind"] = toml::Value::from("dense");
     wrong.extend(rejection(&config, "kind", None));
+    let mut config = valid.clone();
+    let template = &mut config["workload"]["template"];
+    template["layers"].as_array_mut().unwrap().truncate(1);
+    template["layers"][0]["count"] = toml::Value::Integer(i64::from(u32::MAX));
+    template["global_batch"] = toml::Value::Integer(i64::from(u32::MAX) * 2);
+    wrong.extend(rejection(&config, "issue ticks", None));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -361,6 +372,13 @@ fn assert_datacenter_shape(
             ops.get(&(ReduceScatter, ranks, 4 * elements)),
             Some(&1),
             "{name}: gradient reduce-scatter"
+        );
+    }
+    if name == "inkling-datacenter.toml" {
+        let fingerprint = image_fnv::fingerprint(&image);
+        println!(
+            "record=p19_inkling_image flows={} image_bytes={} fnv1a64={:#018x}",
+            fingerprint.flows, fingerprint.debug_bytes, fingerprint.debug_fnv1a64
         );
     }
 }
