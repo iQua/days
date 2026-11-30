@@ -35,7 +35,7 @@ fn oracle(name: &str) -> Oracle {
         &groups,
         &PlanOptions {
             fidelity: Fidelity::Megatron,
-            expert_routing: ExpertRouting::Uniform,
+            expert_routing: prepared.manifest.expert_routing,
             mtu_bytes: prepared.manifest.mtu_bytes,
             gpu_type: rail["gpu_type"].as_str().unwrap().into(),
             simai_env: None,
@@ -337,10 +337,24 @@ mod native {
         }
     }
 
+    fn routed_template(case: &str, routing: ExpertRouting) -> String {
+        let mut template = fixture::moe_template(case);
+        if let ExpertRouting::Imbalanced(p) = routing {
+            use std::fmt::Write;
+            writeln!(
+                template,
+                "expert_routing = \"imbalanced\"\nimbalanced = {{ seed = {}, zipf = {} }}",
+                p.seed, p.zipf
+            )
+            .unwrap();
+        }
+        template
+    }
+
     fn compare(name: &str, case: &str, is_moe: bool) {
         let o = oracle(name);
         let input = if is_moe {
-            fixture::moe_template(case)
+            routed_template(case, o.prepared.manifest.expert_routing)
         } else {
             fixture::dense_template(case)
         };
@@ -364,17 +378,23 @@ mod native {
         let in_stage = |group: &[u32]| group[0] / o.groups.stage_ranks() == stage as u32;
         let mut rows = native.rows.iter().filter(|r| {
             in_stage(&r.group)
+                && !["router_probs_ep", "router_probs_tp"].contains(&r.label.as_str())
                 && (r.layer_id.is_some()
                     || ["final_column", "embedding_norm"].contains(&r.label.as_str()))
         });
+        // Stable grouping by microbatch changes only the PP1 interleaving. Within each
+        // microbatch keep the order from this actual AICB stage (including its reverse pass).
+        let mut issued = Vec::new();
         for item in &o.plan.stages[stage].items {
-            let aicb::ChainItem::Collective(id) = *item else {
-                continue;
-            };
-            let op = &o.plan.ops[id];
-            let Some(visit) = visits[op.record] else {
-                continue;
-            };
+            if let aicb::ChainItem::Collective(id) = *item {
+                let op = &o.plan.ops[id];
+                if let Some(visit) = visits[op.record] {
+                    issued.push((visit, op));
+                }
+            }
+        }
+        issued.sort_by_key(|(visit, _)| visit.batch);
+        for (visit, op) in issued {
             let entry = o.trace.records[op.record].column(op.column);
             let mut family: Vec<&[u32]> = o.groups.family(op.group).groups().collect();
             let ranks: Vec<u32>;
@@ -835,9 +855,224 @@ mod native {
     }
 
     #[test]
+    fn pp1_finishes_each_microbatch_before_the_next_while_aicb_reverses_all_forwards() {
+        let name = "smoke-simai.toml";
+        let o = oracle(name);
+        let visits = visits(&o.trace);
+        let mut source = Vec::new();
+        for item in &o.plan.stages[0].items {
+            if let aicb::ChainItem::Collective(id) = *item {
+                let op = &o.plan.ops[id];
+                if let Some(visit) = visits[op.record] {
+                    source.push((visit.batch, op.column));
+                }
+            }
+        }
+        source.dedup();
+        use Column::{Forward as F, InputGradient as B};
+        assert_eq!(source, [(0, F), (1, F), (1, B), (0, B)]);
+
+        let native = fixture::inspect(&fixture::scenario(name, &fixture::moe_template("smoke")));
+        for rank in 0..o.groups.world {
+            let mut issued: Vec<_> = native
+                .rows
+                .iter()
+                .filter(|r| r.group.contains(&rank))
+                .filter_map(|r| Some((r.microbatch?, r.phase)))
+                .collect();
+            issued.dedup();
+            assert_eq!(issued, [(0, "fwd"), (0, "ig"), (1, "fwd"), (1, "ig")]);
+        }
+    }
+
+    fn check_router_probs(name: &str, case: &str, per_ep: u64, per_tp: u64) {
+        let o = oracle(name);
+        let visits = visits(&o.trace);
+        let visits_per_step = o.trace.header.vpp as usize * o.trace.header.ga as usize;
+        // AICB has five forward MoE records and four adjoints; the only EP payloads
+        // are the activation dispatch and combine. Check every actual stage-chain instance.
+        let mut source = Vec::new();
+        for item in &o.plan.stages[0].items {
+            if let aicb::ChainItem::Collective(id) = *item {
+                let op = &o.plan.ops[id];
+                if o.trace.records[op.record].name == "mlp_moelayer" {
+                    source.push((
+                        visits[op.record].unwrap().label,
+                        op.column,
+                        op.group,
+                        op.algorithm,
+                        op.total_bytes,
+                    ));
+                }
+            }
+        }
+        assert_eq!(source.len(), 9 * visits_per_step);
+        let hidden = if case == "reduced" { 128 } else { 2048 };
+        for &(label, _, group, algorithm, bytes) in &source {
+            match label {
+                "dispatch" | "combine" => assert_eq!(
+                    (group, algorithm, bytes),
+                    (GroupKind::Ep, Algorithm::AllToAll, per_ep * hidden)
+                ),
+                "expert_column" | "expert_row" => {
+                    assert_eq!((group, bytes), (GroupKind::Tp, per_tp * hidden));
+                    assert!(matches!(
+                        algorithm,
+                        Algorithm::AllGather | Algorithm::ReduceScatter
+                    ));
+                }
+                "token_counts" => {
+                    assert_eq!((group, algorithm), (GroupKind::Tp, Algorithm::AllGather))
+                }
+                other => panic!("unexpected AICB MoE role: {other}"),
+            }
+        }
+
+        let native = fixture::inspect(&fixture::scenario(
+            name,
+            &routed_template(case, o.prepared.manifest.expert_routing),
+        ));
+        let mut calls = 0;
+        for instances in native.rows.chunk_by(|a, b| {
+            (a.microbatch, a.layer_id, a.phase, &a.label)
+                == (b.microbatch, b.layer_id, b.phase, &b.label)
+        }) {
+            let r = &instances[0];
+            let ep = r.label == "router_probs_ep";
+            if !ep && r.label != "router_probs_tp" {
+                continue;
+            }
+            let (family, algorithm, bytes, reduction) = if ep {
+                (&o.groups.ep, IrAlgorithm::AllToAll, per_ep, None)
+            } else if r.phase == "fwd" {
+                (&o.groups.tp, IrAlgorithm::AllGather, per_tp, None)
+            } else {
+                (
+                    &o.groups.tp,
+                    IrAlgorithm::ReduceScatter,
+                    per_tp,
+                    Some("sum"),
+                )
+            };
+            assert_eq!(instances.len(), family.len());
+            for (row, group) in instances.iter().zip(family.groups()) {
+                assert_eq!(row.group, group);
+                assert_eq!(
+                    (row.algorithm, row.raw_bytes, row.effective_bytes),
+                    (algorithm, bytes, bytes)
+                );
+                assert_eq!((row.dtype, row.reduction.as_deref()), ("bf16", reduction));
+                assert_eq!((row.compute_ns, row.process_time_ns), (0, 100));
+            }
+            calls += 1;
+        }
+        assert_eq!(calls, 4 * visits_per_step);
+        let labels: Vec<_> = native
+            .rows
+            .iter()
+            .filter(|r| {
+                r.group.contains(&0)
+                    && matches!(
+                        r.label.as_str(),
+                        "dispatch"
+                            | "combine"
+                            | "expert_column"
+                            | "expert_row"
+                            | "router_probs_ep"
+                            | "router_probs_tp"
+                    )
+            })
+            .map(|r| {
+                (
+                    r.microbatch.unwrap(),
+                    r.layer_id.unwrap(),
+                    r.phase,
+                    r.label.as_str(),
+                )
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for batch in 0..o.trace.header.ga as usize {
+            let layers = o.trace.header.vpp as usize;
+            for layer in 0..layers {
+                expected.extend(
+                    [
+                        "dispatch",
+                        "router_probs_ep",
+                        "expert_column",
+                        "router_probs_tp",
+                        "expert_row",
+                        "combine",
+                    ]
+                    .map(|label| (batch, layer, "fwd", label)),
+                );
+            }
+            for layer in (0..layers).rev() {
+                expected.extend(
+                    [
+                        "combine",
+                        "expert_row",
+                        "router_probs_tp",
+                        "expert_column",
+                        "router_probs_ep",
+                        "dispatch",
+                    ]
+                    .map(|label| (batch, layer, "ig", label)),
+                );
+            }
+        }
+        assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn router_probabilities_add_four_exchanges_to_each_aicb_routed_visit() {
+        check_router_probs("reduced-moe-simai.toml", "reduced", 256, 512);
+        check_router_probs("smoke-simai.toml", "smoke", 32768, 65536);
+        check_router_probs("reduced-moe-imbalanced.toml", "reduced", 256, 512);
+    }
+
+    #[test]
+    #[ignore = "set DAYS_AICB_FLAGSHIP to the pinned 1024-rank GA2 trace"]
+    fn flagship_router_probabilities_match_the_pinned_bf16_sizes() {
+        check_router_probs("flagship-simai.toml", "flagship", 32768, 65536);
+    }
+
+    #[test]
     fn both_committed_moe_traces_match_the_native_serial_applications() {
         compare("reduced-moe-simai.toml", "reduced", true);
         compare("smoke-simai.toml", "smoke", true);
+    }
+
+    #[test]
+    fn both_seeded_moe_fixtures_preserve_the_covered_application_collectives() {
+        compare("reduced-moe-imbalanced.toml", "reduced", true);
+        compare("smoke-imbalanced.toml", "smoke", true);
+    }
+
+    #[test]
+    fn seeded_probability_dispatch_can_send_sparse_whole_bf16_copies() {
+        let name = "reduced-moe-imbalanced.toml";
+        let o = oracle(name);
+        let template = routed_template("reduced", o.prepared.manifest.expert_routing)
+            .replace("sequence_length = 128", "sequence_length = 6")
+            .replace("top_k = 2", "top_k = 1")
+            .replace("hidden = 128", "hidden = 1024");
+        let native = fixture::inspect(&fixture::scenario(name, &template));
+        let mut calls = 0;
+        for op in &native.workload.operations {
+            let OperationKind::Collective(c) = &op.kind else {
+                continue;
+            };
+            if let Some(m) = c.seeded.filter(|m| m.bytes_per_copy == 2) {
+                assert_eq!((m.tokens, m.topk, c.bytes), (3, 1, 6));
+                let pairs = m.bytes(8).unwrap();
+                assert!(pairs.contains(&0));
+                assert!(pairs.iter().any(|&b| b > 0));
+                assert!(pairs.iter().all(|&b| b % 2 == 0));
+                calls += 1;
+            }
+        }
+        assert_eq!(calls, 2 * 2 * 4, "2 directions × 2 layers × 4 EP groups");
     }
 
     #[test]

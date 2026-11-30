@@ -20,6 +20,7 @@ struct Reference {
     // Ordered (record, logical bytes, physical bytes) of every tail operation.
     tail: Vec<(String, u64, u64)>,
     dp_allreduces: usize,
+    world_allreduces: usize,
 }
 
 fn reference(text: &str) -> Reference {
@@ -75,6 +76,13 @@ fn reference(text: &str) -> Reference {
     Reference {
         tail,
         dp_allreduces,
+        world_allreduces: plan
+            .ops
+            .iter()
+            .filter(|op| {
+                op.algorithm == Algorithm::AllReduce && op.group_size == trace.header.all_gpus
+            })
+            .count(),
     }
 }
 
@@ -109,6 +117,7 @@ fn check_reference_optimizer(reference: &Reference) {
 
 fn check_reference(text: &str, ce_bytes: u64) {
     let oracle = reference(text);
+    assert_eq!(oracle.world_allreduces, 0);
     check_reference_ce(&oracle, ce_bytes);
     check_reference_optimizer(&oracle);
     assert_eq!(
@@ -233,6 +242,7 @@ mod native {
                         | "ce_max"
                         | "ce_predicted_sum"
                         | "ce_exp_sum"
+                        | "rerun_vote"
                         | "dense_grad_rs"
                         | "expert_grad_rs"
                         | "tp_grad_sum"
@@ -343,7 +353,9 @@ mod native {
             (c.algorithm == Algorithm::AllReduce && native.workload.groups[op.group] == world_hosts)
                 .then_some(c)
         });
+        let vote = rings.next().expect("world vote survives lowering");
         let ring = rings.next().expect("world norm survives lowering");
+        assert_eq!((vote.bytes, &vote.channels), (ring.bytes, &ring.channels));
         assert!(rings.next().is_none());
         assert_eq!(ring.bytes, 4096);
         let ordinary = simai_ring_channels(&world_hosts, |rank| rank / 8).unwrap();
@@ -370,6 +382,7 @@ mod native {
                 "dense_grad_rs",
                 "expert_grad_rs",
                 "tp_grad_sum",
+                "rerun_vote",
                 "grad_norm_sum",
                 "dense_param_ag",
                 "expert_param_ag",
@@ -455,6 +468,55 @@ mod native {
         );
     }
 
+    fn check_vote(aicb: &Reference, native: &Inspection, world: u32) {
+        assert_eq!(aicb.world_allreduces, 0);
+        check_reference_optimizer(aicb);
+        let votes: Vec<_> = native
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.label == "rerun_vote")
+            .collect();
+        let [(index, vote)] = votes[..] else {
+            panic!("expected exactly one steady rerun vote")
+        };
+        assert_eq!(
+            (vote.algorithm, vote.dtype, vote.reduction.as_deref()),
+            (Algorithm::AllReduce, "int32", Some("sum"))
+        );
+        assert_eq!(
+            (vote.microbatch, vote.layer_id, vote.phase),
+            (None, None, "update")
+        );
+        assert_eq!(vote.group, (0..world).collect::<Vec<_>>());
+        assert_eq!((vote.raw_bytes, vote.effective_bytes), (4, 4096));
+        let channels = if world == 1024 { 1 } else { 8 };
+        assert_eq!(
+            (vote.channels, vote.message_bytes),
+            (channels, 4096 / u64::from(world) / u64::from(channels))
+        );
+        let last_gradient = native
+            .rows
+            .iter()
+            .rposition(|r| {
+                [
+                    "dense_grad_rs",
+                    "expert_grad_rs",
+                    "tp_grad_sum",
+                    "tp_grad_avg",
+                ]
+                .contains(&r.label.as_str())
+            })
+            .unwrap();
+        assert_eq!(index, last_gradient + 1);
+        assert_eq!(native.rows[index + 1].label, "grad_norm_sum");
+    }
+
+    #[test]
+    fn the_steady_world_rerun_vote_follows_gradients_and_has_no_aicb_counterpart() {
+        small_cases(|aicb, native, world, _, _| check_vote(aicb, native, world));
+    }
+
     #[test]
     fn native_unfused_ce_occurs_per_microbatch_while_aicb_uses_one_tail() {
         small_cases(check_ce);
@@ -485,6 +547,7 @@ mod native {
     fn native_flagship_controls_match_the_enumerated_differences_from_its_original_trace() {
         let aicb = reference(&flagship_trace());
         let native = inspect("flagship");
+        check_vote(&aicb, &native, 1024);
         check_ce(&aicb, &native, 1024, 2, 16_384);
         check_optimizer(&aicb, &native, 1024);
         check_loss_report(&aicb, &native, 1024);

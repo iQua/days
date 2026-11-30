@@ -90,10 +90,10 @@ fn a_fully_local_step_keeps_its_terminal_optimizer_controls_in_the_compute_delay
     let base = durations(25);
     let slower = durations(26);
     // Each ring step traverses two NVLink hops. Two dense layers plus final
-    // column issue nine AG/RS; embedding, three CE, and the three optimizer
-    // controls issue seven AR. DP=1 leaves no cross-rank parameter or loss exchange.
+    // column issue nine AG/RS; embedding, three CE, the rerun vote and the three optimizer
+    // controls issue eight AR. DP=1 leaves no cross-rank parameter or loss exchange.
     for (before, after) in base.iter().zip(slower) {
-        assert_eq!(after - before, 2 * (9 * 7 + 7 * 14));
+        assert_eq!(after - before, 2 * (9 * 7 + 8 * 14));
     }
 }
 

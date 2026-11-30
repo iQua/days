@@ -7,7 +7,7 @@ mod fixture;
 use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 
-use days::scenario::collective_shapes::simai_ring_channels;
+use days::scenario::collective_shapes::{RoutingSkew, SeededAllToAll, simai_ring_channels};
 use days::scenario::workload::{Algorithm as Wire, Collective, Operation, OperationKind, Workload};
 use days::scenario::{compile_config, compile_config_with_workload};
 use days::topos::rail::{RailTopology, ServerLocality};
@@ -26,6 +26,7 @@ struct Reference {
     delay: u64,
     after: Vec<usize>,
     ordinal: u64,
+    routing: aicb::ExpertRouting,
 }
 
 impl Reference {
@@ -45,6 +46,7 @@ impl Reference {
             delay: 0,
             after: Vec::new(),
             ordinal: 0,
+            routing: oracle.manifest.expert_routing,
         }
     }
 
@@ -69,6 +71,17 @@ impl Reference {
     }
 
     fn collective(&mut self, family: &[Vec<u64>], algorithm: Algorithm, bytes: u64, control: bool) {
+        self.routed_collective(family, algorithm, bytes, control, None);
+    }
+
+    fn routed_collective(
+        &mut self,
+        family: &[Vec<u64>],
+        algorithm: Algorithm,
+        bytes: u64,
+        control: bool,
+        matrix: Option<(u64, bool)>,
+    ) {
         let Some(first) = family.first() else { return };
         let n = first.len() as u64;
         let per_server = u64::from(self.locality.profile().gpus_per_server);
@@ -88,7 +101,8 @@ impl Reference {
         };
         let message = bytes / n / channels;
         assert!(message > 0);
-        if local {
+        let seeded = matches!(self.routing, aicb::ExpertRouting::Imbalanced(_)) && matrix.is_some();
+        if local && !seeded {
             let steps = match algorithm {
                 Algorithm::AllReduce => 2 * (n - 1),
                 Algorithm::AllToAll => 1,
@@ -120,7 +134,27 @@ impl Reference {
             Algorithm::AllGather => Wire::AllGather,
             Algorithm::ReduceScatter => Wire::ReduceScatter,
         };
-        for ranks in family {
+        for (index, ranks) in family.iter().enumerate() {
+            let seeded = match (self.routing, matrix) {
+                (aicb::ExpertRouting::Imbalanced(p), Some((matrix, transpose))) => {
+                    Some(SeededAllToAll {
+                        seed: p.seed,
+                        matrix,
+                        group: index as u64,
+                        transpose,
+                        experts: u64::from(p.experts),
+                        topk: u64::from(p.topk),
+                        tokens: p.tokens_per_rank,
+                        bytes_per_copy: bytes / (p.tokens_per_rank * u64::from(p.topk)),
+                        skew: if p.zipf == 0 {
+                            RoutingSkew::Uniform
+                        } else {
+                            RoutingSkew::Zipf1
+                        },
+                    })
+                }
+                _ => None,
+            };
             let channels = (ring && !fallback)
                 .then(|| simai_ring_channels(ranks, |r| r / per_server).unwrap());
             let op = self.push(
@@ -130,8 +164,8 @@ impl Reference {
                     bytes,
                     transport: 0,
                     channels,
-                    uniform_floor: true,
-                    seeded: None,
+                    uniform_floor: seeded.is_none(),
+                    seeded,
                     issue_ordinal: Some(self.ordinal),
                 }),
                 vec![compute],
@@ -150,7 +184,14 @@ impl Reference {
     }
 
     // Some(E) replaces the fixture's counting gather and gives CE its actual FP32 vector size.
-    fn column(&mut self, record: &Record, column: Column, experts: Option<u64>, tp_ep: usize) {
+    fn column(
+        &mut self,
+        record: &Record,
+        column: Column,
+        experts: Option<u64>,
+        tp_ep: usize,
+        matrix: Option<(u64, bool)>,
+    ) {
         let entry = record.column(column);
         self.delay += entry.compute_ns;
         if let Some(comm) = entry.comm {
@@ -170,23 +211,103 @@ impl Reference {
                 }
                 self.family(comm.group)
             };
-            self.collective(&family, comm.algorithm, bytes, false);
+            self.routed_collective(&family, comm.algorithm, bytes, false, matrix);
             self.delay += record.process_time_ns;
         }
         self.delay += 1;
     }
 
-    fn body(&mut self, records: &[&Record], experts: Option<u64>, tp_ep: usize) {
+    fn body(
+        &mut self,
+        records: &[&Record],
+        experts: Option<u64>,
+        tp_ep: usize,
+        batch: usize,
+        ep_probability_bytes: u64,
+    ) {
+        // Annotate the actual fixture EP dispatch/combine rows with their unchanged seeded
+        // routing key. Router probability calls immediately follow activation dispatch and
+        // expert-input gather in forward. Their adjoints precede those rows in backward.
+        let ep_calls = records
+            .iter()
+            .filter(|r| {
+                r.forward
+                    .comm
+                    .is_some_and(|c| c.group == GroupKind::Ep && c.algorithm == Algorithm::AllToAll)
+            })
+            .count();
+        assert_eq!(ep_calls % 2, 0);
+        let mut ep_index = 0;
+        let mut ordered = Vec::new();
         for &r in records {
-            self.column(r, Column::Forward, experts, tp_ep);
+            let mut matrix = None;
+            let mut probability = None;
+            if experts.is_some() && r.name == "mlp_moelayer" {
+                match r.forward.comm.unwrap().algorithm {
+                    Algorithm::AllToAll => {
+                        let visit = (batch * (ep_calls / 2) + ep_index / 2) as u64;
+                        let combine = ep_index % 2 != 0;
+                        matrix = Some((visit, combine));
+                        if !combine {
+                            probability = Some(GroupKind::Ep);
+                        }
+                        ep_index += 1;
+                    }
+                    Algorithm::AllGather if r.input_gradient.comm.is_some() => {
+                        probability = Some(GroupKind::Tp);
+                    }
+                    _ => {}
+                }
+            }
+            ordered.push((r, matrix, probability));
         }
-        for &r in records.iter().rev() {
-            self.column(r, Column::InputGradient, experts, tp_ep);
-            assert!(
-                r.weight_gradient.comm.is_none(),
-                "unexpected application WG"
-            );
-            self.column(r, Column::WeightGradient, experts, tp_ep);
+        for forward in [true, false] {
+            for index in 0..ordered.len() {
+                let (r, matrix, probability) = ordered[if forward {
+                    index
+                } else {
+                    ordered.len() - 1 - index
+                }];
+                let matrix = matrix
+                    .map(|(key, transposed)| (key, if forward { transposed } else { !transposed }));
+                let probs = |reference: &mut Self| {
+                    if let Some(group) = probability {
+                        let (algorithm, bytes, seed) = if group == GroupKind::Ep {
+                            (Algorithm::AllToAll, ep_probability_bytes, matrix)
+                        } else {
+                            (
+                                if forward {
+                                    Algorithm::AllGather
+                                } else {
+                                    Algorithm::ReduceScatter
+                                },
+                                ep_probability_bytes * u64::from(reference.groups.tp.group_size()),
+                                None,
+                            )
+                        };
+                        reference.routed_collective(
+                            &reference.family(group),
+                            algorithm,
+                            bytes,
+                            false,
+                            seed,
+                        );
+                        reference.delay += 101; // zero model compute, one process and issue tick
+                    }
+                };
+                if forward {
+                    self.column(r, Column::Forward, experts, tp_ep, matrix);
+                    probs(self);
+                } else {
+                    probs(self);
+                    self.column(r, Column::InputGradient, experts, tp_ep, matrix);
+                    assert!(
+                        r.weight_gradient.comm.is_none(),
+                        "unexpected application WG"
+                    );
+                    self.column(r, Column::WeightGradient, experts, tp_ep, None);
+                }
+            }
         }
     }
 }
@@ -227,7 +348,26 @@ fn expected(trace: &Trace, oracle: &PreparedScenario, config: &str) -> Workload 
     let h = trace.header;
     let tp = u64::from(h.tp);
     let joint = tp * u64::from(h.ep);
-    r.body(&records, Some(get("experts")), joint as usize);
+    let probabilities = 2 * get("micro_batch") * get("sequence_length") * get("top_k") / tp;
+    // Unlike AICB's full forward pass followed by reverse traversal, native PP1 runs
+    // a complete microbatch before beginning the next one.
+    let mut batches = 0;
+    for (batch, block) in records
+        .split_inclusive(|r| r.name == "cross_entropy3")
+        .enumerate()
+    {
+        assert_eq!(block.first().unwrap().name, "embedding_layer");
+        assert_eq!(block.last().unwrap().name, "cross_entropy3");
+        r.body(
+            block,
+            Some(get("experts")),
+            joint as usize,
+            batch,
+            probabilities,
+        );
+        batches += 1;
+    }
+    assert_eq!(batches, h.ga as usize);
     let replica = &t["tp_replicas"];
     let u = ["sum", "average", "other"]
         .map(|key| u64::try_from(replica[key].as_integer().unwrap()).unwrap());
@@ -270,7 +410,8 @@ fn expected(trace: &Trace, oracle: &PreparedScenario, config: &str) -> Workload 
             false,
         );
     }
-    issue(&mut r, None, Algorithm::AllReduce, 4096, true);
+    issue(&mut r, None, Algorithm::AllReduce, 4096, true); // rerun vote
+    issue(&mut r, None, Algorithm::AllReduce, 4096, true); // norm
     // Each child updates its own weights, then synchronously gathers every
     // bucket on the shared model chunk (Megatron 4753ce86, ChainedOptimizer._step).
     let children = if h.ep > 1 && experts > 0 { 2 } else { 1 };
@@ -354,6 +495,11 @@ fn check_image(fixture_name: &str, template: String) {
 #[test]
 fn reduced_moe_matches_the_complete_fixture_derived_image() {
     check_image("reduced-moe-simai.toml", fixture::moe_template("reduced"));
+}
+#[test]
+fn reduced_seeded_probabilities_match_the_complete_fixture_derived_image() {
+    let text = fixture::moe_template("reduced").replace("[workload.template]", "[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }");
+    check_image("reduced-moe-imbalanced.toml", text);
 }
 #[test]
 #[ignore = "large image: run in release, alone"]
@@ -449,7 +595,7 @@ fn check_anchored_application(scenario: &str) {
         r.ir.transports[0].clone(),
     )
     .unwrap();
-    r.body(&trace.records.iter().collect::<Vec<_>>(), None, 0);
+    r.body(&trace.records.iter().collect::<Vec<_>>(), None, 0, 0, 0);
     assert_eq!(r.ir, actual, "anchored fragment including fused local TP");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fabric.toml");

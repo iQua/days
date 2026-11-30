@@ -329,6 +329,8 @@ fn activation_and_gradient_widths_change_only_their_own_payloads() {
         let ops = operations_at_rank_zero(&compile_variant(&config).unwrap());
         let dispatch = activation as u64 * 16 * 2304 * 8 / 2;
         assert_eq!(ops.get(&(AllToAll, 2, dispatch)), Some(&(4 * 48)));
+        // Router probabilities have BF16 width even with FP8 activations.
+        assert_eq!(ops.get(&(AllToAll, 2, 2 * 16 * 8 / 2)), Some(&(2 * 48)));
         assert_eq!(
             ops.get(&(ReduceScatter, 2, gradient as u64 * ordinary)),
             Some(&1)
@@ -509,18 +511,30 @@ fn imbalanced_routing_pairs_each_visits_dispatch_with_its_transpose() {
     for entry in image.seeded_all_to_alls {
         let m = entry.matrix;
         assert_eq!((m.seed, m.experts, m.topk, m.tokens), (11, 128, 8, 8));
-        assert_eq!(m.bytes_per_copy, 2 * 2304);
+
         assert_eq!(m.skew, RoutingSkew::Zipf1);
         visits
             .entry((m.matrix, m.group))
             .or_insert_with(Vec::new)
-            .push(m.transpose);
+            .push((m.bytes_per_copy, m.transpose));
     }
     assert_eq!(visits.len(), 48 * 2);
     for layer_visit in 0..48 {
         for ep_group in 0..2 {
-            // Fwd dispatch, fwd combine, reverse combine, reverse dispatch.
-            assert_eq!(visits[&(layer_visit, ep_group)], [false, true, false, true]);
+            let activation = 2 * 2304;
+            // Probability EP shares the activation dispatch's matrix and transpose;
+            // combine exchanges only activations in each direction.
+            assert_eq!(
+                visits[&(layer_visit, ep_group)],
+                [
+                    (activation, false),
+                    (2, false),
+                    (activation, true),
+                    (activation, false),
+                    (2, true),
+                    (activation, true),
+                ]
+            );
         }
     }
 }
