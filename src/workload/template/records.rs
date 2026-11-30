@@ -1,6 +1,6 @@
 //! One serial step in issue order. Model records use the same forward / reverse
 //! IG+WG clock as the AICB body. The optimizer runs after the final backward pass.
-use super::config::{Config, Durations, LayerKind};
+use super::config::{Config, Durations, GradientSyncProfile, LayerKind};
 use crate::scenario::workload::Algorithm;
 
 #[derive(Clone, Copy)]
@@ -50,7 +50,9 @@ enum Role {
     MlpRow,
     Count,
     Dispatch,
+    RouterProbsEp,
     ExpertColumn,
+    RouterProbsTp,
     ExpertRow,
     Combine,
     FinalColumn,
@@ -71,7 +73,9 @@ const MOE: &[Role] = &[
     Role::AttentionRow,
     Role::Count,
     Role::Dispatch,
+    Role::RouterProbsEp,
     Role::ExpertColumn,
+    Role::RouterProbsTp,
     Role::ExpertRow,
     Role::Combine,
 ];
@@ -86,6 +90,10 @@ const LOSS: &[Role] = &[
 impl Role {
     fn is_ce(self) -> bool {
         matches!(self, Self::CeMax | Self::CePredicted | Self::CeExp)
+    }
+
+    fn is_router_probability(self) -> bool {
+        matches!(self, Self::RouterProbsEp | Self::RouterProbsTp)
     }
 
     fn collective(
@@ -104,6 +112,13 @@ impl Role {
             (MlpRow, true) => ("mlp_row", RS, Tp, s.activation),
             (Count, true) => ("token_counts", AG, Joint, s.metadata),
             (Dispatch, _) => ("dispatch", AllToAll, Ep, s.dispatch),
+            (RouterProbsEp, _) => ("router_probs_ep", AllToAll, Ep, s.router_probs_ep),
+            (RouterProbsTp, _) => (
+                "router_probs_tp",
+                if forward { AG } else { RS },
+                Tp,
+                s.router_probs_tp,
+            ),
             (Combine, _) => ("combine", AllToAll, Ep, s.dispatch),
             (ExpertColumn, _) => (
                 "expert_column",
@@ -154,6 +169,9 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         compute: u64,
         wg: u64,
     ) -> Result<(), String> {
+        if matches!(role, Role::RouterProbsEp) && !self.active(Family::Ep) {
+            return Ok(());
+        }
         (self.emit)(Event::Delay(compute))?;
         if let Some((label, algorithm, family, bytes)) = role
             .collective(self.cfg, forward)
@@ -161,6 +179,8 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         {
             let (dtype, reduction) = match role {
                 Role::Count => ("int64", None),
+                Role::RouterProbsTp if !forward => ("bf16", Some("sum")),
+                Role::RouterProbsEp | Role::RouterProbsTp => ("bf16", None),
                 Role::CeMax => ("fp32", Some("max")),
                 Role::CePredicted | Role::CeExp => ("fp32", Some("sum")),
                 Role::EmbeddingNorm => ("bf16", Some("sum")),
@@ -173,15 +193,16 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
                     None,
                 ),
             };
-            let sizing = if role.is_ce() || matches!(role, Role::Count) {
-                Sizing::Exact
-            } else if forward {
-                Sizing::Forward
-            } else {
-                Sizing::Bulk
-            };
+            let sizing =
+                if role.is_ce() || role.is_router_probability() || matches!(role, Role::Count) {
+                    Sizing::Exact
+                } else if forward {
+                    Sizing::Forward
+                } else {
+                    Sizing::Bulk
+                };
             let matrix = match role {
-                Role::Dispatch => visit.matrix.map(|m| (m, !forward)),
+                Role::Dispatch | Role::RouterProbsEp => visit.matrix.map(|m| (m, !forward)),
                 Role::Combine => visit.matrix.map(|m| (m, forward)),
                 _ => None,
             };
@@ -201,7 +222,7 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
             }))?;
         }
         (self.emit)(Event::Delay(1))?;
-        if !forward {
+        if !forward && !role.is_router_probability() {
             (self.emit)(Event::Delay(wg))?;
             (self.emit)(Event::Delay(1))?;
         }
@@ -224,7 +245,7 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
             let (compute, wg) = match &durations {
                 Some(d) if offset == 0 => (if forward { d.fwd } else { d.ig }, d.wg),
                 Some(_) => (0, 0),
-                None if role.is_ce() => (0, 0),
+                None if role.is_ce() || role.is_router_probability() => (0, 0),
                 None => (self.cfg.compute.per_record(), self.cfg.compute.per_record()),
             };
             self.record(role, visit, forward, compute, wg)?;
@@ -232,64 +253,60 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         Ok(())
     }
 
-    fn pass(&mut self, forward: bool, moe_per_batch: u64) -> Result<(), String> {
-        let total = self.cfg.header.ga as usize;
-        for i in 0..total {
-            let batch = if forward { i } else { total - 1 - i };
-            let boundary = Visit {
-                batch,
-                layer: None,
-                matrix: None,
+    fn pass(&mut self, batch: usize, forward: bool, moe_per_batch: u64) -> Result<(), String> {
+        let boundary = Visit {
+            batch,
+            layer: None,
+            matrix: None,
+        };
+        self.range(
+            if forward { &[Role::Embedding] } else { LOSS },
+            boundary,
+            forward,
+            None,
+        )?;
+        let offset = (batch as u64)
+            .checked_mul(moe_per_batch)
+            .ok_or("MoE visit count overflow")?;
+        let mut moe_index = if forward { 0 } else { moe_per_batch };
+        let mut layers = self.cfg.applications();
+        while let Some((id, kind)) = if forward {
+            layers.next()
+        } else {
+            layers.next_back()
+        } {
+            let (roles, matrix) = match kind {
+                LayerKind::Dense => (DENSE, None),
+                LayerKind::Moe => {
+                    if !forward {
+                        moe_index -= 1;
+                    }
+                    let id = offset
+                        .checked_add(moe_index)
+                        .ok_or("MoE visit count overflow")?;
+                    if forward {
+                        moe_index += 1;
+                    }
+                    (MOE, Some(id))
+                }
             };
             self.range(
-                if forward { &[Role::Embedding] } else { LOSS },
-                boundary,
+                roles,
+                Visit {
+                    batch,
+                    layer: Some(id),
+                    matrix,
+                },
                 forward,
-                None,
-            )?;
-            let offset = (batch as u64)
-                .checked_mul(moe_per_batch)
-                .ok_or("MoE visit count overflow")?;
-            let mut moe_index = if forward { 0 } else { moe_per_batch };
-            let mut layers = self.cfg.applications();
-            while let Some((id, kind)) = if forward {
-                layers.next()
-            } else {
-                layers.next_back()
-            } {
-                let (roles, matrix) = match kind {
-                    LayerKind::Dense => (DENSE, None),
-                    LayerKind::Moe => {
-                        if !forward {
-                            moe_index -= 1;
-                        }
-                        let id = offset
-                            .checked_add(moe_index)
-                            .ok_or("MoE visit count overflow")?;
-                        if forward {
-                            moe_index += 1;
-                        }
-                        (MOE, Some(id))
-                    }
-                };
-                self.range(
-                    roles,
-                    Visit {
-                        batch,
-                        layer: Some(id),
-                        matrix,
-                    },
-                    forward,
-                    self.cfg.compute.application(kind),
-                )?;
-            }
-            self.range(
-                if forward { LOSS } else { &[Role::Embedding] },
-                boundary,
-                forward,
-                None,
+                self.cfg.compute.application(kind),
             )?;
         }
+        self.range(
+            if forward { LOSS } else { &[Role::Embedding] },
+            boundary,
+            forward,
+            None,
+        )?;
         Ok(())
     }
 
@@ -320,7 +337,7 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         (self.emit)(Event::Delay(1))
     }
 
-    fn update(&mut self) -> Result<(), String> {
+    fn megatron_distributed_optimizer(&mut self) -> Result<(), String> {
         use Algorithm::{AllGather as AG, AllReduce as AR, ReduceScatter as RS};
         use Family::{Dp, ExpertDp, Tp, World};
         use Sizing::{Control, Exact};
@@ -355,6 +372,8 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         ] {
             self.update_collective(op, grad, Some(reduction), Exact)?;
         }
+        // The training driver votes once after finalizing gradients and before optimizer.step.
+        self.update_collective(("rerun_vote", AR, World, 4), "int32", Some("sum"), Control)?;
         self.update_collective(
             ("grad_norm_sum", AR, World, 4),
             "fp32",
@@ -392,7 +411,13 @@ pub(super) fn schedule(
 ) -> Result<(), String> {
     let moe = cfg.moe_visits();
     let mut stream = Schedule { cfg, emit };
-    stream.pass(true, moe)?;
-    stream.pass(false, moe)?;
-    stream.update()
+    for batch in 0..cfg.header.ga as usize {
+        stream.pass(batch, true, moe)?;
+        stream.pass(batch, false, moe)?;
+    }
+    match cfg.gradient_sync_profile {
+        GradientSyncProfile::MegatronDistributedOptimizer => {
+            stream.megatron_distributed_optimizer()
+        }
+    }
 }

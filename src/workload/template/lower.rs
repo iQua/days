@@ -218,24 +218,6 @@ impl Emitter {
                 ));
             }
         }
-        if message == 0 {
-            if matches!(step.sizing, Sizing::Exact) {
-                return Err(format!(
-                    "{}: exact {}-byte collective over {} ranks and {channels} channels floors to zero bytes per message",
-                    step.label, bytes, family.size
-                ));
-            }
-            // Keep Megatron's elision only for ordinary AICB-shaped bulk traffic.
-            return Ok(());
-        }
-        if matches!(step.sizing, Sizing::Exact)
-            && !bytes.is_multiple_of(u64::from(family.size) * u64::from(channels))
-        {
-            return Err(format!(
-                "{}: exact {bytes}-byte collective over {} ranks and {channels} channels leaves a partial chunk",
-                step.label, family.size
-            ));
-        }
         let matrix = match (cfg.routing, step.matrix) {
             (ExpertRouting::Imbalanced(p), Some((matrix, transpose))) => {
                 let copies = p
@@ -255,6 +237,28 @@ impl Emitter {
             }
             _ => None,
         };
+        // Seeded probability pairs carry whole routed copies even when their
+        // nominal equal split is fractional or smaller than a byte.
+        let exact = matches!(step.sizing, Sizing::Exact);
+        if message == 0 && !(exact && matrix.is_some()) {
+            if exact {
+                return Err(format!(
+                    "{}: exact {}-byte collective over {} ranks and {channels} channels floors to zero bytes per message",
+                    step.label, bytes, family.size
+                ));
+            }
+            // Keep Megatron's elision only for ordinary AICB-shaped bulk traffic.
+            return Ok(());
+        }
+        if exact
+            && matrix.is_none()
+            && !bytes.is_multiple_of(u64::from(family.size) * u64::from(channels))
+        {
+            return Err(format!(
+                "{}: exact {bytes}-byte collective over {} ranks and {channels} channels leaves a partial chunk",
+                step.label, family.size
+            ));
+        }
         let local = family.size == ordinary && matrix.is_none();
         if CAPTURE {
             for &id in &family.groups {

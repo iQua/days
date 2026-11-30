@@ -54,6 +54,8 @@ pub(super) struct Sizes {
     pub metadata: u64,
     pub expert_tp: u64,
     pub dispatch: u64,
+    pub router_probs_tp: u64,
+    pub router_probs_ep: u64,
     pub embedding: u64,
     pub loss: u64,
     pub dense_rs: u64,
@@ -448,11 +450,18 @@ impl Template {
         let dense = quotient(sharded, tp, "non-replicated ordinary parameters")? + replicas;
         let activation = product("activation", &[self.activation_bytes, tokens, self.hidden])?;
         let expert_tp = product("expert TP activation", &[activation, u64::from(self.top_k)])?;
+        // Each selected expert receives one BF16 router probability per token copy.
+        let router_probs_tp = product(
+            "router probability bytes",
+            &[2, tokens, u64::from(self.top_k)],
+        )?;
         Ok(Sizes {
             activation,
             metadata: product("count metadata", &[8, u64::from(self.experts), tp, ep])?,
             expert_tp,
             dispatch: quotient(expert_tp, tp, "dispatch bytes")?,
+            router_probs_tp,
+            router_probs_ep: quotient(router_probs_tp, tp, "EP router probability bytes")?,
             embedding: product(
                 "embedding weights",
                 &[self.parameter_bytes, self.vocab, self.hidden],
