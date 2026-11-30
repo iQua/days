@@ -79,6 +79,23 @@ fn trace(nodes: Vec<Node>) -> Trace {
     }
 }
 
+fn assert_unordered(error: &str, pairs: &[(u64, u64)]) {
+    assert!(
+        error.starts_with("UnsupportedChakraDependencies:"),
+        "{error}"
+    );
+    assert!(
+        pairs.iter().any(|&(a, b)| {
+            error.contains(&format!(
+                "rank 0 communication nodes {a} and {b} are unordered"
+            )) || error.contains(&format!(
+                "rank 0 communication nodes {b} and {a} are unordered"
+            ))
+        }),
+        "{error}"
+    );
+}
+
 #[test]
 fn rank_local_ids_and_comm_membership_do_not_identify_an_occurrence() {
     let traces = [0, 100].map(|base| {
@@ -135,12 +152,71 @@ fn refuses_shared_compute_predecessor_across_communication_streams() {
     let error = lower(&traces, &groups, &locality(2, 1), MTU, transport())
         .unwrap_err()
         .to_string();
-    assert!(error.contains("UnsupportedChakraDependencies"), "{error}");
-    assert!(
-        error.contains("model and terminal collectives share a compute predecessor"),
-        "{error}"
-    );
-    assert!(error.contains("rank 0 node 3"), "{error}");
+    assert_unordered(&error, &[(1, 3)]);
+}
+
+#[test]
+fn refuses_unordered_server_local_and_cross_server_collectives() {
+    let traces = [0, 1, 2, 3].map(|rank| {
+        let base = u64::from(rank) * 100;
+        trace(vec![
+            collective(base + 3, 7, 0, 4_096, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 0, 1 + rank / 2, 4_096, &[base]),
+            compute(base, 0, &[]),
+        ])
+    });
+    let groups = BTreeMap::from([(1, vec![0, 1]), (2, vec![2, 3])]);
+    let error = lower(&traces, &groups, &locality(4, 2), MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unordered(&error, &[(1, 3)]);
+}
+
+fn assert_refuses_unordered_later_model_collective(c2_us: u64, extra_computes: u64, q0_bytes: i64) {
+    // The delta-2 inputs vary C2 and Q0 so the unsequenced operations either
+    // start together or start at different times and remain in flight together.
+    let traces = [0, 100].map(|base| {
+        let c2_end = if extra_computes == 0 {
+            base + 3
+        } else {
+            base + 999 + extra_computes
+        };
+        let mut nodes = vec![
+            collective(base + 7, 7, 2, 2_048, &[base, base + 6]),
+            collective(base + 6, 7, 2, q0_bytes, &[base + 2]),
+            compute(base + 5, 2, &[base + 4]),
+            collective(base + 4, 2, 3, 4_096, &[c2_end]),
+        ];
+        let mut predecessor = base + 3;
+        for id in base + 1000..base + 1000 + extra_computes {
+            nodes.push(compute(id, 0, &[predecessor]));
+            predecessor = id;
+        }
+        nodes.extend([
+            compute(base + 3, c2_us, &[base + 2]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 2, 1, 8_192, &[base]),
+            compute(base, 0, &[]),
+        ]);
+        trace(nodes)
+    });
+    let groups = BTreeMap::from([(1, vec![1, 0]), (2, vec![0, 1]), (3, vec![1, 0])]);
+    let error = lower(&traces, &groups, &locality(2, 1), MTU, transport())
+        .unwrap_err()
+        .to_string();
+    // AG2 (4) is unordered with both Q0 (6) and Q1 (7).
+    assert_unordered(&error, &[(4, 6), (4, 7)]);
+}
+
+#[test]
+fn refuses_later_model_and_terminal_collectives_ready_on_same_tick() {
+    assert_refuses_unordered_later_model_collective(2, 338, 4_096);
+}
+
+#[test]
+fn refuses_later_model_and_terminal_collectives_with_overlapping_execution() {
+    assert_refuses_unordered_later_model_collective(0, 0, 1_048_576);
 }
 
 #[test]
@@ -191,6 +267,74 @@ fn accepts_shared_compute_predecessor_when_queue_is_transitively_ordered() {
                 ),
             ],
         }
+    );
+}
+
+#[test]
+fn preserves_ordered_terminal_queue_with_multiple_model_anchors() {
+    let traces = [0, 100].map(|base| {
+        trace(vec![
+            collective(base + 7, 7, 2, 2_048, &[base, base + 6]),
+            collective(base + 6, 7, 3, 3_072, &[base + 2, base + 5]),
+            collective(base + 5, 7, 2, 4_096, &[base + 4]),
+            compute(base + 4, 2, &[base + 3]),
+            collective(base + 3, 2, 1, 4_096, &[base + 2]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 2, 1, 8_192, &[base]),
+            compute(base, 0, &[]),
+        ])
+    });
+    let groups = BTreeMap::from([(1, vec![1, 0]), (2, vec![0, 1]), (3, vec![1, 0])]);
+    let workload = lower(&traces, &groups, &locality(2, 1), MTU, transport()).unwrap();
+    let schedule = workload
+        .operations
+        .iter()
+        .map(|op| (op.stream, op.after.as_slice()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        schedule,
+        [
+            (0, &[][..]),
+            (0, &[0]),
+            (0, &[1]),
+            (0, &[2]),
+            (0, &[3]),
+            (1, &[4]),
+            (1, &[2, 5]),
+            (1, &[0, 6]),
+        ]
+    );
+}
+
+#[test]
+fn preserves_model_anchor_through_multiple_serialized_terminal_collectives() {
+    let traces = [0, 100].map(|base| {
+        trace(vec![
+            collective(base + 6, 7, 2, 3_072, &[base, base + 5]),
+            collective(base + 5, 7, 3, 8_192, &[base, base + 4]),
+            collective(base + 4, 7, 2, 4_096, &[base + 2]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 2, 1, 8_192, &[base]),
+            compute(base, 0, &[]),
+        ])
+    });
+    let groups = BTreeMap::from([(1, vec![1, 0]), (2, vec![0, 1]), (3, vec![1, 0])]);
+    let workload = lower(&traces, &groups, &locality(2, 1), MTU, transport()).unwrap();
+    let schedule = workload
+        .operations
+        .iter()
+        .map(|op| (op.stream, op.after.as_slice()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        schedule,
+        [
+            (0, &[][..]),
+            (0, &[0]),
+            (0, &[1]),
+            (1, &[2]),
+            (1, &[0, 3]),
+            (1, &[0, 4]),
+        ]
     );
 }
 
@@ -255,18 +399,16 @@ fn rejects_ambiguous_and_inconsistent_collectives() {
         collective(1, 7, 0, 4_096, &[0]),
         collective(2, 7, 0, 4_096, &[0]),
     ]);
-    assert!(
-        lower(
-            &[ambiguous.clone(), ambiguous],
-            &BTreeMap::new(),
-            &locality(2, 1),
-            MTU,
-            transport()
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("AmbiguousChakraCollectiveOrder")
-    );
+    let error = lower(
+        &[ambiguous.clone(), ambiguous],
+        &BTreeMap::new(),
+        &locality(2, 1),
+        MTU,
+        transport(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_unordered(&error, &[(1, 2)]);
 
     let mismatched = [4_096, 8_192]
         .map(|bytes| trace(vec![compute(0, 0, &[]), collective(1, 7, 0, bytes, &[0])]));
