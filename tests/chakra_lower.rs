@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use days::scenario::workload::{Algorithm, OperationKind, Transport};
 use days::topos::rail::{RailProfile, ServerLocality};
-use days::workload::chakra::{Attribute, AttributeValue, Metadata, Node, Trace, decode_et, lower};
+use days::workload::chakra::{Attribute, AttributeValue, Metadata, Node, Trace, lower};
 
 const MTU: u64 = 9_000;
 
@@ -210,18 +210,16 @@ fn rejects_ambiguous_and_inconsistent_collectives() {
 
 #[test]
 fn refuses_model_joins_and_unsupported_node_kinds() {
-    let decoded = decode_et(include_bytes!("fixtures/chakra/dp_3layer/dp_3layer.0.et")).unwrap();
+    let join = trace(vec![
+        compute(0, 0, &[]),
+        compute(1, 0, &[]),
+        compute(2, 0, &[0, 1]),
+    ]);
     assert!(
-        lower(
-            &[decoded],
-            &BTreeMap::new(),
-            &locality(1, 1),
-            MTU,
-            transport()
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("UnsupportedChakraDependencies")
+        lower(&[join], &BTreeMap::new(), &locality(1, 1), MTU, transport())
+            .unwrap_err()
+            .to_string()
+            .contains("UnsupportedChakraDependencies")
     );
     for kind in [1, 2, 3, 5, 6] {
         assert!(

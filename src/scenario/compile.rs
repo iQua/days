@@ -79,8 +79,7 @@ macro_rules! scenario_root {
         #[derive(Debug, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SourceConfig {
-            /// A `[workload]` table: present only in an AICB scenario, which the adapter
-            /// rewrites before lowering, so the ordinary path refuses it.
+            /// Workload adapters remove their configuration before ordinary lowering.
             workload: Option<serde::de::IgnoredAny>,
             seed: Option<u64>,
             duration: Option<ExactDecimal>,
@@ -1123,8 +1122,8 @@ pub fn compile_config_validated(
     let path = path.as_ref();
     let content = read_scenario(path)?;
     match compile_text(&content, route_workers, None, backend) {
-        Err(CompileError::Parse(_)) if crate::workload::aicb::is_aicb_scenario(&content) => {
-            compile_aicb(path, &content, route_workers, backend)
+        Err(error @ CompileError::Parse(_)) => {
+            compile_adapter(path, &content, route_workers, backend, error)
         }
         other => other.map(|image| (image, None)),
     }
@@ -1148,14 +1147,46 @@ fn compile_scenario(
 ) -> Result<ValidatedImage, CompileError> {
     let content = read_scenario(path)?;
     match compile_text(&content, route_workers, workload, backend) {
-        // An AICB scenario has no `[switch]` of its own, so it does not parse as an ordinary one.
-        Err(CompileError::Parse(_))
-            if workload.is_none() && crate::workload::aicb::is_aicb_scenario(&content) =>
-        {
-            compile_aicb(path, &content, route_workers, backend).map(|(image, _)| image)
+        // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
+        Err(error @ CompileError::Parse(_)) if workload.is_none() => {
+            compile_adapter(path, &content, route_workers, backend, error).map(|(image, _)| image)
         }
         other => other,
     }
+}
+
+#[cold]
+fn compile_adapter(
+    path: &Path,
+    content: &str,
+    route_workers: RouteWorkers,
+    backend: Backend,
+    parse_error: CompileError,
+) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
+    use crate::workload::{self, Adapter};
+
+    match workload::adapter(content) {
+        Some(Adapter::Aicb) => compile_aicb(path, content, route_workers, backend),
+        Some(Adapter::Chakra) => {
+            let prepared = workload::chakra::prepare(path, content)
+                .map_err(|error| CompileError::Invalid(format!("Chakra scenario: {error}")))?;
+            let image = compile_text(
+                &prepared.text,
+                route_workers,
+                Some(&prepared.workload),
+                backend,
+            )?;
+            Ok((image, None))
+        }
+        Some(Adapter::Conflicting) => Err(conflicting_adapters()),
+        None => Err(parse_error),
+    }
+}
+
+fn conflicting_adapters() -> CompileError {
+    CompileError::Unsupported(
+        "a scenario must choose one of `[workload.aicb]` and `[workload.chakra]`".to_owned(),
+    )
 }
 
 /// Lowers an AICB scenario: the adapter reads the trace and `SimAI.conf` it names and returns the
@@ -1188,11 +1219,17 @@ fn compile_text(
     let source: SourceConfig =
         toml::from_str(content).map_err(|error| parse_error(content, error))?;
     if source.workload.is_some() {
-        return Err(CompileError::Unsupported(
-            "a `[workload.aicb]` scenario takes its `[switch]`, `[link]` and `[routing]` tables \
+        use crate::workload::{self, Adapter};
+
+        let adapter = match workload::adapter(content) {
+            Some(Adapter::Chakra) => "chakra",
+            Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
+            _ => "aicb",
+        };
+        return Err(CompileError::Unsupported(format!(
+            "a `[workload.{adapter}]` scenario takes its `[switch]`, `[link]` and `[routing]` tables \
              from SimAI.conf; remove them"
-                .to_owned(),
-        ));
+        )));
     }
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
