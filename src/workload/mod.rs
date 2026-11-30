@@ -2,3 +2,4 @@
 
 pub mod aicb;
 mod fusion;
+pub mod template;

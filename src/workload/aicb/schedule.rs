@@ -17,6 +17,7 @@
 //! imbalanced arm's matrices (R7). Everything here is per trace, not per rank: every rank of a
 //! pipeline stage runs the same chain, so nothing allocates per rank.
 
+use crate::scenario::collective_shapes::{CollectiveShape, uniform_floor_message_bytes};
 use crate::workload::fusion::PendingSegment;
 
 use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
@@ -24,7 +25,28 @@ use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
 /// SimAI narrows ticks to `int` when it schedules them (`Sys.cc:1973`, `:2110-2115`).
 const SIMAI_TICK_MAX: u64 = i32::MAX as u64;
 /// SimAI's forward-column clamp (`Workload.cc:811-813`): sizes in (0, 4096) become 4096.
-const FP_CLAMP_BYTES: u64 = 4096;
+pub(in crate::workload) const FP_CLAMP_BYTES: u64 = 4096;
+
+/// Steps, channels and per-message payload of a SimAI-regular ring or mesh.
+/// Passing one ring channel is also the existing rank-ordered ring shape.
+pub(in crate::workload) fn bulk_shape(
+    shape: CollectiveShape,
+    bytes: u64,
+    ranks: u32,
+    ring_channels: u32,
+) -> (u32, u64, u64) {
+    let channels = if shape == CollectiveShape::AllToAll {
+        1
+    } else {
+        ring_channels
+    };
+    let ranks = u64::from(ranks);
+    (
+        channels,
+        shape.steps(ranks),
+        uniform_floor_message_bytes(shape, bytes, ranks, u64::from(channels)),
+    )
+}
 /// Wire bytes SimAI adds to a data packet's payload (PPP 14, IP 20, UDP 8, SeqTs 10).
 const WIRE_HEADER_BYTES: u64 = 52;
 /// SimAI raises a message's "sent" only when its last packet's wire size is in (60, 9000)
@@ -458,7 +480,6 @@ pub fn plan_schedule(
                 None => *shapes[shape_slot].insert(family_shape(groups, comm.group)?),
             };
             let n = family.group_size();
-            let n64 = u64::from(n);
             if nvls
                 && comm.algorithm == Algorithm::AllReduce
                 && comm.group == GroupKind::Tp
@@ -470,15 +491,15 @@ pub fn plan_schedule(
                      SimAI's NVLS algorithm, which Days does not model",
                 ));
             }
-            let (channels, steps, mut message_bytes) = match comm.algorithm {
-                Algorithm::AllToAll => (1, 1, size / n64),
-                Algorithm::AllReduce => {
-                    (per_server, 2 * (n - 1), size / n64 / u64::from(per_server))
-                }
-                Algorithm::AllGather | Algorithm::ReduceScatter => {
-                    (per_server, n - 1, size / n64 / u64::from(per_server))
-                }
+            let shape = match comm.algorithm {
+                Algorithm::AllToAll => CollectiveShape::AllToAll,
+                Algorithm::AllReduce => CollectiveShape::AllReduce,
+                Algorithm::AllGather => CollectiveShape::AllGather,
+                Algorithm::ReduceScatter => CollectiveShape::ReduceScatter,
             };
+            let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
+            // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
+            let steps = steps as u32;
             if message_bytes == 0 {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {

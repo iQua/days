@@ -310,53 +310,91 @@ impl Builder<'_> {
             .iter()
             .map(|&rank| u64::from(rank))
             .collect::<Vec<_>>();
-        let (algorithm, channels, seeded) = match collective.algorithm {
-            Algorithm::AllToAll => {
-                let seeded = match (self.routing, collective.matrix) {
-                    (ExpertRouting::Imbalanced(params), Some(matrix)) => Some(SeededAllToAll {
-                        seed: params.seed,
-                        matrix: u64::from(matrix.matrix),
-                        group: instance as u64,
-                        transpose: matrix.transpose,
-                        experts: u64::from(params.experts),
-                        topk: u64::from(params.topk),
-                        tokens: params.tokens_per_rank,
-                        bytes_per_copy: matrix.bytes_per_copy,
-                        skew: if params.zipf == 0 {
-                            RoutingSkew::Uniform
-                        } else {
-                            RoutingSkew::Zipf1
-                        },
-                    }),
-                    _ => None,
-                };
-                (IrAlgorithm::AllToAll, None, seeded)
-            }
-            ring => {
-                let gpus_per_server = u64::from(self.groups.gpus_per_server);
-                let channels = simai_ring_channels(&hosts, |rank| rank / gpus_per_server)
-                    .ok_or_else(|| {
-                        AicbError::new(format!(
-                            "{:?} group {instance} is not SimAI-regular",
-                            collective.group
-                        ))
-                    })?;
-                let algorithm = match ring {
-                    Algorithm::AllGather => IrAlgorithm::AllGather,
-                    Algorithm::ReduceScatter => IrAlgorithm::ReduceScatter,
-                    _ => IrAlgorithm::AllReduce,
-                };
-                (algorithm, Some(channels), None)
-            }
+        let algorithm = match collective.algorithm {
+            Algorithm::AllGather => IrAlgorithm::AllGather,
+            Algorithm::AllReduce => IrAlgorithm::AllReduce,
+            Algorithm::ReduceScatter => IrAlgorithm::ReduceScatter,
+            Algorithm::AllToAll => IrAlgorithm::AllToAll,
         };
-        Ok(OperationKind::Collective(Collective {
+        let seeded = match (self.routing, collective.matrix) {
+            (ExpertRouting::Imbalanced(params), Some(m)) => {
+                Some(params.matrix(u64::from(m.matrix), instance, m.transpose, m.bytes_per_copy))
+            }
+            _ => None,
+        };
+        WireCollective {
             algorithm,
             bytes: collective.total_bytes,
+            single_ring: false,
+            seeded,
+        }
+        .operation(&hosts, self.groups.gpus_per_server, issue_ordinal)
+        .ok_or_else(|| {
+            AicbError::new(format!(
+                "{:?} group {instance} is not SimAI-regular",
+                collective.group
+            ))
+        })
+    }
+}
+
+impl super::ImbalanceParams {
+    pub(in crate::workload) fn matrix(
+        self,
+        matrix: u64,
+        instance: usize,
+        transpose: bool,
+        bytes_per_copy: u64,
+    ) -> SeededAllToAll {
+        SeededAllToAll {
+            seed: self.seed,
+            matrix,
+            group: instance as u64,
+            transpose,
+            experts: u64::from(self.experts),
+            topk: u64::from(self.topk),
+            tokens: self.tokens_per_rank,
+            bytes_per_copy,
+            skew: if self.zipf == 0 {
+                RoutingSkew::Uniform
+            } else {
+                RoutingSkew::Zipf1
+            },
+        }
+    }
+}
+
+/// Materialize an issued collective. The ordinary channel rings and a mesh's
+/// seeded token matrix have the same IR representation for both workload inputs.
+pub(in crate::workload) struct WireCollective {
+    pub algorithm: IrAlgorithm,
+    pub bytes: u64,
+    pub single_ring: bool,
+    pub seeded: Option<SeededAllToAll>,
+}
+
+impl WireCollective {
+    pub(in crate::workload) fn operation(
+        self,
+        hosts: &[u64],
+        gpus_per_server: u32,
+        ordinal: u64,
+    ) -> Option<OperationKind> {
+        let channels = if self.algorithm == IrAlgorithm::AllToAll || self.single_ring {
+            None
+        } else {
+            Some(simai_ring_channels(hosts, |rank| {
+                rank / u64::from(gpus_per_server)
+            })?)
+        };
+        Some(OperationKind::Collective(Collective {
+            algorithm: self.algorithm,
+            bytes: self.bytes,
             transport: 0,
             channels,
-            uniform_floor: seeded.is_none(),
-            seeded,
-            issue_ordinal: Some(issue_ordinal),
+            uniform_floor: self.seeded.is_none(),
+            seeded: self.seeded,
+            issue_ordinal: Some(ordinal),
         }))
     }
 }

@@ -18,6 +18,7 @@ mod topology;
 
 pub use error::AicbError;
 pub use groups::{Fidelity, GroupFamily, Groups, form_groups, render_mockncclgroup};
+pub(super) use lower::WireCollective;
 pub use lower::lower_plan;
 pub use parse::{
     Algorithm, Column, ColumnEntry, Comm, GroupKind, Header, Record, Trace, parse_trace,
@@ -28,6 +29,7 @@ pub use schedule::{
     MatrixRef, OpId, PipelineTransfer, Plan, PlanCounters, PlanOptions, PropagationBounds, Segment,
     SegmentEnd, SimaiEnv, StageChain, StartItem, in_hang_window, plan_schedule,
 };
+pub(super) use schedule::{FP_CLAMP_BYTES, bulk_shape};
 pub use simai_conf::{
     INERT_KEYS, PfcTier, RECORDED_KEYS, RailShape, SimaiConf, SimaiDcqcn, SimaiEcn, SimaiFabric,
     SimaiRoce, derive_fabric, parse_simai_conf,

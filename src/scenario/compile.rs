@@ -79,8 +79,7 @@ macro_rules! scenario_root {
         #[derive(Debug, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SourceConfig {
-            /// A `[workload]` table: present only in an AICB scenario, which the adapter
-            /// rewrites before lowering, so the ordinary path refuses it.
+            /// Workload adapters are resolved only when their table is present.
             workload: Option<serde::de::IgnoredAny>,
             seed: Option<u64>,
             duration: Option<ExactDecimal>,
@@ -1187,13 +1186,23 @@ fn compile_text(
 
     let source: SourceConfig =
         toml::from_str(content).map_err(|error| parse_error(content, error))?;
-    if source.workload.is_some() {
-        return Err(CompileError::Unsupported(
-            "a `[workload.aicb]` scenario takes its `[switch]`, `[link]` and `[routing]` tables \
-             from SimAI.conf; remove them"
-                .to_owned(),
-        ));
-    }
+    let native;
+    let workload = if source.workload.is_some() {
+        if workload.is_some() {
+            return Err(CompileError::Invalid(
+                "the scenario already declares a workload".into(),
+            ));
+        }
+        if crate::workload::aicb::is_aicb_scenario(content) {
+            return Err(CompileError::Unsupported(
+                "a `[workload.aicb]` scenario takes its `[switch]`, `[link]` and `[routing]` tables from SimAI.conf; remove them".into(),
+            ));
+        }
+        native = crate::workload::template::prepare(content).map_err(CompileError::Invalid)?;
+        Some(&native)
+    } else {
+        workload
+    };
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
@@ -3351,6 +3360,25 @@ fn exact_i64_literal(literal: &str, label: &str) -> Result<i64, CompileError> {
     let signed = if negative { -magnitude } else { magnitude };
     i64::try_from(signed)
         .map_err(|_| CompileError::Invalid(format!("{label} `{literal}` exceeds i64")))
+}
+
+/// Validate the transport even if fusion turns every collective into local delay.
+pub(crate) fn workload_transport_mtu(
+    flow_type: &str,
+    priority: u8,
+    text: &str,
+) -> Result<u64, CompileError> {
+    let kind = validate_collective_transport(Some(flow_type))?;
+    if priority > 7 {
+        return Err(CompileError::Invalid(
+            "collective priority must be in IEEE 802.1Q range 0..=7".into(),
+        ));
+    }
+    let mut traffic: SourceTraffic = toml::from_str(text)?;
+    // As in workload_keys, the operation supplies the transfer size. The MTU is
+    // independent of that size, including for a transfer shorter than one packet.
+    traffic.size = Some(1);
+    Ok(validate_traffic(traffic, kind, priority, text, &mut Vec::new())?.packet_size_bytes)
 }
 
 fn constant_packet_size_bytes(
