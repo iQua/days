@@ -540,6 +540,35 @@ fn fifo_witnesses_a_mixed_scheduler_departure_and_its_in_flight_checkpoint() {
 }
 
 #[test]
+fn fifo_checkpoint_keeps_an_unmonitored_packets_actual_priority() {
+    let (mut image, _) = resumed(&lower("sched_fifo"), 3_000);
+    for flow in &mut image.flows {
+        flow.priority = 3;
+    }
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let csv = fifo_transitions_csv(&result, &image).unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let header = reader.headers().unwrap().clone();
+    let col = |name: &str| header.iter().position(|field| field == name).unwrap();
+    let actual = header
+        .iter()
+        .position(|field| field == "initial_packet_priority")
+        .expect("missing actual priority of the unmonitored checkpoint packet");
+    let mut checked = 0;
+    for row in reader.records().map(Result::unwrap) {
+        if matches!(&row[col("kind")], "initial_in_service" | "initial_queued") {
+            assert_eq!(&row[col("pfc_monitor")], "0");
+            assert_eq!(&row[col("pfc_priority")], "0");
+            assert_eq!(&row[actual], "3");
+            checked += 1;
+        } else {
+            assert!(row[actual].is_empty());
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
 fn resumed_fifo_certificate_starts_with_the_queue_and_in_service_packet() {
     let (image, _) = resumed(&lower("sched_fifo"), 3_000);
     let csv = certificates("resumed FIFO", &image, &[Family::Fifo]).remove(0);
