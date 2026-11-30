@@ -12,10 +12,8 @@ fn check(backend: Backend, run: impl FnOnce(&SimulationImage) -> RunResult) {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/p19/inkling-mini.toml");
     let (validated, _) = compile_config_validated(path, RouteWorkers::serial(), backend).unwrap();
     let image = validated.into_image();
-    let mut scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
     assert!(scalar.pending_events.is_empty());
-    // Scalar supplies optional host diagnostics that device results do not export.
-    scalar.diagnostics = None;
     assert_eq!(run(&image), scalar);
 }
 
