@@ -228,6 +228,14 @@ impl Emitter {
             // Keep Megatron's elision only for ordinary AICB-shaped bulk traffic.
             return Ok(());
         }
+        if matches!(step.sizing, Sizing::Exact)
+            && !bytes.is_multiple_of(u64::from(family.size) * u64::from(channels))
+        {
+            return Err(format!(
+                "{}: exact {bytes}-byte collective over {} ranks and {channels} channels leaves a partial chunk",
+                step.label, family.size
+            ));
+        }
         let matrix = match (cfg.routing, step.matrix) {
             (ExpertRouting::Imbalanced(p), Some((matrix, transpose))) => {
                 let copies = p

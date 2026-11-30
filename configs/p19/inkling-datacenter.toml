@@ -51,7 +51,7 @@ layers = [
 ]
 distinct_parameters = 26_070_385_152
 routed_expert_parameters = 24_461_180_928
-tp_replicas = { sum = 7_196_160, average = 0, other = 0 }
+tp_replicas = { sum = 7_214_592, average = 0, other = 0 }
 hidden = 2304
 vocab = 201024
 experts = 128

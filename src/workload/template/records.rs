@@ -234,7 +234,6 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
 
     fn pass(&mut self, forward: bool, moe_per_batch: u64) -> Result<(), String> {
         let total = self.cfg.header.ga as usize;
-        let layers = &self.cfg.applications;
         for i in 0..total {
             let batch = if forward { i } else { total - 1 - i };
             let boundary = Visit {
@@ -252,8 +251,12 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
                 .checked_mul(moe_per_batch)
                 .ok_or("MoE visit count overflow")?;
             let mut moe_index = if forward { 0 } else { moe_per_batch };
-            for j in 0..layers.len() {
-                let (id, kind) = layers[if forward { j } else { layers.len() - 1 - j }];
+            let mut layers = self.cfg.applications();
+            while let Some((id, kind)) = if forward {
+                layers.next()
+            } else {
+                layers.next_back()
+            } {
                 let (roles, matrix) = match kind {
                     LayerKind::Dense => (DENSE, None),
                     LayerKind::Moe => {
@@ -422,11 +425,7 @@ pub(super) fn schedule(
     cfg: &Config,
     emit: &mut impl FnMut(Event) -> Result<(), String>,
 ) -> Result<(), String> {
-    let moe = cfg
-        .applications
-        .iter()
-        .filter(|(_, kind)| matches!(kind, LayerKind::Moe))
-        .count() as u64;
+    let moe = cfg.moe_visits();
     let mut stream = Schedule { cfg, emit };
     stream.pass(true, moe)?;
     stream.pass(false, moe)?;

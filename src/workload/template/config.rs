@@ -16,7 +16,7 @@ use crate::{
 
 pub(super) struct Config {
     pub header: Header,
-    pub applications: Vec<(usize, LayerKind)>,
+    layers: Vec<LayerRange>,
     pub compute: Compute,
     pub routing: ExpertRouting,
     pub rail: RailProfile,
@@ -25,6 +25,26 @@ pub(super) struct Config {
     pub sizes: Sizes,
     pub activation_bytes: u64,
     pub gradient_bytes: u64,
+}
+
+impl Config {
+    // Keep repeated ranges compact. An error in the first fused segment can stop the
+    // same schedule traversal that emits valid workloads without materializing later visits.
+    pub fn applications(&self) -> impl DoubleEndedIterator<Item = (usize, LayerKind)> + '_ {
+        self.layers.iter().flat_map(|layer| {
+            (0..layer.repeat).flat_map(move |_| {
+                (layer.first..layer.first + layer.count).map(move |id| (id as usize, layer.kind))
+            })
+        })
+    }
+
+    pub fn moe_visits(&self) -> u64 {
+        self.layers
+            .iter()
+            .filter(|layer| layer.kind == LayerKind::Moe)
+            .map(|layer| u64::from(layer.count) * u64::from(layer.repeat))
+            .sum()
+    }
 }
 
 /// Whole-collective logical bytes before the planner assigns ranks, channels or chunks.
@@ -135,6 +155,8 @@ struct Template {
     hidden: u64,
     vocab: u64,
     experts: u32,
+    #[serde(default)]
+    shared_experts: u32,
     top_k: u32,
     sequence_length: u64,
     micro_batch: u64,
@@ -236,6 +258,7 @@ impl Template {
     fn check_profile(&self) -> Result<(), String> {
         let opt = &self.optimizer;
         require("kind", self.kind.as_str(), "moe_training")?;
+        require("shared_experts", self.shared_experts, 0)?;
         require("optimizer.model_dtype", opt.model_dtype.as_str(), "bf16")?;
         require("optimizer.loss_scaling", opt.loss_scaling.as_str(), "none")?;
         require("optimizer.clip_grad", opt.clip_grad, 1.)?;
@@ -310,6 +333,7 @@ impl Template {
                 return Err(format!("{name} must be positive"));
             }
         }
+        quotient(self.sequence_length, u64::from(tp), "sequence_length")?;
         if self.top_k == 0 || self.top_k > self.experts {
             return Err(format!(
                 "top_k = {} must be between 1 and experts = {}",
@@ -358,7 +382,7 @@ impl Template {
             return Err("layers must contain at least one application".into());
         }
         // Each visited record takes at least one forward and two backward issue ticks.
-        // Reject an impossible serial timeline before reserving its application vector.
+        // Reject a timeline that cannot fit the executor clock.
         product(
             "layer applications × microbatches × issue ticks",
             &[u64::from(visits), u64::from(ga), 3],
@@ -374,7 +398,7 @@ impl Template {
         })
     }
 
-    fn expand(&self, visits: u32) -> Result<Vec<(usize, LayerKind)>, String> {
+    fn check_layer_kinds(&self) -> Result<(), String> {
         // Check intersections using only the input ranges, even when a range repeats billions
         // of times. The header has already checked the end and the total number of visits.
         let mut ordered: Vec<_> = self.layers.iter().collect();
@@ -390,22 +414,7 @@ impl Template {
             }
             *end = (*end).max(layer.first + layer.count);
         }
-        let mut applications = Vec::new();
-        applications
-            .try_reserve_exact(visits as usize)
-            .map_err(|err| format!("cannot allocate {visits} layer applications: {err}"))?;
-        for layer in &self.layers {
-            let start = applications.len();
-            applications.extend(
-                (layer.first..layer.first + layer.count).map(|id| (id as usize, layer.kind)),
-            );
-            // Repeat the entire subsequence, preserving the IDs of its shared weights.
-            let range = start..applications.len();
-            for _ in 1..layer.repeat {
-                applications.extend_from_within(range.clone());
-            }
-        }
-        Ok(applications)
+        Ok(())
     }
 
     fn sizes(&self, tokens: u64) -> Result<Sizes, String> {
@@ -547,10 +556,10 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
     let routing = t.routing(tokens)?;
     let mtu = workload_transport_mtu(&t.transport.flow_type, t.transport.priority, &traffic)
         .map_err(|err| err.to_string())?;
-    let applications = t.expand(header.vpp)?;
+    t.check_layer_kinds()?;
     Ok(Config {
         header,
-        applications,
+        layers: t.layers,
         rail,
         sizes,
         routing,

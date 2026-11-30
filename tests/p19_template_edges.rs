@@ -139,6 +139,9 @@ fn an_overflow_in_the_first_segment_does_not_allocate_the_remaining_visits() {
     };
     let one = peak(1);
     let million = peak(1_000_000);
+    println!(
+        "record=compute_overflow_allocation one_visit_max_bytes={one} million_visits_max_bytes={million}"
+    );
     assert!(
         million <= one + 1024,
         "largest allocation grew from {one} to {million} bytes"
