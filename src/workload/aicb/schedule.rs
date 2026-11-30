@@ -17,6 +17,8 @@
 //! imbalanced arm's matrices (R7). Everything here is per trace, not per rank: every rank of a
 //! pipeline stage runs the same chain, so nothing allocates per rank.
 
+use crate::workload::fusion::PendingSegment;
+
 use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
 
 /// SimAI narrows ticks to `int` when it schedules them (`Sys.cc:1973`, `:2110-2115`).
@@ -850,21 +852,20 @@ fn build_chain(
 /// Fuses a chain into segments (A1) and counts the unfused stages.
 fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, usize), AicbError> {
     let mut segments = Vec::new();
-    let mut delay = 0_u64;
-    let mut singles = Vec::new();
+    let mut pending = PendingSegment::default();
     let mut unfused = 0;
     let mut run = 0_u64;
     for item in items {
         let end = match *item {
             ChainItem::Delay(ns) => {
-                delay = delay
-                    .checked_add(ns)
+                pending
+                    .add_delay(ns)
                     .ok_or_else(|| AicbError::new("a fused delay overflows u64"))?;
                 run += ns;
                 continue;
             }
             ChainItem::Collective(op) if ops[op].single_server() => {
-                singles.push(op);
+                pending.add_local(op);
                 if run > 0 {
                     unfused += 1;
                 }
@@ -881,14 +882,13 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
             unfused += 1;
         }
         run = 0;
-        if delay > 0 || !singles.is_empty() {
+        if let Some((delay_ns, single_server_ops)) = pending.take() {
             segments.push(Segment {
-                delay_ns: delay,
-                single_server_ops: std::mem::take(&mut singles),
+                delay_ns,
+                single_server_ops,
                 end,
             });
         }
-        delay = 0;
     }
     Ok((segments, unfused))
 }

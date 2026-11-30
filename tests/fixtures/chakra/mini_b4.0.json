@@ -1,0 +1,3462 @@
+{
+  "attr": [
+    {
+      "name": "schema",
+      "stringVal": "1.0.2-chakra.0.0.4"
+    }
+  ]
+}{
+  "name": "COMP_seg_0",
+  "type": "COMP_NODE",
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "1",
+  "name": "grad_norm_fp_L3",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "0"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "237170"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "2",
+  "name": "COMP_seg_2",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "1"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "3",
+  "name": "attention_column_fp_L7",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "2"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "4",
+  "name": "COMP_seg_4",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "3"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "5",
+  "name": "attention_row_fp_L8",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "4"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "6",
+  "name": "COMP_seg_6",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "5"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "7",
+  "name": "mlp_column_fp_L9",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "6"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "8",
+  "name": "COMP_seg_8",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "7"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "9",
+  "name": "mlp_row_fp_L10",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "8"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "10",
+  "name": "COMP_seg_10",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "9"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "11",
+  "name": "attention_column_fp_L11",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "10"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "12",
+  "name": "COMP_seg_12",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "11"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "13",
+  "name": "attention_row_fp_L12",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "12"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "14",
+  "name": "COMP_seg_14",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "13"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "15",
+  "name": "mlp_column_fp_L13",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "14"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "16",
+  "name": "COMP_seg_16",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "15"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "17",
+  "name": "mlp_row_fp_L14",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "16"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "18",
+  "name": "COMP_seg_18",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "17"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "19",
+  "name": "attention_column_fp_L15",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "18"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "20",
+  "name": "COMP_seg_20",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "19"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "21",
+  "name": "attention_row_fp_L16",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "20"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "22",
+  "name": "COMP_seg_22",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "21"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "23",
+  "name": "mlp_column_fp_L17",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "22"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "24",
+  "name": "COMP_seg_24",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "23"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "25",
+  "name": "mlp_row_fp_L18",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "24"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "26",
+  "name": "COMP_seg_26",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "25"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "27",
+  "name": "attention_column_fp_L19",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "26"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "28",
+  "name": "COMP_seg_28",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "27"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "29",
+  "name": "attention_row_fp_L20",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "28"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "30",
+  "name": "COMP_seg_30",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "29"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "31",
+  "name": "mlp_column_fp_L21",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "30"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "32",
+  "name": "COMP_seg_32",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "31"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "33",
+  "name": "mlp_row_fp_L22",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "32"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "34",
+  "name": "COMP_seg_34",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "33"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "35",
+  "name": "attention_column_fp_L23",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "34"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "36",
+  "name": "COMP_seg_36",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "35"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "37",
+  "name": "attention_row_fp_L24",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "36"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "38",
+  "name": "COMP_seg_38",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "37"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "39",
+  "name": "mlp_column_fp_L25",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "38"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "40",
+  "name": "COMP_seg_40",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "39"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "41",
+  "name": "mlp_row_fp_L26",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "40"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "42",
+  "name": "COMP_seg_42",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "41"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "43",
+  "name": "attention_column_fp_L27",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "42"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "44",
+  "name": "COMP_seg_44",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "43"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "45",
+  "name": "attention_row_fp_L28",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "44"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "46",
+  "name": "COMP_seg_46",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "45"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "47",
+  "name": "mlp_column_fp_L29",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "46"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "48",
+  "name": "COMP_seg_48",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "47"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "49",
+  "name": "mlp_row_fp_L30",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "48"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "50",
+  "name": "COMP_seg_50",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "49"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "51",
+  "name": "attention_column_fp_L31",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "50"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "52",
+  "name": "COMP_seg_52",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "51"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "53",
+  "name": "attention_row_fp_L32",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "52"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "54",
+  "name": "COMP_seg_54",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "53"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "55",
+  "name": "mlp_column_fp_L33",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "54"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "56",
+  "name": "COMP_seg_56",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "55"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "57",
+  "name": "mlp_row_fp_L34",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "56"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "58",
+  "name": "COMP_seg_58",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "57"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "59",
+  "name": "attention_column_fp_L35",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "58"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "60",
+  "name": "COMP_seg_60",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "59"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "61",
+  "name": "attention_row_fp_L36",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "60"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "62",
+  "name": "COMP_seg_62",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "61"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "63",
+  "name": "mlp_column_fp_L37",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "62"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "64",
+  "name": "COMP_seg_64",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "63"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "65",
+  "name": "mlp_row_fp_L38",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "64"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "66",
+  "name": "COMP_seg_66",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "65"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "67",
+  "name": "attention_column_fp_L39",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "66"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "68",
+  "name": "COMP_seg_68",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "67"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "69",
+  "name": "attention_row_fp_L40",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "68"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "70",
+  "name": "COMP_seg_70",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "69"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "71",
+  "name": "mlp_column_fp_L41",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "70"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "72",
+  "name": "COMP_seg_72",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "71"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "73",
+  "name": "mlp_row_fp_L42",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "72"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "74",
+  "name": "COMP_seg_74",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "73"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "75",
+  "name": "attention_column_fp_L43",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "74"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "76",
+  "name": "COMP_seg_76",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "75"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "77",
+  "name": "attention_row_fp_L44",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "76"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "78",
+  "name": "COMP_seg_78",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "77"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "79",
+  "name": "mlp_column_fp_L45",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "78"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "80",
+  "name": "COMP_seg_80",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "79"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "81",
+  "name": "mlp_row_fp_L46",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "80"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "82",
+  "name": "COMP_seg_82",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "81"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "83",
+  "name": "attention_column_fp_L47",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "82"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "84",
+  "name": "COMP_seg_84",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "83"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "85",
+  "name": "attention_row_fp_L48",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "84"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "86",
+  "name": "COMP_seg_86",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "85"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "87",
+  "name": "mlp_column_fp_L49",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "86"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "88",
+  "name": "COMP_seg_88",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "87"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "89",
+  "name": "mlp_row_fp_L50",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "88"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "90",
+  "name": "COMP_seg_90",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "89"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "91",
+  "name": "attention_column_fp_L51",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "90"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "92",
+  "name": "COMP_seg_92",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "91"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "93",
+  "name": "attention_row_fp_L52",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "92"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "94",
+  "name": "COMP_seg_94",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "93"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "95",
+  "name": "mlp_column_fp_L53",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "94"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "96",
+  "name": "COMP_seg_96",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "95"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "97",
+  "name": "mlp_row_fp_L54",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "96"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "98",
+  "name": "COMP_seg_98",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "97"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "99",
+  "name": "attention_column_fp_L55",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "98"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "100",
+  "name": "COMP_seg_100",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "99"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "101",
+  "name": "attention_row_fp_L56",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "100"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "102",
+  "name": "COMP_seg_102",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "101"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "103",
+  "name": "mlp_column_fp_L57",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "102"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "104",
+  "name": "COMP_seg_104",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "103"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "105",
+  "name": "mlp_row_fp_L58",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "104"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "106",
+  "name": "COMP_seg_106",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "105"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "107",
+  "name": "attention_column_fp_L59",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "106"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "108",
+  "name": "COMP_seg_108",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "107"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "109",
+  "name": "attention_row_fp_L60",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "108"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "110",
+  "name": "COMP_seg_110",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "109"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "111",
+  "name": "mlp_column_fp_L61",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "110"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "112",
+  "name": "COMP_seg_112",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "111"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "113",
+  "name": "mlp_row_fp_L62",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "112"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "114",
+  "name": "COMP_seg_114",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "113"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "115",
+  "name": "attention_column_fp_L63",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "114"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "116",
+  "name": "COMP_seg_116",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "115"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "117",
+  "name": "attention_row_fp_L64",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "116"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "118",
+  "name": "COMP_seg_118",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "117"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "119",
+  "name": "mlp_column_fp_L65",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "118"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "120",
+  "name": "COMP_seg_120",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "119"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "121",
+  "name": "mlp_row_fp_L66",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "120"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "122",
+  "name": "COMP_seg_122",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "121"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "123",
+  "name": "attention_column_fp_L67",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "122"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "124",
+  "name": "COMP_seg_124",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "123"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "125",
+  "name": "attention_row_fp_L68",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "124"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "126",
+  "name": "COMP_seg_126",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "125"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "127",
+  "name": "mlp_column_fp_L69",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "126"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "128",
+  "name": "COMP_seg_128",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "127"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "129",
+  "name": "mlp_row_fp_L70",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "128"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "130",
+  "name": "COMP_seg_130",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "129"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "131",
+  "name": "attention_column_fp_L71",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "130"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "132",
+  "name": "COMP_seg_132",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "131"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "133",
+  "name": "attention_row_fp_L72",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "132"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "134",
+  "name": "COMP_seg_134",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "133"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "135",
+  "name": "mlp_column_fp_L73",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "134"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "136",
+  "name": "COMP_seg_136",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "135"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "137",
+  "name": "mlp_row_fp_L74",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "136"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "138",
+  "name": "COMP_seg_138",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "137"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "139",
+  "name": "attention_column_fp_L75",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "138"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "140",
+  "name": "COMP_seg_140",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "139"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "141",
+  "name": "attention_row_fp_L76",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "140"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "142",
+  "name": "COMP_seg_142",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "141"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "143",
+  "name": "mlp_column_fp_L77",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "142"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "144",
+  "name": "COMP_seg_144",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "143"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "145",
+  "name": "mlp_row_fp_L78",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "144"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "146",
+  "name": "COMP_seg_146",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "145"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "147",
+  "name": "attention_column_fp_L79",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "146"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "148",
+  "name": "COMP_seg_148",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "147"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "149",
+  "name": "attention_row_fp_L80",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "148"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "150",
+  "name": "COMP_seg_150",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "149"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "151",
+  "name": "mlp_column_fp_L81",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "150"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "152",
+  "name": "COMP_seg_152",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "151"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "153",
+  "name": "mlp_row_fp_L82",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "152"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "154",
+  "name": "COMP_seg_154",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "153"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "155",
+  "name": "attention_column_fp_L83",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "154"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "156",
+  "name": "COMP_seg_156",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "155"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "157",
+  "name": "attention_row_fp_L84",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "156"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "158",
+  "name": "COMP_seg_158",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "157"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "159",
+  "name": "mlp_column_fp_L85",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "158"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "160",
+  "name": "COMP_seg_160",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "159"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "161",
+  "name": "mlp_row_fp_L86",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "160"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "40960"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "162",
+  "name": "COMP_seg_162",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "161"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "163",
+  "name": "final_column_fp_L87",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "162"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "2"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "5120"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "164",
+  "name": "COMP_seg_164",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "163"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "165",
+  "name": "embedding_norm_fp_L88",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "164"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "502570"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "166",
+  "name": "COMP_seg_166",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "165"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "167",
+  "name": "cross_entropy1_fp_L89",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "166"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "168",
+  "name": "COMP_seg_168",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "167"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "169",
+  "name": "cross_entropy2_fp_L90",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "168"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "170",
+  "name": "COMP_seg_170",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "169"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "171",
+  "name": "cross_entropy3_fp_L91",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "170"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "172",
+  "name": "COMP_seg_172",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "171"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "173",
+  "name": "optimizer1_fp_L92",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "172"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "174",
+  "name": "COMP_seg_174",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "173"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "175",
+  "name": "optimizer2_fp_L93",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "174"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "176",
+  "name": "COMP_seg_176",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "175"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "177",
+  "name": "optimizer3_fp_L94",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "176"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "178",
+  "name": "COMP_seg_178",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "177"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "179",
+  "name": "optimizer4_fp_L95",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "178"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4096"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "1"
+    }
+  ]
+}{
+  "id": "180",
+  "name": "COMP_seg_180",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "179"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    }
+  ]
+}{
+  "id": "181",
+  "name": "grad_norm_wg_L3",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "180"
+  ],
+  "attr": [
+    {
+      "name": "is_cpu_op",
+      "boolVal": false
+    },
+    {
+      "name": "comm_type",
+      "int64Val": "7"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "3794720"
+    },
+    {
+      "name": "pg_name",
+      "stringVal": "17"
+    }
+  ]
+}
