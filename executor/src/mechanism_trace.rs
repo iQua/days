@@ -1618,7 +1618,8 @@ pub fn wfq_transitions_csv(
 /// An enqueue names its routed ingress and a departure names its route-selected successor LP.
 /// External departure witnesses come from the Full departure plane. A remote arrival already
 /// pending at the checkpoint can instead carry its initial event key when its departure predates
-/// the observed run.
+/// the observed run. An unmonitored checkpoint queue also declares each resident packet's
+/// flow-derived priority independently of the zero placeholder used on its timed rows.
 pub fn fifo_transitions_csv(
     result: &crate::RunResult,
     image: &SimulationImage,
@@ -1639,7 +1640,7 @@ pub fn fifo_transitions_csv(
             .collect(),
     )?;
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns,ingress_link,next_node,propagation_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns,ingress_link,next_node,propagation_ns,initial_packet_priority\n",
     );
     let links: BTreeMap<_, _> = image.links.iter().map(|link| (link.id, link)).collect();
     // TxReady identifies its egress via the token packet's route. That packet need not be the
@@ -1671,7 +1672,7 @@ pub fn fifo_transitions_csv(
         fifo_links.insert(egress);
         writeln!(
             csv,
-            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{},,,{}",
+            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{},,,{},",
             node.0,
             priorities_list(&paused_priorities(queue)),
             egress.0,
@@ -1682,6 +1683,16 @@ pub fn fifo_transitions_csv(
 
         let mut initial = |kind: &str, payload, departure| -> Result<(), SchedulerTraceError> {
             let (packet, priority) = initial_packet(image, queue, payload).ok_or(invalid)?;
+            let initial_priority = if queue.pfc.is_none() {
+                let flow = image
+                    .flows
+                    .get(packet.flow.0 as usize)
+                    .filter(|flow| flow.id == packet.flow)
+                    .ok_or(invalid)?;
+                Some(u64::from(flow.packet_priority(packet.kind)))
+            } else {
+                None
+            };
             let ingress = if kind == "initial_queued" {
                 Some(
                     crate::validate::packet_incoming_link_at(image, &packet, node)
@@ -1693,13 +1704,14 @@ pub fn fifo_transitions_csv(
             };
             writeln!(
                 csv,
-                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{},,,{},,",
+                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{},,,{},,,{}",
                 node.0,
                 payload.0,
                 packet.flow.0,
                 packet.size_bytes,
                 optional_u64(departure),
-                optional_u64(ingress)
+                optional_u64(ingress),
+                optional_u64(initial_priority)
             )
             .expect("writing to String cannot fail");
             Ok(())
@@ -1791,7 +1803,7 @@ pub fn fifo_transitions_csv(
                         .ok_or(missing)?;
                     writeln!(
                         boundary,
-                        "{event_fields},{kind},{},{},,,{},{},{},{},,,,,{},,{}",
+                        "{event_fields},{kind},{},{},,,{},{},{},{},,,,,{},,{},",
                         record.node.0,
                         record.queue_id,
                         payload.0,
@@ -1819,7 +1831,7 @@ pub fn fifo_transitions_csv(
         };
         writeln!(
             csv,
-            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{},,,{},{},",
+            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{},,,{},{},,",
             key.time_ns,
             key.phase,
             key.origin_node.0,
