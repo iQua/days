@@ -8520,7 +8520,7 @@ fn flow_egress_at(
         .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source))
 }
 
-fn event_egress(image: &SimulationImage, event: &crate::Event) -> Option<LinkId> {
+pub(crate) fn event_egress(image: &SimulationImage, event: &crate::Event) -> Option<LinkId> {
     let packet = packet(image, event.payload)?;
     let flow = flow(image, packet.flow)?;
     flow_egress_at(image, flow, packet.kind, event.target)

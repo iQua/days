@@ -1618,12 +1618,23 @@ pub fn fifo_transitions_csv(
             .collect(),
     )?;
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns\n",
     );
     let rates: BTreeMap<_, _> = image
         .links
         .iter()
         .map(|link| (link.id, link.rate_bps))
+        .collect();
+    // TxReady identifies its egress via the token packet's route. That packet need not be the
+    // first waiting packet when the event fires.
+    let ready_times: BTreeMap<_, _> = image
+        .initial_events
+        .iter()
+        .filter(|event| event.kind == EventKind::TxReady)
+        .filter_map(|event| {
+            let link = crate::validate::event_egress(image, event)?;
+            Some(((event.target, link), event.key.time_ns))
+        })
         .collect();
     let mut configs = BTreeMap::new();
     for (node, queue_id, queue) in image_switch_queues(image) {
@@ -1633,12 +1644,18 @@ pub fn fifo_transitions_csv(
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
         let rate = rates.get(&egress).ok_or(invalid)?;
         let monitor = bit(queue.pfc.is_some());
+        let ready_time = ready_times.get(&(node, egress)).copied();
+        if queue.tx_ready_pending != ready_time.is_some() {
+            return Err(invalid);
+        }
         configs.insert((node, queue_id), (*rate, monitor));
         writeln!(
             csv,
-            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},",
+            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{}",
             node.0,
-            priorities_list(&paused_priorities(queue))
+            priorities_list(&paused_priorities(queue)),
+            egress.0,
+            optional_u64(ready_time)
         )
         .expect("writing to String cannot fail");
 
@@ -1646,7 +1663,7 @@ pub fn fifo_transitions_csv(
             let (packet, priority) = initial_packet(image, queue, payload).ok_or(invalid)?;
             writeln!(
                 csv,
-                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{}",
+                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{},,",
                 node.0,
                 payload.0,
                 packet.flow.0,
@@ -1689,7 +1706,7 @@ pub fn fifo_transitions_csv(
         };
         writeln!(
             csv,
-            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{}",
+            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{},,",
             key.time_ns,
             key.phase,
             key.origin_node.0,
