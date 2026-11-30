@@ -880,12 +880,15 @@ fn retransmission_timeout_is_a_phase_one_fallback_classified_event() {
     let cpu = run_cpu_with_observations(
         &image,
         None,
-        days_executor::CpuConfig::default(),
+        days_executor::CpuConfig {
+            round_records: days_executor::CpuRoundRecords::PerRound,
+            ..days_executor::CpuConfig::default()
+        },
         ObservationMode::Full,
     )
     .expect("CPU should execute the stale timer");
     assert!(
-        cpu.rounds
+        cpu.rounds()
             .iter()
             .flat_map(|round| &round.semantic.lp_work)
             .any(|work| work.fallback_classified_pushes > 0),
@@ -2769,6 +2772,11 @@ fn device_sizing_derives_a_tcp_plan() {
         .collect::<std::collections::BTreeSet<_>>()
         .len()
         * std::mem::size_of::<u64>();
+    // P18 ring writes: a streams plan stages nothing, so `stream_state` no longer holds one channel
+    // id per staging slot. This finished image's derived staging was the seed of two records per
+    // LP.
+    #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+    let p18_staging_id_bytes = 2 * checkpoint.nodes.len() * std::mem::size_of::<u64>();
 
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
@@ -2784,7 +2792,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(metal.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             metal.memory_layout.total_event_arena_bytes(),
-            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes
+            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes
         );
     }
 
@@ -2802,7 +2810,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(cuda.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             cuda.memory_layout.total_event_arena_bytes(),
-            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes
+            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes
         );
     }
 }

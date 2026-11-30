@@ -529,6 +529,20 @@ fn validator_accepts_rapid_pause_resume_in_flight() {
 }
 
 #[test]
+fn causal_mismatch_lists_only_the_first_controllers_actions_in_event_key_order() {
+    let mut image = branched_path_image();
+    // Both controllers disagree with their unasserted monitors. The first controller's
+    // descriptors store PAUSE before RESUME, but their arrival times put RESUME first.
+    add_control_from(&mut image, DOWNSTREAM, 3, 0, true);
+    add_control_from(&mut image, DOWNSTREAM_B, 2, 0, true);
+    add_control_from(&mut image, DOWNSTREAM, 1, 1, false);
+    assert_eq!(
+        validate(&image, Backend::Scalar).unwrap_err().to_string(),
+        "switch node NodeId(1) queue 0 PFC causal pause-state mismatch for controlled link LinkId(1) priority 3 and controller NodeId(2) queue 0: upstream paused=false, controller asserted=false, in-flight actions=[\"resume\", \"pause\"]"
+    );
+}
+
+#[test]
 fn multiple_controller_interleavings_preserve_each_assertion() {
     let mut image = branched_path_image();
     image.stop_time_ns = 5;
@@ -1026,6 +1040,26 @@ fn validator_requires_pfc_state_on_the_controlled_upstream_queue() {
     assert!(
         error.contains("controlled upstream queue") && error.contains("LinkId(1)"),
         "expected an upstream PFC-state diagnostic, got: {error}"
+    );
+}
+
+#[test]
+fn validator_reports_the_first_misallocated_pfc_payload_and_its_actual_origin() {
+    let mut image = path_image();
+    add_control(&mut image, 6, 0, false);
+    add_control(&mut image, 5, 1, false);
+    // Keep event order opposite to packet order. Both payloads encode the sink as their owner,
+    // while the declared control lane originates at the downstream switch.
+    for packet in &mut image.initial_packets[1..] {
+        packet.id.0 += 1;
+    }
+    for event in &mut image.initial_events {
+        event.payload.0 += 1;
+    }
+    let error = validate(&image, Backend::Scalar).expect_err("wrong control payload owners");
+    assert_eq!(
+        error.to_string(),
+        "PFC packet PayloadId(3) is not allocated by its control-lane origin Some(NodeId(2))"
     );
 }
 

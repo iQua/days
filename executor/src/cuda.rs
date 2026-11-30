@@ -1,16 +1,18 @@
 //! Correctness-first production CUDA executor.
 //!
 //! The backend keeps the safe-horizon round loop resident in explicit CUDA device buffers. One
-//! fixed thirteen-kernel attempt DAG is captured as a CUDA Graph and replayed in bounded waves.
-//! Deterministic reductions publish each exact exclusive horizon and compact active LPs; one CUDA
-//! lane owns each active LP transition drain; boundary exchange remains
-//! producer-local followed by deterministic per-channel scatter. The host reads only the control
+//! fixed attempt DAG (at most twelve kernels) is captured as a CUDA Graph and replayed in bounded
+//! waves. Deterministic reductions publish each exact exclusive horizon and compact active LPs; one
+//! CUDA lane owns each active LP transition drain; on the streams path that lane writes each remote
+//! event straight into its consumer's channel ring at a slot fixed by a round-start snapshot, and
+//! the merge publishes the round's records. The host reads only the control
 //! plane at graph-wave boundaries, then explicitly transfers every result plane for normalization.
 //! Integrated devices provision the same bytes in managed allocations; discrete devices retain
 //! explicit device allocations and uploads. No result-affecting atomics are used.
 
 #[cfg(feature = "cuda-test-hooks")]
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -30,11 +32,11 @@ use crate::device_compaction::{
     CompactionEntity, CompactionPlan, CompactionShape, metadata_region,
 };
 use crate::device_event_record::{
-    CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, REMOTE_STAGING_EVENT_WORDS,
-    SERVICE_EVENT_WORDS, StoredEventClass, decode_event_record, stored_event_words,
-    stream_event_class,
+    CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS, StoredEventClass,
+    decode_event_record, stored_event_words, stream_event_class,
 };
 use crate::device_mechanism::RoundKernel;
+use crate::device_plane::ZeroPlane;
 use crate::device_scheduler::{
     QUEUE_META_WORDS, prepare_device_schedulers, restore_device_scheduler,
 };
@@ -44,9 +46,16 @@ use crate::{
     ArrivalDisposition, Backend, CapacityRetryRecord, CapacityWarmStart, DeviceCapacityCaps,
     DeviceCapacityFloors, Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus,
     GeneratorTermination, NodeId, NodeKind, ObservationMode, PacketArrivalObservation,
-    PacketDeparture, PacketDescriptor, PacketKind, PayloadId, RunResult, RunSummary,
+    PacketDeparture, PacketDescriptor, PacketKind, PayloadId, RunImage, RunResult, RunSummary,
     SimulationImage, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpPhase, TcpReceiveRange,
-    TcpTimerState, validate,
+    TcpTimerState,
+};
+
+/// P18 stage 2b: the CUDA partition kind.
+pub(crate) mod partitioned;
+#[cfg(feature = "cuda-test-hooks")]
+pub use partitioned::hooks::{
+    imported_channels_on_device_for_testing, pack_frame_on_device_for_testing,
 };
 
 const LANES: usize = 1_024;
@@ -79,11 +88,12 @@ use crate::tcp_ledger_ring::{
 /// One failed device attempt, carrying the retry-sizing evidence the failure produced.
 ///
 /// A TCP segment-ledger capacity fault attaches the per-flow occupancy high-water vector read back
-/// from the same plane the fault aborted on. Every other failure carries `None`, so the retry loop
-/// falls back to the first-offender growth it always used.
-struct AttemptFailure {
+/// from the same plane the fault aborted on. Channel faults observed by other LPs can share the retry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AttemptFailure {
     error: CudaError,
     ledger_high_water: Option<Vec<u32>>,
+    pub(crate) channel_faults: crate::device_capacity::ChannelFaults,
 }
 
 impl From<CudaError> for AttemptFailure {
@@ -91,11 +101,12 @@ impl From<CudaError> for AttemptFailure {
         Self {
             error,
             ledger_high_water: None,
+            channel_faults: Default::default(),
         }
     }
 }
 const DEFAULT_TRANSITIONS_PER_DISPATCH: usize = 4_096;
-const DEFAULT_ROUND_THREADS_PER_BLOCK: usize = 256;
+const ROUND_LPS_PER_WARP: usize = include!("cuda_round_lps_per_warp.inc");
 const DEFAULT_ATTEMPTS_PER_GRAPH_WAVE: usize = 64;
 const MAX_ATTEMPTS_PER_GRAPH_WAVE: usize = 16_384;
 const NONE: u64 = u64::MAX;
@@ -218,17 +229,80 @@ fn managed_memory_reserve(total: usize) -> usize {
 ///
 /// Neither limit can see memory that other processes allocate after the check, so a plan under it
 /// can still run out of memory when the host is shared.
+///
+/// P18 c6: on a managed device the host's heap shares the same memory, so the managed limit is
+/// also reduced by `host_bytes`, the heap the run holds beside its plan ([`run_host_bytes`]). A
+/// plan the device alone could hold but the device and the host together could not is refused
+/// before allocation, instead of the kernel OOM-killing the process during upload or readback.
 fn plan_memory_limit(
     provisioning: CudaProvisioning,
     free: usize,
     total: usize,
     configured: Option<usize>,
+    host_bytes: usize,
 ) -> usize {
     let device = match provisioning {
         CudaProvisioning::Device => free,
-        CudaProvisioning::Managed => total.saturating_sub(managed_memory_reserve(total)),
+        CudaProvisioning::Managed => total
+            .saturating_sub(managed_memory_reserve(total))
+            .saturating_sub(host_bytes),
     };
     configured.map_or(device, |configured| configured.min(device))
+}
+
+/// The host heap a device run holds beside its plan's device bytes (P18 c6): the image, plus the
+/// larger of the plan's host planes (alive until they are uploaded) and, when readback clones
+/// them (a borrowed image; P18 c5 moves a validated image's), a copy of the image's host and
+/// switch states. A deterministic lower bound: table lengths times element sizes, so whether a
+/// plan is admitted depends on the image and the plan, not on allocator state.
+fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clones: bool) -> usize {
+    use std::mem::size_of;
+    let states = image
+        .host_states
+        .iter()
+        .map(|state| {
+            size_of::<crate::HostState>()
+                + state.queue.len() * size_of::<PayloadId>()
+                + state.generators.len() * size_of::<crate::FlowGeneratorState>()
+                + state.stages.len() * size_of::<Option<crate::CollectiveStage>>()
+                + state.tcp_receivers.len() * size_of::<crate::TcpReceiverState>()
+                + state.dcqcn_receivers.len() * size_of::<crate::DcqcnReceiverState>()
+                + state
+                    .roce_receivers
+                    .as_ref()
+                    .map_or(0, |receivers| receivers.len())
+                    * size_of::<crate::RoceReceiverState>()
+        })
+        .chain(image.switch_states.iter().map(|state| {
+            size_of::<crate::SwitchState>()
+                + state
+                    .queues
+                    .iter()
+                    .map(|queue| {
+                        size_of::<crate::SwitchQueueState>()
+                            + queue.queue.len() * size_of::<PayloadId>()
+                    })
+                    .sum::<usize>()
+        }))
+        .fold(0_usize, usize::saturating_add);
+    let rest = image.nodes.len() * size_of::<crate::NodeDescriptor>()
+        + image
+            .flows
+            .iter()
+            .map(|flow| {
+                size_of::<crate::FlowDescriptor>()
+                    + (flow.route.len() + flow.reverse_route.len()) * size_of::<crate::LinkId>()
+            })
+            .fold(0_usize, usize::saturating_add)
+        + image.initial_packets.len() * size_of::<PacketDescriptor>()
+        + image.links.len() * size_of::<crate::LinkDescriptor>()
+        + image.channels.len() * size_of::<crate::RemoteChannel>()
+        + image.initial_events.len() * size_of::<Event>()
+        + image.stage_joins.len() * size_of::<crate::FlowId>();
+    let readback_copy = if readback_clones { states } else { 0 };
+    states
+        .saturating_add(rest)
+        .saturating_add(plan_host_bytes.max(readback_copy))
 }
 
 #[cfg(feature = "cuda-test-hooks")]
@@ -730,7 +804,7 @@ fn decode_summary_rows(words: &[u64], node_count: usize) -> RunSummary {
 }
 
 /// Production CUDA execution failure. No partial [`RunResult`] is returned.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CudaError {
     Validation(String),
     Unavailable(String),
@@ -880,7 +954,10 @@ impl Error for CudaError {
 }
 
 impl CudaError {
-    fn with_retry_trace(self, capacity_retry_trace: &[CapacityRetryRecord<CudaArena>]) -> Self {
+    pub(crate) fn with_retry_trace(
+        self,
+        capacity_retry_trace: &[CapacityRetryRecord<CudaArena>],
+    ) -> Self {
         if capacity_retry_trace.is_empty() {
             self
         } else {
@@ -908,12 +985,12 @@ pub struct CudaConfig {
     #[doc(hidden)]
     pub capacity_floors: DeviceCapacityFloors,
     /// Maximum number of all-or-nothing replacement attempts after capacity faults. Zero selects
-    /// strict single-shot execution. The deterministic first-writer latch reports one entity per
-    /// failed attempt, so this also bounds how many targeted stream growths can be learned.
+    /// strict single-shot execution. Each retry grows the selected arena and the channel
+    /// overflows observed by that attempt, subject to the bounded fault list.
     pub max_capacity_retries: usize,
     pub max_fel_events_per_lp: Option<usize>,
-    /// Optional exact starting capacity for every incoming-channel stream. Targeted retries may
-    /// raise one stream without changing the others.
+    /// Optional exact starting capacity for every incoming-channel stream. Retries raise the
+    /// floors of the streams that overflow.
     pub max_channel_events_per_stream: Option<usize>,
     pub max_queue_packets_per_lp: Option<usize>,
     pub max_outbox_events: Option<usize>,
@@ -956,7 +1033,7 @@ impl Default for CudaConfig {
             max_outbox_events: None,
             max_observations: None,
             max_transitions_per_lp_per_round: DEFAULT_TRANSITIONS_PER_DISPATCH,
-            round_threads_per_block: DEFAULT_ROUND_THREADS_PER_BLOCK,
+            round_threads_per_block: crate::device_sizing::DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK,
             attempts_per_graph_wave: DEFAULT_ATTEMPTS_PER_GRAPH_WAVE,
             max_rounds: None,
             max_device_bytes: None,
@@ -1099,14 +1176,14 @@ impl CudaMemoryLayout {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CudaRun {
     pub result: RunResult,
-    /// Capacity faults from discarded attempts, in deterministic retry order.
+    /// The selected capacity fault from each discarded attempt, in deterministic retry order.
     pub capacity_retry_trace: Vec<CapacityRetryRecord<CudaArena>>,
     /// The capacity this run converged on, replayable as a later run's starting capacity.
     ///
     /// T20l fix 3: handing this back to
     /// [`CudaExecutor::run_with_observations_warm_started`] makes the same image plan right on its
     /// first attempt. It is a sizing hint for host planning, derived output of this run's own
-    /// retry chain, and unrelated to any compiled-image or pipeline cache.
+    /// retry chain and observed channel occupancy.
     pub capacity_warm_start: CapacityWarmStart,
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -1165,8 +1242,8 @@ pub struct CudaInitializationTimings {
 /// CUDA execution is serialized per device: one run executes on a device at a time, and
 /// concurrent callers of that device queue until execution and explicit readback complete. Runs on
 /// different devices proceed independently. Executor construction may proceed concurrently.
-pub fn run_cuda(
-    image: &SimulationImage,
+pub fn run_cuda<'image>(
+    image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
     config: CudaConfig,
 ) -> Result<CudaRun, CudaError> {
@@ -1179,8 +1256,8 @@ pub fn run_cuda(
 }
 
 /// Runs the production CUDA executor with explicit observation retention.
-pub fn run_cuda_with_observations(
-    image: &SimulationImage,
+pub fn run_cuda_with_observations<'image>(
+    image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
     config: CudaConfig,
     observation_mode: ObservationMode,
@@ -1276,11 +1353,15 @@ impl CudaExecutor {
             .direct
             .hold_round_module(build)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
-        let module = &held.module._module;
+        let module = &held.module.handle;
         KERNEL_NAMES
             .iter()
             .copied()
-            .chain([MECHANISMS_ROUND_KERNEL_NAME, COMPACT_KERNEL_NAME])
+            .chain([
+                MECHANISMS_ROUND_KERNEL_NAME,
+                COMPACT_KERNEL_NAME,
+                TRACKED_MERGE_KERNEL_NAME,
+            ])
             .filter(|name| module.load_function(name).is_ok())
             .collect()
     }
@@ -1318,7 +1399,7 @@ impl CudaExecutor {
                 &own.functions[index]
             }
         });
-        launch_record(&[own, &other], &functions, true)
+        launch_record(&[own, &other], &functions, true, true)
     }
 
     /// Runs only O1.4's reset/count and stable-write dispatches over a synthetic FEL-root cache.
@@ -1452,9 +1533,9 @@ impl CudaExecutor {
         Ok((active as u64, worklist[..active].to_vec()))
     }
 
-    pub fn run(
+    pub fn run<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: CudaConfig,
     ) -> Result<CudaRun, CudaError> {
@@ -1468,9 +1549,9 @@ impl CudaExecutor {
 
     /// Executes and reads back under the run device's execution guard, which the run takes with
     /// its round module when it starts, before its first plan, and holds until it ends.
-    pub fn run_with_observations(
+    pub fn run_with_observations<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: CudaConfig,
         observation_mode: ObservationMode,
@@ -1496,9 +1577,9 @@ impl CudaExecutor {
     /// semantics (the T20g invariant), so a warm start moves a run between "refuses once, then
     /// runs" and "runs immediately" and never between two answers. See [`CapacityWarmStart`] for
     /// the argument in full.
-    pub fn run_with_observations_warm_started(
+    pub fn run_with_observations_warm_started<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: CudaConfig,
         observation_mode: ObservationMode,
@@ -1509,7 +1590,13 @@ impl CudaExecutor {
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
-        validate(image, Backend::Cuda).map_err(|error| CudaError::Validation(error.to_string()))?;
+        // P18 c4: an image validated for this backend at compile is not validated again.
+        let mut run_image = image.into();
+        run_image
+            .validate_for(Backend::Cuda)
+            .map_err(|error| CudaError::Validation(error.to_string()))?;
+        crate::phase_marks::mark("validated", 0);
+        let image = run_image.image();
         validate_config(config)?;
         let direct = self.direct_for(config.device_index)?;
         let round_kernel = selected_round_kernel(image, config);
@@ -1541,6 +1628,7 @@ impl CudaExecutor {
         let held = direct.hold_round_module(round_kernel)?;
         loop {
             let attempt = (|| {
+                let image = run_image.image();
                 let plan = CudaPlan::new_with_entity_capacity_floors(
                     image,
                     exclusive_horizon_ns,
@@ -1550,6 +1638,7 @@ impl CudaExecutor {
                     &mut tcp_capacity_floors,
                 )?;
                 record_run_step("planned");
+                crate::phase_marks::mark("planned", 0);
                 // The plain kernel has no device-side stop: the host refuses it, before upload, on
                 // any plan holding state a mechanism transition would act on. The module is
                 // already loaded; on a refusal it is unloaded when the run returns, before any
@@ -1560,7 +1649,14 @@ impl CudaExecutor {
                 // P16 D2: refuse, before allocating, a plan the device cannot hold. The previous
                 // attempt's buffers were dropped with its closure; `device_memory_limit`
                 // synchronizes so their memory counts as free.
-                let limit_bytes = direct.device_memory_limit(attempt_config.max_device_bytes)?;
+                let limit_bytes = direct.device_memory_limit(
+                    attempt_config.max_device_bytes,
+                    run_host_bytes(
+                        image,
+                        plan.host_bytes(),
+                        matches!(run_image, RunImage::Borrowed(_)),
+                    ),
+                )?;
                 let planned_bytes = plan.device_bytes();
                 if planned_bytes > limit_bytes {
                     return Err(CudaError::DeviceMemoryExceeded {
@@ -1573,11 +1669,20 @@ impl CudaExecutor {
                 // before any buffer or graph, and no other run's module is in the context.
                 let buffers = CudaBuffers::new(&direct.stream, plan, direct.provisioning)?;
                 record_run_step("buffers_allocated");
+                crate::phase_marks::mark("uploaded", planned_bytes);
                 let timing = direct.run(&buffers, attempt_config, &held.module)?;
+                crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "cuda-test-hooks")]
                 panic_after_execution_if_requested();
-                let mut run =
-                    buffers.finish(&direct, &held.module, image, observation_mode, timing)?;
+                let mut run = buffers.finish(
+                    &direct,
+                    &held.module,
+                    &mut run_image,
+                    observation_mode,
+                    timing,
+                    &channel_capacity_floors,
+                )?;
+                crate::phase_marks::mark("read_back", planned_bytes);
                 run.module_load_ns = held.load_ns;
                 Ok(run)
             })();
@@ -1586,127 +1691,155 @@ impl CudaExecutor {
                     run.capacity_retry_trace = retry_trace;
                     run.capacity_warm_start = CapacityWarmStart {
                         floors: converged_capacity_floors(&attempt_config),
-                        channel_events_by_stream: channel_capacity_floors.converged_capacities(),
                         tcp_receiver_ranges_by_base: tcp_capacity_floors
                             .converged_receiver_ranges(),
                         tcp_ledger_segments_by_flow: tcp_capacity_floors
                             .converged_ledger_segments(),
+                        ..run.capacity_warm_start
                     };
                     return Ok(run);
                 }
                 Err(failure) => {
-                    let AttemptFailure {
-                        error,
-                        ledger_high_water,
-                    } = failure;
-                    let (arena, node, flow, stream, capacity, demand) = match error {
-                        CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        } => (arena, node, flow, stream, capacity, demand),
-                        error => return Err(error.with_retry_trace(&retry_trace)),
+                    let mut state = RetryState {
+                        config: &mut attempt_config,
+                        channel_floors: &mut channel_capacity_floors,
+                        tcp_floors: &mut tcp_capacity_floors,
+                        trace: &mut retry_trace,
+                        budget: retry_budget,
                     };
-                    if retry_trace.len() == retry_budget {
-                        return Err(CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        }
-                        .with_retry_trace(&retry_trace));
-                    }
-                    let grown_capacity = match arena {
-                        CudaArena::TcpReceiverRanges => {
-                            crate::device_capacity::grown_capacity_with_slack(
-                                capacity,
-                                demand,
-                                crate::device_capacity::TCP_RECEIVER_RETRY_SLACK,
-                            )
-                        }
-                        CudaArena::TcpSegmentLedger => {
-                            crate::device_capacity::grown_ledger_capacity(
-                                capacity,
-                                demand,
-                                crate::device_capacity::observed_ledger_high_water(
-                                    ledger_high_water.as_deref(),
-                                    flow,
-                                ),
-                            )
-                        }
-                        _ => crate::device_capacity::grown_capacity(capacity, demand),
-                    };
-                    if grown_capacity <= capacity {
-                        return Err(CudaError::CapacityExceeded {
-                            arena,
-                            node,
-                            flow,
-                            stream,
-                            capacity,
-                            demand,
-                        }
-                        .with_retry_trace(&retry_trace));
-                    }
-                    let entity_floor_raised = match (arena, flow, stream) {
-                        (CudaArena::ChannelInbox, None, Some(stream)) => {
-                            channel_capacity_floors.raise(stream, capacity, grown_capacity)
-                        }
-                        (CudaArena::ChannelInbox, _, None) => {
-                            return Err(CudaError::Validation(
-                                "channel capacity fault omitted its stream identity".into(),
-                            )
-                            .with_retry_trace(&retry_trace));
-                        }
-                        (CudaArena::TcpReceiverRanges, Some(flow), None) => {
-                            tcp_capacity_floors.raise_receiver(flow, capacity, grown_capacity)
-                        }
-                        (CudaArena::TcpSegmentLedger, Some(flow), None) => {
-                            // The faulting flow's own floor first, so its base/floor equality
-                            // check still sees the capacity the attempt actually planned; then
-                            // the vector, which sizes every other flow in the same replan.
-                            let raised =
-                                tcp_capacity_floors.raise_ledger(flow, capacity, grown_capacity);
-                            if let (true, Some(high_water)) = (raised, ledger_high_water.as_deref())
-                            {
-                                tcp_capacity_floors.raise_ledger_from_occupancy(high_water);
-                            }
-                            raised
-                        }
-                        (CudaArena::TcpReceiverRanges | CudaArena::TcpSegmentLedger, None, _) => {
-                            return Err(CudaError::Validation(
-                                "TCP capacity fault omitted its flow identity".into(),
-                            )
-                            .with_retry_trace(&retry_trace));
-                        }
-                        _ => {
-                            attempt_config.raise_capacity(arena, capacity, grown_capacity);
-                            true
-                        }
-                    };
-                    if !entity_floor_raised {
-                        return Err(CudaError::Validation(
-                            "capacity fault did not match its immutable planned entity".into(),
-                        )
-                        .with_retry_trace(&retry_trace));
-                    }
-                    retry_trace.push(CapacityRetryRecord {
-                        retry: retry_trace.len() + 1,
-                        arena,
-                        node,
-                        flow,
-                        stream,
-                        capacity,
-                        demand,
-                        grown_capacity,
-                    });
+                    state.apply(failure)?;
                 }
             }
         }
+    }
+}
+
+/// The capacity-retry state of a run: the floors the next attempt plans with and the trace of
+/// discarded attempts (P18 stage 2b: shared by a run's single device and by every device partition
+/// of a partitioned run, whose floors are keyed by global ids).
+pub(crate) struct RetryState<'state> {
+    pub(crate) config: &'state mut CudaConfig,
+    pub(crate) channel_floors: &'state mut crate::device_capacity::ChannelCapacityFloors,
+    pub(crate) tcp_floors: &'state mut crate::device_capacity::TcpCapacityFloors,
+    pub(crate) trace: &'state mut Vec<CapacityRetryRecord<CudaArena>>,
+    pub(crate) budget: usize,
+}
+
+impl RetryState<'_> {
+    /// Raises the selected floor and the other observed channel floors for one replacement attempt.
+    pub(crate) fn apply(&mut self, failure: AttemptFailure) -> Result<(), CudaError> {
+        let AttemptFailure {
+            error,
+            ledger_high_water,
+            channel_faults,
+        } = failure;
+        let retry_trace = &mut *self.trace;
+        let retry_budget = self.budget;
+        let (arena, node, flow, stream, capacity, demand) = match error {
+            CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            } => (arena, node, flow, stream, capacity, demand),
+            error => return Err(error.with_retry_trace(retry_trace)),
+        };
+        if retry_trace.len() == retry_budget {
+            return Err(CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            }
+            .with_retry_trace(retry_trace));
+        }
+        let grown_capacity = match arena {
+            CudaArena::TcpReceiverRanges => crate::device_capacity::grown_capacity_with_slack(
+                capacity,
+                demand,
+                crate::device_capacity::TCP_RECEIVER_RETRY_SLACK,
+            ),
+            CudaArena::TcpSegmentLedger => crate::device_capacity::grown_ledger_capacity(
+                capacity,
+                demand,
+                crate::device_capacity::observed_ledger_high_water(
+                    ledger_high_water.as_deref(),
+                    flow,
+                ),
+            ),
+            CudaArena::ChannelInbox => crate::device_capacity::grown_capacity(
+                capacity,
+                stream.map_or(demand, |stream| channel_faults.demand(stream, demand)),
+            ),
+            _ => crate::device_capacity::grown_capacity(capacity, demand),
+        };
+        if grown_capacity <= capacity {
+            return Err(CudaError::CapacityExceeded {
+                arena,
+                node,
+                flow,
+                stream,
+                capacity,
+                demand,
+            }
+            .with_retry_trace(retry_trace));
+        }
+        let entity_floor_raised = match (arena, flow, stream) {
+            (CudaArena::ChannelInbox, None, Some(stream)) => {
+                self.channel_floors.raise(stream, capacity, grown_capacity)
+            }
+            (CudaArena::ChannelInbox, _, None) => {
+                return Err(CudaError::Validation(
+                    "channel capacity fault omitted its stream identity".into(),
+                )
+                .with_retry_trace(retry_trace));
+            }
+            (CudaArena::TcpReceiverRanges, Some(flow), None) => {
+                self.tcp_floors
+                    .raise_receiver(flow, capacity, grown_capacity)
+            }
+            (CudaArena::TcpSegmentLedger, Some(flow), None) => {
+                // The faulting flow's own floor first, so its base/floor equality check still
+                // sees the capacity the attempt actually planned; then the vector, which sizes
+                // every other flow in the same replan.
+                let raised = self.tcp_floors.raise_ledger(flow, capacity, grown_capacity);
+                if let (true, Some(high_water)) = (raised, ledger_high_water.as_deref()) {
+                    self.tcp_floors.raise_ledger_from_occupancy(high_water);
+                }
+                raised
+            }
+            (CudaArena::TcpReceiverRanges | CudaArena::TcpSegmentLedger, None, _) => {
+                return Err(CudaError::Validation(
+                    "TCP capacity fault omitted its flow identity".into(),
+                )
+                .with_retry_trace(retry_trace));
+            }
+            _ => {
+                self.config.raise_capacity(arena, capacity, grown_capacity);
+                true
+            }
+        };
+        if !entity_floor_raised || !channel_faults.raise_others(self.channel_floors, stream) {
+            return Err(CudaError::Validation(
+                "capacity fault did not match its immutable planned entity".into(),
+            )
+            .with_retry_trace(retry_trace));
+        }
+        retry_trace.push(CapacityRetryRecord {
+            retry: retry_trace.len() + 1,
+            arena,
+            node,
+            flow,
+            stream,
+            capacity,
+            demand,
+            grown_capacity,
+        });
+        Ok(())
     }
 }
 
@@ -1719,7 +1852,8 @@ pub fn assert_cuda_planner_bit_equal_for_testing(
     config: CudaConfig,
     observation_mode: ObservationMode,
 ) -> Result<(), CudaError> {
-    validate(image, Backend::Cuda).map_err(|error| CudaError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     let (packet_counts, feedback_counts) = flow_packet_counts(image)?;
     let data_counts = packet_counts
@@ -1772,7 +1906,8 @@ pub fn mechanism_plane_words_cuda_for_testing(
     image: &SimulationImage,
     config: CudaConfig,
 ) -> Result<crate::MechanismPlaneWords, CudaError> {
-    validate(image, Backend::Cuda).map_err(|error| CudaError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = CudaPlan::new(image, None, config, ObservationMode::Summary)?;
     let pfc_offset = plan.params[PARAM_PFC_OFFSET];
@@ -1819,7 +1954,8 @@ pub fn pfc_state_scans_cuda_plan_for_testing(
     image: &SimulationImage,
     config: CudaConfig,
 ) -> Result<usize, CudaError> {
-    validate(image, Backend::Cuda).map_err(|error| CudaError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     crate::device_pfc::take_pfc_state_scans_for_testing();
     CudaPlan::new(image, None, config, ObservationMode::Summary)?;
@@ -1835,7 +1971,8 @@ pub fn size_cuda_plan_for_testing(
     config: CudaConfig,
     observation_mode: ObservationMode,
 ) -> Result<crate::DeviceSizingReport, CudaError> {
-    validate(image, Backend::Cuda).map_err(|error| CudaError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?;
     let words = plan.plane_words();
@@ -1855,6 +1992,177 @@ pub fn size_cuda_plan_for_testing(
         plan.channel_stream_capacity_distribution,
     )
     .map_err(|error| CudaError::Validation(error.to_string()))
+}
+
+/// P18 stage 2b: one plan's arena capacities and seeded records, per LP and per stream (tests
+/// only). `partition` names the partition of `map` whose plan is read; `None` reads the whole
+/// image's plan.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CudaPartitionPlanReport {
+    pub fel_capacity: Vec<u64>,
+    /// Records seeded into each LP's FEL (the image's initial events).
+    pub fel_seeded: Vec<u64>,
+    pub queue_capacity: Vec<u64>,
+    /// Packets seeded into each LP's queue, and whether its in-service record was seeded.
+    pub queue_seeded: Vec<u64>,
+    pub in_service_seeded: Vec<bool>,
+    pub observation_capacity: Vec<u64>,
+    /// Per stream id: the channels, then one service stream per LP, then one generator stream per
+    /// flow.
+    pub stream_capacity: Vec<u64>,
+    pub service_stream_base: usize,
+    pub generator_stream_base: usize,
+    /// The streams each LP owns (its stream list's length).
+    pub lp_streams: Vec<u64>,
+    /// The outbound channel entries of each LP.
+    pub outbound_channels: Vec<u64>,
+    /// Rows in the physical stream metadata prefix.
+    pub physical_stream_count: usize,
+    /// Admission including the partition's exchange storage and control words.
+    pub planned_bytes: usize,
+    /// Plane bytes before adding the partition exchange.
+    pub device_bytes: usize,
+    /// Physical plane contents in ABI order: node state, generators, flows, routes and links.
+    pub replicated: [Vec<u64>; 5],
+    pub tcp_state: Vec<u64>,
+    /// Where the per-flow TCP ledger metadata starts in `tcp_state`, and its words per flow.
+    pub ledger_meta_offset: usize,
+    pub ledger_meta_words: usize,
+}
+
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn cuda_partition_plan_report_for_testing(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+    partition: Option<(&crate::partition::PartitionMap, usize)>,
+) -> Result<CudaPartitionPlanReport, CudaError> {
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    validate_config(config)?;
+    let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+    let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+    let mut plan = match partition {
+        None => CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?,
+        Some((map, partition)) => CudaPlan::new_partitioned(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            &mut channel_floors,
+            &mut tcp_floors,
+            PlanOwnership::new(map, partition),
+        )?,
+    };
+    let device_bytes = plan.device_bytes();
+    let planned_bytes = match partition {
+        Some((map, me)) if map.partitions() > 1 => {
+            partitioned::prepare_exchange(image, map, me, &mut plan)?.2
+        }
+        _ => device_bytes,
+    };
+    let nodes = image.nodes.len();
+    let layout = plan.stream_layout;
+    let flow_rows = FlowRows::from_params(&plan.params);
+    // This hook reports capacities by logical stream ID, including zero for an absent flow.
+    let stream_capacity = (0..layout.generator_stream_base)
+        .map(|stream| plan.stream_state[stream * ARENA_META_WORDS + 1])
+        .chain(
+            (0..if config.streams_enabled {
+                image.flows.len()
+            } else {
+                0
+            })
+                .map(|flow| {
+                    flow_rows.source(flow).map_or(0, |row| {
+                        plan.stream_state
+                            [(layout.generator_stream_base + row) * ARENA_META_WORDS + 1]
+                    })
+                }),
+        )
+        .collect();
+    let in_service_seeded = (0..nodes)
+        .map(|lp| {
+            plan.in_service[lp * EVENT_WORDS..(lp + 1) * EVENT_WORDS]
+                .iter()
+                .any(|word| *word != 0)
+        })
+        .collect();
+    Ok(CudaPartitionPlanReport {
+        fel_capacity: (0..nodes)
+            .map(|lp| plan.fel_meta[lp * ARENA_META_WORDS + 1])
+            .collect(),
+        fel_seeded: (0..nodes)
+            .map(|lp| plan.fel_meta[lp * ARENA_META_WORDS + 3])
+            .collect(),
+        queue_capacity: (0..nodes)
+            .map(|lp| plan.queue_meta[lp * QUEUE_META_WORDS + 1])
+            .collect(),
+        queue_seeded: (0..nodes)
+            .map(|lp| plan.queue_meta[lp * QUEUE_META_WORDS + 3])
+            .collect(),
+        in_service_seeded,
+        observation_capacity: (0..nodes)
+            .map(|lp| plan.observation_meta[lp * OBSERVATION_META_WORDS + 1])
+            .collect(),
+        stream_capacity,
+        service_stream_base: layout.service_stream_base,
+        generator_stream_base: layout.generator_stream_base,
+        lp_streams: (0..nodes)
+            .map(|lp| {
+                plan.stream_state[layout.lp_stream_meta_offset + lp * LP_STREAM_META_WORDS + 1]
+            })
+            .collect(),
+        outbound_channels: (0..nodes)
+            .map(|lp| plan.stream_state[layout.outbound_meta_offset + lp * OUTBOUND_META_WORDS + 1])
+            .collect(),
+        physical_stream_count: layout.stream_count,
+        planned_bytes,
+        device_bytes,
+        replicated: [
+            plan.node_state,
+            plan.generators,
+            plan.flows,
+            plan.routes,
+            plan.links,
+        ],
+        tcp_state: plan.tcp_state,
+        ledger_meta_offset: plan.params[PARAM_LEDGER_META_OFFSET] as usize,
+        ledger_meta_words: TCP_LEDGER_META_WORDS,
+    })
+}
+
+/// P18 stage 2b: whether the plan of the one partition of a single-partition map is the whole
+/// image's plan, word for word (tests only): ownership of every LP changes nothing.
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub fn cuda_single_partition_plan_is_whole_for_testing(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CudaConfig,
+    observation_mode: ObservationMode,
+) -> Result<bool, CudaError> {
+    crate::validate(image, Backend::Cuda)
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    validate_config(config)?;
+    let whole = CudaPlan::new(image, exclusive_horizon_ns, config, observation_mode)?;
+    let map = crate::partition::PartitionMap::single(image.nodes.len());
+    let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+    let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+    let single = CudaPlan::new_partitioned(
+        image,
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        &mut channel_floors,
+        &mut tcp_floors,
+        PlanOwnership::new(&map, 0),
+    )?;
+    Ok(single == whole)
 }
 
 fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
@@ -1962,6 +2270,28 @@ impl CudaPlan {
             })
     }
 
+    /// Bytes of the plan's planes held on the host until upload: every plane but the all-zero
+    /// ones, which the device allocates itself (P18 c2a).
+    fn host_bytes(&self) -> usize {
+        let zero = [
+            self.outbox,
+            self.worklist,
+            self.summary,
+            self.observed,
+            self.departures,
+            self.arrivals,
+            self.lp_state,
+            self.remote_staging,
+            self.merge_cursors,
+            self.stream_records,
+        ]
+        .into_iter()
+        .fold(0_usize, |total, plane| {
+            total.saturating_add(plane.len().saturating_mul(std::mem::size_of::<u64>()))
+        });
+        self.device_bytes().saturating_sub(zero)
+    }
+
     /// Refuses the plain round kernel on this plan, before it is uploaded, if the plan holds any
     /// state a `MECHANISMS`-guarded kernel branch would act on
     /// ([`crate::device_mechanism::plain_round_kernel_refusal`]).
@@ -1983,7 +2313,9 @@ impl CudaPlan {
             queue_records: &self.queue_records,
             in_service: &self.in_service,
             stream_state: &self.stream_state,
-            stream_records: &self.stream_records,
+            // P18 c2a: the stream rings are all zero at upload and every stream's count is 0, so
+            // the check reads no record; a count it would read fails closed as a malformed plan.
+            stream_records: &[],
             stream_count: self.stream_layout.stream_count,
             service_stream_base: self.stream_layout.service_stream_base,
             generator_stream_base: self.stream_layout.generator_stream_base,
@@ -2019,21 +2351,21 @@ struct CudaPlan {
     queue_meta: Vec<u64>,
     queue_records: Vec<u64>,
     in_service: Vec<u64>,
-    outbox: Vec<u64>,
-    worklist: Vec<u64>,
-    summary: Vec<u64>,
-    observed: Vec<u64>,
-    departures: Vec<u64>,
-    arrivals: Vec<u64>,
-    lp_state: Vec<u64>,
+    outbox: ZeroPlane,
+    worklist: ZeroPlane,
+    summary: ZeroPlane,
+    observed: ZeroPlane,
+    departures: ZeroPlane,
+    arrivals: ZeroPlane,
+    lp_state: ZeroPlane,
     remote_meta: Vec<u64>,
-    remote_staging: Vec<u64>,
+    remote_staging: ZeroPlane,
     observation_meta: Vec<u64>,
     inbound_meta: Vec<u64>,
     inbound_producers: Vec<u64>,
-    merge_cursors: Vec<u64>,
+    merge_cursors: ZeroPlane,
     stream_state: Vec<u64>,
-    stream_records: Vec<u64>,
+    stream_records: ZeroPlane,
     scheduler_state: Vec<u64>,
     tcp_state: Vec<u64>,
     stream_layout: StreamLayout,
@@ -2057,13 +2389,118 @@ struct StreamLayout {
     outbound_entries_offset: usize,
     channel_batch_offset: usize,
     staging_channel_offset: usize,
-    channel_target_offset: usize,
+    channel_high_water_offset: usize,
     round_scratch_offset: usize,
+}
+
+/// P18 stage 2b (ruling R1(a)): the LPs one partition's plan owns.
+///
+/// LP, packet and stream identifiers stay global. Source- and destination-owned tables use
+/// compact rows; routing descriptors, stage dependencies and PFC class words stay replicated.
+/// A cut channel has both its consumer's ring and its producer's shadow ring.
+#[derive(Clone, Copy)]
+pub(crate) struct PlanOwnership<'map> {
+    map: &'map crate::partition::PartitionMap,
+    partition: usize,
+}
+
+impl<'map> PlanOwnership<'map> {
+    pub(crate) fn new(map: &'map crate::partition::PartitionMap, partition: usize) -> Self {
+        Self { map, partition }
+    }
+
+    fn owns(self, slot: usize) -> bool {
+        self.map.owner(slot) == self.partition
+    }
+}
+
+/// Whether a plan built with `ownership` owns LP `slot`: every LP without one.
+fn plan_owns(ownership: Option<PlanOwnership<'_>>, slot: usize) -> bool {
+    ownership.is_none_or(|ownership| ownership.owns(slot))
+}
+
+/// The first 34 words are the original parameters. Test hooks use words 34 and 35.
+const PARAM_FLOW_COUNTS: usize = 36;
+const PARAM_FLOW_BLOCKS: usize = PARAM_FLOW_COUNTS + 2;
+
+/// In a partition each group of 64 flows has a source mask and prefix count, followed by
+/// a target mask and prefix count. Present rows keep global flow order within each table.
+#[derive(Clone, Copy)]
+struct FlowRows<'a> {
+    flow_count: usize,
+    directory: &'a [u64],
+}
+
+impl<'a> FlowRows<'a> {
+    fn from_params(params: &'a [u64]) -> Self {
+        Self {
+            flow_count: params[1] as usize,
+            directory: params.get(PARAM_FLOW_COUNTS..).unwrap_or_default(),
+        }
+    }
+
+    fn is_partitioned(self) -> bool {
+        !self.directory.is_empty()
+    }
+
+    fn source_count(self) -> usize {
+        self.directory
+            .first()
+            .map_or(self.flow_count, |&n| n as usize)
+    }
+
+    fn target_count(self) -> usize {
+        self.directory
+            .get(1)
+            .map_or(self.flow_count, |&n| n as usize)
+    }
+
+    fn source(self, flow: usize) -> Option<usize> {
+        self.rank(flow, 0)
+    }
+
+    fn target(self, flow: usize) -> Option<usize> {
+        self.rank(flow, 2)
+    }
+
+    fn rank(self, flow: usize, side: usize) -> Option<usize> {
+        if !self.is_partitioned() {
+            return Some(flow);
+        }
+        let block = 2 + (flow / 64) * 4 + side;
+        let mask = self.directory[block];
+        let bit = 1_u64 << (flow % 64);
+        (mask & bit != 0)
+            .then(|| self.directory[block + 1] as usize + (mask & (bit - 1)).count_ones() as usize)
+    }
+}
+
+fn partition_params(image: &SimulationImage, owner: PlanOwnership<'_>) -> Vec<u64> {
+    let mut params = vec![0; PARAM_FLOW_BLOCKS + image.flows.len().div_ceil(64) * 4];
+    params[1] = image.flows.len() as u64;
+    let (mut sources, mut targets) = (0, 0);
+    for (flows, words) in image
+        .flows
+        .chunks(64)
+        .zip(params[PARAM_FLOW_BLOCKS..].as_chunks_mut::<4>().0)
+    {
+        words[1] = sources;
+        words[3] = targets;
+        for (bit, flow) in flows.iter().enumerate() {
+            words[0] |= u64::from(owner.owns(flow.source.0 as usize)) << bit;
+            words[2] |= u64::from(owner.owns(flow.target.0 as usize)) << bit;
+        }
+        sources += u64::from(words[0].count_ones());
+        targets += u64::from(words[2].count_ones());
+    }
+    params[PARAM_FLOW_COUNTS] = sources;
+    params[PARAM_FLOW_COUNTS + 1] = targets;
+    params
 }
 
 struct PreparedStreams {
     state: Vec<u64>,
-    records: Vec<u64>,
+    records: ZeroPlane,
     layout: StreamLayout,
     memory_layout: CudaMemoryLayout,
     channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -2109,22 +2546,39 @@ fn encode_control(control: TcpCongestionControl, words: &mut [u64]) {
     }
 }
 
+fn seed_tcp_ledger(
+    image: &SimulationImage,
+) -> Result<crate::tcp_ledger::TcpSegmentLedger, CudaError> {
+    crate::tcp_ledger::seed_image(image).map_err(|conflict| {
+        CudaError::Validation(format!(
+            "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
+            conflict.flow,
+            conflict.sequence,
+            conflict.original_size_bytes,
+            conflict.replacement_size_bytes
+        ))
+    })
+}
+
 fn prepare_tcp_state(
     image: &SimulationImage,
+    flow_rows: FlowRows<'_>,
     has_stages: bool,
     capacity_context: &PlannerCapacityContext,
     data_counts: &[usize],
-    capacity_caps: DeviceCapacityCaps,
-    capacity_floors: DeviceCapacityFloors,
+    config: &CudaConfig,
     tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
 ) -> Result<(Vec<u64>, TcpLayout), CudaError> {
-    let flow_count = image.flows.len().max(1);
+    // The whole-image layout reserves both metadata sentinels on an empty image.
+    let minimum_rows = usize::from(!flow_rows.is_partitioned());
+    let receivers = flow_rows.target_count().max(minimum_rows);
+    let ledgers = flow_rows.source_count().max(minimum_rows);
     let receiver_offset = 0;
-    let ledger_meta_offset = flow_count
+    let ledger_meta_offset = receivers
         .checked_mul(TCP_RECEIVER_WORDS)
         .ok_or_else(|| CudaError::Validation("TCP receiver plane size overflows usize".into()))?;
     let mut next = ledger_meta_offset
-        .checked_add(flow_count * TCP_LEDGER_META_WORDS)
+        .checked_add(ledgers * TCP_LEDGER_META_WORDS)
         .ok_or_else(|| CudaError::Validation("TCP ledger metadata size overflows usize".into()))?;
     let mut state = vec![0_u64; next.max(1)];
 
@@ -2133,7 +2587,10 @@ fn prepare_tcp_state(
         .iter()
         .flat_map(|host| &host.dcqcn_receivers)
     {
-        let row = receiver_offset + receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
+        let Some(local) = flow_rows.target(receiver.flow.0 as usize) else {
+            continue;
+        };
+        let row = receiver_offset + local * TCP_RECEIVER_WORDS;
         crate::device_mechanism::encode_dcqcn_receiver(
             receiver,
             &mut state[row..row + TCP_RECEIVER_WORDS],
@@ -2148,13 +2605,12 @@ fn prepare_tcp_state(
             .map_or(NONE, |node| node.0);
         for receiver in &host.tcp_receivers {
             let flow = receiver.flow.0 as usize;
-            let row = receiver_offset + flow * TCP_RECEIVER_WORDS;
             let base_capacity = crate::device_capacity::bound_derived_capacity(
                 capacity_context
                     .tcp_receiver_range_bound(image, flow, data_counts[flow])
                     .max(receiver.out_of_order.len()),
-                capacity_caps.tcp_receiver_ranges_per_flow,
-                capacity_floors.tcp_receiver_ranges_per_flow,
+                config.capacity_caps.tcp_receiver_ranges_per_flow,
+                config.capacity_floors.tcp_receiver_ranges_per_flow,
                 receiver.out_of_order.len(),
             );
             let capacity = tcp_capacity_floors
@@ -2164,6 +2620,12 @@ fn prepare_tcp_state(
                         "TCP receiver capacity class changed between retry attempts".into(),
                     )
                 })?;
+            // Any runner's retry state may size a fault on another runner. Every plan records
+            // every global base capacity; only the owning plan allocates the rows and records.
+            let Some(local) = flow_rows.target(flow) else {
+                continue;
+            };
+            let row = receiver_offset + local * TCP_RECEIVER_WORDS;
             let range_offset = next;
             next = next
                 .checked_add(capacity.saturating_mul(2))
@@ -2185,25 +2647,17 @@ fn prepare_tcp_state(
         }
     }
 
-    let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
-        CudaError::Validation(format!(
-            "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
-            conflict.flow,
-            conflict.sequence,
-            conflict.original_size_bytes,
-            conflict.replacement_size_bytes
-        ))
-    })?;
+    let ledger = seed_tcp_ledger(image)?;
     for (flow, data_count) in data_counts.iter().copied().enumerate() {
         let packets = ledger
-            .get(&crate::FlowId(flow as u64))
+            .get(&FlowId(flow as u64))
             .map_or_else(Vec::new, |segments| segments.values().copied().collect());
         let base_capacity = crate::device_capacity::bound_derived_capacity(
             capacity_context
                 .tcp_ledger_segment_bound(image, flow, data_count)
                 .max(packets.len()),
-            capacity_caps.tcp_ledger_segments_per_flow,
-            capacity_floors.tcp_ledger_segments_per_flow,
+            config.capacity_caps.tcp_ledger_segments_per_flow,
+            config.capacity_floors.tcp_ledger_segments_per_flow,
             packets.len(),
         );
         let capacity = tcp_capacity_floors
@@ -2213,7 +2667,10 @@ fn prepare_tcp_state(
                     "TCP ledger capacity class changed between retry attempts".into(),
                 )
             })?;
-        let row = ledger_meta_offset + flow * TCP_LEDGER_META_WORDS;
+        let Some(local) = flow_rows.source(flow) else {
+            continue;
+        };
+        let row = ledger_meta_offset + local * TCP_LEDGER_META_WORDS;
         let record_offset = next;
         next = next
             .checked_add(capacity.saturating_mul(TCP_LEDGER_RECORD_WORDS))
@@ -2245,8 +2702,27 @@ fn prepare_tcp_state(
     // P16 G1: the stage region precedes the RoCE region, which stays the tail of `tcp_state`.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut state)
         .map_err(|error| CudaError::Validation(error.into()))?;
-    let roce_offset =
-        crate::device_mechanism::append_roce_region(image, receiver_offset, &mut state);
+    let roce_offset = if flow_rows.is_partitioned() {
+        let receivers = image
+            .host_states
+            .iter()
+            .filter_map(|host| host.roce_receivers.as_deref())
+            .flatten()
+            .filter_map(|receiver| {
+                flow_rows
+                    .target(receiver.flow.0 as usize)
+                    .map(|row| (receiver, row))
+            });
+        let words = receivers.clone().count() * crate::device_mechanism::ROCE_RECEIVER_WORDS;
+        crate::device_mechanism::append_roce_receiver_rows(
+            receivers,
+            words,
+            receiver_offset,
+            &mut state,
+        )
+    } else {
+        crate::device_mechanism::append_roce_region(image, receiver_offset, &mut state)
+    };
     Ok((
         state,
         TcpLayout {
@@ -2294,6 +2770,36 @@ impl CudaPlan {
             PlannerCapacityMode::Precomputed,
             channel_capacity_floors,
             tcp_capacity_floors,
+            None,
+        )
+    }
+
+    /// P18 stage 2b: the plan of one partition, `ownership` (ruling R1(a)).
+    pub(crate) fn new_partitioned(
+        image: &SimulationImage,
+        exclusive_horizon_ns: Option<u64>,
+        config: CudaConfig,
+        observation_mode: ObservationMode,
+        channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
+        tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
+        ownership: PlanOwnership<'_>,
+    ) -> Result<Self, CudaError> {
+        // The legacy heap path stages remote events in a plane-wide outbox and merges them by
+        // producer; it has no channel rings, so no shadow ring to export.
+        if !config.streams_enabled {
+            return Err(CudaError::Validation(
+                "a partitioned plan needs the stream-decomposed FEL (streams_enabled)".into(),
+            ));
+        }
+        Self::new_with_capacity_mode_and_tcp_floors(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            PlannerCapacityMode::Precomputed,
+            channel_capacity_floors,
+            tcp_capacity_floors,
+            Some(ownership),
         )
     }
 
@@ -2315,9 +2821,11 @@ impl CudaPlan {
             capacity_mode,
             &mut channel_capacity_floors,
             &mut tcp_capacity_floors,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // The one planner, with every capacity input.
     fn new_with_capacity_mode_and_tcp_floors(
         image: &SimulationImage,
         exclusive_horizon_ns: Option<u64>,
@@ -2326,7 +2834,20 @@ impl CudaPlan {
         capacity_mode: PlannerCapacityMode,
         channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
+        ownership: Option<PlanOwnership<'_>>,
     ) -> Result<Self, CudaError> {
+        // Whole-image plans allocate their parameters after the arenas, as before partitioning.
+        let mut params = ownership
+            .filter(|owner| owner.map.partitions() > 1)
+            .map_or_else(Vec::new, |owner| partition_params(image, owner));
+        let flow_rows = if params.is_empty() {
+            FlowRows {
+                flow_count: image.flows.len(),
+                directory: &[],
+            }
+        } else {
+            FlowRows::from_params(&params)
+        };
         let node_count = image.nodes.len();
         // Whether the image carries PFC state, decided by one walk of the switch LPs. Without it the
         // PFC region, the PFC frame bound and the PFC control lanes are all empty, and the plan skips
@@ -2367,6 +2888,16 @@ impl CudaPlan {
             image,
             &initial_by_payload,
         ));
+        // P18 stage 2b: an orphan is kept by the partition that owns its flow's source, so the
+        // partitions' slices hold each exactly once.
+        if let Some(ownership) = ownership {
+            orphan_packets.retain(|packet| {
+                image
+                    .flows
+                    .get(packet.flow.0 as usize)
+                    .is_none_or(|flow| ownership.owns(flow.source.0 as usize))
+            });
+        }
 
         let mut queue_caps = vec![1_usize; node_count];
         let mut aggregate_queue_packets = vec![0_usize; node_count];
@@ -2608,6 +3139,20 @@ impl CudaPlan {
             }
         }
 
+        // P18 stage 2b (R1(a)): a foreign LP has no FEL or queue headroom.
+        if let Some(ownership) = ownership {
+            for (slot, ((fel, legacy), queue)) in fel_caps
+                .iter_mut()
+                .zip(&mut legacy_fel_caps)
+                .zip(&mut queue_caps)
+                .enumerate()
+            {
+                if !ownership.owns(slot) {
+                    (*fel, *legacy, *queue) = (0, 0, 0);
+                }
+            }
+        }
+
         let mut fel_meta = vec![0_u64; node_count * ARENA_META_WORDS];
         let mut queue_meta = vec![0_u64; node_count * QUEUE_META_WORDS];
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
@@ -2616,7 +3161,12 @@ impl CudaPlan {
         let mut queue_records = zero_words(queue_slots, EVENT_WORDS)?;
         let mut in_service = zero_words(node_count, EVENT_WORDS)?;
         let mut node_state = vec![0_u64; node_count * NODE_WORDS];
-        let mut generators = vec![0_u64; image.flows.len().max(1) * GENERATOR_WORDS];
+        let generator_words = if flow_rows.is_partitioned() {
+            (flow_rows.source_count() * GENERATOR_WORDS).max(1)
+        } else {
+            image.flows.len().max(1) * GENERATOR_WORDS
+        };
+        let mut generators = vec![0_u64; generator_words];
 
         for node in &image.nodes {
             let slot = node.id.0 as usize;
@@ -2634,7 +3184,7 @@ impl CudaPlan {
                     node_state[base + 7] = state.sourced_packets;
                     node_state[base + 8] = state.departed_packets;
                     node_state[base + 9] = state.received_packets;
-                    for payload in &state.queue {
+                    for payload in state.queue.iter().filter(|_| plan_owns(ownership, slot)) {
                         let packet = packet_for(&initial_by_payload, *payload)?;
                         queue_push_host(
                             slot,
@@ -2644,12 +3194,14 @@ impl CudaPlan {
                             &mut queue_records,
                         )?;
                     }
-                    if let Some(payload) = state.in_service {
+                    if let Some(payload) = state.in_service.filter(|_| plan_owns(ownership, slot)) {
                         let packet = packet_for(&initial_by_payload, payload)?;
                         write_record(&mut in_service, slot, packet_record(packet));
                     }
                     for generator in &state.generators {
-                        let index = generator.flow.0 as usize;
+                        let Some(index) = flow_rows.source(generator.flow.0 as usize) else {
+                            continue;
+                        };
                         let offset = index * GENERATOR_WORDS;
                         generators[offset] = 1;
                         generators[offset + 1] = node.id.0;
@@ -2745,7 +3297,7 @@ impl CudaPlan {
                     node_state[base + 8] = state.dropped_packets;
                     node_state[base + 9] = state.departed_packets;
                     node_state[base + 10] = state.physical_switch;
-                    if let Some(queue) = queue {
+                    if let Some(queue) = queue.filter(|_| plan_owns(ownership, slot)) {
                         for payload in &queue.queue {
                             let packet = packet_for(&initial_by_payload, *payload)?;
                             queue_push_host(
@@ -2773,7 +3325,11 @@ impl CudaPlan {
             PfcState::Absent => None,
         };
 
-        for event in &image.initial_events {
+        for event in image
+            .initial_events
+            .iter()
+            .filter(|event| plan_owns(ownership, event.target.0 as usize))
+        {
             let packet = if event.kind == EventKind::RetransmissionTimeout {
                 // P15: a queue pair's timeout carries its resident pacing token (Scalar's
                 // `host_retransmission_timeout` falls through to the queue pair exactly when the
@@ -2794,22 +3350,19 @@ impl CudaPlan {
             )?;
         }
 
-        let mut routes = Vec::new();
+        // P18 c9: identical routes share one copy in the `routes` plane.
+        let mut routes = crate::device_plane::RoutePlane::new();
         let mut flows = vec![0_u64; image.flows.len().max(1) * FLOW_WORDS];
         for flow in &image.flows {
             let offset = flow.id.0 as usize * FLOW_WORDS;
             flows[offset] = flow.source.0;
             flows[offset + 1] = flow.target.0;
-            flows[offset + 2] = routes.len() as u64;
+            flows[offset + 2] = routes.place(&flow.route);
             flows[offset + 3] = flow.route.len() as u64;
-            routes.extend(flow.route.iter().map(|link| link.0));
-            flows[offset + 4] = routes.len() as u64;
+            flows[offset + 4] = routes.place(&flow.reverse_route);
             flows[offset + 5] = flow.reverse_route.len() as u64;
-            routes.extend(flow.reverse_route.iter().map(|link| link.0));
         }
-        if routes.is_empty() {
-            routes.push(0);
-        }
+        let routes = routes.into_words();
         let mut links = vec![0_u64; image.links.len().max(1) * LINK_WORDS];
         for link in &image.links {
             let offset = link.id.0 as usize * LINK_WORDS;
@@ -2848,10 +3401,9 @@ impl CudaPlan {
             },
             |capacity| capacity.max(config.capacity_floors.outbox_events_total),
         );
-        // `outbox_capacity` stays the uploaded `P_OUTBOX_CAPACITY` on both paths, so the round-wide
-        // remote-production check in `days_exchange_prefix`, its `ARENA_OUTBOX` fault, the retry
-        // growth law and every `CapacityWarmStart` entry are unchanged. Only the *storage* is
-        // conditional: the streams path never forms an outbox address.
+        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
+        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
+        // and only the legacy path allocates the arena it bounds.
         let outbox_records = if config.streams_enabled {
             crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
         } else {
@@ -2870,6 +3422,11 @@ impl CudaPlan {
                 );
             }
         }
+        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
+        // rings), so only the legacy heap path gets staging capacity.
+        if config.streams_enabled {
+            remote_capacities.fill(0);
+        }
         let mut remote_meta = vec![0_u64; node_count * ARENA_META_WORDS];
         let remote_staging_slots = assign_arena_offsets(&mut remote_meta, &remote_capacities)?;
         let streams = prepare_streams(
@@ -2886,6 +3443,8 @@ impl CudaPlan {
             remote_staging_slots,
             channel_capacity_floors,
             notify.as_ref(),
+            ownership,
+            flow_rows,
         )?;
         let event_bound = derived_transition_bound(image, &flow_packet_counts, pfc_state)?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
@@ -2926,6 +3485,13 @@ impl CudaPlan {
                 );
             }
         }
+        if let Some(ownership) = ownership {
+            for (slot, capacity) in observation_capacities.iter_mut().enumerate() {
+                if !ownership.owns(slot) {
+                    *capacity = 0;
+                }
+            }
+        }
         let mut observation_meta = vec![0_u64; node_count * OBSERVATION_META_WORDS];
         let observation_slots =
             assign_observation_offsets(&mut observation_meta, &observation_capacities)?;
@@ -2943,19 +3509,20 @@ impl CudaPlan {
         }
         let (mut tcp_state, tcp_layout) = prepare_tcp_state(
             image,
+            flow_rows,
             concurrency
                 .as_ref()
                 .is_some_and(|concurrency| concurrency.has_stages()),
             &capacity_context,
             &flow_data_counts,
-            config.capacity_caps,
-            config.capacity_floors,
+            &config,
             tcp_capacity_floors,
         )?;
         publish_live_timer_slots(
             &fel_meta,
             &fel_records,
             node_count,
+            flow_rows,
             tcp_layout.ledger_meta_offset,
             &mut tcp_state,
         );
@@ -2977,7 +3544,7 @@ impl CudaPlan {
         let worklist_capacity = node_count
             .max(1)
             .max(config.capacity_floors.worklist_entries_total);
-        let params = vec![
+        let common_params = [
             node_count as u64,
             image.flows.len() as u64,
             image.links.len() as u64,
@@ -3004,7 +3571,7 @@ impl CudaPlan {
             streams.layout.outbound_entries_offset as u64,
             streams.layout.channel_batch_offset as u64,
             streams.layout.staging_channel_offset as u64,
-            streams.layout.channel_target_offset as u64,
+            streams.layout.channel_high_water_offset as u64,
             u64::from(cfg!(debug_assertions)),
             tcp_layout.receiver_offset as u64,
             tcp_layout.ledger_meta_offset as u64,
@@ -3013,6 +3580,11 @@ impl CudaPlan {
             tcp_layout.roce_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.stage_offset.map_or(NONE, |offset| offset as u64),
         ];
+        if params.is_empty() {
+            params = common_params.to_vec();
+        } else {
+            params[..=PARAM_STAGE_OFFSET].copy_from_slice(&common_params);
+        }
 
         Ok(Self {
             control,
@@ -3027,25 +3599,18 @@ impl CudaPlan {
             queue_meta,
             queue_records,
             in_service,
-            outbox: zero_words(outbox_records, EVENT_WORDS)?,
-            worklist: vec![0_u64; worklist_capacity],
-            summary: vec![0_u64; node_count.max(1) * SUMMARY_COUNTERS * 2],
-            observed: zero_words(observation_slots, OBSERVED_WORDS)?,
-            departures: zero_words(observation_slots, DEPARTURE_WORDS)?,
-            arrivals: zero_words(observation_slots, ARRIVAL_WORDS)?,
-            lp_state: vec![0_u64; node_count.max(1) * LP_STATE_WORDS],
+            outbox: zero_plane(outbox_records, EVENT_WORDS)?,
+            worklist: ZeroPlane::words(worklist_capacity),
+            summary: ZeroPlane::words(node_count.max(1) * SUMMARY_COUNTERS * 2),
+            observed: zero_plane(observation_slots, OBSERVED_WORDS)?,
+            departures: zero_plane(observation_slots, DEPARTURE_WORDS)?,
+            arrivals: zero_plane(observation_slots, ARRIVAL_WORDS)?,
+            lp_state: ZeroPlane::words(node_count.max(1) * LP_STATE_WORDS),
             remote_meta,
-            remote_staging: zero_words(
-                remote_staging_slots,
-                if config.streams_enabled {
-                    REMOTE_STAGING_EVENT_WORDS
-                } else {
-                    EVENT_WORDS
-                },
-            )?,
+            remote_staging: zero_plane(remote_staging_slots, EVENT_WORDS)?,
             observation_meta,
             inbound_meta,
-            merge_cursors: vec![0_u64; inbound_producers.len().max(1)],
+            merge_cursors: ZeroPlane::words(inbound_producers.len()),
             inbound_producers,
             stream_state: streams.state,
             stream_records: streams.records,
@@ -3479,6 +4044,8 @@ fn prepare_streams(
     remote_staging_slots: usize,
     channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
     notify: Option<&crate::device_sizing::NotifyCapacities>,
+    ownership: Option<PlanOwnership<'_>>,
+    flow_rows: FlowRows<'_>,
 ) -> Result<PreparedStreams, CudaError> {
     let legacy_heap_event_slots = checked_sum_usize(legacy_fel_caps, "legacy FEL slots")?;
     let fallback_heap_event_slots = checked_sum_usize(fallback_fel_caps, "fallback FEL slots")?;
@@ -3498,7 +4065,7 @@ fn prepare_streams(
             .ok_or_else(|| CudaError::Validation("round scratch size overflows usize".into()))?;
         return Ok(PreparedStreams {
             state: vec![0; round_scratch_words.max(1)],
-            records: vec![0],
+            records: ZeroPlane::words(1),
             layout: StreamLayout {
                 round_scratch_offset: 0,
                 ..StreamLayout::default()
@@ -3523,7 +4090,7 @@ fn prepare_streams(
         .checked_add(node_count)
         .ok_or_else(|| CudaError::Validation("service stream count overflows usize".into()))?;
     let stream_count = generator_stream_base
-        .checked_add(image.flows.len())
+        .checked_add(flow_rows.source_count())
         .ok_or_else(|| CudaError::Validation("generator stream count overflows usize".into()))?;
     let mut channel_caps = derived_channel_stream_capacities(
         image,
@@ -3532,31 +4099,26 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    // P16 H2: each unfired stage notify puts one event on its host pair's lane.
-    for &(channel, count) in notify.map_or(&[][..], |notify| &notify.lanes) {
-        channel_caps[channel] = channel_caps[channel].saturating_add(count);
-    }
-    if let Some(capacity) = config.max_channel_events_per_stream {
-        channel_caps.fill(capacity.max(config.capacity_floors.channel_events_per_stream));
-    } else {
-        for capacity in &mut channel_caps {
-            *capacity = crate::device_capacity::bound_derived_capacity(
-                *capacity,
-                config.capacity_caps.channel_events_per_stream,
-                config.capacity_floors.channel_events_per_stream,
-                0,
-            );
-        }
-    }
-    for (stream, capacity) in channel_caps.iter_mut().enumerate() {
-        *capacity = channel_capacity_floors
-            .channel(stream, *capacity)
-            .ok_or_else(|| {
-                CudaError::Validation(format!(
-                    "channel stream {stream} starting capacity changed between retry attempts"
-                ))
-            })?;
-    }
+    let track_channel_high_water = channel_capacity_floors
+        .plan_channels(
+            &mut channel_caps,
+            notify.map_or(&[], |notify| notify.lanes.as_slice()),
+            config.max_channel_events_per_stream,
+            config.capacity_caps.channel_events_per_stream,
+            config.capacity_floors.channel_events_per_stream,
+            |stream| {
+                ownership.is_none_or(|owner| {
+                    // Allocate the receiver ring or the owned producer's shadow ring.
+                    let channel = &image.channels[stream];
+                    owner.owns(channel.target.0 as usize) || owner.owns(channel.source.0 as usize)
+                })
+            },
+        )
+        .map_err(|stream| {
+            CudaError::Validation(format!(
+                "channel stream {stream} starting capacity changed between retry attempts"
+            ))
+        })?;
     let channel_stream_capacity_distribution =
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_capacity = injected_capacity(
@@ -3569,17 +4131,29 @@ fn prepare_streams(
         CudaArena::GeneratorStream,
         2_usize.max(config.capacity_floors.generator_events_per_stream),
     );
-    let service_caps = vec![service_capacity; node_count];
-    let generator_caps = vec![generator_capacity; image.flows.len()];
-    let mut stream_caps = Vec::with_capacity(stream_count);
-    stream_caps.extend_from_slice(&channel_caps);
-    stream_caps.extend_from_slice(&service_caps);
-    stream_caps.extend_from_slice(&generator_caps);
+    let service_caps = (0..node_count)
+        .map(|slot| {
+            if plan_owns(ownership, slot) {
+                service_capacity
+            } else {
+                0
+            }
+        })
+        .collect::<Vec<_>>();
+    // Generator metadata follows source-rank order. The LP active lists keep global IDs.
+    let stream_caps = channel_caps
+        .iter()
+        .chain(&service_caps)
+        .copied()
+        .chain(std::iter::repeat_n(
+            generator_capacity,
+            flow_rows.source_count(),
+        ));
 
     let mut stream_meta = vec![0_u64; stream_count * ARENA_META_WORDS];
     let stream_record_words = assign_stream_offsets(
         &mut stream_meta,
-        &stream_caps,
+        stream_caps,
         service_stream_base,
         generator_stream_base,
     )?;
@@ -3601,7 +4175,10 @@ fn prepare_streams(
                 .push(stream as u64);
         }
     }
-    for streams in &mut lp_streams {
+    for (slot, streams) in lp_streams.iter_mut().enumerate() {
+        if !plan_owns(ownership, slot) {
+            streams.clear();
+        }
         streams.sort_unstable();
         streams.dedup();
     }
@@ -3610,7 +4187,10 @@ fn prepare_streams(
     for (channel, descriptor) in image.channels.iter().enumerate() {
         outbound[descriptor.source.0 as usize].push((descriptor.target.0, channel as u64));
     }
-    for entries in &mut outbound {
+    for (slot, entries) in outbound.iter_mut().enumerate() {
+        if !plan_owns(ownership, slot) {
+            entries.clear();
+        }
         entries.sort_unstable();
         if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(CudaError::Validation(
@@ -3650,6 +4230,12 @@ fn prepare_streams(
         })?;
 
     let mut next = stream_meta.len();
+    // A clipped plan reads its peaks and ring metadata in the same copy.
+    let channel_high_water_offset = if track_channel_high_water {
+        take_words(&mut next, channel_count, 1)?
+    } else {
+        0
+    };
     let lp_stream_meta_offset = take_words(&mut next, node_count, LP_STREAM_META_WORDS)?;
     let lp_stream_ids_offset = take_words(&mut next, lp_stream_id_words, 1)?;
     let lp_active_ids_offset = take_words(&mut next, lp_active_id_words, 1)?;
@@ -3658,7 +4244,10 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
-    let channel_target_offset = take_words(&mut next, channel_count, 1)?;
+    if !track_channel_high_water {
+        // Keep the retired identity slot here to preserve every unclipped round-table address.
+        take_words(&mut next, channel_count, 1)?;
+    }
     // T21 fix 2: the per-round FEL root cache, two words per LP.
     let round_scratch_offset = take_words(
         &mut next,
@@ -3705,17 +4294,14 @@ fn prepare_streams(
         let batch = channel_batch_offset + channel * CHANNEL_BATCH_WORDS;
         state[batch + 1] = NONE;
         state[batch + 2] = NONE;
-        // The kernel's legacy `P_CHANNEL_TARGET_OFFSET` name is retained for ABI stability. This
-        // diagnostic-only word carries the immutable channel-stream index so host retry can grow
-        // precisely the ring selected by the deterministic exchange-prefix reduction.
-        state[channel_target_offset + channel] = channel as u64;
     }
     state[staging_channel_offset..staging_channel_offset + remote_staging_slots].fill(NONE);
 
     let channel_stream_event_slots = checked_sum_usize(&channel_caps, "channel stream slots")?;
     let service_stream_event_slots = checked_sum_usize(&service_caps, "service stream slots")?;
-    let generator_stream_event_slots =
-        checked_sum_usize(&generator_caps, "generator stream slots")?;
+    let generator_stream_event_slots = generator_capacity
+        .checked_mul(flow_rows.source_count())
+        .ok_or_else(|| CudaError::Validation("generator stream slots overflow usize".into()))?;
     let stream_arena_bytes = stream_record_words
         .checked_mul(std::mem::size_of::<u64>())
         .and_then(|bytes| {
@@ -3728,7 +4314,7 @@ fn prepare_streams(
 
     Ok(PreparedStreams {
         state,
-        records: vec![0; stream_record_words.max(1)],
+        records: ZeroPlane::words(stream_record_words),
         layout: StreamLayout {
             stream_count,
             channel_count,
@@ -3741,7 +4327,7 @@ fn prepare_streams(
             outbound_entries_offset,
             channel_batch_offset,
             staging_channel_offset,
-            channel_target_offset,
+            channel_high_water_offset,
             round_scratch_offset,
         },
         memory_layout: CudaMemoryLayout {
@@ -4052,12 +4638,12 @@ fn assign_arena_offsets(meta: &mut [u64], capacities: &[usize]) -> Result<usize,
 
 fn assign_stream_offsets(
     meta: &mut [u64],
-    capacities: &[usize],
+    capacities: impl Iterator<Item = usize>,
     service_stream_base: usize,
     generator_stream_base: usize,
 ) -> Result<usize, CudaError> {
     let mut offset = 0_usize;
-    for (stream, capacity) in capacities.iter().copied().enumerate() {
+    for (stream, capacity) in capacities.enumerate() {
         let base = stream * ARENA_META_WORDS;
         meta[base] = offset as u64;
         meta[base + 1] = capacity as u64;
@@ -4111,6 +4697,12 @@ fn zero_words(records: usize, words: usize) -> Result<Vec<u64>, CudaError> {
         .checked_mul(words)
         .ok_or_else(|| CudaError::Validation("device buffer size overflows usize".into()))?;
     Ok(vec![0; length.max(1)])
+}
+
+/// An all-zero plane of `records` records of `words` words (P18 c2a): its length only.
+fn zero_plane(records: usize, words: usize) -> Result<ZeroPlane, CudaError> {
+    ZeroPlane::records(records, words)
+        .ok_or_else(|| CudaError::Validation("device buffer size overflows usize".into()))
 }
 
 fn packet_for(
@@ -4259,6 +4851,7 @@ fn publish_live_timer_slots(
     fel_meta: &[u64],
     fel_records: &[u64],
     node_count: usize,
+    flow_rows: FlowRows<'_>,
     ledger_meta_offset: usize,
     tcp_words: &mut [u64],
 ) {
@@ -4292,7 +4885,10 @@ fn publish_live_timer_slots(
         }
     }
     for (flow, (_, slot)) in owners {
-        let base = ledger_meta_offset + flow as usize * TCP_LEDGER_META_WORDS;
+        let local = flow_rows
+            .source(flow as usize)
+            .expect("validated timer belongs to its source");
+        let base = ledger_meta_offset + local * TCP_LEDGER_META_WORDS;
         tcp_words[base + 3] = slot as u64 + 1;
     }
 }
@@ -4392,7 +4988,33 @@ struct CudaBuffer {
     stream: Arc<CudaStream>,
 }
 
+/// Where one uploaded plane's words come from (P18 c2a).
+enum PlaneSource {
+    Host(Vec<u64>),
+    Zero(ZeroPlane),
+}
+
 impl CudaBuffer {
+    /// Allocates an all-zero plane and zeroes it on the run's stream, before any kernel: no host
+    /// buffer of zeros is built or copied (P18 c2a).
+    fn zeroed(
+        stream: &Arc<CudaStream>,
+        plane: ZeroPlane,
+        provisioning: CudaProvisioning,
+    ) -> Result<Self, cudarc::driver::DriverError> {
+        let len = plane.len();
+        let storage = match provisioning {
+            CudaProvisioning::Device => CudaBufferStorage::Device(stream.alloc_zeros(len)?),
+            CudaProvisioning::Managed => {
+                stream.context().bind_to_thread()?;
+                let mut allocation = unsafe { stream.context().alloc_unified::<u64>(len, true) }?;
+                stream.memset_zeros(&mut allocation)?;
+                CudaBufferStorage::Managed(allocation)
+            }
+        };
+        Ok(Self::with_storage(stream, storage, len))
+    }
+
     fn from_host(
         stream: &Arc<CudaStream>,
         words: Vec<u64>,
@@ -4409,6 +5031,11 @@ impl CudaBuffer {
                 CudaBufferStorage::Managed(allocation)
             }
         };
+        Ok(Self::with_storage(stream, storage, len))
+    }
+
+    /// Wraps an allocation, caching its raw pointer, and marks it for the phase accounting.
+    fn with_storage(stream: &Arc<CudaStream>, storage: CudaBufferStorage, len: usize) -> Self {
         let raw = match &storage {
             CudaBufferStorage::Device(allocation) => {
                 let (raw, record) = allocation.device_ptr(stream);
@@ -4421,12 +5048,13 @@ impl CudaBuffer {
                 raw
             }
         };
-        Ok(Self {
+        crate::phase_marks::mark("device_alloc", len * std::mem::size_of::<u64>());
+        Self {
             storage,
             raw,
             len,
             stream: Arc::clone(stream),
-        })
+        }
     }
 
     fn slice(&self, bounds: impl RangeBounds<usize>) -> CudaBufferView<'_> {
@@ -4464,6 +5092,7 @@ impl Drop for CudaBuffer {
         if matches!(&self.storage, CudaBufferStorage::Managed(_)) {
             self.stream.context().record_err(self.stream.synchronize());
         }
+        crate::phase_marks::mark("device_free", self.len * std::mem::size_of::<u64>());
     }
 }
 
@@ -4525,11 +5154,42 @@ struct CudaBuffers {
     dispatch_capacity: usize,
 }
 
+/// Planes readback never reads (P18 3(b)): control (screened first), flows, routes, links,
+/// outbox, worklist, remote metadata and staging, inbound metadata and producers, merge cursors.
+const UNREAD_PLANES: [usize; 11] = [0, 4, 5, 6, 12, 13, 19, 20, 22, 23, 24];
+
+/// The planes readback copies whole, in its first wave.
+const WHOLE_PLANES: [usize; 10] = [1, 2, 3, 7, 9, 11, 14, 18, 21, 27];
+
+/// A plane readback has not released yet.
+fn live_plane(planes: &[Option<CudaBuffer>], index: usize) -> &CudaBuffer {
+    planes[index]
+        .as_ref()
+        .expect("readback reads only planes it has not released")
+}
+
+/// Releases readback's device planes `indices` (P18 3(b)).
+fn release_planes(planes: &mut [Option<CudaBuffer>], indices: &[usize]) {
+    for &index in indices {
+        planes[index] = None;
+    }
+}
+
 impl CudaBuffers {
     fn new(
         stream: &std::sync::Arc<CudaStream>,
         plan: CudaPlan,
         provisioning: CudaProvisioning,
+    ) -> Result<Self, CudaError> {
+        Self::upload(stream, plan, provisioning, None)
+    }
+
+    /// Uploads `plan`, and (P18 stage 2b) a partition's plane as the thirtieth plane.
+    fn upload(
+        stream: &std::sync::Arc<CudaStream>,
+        plan: CudaPlan,
+        provisioning: CudaProvisioning,
+        partition: Option<Vec<u64>>,
     ) -> Result<Self, CudaError> {
         // P16 H4 (test hooks only): the RESUME-scan counter rows, one per LP, zeroed, after every
         // production word of `scheduler_state`, at params word 34 (`P_RESUME_SCAN_COUNT_OFFSET`).
@@ -4543,15 +5203,21 @@ impl CudaBuffers {
                         .saturating_mul(crate::device_pfc::RESUME_SCAN_COUNT_WORDS),
                 0,
             );
-            assert_eq!(plan.params.len(), PARAM_RESUME_SCAN_COUNT_OFFSET);
-            plan.params.push(offset as u64);
+            if plan.params.len() == PARAM_RESUME_SCAN_COUNT_OFFSET {
+                plan.params.resize(PARAM_MERGE_AUDIT_OFFSET + 1, 0);
+            }
+            plan.params[PARAM_RESUME_SCAN_COUNT_OFFSET] = offset as u64;
             // P17 merge: the merge counter rows and the flow-source table (params word 35).
             let merge_audit_offset = plan.stream_state.len();
-            let region =
-                crate::merge_audit::hook_region(plan.params[0] as usize, &plan.flows, FLOW_WORDS);
+            let region = crate::merge_audit::hook_region(
+                plan.params[0] as usize,
+                plan.params[1] as usize,
+                &plan.flows,
+                FLOW_WORDS,
+                plan.stream_layout.channel_count,
+            );
             plan.stream_state.extend(region);
-            assert_eq!(plan.params.len(), PARAM_MERGE_AUDIT_OFFSET);
-            plan.params.push(merge_audit_offset as u64);
+            plan.params[PARAM_MERGE_AUDIT_OFFSET] = merge_audit_offset as u64;
             plan
         };
         let round_capacity = plan.round_capacity;
@@ -4565,42 +5231,50 @@ impl CudaBuffers {
             plan.params[8] != 0,
             plan.params[14] != 0,
         );
-        let planes = vec![
-            plan.control,
-            plan.params,
-            plan.node_state,
-            plan.generators,
-            plan.flows,
-            plan.routes,
-            plan.links,
-            plan.fel_meta,
-            plan.fel_records,
-            plan.queue_meta,
-            plan.queue_records,
-            plan.in_service,
-            plan.outbox,
-            plan.worklist,
-            plan.summary,
-            plan.observed,
-            plan.departures,
-            plan.arrivals,
-            plan.lp_state,
-            plan.remote_meta,
-            plan.remote_staging,
-            plan.observation_meta,
-            plan.inbound_meta,
-            plan.inbound_producers,
-            plan.merge_cursors,
-            plan.stream_state,
-            plan.stream_records,
-            plan.scheduler_state,
-            plan.tcp_state,
+        // P18 c2a: an all-zero plane is allocated and zeroed on the device; only the planes the
+        // planner wrote cross from the host.
+        let host = PlaneSource::Host;
+        let zero = PlaneSource::Zero;
+        let planes = [
+            host(plan.control),
+            host(plan.params),
+            host(plan.node_state),
+            host(plan.generators),
+            host(plan.flows),
+            host(plan.routes),
+            host(plan.links),
+            host(plan.fel_meta),
+            host(plan.fel_records),
+            host(plan.queue_meta),
+            host(plan.queue_records),
+            host(plan.in_service),
+            zero(plan.outbox),
+            zero(plan.worklist),
+            zero(plan.summary),
+            zero(plan.observed),
+            zero(plan.departures),
+            zero(plan.arrivals),
+            zero(plan.lp_state),
+            host(plan.remote_meta),
+            zero(plan.remote_staging),
+            host(plan.observation_meta),
+            host(plan.inbound_meta),
+            host(plan.inbound_producers),
+            zero(plan.merge_cursors),
+            host(plan.stream_state),
+            zero(plan.stream_records),
+            host(plan.scheduler_state),
+            host(plan.tcp_state),
         ]
         .into_iter()
+        .chain(partition.map(PlaneSource::Host))
         .enumerate()
-        .map(|(index, words)| {
-            CudaBuffer::from_host(stream, words, provisioning)
-                .map_err(|error| driver_error(format!("result plane {index} upload"), error))
+        .map(|(index, source)| {
+            match source {
+                PlaneSource::Host(words) => CudaBuffer::from_host(stream, words, provisioning),
+                PlaneSource::Zero(plane) => CudaBuffer::zeroed(stream, plane, provisioning),
+            }
+            .map_err(|error| driver_error(format!("result plane {index} upload"), error))
         })
         .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
@@ -4617,27 +5291,121 @@ impl CudaBuffers {
     }
 
     fn finish(
-        &self,
+        self,
         direct: &DirectCuda,
         module: &RoundModule,
-        image: &SimulationImage,
+        run_image: &mut RunImage<'_>,
         observation_mode: ObservationMode,
         timing: CudaTiming,
+        channel_floors: &crate::device_capacity::ChannelCapacityFloors,
     ) -> Result<CudaRun, AttemptFailure> {
+        let control = self.screen(direct, run_image.image())?;
+        if control[CONTROL_DONE] == 0 {
+            return Err(CudaError::RoundLimitExceeded {
+                capacity: self.round_capacity,
+            }
+            .into());
+        }
+        let memory_layout = self.memory_layout;
+        let channel_stream_capacity_distribution =
+            self.channel_stream_capacity_distribution.clone();
+        let (decoded, _gather) = self.read_back(
+            direct,
+            module,
+            run_image,
+            observation_mode,
+            |_| true,
+            Some(channel_floors),
+        )?;
+        let Decoded {
+            host_states,
+            switch_states,
+            summary,
+            mut resident,
+            ledger,
+            observed_packets,
+            departures,
+            arrivals,
+            pending_events,
+            lp_state,
+            channel_warm_start,
+        } = decoded;
+        // A ledger seed is resident only where no other resident packet has its id.
+        for (id, packet) in ledger {
+            resident.entry(id).or_insert(packet);
+        }
+        let node_count = run_image.image().nodes.len();
+        Ok(CudaRun {
+            result: RunResult {
+                host_states,
+                switch_states,
+                summary,
+                resident_packets: resident.into_values().collect(),
+                observed_packets: observed_packets.into_values().collect(),
+                departures: departures
+                    .into_iter()
+                    .map(|(_, departure)| departure)
+                    .collect(),
+                arrivals: arrivals.into_iter().map(|(_, arrival)| arrival).collect(),
+                diagnostics: None,
+                pending_events,
+            },
+            capacity_retry_trace: Vec::new(),
+            capacity_warm_start: CapacityWarmStart {
+                channel_events_by_stream: channel_warm_start,
+                ..CapacityWarmStart::default()
+            },
+            channel_stream_capacity_distribution,
+            rounds: control[CONTROL_ROUNDS],
+            transitions: lp_state
+                .as_chunks::<LP_STATE_WORDS>()
+                .0
+                .iter()
+                .take(node_count)
+                .map(|state| state[1])
+                .fold(0_u64, u64::saturating_add),
+            same_time_continuations: lp_state
+                .as_chunks::<LP_STATE_WORDS>()
+                .0
+                .iter()
+                .take(node_count)
+                .map(|state| state[LP_SAME_TIME_CONTINUATIONS])
+                .fold(0_u64, u64::saturating_add),
+            encoded_attempts: timing.encoded_attempts,
+            continuation_relaunches: control[CONTROL_RELAUNCHES],
+            wave_boundary_syncs: timing.wave_boundary_syncs,
+            mid_round_wave_boundary_syncs: timing.mid_round_wave_boundary_syncs,
+            graph_replays: timing.graph_replays,
+            graph_capture_ns: timing.graph_capture_ns,
+            host_submit_ns: timing.host_submit_ns,
+            device_ns: timing.device_ns,
+            wall_ns: timing.wall_ns,
+            memory_layout,
+            round_kernel: timing.round_kernel,
+            // Filled by the run, which holds the module and its load time.
+            module_load_ns: 0,
+            #[cfg(feature = "cuda-test-hooks")]
+            launched_kernels: {
+                let mut launched = timing.launched_kernels.clone();
+                launched.push(identify(&[module], _gather));
+                launched
+            },
+            #[cfg(feature = "cuda-test-hooks")]
+            round_modules_at_capture: timing.round_modules_at_capture,
+        })
+    }
+
+    /// The attempt's control plane, or its failure.
+    fn screen(
+        &self,
+        direct: &DirectCuda,
+        image: &SimulationImage,
+    ) -> Result<Vec<u64>, AttemptFailure> {
         let stream = &direct.stream;
         // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
         //
-        // The control plane is a few dozen words; the result arena is 18.6-19.2 GB at the RQ9
-        // frontier. T20l phase 1 §4.3 measured every one of the four attempts paying that copy in
-        // full, three of which are discarded unread, at 5.08 s/attempt on an RTX 4090. A capacity
-        // fault needs the control plane and — for a ledger fault only — the per-flow occupancy
-        // metadata carrying the T20i vector, so those are fetched here and everything else is
-        // fetched only once the attempt is known to have succeeded.
-        //
-        // This changes WHEN bytes cross the bus and nothing else. On the success path the same
-        // planes are read, in the same order, into the same `planes` vector; on the failure path
-        // the same `AttemptFailure` is produced from the same words. Complete state, retry traces
-        // and fault payloads are byte-identical either way.
+        // A capacity failure reads the LP errors and channel peaks, plus TCP ledger metadata
+        // when the selected fault needs it. The simulation's result arenas stay on the device.
         let control = screen_plane_words(stream, self.planes[0].slice(..), "control plane screen")?;
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
@@ -4656,30 +5424,98 @@ impl CudaBuffers {
             .then(|| {
                 let params =
                     screen_plane_words(stream, self.planes[1].slice(..), "params plane screen")?;
+                let flow_rows = FlowRows::from_params(&params);
                 let ledger = &self.planes[28];
                 let start = (params[PARAM_LEDGER_META_OFFSET] as usize).min(ledger.len());
                 let end = start
-                    .saturating_add(image.flows.len().saturating_mul(TCP_LEDGER_META_WORDS))
+                    .saturating_add(
+                        flow_rows
+                            .source_count()
+                            .saturating_mul(TCP_LEDGER_META_WORDS),
+                    )
                     .min(ledger.len());
                 let meta = screen_plane_words(
                     stream,
                     ledger.slice(start..end),
                     "ledger occupancy screen",
                 )?;
-                Ok::<_, CudaError>(ledger_high_water_vector(&meta, 0, image.flows.len()))
+                let local = ledger_high_water_vector(&meta, 0, flow_rows.source_count());
+                let by_flow = if flow_rows.is_partitioned() {
+                    let mut peaks: Vec<_> = (0..image.flows.len())
+                        .map(|flow| flow_rows.source(flow).map_or(0, |row| local[row]))
+                        .collect();
+                    // Foreign ledger rows in a full plan never advance past their seeded count.
+                    // Preserve those peaks in the global retry input without storing their rows.
+                    for (flow, segments) in seed_tcp_ledger(image)? {
+                        let global = flow.0 as usize;
+                        if flow_rows.source(global).is_none() {
+                            peaks[global] = u32::try_from(segments.len()).unwrap_or(u32::MAX);
+                        }
+                    }
+                    peaks
+                } else {
+                    local
+                };
+                Ok::<_, CudaError>(by_flow)
             })
             .transpose()?;
+            let mut channel_faults = crate::device_capacity::ChannelFaults::default();
+            if self.stream_layout.channel_count != 0
+                && matches!(error, CudaError::CapacityExceeded { .. })
+            {
+                let lp_state =
+                    screen_plane_words(stream, self.planes[18].slice(..), "LP capacity faults")?;
+                let high_water = self.channel_high_water(direct)?;
+                for lp in lp_state.as_chunks::<LP_STATE_WORDS>().0 {
+                    channel_faults.observe_lp(lp, &high_water);
+                }
+            }
             return Err(AttemptFailure {
                 error,
                 ledger_high_water,
+                channel_faults,
             });
         }
-        if control[CONTROL_DONE] == 0 {
-            return Err(CudaError::RoundLimitExceeded {
-                capacity: self.round_capacity,
-            }
-            .into());
+        Ok(control)
+    }
+
+    fn channel_high_water(&self, direct: &DirectCuda) -> Result<Vec<u64>, AttemptFailure> {
+        let start = self.stream_layout.channel_high_water_offset;
+        if start == 0 {
+            return Ok(Vec::new());
         }
+        let [peaks] = bounded_plane_words(
+            &direct.stream,
+            [(
+                &self.planes[25],
+                start,
+                self.stream_layout.channel_count,
+                "channel high-water",
+            )],
+        )?;
+        Ok(peaks)
+    }
+
+    /// Reads back and decodes a successful attempt's complete state: every LP's, or (P18 stage 2b)
+    /// only the LPs `owned` selects. The TCP ledger seeds are returned apart from the resident
+    /// packets, and only those of flows whose source is owned.
+    fn read_back<'module>(
+        self,
+        direct: &DirectCuda,
+        module: &'module RoundModule,
+        run_image: &mut RunImage<'_>,
+        observation_mode: ObservationMode,
+        owned: impl Fn(usize) -> bool,
+        channel_floors: Option<&crate::device_capacity::ChannelCapacityFloors>,
+    ) -> Result<(Decoded, &'module CudaFunction), AttemptFailure> {
+        let image = run_image.image();
+        let stream = &direct.stream;
+        // P18 3(b): readback copies out only what the decode reads and releases each device plane
+        // as soon as its words are on the host, so the decode, which builds the result, runs with
+        // the device plan freed rather than beside it. A plane readback never reads is released
+        // now; the rest after their wave below.
+        let mut planes = self.planes.into_iter().map(Some).collect::<Vec<_>>();
+        release_planes(&mut planes, &UNREAD_PLANES);
 
         // T20l fix 2: on a SUCCESSFUL attempt, copy the LIVE regions rather than the arena.
         //
@@ -4690,11 +5526,10 @@ impl CudaBuffers {
         // The copies are batched behind one synchronization each, exactly as the pre-fix readback
         // batched its 29 planes: three waves — the fixed-width planes, the three bounded metadata
         // regions that need `params` first, then the gathered arenas inside `DirectCuda::compact`.
-        const WHOLE_PLANES: [usize; 10] = [1, 2, 3, 7, 9, 11, 14, 18, 21, 27];
         let mut whole = Vec::with_capacity(WHOLE_PLANES.len());
         let mut readback_error = None;
         for index in WHOLE_PLANES {
-            let plane = &self.planes[index];
+            let plane = live_plane(&planes, index);
             match stream.clone_dtoh(plane) {
                 Ok(words) => whole.push(words),
                 Err(error) => {
@@ -4739,7 +5574,7 @@ impl CudaBuffers {
             let [rows] = bounded_plane_words(
                 stream,
                 [(
-                    &self.planes[25],
+                    live_plane(&planes, 25),
                     params[PARAM_MERGE_AUDIT_OFFSET] as usize,
                     self.node_count
                         .saturating_mul(crate::merge_audit::MERGE_AUDIT_WORDS),
@@ -4748,47 +5583,55 @@ impl CudaBuffers {
             )?;
             crate::merge_audit::record(&rows);
         }
+        release_planes(&mut planes, &WHOLE_PLANES);
 
         let node_count = image.nodes.len();
         let flow_count = image.flows.len();
-        let tcp_plane = &self.planes[28];
-        // Only the per-stream ring metadata prefix of `stream_state` is decoded; the LP stream
-        // lists, outbound metadata, channel batches, staging channels and channel targets that
-        // follow it are device scratch. At the frontier that prefix is 1,667,976 of the plane's
-        // 52,426,754 words. The extent is the planner's own `stream_count` — the same bound the
-        // decode loop below already walks — not an inferred one.
+        let flow_rows = FlowRows::from_params(&params);
+        // A whole run also emits a channel warm start when the plan clipped a ring. Its peaks
+        // immediately follow the ring metadata, so the same readback covers both.
+        let meta_words = self.stream_layout.stream_count * ARENA_META_WORDS;
+        let peak_words =
+            if channel_floors.is_some() && self.stream_layout.channel_high_water_offset != 0 {
+                self.stream_layout.channel_count
+            } else {
+                0
+            };
         let [receiver_state, ledger_meta, stream_state] = bounded_plane_words(
             stream,
             [
                 (
-                    tcp_plane,
+                    live_plane(&planes, 28),
                     params[PARAM_RECEIVER_OFFSET] as usize,
-                    flow_count.saturating_mul(TCP_RECEIVER_WORDS),
+                    flow_rows.target_count().saturating_mul(TCP_RECEIVER_WORDS),
                     "per-flow TCP receiver state",
                 ),
                 (
-                    tcp_plane,
+                    live_plane(&planes, 28),
                     params[PARAM_LEDGER_META_OFFSET] as usize,
-                    flow_count.saturating_mul(TCP_LEDGER_META_WORDS),
+                    flow_rows
+                        .source_count()
+                        .saturating_mul(TCP_LEDGER_META_WORDS),
                     "per-flow TCP ledger metadata",
                 ),
                 (
-                    &self.planes[25],
+                    live_plane(&planes, 25),
                     0,
-                    self.stream_layout
-                        .stream_count
-                        .saturating_mul(ARENA_META_WORDS),
+                    meta_words + peak_words,
                     "per-stream ring metadata",
                 ),
             ],
         )?;
+        let channel_warm_start = channel_floors
+            .map(|floors| floors.converged_with_high_water(&stream_state[meta_words..]))
+            .unwrap_or_default();
         // P16 G1: the stage rows, read only when the plan holds a stage region (a stageless image
         // issues the same readback requests as before).
         let stage_rows = if params[PARAM_STAGE_OFFSET] != NONE {
             let [rows] = bounded_plane_words(
                 stream,
                 [(
-                    tcp_plane,
+                    live_plane(&planes, 28),
                     params[PARAM_STAGE_OFFSET] as usize,
                     crate::device_stage::stage_row_words(image),
                     "stage region rows",
@@ -4804,9 +5647,11 @@ impl CudaBuffers {
             let [region] = bounded_plane_words(
                 stream,
                 [(
-                    tcp_plane,
+                    live_plane(&planes, 28),
                     params[PARAM_ROCE_OFFSET] as usize,
-                    crate::device_mechanism::roce_region_words(image),
+                    live_plane(&planes, 28)
+                        .len()
+                        .saturating_sub(params[PARAM_ROCE_OFFSET] as usize),
                     "RoCE receiver region",
                 )],
             )?;
@@ -4815,11 +5660,14 @@ impl CudaBuffers {
             None
         };
 
+        // `stream_state`'s ring metadata is on the host; the rest of the plane is device scratch.
+        release_planes(&mut planes, &[25]);
+
         let fel_plan = arena_compaction_plan(
             "FEL record",
             CompactionShape::Linear,
             EVENT_WORDS,
-            self.planes[8].len(),
+            live_plane(&planes, 8).len(),
             node_count,
             |lp| {
                 let base = lp * ARENA_META_WORDS;
@@ -4835,7 +5683,7 @@ impl CudaBuffers {
             "queue record",
             CompactionShape::Ring,
             EVENT_WORDS,
-            self.planes[10].len(),
+            live_plane(&planes, 10).len(),
             node_count,
             |lp| {
                 let base = lp * QUEUE_META_WORDS;
@@ -4850,21 +5698,21 @@ impl CudaBuffers {
         let channel_stream_plan = stream_compaction_plan(
             "channel stream record",
             CHANNEL_EVENT_WORDS,
-            self.planes[26].len(),
+            live_plane(&planes, 26).len(),
             0..self.stream_layout.service_stream_base,
             &stream_state,
         )?;
         let service_stream_plan = stream_compaction_plan(
             "service stream record",
             SERVICE_EVENT_WORDS,
-            self.planes[26].len(),
+            live_plane(&planes, 26).len(),
             self.stream_layout.service_stream_base..self.stream_layout.generator_stream_base,
             &stream_state,
         )?;
         let generator_stream_plan = stream_compaction_plan(
             "generator stream record",
             GENERATOR_EVENT_WORDS,
-            self.planes[26].len(),
+            live_plane(&planes, 26).len(),
             self.stream_layout.generator_stream_base..self.stream_layout.stream_count,
             &stream_state,
         )?;
@@ -4874,7 +5722,7 @@ impl CudaBuffers {
             "TCP segment ledger",
             CompactionShape::Ring,
             TCP_LEDGER_RECORD_WORDS,
-            (0..flow_count)
+            (0..flow_rows.source_count())
                 .map(|flow| {
                     let base = flow * TCP_LEDGER_META_WORDS;
                     CompactionEntity {
@@ -4885,14 +5733,14 @@ impl CudaBuffers {
                     }
                 })
                 .collect(),
-            tcp_plane.len(),
+            live_plane(&planes, 28).len(),
         )
         .map_err(compaction_error)?;
         let receiver_range_plan = CompactionPlan::new(
             "TCP receiver range",
             CompactionShape::Linear,
             TCP_RANGE_WORDS,
-            (0..flow_count)
+            (0..flow_rows.target_count())
                 .map(|flow| {
                     let base = flow * TCP_RECEIVER_WORDS;
                     CompactionEntity {
@@ -4903,7 +5751,7 @@ impl CudaBuffers {
                     }
                 })
                 .collect(),
-            tcp_plane.len(),
+            live_plane(&planes, 28).len(),
         )
         .map_err(compaction_error)?;
         let observation_plans = [
@@ -4916,7 +5764,7 @@ impl CudaBuffers {
                 arena,
                 CompactionShape::Linear,
                 record_words,
-                self.planes[plane].len(),
+                live_plane(&planes, plane).len(),
                 if observation_mode == ObservationMode::Full {
                     node_count
                 } else {
@@ -4938,19 +5786,19 @@ impl CudaBuffers {
             [Err(error), _, _] | [_, Err(error), _] | [_, _, Err(error)] => return Err(error),
         };
 
-        let (gathered, _launched_gather) = direct.compact(
+        let (gathered, gather) = direct.compact(
             module,
             &[
-                (&self.planes[8], &fel_plan),
-                (&self.planes[10], &queue_plan),
-                (&self.planes[26], &channel_stream_plan),
-                (&self.planes[26], &service_stream_plan),
-                (&self.planes[26], &generator_stream_plan),
-                (tcp_plane, &ledger_plan),
-                (tcp_plane, &receiver_range_plan),
-                (&self.planes[15], &observed_plan),
-                (&self.planes[16], &departure_plan),
-                (&self.planes[17], &arrival_plan),
+                (live_plane(&planes, 8), &fel_plan),
+                (live_plane(&planes, 10), &queue_plan),
+                (live_plane(&planes, 26), &channel_stream_plan),
+                (live_plane(&planes, 26), &service_stream_plan),
+                (live_plane(&planes, 26), &generator_stream_plan),
+                (live_plane(&planes, 28), &ledger_plan),
+                (live_plane(&planes, 28), &receiver_range_plan),
+                (live_plane(&planes, 15), &observed_plan),
+                (live_plane(&planes, 16), &departure_plan),
+                (live_plane(&planes, 17), &arrival_plan),
             ],
         )?;
         let [
@@ -4967,19 +5815,24 @@ impl CudaBuffers {
         ]: [Vec<u64>; 10] = gathered
             .try_into()
             .expect("compaction returns one buffer per request");
+        // Every word the decode reads is on the host: the device plan is released before it.
+        drop(planes);
 
-        let mut host_states = image.host_states.clone();
+        // P18 c5: the result's host and switch states are the run image's own, moved out of a
+        // validated image the run consumes, or a clone of a borrowed one; the decoders below read
+        // the input states only through them, each before writing it.
+        let (mut host_states, mut switch_states) = run_image.take_states();
+        let image = run_image.image();
         // P16 G1: stage state first, so the queue-pair decoder knows which anchors a release moved
         // and the parked-set recomputation sees the decoded releases (design note §1.5).
-        if let Some(rows) = &stage_rows {
-            crate::device_stage::decode_stage_rows(rows, image, &mut host_states).map_err(
-                |_| CudaError::DeviceExecution {
+        let released = match &stage_rows {
+            None => Vec::new(),
+            Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
+                .map_err(|_| CudaError::DeviceExecution {
                     code: 96,
                     node: None,
-                },
-            )?;
-        }
-        let mut switch_states = image.switch_states.clone();
+                })?,
+        };
         let mut resident = self
             .orphan_packets
             .iter()
@@ -4988,6 +5841,9 @@ impl CudaBuffers {
             .collect::<BTreeMap<_, _>>();
         for node in &image.nodes {
             let lp = node.id.0 as usize;
+            if !owned(lp) {
+                continue;
+            }
             let base = lp * NODE_WORDS;
             let queue = read_queue(&queue_plan, lp, &queue_records);
             #[cfg(debug_assertions)]
@@ -5020,9 +5876,11 @@ impl CudaBuffers {
                     state.sourced_packets = node_state[base + 7];
                     state.departed_packets = node_state[base + 8];
                     state.received_packets = node_state[base + 9];
-                    let input = &image.host_states[node.state_slot as usize];
-                    for (position, generator) in state.generators.iter_mut().enumerate() {
-                        let offset = generator.flow.0 as usize * GENERATOR_WORDS;
+                    for generator in &mut state.generators {
+                        let offset = flow_rows
+                            .source(generator.flow.0 as usize)
+                            .expect("owned host owns its generator")
+                            * GENERATOR_WORDS;
                         generator.packets_emitted = generators[offset + 2];
                         generator.bytes_emitted = generators[offset + 3];
                         generator.next_emission.status =
@@ -5086,10 +5944,10 @@ impl CudaBuffers {
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    crate::device_stage::released_during_run(
-                                        input.stage(position),
-                                        state.stages.get(position).copied().flatten(),
-                                    ),
+                                    released
+                                        .get(generator.flow.0 as usize)
+                                        .copied()
+                                        .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     CudaError::DeviceExecution {
@@ -5103,12 +5961,14 @@ impl CudaBuffers {
                     for receiver in &mut state.tcp_receivers {
                         // T20l fix 2: the receiver state region is contiguous and read whole, so
                         // it is rebased to its own start; the out-of-order ranges are gathered.
-                        let flow = receiver.flow.0 as usize;
-                        let row = flow * TCP_RECEIVER_WORDS;
+                        let local = flow_rows
+                            .target(receiver.flow.0 as usize)
+                            .expect("receiver belongs to its host");
+                        let row = local * TCP_RECEIVER_WORDS;
                         receiver.ack_size_bytes = receiver_state[row + 2];
                         receiver.next_expected_sequence = receiver_state[row + 3];
-                        let range_base = receiver_range_plan.destination(flow);
-                        receiver.out_of_order = (0..receiver_range_plan.count(flow))
+                        let range_base = receiver_range_plan.destination(local);
+                        receiver.out_of_order = (0..receiver_range_plan.count(local))
                             .map(|index| {
                                 let offset = (range_base + index) * TCP_RANGE_WORDS;
                                 TcpReceiveRange {
@@ -5119,7 +5979,10 @@ impl CudaBuffers {
                             .collect();
                     }
                     for receiver in &mut state.dcqcn_receivers {
-                        let row = receiver.flow.0 as usize * TCP_RECEIVER_WORDS;
+                        let row = flow_rows
+                            .target(receiver.flow.0 as usize)
+                            .expect("receiver belongs to its host")
+                            * TCP_RECEIVER_WORDS;
                         crate::device_mechanism::decode_dcqcn_receiver(
                             &receiver_state[row..row + TCP_RECEIVER_WORDS],
                             receiver,
@@ -5172,12 +6035,20 @@ impl CudaBuffers {
             }
         }
         if let Some(region) = &roce_region {
-            crate::device_mechanism::decode_roce_receivers(region, &mut host_states).map_err(
-                |_| CudaError::DeviceExecution {
-                    code: 96,
-                    node: None,
-                },
-            )?;
+            let decoded = if flow_rows.is_partitioned() {
+                let receivers = host_states
+                    .iter_mut()
+                    .filter_map(|host| host.roce_receivers.as_deref_mut())
+                    .flatten()
+                    .filter(|receiver| flow_rows.target(receiver.flow.0 as usize).is_some());
+                crate::device_mechanism::decode_roce_receiver_rows(region, receivers)
+            } else {
+                crate::device_mechanism::decode_roce_receivers(region, &mut host_states)
+            };
+            decoded.map_err(|_| CudaError::DeviceExecution {
+                code: 96,
+                node: None,
+            })?;
         }
 
         let mut pending_events = Vec::new();
@@ -5192,9 +6063,12 @@ impl CudaBuffers {
                 pending_events.push(event);
             }
         }
-        for channel in 0..self.stream_layout.service_stream_base {
+        for (channel, descriptor) in image.channels[..self.stream_layout.service_stream_base]
+            .iter()
+            .enumerate()
+        {
             let base = channel_stream_plan.destination(channel);
-            let target = image.channels[channel].target.0;
+            let target = descriptor.target.0;
             for index in 0..channel_stream_plan.count(channel) {
                 let slot = base + index;
                 let offset = slot * CHANNEL_EVENT_WORDS;
@@ -5246,10 +6120,13 @@ impl CudaBuffers {
                 pending_events.push(event);
             }
         }
-        for flow in 0..flow_count {
-            let base = generator_stream_plan.destination(flow);
-            let target = image.flows[flow].source.0;
-            for index in 0..generator_stream_plan.count(flow) {
+        for (flow, descriptor) in image.flows.iter().enumerate() {
+            let Some(row) = flow_rows.source(flow) else {
+                continue;
+            };
+            let base = generator_stream_plan.destination(row);
+            let target = descriptor.source.0;
+            for index in 0..generator_stream_plan.count(row) {
                 let slot = base + index;
                 let offset = slot * GENERATOR_EVENT_WORDS;
                 let record = decode_event_record(
@@ -5265,11 +6142,15 @@ impl CudaBuffers {
             }
         }
         pending_events.sort_unstable_by_key(|event| event.key);
+        let mut ledger = BTreeMap::new();
         for flow in 0..flow_count {
+            let Some(local) = flow_rows.source(flow) else {
+                continue;
+            };
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.
-            let base = ledger_plan.destination(flow);
-            for index in 0..ledger_plan.count(flow) {
+            let base = ledger_plan.destination(local);
+            for index in 0..ledger_plan.count(local) {
                 let record = (base + index) * TCP_LEDGER_RECORD_WORDS;
                 let packet = PacketDescriptor {
                     id: PayloadId(ledger_records[record]),
@@ -5282,7 +6163,7 @@ impl CudaBuffers {
                         retransmission: ledger_records[record + 4] != 0,
                     }),
                 };
-                resident.entry(packet.id).or_insert(packet);
+                ledger.entry(packet.id).or_insert(packet);
             }
         }
 
@@ -5348,70 +6229,45 @@ impl CudaBuffers {
                 ));
             }
             keyed_departures.sort_unstable_by_key(|(key, _)| *key);
-            departures = keyed_departures
-                .into_iter()
-                .map(|(_, departure)| departure)
-                .collect();
+            departures = keyed_departures;
             keyed_arrivals.sort_unstable_by_key(|(key, _)| *key);
-            arrivals = keyed_arrivals
-                .into_iter()
-                .map(|(_, arrival)| arrival)
-                .collect();
+            arrivals = keyed_arrivals;
         }
 
-        Ok(CudaRun {
-            result: RunResult {
+        Ok((
+            Decoded {
                 host_states,
                 switch_states,
                 summary,
-                resident_packets: resident.into_values().collect(),
-                observed_packets: observed_packets.into_values().collect(),
+                resident,
+                ledger,
+                observed_packets,
                 departures,
                 arrivals,
-                diagnostics: None,
                 pending_events,
+                lp_state,
+                channel_warm_start,
             },
-            capacity_retry_trace: Vec::new(),
-            capacity_warm_start: CapacityWarmStart::default(),
-            channel_stream_capacity_distribution: self.channel_stream_capacity_distribution.clone(),
-            rounds: control[CONTROL_ROUNDS],
-            transitions: lp_state
-                .as_chunks::<LP_STATE_WORDS>()
-                .0
-                .iter()
-                .take(image.nodes.len())
-                .map(|state| state[1])
-                .fold(0_u64, u64::saturating_add),
-            same_time_continuations: lp_state
-                .as_chunks::<LP_STATE_WORDS>()
-                .0
-                .iter()
-                .take(image.nodes.len())
-                .map(|state| state[LP_SAME_TIME_CONTINUATIONS])
-                .fold(0_u64, u64::saturating_add),
-            encoded_attempts: timing.encoded_attempts,
-            continuation_relaunches: control[CONTROL_RELAUNCHES],
-            wave_boundary_syncs: timing.wave_boundary_syncs,
-            mid_round_wave_boundary_syncs: timing.mid_round_wave_boundary_syncs,
-            graph_replays: timing.graph_replays,
-            graph_capture_ns: timing.graph_capture_ns,
-            host_submit_ns: timing.host_submit_ns,
-            device_ns: timing.device_ns,
-            wall_ns: timing.wall_ns,
-            memory_layout: self.memory_layout,
-            round_kernel: timing.round_kernel,
-            // Filled by the run, which holds the module and its load time.
-            module_load_ns: 0,
-            #[cfg(feature = "cuda-test-hooks")]
-            launched_kernels: {
-                let mut launched = timing.launched_kernels.clone();
-                launched.push(identify(&[module], _launched_gather));
-                launched
-            },
-            #[cfg(feature = "cuda-test-hooks")]
-            round_modules_at_capture: timing.round_modules_at_capture,
-        })
+            gather,
+        ))
     }
+}
+
+/// What readback decoded from a successful attempt, before it is shaped as a whole run's result or
+/// as one partition's slice. The departures and arrivals are keyed and in key order.
+struct Decoded {
+    host_states: Vec<crate::HostState>,
+    switch_states: Vec<crate::SwitchState>,
+    summary: RunSummary,
+    resident: BTreeMap<PayloadId, PacketDescriptor>,
+    /// The TCP segment-ledger seeds (resident only where no other resident has their id).
+    ledger: BTreeMap<PayloadId, PacketDescriptor>,
+    observed_packets: BTreeMap<PayloadId, PacketDescriptor>,
+    departures: Vec<(EventKey, PacketDeparture)>,
+    arrivals: Vec<(EventKey, PacketArrivalObservation)>,
+    pending_events: Vec<Event>,
+    lp_state: Vec<u64>,
+    channel_warm_start: Vec<(usize, usize)>,
 }
 
 /// The maximum attempt DAG, in launch order.
@@ -5421,9 +6277,12 @@ impl CudaBuffers {
 /// the sweep's per-block partials. The **launch boundary is the barrier**: nothing in the kernels
 /// synchronizes across blocks inside a launch. That costs extra launches, which the analysis
 /// budgeted for at ≤0.11 % of a round, and buys the whole grid for the sweeps.
-/// T24 omits only `days_round_finalize_sweep` for a streams+Summary lowered plan; Full and legacy
-/// plans dispatch all thirteen entries.
-const KERNEL_NAMES: [&str; 13] = [
+/// T24 omits only `days_round_finalize_sweep` for a streams+Summary lowered plan. P18 ring writes
+/// omit the legacy staged exchange (`days_exchange_prefix`, `days_exchange_scatter`) from every
+/// streams plan: producers write the channel rings directly and `days_exchange_merge` publishes
+/// them. A streams plan dispatches ten entries under Full observations and nine under Summary; a
+/// legacy plan dispatches all twelve. [`attempt_kernel_launched`] decides.
+const KERNEL_NAMES: [&str; 12] = [
     "days_horizon_sweep",
     "days_horizon",
     "days_round_reset",
@@ -5431,7 +6290,6 @@ const KERNEL_NAMES: [&str; 13] = [
     "days_round",
     "days_round_control_sweep",
     "days_round_control",
-    "days_exchange_prefix_sweep",
     "days_exchange_prefix",
     "days_exchange_scatter",
     "days_exchange_merge",
@@ -5453,12 +6311,31 @@ const MECHANISMS_ROUND_KERNEL_NAME: &str = "days_round_mechanisms";
 // gather's output does not depend on it.
 const COMPACT_THREADS_PER_BLOCK: usize = 256;
 /// Launches that need the full [`LANES`]-wide block their deterministic reduction assumes.
-const CONTROL_KERNELS: [usize; 8] = [0, 1, 5, 6, 7, 8, 11, 12];
+const CONTROL_KERNELS: [usize; 7] = [0, 1, 5, 6, 7, 10, 11];
 /// Launches that take the full-grid control geometry:
 /// [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] blocks of [`LANES`] threads.
-const SWEEP_KERNELS: [usize; 4] = [0, 5, 7, 11];
-const PARALLEL_KERNELS: [usize; 5] = [2, 3, 4, 9, 10];
-const FINALIZE_SWEEP_KERNEL_INDEX: usize = 11;
+const SWEEP_KERNELS: [usize; 3] = [0, 5, 10];
+const PARALLEL_KERNELS: [usize; 5] = [2, 3, 4, 8, 9];
+const EXCHANGE_PREFIX_KERNEL_INDEX: usize = 7;
+const EXCHANGE_SCATTER_KERNEL_INDEX: usize = 8;
+const EXCHANGE_MERGE_KERNEL_INDEX: usize = 9;
+const TRACKED_MERGE_KERNEL_NAME: &str = "days_exchange_merge_tracked";
+const FINALIZE_SWEEP_KERNEL_INDEX: usize = 10;
+
+/// Whether the attempt DAG of a plan launches entry `index` of [`KERNEL_NAMES`]. Both inputs are
+/// lowered-plan policy ([`crate::device_sizing::finalize_sweep_required`],
+/// [`crate::device_sizing::staged_exchange_required`]), decided once per run.
+const fn attempt_kernel_launched(
+    index: usize,
+    finalize_sweep_required: bool,
+    staged_exchange_required: bool,
+) -> bool {
+    match index {
+        FINALIZE_SWEEP_KERNEL_INDEX => finalize_sweep_required,
+        EXCHANGE_PREFIX_KERNEL_INDEX | EXCHANGE_SCATTER_KERNEL_INDEX => staged_exchange_required,
+        _ => true,
+    }
+}
 
 struct DirectCuda {
     /// The device's context. Each run loads its round module into it.
@@ -5477,10 +6354,9 @@ struct DirectCuda {
 
 /// P14 round 4: one loaded CUDA module and the kernels a run launches from it. A run owns it.
 ///
-/// Each round-kernel build has its own complete module: the 12 shared attempt kernels, the readback
-/// gather, and that build's round kernel. A run loads its build's module when it starts, before it
-/// plans its first attempt and so before it allocates a buffer or captures its graph, launches
-/// every kernel from it, and drops it when the run ends.
+/// Each build supplies the 12 attempt slots, including its own round kernel, plus the readback
+/// gather and the merge specialization for clipped attempts. A run loads its module before
+/// planning or allocating buffers, captures its graphs from that module, and drops it at the end.
 /// The executor holds no module, and no other round module is loaded in the context while a run
 /// sets up or executes ([`HeldRoundModule`]).
 ///
@@ -5509,9 +6385,10 @@ struct DirectCuda {
 struct RoundModule {
     /// The round-kernel build this module carries.
     build: RoundKernel,
-    /// The loaded module (its functions hold it too); the test hook probes it by name. Dropping
-    /// the `RoundModule` drops every holder and unloads it.
-    _module: Arc<CudaModule>,
+    /// The resident module. Its functions share this handle and unload with it.
+    handle: Arc<CudaModule>,
+    /// Resolved on the first clipped attempt and reused by this run.
+    tracked_merge: OnceCell<Result<CudaFunction, cudarc::driver::DriverError>>,
     /// The attempt DAG in [`KERNEL_NAMES`] order, with this module's round kernel at
     /// [`ROUND_KERNEL_INDEX`].
     functions: Vec<CudaFunction>,
@@ -5552,7 +6429,7 @@ impl Drop for LiveRoundModule {
 /// its own module, so it cannot load the other build's module during this run's setup, between
 /// its capacity-retry attempts, or during its rounds.
 ///
-/// A value the run owns and drops; nothing is shared or lazily initialized. Fields drop in
+/// A value the run owns and drops. Fields drop in
 /// declaration order: the module is unloaded first, then the guard is released.
 struct HeldRoundModule<'device> {
     module: RoundModule,
@@ -5575,15 +6452,25 @@ impl RoundModule {
         }
     }
 
-    /// Loads `build`'s module into the device's context, resolves every kernel a run launches, and
+    /// Loads `build`'s module into the device's context, resolves the default DAG and gather, and
     /// checks the control kernels' thread limits. Fail-closed: any failure is returned before a
     /// kernel can be launched from the module.
     ///
     /// The caller holds the device's execution guard.
     fn load(direct: &DirectCuda, build: RoundKernel) -> Result<Self, CudaError> {
+        Self::load_from(direct, build, Self::fatbin(build))
+    }
+
+    /// [`Self::load`] from `fatbin`, a module whose round kernel is `build`'s (P18 stage 2b: the
+    /// partitioned module carries the mechanisms round kernel).
+    fn load_from(
+        direct: &DirectCuda,
+        build: RoundKernel,
+        fatbin: &'static [u8],
+    ) -> Result<Self, CudaError> {
         let module = direct
             .context
-            .load_module(Ptx::from_binary(Self::fatbin(build).to_vec()))
+            .load_module(Ptx::from_binary(fatbin.to_vec()))
             .map_err(|error| {
                 driver_error(
                     format!("embedded sm_121/sm_89/sm_86 {build:?} round-module fatbin load"),
@@ -5592,7 +6479,7 @@ impl RoundModule {
             })?;
         let functions = (0..KERNEL_NAMES.len())
             .map(|index| {
-                let name = round_kernel_name(index, build);
+                let name = round_kernel_name(index, build, false);
                 module
                     .load_function(name)
                     .map_err(|error| driver_error(format!("kernel `{name}` load"), error))
@@ -5603,7 +6490,8 @@ impl RoundModule {
             .map_err(|error| driver_error(format!("kernel `{COMPACT_KERNEL_NAME}` load"), error))?;
         let loaded = Self {
             build,
-            _module: module,
+            handle: module,
+            tracked_merge: OnceCell::new(),
             functions,
             compact_function,
             #[cfg(feature = "cuda-test-hooks")]
@@ -5630,8 +6518,21 @@ impl RoundModule {
     }
 
     /// The attempt DAG's functions in [`KERNEL_NAMES`] order, all from this module.
-    fn attempt_functions(&self) -> [&CudaFunction; KERNEL_NAMES.len()] {
-        std::array::from_fn(|index| &self.functions[index])
+    fn attempt_functions(
+        &self,
+        buffers: &CudaBuffers,
+    ) -> Result<[&CudaFunction; KERNEL_NAMES.len()], CudaError> {
+        let mut functions = std::array::from_fn(|index| &self.functions[index]);
+        if buffers.stream_layout.channel_high_water_offset != 0 {
+            functions[EXCHANGE_MERGE_KERNEL_INDEX] = self
+                .tracked_merge
+                .get_or_init(|| self.handle.load_function(TRACKED_MERGE_KERNEL_NAME))
+                .as_ref()
+                .map_err(|error| {
+                    driver_error(format!("kernel `{TRACKED_MERGE_KERNEL_NAME}` load"), *error)
+                })?;
+        }
+        Ok(functions)
     }
 
     /// Test-only: the kernel `function` is, if this module's vectors hold this very
@@ -5643,7 +6544,11 @@ impl RoundModule {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, function))
         {
-            return Some(round_kernel_name(index, self.build));
+            return Some(round_kernel_name(index, self.build, false));
+        }
+        if matches!(self.tracked_merge.get(), Some(Ok(tracked)) if std::ptr::eq(tracked, function))
+        {
+            return Some(TRACKED_MERGE_KERNEL_NAME);
         }
         std::ptr::eq(&self.compact_function, function).then_some(COMPACT_KERNEL_NAME)
     }
@@ -5657,7 +6562,11 @@ impl DirectCuda {
     /// device's default pool, and reaches the free count only once a synchronization releases it
     /// (release threshold 0). Without the synchronization a capacity retry could see the previous
     /// attempt's memory as still in use and refuse a plan that fits.
-    fn device_memory_limit(&self, configured: Option<usize>) -> Result<usize, CudaError> {
+    fn device_memory_limit(
+        &self,
+        configured: Option<usize>,
+        host_bytes: usize,
+    ) -> Result<usize, CudaError> {
         self.stream
             .synchronize()
             .map_err(|error| driver_error("device memory query synchronization", error))?;
@@ -5670,6 +6579,7 @@ impl DirectCuda {
             free,
             total,
             configured,
+            host_bytes,
         ))
     }
 
@@ -5778,6 +6688,10 @@ impl DirectCuda {
                     .map_err(|error| {
                         driver_error(format!("{} compaction destination", plan.arena), error)
                     })?;
+            crate::phase_marks::mark(
+                "device_alloc",
+                plan.total_words() * std::mem::size_of::<u64>(),
+            );
             let plan_buffer =
                 CudaBuffer::from_host(&self.stream, plan.plan_words(), self.provisioning).map_err(
                     |error| driver_error(format!("{} compaction plan", plan.arena), error),
@@ -5842,6 +6756,13 @@ impl DirectCuda {
             .synchronize()
             .map_err(|error| driver_error("compaction synchronization", error))?;
         drop(retained);
+        let destination_bytes = destinations
+            .iter()
+            .flatten()
+            .map(|destination| destination.len() * std::mem::size_of::<u64>())
+            .sum();
+        drop(destinations);
+        crate::phase_marks::mark("device_free", destination_bytes);
         if let Some(error) = readback_error {
             return Err(error);
         }
@@ -5856,7 +6777,7 @@ impl DirectCuda {
         module: &RoundModule,
     ) -> Result<CudaTiming, CudaError> {
         let round_kernel = module.build;
-        let functions = module.attempt_functions();
+        let functions = module.attempt_functions(buffers)?;
         let parallel_threads = config.round_threads_per_block;
         let supported_parallel_threads = PARALLEL_KERNELS
             .iter()
@@ -5868,7 +6789,11 @@ impl DirectCuda {
                         driver_error(
                             format!(
                                 "kernel `{}` thread limit query",
-                                round_kernel_name(*index, round_kernel)
+                                round_kernel_name(
+                                    *index,
+                                    round_kernel,
+                                    buffers.stream_layout.channel_high_water_offset != 0
+                                )
                             ),
                             error,
                         )
@@ -5885,23 +6810,20 @@ impl DirectCuda {
             )));
         }
 
-        let parallel_blocks = buffers.node_count.div_ceil(parallel_threads).max(1);
-        let parallel_blocks = u32::try_from(parallel_blocks).map_err(|_| {
-            CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
-        })?;
-        let parallel_threads = u32::try_from(parallel_threads).map_err(|_| {
-            CudaError::Validation("round_threads_per_block does not fit in u32".into())
-        })?;
-        let configs = attempt_launch_configs(parallel_blocks, parallel_threads);
+        let configs = attempt_launch_configs(buffers.node_count, parallel_threads)?;
 
         let wall_started = Instant::now();
         let capture_started = Instant::now();
+        #[cfg(feature = "cuda-test-hooks")]
+        let mut launched_kernels = Vec::new();
         let graph = self.capture_graph(
             buffers,
             &functions,
             round_kernel,
             &configs,
             config.attempts_per_graph_wave,
+            #[cfg(feature = "cuda-test-hooks")]
+            |function| launched_kernels.push(identify(&[module], function)),
         )?;
         let graph_capture_ns = duration_ns(capture_started.elapsed());
         record_run_step("graph_captured");
@@ -5974,7 +6896,7 @@ impl DirectCuda {
             wall_ns: duration_ns(wall_started.elapsed()),
             round_kernel,
             #[cfg(feature = "cuda-test-hooks")]
-            launched_kernels: launch_record(&[module], &functions, buffers.finalize_sweep_required),
+            launched_kernels,
             #[cfg(feature = "cuda-test-hooks")]
             round_modules_at_capture,
         })
@@ -5987,22 +6909,46 @@ impl DirectCuda {
         round_kernel: RoundKernel,
         configs: &[LaunchConfig; KERNEL_NAMES.len()],
         attempts: usize,
+        #[cfg(feature = "cuda-test-hooks")] mut record: impl FnMut(&CudaFunction),
     ) -> Result<CudaGraph, CudaError> {
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
             .map_err(|error| driver_error("CUDA Graph capture begin", error))?;
 
+        let staged_exchange_required =
+            crate::device_sizing::staged_exchange_required(buffers.memory_layout.streams_enabled);
         let captured = (|| {
-            for _ in 0..attempts {
+            for _attempt in 0..attempts {
                 for (index, (function, config)) in functions.iter().zip(configs).enumerate() {
-                    if !buffers.finalize_sweep_required && index == FINALIZE_SWEEP_KERNEL_INDEX {
+                    if !attempt_kernel_launched(
+                        index,
+                        buffers.finalize_sweep_required,
+                        staged_exchange_required,
+                    ) {
                         continue;
                     }
-                    launch_uniform(&self.stream, function, buffers, *config).map_err(|error| {
+                    launch_uniform(
+                        &self.stream,
+                        function,
+                        buffers,
+                        *config,
+                        #[cfg(feature = "cuda-test-hooks")]
+                        |launched| {
+                            // Each wave repeats this DAG. Record its handles once.
+                            if _attempt == 0 {
+                                record(launched);
+                            }
+                        },
+                    )
+                    .map_err(|error| {
                         driver_error(
                             format!(
                                 "capture `{}` launch",
-                                round_kernel_name(index, round_kernel)
+                                round_kernel_name(
+                                    index,
+                                    round_kernel,
+                                    buffers.stream_layout.channel_high_water_offset != 0
+                                )
                             ),
                             error,
                         )
@@ -6032,18 +6978,21 @@ impl DirectCuda {
 }
 
 /// Test-only: `(module, kernel)` for each attempt kernel the graph captured from `functions`, in
-/// DAG order, skipping the finalize sweep when the plan omits it. Each entry identifies the handle
-/// itself ([`identify`]), so a run that mixes modules is recorded as mixed.
+/// DAG order, skipping the entries the plan omits ([`attempt_kernel_launched`]). Each entry
+/// identifies the handle itself ([`identify`]), so a run that mixes modules is recorded as mixed.
 #[cfg(feature = "cuda-test-hooks")]
 fn launch_record(
     modules: &[&RoundModule],
     functions: &[&CudaFunction; KERNEL_NAMES.len()],
     finalize_sweep_required: bool,
+    staged_exchange_required: bool,
 ) -> Vec<(RoundKernel, &'static str)> {
     functions
         .iter()
         .enumerate()
-        .filter(|&(index, _)| finalize_sweep_required || index != FINALIZE_SWEEP_KERNEL_INDEX)
+        .filter(|&(index, _)| {
+            attempt_kernel_launched(index, finalize_sweep_required, staged_exchange_required)
+        })
         .map(|(_, function)| identify(modules, function))
         .collect()
 }
@@ -6061,9 +7010,15 @@ fn identify(modules: &[&RoundModule], function: &CudaFunction) -> (RoundKernel, 
 }
 
 /// The entry point launched at `index` of the attempt DAG for `round_kernel`.
-fn round_kernel_name(index: usize, round_kernel: RoundKernel) -> &'static str {
+fn round_kernel_name(
+    index: usize,
+    round_kernel: RoundKernel,
+    track_channel_high_water: bool,
+) -> &'static str {
     if index == ROUND_KERNEL_INDEX && round_kernel == RoundKernel::Mechanisms {
         MECHANISMS_ROUND_KERNEL_NAME
+    } else if index == EXCHANGE_MERGE_KERNEL_INDEX && track_channel_high_water {
+        TRACKED_MERGE_KERNEL_NAME
     } else {
         KERNEL_NAMES[index]
     }
@@ -6071,13 +7026,23 @@ fn round_kernel_name(index: usize, round_kernel: RoundKernel) -> &'static str {
 
 /// One [`LaunchConfig`] per entry of [`KERNEL_NAMES`], in launch order.
 ///
-/// Three geometries: width-1 control (the combines and the retained legacy node-ordered scan), the
-/// T21 full-grid sweep at a fixed [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] blocks, and the
-/// configurable per-LP parallel grid (including both O1.4 compaction dispatches).
+/// The round kernel packs at most `ROUND_LPS_PER_WARP` worklist entries into each warp.
+/// Compaction and exchange still use one LP per thread.
 fn attempt_launch_configs(
-    parallel_blocks: u32,
-    parallel_threads: u32,
-) -> [LaunchConfig; KERNEL_NAMES.len()] {
+    lp_count: usize,
+    threads: usize,
+) -> Result<[LaunchConfig; KERNEL_NAMES.len()], CudaError> {
+    let blocks_for = |lps_per_block| {
+        u32::try_from(lp_count.div_ceil(lps_per_block).max(1)).map_err(|_| {
+            CudaError::Validation("parallel CUDA grid does not fit in u32 blocks".into())
+        })
+    };
+    let parallel_blocks = blocks_for(threads)?;
+    let round_lps_per_block =
+        (threads / 32) * ROUND_LPS_PER_WARP + (threads % 32).min(ROUND_LPS_PER_WARP);
+    let round_blocks = blocks_for(round_lps_per_block)?;
+    let parallel_threads = u32::try_from(threads)
+        .map_err(|_| CudaError::Validation("round_threads_per_block does not fit in u32".into()))?;
     let control = LaunchConfig {
         grid_dim: (1, 1, 1),
         block_dim: (LANES as u32, 1, 1),
@@ -6098,7 +7063,8 @@ fn attempt_launch_configs(
             shared_mem_bytes: 0,
         };
     }
-    configs
+    configs[ROUND_KERNEL_INDEX].grid_dim = (round_blocks, 1, 1);
+    Ok(configs)
 }
 
 fn launch_uniform(
@@ -6106,6 +7072,7 @@ fn launch_uniform(
     function: &CudaFunction,
     buffers: &CudaBuffers,
     config: LaunchConfig,
+    #[cfg(feature = "cuda-test-hooks")] record: impl FnOnce(&CudaFunction),
 ) -> Result<(), cudarc::driver::DriverError> {
     debug_assert_eq!(buffers.planes.len(), 29);
     let mut arguments = stream.launch_builder(function);
@@ -6115,6 +7082,8 @@ fn launch_uniform(
     unsafe {
         arguments.launch(config)?;
     }
+    #[cfg(feature = "cuda-test-hooks")]
+    record(function);
     Ok(())
 }
 
@@ -6167,9 +7136,94 @@ fn duration_ns(duration: Duration) -> u64 {
 mod tests {
     use super::{
         CudaArena, CudaError, CudaProvisioning, decode_arena, decode_device_error,
-        plan_memory_limit, select_cuda_provisioning,
+        plan_memory_limit, run_host_bytes, select_cuda_provisioning,
     };
     use crate::CapacityRetryRecord;
+
+    #[test]
+    fn cuda_round_grid_covers_the_worklist() {
+        // Enumerate physical lanes independently of the launch arithmetic, including partial warps.
+        for threads in 1..=256 {
+            let owners = (0..threads)
+                .filter(|thread| thread % 32 < super::ROUND_LPS_PER_WARP)
+                .count();
+            for lps in [0, 1, owners, owners + 1, 4096] {
+                let configs = super::attempt_launch_configs(lps, threads).unwrap();
+                for index in super::PARALLEL_KERNELS {
+                    let capacity = if index == super::ROUND_KERNEL_INDEX {
+                        owners
+                    } else {
+                        threads
+                    };
+                    assert_eq!(
+                        configs[index].grid_dim,
+                        (lps.div_ceil(capacity).max(1) as u32, 1, 1)
+                    );
+                    assert_eq!(configs[index].block_dim, (threads as u32, 1, 1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unclipped_stream_plan_preserves_round_table_offsets() {
+        let image = crate::cpu::target_interleaved_outbox_image();
+        let plan = super::CudaPlan::new_with_entity_capacity_floors(
+            &image,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        let layout = plan.stream_layout;
+        assert!(layout.channel_count > 0);
+        assert_eq!(layout.channel_high_water_offset, 0);
+        assert_eq!(
+            layout.lp_stream_meta_offset,
+            layout.stream_count * super::ARENA_META_WORDS,
+            "LP metadata immediately follows ring metadata on an unclipped plan"
+        );
+        assert_eq!(
+            layout.round_scratch_offset,
+            layout.staging_channel_offset + layout.channel_count,
+            "the retired identity words preserve the round scratch address"
+        );
+    }
+
+    /// P18 c6 after c5: the admission's host heap counts the readback's copy of the states only
+    /// when readback makes one (a borrowed image), and the plan's host planes when they are larger.
+    #[test]
+    fn the_host_heap_counts_a_readback_copy_only_when_readback_clones() {
+        let switch = crate::SwitchState {
+            physical_switch: 0,
+            queues: Vec::new(),
+            next_origin_seq: 0,
+            arrived_packets: 0,
+            dropped_packets: 0,
+            departed_packets: 0,
+        };
+        let image = crate::SimulationImage {
+            stop_time_ns: 0,
+            nodes: Vec::new(),
+            host_states: Vec::new(),
+            switch_states: vec![switch; 4],
+            flows: Vec::new(),
+            initial_packets: Vec::new(),
+            links: Vec::new(),
+            channels: Vec::new(),
+            initial_events: Vec::new(),
+            seed: 0,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        };
+        let states = 4 * std::mem::size_of::<crate::SwitchState>();
+        assert_eq!(run_host_bytes(&image, 0, false), states);
+        assert_eq!(run_host_bytes(&image, 0, true), 2 * states);
+        assert_eq!(run_host_bytes(&image, 1 << 20, true), states + (1 << 20));
+    }
 
     #[test]
     fn integrated_managed_device_selects_managed_provisioning() {
@@ -6211,40 +7265,68 @@ mod tests {
     /// Fix 2 (review M2): the total itself is not usable, since the host keeps part of it (a
     /// 127 GB plan on madrid's 130.6 GB was OOM-killed during upload). The limit keeps a fixed
     /// reserve of `max(8 GiB, total / 16)`.
+    /// P18 c6 (finding F3): on a managed device the host heap shares the memory, so the limit
+    /// leaves room for it. madrid admitted a 100 GB plan beside a 30 GB host heap (122.0 GB limit,
+    /// 130.6 GB total); it is now refused. A discrete device's limit is its free memory, which the
+    /// host heap does not use.
+    #[test]
+    fn managed_provisioning_leaves_room_for_the_host_heap() {
+        const GB: usize = 1_000_000_000;
+        let (free, total) = (83_136_438_272, 130_594_156_544);
+        let limit = plan_memory_limit(CudaProvisioning::Managed, free, total, None, 30 * GB);
+        assert_eq!(limit, 122_004_221_952 - 30 * GB);
+        assert!(
+            100 * GB > limit,
+            "a 100 GB plan beside a 30 GB host heap is refused"
+        );
+        assert_eq!(
+            plan_memory_limit(CudaProvisioning::Managed, free, total, None, total),
+            0
+        );
+        assert_eq!(
+            plan_memory_limit(CudaProvisioning::Device, free, total, None, 30 * GB),
+            free
+        );
+        assert_eq!(
+            plan_memory_limit(CudaProvisioning::Managed, free, total, Some(1_000), 30 * GB),
+            1_000
+        );
+    }
+
     #[test]
     fn managed_provisioning_checks_plans_against_total_memory_less_a_reserve() {
         const GIB: usize = 1 << 30;
         // madrid: total / 16 = 8,162,134,784 B is under the 8 GiB floor.
         let (free, total) = (83_136_438_272, 130_594_156_544);
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, free, total, None),
+            plan_memory_limit(CudaProvisioning::Managed, free, total, None, 0),
             total - 8 * GIB
         );
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, free, total, None),
+            plan_memory_limit(CudaProvisioning::Managed, free, total, None, 0),
             122_004_221_952
         );
         // A small device keeps the 8 GiB floor.
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, 0, 32 * GIB, None),
+            plan_memory_limit(CudaProvisioning::Managed, 0, 32 * GIB, None, 0),
             24 * GIB
         );
         // A large device keeps a sixteenth.
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, 0, 512 * GIB, None),
+            plan_memory_limit(CudaProvisioning::Managed, 0, 512 * GIB, None, 0),
             480 * GIB
         );
         // A device smaller than the reserve admits nothing.
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, 0, 4 * GIB, None),
+            plan_memory_limit(CudaProvisioning::Managed, 0, 4 * GIB, None, 0),
             0
         );
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, free, total, Some(1_000)),
+            plan_memory_limit(CudaProvisioning::Managed, free, total, Some(1_000), 0),
             1_000
         );
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Managed, free, total, Some(usize::MAX)),
+            plan_memory_limit(CudaProvisioning::Managed, free, total, Some(usize::MAX), 0),
             total - 8 * GIB
         );
     }
@@ -6254,15 +7336,15 @@ mod tests {
     fn device_provisioning_checks_plans_against_free_memory() {
         let (free, total) = (20_818_296_832, 21_464_350_720);
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Device, free, total, None),
+            plan_memory_limit(CudaProvisioning::Device, free, total, None, 0),
             free
         );
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Device, free, total, Some(1_000)),
+            plan_memory_limit(CudaProvisioning::Device, free, total, Some(1_000), 0),
             1_000
         );
         assert_eq!(
-            plan_memory_limit(CudaProvisioning::Device, free, total, Some(usize::MAX)),
+            plan_memory_limit(CudaProvisioning::Device, free, total, Some(usize::MAX), 0),
             free
         );
     }
@@ -6372,7 +7454,9 @@ mod tests {
     fn cuda_semantic_fault_decodes_the_word_the_kernels_write() {
         let source = include_str!("cuda_kernels.cu");
         assert!(source.contains("constexpr ulong ERROR_SEMANTIC = 3;"));
-        assert!(source.contains("control[C_ERROR] = ERROR_SEMANTIC + 42;"));
+        // P18 ring writes: the producer raises 42 as an LP error naming the channel, which the
+        // continuation control copies into the control plane.
+        assert!(source.contains("set_semantic_error(error, 42, channel);"));
 
         let mut control = vec![0_u64; 20];
         // An LP semantic fault (here semantic 25, raw 28) keeps the LP it names.

@@ -12,10 +12,10 @@ use std::process::Command;
 
 use days::scenario::compile_config;
 use days_executor::{
-    ArrivalDisposition, Backend, CpuConfig, FlowGeneratorKind, ObservationMode, PacketDescriptor,
-    PacketKind, RunResult, SimulationImage, TcpCongestionControl, TcpTransitionInput,
-    TcpTransitionRecord, run_cpu_with_observations, run_scalar_rounds_with_observations,
-    size_default_device_plan, validate,
+    ArrivalDisposition, Backend, CpuConfig, CpuRoundRecords, FlowGeneratorKind, ObservationMode,
+    PacketDescriptor, PacketKind, RunResult, SimulationImage, TcpCongestionControl,
+    TcpTransitionInput, TcpTransitionRecord, run_cpu_with_observations,
+    run_scalar_rounds_with_observations, size_default_device_plan, validate,
 };
 
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -890,6 +890,27 @@ fn e5_projected_device_plans_are_derived_and_fit_boston() {
     }
 }
 
+/// P18 c9: the bytes of the routes the device `routes` plane no longer repeats: every flow's
+/// forward and reverse route words, less the distinct non-empty routes' words.
+#[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
+fn p18_shared_route_bytes(image: &days_executor::SimulationImage) -> u128 {
+    let every = image
+        .flows
+        .iter()
+        .map(|flow| flow.route.len() + flow.reverse_route.len())
+        .sum::<usize>();
+    let distinct = image
+        .flows
+        .iter()
+        .flat_map(|flow| [flow.route.as_slice(), flow.reverse_route.as_slice()])
+        .filter(|route| !route.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(<[_]>::len)
+        .sum::<usize>();
+    ((every - distinct) * 8) as u128
+}
+
 /// Exact production Metal sizing under the campaign's retained capped-plan policy. The generic
 /// host projection above is deliberately more conservative; this is the surface that produces the
 /// design's 14.516 GiB primary and 14.922 GiB backup classes.
@@ -903,8 +924,9 @@ fn e5_exact_capped_metal_plans_match_the_frozen_classes() {
         (CUBIC_FIXTURE, FROZEN_PRE_O212_CUBIC_PLAN_BYTES),
         (BACKUP_FIXTURE, FROZEN_PRE_O212_BACKUP_PLAN_BYTES),
     ] {
+        let image = lower(fixture);
         let report = size_metal_plan_for_testing(
-            &lower(fixture),
+            &image,
             None,
             MetalConfig {
                 capacity_caps: E5_CAPACITY_CAPS,
@@ -925,28 +947,73 @@ fn e5_exact_capped_metal_plans_match_the_frozen_classes() {
             .find(|plane| plane.name == "remote_staging")
             .expect("E5 Metal plan must report remote staging")
             .words as u128;
-        assert_eq!(remote_staging_words % 12, 0);
+        // P18 ring writes: a streams plan stages nothing, so its staging plane is the one-word
+        // placeholder. The staging slots the frozen classes carried are the legacy heap path's:
+        // the same per-producer capacities, in 14-word records.
+        assert_eq!(remote_staging_words, 1);
+        let legacy_staging_words = size_metal_plan_for_testing(
+            &image,
+            None,
+            MetalConfig {
+                capacity_caps: E5_CAPACITY_CAPS,
+                streams_enabled: false,
+                ..MetalConfig::default()
+            },
+            ObservationMode::Summary,
+        )
+        .unwrap_or_else(|error| panic!("{fixture} legacy Metal plan must size: {error}"))
+        .planes
+        .iter()
+        .find(|plane| plane.name == "remote_staging")
+        .expect("E5 legacy Metal plan must report remote staging")
+        .words as u128;
+        assert_eq!(legacy_staging_words % 14, 0);
+        let staging_slots = legacy_staging_words / 14;
         let compact_reduction_bytes = (report.event_arenas.channel_stream_event_slots as u128 * 3
             + report.event_arenas.service_stream_event_slots as u128 * 9
             + report.event_arenas.generator_stream_event_slots as u128 * 4
-            + remote_staging_words / 12 * 2)
+            + staging_slots * 2)
             * 8;
         // P14 Lane B T4 appended one params word addressing the PFC region (`u64::MAX` here: E5
         // carries no PFC state and plans no PFC words). No other plane moved.
         let p14_pfc_params_bytes = 8;
+        // P18 ring writes: the 12-word staging records (all but the placeholder word) and the one
+        // channel id per staging slot in `stream_state`.
+        let p18_staging_bytes = (staging_slots * 12 - 1 + staging_slots) * 8;
+        // P15 R4 and P16 G1 appended one params word each, addressing the RoCE receiver and stage
+        // regions (`u64::MAX` here), as `planner_bit_equal`'s anchor records.
+        let p15_p16_params_bytes = 16;
+        // P18 c9: the `routes` plane stores each distinct route once (DERIVED from the image).
+        let p18_shared_route_bytes = p18_shared_route_bytes(&image);
+        // P17 merge: the LP stream lists no longer store the generator stream ids, one 8-byte word
+        // per distinct generator flow (DERIVED, as `p16_stage_sizing` and `planner_bit_equal` do;
+        // this pin, built only under `metal-test-hooks`, missed it, so it failed on feat/p17
+        // 5c7629ff by exactly this amount, 65,520 B, measured).
+        let p17_generator_id_bytes = image
+            .host_states
+            .iter()
+            .flat_map(|state| &state.generators)
+            .map(|generator| generator.flow)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len() as u128
+            * 8;
         let expected_bytes = pre_o212_bytes
             .checked_sub(compact_reduction_bytes)
             .expect("compact planes must fit the prior frozen plan")
-            + p14_pfc_params_bytes;
+            + p14_pfc_params_bytes
+            + p15_p16_params_bytes
+            - p17_generator_id_bytes
+            - p18_staging_bytes
+            - p18_shared_route_bytes;
         println!(
             "E5 exact capped Metal plan {fixture}: bytes={derived_total} gib={:.9} \
-             channel_slots={} service_slots={} generator_slots={} remote_staging_words={} \
+             channel_slots={} service_slots={} generator_slots={} staging_slots={} \
              compact_reduction_bytes={compact_reduction_bytes} headroom_bytes={}",
             derived_total as f64 / GIB_BYTES as f64,
             report.event_arenas.channel_stream_event_slots,
             report.event_arenas.service_stream_event_slots,
             report.event_arenas.generator_stream_event_slots,
-            remote_staging_words,
+            staging_slots,
             DEVICE_CAP_BYTES - derived_total
         );
         assert_eq!(derived_total, expected_bytes);
@@ -1257,6 +1324,7 @@ fn e5_cubic_completion_anchor_is_identical_on_cpu_x2() {
         &image,
         None,
         CpuConfig {
+            round_records: CpuRoundRecords::PerRound,
             workers: 2,
             ..CpuConfig::default()
         },
@@ -1264,9 +1332,9 @@ fn e5_cubic_completion_anchor_is_identical_on_cpu_x2() {
     )
     .expect("E5 CUBIC CPU x2 run failed");
     let anchor = fingerprint(&run.result);
-    let last_round = run.rounds.last().expect("E5 CUBIC CPU run must execute");
+    let last_round = run.rounds().last().expect("E5 CUBIC CPU run must execute");
     let transitions = run
-        .rounds
+        .rounds()
         .iter()
         .map(|round| u128::from(round.semantic.events_processed))
         .sum::<u128>();
@@ -1275,11 +1343,11 @@ fn e5_cubic_completion_anchor_is_identical_on_cpu_x2() {
          transitions={transitions} completionNs={}",
         anchor.bytes,
         anchor.fnv1a64,
-        run.rounds.len(),
+        run.rounds().len(),
         last_round.semantic.frontier_ns,
     );
     assert_cubic_anchor(anchor);
-    assert_eq!(run.rounds.len(), FROZEN_CUBIC_ROUNDS);
+    assert_eq!(run.rounds().len(), FROZEN_CUBIC_ROUNDS);
     assert_eq!(transitions, FROZEN_CUBIC_TRANSITIONS);
     assert_eq!(last_round.semantic.frontier_ns, CUBIC_COMPLETION_NS);
 }
@@ -1335,6 +1403,7 @@ fn e5_primary_completion_anchor_is_identical_on_cpu_x2_and_x4() {
             &image,
             None,
             CpuConfig {
+                round_records: CpuRoundRecords::PerRound,
                 workers,
                 ..CpuConfig::default()
             },
@@ -1342,21 +1411,21 @@ fn e5_primary_completion_anchor_is_identical_on_cpu_x2_and_x4() {
         )
         .unwrap_or_else(|error| panic!("E5 CPU x{workers} run failed: {error}"));
         let anchor = fingerprint(&run.result);
-        let last_round = run.rounds.last().expect("E5 CPU run must execute");
+        let last_round = run.rounds().last().expect("E5 CPU run must execute");
         println!(
             "E5 PRIMARY CPU x{workers} anchor: bytes={} fnv1a64={:016x} rounds={} \
              transitions={} completionNs={}",
             anchor.bytes,
             anchor.fnv1a64,
-            run.rounds.len(),
-            run.rounds
+            run.rounds().len(),
+            run.rounds()
                 .iter()
                 .map(|round| u128::from(round.semantic.events_processed))
                 .sum::<u128>(),
             last_round.semantic.frontier_ns,
         );
         assert_primary_anchor(anchor);
-        assert_eq!(run.rounds.len(), FROZEN_PRIMARY_ROUNDS);
+        assert_eq!(run.rounds().len(), FROZEN_PRIMARY_ROUNDS);
         assert_eq!(last_round.semantic.frontier_ns, PRIMARY_COMPLETION_NS);
     }
 }
@@ -1440,12 +1509,15 @@ fn e5_primary_completion_anchor_is_identical_on_metal() {
     );
     assert_eq!(high_water.queue_records.high_water.len(), image.nodes.len());
     assert_high_water("stream_records", &high_water.stream_records, None);
-    assert_high_water(
-        "remote_staging",
-        &high_water.remote_staging,
-        E5_CAPACITY_CAPS
-            .remote_staging_events_per_lp
-            .map(|capacity| capacity as u64),
+    // P18 ring writes: the streams path stages nothing, so every LP's staging capacity is zero.
+    assert!(
+        high_water
+            .remote_staging
+            .capacities
+            .iter()
+            .chain(&high_water.remote_staging.high_water)
+            .all(|words| *words == 0),
+        "the streams path must plan and use no remote staging"
     );
     assert_high_water(
         "queue_records",

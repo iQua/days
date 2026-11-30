@@ -23,6 +23,8 @@ mod device_event_record;
 ))]
 mod device_mechanism;
 mod device_pfc;
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+mod device_plane;
 mod device_scheduler;
 pub mod device_sizing;
 #[cfg(any(
@@ -45,6 +47,8 @@ mod merge_audit;
 pub mod metal;
 pub mod model;
 mod packet_store;
+pub mod partition;
+pub mod phase_marks;
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 mod planner_capacity;
 mod roce;
@@ -62,10 +66,13 @@ pub mod time;
 pub mod validate;
 
 pub use aqm_trace::{AqmTraceError, aqm_transitions_csv};
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub use cpu::take_cpu_batch_buffer_counts_for_testing;
 pub use cpu::{
-    ChunkGranularity, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRun,
-    LpExecutionTiming, LpWorkEstimate, StaticPartitionPolicy, WorkClass, WorkPartition,
-    WorkerRoundTiming, run_cpu, run_cpu_with_observations,
+    ChunkGranularity, CpuConfig, CpuFaultInjection, CpuFaultKind, CpuRoundMetrics, CpuRoundRecords,
+    CpuRun, CpuRunTotals, LpExecutionTiming, LpWorkEstimate, StaticPartitionPolicy, WorkClass,
+    WorkPartition, WorkerRoundTiming, run_cpu, run_cpu_with_observations,
 };
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
@@ -78,13 +85,17 @@ pub use cuda::{
 #[cfg(all(feature = "cuda", feature = "planner-test-hooks"))]
 #[doc(hidden)]
 pub use cuda::{
-    mechanism_plane_words_cuda_for_testing, pfc_state_scans_cuda_plan_for_testing,
-    size_cuda_plan_for_testing,
+    CudaPartitionPlanReport, cuda_partition_plan_report_for_testing,
+    cuda_single_partition_plan_is_whole_for_testing, mechanism_plane_words_cuda_for_testing,
+    pfc_state_scans_cuda_plan_for_testing, size_cuda_plan_for_testing,
 };
 pub use dcqcn::{
     DCQCN_ALPHA_ONE, DcqcnAdvance, DcqcnArithmeticError, DcqcnController, DcqcnControllerConfig,
     DcqcnTransitionKind, DcqcnTransitionRecord,
 };
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub use device_capacity::channel_high_water_words_read_for_testing;
 pub use device_capacity::{
     CapacityRetryRecord, CapacityWarmStart, ChannelStreamCapacityLevel, DeviceCapacityCaps,
     DeviceCapacityFloors,
@@ -175,6 +186,9 @@ pub use scalar::{
     ObservationMode, PacketArrivalObservation, PacketDeparture, RunResult, RunSummary,
     TcpTransitionInput, TcpTransitionRecord, run_scalar, run_scalar_with_observations,
 };
+#[cfg(feature = "planner-test-hooks")]
+#[doc(hidden)]
+pub use scalar::{ControlInsertScans, take_control_insert_scans_for_testing};
 pub use seeded_matrix::{RoutingSkew, SeededAllToAll};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
@@ -183,7 +197,7 @@ pub use tcp::{CUBIC_WINDOW_SCALE, TcpCongestionControl, TcpPhase};
 pub use tcp_trace::{TcpTraceError, tcp_transitions_csv};
 pub use time::{TimeError, link_arrival_time_ns, serialization_time_ns};
 pub use validate::{
-    Backend, RateSourceLookahead, ValidationError, pfc_line_rate_bytes,
+    Backend, RateSourceLookahead, RunImage, ValidatedImage, ValidationError, pfc_line_rate_bytes,
     pfc_required_headroom_bytes, rate_source_lookahead, validate,
 };
 #[cfg(feature = "planner-test-hooks")]

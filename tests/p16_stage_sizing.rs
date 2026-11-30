@@ -79,6 +79,42 @@ fn exact_plans(image: &SimulationImage) -> Vec<(&'static str, DeviceSizingReport
     plans
 }
 
+/// The production plans with the legacy heap exchange. Since P18 only that path stages remote
+/// events (a streams plan's producers write the channel rings directly), so the staging rules
+/// (rulings G7 and R11) are checked on these plans.
+fn exact_legacy_plans(image: &SimulationImage) -> Vec<(&'static str, DeviceSizingReport)> {
+    vec![
+        #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+        (
+            "CUDA legacy",
+            days_executor::size_cuda_plan_for_testing(
+                image,
+                None,
+                days_executor::CudaConfig {
+                    streams_enabled: false,
+                    ..days_executor::CudaConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("CUDA plan must size"),
+        ),
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        (
+            "Metal legacy",
+            days_executor::size_metal_plan_for_testing(
+                image,
+                None,
+                days_executor::MetalConfig {
+                    streams_enabled: false,
+                    ..days_executor::MetalConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("Metal plan must size"),
+        ),
+    ]
+}
+
 #[test]
 fn projected_tcp_state_is_the_planners_allocation() {
     for relative in FIXTURES {
@@ -117,6 +153,12 @@ fn projected_tcp_state_is_the_planners_allocation() {
 /// P17 merge moves every image by a derived amount, applied in the test: the LP stream lists no
 /// longer store the generator stream ids, one 8-byte word per distinct generator flow
 /// ([`p17_generator_id_bytes`]).
+///
+/// P18 c9 likewise: the `routes` plane stores each distinct route once, so every image shrinks by
+/// its repeated route words ([`p18_shared_route_bytes`]); complete state is unchanged
+/// (`days-gpu/evidence/P18/diet-host/`). P18 ring writes, independently, drops the streams plan's
+/// remote staging plane and its per-slot channel ids ([`p18_staging_bytes`]); the two touch
+/// disjoint planes, so their derived amounts add.
 const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
     (
         "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
@@ -151,13 +193,54 @@ fn p17_generator_id_bytes(image: &SimulationImage) -> usize {
         * std::mem::size_of::<u64>()
 }
 
+/// P18 ring writes: a streams plan stages nothing. It drops the 12-word staging records (all but
+/// the placeholder word of the logically empty plane) and the one channel id per staging slot in
+/// `stream_state`. The slots are the legacy heap plan's: the same per-producer capacities, in
+/// 14-word records.
+fn p18_staging_bytes(legacy: &DeviceSizingReport) -> usize {
+    let words = plane_words(legacy, "remote_staging");
+    assert_eq!(words % 14, 0, "legacy staging records are 14 words");
+    let slots = words / 14;
+    (slots * 12 - 1 + slots) * std::mem::size_of::<u64>()
+}
+
+/// P18 c9: the bytes of the routes the `routes` plane no longer repeats: every flow's forward and
+/// reverse route words, less the distinct non-empty routes' words.
+fn p18_shared_route_bytes(image: &SimulationImage) -> usize {
+    let every = image
+        .flows
+        .iter()
+        .map(|flow| flow.route.len() + flow.reverse_route.len())
+        .sum::<usize>();
+    let distinct = image
+        .flows
+        .iter()
+        .flat_map(|flow| [flow.route.as_slice(), flow.reverse_route.as_slice()])
+        .filter(|route| !route.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(<[_]>::len)
+        .sum::<usize>();
+    (every - distinct) * std::mem::size_of::<u64>()
+}
+
 #[test]
 fn stageless_windowless_plans_keep_their_bytes() {
     for &(relative, metal, cuda) in STAGELESS_PLAN_BYTES {
         let image = lower(relative);
-        for (backend, exact) in exact_plans(&image) {
-            let expected =
-                if backend == "Metal" { metal } else { cuda } - p17_generator_id_bytes(&image);
+        for ((backend, exact), (_, legacy)) in exact_plans(&image)
+            .into_iter()
+            .zip(exact_legacy_plans(&image))
+        {
+            let expected = if backend == "Metal" { metal } else { cuda }
+                - p17_generator_id_bytes(&image)
+                - p18_staging_bytes(&legacy)
+                - p18_shared_route_bytes(&image);
+            assert_eq!(
+                plane_words(&exact, "remote_staging"),
+                1,
+                "{backend} {relative}"
+            );
             assert_eq!(exact.total_device_bytes, expected, "{backend} {relative}");
         }
     }
@@ -291,13 +374,18 @@ fn a_longer_stage_chain_plans_no_more_staging_or_queue() {
         for ((backend, one), (_, three)) in exact_plans(&one).into_iter().zip(exact_plans(&three)) {
             plans.push((backend, one, three));
         }
-        for (backend, one, three) in plans {
+        for ((backend, one), (_, three)) in exact_legacy_plans(&one)
+            .into_iter()
+            .zip(exact_legacy_plans(&three))
+        {
             assert_eq!(
                 plane_words(&three, "remote_staging"),
                 plane_words(&one, "remote_staging"),
                 "{backend} window {window_bytes}: three chained collectives must plan the \
                  remote staging of one"
             );
+        }
+        for (backend, one, three) in plans {
             let (queue_one, queue_three) = (
                 plane_words(&one, "queue_records"),
                 plane_words(&three, "queue_records"),
@@ -353,16 +441,10 @@ fn all_to_all(ranks: u64, joined: bool, window_bytes: u64) -> String {
 fn a_join_after_an_all_to_all_plans_the_all_to_alls_concurrency() {
     let alone = compile_text(&all_to_all(4, false, 0));
     let joined = compile_text(&all_to_all(4, true, 0));
-    let mut plans = vec![(
-        "projection",
-        size_default_device_plan(&alone).expect("projection"),
-        size_default_device_plan(&joined).expect("projection"),
-    )];
-    for ((backend, alone), (_, joined)) in exact_plans(&alone).into_iter().zip(exact_plans(&joined))
+    for ((backend, alone), (_, joined)) in exact_legacy_plans(&alone)
+        .into_iter()
+        .zip(exact_legacy_plans(&joined))
     {
-        plans.push((backend, alone, joined));
-    }
-    for (backend, alone, joined) in plans {
         assert_eq!(
             plane_words(&joined, "remote_staging"),
             plane_words(&alone, "remote_staging"),
@@ -378,18 +460,10 @@ fn a_join_after_an_all_to_all_plans_the_all_to_alls_concurrency() {
 fn a_windowed_pairs_staging_is_bounded_by_its_window() {
     let windowless = compile_text(&all_to_all(4, true, 0));
     let windowed = compile_text(&all_to_all(4, true, 20_000));
-    let mut plans = vec![(
-        "projection",
-        size_default_device_plan(&windowless).expect("projection"),
-        size_default_device_plan(&windowed).expect("projection"),
-    )];
-    for ((backend, windowless), (_, windowed)) in exact_plans(&windowless)
+    for ((backend, windowless), (_, windowed)) in exact_legacy_plans(&windowless)
         .into_iter()
-        .zip(exact_plans(&windowed))
+        .zip(exact_legacy_plans(&windowed))
     {
-        plans.push((backend, windowless, windowed));
-    }
-    for (backend, windowless, windowed) in plans {
         let (without, with) = (
             plane_words(&windowless, "remote_staging"),
             plane_words(&windowed, "remote_staging"),
@@ -544,15 +618,20 @@ fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
 /// R2-F1): a windowed pair with a retransmission timeout rewinds behind a backlog, so its window
 /// does not bound its queues either; the rings whose stage pairs have a window and a 1 ms or a
 /// 100 us timeout keep their base 0 and 2 (the window grouping had taken 1 and 5).
+///
+/// P18 ackfix (decision D16b and the ACK-clocked restart, F2): the TCP ring and the windowed ring
+/// with a 100 us timeout take no retry (1 and 2 before). MEASURED on CUDA: the same without the
+/// re-tune of `roce_ring_release_paused` and without the F2 restart term of the event bounds, so
+/// the new queue dynamics alone keep their queues within the default plan.
 #[allow(dead_code)]
 const PINNED_RETRIES: &[(&str, usize)] = &[
     ("hostpfc_multi_qp_window_50000", 1),
     ("hostpfc_multi_qp_tcp", 8),
     ("release_paused_ring16", 0),
     ("release_paused_ring16_no_host_pfc", 2),
-    ("release_paused_ring16_tcp", 1),
+    ("release_paused_ring16_tcp", 0),
     ("release_paused_ring16_stage_window", 0),
-    ("release_paused_ring16_stage_window_rto100us", 2),
+    ("release_paused_ring16_stage_window_rto100us", 0),
 ];
 
 #[allow(dead_code)]
@@ -586,9 +665,53 @@ fn retry_images() -> Vec<(&'static str, SimulationImage)> {
     ]
 }
 
+/// Base 63fd55ab takes 33 attempts with the CLI's stock caps and a two-record data ring.
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+fn check_cap_two_allgather(
+    backend: &str,
+    run: impl FnOnce(
+        &SimulationImage,
+        days_executor::DeviceCapacityCaps,
+    ) -> (days_executor::RunResult, usize),
+) {
+    let image = lower("configs/p16/rail_mini_tcp_allgather.toml");
+    let caps = days_executor::DeviceCapacityCaps {
+        channel_events_per_stream: Some(2),
+        ..days::STOCK_CAPACITY_CAPS
+    };
+    let (result, retries) = run(&image, caps);
+    let mut expected = days_executor::run_scalar(&image, None).unwrap();
+    expected.diagnostics = None;
+    assert_eq!(result, expected);
+    let attempts = retries + 1;
+    eprintln!("record=cap_two_allgather backend={backend} attempts={attempts}");
+    assert!(
+        (2..33).contains(&attempts),
+        "cap-2 allgather took {attempts} attempts"
+    );
+}
+
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 mod metal {
     use days_executor::{MetalConfig, ObservationMode, run_metal_with_observations, run_scalar};
+
+    #[test]
+    fn metal_cap_two_allgather_grows_observed_faults_together() {
+        super::check_cap_two_allgather("metal", |image, capacity_caps| {
+            let run = run_metal_with_observations(
+                image,
+                None,
+                MetalConfig {
+                    capacity_caps,
+                    max_capacity_retries: 256,
+                    ..MetalConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("the cap-2 allgather must converge");
+            (run.result, run.capacity_retry_trace.len())
+        });
+    }
 
     #[test]
     fn metal_queue_pair_images_pin_their_retries() {
@@ -614,6 +737,34 @@ mod metal {
 #[cfg(feature = "cuda")]
 mod cuda {
     use days_executor::{CudaConfig, ObservationMode, run_cuda_with_observations, run_scalar};
+
+    #[test]
+    fn cuda_cap_two_allgather_grows_observed_faults_together() {
+        super::check_cap_two_allgather("cuda", |image, capacity_caps| {
+            let run = run_cuda_with_observations(
+                image,
+                None,
+                CudaConfig {
+                    capacity_caps,
+                    max_capacity_retries: 256,
+                    ..CudaConfig::default()
+                },
+                ObservationMode::Summary,
+            )
+            .expect("the cap-2 allgather must converge");
+            #[cfg(feature = "cuda-test-hooks")]
+            assert_eq!(
+                run.launched_kernels
+                    .iter()
+                    .copied()
+                    .filter(|(_, name)| name.starts_with("days_exchange_merge"))
+                    .collect::<Vec<_>>(),
+                [(run.round_kernel, "days_exchange_merge_tracked")],
+                "the successful cap-2 allgather plan still has clipped rings"
+            );
+            (run.result, run.capacity_retry_trace.len())
+        });
+    }
 
     #[test]
     fn cuda_queue_pair_images_pin_their_retries() {

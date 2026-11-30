@@ -1,0 +1,372 @@
+//! The host codec of the 11-word channel record (P17 partition design §2.3.5).
+//!
+//! A cross-partition event travels as the record the device keeps in a channel ring
+//! (`device_event_record`'s channel class), so one format runs from a producer of either kind to a
+//! consumer of either kind:
+//!
+//! ```text
+//! [time, phase, origin node, origin seq, payload (= packet id), flow, size,
+//!  kind word (packet-kind code | ECN flag << 63), meta0, meta1, meta2]
+//! ```
+//!
+//! The target LP and the event kind are implicit: the channel names the target, and a channel
+//! carries only `RemoteArrival` events. The encoder therefore rejects any other event kind, and a
+//! packet whose id differs from the event's payload (the record keeps one word for both). The
+//! decoder is the inverse and validates what the device's readback decoder validates (the packet
+//! kind codes and their metadata words).
+
+use crate::device_event_record::CHANNEL_EVENT_WORDS;
+use crate::scalar::ExecutionError;
+use crate::{
+    DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId, PacketDescriptor,
+    PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader, TcpAckHeader, TcpDataHeader,
+};
+
+/// Words of one channel record.
+pub const CHANNEL_RECORD_WORDS: usize = CHANNEL_EVENT_WORDS;
+
+/// The ECN flag of the record's kind word (the device's `PACKET_ECN_FLAG`).
+const PACKET_ECN_FLAG: u64 = 1 << 63;
+const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
+
+/// Encodes one cross-LP event and its packet as a channel record.
+pub(crate) fn encode_channel_record(
+    event: Event,
+    packet: PacketDescriptor,
+) -> Result<[u64; CHANNEL_RECORD_WORDS], ExecutionError> {
+    if event.kind != EventKind::RemoteArrival {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record carries only a RemoteArrival",
+        ));
+    }
+    if event.payload != packet.id {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record's payload is its packet's id",
+        ));
+    }
+    let metadata = packet_metadata(packet.kind);
+    Ok([
+        event.key.time_ns,
+        u64::from(event.key.phase),
+        event.key.origin_node.0,
+        event.key.origin_seq,
+        packet.id.0,
+        packet.flow.0,
+        packet.size_bytes,
+        u64::from(packet.kind.code())
+            | if packet.ecn_marked {
+                PACKET_ECN_FLAG
+            } else {
+                0
+            },
+        metadata[0],
+        metadata[1],
+        metadata[2],
+    ])
+}
+
+/// Decodes one channel record delivered to `target`, the channel's consumer LP.
+pub(crate) fn decode_channel_record(
+    words: &[u64],
+    target: NodeId,
+) -> Result<(Event, PacketDescriptor), ExecutionError> {
+    if words.len() != CHANNEL_RECORD_WORDS {
+        return Err(ExecutionError::InvalidFrame(
+            "a channel record has eleven words",
+        ));
+    }
+    let key = record_key(words)?;
+    let packet = PacketDescriptor {
+        id: PayloadId(words[4]),
+        flow: FlowId(words[5]),
+        size_bytes: words[6],
+        ecn_marked: words[7] & PACKET_ECN_FLAG != 0,
+        kind: decode_packet_kind(words[7] & PACKET_KIND_MASK, &words[8..11])?,
+    };
+    Ok((
+        Event {
+            key,
+            target,
+            kind: EventKind::RemoteArrival,
+            payload: packet.id,
+        },
+        packet,
+    ))
+}
+
+/// The key words of a channel record.
+pub(crate) fn record_key(words: &[u64]) -> Result<EventKey, ExecutionError> {
+    Ok(EventKey {
+        time_ns: words[0],
+        phase: u16::try_from(words[1])
+            .map_err(|_| ExecutionError::InvalidFrame("a record's phase exceeds u16"))?,
+        origin_node: NodeId(words[2]),
+        origin_seq: words[3],
+    })
+}
+
+/// The three metadata words of a packet kind: the device's `packet_metadata`.
+fn packet_metadata(kind: PacketKind) -> [u64; 3] {
+    match kind {
+        PacketKind::Data
+        | PacketKind::Feedback
+        | PacketKind::RocePacingTimer
+        | PacketKind::StageNotify => [0; 3],
+        PacketKind::TcpData(header) => [
+            header.sequence,
+            header.sent_time_ns,
+            u64::from(header.retransmission),
+        ],
+        PacketKind::TcpAck(header) => [
+            header.acknowledgment,
+            header.acknowledged_bytes,
+            header.echoed_sent_time_ns,
+        ],
+        PacketKind::Pfc(header) => [
+            header.controlled_link.0,
+            u64::from(header.priority),
+            u64::from(header.pause),
+        ],
+        PacketKind::DcqcnCnp(header) => [header.trigger_payload.0, 0, 0],
+        PacketKind::RoceData(header) => [
+            header.psn,
+            header.sent_time_ns,
+            u64::from(header.retransmission),
+        ],
+        PacketKind::RoceAck(header) | PacketKind::RoceNack(header) => [
+            header.acknowledgment,
+            header.echoed_sent_time_ns,
+            u64::from(header.acknowledged_bytes) | u64::from(header.ce_echo) << 32,
+        ],
+    }
+}
+
+/// The packet kind of a kind code and its metadata words: the device's `decode_packet_kind`,
+/// with the same validity conditions.
+fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, ExecutionError> {
+    let roce_ack = || {
+        (metadata[2] >> 33 == 0)
+            .then(|| RoceAckHeader {
+                acknowledgment: metadata[0],
+                echoed_sent_time_ns: metadata[1],
+                acknowledged_bytes: metadata[2] as u32,
+                ce_echo: metadata[2] >> 32 != 0,
+            })
+            .ok_or(ExecutionError::InvalidFrame(
+                "a RoCE ACK's size word is corrupt",
+            ))
+    };
+    match code {
+        0 => Ok(PacketKind::Data),
+        1 => Ok(PacketKind::Feedback),
+        2 => Ok(PacketKind::TcpData(TcpDataHeader {
+            sequence: metadata[0],
+            sent_time_ns: metadata[1],
+            retransmission: metadata[2] != 0,
+        })),
+        3 => Ok(PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment: metadata[0],
+            acknowledged_bytes: metadata[1],
+            echoed_sent_time_ns: metadata[2],
+        })),
+        4 if metadata[1] < 8 && metadata[2] <= 1 => Ok(PacketKind::Pfc(PfcHeader {
+            controlled_link: LinkId(metadata[0]),
+            priority: metadata[1] as u8,
+            pause: metadata[2] != 0,
+        })),
+        5 if metadata[1..] == [0, 0] => Ok(PacketKind::DcqcnCnp(DcqcnCnpHeader {
+            trigger_payload: PayloadId(metadata[0]),
+        })),
+        7 if metadata[2] <= 1 => Ok(PacketKind::RoceData(RoceDataHeader {
+            psn: metadata[0],
+            sent_time_ns: metadata[1],
+            retransmission: metadata[2] != 0,
+        })),
+        8 => roce_ack().map(PacketKind::RoceAck),
+        9 => roce_ack().map(PacketKind::RoceNack),
+        10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
+        11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        _ => Err(ExecutionError::InvalidFrame(
+            "a record's packet kind or its metadata is invalid",
+        )),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// One packet of every kind code (0 to 11, code 6 retired), with non-zero metadata where the
+    /// kind has any, and the synthetic descriptor the device readback builds for a TCP timeout
+    /// (`cuda.rs` `timer_packet_for`: no flow, zero bytes, a retransmitted `TcpData`).
+    pub(crate) fn every_packet_kind() -> Vec<PacketDescriptor> {
+        let kinds = [
+            PacketKind::Data,
+            PacketKind::Feedback,
+            PacketKind::TcpData(TcpDataHeader {
+                sequence: 9_000,
+                sent_time_ns: 1_234,
+                retransmission: true,
+            }),
+            PacketKind::TcpAck(TcpAckHeader {
+                acknowledgment: 18_000,
+                acknowledged_bytes: 9_000,
+                echoed_sent_time_ns: 1_111,
+            }),
+            PacketKind::Pfc(PfcHeader {
+                controlled_link: LinkId(17),
+                priority: 3,
+                pause: true,
+            }),
+            PacketKind::DcqcnCnp(DcqcnCnpHeader {
+                trigger_payload: PayloadId(4_242),
+            }),
+            PacketKind::RoceData(RoceDataHeader {
+                psn: 72_000,
+                sent_time_ns: 2_222,
+                retransmission: false,
+            }),
+            PacketKind::RoceAck(RoceAckHeader {
+                acknowledgment: 81_000,
+                echoed_sent_time_ns: 3_333,
+                acknowledged_bytes: 9_000,
+                ce_echo: true,
+            }),
+            PacketKind::RoceNack(RoceAckHeader {
+                acknowledgment: 63_000,
+                echoed_sent_time_ns: 4_444,
+                acknowledged_bytes: 64,
+                ce_echo: false,
+            }),
+            PacketKind::RocePacingTimer,
+            PacketKind::StageNotify,
+        ];
+        let mut packets = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| PacketDescriptor {
+                id: PayloadId(1_000 + index as u64),
+                flow: FlowId(index as u64),
+                size_bytes: 64 + index as u64,
+                ecn_marked: index % 2 == 0,
+                kind,
+            })
+            .collect::<Vec<_>>();
+        packets.push(PacketDescriptor {
+            id: PayloadId(77),
+            flow: FlowId(u64::MAX),
+            size_bytes: 0,
+            ecn_marked: false,
+            kind: PacketKind::TcpData(TcpDataHeader {
+                sequence: 0,
+                sent_time_ns: 5_000,
+                retransmission: true,
+            }),
+        });
+        packets
+    }
+
+    pub(crate) fn arrival(packet: PacketDescriptor, target: u64, seq: u64) -> Event {
+        Event {
+            key: EventKey {
+                time_ns: 10_000 + seq,
+                phase: 3,
+                origin_node: NodeId(5),
+                origin_seq: seq,
+            },
+            target: NodeId(target),
+            kind: EventKind::RemoteArrival,
+            payload: packet.id,
+        }
+    }
+
+    #[test]
+    fn every_packet_kind_round_trips_through_a_channel_record() {
+        for (seq, packet) in every_packet_kind().into_iter().enumerate() {
+            let event = arrival(packet, 9, seq as u64);
+            let words = encode_channel_record(event, packet).expect("encodes");
+            assert_eq!(words.len(), CHANNEL_RECORD_WORDS);
+            assert_eq!(
+                decode_channel_record(&words, NodeId(9)).expect("decodes"),
+                (event, packet),
+                "{packet:?}"
+            );
+            assert_eq!(record_key(&words).expect("key"), event.key);
+        }
+    }
+
+    #[test]
+    fn the_record_layout_is_the_device_channel_record() {
+        let packet = every_packet_kind()[7];
+        let event = arrival(packet, 9, 4);
+        let words = encode_channel_record(event, packet).expect("encodes");
+        assert_eq!(
+            words,
+            [
+                10_004,
+                3,
+                5,
+                4,
+                packet.id.0,
+                packet.flow.0,
+                packet.size_bytes,
+                8,
+                81_000,
+                3_333,
+                9_000 | 1 << 32,
+            ]
+        );
+    }
+
+    #[test]
+    fn only_arrivals_of_their_own_packet_encode() {
+        let packet = every_packet_kind()[0];
+        for kind in [
+            EventKind::PacketArrival,
+            EventKind::TxReady,
+            EventKind::TxComplete,
+            EventKind::RetransmissionTimeout,
+            EventKind::PacingTimer,
+        ] {
+            let event = Event {
+                kind,
+                ..arrival(packet, 9, 0)
+            };
+            assert!(matches!(
+                encode_channel_record(event, packet),
+                Err(ExecutionError::InvalidFrame(_))
+            ));
+        }
+        let other = Event {
+            payload: PayloadId(packet.id.0 + 1),
+            ..arrival(packet, 9, 0)
+        };
+        assert!(matches!(
+            encode_channel_record(other, packet),
+            Err(ExecutionError::InvalidFrame(_))
+        ));
+    }
+
+    #[test]
+    fn malformed_records_are_rejected() {
+        let packet = every_packet_kind()[4];
+        let words = encode_channel_record(arrival(packet, 9, 0), packet).expect("encodes");
+        let reject = |mutate: &dyn Fn(&mut [u64; CHANNEL_RECORD_WORDS])| {
+            let mut bad = words;
+            mutate(&mut bad);
+            assert!(matches!(
+                decode_channel_record(&bad, NodeId(9)),
+                Err(ExecutionError::InvalidFrame(_))
+            ));
+        };
+        reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
+        reject(&|bad| bad[7] = 6);
+        reject(&|bad| bad[7] = 12);
+        reject(&|bad| bad[9] = 8);
+        reject(&|bad| bad[10] = 2);
+        assert!(matches!(
+            decode_channel_record(&words[..10], NodeId(9)),
+            Err(ExecutionError::InvalidFrame(_))
+        ));
+    }
+}

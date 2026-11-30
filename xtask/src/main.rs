@@ -28,8 +28,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
-        count: 44,
-        purpose: "CUDA-only fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks)",
+        count: 51,
+        purpose: "CUDA-only actual graph capture handle recording, fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of the P18 device frame-packing and import-order probes",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -46,8 +46,26 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 6,
-        purpose: "CUDA host-plan equality hook, P14 Lane B's mechanism-plane word probe and the P14 cuda-host PFC-state scan probe are enabled by the standard test feature",
+        count: 9,
+        purpose: "CUDA host-plan equality hook, P14 Lane B's mechanism-plane word probe, the P14 cuda-host PFC-state scan probe and P18 stage 2b's partition-plan report (its type, its reader and the one-partition identity check) are enabled by the standard test feature",
+    },
+    AllowedFeatureGate {
+        path: "cuda/partitioned.rs",
+        predicate: r#"feature = "cuda-test-hooks""#,
+        count: 2,
+        purpose: "the partition graph's captured merge handle assertion and the module selector for exchange visit counters and device frame-packing and import-order probes",
+    },
+    AllowedFeatureGate {
+        path: "partition/run.rs",
+        predicate: r#"feature = "cuda""#,
+        count: 32,
+        purpose: "P18 stage 2b's CUDA partition kind in the partitioned driver: the kind's variant, the CUDA error, the k = 1 device run, one runner per device grouping the partitions on it, the device retry state the device partitions share, aggregation of their observed channel faults and its restart step, the device retry trace on the result and on a device error after restarts; a build without the CUDA backend keeps stage 2a's CPU kind",
+    },
+    AllowedFeatureGate {
+        path: "partition/protocol.rs",
+        predicate: r#"feature = "cuda""#,
+        count: 2,
+        purpose: "P18 stage 2b: a device partition's capacity fault in the round protocol, and its rank in the fault order",
     },
     AllowedFeatureGate {
         path: "device_pfc.rs",
@@ -81,9 +99,21 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     },
     AllowedFeatureGate {
         path: "device_capacity.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 3,
+        purpose: "the thread-local readback length, its recorder and its accessor verify channel tracking dormancy in standard tests",
+    },
+    AllowedFeatureGate {
+        path: "device_capacity.rs",
         predicate: r#"any(test, feature = "cuda", all(feature = "metal", target_vendor = "apple"))"#,
-        count: 18,
+        count: 21,
         purpose: "shared device-arena cap, per-entity retry, and T20l warm-start replay helpers compile only for tests and device backends",
+    },
+    AllowedFeatureGate {
+        path: "device_capacity.rs",
+        predicate: r#"any(test, feature = "cuda")"#,
+        count: 1,
+        purpose: "only partitioned CUDA combines observed channel faults from peer devices",
     },
     AllowedFeatureGate {
         path: "device_event_record.rs",
@@ -124,8 +154,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "lib.rs",
         predicate: r#"any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))"#,
-        count: 2,
-        purpose: "shared planner lookup tables exist only when a device planner is built; P14's `RoundKernel` selection type is exported only with a device backend, the only builds with two `days_round` builds to select between",
+        count: 3,
+        purpose: "shared planner lookup tables exist only when a device planner is built; P14's `RoundKernel` selection type is exported only with a device backend, the only builds with two `days_round` builds to select between; P18's shared plane construction (all-zero plane lengths, c2a) exists only for the two device planners",
     },
     AllowedFeatureGate {
         path: "lib.rs",
@@ -184,8 +214,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar.rs",
         predicate: r#"feature = "planner-test-hooks""#,
-        count: 7,
-        purpose: "the stage-scan counting run, the stage-index equality hook, and the P16 PFC service probe (its counts field, the counts type, its two increments, and the counting run) exist only for standard tests",
+        count: 14,
+        purpose: "the stage-scan counting run, the stage-index equality hook, the P16 PFC service probe (its counts field, the counts type, its two increments, and the counting run), and the P18 control-insert scan counter (its per-thread counts, the counts type, its recording function and take, and in `enqueue_source_packet` the inspected count, its increment and its recording) exist only for standard tests",
     },
     AllowedFeatureGate {
         path: "stage_index.rs",
@@ -202,8 +232,26 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "lib.rs",
         predicate: r#"feature = "planner-test-hooks""#,
+        count: 5,
+        purpose: "the channel high-water readback length, validator flow-index equality hook, the P16 H1 per-host stage-width probe, the P18 CPU batch-buffer counters and the P18 control-insert scan counter are exported only for standard tests",
+    },
+    AllowedFeatureGate {
+        path: "cpu.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 11,
+        purpose: "the P18 CPU batch-buffer counters exist only for standard tests: the counters, their increment, their take, and the two counted events (a fresh batch buffer, a dropped returned buffer); and the P18 stage 2a post-import audit of a partition's workers: the `Finished` reply's per-round minima (the field and its two fills), the worker's partition flag and minima list, and the per-round read after the merge",
+    },
+    AllowedFeatureGate {
+        path: "cpu/partitioned.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
         count: 2,
-        purpose: "validator flow-index equality hook and the P16 H1 per-host stage-width probe are exported only for standard tests",
+        purpose: "the P18 stage 2a post-import audit: a partition runner reads its workers' per-round post-merge minima from their `Finished` replies (the pattern field and the fold into the round records)",
+    },
+    AllowedFeatureGate {
+        path: "phase_marks.rs",
+        predicate: r#"feature = "planner-test-hooks""#,
+        count: 3,
+        purpose: "P18 diet-host's per-thread phase hook (its slot, the call in `mark` and its setter) exists only for memory-accounting tests and probes; in production builds `mark` is empty",
     },
     AllowedFeatureGate {
         path: "stage_sizing.rs",

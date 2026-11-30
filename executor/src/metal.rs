@@ -24,15 +24,16 @@ use objc2_metal::{
     MTLResourceOptions, MTLSize,
 };
 
+use crate::device_capacity::{ChannelCapacityFloors, ChannelFaults};
 use crate::device_compaction::{
     CompactionEntity, CompactionPlan, CompactionShape, metadata_region,
 };
 use crate::device_event_record::{
-    CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, REMOTE_STAGING_EVENT_WORDS,
-    SERVICE_EVENT_WORDS, StoredEventClass, decode_event_record, stored_event_words,
-    stream_event_class,
+    CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS, StoredEventClass,
+    decode_event_record, stored_event_words, stream_event_class,
 };
 use crate::device_mechanism::RoundKernel;
+use crate::device_plane::ZeroPlane;
 use crate::device_scheduler::{
     QUEUE_META_WORDS, prepare_device_schedulers, restore_device_scheduler,
 };
@@ -42,13 +43,12 @@ use crate::{
     ArrivalDisposition, Backend, CapacityRetryRecord, CapacityWarmStart, DeviceCapacityCaps,
     DeviceCapacityFloors, Event, EventKey, EventKind, FlowGeneratorKind, FlowId, GeneratorStatus,
     GeneratorTermination, NodeId, NodeKind, ObservationMode, PacketArrivalObservation,
-    PacketDeparture, PacketDescriptor, PacketKind, PayloadId, RunResult, RunSummary,
+    PacketDeparture, PacketDescriptor, PacketKind, PayloadId, RunImage, RunResult, RunSummary,
     SimulationImage, TcpAckHeader, TcpCongestionControl, TcpDataHeader, TcpPhase, TcpReceiveRange,
-    TcpTimerState, validate,
+    TcpTimerState,
 };
 
 const LANES: usize = 1_024;
-const SCATTER_COPY_LANES: usize = CHANNEL_EVENT_WORDS * 2;
 const NODE_WORDS: usize = 11;
 const GENERATOR_WORDS: usize = 43;
 const FLOW_WORDS: usize = 6;
@@ -78,12 +78,12 @@ use crate::tcp_ledger_ring::{
 
 /// One failed device attempt, carrying the retry-sizing evidence the failure produced.
 ///
-/// A TCP segment-ledger capacity fault attaches the per-flow occupancy high-water vector read back
-/// from the same plane the fault aborted on. Every other failure carries `None`, so the retry loop
-/// falls back to the first-offender growth it always used.
+/// Capacity faults carry the observed channel overflows and, for a ledger fault, the per-flow
+/// occupancy vector from the failed attempt.
 struct AttemptFailure {
     error: MetalError,
     ledger_high_water: Option<Vec<u32>>,
+    channel_faults: ChannelFaults,
 }
 
 impl From<MetalError> for AttemptFailure {
@@ -91,6 +91,7 @@ impl From<MetalError> for AttemptFailure {
         Self {
             error,
             ledger_high_water: None,
+            channel_faults: ChannelFaults::default(),
         }
     }
 }
@@ -194,8 +195,11 @@ fn reset_dominant_arena_high_water() {
 /// combines the sweep's per-threadgroup partials. **The dispatch boundary is the barrier** —
 /// `MTLDispatchType::Serial` ordering, the same guarantee `days_round` already relies on to see
 /// the `worklist` `days_round_prepare` wrote — so no kernel synchronizes across threadgroups.
-/// T24 omits only `FinalControlSweep` for a streams+Summary lowered plan; Full and legacy plans
-/// dispatch all thirteen entries.
+/// T24 omits only `FinalControlSweep` for a streams+Summary lowered plan. P18 ring writes omit the
+/// legacy staged exchange (`ExchangePrefix`, `ExchangeScatter`) from every streams plan: producers
+/// write the channel rings directly and `TargetMerge` publishes them. A streams plan encodes ten
+/// entries under Full observations and nine under Summary; a legacy plan encodes all twelve.
+/// [`AttemptKernel::encoded`] decides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AttemptKernel {
     HorizonSweep,
@@ -205,7 +209,6 @@ enum AttemptKernel {
     DrainExecute,
     ContinuationControlSweep,
     ContinuationControl,
-    ExchangePrefixSweep,
     ExchangePrefix,
     ExchangeScatter,
     TargetMerge,
@@ -231,7 +234,7 @@ impl DispatchGeometry {
     }
 }
 
-const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 13] = [
+const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 12] = [
     (AttemptKernel::HorizonSweep, DispatchGeometry::ControlSweep),
     (AttemptKernel::Horizon, DispatchGeometry::FixedControl),
     (AttemptKernel::RoundReset, DispatchGeometry::Parallel),
@@ -247,10 +250,6 @@ const ATTEMPT_DISPATCHES: [(AttemptKernel, DispatchGeometry); 13] = [
     (
         AttemptKernel::ContinuationControl,
         DispatchGeometry::FixedControl,
-    ),
-    (
-        AttemptKernel::ExchangePrefixSweep,
-        DispatchGeometry::ControlSweep,
     ),
     (
         AttemptKernel::ExchangePrefix,
@@ -275,12 +274,22 @@ impl AttemptKernel {
             Self::DrainExecute => MetalKernel::Round,
             Self::ContinuationControlSweep => MetalKernel::ControlSweep,
             Self::ContinuationControl => MetalKernel::Control,
-            Self::ExchangePrefixSweep => MetalKernel::ExchangePrefixSweep,
             Self::ExchangePrefix => MetalKernel::ExchangePrefix,
             Self::ExchangeScatter => MetalKernel::ExchangeScatter,
             Self::TargetMerge => MetalKernel::ExchangeMerge,
             Self::FinalControlSweep => MetalKernel::FinalizeSweep,
             Self::FinalControl => MetalKernel::Finalize,
+        }
+    }
+
+    /// Whether a plan encodes this dispatch. Both inputs are lowered-plan policy
+    /// ([`crate::device_sizing::finalize_sweep_required`],
+    /// [`crate::device_sizing::staged_exchange_required`]), decided once per run.
+    const fn encoded(self, finalize_sweep_required: bool, staged_exchange_required: bool) -> bool {
+        match self {
+            Self::FinalControlSweep => finalize_sweep_required,
+            Self::ExchangePrefix | Self::ExchangeScatter => staged_exchange_required,
+            _ => true,
         }
     }
 
@@ -293,9 +302,9 @@ impl AttemptKernel {
     }
 }
 
-/// Every Metal pipeline. [`DirectMetal`] compiles the source into one library and creates exactly
-/// these pipelines from it, stored at `kernel as usize`. `days_round` yields two pipelines, one per
-/// value of the `DAYS_MECHANISMS` function constant.
+/// The always-available Metal pipelines, stored at `kernel as usize`. Capped runs specialize
+/// the same exchange-merge entry point for channel high-water. `days_round` has two builds,
+/// one per value of the `DAYS_MECHANISMS` function constant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetalKernel {
     /// T21 fix 1: the Θ(N) FEL-root sweep, on the full grid.
@@ -309,8 +318,6 @@ enum MetalKernel {
     /// T21 fix 1: the round-control scans, on the full grid.
     ControlSweep,
     Control,
-    /// T21 fix 1: the exchange-prefix streams scan, on the full grid.
-    ExchangePrefixSweep,
     ExchangePrefix,
     ExchangeScatter,
     ExchangeMerge,
@@ -327,7 +334,7 @@ enum MetalKernel {
 
 impl MetalKernel {
     /// In discriminant order, so `ALL[kernel as usize] == kernel`.
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 14] = [
         Self::HorizonSweep,
         Self::Horizon,
         Self::RoundReset,
@@ -335,7 +342,6 @@ impl MetalKernel {
         Self::Round,
         Self::ControlSweep,
         Self::Control,
-        Self::ExchangePrefixSweep,
         Self::ExchangePrefix,
         Self::ExchangeScatter,
         Self::ExchangeMerge,
@@ -354,7 +360,6 @@ impl MetalKernel {
             Self::Round | Self::RoundMechanisms => "days_round",
             Self::ControlSweep => "days_round_control_sweep",
             Self::Control => "days_round_control",
-            Self::ExchangePrefixSweep => "days_exchange_prefix_sweep",
             Self::ExchangePrefix => "days_exchange_prefix",
             Self::ExchangeScatter => "days_exchange_scatter",
             Self::ExchangeMerge => "days_exchange_merge",
@@ -365,7 +370,7 @@ impl MetalKernel {
     }
 
     /// The `DAYS_MECHANISMS` function-constant value this pipeline is specialized with, for the
-    /// `days_round` builds; `None` for every entry point that does not read the constant.
+    /// `days_round` builds; `None` for every entry point that does not read that constant.
     const fn mechanisms_constant(self) -> Option<bool> {
         match self {
             Self::Round => Some(false),
@@ -398,7 +403,6 @@ impl MetalKernel {
             | Self::Horizon
             | Self::ControlSweep
             | Self::Control
-            | Self::ExchangePrefixSweep
             | Self::ExchangePrefix
             | Self::FinalizeSweep
             | Self::Finalize => ThreadgroupWidth::Lanes,
@@ -741,15 +745,14 @@ pub struct MetalConfig {
     #[doc(hidden)]
     pub capacity_floors: DeviceCapacityFloors,
     /// Maximum number of all-or-nothing replacement attempts after capacity faults. Zero selects
-    /// strict single-shot execution. The deterministic first-writer latch reports one entity per
-    /// failed attempt, so this also bounds how many targeted stream growths can be learned.
+    /// strict single-shot execution. Each retry can grow several observed channel overflows.
     pub max_capacity_retries: usize,
     /// Optional exact per-LP FEL capacity override. Raising the derived default consumes more
     /// device memory; lowering it retains an explicit device capacity fault on overflow.
     pub max_fel_events_per_lp: Option<usize>,
     /// Optional exact starting capacity applied independently to every incoming-channel stream.
-    /// Lowering it retains an explicit device capacity fault; targeted retries may raise one
-    /// stream, and it has no effect when streams are disabled.
+    /// Lowering it retains an explicit device capacity fault; targeted retries raise the observed streams.
+    /// This has no effect when streams are disabled.
     pub max_channel_events_per_stream: Option<usize>,
     /// Optional exact per-LP packet-queue capacity override, with the same memory/fault tradeoff.
     pub max_queue_packets_per_lp: Option<usize>,
@@ -982,8 +985,8 @@ pub struct MetalRun {
 /// Metal execution is serialized process-wide: one executor executes at a time, and concurrent
 /// callers queue until execution and readback complete. The compiled executor is cached
 /// process-wide.
-pub fn run_metal(
-    image: &SimulationImage,
+pub fn run_metal<'image>(
+    image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
     config: MetalConfig,
 ) -> Result<MetalRun, MetalError> {
@@ -1000,8 +1003,8 @@ pub fn run_metal(
 /// Metal execution is serialized process-wide: one executor executes at a time, and concurrent
 /// callers queue until execution and readback complete. Executor construction may proceed
 /// concurrently.
-pub fn run_metal_with_observations(
-    image: &SimulationImage,
+pub fn run_metal_with_observations<'image>(
+    image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
     config: MetalConfig,
     observation_mode: ObservationMode,
@@ -1209,9 +1212,9 @@ impl MetalExecutor {
     }
 
     /// Runs with summary observations under the process-wide Metal execution envelope.
-    pub fn run(
+    pub fn run<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: MetalConfig,
     ) -> Result<MetalRun, MetalError> {
@@ -1229,9 +1232,9 @@ impl MetalExecutor {
     }
 
     /// Runs with explicit observation retention under the process-wide Metal execution envelope.
-    pub fn run_with_observations(
+    pub fn run_with_observations<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: MetalConfig,
         observation_mode: ObservationMode,
@@ -1257,9 +1260,9 @@ impl MetalExecutor {
     /// semantics (the T20g invariant), so a warm start moves a run between "refuses once, then
     /// runs" and "runs immediately" and never between two answers. See
     /// [`CapacityWarmStart`] for the argument in full.
-    pub fn run_with_observations_warm_started(
+    pub fn run_with_observations_warm_started<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: MetalConfig,
         observation_mode: ObservationMode,
@@ -1274,9 +1277,9 @@ impl MetalExecutor {
         )
     }
 
-    fn run_with_observations_mode(
+    fn run_with_observations_mode<'image>(
         &self,
-        image: &SimulationImage,
+        image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: MetalConfig,
         observation_mode: ObservationMode,
@@ -1288,8 +1291,13 @@ impl MetalExecutor {
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
-        validate(image, Backend::Metal)
+        // P18 c4: an image validated for this backend at compile is not validated again.
+        let mut run_image = image.into();
+        run_image
+            .validate_for(Backend::Metal)
             .map_err(|error| MetalError::Validation(error.to_string()))?;
+        crate::phase_marks::mark("validated", 0);
+        let image = run_image.image();
         validate_config(config)?;
         let round_kernel = selected_round_kernel(image, config);
 
@@ -1306,8 +1314,10 @@ impl MetalExecutor {
             image.flows.len(),
         );
         let mut retry_trace = Vec::new();
+        let mut high_water_pipeline = None;
         loop {
             let attempt = (|| {
+                let image = run_image.image();
                 let plan = MetalPlan::new_with_entity_capacity_floors(
                     image,
                     exclusive_horizon_ns,
@@ -1316,6 +1326,7 @@ impl MetalExecutor {
                     &mut channel_capacity_floors,
                     &mut tcp_capacity_floors,
                 )?;
+                crate::phase_marks::mark("planned", 0);
                 // The plain kernel has no device-side stop: the host refuses it, before upload, on
                 // any plan holding state a mechanism transition would act on.
                 if round_kernel == RoundKernel::Plain {
@@ -1334,18 +1345,33 @@ impl MetalExecutor {
                     .into());
                 }
                 let buffers = MetalBuffers::new(&self.direct.device, plan)?;
+                crate::phase_marks::mark("uploaded", planned_bytes);
                 let _execution_guard = metal_device_execution_guard();
-                let timing = self.direct.run(&buffers, attempt_config, round_kernel)?;
+                let timing = self.direct.run(
+                    &buffers,
+                    attempt_config,
+                    round_kernel,
+                    &mut high_water_pipeline,
+                )?;
+                crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
                 panic_after_execution_if_requested();
-                buffers.finish(&self.direct, image, observation_mode, timing)
+                let run = buffers.finish(
+                    &self.direct,
+                    &mut run_image,
+                    observation_mode,
+                    timing,
+                    &channel_capacity_floors,
+                )?;
+                crate::phase_marks::mark("read_back", planned_bytes);
+                Ok(run)
             })();
             match attempt {
                 Ok(mut run) => {
                     run.capacity_retry_trace = retry_trace;
                     run.capacity_warm_start = CapacityWarmStart {
                         floors: converged_capacity_floors(&attempt_config),
-                        channel_events_by_stream: channel_capacity_floors.converged_capacities(),
+                        channel_events_by_stream: run.capacity_warm_start.channel_events_by_stream,
                         tcp_receiver_ranges_by_base: tcp_capacity_floors
                             .converged_receiver_ranges(),
                         tcp_ledger_segments_by_flow: tcp_capacity_floors
@@ -1357,6 +1383,7 @@ impl MetalExecutor {
                     let AttemptFailure {
                         error,
                         ledger_high_water,
+                        channel_faults,
                     } = failure;
                     let (arena, node, flow, stream, capacity, demand) = match error {
                         MetalError::CapacityExceeded {
@@ -1381,6 +1408,10 @@ impl MetalExecutor {
                         .with_retry_trace(&retry_trace));
                     }
                     let grown_capacity = match arena {
+                        MetalArena::ChannelInbox => crate::device_capacity::grown_capacity(
+                            capacity,
+                            stream.map_or(demand, |stream| channel_faults.demand(stream, demand)),
+                        ),
                         MetalArena::TcpReceiverRanges => {
                             crate::device_capacity::grown_capacity_with_slack(
                                 capacity,
@@ -1447,7 +1478,9 @@ impl MetalExecutor {
                             true
                         }
                     };
-                    if !entity_floor_raised {
+                    if !entity_floor_raised
+                        || !channel_faults.raise_others(&mut channel_capacity_floors, stream)
+                    {
                         return Err(MetalError::Validation(
                             "capacity fault did not match its immutable planned entity".into(),
                         )
@@ -1478,7 +1511,8 @@ pub fn assert_metal_planner_bit_equal_for_testing(
     config: MetalConfig,
     observation_mode: ObservationMode,
 ) -> Result<(), MetalError> {
-    validate(image, Backend::Metal).map_err(|error| MetalError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Metal)
+        .map_err(|error| MetalError::Validation(error.to_string()))?;
     validate_config(config)?;
     let (packet_counts, feedback_counts) = flow_packet_counts(image)?;
     let data_counts = packet_counts
@@ -1531,7 +1565,8 @@ pub fn mechanism_plane_words_metal_for_testing(
     image: &SimulationImage,
     config: MetalConfig,
 ) -> Result<crate::MechanismPlaneWords, MetalError> {
-    validate(image, Backend::Metal).map_err(|error| MetalError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Metal)
+        .map_err(|error| MetalError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = MetalPlan::new(image, None, config, ObservationMode::Summary)?;
     let pfc_offset = plan.params[PARAM_PFC_OFFSET];
@@ -1578,7 +1613,8 @@ pub fn size_metal_plan_for_testing(
     config: MetalConfig,
     observation_mode: ObservationMode,
 ) -> Result<crate::DeviceSizingReport, MetalError> {
-    validate(image, Backend::Metal).map_err(|error| MetalError::Validation(error.to_string()))?;
+    crate::validate(image, Backend::Metal)
+        .map_err(|error| MetalError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = MetalPlan::new(image, exclusive_horizon_ns, config, observation_mode)?;
     let words = plan.plane_words();
@@ -1695,7 +1731,9 @@ impl MetalPlan {
             queue_records: &self.queue_records,
             in_service: &self.in_service,
             stream_state: &self.stream_state,
-            stream_records: &self.stream_records,
+            // P18 c2a: the stream rings are all zero at upload and every stream's count is 0, so
+            // the check reads no record; a count it would read fails closed as a malformed plan.
+            stream_records: &[],
             stream_count: self.stream_layout.stream_count,
             service_stream_base: self.stream_layout.service_stream_base,
             generator_stream_base: self.stream_layout.generator_stream_base,
@@ -1731,21 +1769,21 @@ struct MetalPlan {
     queue_meta: Vec<u64>,
     queue_records: Vec<u64>,
     in_service: Vec<u64>,
-    outbox: Vec<u64>,
-    worklist: Vec<u64>,
-    summary: Vec<u64>,
-    observed: Vec<u64>,
-    departures: Vec<u64>,
-    arrivals: Vec<u64>,
-    lp_state: Vec<u64>,
+    outbox: ZeroPlane,
+    worklist: ZeroPlane,
+    summary: ZeroPlane,
+    observed: ZeroPlane,
+    departures: ZeroPlane,
+    arrivals: ZeroPlane,
+    lp_state: ZeroPlane,
     remote_meta: Vec<u64>,
-    remote_staging: Vec<u64>,
+    remote_staging: ZeroPlane,
     observation_meta: Vec<u64>,
     inbound_meta: Vec<u64>,
     inbound_producers: Vec<u64>,
-    merge_cursors: Vec<u64>,
+    merge_cursors: ZeroPlane,
     stream_state: Vec<u64>,
-    stream_records: Vec<u64>,
+    stream_records: ZeroPlane,
     scheduler_state: Vec<u64>,
     tcp_state: Vec<u64>,
     stream_layout: StreamLayout,
@@ -1769,13 +1807,13 @@ struct StreamLayout {
     outbound_entries_offset: usize,
     channel_batch_offset: usize,
     staging_channel_offset: usize,
-    channel_target_offset: usize,
+    channel_high_water_offset: usize,
     round_scratch_offset: usize,
 }
 
 struct PreparedStreams {
     state: Vec<u64>,
-    records: Vec<u64>,
+    records: ZeroPlane,
     layout: StreamLayout,
     memory_layout: MetalMemoryLayout,
     channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -2323,22 +2361,19 @@ impl MetalPlan {
             )?;
         }
 
-        let mut routes = Vec::new();
+        // P18 c9: identical routes share one copy in the `routes` plane.
+        let mut routes = crate::device_plane::RoutePlane::new();
         let mut flows = vec![0_u64; image.flows.len().max(1) * FLOW_WORDS];
         for flow in &image.flows {
             let offset = flow.id.0 as usize * FLOW_WORDS;
             flows[offset] = flow.source.0;
             flows[offset + 1] = flow.target.0;
-            flows[offset + 2] = routes.len() as u64;
+            flows[offset + 2] = routes.place(&flow.route);
             flows[offset + 3] = flow.route.len() as u64;
-            routes.extend(flow.route.iter().map(|link| link.0));
-            flows[offset + 4] = routes.len() as u64;
+            flows[offset + 4] = routes.place(&flow.reverse_route);
             flows[offset + 5] = flow.reverse_route.len() as u64;
-            routes.extend(flow.reverse_route.iter().map(|link| link.0));
         }
-        if routes.is_empty() {
-            routes.push(0);
-        }
+        let routes = routes.into_words();
         let mut links = vec![0_u64; image.links.len().max(1) * LINK_WORDS];
         for link in &image.links {
             let offset = link.id.0 as usize * LINK_WORDS;
@@ -2377,10 +2412,9 @@ impl MetalPlan {
             },
             |capacity| capacity.max(config.capacity_floors.outbox_events_total),
         );
-        // `outbox_capacity` stays the uploaded `P_OUTBOX_CAPACITY` on both paths, so the round-wide
-        // remote-production check in `days_exchange_prefix`, its `ARENA_OUTBOX` fault, the retry
-        // growth law and every `CapacityWarmStart` entry are unchanged. Only the *storage* is
-        // conditional: the streams path never forms an outbox address.
+        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
+        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
+        // and only the legacy path allocates the arena it bounds.
         let outbox_records = if config.streams_enabled {
             crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
         } else {
@@ -2398,6 +2432,11 @@ impl MetalPlan {
                     0,
                 );
             }
+        }
+        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
+        // rings), so only the legacy heap path gets staging capacity.
+        if config.streams_enabled {
+            remote_capacities.fill(0);
         }
         let mut remote_meta = vec![0_u64; node_count * ARENA_META_WORDS];
         let remote_staging_slots = assign_arena_offsets(&mut remote_meta, &remote_capacities)?;
@@ -2518,7 +2557,7 @@ impl MetalPlan {
             streams.layout.outbound_entries_offset as u64,
             streams.layout.channel_batch_offset as u64,
             streams.layout.staging_channel_offset as u64,
-            streams.layout.channel_target_offset as u64,
+            streams.layout.channel_high_water_offset as u64,
             u64::from(cfg!(debug_assertions)),
             tcp_state.layout.receiver_offset as u64,
             tcp_state.layout.ledger_meta_offset as u64,
@@ -2559,25 +2598,18 @@ impl MetalPlan {
             queue_meta,
             queue_records,
             in_service,
-            outbox: zero_words(outbox_records, EVENT_WORDS)?,
-            worklist: vec![0_u64; worklist_capacity],
-            summary: vec![0_u64; node_count.max(1) * SUMMARY_COUNTERS * 2],
-            observed: zero_words(observation_slots, OBSERVED_WORDS)?,
-            departures: zero_words(observation_slots, DEPARTURE_WORDS)?,
-            arrivals: zero_words(observation_slots, ARRIVAL_WORDS)?,
-            lp_state: vec![0_u64; node_count.max(1) * LP_STATE_WORDS],
+            outbox: zero_plane(outbox_records, EVENT_WORDS)?,
+            worklist: ZeroPlane::words(worklist_capacity),
+            summary: ZeroPlane::words(node_count.max(1) * SUMMARY_COUNTERS * 2),
+            observed: zero_plane(observation_slots, OBSERVED_WORDS)?,
+            departures: zero_plane(observation_slots, DEPARTURE_WORDS)?,
+            arrivals: zero_plane(observation_slots, ARRIVAL_WORDS)?,
+            lp_state: ZeroPlane::words(node_count.max(1) * LP_STATE_WORDS),
             remote_meta,
-            remote_staging: zero_words(
-                remote_staging_slots,
-                if config.streams_enabled {
-                    REMOTE_STAGING_EVENT_WORDS
-                } else {
-                    EVENT_WORDS
-                },
-            )?,
+            remote_staging: zero_plane(remote_staging_slots, EVENT_WORDS)?,
             observation_meta,
             inbound_meta,
-            merge_cursors: vec![0_u64; inbound_producers.len().max(1)],
+            merge_cursors: ZeroPlane::words(inbound_producers.len()),
             inbound_producers,
             stream_state: streams.state,
             stream_records: streams.records,
@@ -3030,7 +3062,7 @@ fn prepare_streams(
             .ok_or_else(|| MetalError::Validation("round scratch size overflows usize".into()))?;
         return Ok(PreparedStreams {
             state: vec![0; round_scratch_words.max(1)],
-            records: vec![0],
+            records: ZeroPlane::words(1),
             layout: StreamLayout {
                 round_scratch_offset: 0,
                 ..StreamLayout::default()
@@ -3064,31 +3096,20 @@ fn prepare_streams(
         feedback_counts,
         lookahead,
     )?;
-    // P16 H2: each unfired stage notify puts one event on its host pair's lane.
-    for &(channel, count) in notify.map_or(&[][..], |notify| &notify.lanes) {
-        channel_caps[channel] = channel_caps[channel].saturating_add(count);
-    }
-    if let Some(capacity) = config.max_channel_events_per_stream {
-        channel_caps.fill(capacity.max(config.capacity_floors.channel_events_per_stream));
-    } else {
-        for capacity in &mut channel_caps {
-            *capacity = crate::device_capacity::bound_derived_capacity(
-                *capacity,
-                config.capacity_caps.channel_events_per_stream,
-                config.capacity_floors.channel_events_per_stream,
-                0,
-            );
-        }
-    }
-    for (stream, capacity) in channel_caps.iter_mut().enumerate() {
-        *capacity = channel_capacity_floors
-            .channel(stream, *capacity)
-            .ok_or_else(|| {
-                MetalError::Validation(format!(
-                    "channel stream {stream} starting capacity changed between retry attempts"
-                ))
-            })?;
-    }
+    let track_high_water = channel_capacity_floors
+        .plan_channels(
+            &mut channel_caps,
+            notify.map_or(&[], |notify| notify.lanes.as_slice()),
+            config.max_channel_events_per_stream,
+            config.capacity_caps.channel_events_per_stream,
+            config.capacity_floors.channel_events_per_stream,
+            |_| true,
+        )
+        .map_err(|stream| {
+            MetalError::Validation(format!(
+                "channel stream {stream} starting capacity changed between retry attempts"
+            ))
+        })?;
     let channel_stream_capacity_distribution =
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_caps =
@@ -3174,6 +3195,14 @@ fn prepare_streams(
         })?;
 
     let mut next = stream_meta.len();
+    // Reuse the retired channel identity table. Adjacency lets successful readback copy ring
+    // metadata and high-water together. A zero offset selects the ordinary merge pipeline.
+    let channel_high_water_offset = take_words(&mut next, channel_count, 1)?;
+    let channel_high_water_offset = if track_high_water {
+        channel_high_water_offset
+    } else {
+        0
+    };
     let lp_stream_meta_offset = take_words(&mut next, node_count, LP_STREAM_META_WORDS)?;
     let lp_stream_ids_offset = take_words(&mut next, lp_stream_id_words, 1)?;
     let lp_active_ids_offset = take_words(&mut next, lp_active_id_words, 1)?;
@@ -3182,7 +3211,6 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
-    let channel_target_offset = take_words(&mut next, channel_count, 1)?;
     // T21 fix 2: the per-round FEL root cache, two words per LP.
     let round_scratch_offset = take_words(
         &mut next,
@@ -3229,10 +3257,6 @@ fn prepare_streams(
         let batch = channel_batch_offset + channel * CHANNEL_BATCH_WORDS;
         state[batch + 1] = NONE;
         state[batch + 2] = NONE;
-        // The kernel's legacy `P_CHANNEL_TARGET_OFFSET` name is retained for ABI stability. This
-        // diagnostic-only word carries the immutable channel-stream index so host retry can grow
-        // precisely the ring selected by the deterministic exchange-prefix reduction.
-        state[channel_target_offset + channel] = channel as u64;
     }
     state[staging_channel_offset..staging_channel_offset + remote_staging_slots].fill(NONE);
 
@@ -3252,7 +3276,7 @@ fn prepare_streams(
 
     Ok(PreparedStreams {
         state,
-        records: vec![0; stream_record_words.max(1)],
+        records: ZeroPlane::words(stream_record_words),
         layout: StreamLayout {
             stream_count,
             channel_count,
@@ -3265,7 +3289,7 @@ fn prepare_streams(
             outbound_entries_offset,
             channel_batch_offset,
             staging_channel_offset,
-            channel_target_offset,
+            channel_high_water_offset,
             round_scratch_offset,
         },
         memory_layout: MetalMemoryLayout {
@@ -3597,6 +3621,12 @@ fn zero_words(records: usize, words: usize) -> Result<Vec<u64>, MetalError> {
         .checked_mul(words)
         .ok_or_else(|| MetalError::Validation("device buffer size overflows usize".into()))?;
     Ok(vec![0; length.max(1)])
+}
+
+/// An all-zero plane of `records` records of `words` words (P18 c2a): its length only.
+fn zero_plane(records: usize, words: usize) -> Result<ZeroPlane, MetalError> {
+    ZeroPlane::records(records, words)
+        .ok_or_else(|| MetalError::Validation("device buffer size overflows usize".into()))
 }
 
 fn encode_tcp_generator(tcp: crate::TcpGenerator, row: &mut [u64]) {
@@ -4057,9 +4087,21 @@ fn queue_push_host(
     Ok(())
 }
 
+/// Where one uploaded plane's words come from (P18 c2a).
+enum PlaneSource {
+    Host(Vec<u64>),
+    Zero(ZeroPlane),
+}
+
 struct SharedBuffer {
     raw: RawMetalBuffer,
     words: usize,
+}
+
+impl Drop for SharedBuffer {
+    fn drop(&mut self) {
+        crate::phase_marks::mark("device_free", self.words * std::mem::size_of::<u64>());
+    }
 }
 
 impl SharedBuffer {
@@ -4081,10 +4123,28 @@ impl SharedBuffer {
                 words.len(),
             );
         }
+        crate::phase_marks::mark("device_alloc", bytes);
         Ok(Self {
             raw,
             words: words.len(),
         })
+    }
+
+    /// Allocates an all-zero plane without staging a host buffer of zeros (P18 c2a). The buffer is
+    /// cleared in place rather than relying on a fresh allocation being zero.
+    fn zeroed(
+        device: &ProtocolObject<dyn MTLDevice>,
+        plane: ZeroPlane,
+    ) -> Result<Self, MetalError> {
+        let buffer = Self::uninitialized(device, plane.len())?;
+        unsafe {
+            std::ptr::write_bytes(
+                buffer.raw.contents().as_ptr().cast::<u64>(),
+                0,
+                buffer.words,
+            );
+        }
+        Ok(buffer)
     }
 
     /// Allocates `words` device words without staging a host-side zero buffer.
@@ -4105,14 +4165,19 @@ impl SharedBuffer {
             .ok_or_else(|| {
                 MetalError::Unavailable(format!("failed to allocate {bytes}-byte shared buffer"))
             })?;
+        crate::phase_marks::mark("device_alloc", bytes);
         Ok(Self { raw, words })
     }
 
-    fn read(&self) -> Vec<u64> {
+    /// Borrows unified-memory words during readback, after the command buffer has completed.
+    fn as_slice(&self) -> &[u64] {
         unsafe {
             std::slice::from_raw_parts(self.raw.contents().cast::<u64>().as_ptr(), self.words)
-                .to_vec()
         }
+    }
+
+    fn read(&self) -> Vec<u64> {
+        self.as_slice().to_vec()
     }
 
     /// Copies `len` words starting at `start`, clamped to the buffer.
@@ -4163,6 +4228,27 @@ struct DominantArenaDiagnosticLayout {
     resume_scan_offset: usize,
     /// P17 merge: the merge-audit rows in `stream_state`.
     merge_audit_offset: usize,
+}
+
+/// Planes readback never reads (P18 3(b)): control (screened first), flows, routes, links,
+/// outbox, worklist, remote metadata and staging, inbound metadata and producers, merge cursors.
+const UNREAD_PLANES: [usize; 11] = [0, 4, 5, 6, 12, 13, 19, 20, 22, 23, 24];
+
+/// The planes readback reads whole or in a metadata prefix, before the gathered arenas.
+const WHOLE_PLANES: [usize; 11] = [1, 2, 3, 7, 9, 11, 14, 18, 21, 25, 27];
+
+/// A plane readback has not released yet.
+fn live_plane(planes: &[Option<SharedBuffer>], index: usize) -> &SharedBuffer {
+    planes[index]
+        .as_ref()
+        .expect("readback reads only planes it has not released")
+}
+
+/// Releases readback's planes `indices` (P18 3(b)).
+fn release_planes(planes: &mut [Option<SharedBuffer>], indices: &[usize]) {
+    for &index in indices {
+        planes[index] = None;
+    }
 }
 
 impl MetalBuffers {
@@ -4221,8 +4307,13 @@ impl MetalBuffers {
             plan.params.push(resume_scan_offset as u64);
             // P17 merge: the merge counter rows and the flow-source table (params word 39).
             let merge_audit_offset = plan.stream_state.len();
-            let region =
-                crate::merge_audit::hook_region(plan.params[0] as usize, &plan.flows, FLOW_WORDS);
+            let region = crate::merge_audit::hook_region(
+                plan.params[0] as usize,
+                plan.params[1] as usize,
+                &plan.flows,
+                FLOW_WORDS,
+                plan.stream_layout.channel_count,
+            );
             plan.stream_state.extend(region);
             assert_eq!(
                 plan.params.len(),
@@ -4252,38 +4343,45 @@ impl MetalBuffers {
             plan.params[14] != 0,
         );
         let tcp_state = SharedBuffer::new(device, plan.tcp_state)?;
-        let planes = vec![
-            plan.control,
-            plan.params,
-            plan.node_state,
-            plan.generators,
-            plan.flows,
-            plan.routes,
-            plan.links,
-            plan.fel_meta,
-            plan.fel_records,
-            plan.queue_meta,
-            plan.queue_records,
-            plan.in_service,
-            plan.outbox,
-            plan.worklist,
-            plan.summary,
-            plan.observed,
-            plan.departures,
-            plan.arrivals,
-            plan.lp_state,
-            plan.remote_meta,
-            plan.remote_staging,
-            plan.observation_meta,
-            plan.inbound_meta,
-            plan.inbound_producers,
-            plan.merge_cursors,
-            plan.stream_state,
-            plan.stream_records,
-            plan.scheduler_state,
+        // P18 c2a: an all-zero plane is allocated and zeroed on the device; only the planes the
+        // planner wrote cross from the host.
+        let host = PlaneSource::Host;
+        let zero = PlaneSource::Zero;
+        let planes = [
+            host(plan.control),
+            host(plan.params),
+            host(plan.node_state),
+            host(plan.generators),
+            host(plan.flows),
+            host(plan.routes),
+            host(plan.links),
+            host(plan.fel_meta),
+            host(plan.fel_records),
+            host(plan.queue_meta),
+            host(plan.queue_records),
+            host(plan.in_service),
+            zero(plan.outbox),
+            zero(plan.worklist),
+            zero(plan.summary),
+            zero(plan.observed),
+            zero(plan.departures),
+            zero(plan.arrivals),
+            zero(plan.lp_state),
+            host(plan.remote_meta),
+            zero(plan.remote_staging),
+            host(plan.observation_meta),
+            host(plan.inbound_meta),
+            host(plan.inbound_producers),
+            zero(plan.merge_cursors),
+            host(plan.stream_state),
+            zero(plan.stream_records),
+            host(plan.scheduler_state),
         ]
         .into_iter()
-        .map(|words| SharedBuffer::new(device, words))
+        .map(|source| match source {
+            PlaneSource::Host(words) => SharedBuffer::new(device, words),
+            PlaneSource::Zero(plane) => SharedBuffer::zeroed(device, plane),
+        })
         .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             planes,
@@ -4356,26 +4454,18 @@ impl MetalBuffers {
     }
 
     fn finish(
-        &self,
+        self,
         direct: &DirectMetal,
-        image: &SimulationImage,
+        run_image: &mut RunImage<'_>,
         observation_mode: ObservationMode,
         timing: MetalTiming,
+        channel_capacity_floors: &ChannelCapacityFloors,
     ) -> Result<MetalRun, AttemptFailure> {
+        let image = run_image.image();
         // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
         //
-        // The control plane is a few dozen words; the result arena is 18.6-19.2 GB at the RQ9
-        // frontier. T20l phase 1 §4.3 measured every one of the four attempts paying that copy in
-        // full, three of which are discarded unread, at 5.08 s/attempt on an RTX 4090 and
-        // 1.14 s/attempt on Apple unified memory. A capacity fault needs the control plane and —
-        // for a ledger fault only — the per-flow occupancy metadata carrying the T20i vector, so
-        // those are fetched here and everything else is fetched only once the attempt is known to
-        // have succeeded.
-        //
-        // This changes WHEN bytes cross the bus and nothing else. On the success path the same
-        // planes are read, in the same order, into the same `planes` vector; on the failure path
-        // the same `AttemptFailure` is produced from the same words. Complete state, retry traces
-        // and fault payloads are byte-identical either way.
+        // On a capacity fault read the LP error records in place; only observed channels and
+        // the segment ledger's occupancy vector can affect the next attempt.
         let control = self.planes[0].read();
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
@@ -4399,9 +4489,22 @@ impl MetalBuffers {
                 );
                 ledger_high_water_vector(&meta, 0, image.flows.len())
             });
+            let mut channel_faults = ChannelFaults::default();
+            if matches!(error, MetalError::CapacityExceeded { .. }) {
+                let offset = self.stream_layout.channel_high_water_offset;
+                let high_water = if offset != 0 {
+                    &self.planes[25].as_slice()[offset..offset + self.stream_layout.channel_count]
+                } else {
+                    &[]
+                };
+                for lp in self.planes[18].as_slice().as_chunks::<LP_STATE_WORDS>().0 {
+                    channel_faults.observe_lp(lp, high_water);
+                }
+            }
             return Err(AttemptFailure {
                 error,
                 ledger_high_water,
+                channel_faults,
             });
         }
         if control[CONTROL_DONE] == 0 {
@@ -4431,6 +4534,14 @@ impl MetalBuffers {
                 ),
             );
         }
+
+        // P18 3(b): readback copies out only what the decode reads and releases each plane as soon
+        // as its words are on the host, so the decode, which builds the result, runs with the
+        // device plan freed rather than beside it. A plane readback never reads is released now;
+        // the rest after their reads below.
+        let tcp_state = self.tcp_state;
+        let mut planes = self.planes.into_iter().map(Some).collect::<Vec<_>>();
+        release_planes(&mut planes, &UNREAD_PLANES);
 
         // T20l fix 2: on a SUCCESSFUL attempt, copy the LIVE regions rather than the arena.
         //
@@ -4462,68 +4573,67 @@ impl MetalBuffers {
         // Byte-identity: the gather reproduces the decode's own slot arithmetic (see
         // `device_compaction`), so the same records reach the same decoders in the same order.
         // Nothing about WHICH words are decoded changes; only which words cross the bus.
-        let params = self.planes[1].read();
-        let node_state = self.planes[2].read();
-        let generators = self.planes[3].read();
-        let fel_meta = self.planes[7].read();
-        let queue_meta = self.planes[9].read();
-        let in_service = self.planes[11].read();
-        let summary_words = self.planes[14].read();
-        let lp_state = self.planes[18].read();
-        let observation_meta = self.planes[21].read();
-        // Only the per-stream ring metadata prefix of `stream_state` is decoded; the LP stream
-        // lists, outbound metadata, channel batches, staging channels and channel targets that
-        // follow it are device scratch. At the frontier that prefix is 1,667,976 of the plane's
-        // 52,426,754 words. The extent is the planner's own `stream_count` — the same bound the
-        // decode loop below already walks — not an inferred one.
+        let params = live_plane(&planes, 1).read();
+        let node_state = live_plane(&planes, 2).read();
+        let generators = live_plane(&planes, 3).read();
+        let fel_meta = live_plane(&planes, 7).read();
+        let queue_meta = live_plane(&planes, 9).read();
+        let in_service = live_plane(&planes, 11).read();
+        let summary_words = live_plane(&planes, 14).read();
+        let lp_state = live_plane(&planes, 18).read();
+        let observation_meta = live_plane(&planes, 21).read();
+        // The prefix contains ring metadata and, on capped plans, the adjacent high-water words.
+        let meta_words = self.stream_layout.stream_count * ARENA_META_WORDS;
+        let high_water_count = if self.stream_layout.channel_high_water_offset != 0 {
+            self.stream_layout.channel_count
+        } else {
+            0
+        };
         let stream_meta_range = metadata_region(
-            self.planes[25].words,
+            live_plane(&planes, 25).words,
             0,
-            self.stream_layout
-                .stream_count
-                .saturating_mul(ARENA_META_WORDS),
-            "per-stream ring metadata",
+            meta_words + high_water_count,
+            "per-stream ring metadata and channel high-water",
         )
         .map_err(compaction_error)?;
         let stream_state =
-            self.planes[25].read_range(stream_meta_range.start, stream_meta_range.len());
-        let scheduler_state = self.planes[27].read();
+            live_plane(&planes, 25).read_range(stream_meta_range.start, stream_meta_range.len());
+        let channel_events_by_stream =
+            channel_capacity_floors.converged_with_high_water(&stream_state[meta_words..]);
+        let scheduler_state = live_plane(&planes, 27).read();
+        release_planes(&mut planes, &WHOLE_PLANES);
 
         let node_count = image.nodes.len();
         let flow_count = image.flows.len();
         let receiver_base = params[PARAM_RECEIVER_OFFSET] as usize;
         let ledger_meta_offset = params[PARAM_LEDGER_META_OFFSET] as usize;
         let receiver_range = metadata_region(
-            self.tcp_state.words,
+            tcp_state.words,
             receiver_base,
             flow_count.saturating_mul(TCP_RECEIVER_WORDS),
             "per-flow TCP receiver state",
         )
         .map_err(compaction_error)?;
-        let receiver_state = self
-            .tcp_state
-            .read_range(receiver_range.start, receiver_range.len());
+        let receiver_state = tcp_state.read_range(receiver_range.start, receiver_range.len());
         let ledger_meta_range = metadata_region(
-            self.tcp_state.words,
+            tcp_state.words,
             ledger_meta_offset,
             flow_count.saturating_mul(TCP_LEDGER_META_WORDS),
             "per-flow TCP ledger metadata",
         )
         .map_err(compaction_error)?;
-        let ledger_meta = self
-            .tcp_state
-            .read_range(ledger_meta_range.start, ledger_meta_range.len());
+        let ledger_meta = tcp_state.read_range(ledger_meta_range.start, ledger_meta_range.len());
         // P16 G1: the stage rows, read only when the plan holds a stage region (a stageless image
         // issues the same reads as before).
         let stage_rows = if params[PARAM_STAGE_OFFSET] != NONE {
             let range = metadata_region(
-                self.tcp_state.words,
+                tcp_state.words,
                 params[PARAM_STAGE_OFFSET] as usize,
                 crate::device_stage::stage_row_words(image),
                 "stage region rows",
             )
             .map_err(compaction_error)?;
-            Some(self.tcp_state.read_range(range.start, range.len()))
+            Some(tcp_state.read_range(range.start, range.len()))
         } else {
             None
         };
@@ -4531,13 +4641,13 @@ impl MetalBuffers {
         // the same reads as before).
         let roce_region = if params[PARAM_ROCE_OFFSET] != NONE {
             let range = metadata_region(
-                self.tcp_state.words,
+                tcp_state.words,
                 params[PARAM_ROCE_OFFSET] as usize,
                 crate::device_mechanism::roce_region_words(image),
                 "RoCE receiver region",
             )
             .map_err(compaction_error)?;
-            Some(self.tcp_state.read_range(range.start, range.len()))
+            Some(tcp_state.read_range(range.start, range.len()))
         } else {
             None
         };
@@ -4546,7 +4656,7 @@ impl MetalBuffers {
             "FEL record",
             CompactionShape::Linear,
             EVENT_WORDS,
-            self.planes[8].words,
+            live_plane(&planes, 8).words,
             node_count,
             |lp| {
                 let base = lp * ARENA_META_WORDS;
@@ -4562,7 +4672,7 @@ impl MetalBuffers {
             "queue record",
             CompactionShape::Ring,
             EVENT_WORDS,
-            self.planes[10].words,
+            live_plane(&planes, 10).words,
             node_count,
             |lp| {
                 let base = lp * QUEUE_META_WORDS;
@@ -4577,21 +4687,21 @@ impl MetalBuffers {
         let channel_stream_plan = stream_compaction_plan(
             "channel stream record",
             CHANNEL_EVENT_WORDS,
-            self.planes[26].words,
+            live_plane(&planes, 26).words,
             0..self.stream_layout.service_stream_base,
             &stream_state,
         )?;
         let service_stream_plan = stream_compaction_plan(
             "service stream record",
             SERVICE_EVENT_WORDS,
-            self.planes[26].words,
+            live_plane(&planes, 26).words,
             self.stream_layout.service_stream_base..self.stream_layout.generator_stream_base,
             &stream_state,
         )?;
         let generator_stream_plan = stream_compaction_plan(
             "generator stream record",
             GENERATOR_EVENT_WORDS,
-            self.planes[26].words,
+            live_plane(&planes, 26).words,
             self.stream_layout.generator_stream_base..self.stream_layout.stream_count,
             &stream_state,
         )?;
@@ -4612,7 +4722,7 @@ impl MetalBuffers {
                     }
                 })
                 .collect(),
-            self.tcp_state.words,
+            tcp_state.words,
         )
         .map_err(compaction_error)?;
         let receiver_range_plan = CompactionPlan::new(
@@ -4630,7 +4740,7 @@ impl MetalBuffers {
                     }
                 })
                 .collect(),
-            self.tcp_state.words,
+            tcp_state.words,
         )
         .map_err(compaction_error)?;
         let observation_plans = [
@@ -4643,7 +4753,7 @@ impl MetalBuffers {
                 arena,
                 CompactionShape::Linear,
                 record_words,
-                self.planes[plane].words,
+                live_plane(&planes, plane).words,
                 if observation_mode == ObservationMode::Full {
                     node_count
                 } else {
@@ -4666,16 +4776,16 @@ impl MetalBuffers {
         };
 
         let gathered = direct.compact(&[
-            (&self.planes[8], &fel_plan),
-            (&self.planes[10], &queue_plan),
-            (&self.planes[26], &channel_stream_plan),
-            (&self.planes[26], &service_stream_plan),
-            (&self.planes[26], &generator_stream_plan),
-            (&self.tcp_state, &ledger_plan),
-            (&self.tcp_state, &receiver_range_plan),
-            (&self.planes[15], &observed_plan),
-            (&self.planes[16], &departure_plan),
-            (&self.planes[17], &arrival_plan),
+            (live_plane(&planes, 8), &fel_plan),
+            (live_plane(&planes, 10), &queue_plan),
+            (live_plane(&planes, 26), &channel_stream_plan),
+            (live_plane(&planes, 26), &service_stream_plan),
+            (live_plane(&planes, 26), &generator_stream_plan),
+            (&tcp_state, &ledger_plan),
+            (&tcp_state, &receiver_range_plan),
+            (live_plane(&planes, 15), &observed_plan),
+            (live_plane(&planes, 16), &departure_plan),
+            (live_plane(&planes, 17), &arrival_plan),
         ])?;
         let [
             fel_records,
@@ -4691,19 +4801,25 @@ impl MetalBuffers {
         ]: [Vec<u64>; 10] = gathered
             .try_into()
             .expect("compaction returns one buffer per request");
+        // Every word the decode reads is on the host: the device plan is released before it.
+        drop(planes);
+        drop(tcp_state);
 
-        let mut host_states = image.host_states.clone();
+        // P18 c5: the result's host and switch states are the run image's own, moved out of a
+        // validated image the run consumes, or a clone of a borrowed one; the decoders below read
+        // the input states only through them, each before writing it.
+        let (mut host_states, mut switch_states) = run_image.take_states();
+        let image = run_image.image();
         // P16 G1: stage state first, so the queue-pair decoder knows which anchors a release moved
         // and the parked-set recomputation sees the decoded releases (design note §1.5).
-        if let Some(rows) = &stage_rows {
-            crate::device_stage::decode_stage_rows(rows, image, &mut host_states).map_err(
-                |_| MetalError::DeviceExecution {
+        let released = match &stage_rows {
+            None => Vec::new(),
+            Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
+                .map_err(|_| MetalError::DeviceExecution {
                     code: 96,
                     node: None,
-                },
-            )?;
-        }
-        let mut switch_states = image.switch_states.clone();
+                })?,
+        };
         let mut resident = self
             .orphan_packets
             .iter()
@@ -4744,8 +4860,7 @@ impl MetalBuffers {
                     state.sourced_packets = node_state[base + 7];
                     state.departed_packets = node_state[base + 8];
                     state.received_packets = node_state[base + 9];
-                    let input = &image.host_states[node.state_slot as usize];
-                    for (position, generator) in state.generators.iter_mut().enumerate() {
+                    for generator in &mut state.generators {
                         let offset = generator.flow.0 as usize * GENERATOR_WORDS;
                         generator.packets_emitted = generators[offset + 2];
                         generator.bytes_emitted = generators[offset + 3];
@@ -4812,10 +4927,10 @@ impl MetalBuffers {
                                 crate::device_mechanism::decode_roce_generator(
                                     &generators[offset..offset + GENERATOR_WORDS],
                                     roce,
-                                    crate::device_stage::released_during_run(
-                                        input.stage(position),
-                                        state.stages.get(position).copied().flatten(),
-                                    ),
+                                    released
+                                        .get(generator.flow.0 as usize)
+                                        .copied()
+                                        .unwrap_or(false),
                                 )
                                 .map_err(|_| {
                                     MetalError::DeviceExecution {
@@ -4932,9 +5047,12 @@ impl MetalBuffers {
                 pending_events.push(event);
             }
         }
-        for channel in 0..self.stream_layout.service_stream_base {
+        for (channel, descriptor) in image.channels[..self.stream_layout.service_stream_base]
+            .iter()
+            .enumerate()
+        {
             let base = channel_stream_plan.destination(channel);
-            let target = image.channels[channel].target.0;
+            let target = descriptor.target.0;
             for index in 0..channel_stream_plan.count(channel) {
                 let slot = base + index;
                 let offset = slot * CHANNEL_EVENT_WORDS;
@@ -4988,9 +5106,9 @@ impl MetalBuffers {
                 pending_events.push(event);
             }
         }
-        for flow in 0..flow_count {
+        for (flow, descriptor) in image.flows.iter().enumerate() {
             let base = generator_stream_plan.destination(flow);
-            let target = image.flows[flow].source.0;
+            let target = descriptor.source.0;
             for index in 0..generator_stream_plan.count(flow) {
                 let slot = base + index;
                 let offset = slot * GENERATOR_EVENT_WORDS;
@@ -5117,7 +5235,10 @@ impl MetalBuffers {
                 pending_events,
             },
             capacity_retry_trace: Vec::new(),
-            capacity_warm_start: CapacityWarmStart::default(),
+            capacity_warm_start: CapacityWarmStart {
+                channel_events_by_stream,
+                ..Default::default()
+            },
             channel_stream_capacity_distribution: self.channel_stream_capacity_distribution.clone(),
             rounds: control[CONTROL_ROUNDS],
             transitions: lp_state
@@ -5590,18 +5711,8 @@ impl DirectMetal {
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
-        #[cfg(feature = "metal-test-hooks")]
-        let instrumented_source = format!(
-            "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n\
-             #define DAYS_MERGE_AUDIT 1\n{}",
-            include_str!("metal_kernels.metal")
-        );
-        #[cfg(feature = "metal-test-hooks")]
-        let source = instrumented_source.as_str();
-        #[cfg(not(feature = "metal-test-hooks"))]
-        let source = include_str!("metal_kernels.metal");
         let pipeline_started = Instant::now();
-        let library = compile_library(&device, source)?;
+        let library = compile_library(&device, false)?;
         // Each pipeline is compiled on its own scoped thread, which returns it through its join
         // handle: the two `days_round` builds dominate creation and compile concurrently. The
         // result, including which error is reported first, is in `MetalKernel::ALL` order.
@@ -5621,13 +5732,6 @@ impl DirectMetal {
         let Ok(pipelines) = <[MetalPipeline; MetalKernel::ALL.len()]>::try_from(pipelines) else {
             unreachable!("one pipeline is created per kernel");
         };
-        let exchange_scatter_pipeline = &pipelines[MetalKernel::ExchangeScatter as usize];
-        if exchange_scatter_pipeline.threadExecutionWidth() < SCATTER_COPY_LANES {
-            return Err(MetalError::Unavailable(format!(
-                "exchange-scatter pipeline has SIMD width {}, but paired record copies require {SCATTER_COPY_LANES} lanes",
-                exchange_scatter_pipeline.threadExecutionWidth()
-            )));
-        }
         let pipeline_creation_ns = duration_ns(pipeline_started.elapsed());
         let initialization_ns = duration_ns(initialization_started.elapsed());
         let direct = Self {
@@ -5761,6 +5865,7 @@ impl DirectMetal {
         buffers: &MetalBuffers,
         config: MetalConfig,
         round_kernel: RoundKernel,
+        high_water_pipeline: &mut Option<MetalPipeline>,
     ) -> Result<MetalTiming, MetalError> {
         let round_threads = config.round_threads_per_threadgroup;
         let execution_width = self
@@ -5772,16 +5877,40 @@ impl DirectMetal {
                  {execution_width}"
             )));
         }
-        let scatter_execution_width = self
-            .pipeline(MetalKernel::ExchangeScatter)
-            .threadExecutionWidth();
-        if !round_threads.is_multiple_of(scatter_execution_width) {
-            return Err(MetalError::Validation(format!(
-                "round_threads_per_threadgroup must be a multiple of the exchange-scatter \
-                 execution width {scatter_execution_width}"
-            )));
-        }
         self.check_limits(Some(round_threads), Some(round_kernel))?;
+        // Choose the pipelines once per attempt. Uncapped runs use the original merge, with
+        // the high-water instructions compiled out. Only a capped run creates a specialization.
+        let merge = if buffers.stream_layout.channel_high_water_offset != 0 {
+            let active = match high_water_pipeline {
+                Some(pipeline) => pipeline,
+                None => {
+                    let library = compile_library(&self.device, true)?;
+                    high_water_pipeline.insert(create_pipeline(
+                        &self.device,
+                        &library,
+                        MetalKernel::ExchangeMerge,
+                    )?)
+                }
+            };
+            MetalKernel::ExchangeMerge.check_limits(
+                PipelineLimits {
+                    max_total_threads: active.maxTotalThreadsPerThreadgroup(),
+                    static_threadgroup_memory: active.staticThreadgroupMemoryLength(),
+                    device_threadgroup_memory: self.device.maxThreadgroupMemoryLength(),
+                },
+                Some(round_threads),
+            )?;
+            &**active
+        } else {
+            self.pipeline(MetalKernel::ExchangeMerge)
+        };
+        let pipelines = ATTEMPT_DISPATCHES.map(|(kernel, _)| {
+            if kernel == AttemptKernel::TargetMerge {
+                merge
+            } else {
+                self.pipeline(kernel.metal_kernel_for(round_kernel))
+            }
+        });
         let wall_started = Instant::now();
         let mut host_encode_submit_ns = 0_u64;
         let mut device_ns = 0_u64;
@@ -5839,7 +5968,7 @@ impl DirectMetal {
                     self.encode_attempt(
                         &encoder,
                         buffers,
-                        round_kernel,
+                        &pipelines,
                         control_grid,
                         sweep_grid,
                         control_group,
@@ -5910,18 +6039,20 @@ impl DirectMetal {
         &self,
         encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
         buffers: &MetalBuffers,
-        round_kernel: RoundKernel,
+        pipelines: &[&ProtocolObject<dyn MTLComputePipelineState>; ATTEMPT_DISPATCHES.len()],
         control_grid: MTLSize,
         sweep_grid: MTLSize,
         control_group: MTLSize,
         parallel_grid: MTLSize,
         parallel_group: MTLSize,
     ) {
-        for (kernel, geometry) in ATTEMPT_DISPATCHES {
-            if !buffers.finalize_sweep_required && kernel == AttemptKernel::FinalControlSweep {
+        let staged_exchange_required =
+            crate::device_sizing::staged_exchange_required(buffers.memory_layout.streams_enabled);
+        for ((kernel, geometry), &pipeline) in ATTEMPT_DISPATCHES.iter().zip(pipelines) {
+            if !kernel.encoded(buffers.finalize_sweep_required, staged_exchange_required) {
                 continue;
             }
-            encoder.setComputePipelineState(self.pipeline(kernel.metal_kernel_for(round_kernel)));
+            encoder.setComputePipelineState(pipeline);
             match geometry {
                 DispatchGeometry::FixedControl => {
                     encoder.dispatchThreadgroups_threadsPerThreadgroup(control_grid, control_group);
@@ -6020,11 +6151,28 @@ fn gpu_family_outcome(verdict: GpuFamilyVerdict, device_name: &str) -> Result<()
     }
 }
 
-/// Compiles the MSL source once; every pipeline is created from this one library.
+/// Compiles the MSL source for the shared pipelines or a capped run's merge specialization.
 fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
-    source: &str,
+    channel_high_water: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
+    #[cfg(feature = "metal-test-hooks")]
+    let instrumented_source = format!(
+        "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n\
+         #define DAYS_MERGE_AUDIT 1\n{}",
+        include_str!("metal_kernels.metal")
+    );
+    #[cfg(feature = "metal-test-hooks")]
+    let source = instrumented_source.as_str();
+    #[cfg(not(feature = "metal-test-hooks"))]
+    let source = include_str!("metal_kernels.metal");
+    let active_source;
+    let source = if channel_high_water {
+        active_source = format!("#define DAYS_CHANNEL_HIGH_WATER 1\n{source}");
+        &active_source
+    } else {
+        source
+    };
     let source = NSString::from_str(source);
     device
         .newLibraryWithSource_options_error(&source, None)
@@ -6195,7 +6343,9 @@ mod tests {
     fn semantic_fault_decodes_the_word_the_kernels_write() {
         let source = include_str!("metal_kernels.metal");
         assert!(source.contains("constant ulong ERROR_SEMANTIC = 3;"));
-        assert!(source.contains("control[C_ERROR] = ERROR_SEMANTIC + 42;"));
+        // P18 ring writes: the producer raises 42 as an LP error naming the channel, which the
+        // continuation control copies into the control plane.
+        assert!(source.contains("set_semantic_error(error, 42, channel);"));
 
         let mut control = vec![0_u64; 20];
         // An LP semantic fault (here semantic 25, raw 28) keeps the LP it names.
@@ -6261,7 +6411,7 @@ mod tests {
 
     #[test]
     fn production_attempt_assigns_every_geometry_class() {
-        assert_eq!(ATTEMPT_DISPATCHES.len(), 13);
+        assert_eq!(ATTEMPT_DISPATCHES.len(), 12);
         for kernel in [
             AttemptKernel::Horizon,
             AttemptKernel::ContinuationControl,
@@ -6284,7 +6434,6 @@ mod tests {
         for kernel in [
             AttemptKernel::HorizonSweep,
             AttemptKernel::ContinuationControlSweep,
-            AttemptKernel::ExchangePrefixSweep,
             AttemptKernel::FinalControlSweep,
         ] {
             let (_, geometry) = ATTEMPT_DISPATCHES
@@ -6309,6 +6458,34 @@ mod tests {
             .find(|(candidate, _)| *candidate == AttemptKernel::DrainExecute)
             .expect("the drain dispatch is present");
         assert_eq!(drain_geometry, DispatchGeometry::ActiveWorklist);
+    }
+
+    /// P18 ring writes: a streams plan encodes no staged exchange (ten dispatches under Full
+    /// observations, nine under Summary); the legacy heap path encodes all twelve.
+    #[test]
+    fn streams_attempts_encode_no_staged_exchange() {
+        for (streams_enabled, full_observations, encoded) in [
+            (true, true, 10),
+            (true, false, 9),
+            (false, true, 12),
+            (false, false, 12),
+        ] {
+            let finalize =
+                crate::device_sizing::finalize_sweep_required(full_observations, streams_enabled);
+            let staged = crate::device_sizing::staged_exchange_required(streams_enabled);
+            let kernels = ATTEMPT_DISPATCHES
+                .into_iter()
+                .map(|(kernel, _)| kernel)
+                .filter(|kernel| kernel.encoded(finalize, staged))
+                .collect::<Vec<_>>();
+            assert_eq!(kernels.len(), encoded, "{kernels:?}");
+            for kernel in [
+                AttemptKernel::ExchangePrefix,
+                AttemptKernel::ExchangeScatter,
+            ] {
+                assert_eq!(kernels.contains(&kernel), !streams_enabled, "{kernels:?}");
+            }
+        }
     }
 
     #[test]
@@ -6353,8 +6530,7 @@ mod tests {
         let mut pipeline_kernels = MetalKernel::ALL.map(MetalKernel::entry_point).to_vec();
         pipeline_kernels.sort_unstable();
         pipeline_kernels.dedup();
-        // P14: `days_round` is the one entry point with two pipelines, one per value of the
-        // `DAYS_MECHANISMS` function constant; every other entry point has exactly one.
+        // Among the eagerly created pipelines only `days_round` has two builds.
         assert_eq!(pipeline_kernels.len() + 1, MetalKernel::ALL.len());
         assert_eq!(source_kernels, pipeline_kernels);
         let specialized = MetalKernel::ALL
@@ -6482,8 +6658,9 @@ mod tests {
             (MetalKernel::Round, 384, 0),
             (MetalKernel::ControlSweep, 1_024, 12_288),
             (MetalKernel::Control, 1_024, 12_288),
-            (MetalKernel::ExchangePrefixSweep, 1_024, 20_480),
-            (MetalKernel::ExchangePrefix, 1_024, 20_480),
+            // P18: the streams branch and its `failures` array left `days_exchange_prefix`
+            // (20,480 B measured before), leaving `sums` and `exceeded`.
+            (MetalKernel::ExchangePrefix, 1_024, 12_288),
             (MetalKernel::ExchangeScatter, 1_024, 0),
             (MetalKernel::ExchangeMerge, 832, 0),
             (MetalKernel::FinalizeSweep, 1_024, 12_288),
@@ -6523,12 +6700,14 @@ mod tests {
             matches!(&error, MetalError::Validation(message) if message.contains("days_round pipeline")),
             "{error}",
         );
-        // 16 KiB covers the 12 KiB control scans but not the 20 KiB exchange-prefix scans.
-        let error = check_all(16_384, None).expect_err("the exchange prefix needs 20 KiB");
+        // Since P18 retired the 20 KiB streams prefix scan, 16 KiB covers every pipeline; 8 KiB
+        // covers the reset but not the 12 KiB control scans.
+        assert_eq!(check_all(16_384, None), Ok(()));
+        let error = check_all(8_192, None).expect_err("the control scans need 12 KiB");
         assert!(
             matches!(
                 &error,
-                MetalError::Unavailable(message) if message.contains("days_exchange_prefix_sweep")
+                MetalError::Unavailable(message) if message.contains("days_horizon_sweep")
             ),
             "{error}",
         );
@@ -6571,6 +6750,37 @@ mod tests {
             "--engine cpu",
         ] {
             assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    /// P18 stage 2a: the host channel-record codec of a partitioned run writes exactly the words
+    /// the device keeps in a channel ring for the same event (its 14-word record narrowed to the
+    /// channel class), and the device's readback decodes them back to the event and packet.
+    #[test]
+    fn the_host_channel_codec_is_the_device_channel_record() {
+        use crate::device_event_record::{
+            StoredEventClass, decode_event_record, encode_event_record,
+        };
+        use crate::partition::codec::tests::{arrival, every_packet_kind};
+        use crate::partition::codec::{CHANNEL_RECORD_WORDS, encode_channel_record};
+        for (seq, packet) in every_packet_kind().into_iter().enumerate() {
+            let event = arrival(packet, 9, seq as u64);
+            let device = encode_event_record(
+                super::event_record(event, Some(packet)),
+                StoredEventClass::Channel,
+            );
+            let host = encode_channel_record(event, packet).expect("encodes");
+            assert_eq!(device.words[..device.len], host[..], "{packet:?}");
+            assert_eq!(device.len, CHANNEL_RECORD_WORDS);
+            let decoded = super::decode_event(&decode_event_record(
+                &host,
+                StoredEventClass::Channel,
+                event.target.0,
+                None,
+                None,
+            ))
+            .expect("the device decodes the host record");
+            assert_eq!(decoded, (event, Some(packet)), "{packet:?}");
         }
     }
 }

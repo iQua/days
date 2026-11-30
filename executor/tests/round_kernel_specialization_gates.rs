@@ -32,9 +32,9 @@ fn cuda_source() -> String {
 }
 
 /// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
-/// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify) and P16 H4
-/// (the parked bitsets) added to both kernels.
-const LANE_B_FUNCTIONS: [&str; 50] = [
+/// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
+/// (the parked bitsets) and P18 f2park (out-of-line CUDA floor-rule helpers) added to the kernels.
+const LANE_B_FUNCTIONS: [&str; 53] = [
     "compute_timer",
     "dcqcn_alpha_through",
     "dcqcn_cnp_arrival",
@@ -69,14 +69,17 @@ const LANE_B_FUNCTIONS: [&str; 50] = [
     "pfc_paused_mask",
     "pfc_priority_paused",
     "pfc_queue_row",
+    "roce_closing_park",
     "roce_data_arrival",
     "roce_emit_timers",
     "roce_feedback_arrival",
+    "roce_feedback_recheck_due",
     "roce_pacing_tick",
     "roce_packet_size",
     "roce_receive",
     "roce_receiver_packet",
     "roce_restart",
+    "roce_restart_feedback",
     "roce_resume_parked",
     "roce_settle",
     "roce_timeout",
@@ -314,8 +317,10 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// (`evidence/P14/modprobe-ab.md`: a module holding both moved the code placed after them).
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
+    // P18 stage 2b: module 2, the partitioned module, takes the mechanisms branch below.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1)\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || \\\n    \
+         (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1 && DAYS_ROUND_MODULE != 2)\n#error"
     ));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
@@ -343,6 +348,7 @@ fn each_round_kernel_is_built_into_its_own_module() {
     for (module, fatbin) in [
         ("0", "days_cuda_kernels.fatbin"),
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
+        ("2", "days_cuda_kernels_partitioned.fatbin"),
     ] {
         assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
     }
@@ -358,6 +364,15 @@ fn each_round_kernel_is_built_into_its_own_module() {
             "{fatbin} is loaded once"
         );
     }
+    // The partitioned module is embedded only by the device partition kind.
+    assert!(!cuda_host.contains("days_cuda_kernels_partitioned.fatbin"));
+    let partitioned = include_str!("../src/cuda/partitioned.rs");
+    assert_eq!(
+        partitioned
+            .matches("\"/days_cuda_kernels_partitioned.fatbin\"")
+            .count(),
+        1
+    );
 }
 
 /// The plain build carries no mechanism code: every Lane B entry point is guarded by the constant

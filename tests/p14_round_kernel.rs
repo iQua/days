@@ -490,7 +490,9 @@ mod cuda {
 
     use super::{DISCIPLINES, fixture, lower, refused_images, scalar, scheduler_image};
 
-    /// The kernels of one round module, in attempt-DAG order, then the readback gather.
+    const TRACKED_MERGE: &str = "days_exchange_merge_tracked";
+
+    /// The default attempt DAG, then the readback gather and the alternate merge entry.
     fn module_kernels(round: &'static str) -> Vec<&'static str> {
         vec![
             "days_horizon_sweep",
@@ -500,19 +502,20 @@ mod cuda {
             round,
             "days_round_control_sweep",
             "days_round_control",
-            "days_exchange_prefix_sweep",
             "days_exchange_prefix",
             "days_exchange_scatter",
             "days_exchange_merge",
             "days_round_finalize_sweep",
             "days_round_finalize",
             "days_compact_gather",
+            TRACKED_MERGE,
         ]
     }
 
     /// P14 round 3: each round-kernel build is its own complete module, holding only its own round
-    /// kernel, and every run launches its 14 kernels from that one module. Since round 4 a run
-    /// loads only that module, so the mixed-array probe loads the other build's module itself.
+    /// kernel, and every run launches its kernels from that one module. Since round 4 a run loads
+    /// only that module, so the mixed-array probe loads the other build's module itself. A streams
+    /// run launches neither legacy staged-exchange kernel (P18 ring writes).
     #[test]
     fn cuda_each_run_launches_one_complete_round_module() {
         let executor = CudaExecutor::on_device(0).expect("CUDA device 0");
@@ -521,7 +524,7 @@ mod cuda {
         assert_eq!(
             executor.round_module_kernels_for_testing(RoundKernel::Plain),
             plain,
-            "the plain module holds exactly main's kernels"
+            "the plain module holds the complete DAG and its alternate merge"
         );
         let mut held = executor.round_module_kernels_for_testing(RoundKernel::Mechanisms);
         // The probe lists the attempt kernels in DAG order with the plain round kernel's slot
@@ -554,8 +557,8 @@ mod cuda {
                 RoundKernel::Plain => &mechanisms,
                 RoundKernel::Mechanisms => &plain,
             };
-            for borrowed in [vec![0], vec![4], vec![0, 5, 12]] {
-                let expected = (0..13)
+            for borrowed in [vec![0], vec![4], vec![0, 5, 11]] {
+                let expected = (0..12)
                     .map(|index| {
                         if borrowed.contains(&index) {
                             (other, theirs[index])
@@ -645,11 +648,18 @@ mod cuda {
                 RoundKernel::Plain => &plain,
                 RoundKernel::Mechanisms => &mechanisms,
             };
+            // Readback observes the final attempt, including any floors learned during retries.
+            let tracked = days_executor::channel_high_water_words_read_for_testing() != 0;
             assert_eq!(
                 run.launched_kernels,
                 expected
                     .iter()
-                    .map(|kernel| (build, *kernel))
+                    .copied()
+                    .filter_map(|kernel| match kernel {
+                        "days_exchange_prefix" | "days_exchange_scatter" | TRACKED_MERGE => None,
+                        "days_exchange_merge" if tracked => Some((build, TRACKED_MERGE)),
+                        _ => Some((build, kernel)),
+                    })
                     .collect::<Vec<_>>(),
                 "{name}: every launched kernel comes from the {build:?} module"
             );
