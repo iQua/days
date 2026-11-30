@@ -26,6 +26,7 @@ use crate::scenario::workload::{
     Algorithm as IrAlgorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
 use crate::topos::rail::ServerLocality;
+use crate::workload::fusion::{DelayOverflow, fused_duration_ns};
 
 use super::{
     AicbError, Algorithm, ChainItem, CollectiveOp, ExpertRouting, GroupKind, Groups,
@@ -96,23 +97,21 @@ pub fn lower_plan(
                     segment.end
                 )));
             }
-            let mut duration = segment.delay_ns;
-            for &single in &segment.single_server_ops {
+            let local_shapes = segment.single_server_ops.iter().map(|&single| {
                 let collective = &plan.ops[single];
-                let delay = locality
-                    .single_server_collective_delay_ns(
-                        u64::from(collective.steps),
-                        collective.message_bytes,
-                        u64::from(collective.channels),
-                        mtu_bytes,
-                    )
-                    .ok_or_else(|| {
-                        AicbError::new("a single-server collective's delay overflows")
-                    })?;
-                duration = duration
-                    .checked_add(delay)
-                    .ok_or_else(|| AicbError::new("a fused segment's delay overflows"))?;
-            }
+                (
+                    collective.steps,
+                    collective.message_bytes,
+                    collective.channels,
+                )
+            });
+            let duration = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu_bytes)
+                .map_err(|error| match error {
+                DelayOverflow::LocalCollective => {
+                    AicbError::new("a single-server collective's delay overflows")
+                }
+                DelayOverflow::Segment => AicbError::new("a fused segment's delay overflows"),
+            })?;
             let compute = builder.push_hosts(
                 &ranks,
                 std::mem::take(&mut previous),
