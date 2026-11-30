@@ -43,7 +43,7 @@ impl Family {
             Self::Drr => drr_transitions_csv(records).unwrap(),
             Self::Wrr => wrr_transitions_csv(records).unwrap(),
             Self::Wfq => wfq_transitions_csv(records, image).unwrap(),
-            Self::Fifo => fifo_transitions_csv(records, image).unwrap(),
+            Self::Fifo => fifo_transitions_csv(result, image).unwrap(),
             Self::Sp => sp_transitions_csv(records, image).unwrap(),
             Self::Aqm => aqm_transitions_csv(
                 &diagnostics.aqm_transitions,
@@ -467,6 +467,76 @@ fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
         "a host departure must witness admission to the first FIFO hop"
     );
     assert_fixture(&csv, "p10c/fifo_compiled_executor_accept.csv");
+}
+
+/// The producer of a FIFO admission can be a different scheduler. A checkpoint taken during
+/// propagation has its RemoteArrival in the initial image and no longer sees the SP departure.
+#[test]
+fn fifo_witnesses_a_mixed_scheduler_departure_and_its_in_flight_checkpoint() {
+    let mut image = lower("sched_fifo");
+    let ingress = image.flows[0].route[1];
+    let receiver = image.links[image.flows[0].route[2].0 as usize].source;
+    let sender = image.links[ingress.0 as usize].source;
+    let queue = image
+        .switch_states
+        .iter_mut()
+        .flat_map(|switch| &mut switch.queues)
+        .find(|queue| queue.egress_link == Some(ingress))
+        .unwrap();
+    queue.scheduler = days_executor::SchedulerKind::StaticPriority {
+        priorities: vec![0],
+    };
+    image.links[ingress.0 as usize].propagation_ns = 25;
+    days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
+    let mut full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let (payload, sent) = full
+        .diagnostics
+        .as_ref()
+        .unwrap()
+        .mechanism_transitions
+        .iter()
+        .find_map(|record| match record {
+            MechanismTransitionRecord::Sp(record)
+                if record.node == sender
+                    && record.kind == days_executor::SpTransitionKind::Depart =>
+            {
+                Some((record.packet.payload, record.key.time_ns))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let fresh = fifo_transitions_csv(&full, &image).unwrap();
+    full.departures
+        .retain(|d| (d.payload, d.time_ns) != (payload, sent));
+    assert!(matches!(fifo_transitions_csv(&full, &image),
+        Err(days_executor::SchedulerTraceError::MissingTransmission { node, payload: id })
+            if node == receiver && id == payload));
+
+    let (checkpoint, _) = resumed(&image, sent + 1);
+    let suffix = run_scalar_with_observations(&checkpoint, None, ObservationMode::Full).unwrap();
+    let resumed = fifo_transitions_csv(&suffix, &checkpoint).unwrap();
+    for (csv, kind, time) in [
+        (fresh, "external_depart", sent),
+        (resumed, "checkpoint_arrival", sent + 25),
+    ] {
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let header = reader.headers().unwrap().clone();
+        let col = |name: &str| header.iter().position(|field| field == name).unwrap();
+        let matches = reader
+            .records()
+            .map(Result::unwrap)
+            .filter(|row| {
+                let number = |name| row[col(name)].parse::<u64>().ok();
+                &row[col("kind")] == kind
+                    && number("payload") == Some(payload.0)
+                    && number("ingress_link") == Some(ingress.0)
+                    && number("event_origin_node") == Some(sender.0)
+                    && number("node_id") == Some(receiver.0)
+                    && number("time_ns") == Some(time)
+            })
+            .count();
+        assert_eq!(matches, 1, "expected one matching {kind} witness");
+    }
 }
 
 #[test]

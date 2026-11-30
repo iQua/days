@@ -456,11 +456,7 @@ fn fifo_certificate_carries_the_initial_ready_reservation() {
     });
     days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
     let result = run_scalar_with_observations(&image, Some(100), ObservationMode::Full).unwrap();
-    let csv = days_executor::fifo_transitions_csv(
-        &result.diagnostics.unwrap().mechanism_transitions,
-        &image,
-    )
-    .unwrap();
+    let csv = days_executor::fifo_transitions_csv(&result, &image).unwrap();
     let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../lean/fixtures/p10c/fifo_initial_ready_executor_accept.csv");
     let initial = csv.lines().nth(1).unwrap();

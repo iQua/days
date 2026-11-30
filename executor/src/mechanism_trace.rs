@@ -1,6 +1,6 @@
 //! Stable exact-integer certificates for stateful mechanism replay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::{
@@ -1304,6 +1304,12 @@ pub fn wrr_transitions_csv(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SchedulerTraceError {
     Duplicate(MechanismTraceError),
+    FullObservationRequired,
+    /// The FIFO packet's descriptor, routed link or upstream transmission is absent.
+    MissingTransmission {
+        node: NodeId,
+        payload: PayloadId,
+    },
     /// A queue's starting state names a packet, flow, link or pending completion the image lacks.
     InitialState {
         node: NodeId,
@@ -1320,6 +1326,13 @@ impl fmt::Display for SchedulerTraceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Duplicate(error) => error.fmt(formatter),
+            Self::FullObservationRequired => {
+                formatter.write_str("FIFO certificate requires full observation")
+            }
+            Self::MissingTransmission { node, payload } => write!(
+                formatter,
+                "missing routed transmission of {payload:?} at {node:?}"
+            ),
             Self::InitialState { node, queue_id } => write!(
                 formatter,
                 "the starting state of queue {queue_id} of {node:?} is not in the image"
@@ -1602,14 +1615,22 @@ pub fn wfq_transitions_csv(
 
 /// The FIFO certificate for switch egress queues. Each queue declares its link rate, PFC monitor
 /// and initial pause state. Checkpoint packets precede the canonical, event-keyed transitions.
-/// Priority lists are semicolon-separated. A scheduled packet's departure time excludes propagation.
+/// An enqueue names its routed ingress and a departure names its route-selected successor LP.
+/// External departure witnesses come from the Full departure plane. A remote arrival already
+/// pending at the checkpoint can instead carry its initial event key when its departure predates
+/// the observed run.
 pub fn fifo_transitions_csv(
-    records: &[MechanismTransitionRecord],
+    result: &crate::RunResult,
     image: &SimulationImage,
 ) -> Result<String, SchedulerTraceError> {
+    let diagnostics = result
+        .diagnostics
+        .as_ref()
+        .ok_or(SchedulerTraceError::FullObservationRequired)?;
     let records = canonical(
         "FIFO",
-        records
+        diagnostics
+            .mechanism_transitions
             .iter()
             .filter_map(|record| match record {
                 MechanismTransitionRecord::Fifo(record) => Some((record.key, record)),
@@ -1618,13 +1639,9 @@ pub fn fifo_transitions_csv(
             .collect(),
     )?;
     let mut csv = String::from(
-        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns\n",
+        "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns,ingress_link,next_node,propagation_ns\n",
     );
-    let rates: BTreeMap<_, _> = image
-        .links
-        .iter()
-        .map(|link| (link.id, link.rate_bps))
-        .collect();
+    let links: BTreeMap<_, _> = image.links.iter().map(|link| (link.id, link)).collect();
     // TxReady identifies its egress via the token packet's route. That packet need not be the
     // first waiting packet when the event fires.
     let ready_times: BTreeMap<_, _> = image
@@ -1637,38 +1654,52 @@ pub fn fifo_transitions_csv(
         })
         .collect();
     let mut configs = BTreeMap::new();
+    let mut fifo_links = BTreeSet::new();
     for (node, queue_id, queue) in image_switch_queues(image) {
         let (SchedulerKind::Fifo, Some(egress)) = (&queue.scheduler, queue.egress_link) else {
             continue;
         };
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
-        let rate = rates.get(&egress).ok_or(invalid)?;
+        let link = links.get(&egress).ok_or(invalid)?;
+        let rate = link.rate_bps;
         let monitor = bit(queue.pfc.is_some());
         let ready_time = ready_times.get(&(node, egress)).copied();
         if queue.tx_ready_pending != ready_time.is_some() {
             return Err(invalid);
         }
-        configs.insert((node, queue_id), (*rate, monitor));
+        configs.insert((node, queue_id), (egress, rate, monitor));
+        fifo_links.insert(egress);
         writeln!(
             csv,
-            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{}",
+            ",,,,initial,{},{queue_id},{rate},{monitor},,,,,{},,{},{},,,{}",
             node.0,
             priorities_list(&paused_priorities(queue)),
             egress.0,
-            optional_u64(ready_time)
+            optional_u64(ready_time),
+            link.propagation_ns
         )
         .expect("writing to String cannot fail");
 
         let mut initial = |kind: &str, payload, departure| -> Result<(), SchedulerTraceError> {
             let (packet, priority) = initial_packet(image, queue, payload).ok_or(invalid)?;
+            let ingress = if kind == "initial_queued" {
+                Some(
+                    crate::validate::packet_incoming_link_at(image, &packet, node)
+                        .ok_or(invalid)?
+                        .0,
+                )
+            } else {
+                None
+            };
             writeln!(
                 csv,
-                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{},,",
+                ",,,,{kind},{},{queue_id},{rate},{monitor},{},{},{},{priority},,{},,,{},,",
                 node.0,
                 payload.0,
                 packet.flow.0,
                 packet.size_bytes,
-                optional_u64(departure)
+                optional_u64(departure),
+                optional_u64(ingress)
             )
             .expect("writing to String cannot fail");
             Ok(())
@@ -1689,24 +1720,106 @@ pub fn fifo_transitions_csv(
             initial("initial_queued", payload, None)?;
         }
     }
+    // Serialization takes positive time, so a payload's successive physical departures are
+    // distinct even across a zero-propagation handoff.
+    let mut departures: BTreeSet<_> = result
+        .departures
+        .iter()
+        .map(|d| (d.payload, d.time_ns))
+        .collect();
+    let mut imported: BTreeSet<_> = image
+        .initial_events
+        .iter()
+        .filter(|event| event.kind == EventKind::RemoteArrival)
+        .map(|event| (event.key, event.target, event.payload))
+        .collect();
+    let mut boundary = String::new();
     for record in records {
-        let (rate, monitor) = configs.get(&(record.node, record.queue_id)).ok_or(
+        let (egress, rate, monitor) = configs.get(&(record.node, record.queue_id)).ok_or(
             SchedulerTraceError::InitialState {
                 node: record.node,
                 queue_id: record.queue_id,
             },
         )?;
         let key = record.key;
+        let payload = record.packet.payload;
+        let missing = SchedulerTraceError::MissingTransmission {
+            node: record.node,
+            payload,
+        };
+        let descriptor = || {
+            result
+                .observed_packets
+                .binary_search_by_key(&payload, |p| p.id)
+                .ok()
+                .map(|i| &result.observed_packets[i])
+                .ok_or(missing)
+        };
+        let mut ingress = None;
+        let mut next = None;
         let (kind, departure) = match record.kind {
-            FifoTransitionKind::Enqueue => ("enqueue", None),
+            FifoTransitionKind::Enqueue => {
+                let packet = descriptor()?;
+                let link_id = crate::validate::packet_incoming_link_at(image, packet, record.node)
+                    .ok_or(missing)?;
+                let link = links.get(&link_id).ok_or(missing)?;
+                if link.source != key.origin_node {
+                    return Err(missing);
+                }
+                ingress = Some(link_id.0);
+                let sent = key
+                    .time_ns
+                    .checked_sub(link.propagation_ns)
+                    .filter(|time| departures.remove(&(payload, *time)));
+                let witness = match sent {
+                    Some(_) if fifo_links.contains(&link_id) => None,
+                    Some(time) => Some(("external_depart", format!("{time},,{},", link.source.0))),
+                    None if imported.remove(&(key, record.node, payload)) => Some((
+                        "checkpoint_arrival",
+                        format!(
+                            "{},{},{},{}",
+                            key.time_ns, key.phase, key.origin_node.0, key.origin_seq
+                        ),
+                    )),
+                    None => return Err(missing),
+                };
+                if let Some((kind, event_fields)) = witness {
+                    let flow = image
+                        .flows
+                        .get(packet.flow.0 as usize)
+                        .filter(|flow| flow.id == packet.flow)
+                        .ok_or(missing)?;
+                    writeln!(
+                        boundary,
+                        "{event_fields},{kind},{},{},,,{},{},{},{},,,,,{},,{}",
+                        record.node.0,
+                        record.queue_id,
+                        payload.0,
+                        packet.flow.0,
+                        packet.size_bytes,
+                        flow.packet_priority(packet.kind),
+                        link_id.0,
+                        link.propagation_ns,
+                    )
+                    .expect("writing to String cannot fail");
+                }
+                ("enqueue", None)
+            }
             FifoTransitionKind::Schedule { departure_time_ns } => {
                 ("schedule", Some(departure_time_ns))
             }
-            FifoTransitionKind::Depart => ("depart", Some(key.time_ns)),
+            FifoTransitionKind::Depart => {
+                next = Some(
+                    crate::validate::packet_target_after_link(image, descriptor()?, *egress)
+                        .ok_or(missing)?
+                        .0,
+                );
+                ("depart", Some(key.time_ns))
+            }
         };
         writeln!(
             csv,
-            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{},,",
+            "{},{},{},{},{kind},{},{},{rate},{monitor},{},{},{},{},{},{},,,{},{},",
             key.time_ns,
             key.phase,
             key.origin_node.0,
@@ -1718,10 +1831,13 @@ pub fn fifo_transitions_csv(
             record.packet.size_bytes,
             record.pfc_priority,
             priorities_list(&record.paused_priorities),
-            optional_u64(departure)
+            optional_u64(departure),
+            optional_u64(ingress),
+            optional_u64(next)
         )
         .expect("writing to String cannot fail");
     }
+    csv.push_str(&boundary);
     Ok(csv)
 }
 
