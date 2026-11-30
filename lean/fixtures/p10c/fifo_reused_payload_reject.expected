@@ -1,2 +1,2 @@
 exit=1
-REJECT: FIFO payload revisits switch
+REJECT: line 20: FIFO payload 1 revisits switch 6

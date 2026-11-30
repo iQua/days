@@ -1,2 +1,2 @@
 exit=1
-REJECT: FIFO payload already occupies a queue
+REJECT: line 5: FIFO payload 10 still occupies another queue

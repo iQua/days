@@ -1,2 +1,2 @@
 exit=1
-REJECT: PFC threshold bytes mismatch
+REJECT: line 3: PFC admission bytes disagree with FIFO payload 3 at FIFO line 27
