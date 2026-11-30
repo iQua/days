@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 8: FIFO served payload 12 before head payload 11

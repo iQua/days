@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 18: FIFO arrival of payload 16 has no transmission on ingress link 1

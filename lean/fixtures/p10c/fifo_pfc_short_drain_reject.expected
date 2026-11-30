@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: PFC drain bytes disagree with FIFO payload 3 at FIFO line 4

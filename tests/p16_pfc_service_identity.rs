@@ -18,29 +18,43 @@
 //! records removed, every run still fingerprints to the `6454583` anchors (evidence:
 //! `days-gpu/evidence/P16/lgci/tooling/zz_lgci_anchor_check.rs`).
 //!
+//! P19 adds the FIFO certificate. The stripping test below checks every original FIFO anchor.
+//!
 //! Run: `cargo test -p days --test p16_pfc_service_identity` (default matrix, any profile).
 
 use std::fs;
 
 use days::scenario::compile_config;
 use days_executor::{
-    CpuConfig, ObservationMode, RunResult, SimulationImage, run_cpu_with_observations,
-    run_scalar_with_observations,
+    CpuConfig, MechanismTransitionRecord, ObservationMode, RunResult, SimulationImage,
+    run_cpu_with_observations, run_scalar_with_observations,
 };
+
+/// Full results at the parent commit, before FIFO certificate records.
+const FIFO_BEFORE_CERTIFICATES: &[(u64, u64)] = &[
+    (641_403, 0x9513_c6fc_ff79_fc5b),
+    (545_896, 0x1d91_02e9_d0f7_e32d),
+    (480_269, 0xc4bb_eb36_dc82_aa85),
+    (396_215, 0xddd2_1aaa_5223_81cf),
+    (335_027, 0xce80_75fa_3453_a2d0),
+    (262_936, 0xf0ff_5826_e152_2f78),
+    (193_194, 0xbcd4_e4af_0958_357a),
+    (142_490, 0xc551_f76b_e48e_e0fd),
+];
 
 /// Per discipline: (bytes, FNV-1a64) of the full run, then of each paused-checkpoint resumption.
 const ANCHORS: [(&str, &[(u64, u64)]); 5] = [
     (
         "FIFO",
         &[
-            (641_403, 0x9513_c6fc_ff79_fc5b),
-            (545_896, 0x1d91_02e9_d0f7_e32d),
-            (480_269, 0xc4bb_eb36_dc82_aa85),
-            (396_215, 0xddd2_1aaa_5223_81cf),
-            (335_027, 0xce80_75fa_3453_a2d0),
-            (262_936, 0xf0ff_5826_e152_2f78),
-            (193_194, 0xbcd4_e4af_0958_357a),
-            (142_490, 0xc551_f76b_e48e_e0fd),
+            (1_898_551, 0x9674_b38d_dafb_10f1),
+            (1_620_948, 0x5c98_461d_628b_e8d6),
+            (1_392_719, 0x7935_abd7_46e9_266d),
+            (1_128_154, 0x30aa_ba81_6ea2_99bf),
+            (907_176, 0xd0d7_7335_0e28_d185),
+            (683_503, 0x946e_d64c_1ef4_3add),
+            (457_999, 0xad37_f9e8_7590_18a2),
+            (276_824, 0xc88e_344a_cd0f_9144),
         ],
     ),
     (
@@ -226,6 +240,29 @@ fn incasts_and_paused_checkpoints_match_their_frozen_anchors() {
         );
         assert_eq!(fingerprints, anchor, "{discipline}");
     }
+}
+
+/// The new diagnostic records account for every changed byte at each frozen checkpoint.
+#[test]
+fn stripping_fifo_records_restores_each_pre_certificate_fingerprint() {
+    let image = incast("FIFO");
+    let run = |image: &SimulationImage| {
+        let mut result = run_scalar_with_observations(image, None, ObservationMode::Full).unwrap();
+        let records = &mut result.diagnostics.as_mut().unwrap().mechanism_transitions;
+        let count = records.len();
+        records.retain(|record| !matches!(record, MechanismTransitionRecord::Fifo(_)));
+        assert!(records.len() < count, "expected FIFO records");
+        fingerprint(&result)
+    };
+    let mut fingerprints = vec![run(&image)];
+    for step in 1..8 {
+        let horizon = image.stop_time_ns / 8 * step;
+        let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Full)
+            .expect("checkpoint");
+        assert!(switch_queue_paused(&prefix));
+        fingerprints.push(run(&checkpoint_image(&image, &prefix)));
+    }
+    assert_eq!(fingerprints, FIFO_BEFORE_CERTIFICATES);
 }
 
 /// The incasts exercise the first-eligible plan where the anchors hold it: under FIFO and WFQ,

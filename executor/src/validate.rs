@@ -8520,7 +8520,7 @@ fn flow_egress_at(
         .find(|link_id| link(image, *link_id).is_some_and(|link| link.source == source))
 }
 
-fn event_egress(image: &SimulationImage, event: &crate::Event) -> Option<LinkId> {
+pub(crate) fn event_egress(image: &SimulationImage, event: &crate::Event) -> Option<LinkId> {
     let packet = packet(image, event.payload)?;
     let flow = flow(image, packet.flow)?;
     flow_egress_at(image, flow, packet.kind, event.target)
@@ -8531,14 +8531,21 @@ fn packet_remote_target_after_link(
     payload: PayloadId,
     egress: LinkId,
 ) -> Option<NodeId> {
-    let packet = packet(image, payload)?;
+    packet_target_after_link(image, packet(image, payload)?, egress)
+}
+
+pub(crate) fn packet_target_after_link(
+    image: &SimulationImage,
+    packet: &crate::PacketDescriptor,
+    egress: LinkId,
+) -> Option<NodeId> {
     let flow = flow(image, packet.flow)?;
     let route = packet_route(flow, packet.kind);
     let index = route.iter().position(|link_id| *link_id == egress)?;
     route_target(image, route, index, packet_terminal(flow, packet.kind))
 }
 
-fn packet_incoming_link_at(
+pub(crate) fn packet_incoming_link_at(
     image: &SimulationImage,
     packet: &crate::PacketDescriptor,
     target: NodeId,

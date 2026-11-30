@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 7: checkpoint arrival from FIFO node 6 names undeclared egress link 999
