@@ -25,7 +25,7 @@ For the two datacenter examples, one probability dispatch sends 32,768 B per sou
 
 ## Gradient synchronization
 
-Set `optimizer.profile = "megatron_distributed_optimizer"` inside the template. This is the sole supported strategy and the default. Shards with the same reduction semantics share a gradient bucket. With EP1 and equal expert and model TP, expert weights join the ordinary buffer. With separate ordinary and expert buckets, the optimizer reduces gradients on each family's DP group, and each child optimizer gathers both families' parameters after its update. The `tp_replicas.sum` and `tp_replicas.average` counts size separate TP gradient reductions. The profile uses unfused cross-entropy, clipping and norm reporting with no loss scaler. [Parameter buffers](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/distributed/distributed_data_parallel.py) · [Optimizer updates](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/optimizer/distrib_optimizer.py)
+Set `optimizer.profile = "megatron_distributed_optimizer"` inside the template. This is the sole supported strategy and the default. The profile groups ordinary and routed gradients by their data-parallel communicator. With EP1 and equal expert and model TP, expert weights join the ordinary buffer. With separate ordinary and expert buckets, the optimizer reduces gradients on each family's DP group, and each child optimizer gathers both families' parameters after its update. The `tp_replicas.sum` and `tp_replicas.average` counts size separate TP gradient reductions. The profile uses unfused cross-entropy, clipping and norm reporting with no loss scaler. [Parameter buffers](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/distributed/distributed_data_parallel.py#L682-L706) · [Optimizer updates](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/optimizer/distrib_optimizer.py#L3642-L3669)
 
 ## Not modelled
 
@@ -33,7 +33,7 @@ These operations stay within each eight-GPU server in the two published datacent
 
 | Difference | Qwen-like, 1,024 ranks | Inkling, 1,024 ranks |
 | --- | ---: | ---: |
-| H2. Add backward attention and final-projection TP collectives. Neither scenario has dense MLP applications. | +6,826,084 ns | +7,676,680 ns |
+| H2. Add backward TP collectives for attention, dense MLP and the final projection. Both examples have zero dense MLP visits. | +6,826,084 ns | +7,676,680 ns |
 | H3. Replace the embedding-weight reduction before loss with lookup activation reduce-scatter and its backward gather. | −3,364,184 ns | −5,041,356 ns |
 | M7. Broadcast tokens, labels, loss mask and positions within the TP group per microbatch. | +1,244 ns | +1,244 ns |
 
