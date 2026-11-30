@@ -119,6 +119,29 @@ fn rank_local_ids_and_comm_membership_do_not_identify_an_occurrence() {
 }
 
 #[test]
+fn refuses_shared_compute_predecessor_across_communication_streams() {
+    // The review input lists records backwards and uses independent rank-local IDs.
+    let traces = [0, 100].map(|base| {
+        trace(vec![
+            collective(base + 3, 7, 2, 4_096, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 2, 1, 8_192, &[base]),
+            compute(base, 0, &[]),
+        ])
+    });
+    let groups = BTreeMap::from([(1, vec![1, 0]), (2, vec![0, 1])]);
+    let error = lower(&traces, &groups, &locality(2, 1), MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("UnsupportedChakraDependencies"), "{error}");
+    assert!(
+        error.contains("model and terminal collectives share a compute predecessor"),
+        "{error}"
+    );
+    assert!(error.contains("rank 0 node 3"), "{error}");
+}
+
+#[test]
 fn folds_server_local_operations_and_preserves_data_queue_anchors() {
     let traces = [0, 1, 2, 3].map(|rank| {
         let base = u64::from(rank) * 100;

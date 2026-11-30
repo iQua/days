@@ -161,6 +161,85 @@ fn unknown_fields_do_not_displace_understood_values() {
     );
 }
 
+// The reviewer's rank 3 COMP -> AllReduce -> COMP, with a suffix in comm_size.
+fn reviewed_all_reduce(size_suffix: &[u8]) -> Vec<u8> {
+    let mut wire = vec![0, 2, 0x18, 4]; // default metadata and first COMP
+    let mut collective = vec![0x08, 1, 0x18, 7, 0x20, 0, 0x52];
+    frame(&mut collective, b"\x0a\x09comm_type\x48\x00");
+    let mut size = b"\x0a\x09comm_size\x48\x80\x20".to_vec(); // int64_val = 4096
+    size.extend_from_slice(size_suffix);
+    collective.push(0x52);
+    frame(&mut collective, &size);
+    frame(&mut wire, &collective);
+    frame(&mut wire, &[0x08, 2, 0x18, 4, 0x20, 1]);
+    wire
+}
+
+#[test]
+fn wrong_wire_oneof_members_preserve_the_previous_value() {
+    let control = decode_et(&reviewed_all_reduce(&[])).unwrap();
+    assert_eq!(
+        control.nodes[1].attributes[1].value,
+        Some(AttributeValue::Int64(4096))
+    );
+    for suffix in [
+        &[0x18, 0][..], // review reproduction: double_val sent as varint
+        &[0x4a, 0][..], // duplicate int64_val sent as an empty length-delimited field
+    ] {
+        assert_eq!(decode_et(&reviewed_all_reduce(suffix)).unwrap(), control);
+    }
+    let mut double = vec![0x19]; // correctly encoded double_val supersedes int64_val
+    double.extend_from_slice(&[0; 8]);
+    let trace = decode_et(&reviewed_all_reduce(&double)).unwrap();
+    assert_eq!(trace.nodes[1].attributes[1].value, None);
+}
+
+#[test]
+fn malformed_wrong_wire_oneof_names_the_rank_file_and_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("case.toml");
+    let (topology, _) = include_str!("fixtures/aicb/b4-simai.toml")
+        .split_once("[workload.aicb]")
+        .unwrap();
+    let topology = topology
+        .replace("gpus = 128", "gpus = 8")
+        .replace("gpus_per_server = 8", "gpus_per_server = 4");
+    std::fs::write(
+        &config,
+        format!(
+            "{topology}[workload.chakra]\n\
+             et_prefix = \"review\"\n\
+             simai_conf = \"SimAI.conf\"\n\
+             simai_conf_sha256 = \"1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("SimAI.conf"),
+        include_bytes!("fixtures/aicb/SimAI.conf"),
+    )
+    .unwrap();
+    for rank in 0..8 {
+        let suffix = if rank == 3 { &[0x18, 0x80][..] } else { &[] }; // truncated varint
+        std::fs::write(
+            dir.path().join(format!("review.{rank}.et")),
+            reviewed_all_reduce(suffix),
+        )
+        .unwrap();
+    }
+    let error = days::scenario::compile_config(&config)
+        .unwrap_err()
+        .to_string();
+    for expected in [
+        "InvalidChakraEt",
+        "review.3.et",
+        "record at offset 4",
+        "truncated varint",
+    ] {
+        assert!(error.contains(expected), "missing {expected}: {error}");
+    }
+}
+
 #[test]
 fn malformed_records_identify_the_record_offset() {
     let cases = [

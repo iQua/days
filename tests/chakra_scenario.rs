@@ -241,3 +241,48 @@ fn dp_3layer_is_refused_by_the_normal_scenario_entry_point() {
         "{error}"
     );
 }
+
+fn oversized_bdp_error(scenario: &str) -> String {
+    let directory = tempfile::tempdir().expect("temporary scenario directory");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb");
+    for name in ["SimAI.conf", "b4-gpt13b-w128-tp8-pp2-gbs8.txt"] {
+        fs::copy(fixtures.join(name), directory.path().join(name)).expect("stage pinned input");
+    }
+    let path = directory.path().join("unrepresentable-bdp.toml");
+    let scenario = scenario.replace("link_delay_ns = 500", "link_delay_ns = 1000000000000000000");
+    fs::write(&path, scenario).expect("write scenario");
+    compile_config(&path)
+        .expect_err("the rail fabric BDP cannot be represented")
+        .to_string()
+}
+
+#[test]
+fn chakra_refuses_an_unrepresentable_rail_bdp_before_reading_rank_files() {
+    let (topology, _) = B4_SCENARIO
+        .split_once("[workload.aicb]")
+        .expect("b4 topology");
+    let scenario = format!(
+        "{topology}[workload.chakra]\n\
+        et_prefix = \"mini_b4/mini_b4\"\n\
+        comm_groups = \"mini_b4/comm_groups.json\"\n\
+        simai_conf = \"SimAI.conf\"\n\
+        simai_conf_sha256 = \"1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf\"\n"
+    );
+    let error = oversized_bdp_error(&scenario);
+    assert!(error.contains("InvalidChakraScenario"), "{error}");
+    assert!(
+        error.contains("maximum BDP does not fit in u64 bytes"),
+        "{error}"
+    );
+}
+
+#[test]
+fn aicb_refuses_an_unrepresentable_rail_bdp() {
+    // Remove the optional exact topology pin so the changed delay reaches the shared BDP check.
+    let scenario = B4_SCENARIO.replace("topology = \"Spectrum-X_128g_8gps_100Gbps_A100\"\n", "");
+    let error = oversized_bdp_error(&scenario);
+    assert!(
+        error.contains("AICB scenario: the rail fabric: maximum BDP does not fit in u64 bytes"),
+        "{error}"
+    );
+}
