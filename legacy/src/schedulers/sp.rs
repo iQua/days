@@ -819,8 +819,8 @@ mod tests {
         assert_eq!(initial_sent, 5); // first 5 low priority packets sent
 
         // all remaining packets should be high priority (flow_id 1)
-        for i in 5..sp.sent_packets.len() {
-            assert_eq!(sp.sent_packets[i].flow_id, 1);
+        for packet in sp.sent_packets.iter().skip(5) {
+            assert_eq!(packet.flow_id, 1);
         }
     }
 

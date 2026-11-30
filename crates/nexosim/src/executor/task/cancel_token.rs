@@ -43,6 +43,8 @@ where
     // be safely deallocated if necessary. The Release ordering synchronizes
     // with any of the Acquire atomic fences and ensure that this atomic
     // access is fully completed upon deallocation.
+    // Keep fetch_update for Nexosim's Rust 1.93.1 minimum.
+    #[allow(deprecated)]
     let state = this
         .state
         .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |s| {

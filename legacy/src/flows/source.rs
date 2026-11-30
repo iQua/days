@@ -638,25 +638,10 @@ impl PacketSource {
     /// end due to dependencies.
     fn start_now(&self) -> bool {
         match self {
-            PacketSource::DistPacketSource(source) => {
-                if source.flow_start_after.is_empty() {
-                    return true;
-                }
-                false
-            }
-            PacketSource::TCPPacketSource(source) => {
-                if source.flow_start_after.is_empty() {
-                    return true;
-                }
-                false
-            }
+            PacketSource::DistPacketSource(source) => source.flow_start_after.is_empty(),
+            PacketSource::TCPPacketSource(source) => source.flow_start_after.is_empty(),
             #[cfg(feature = "dcqcn")]
-            PacketSource::DcqcnPacketSource(source) => {
-                if source.flow_start_after.is_empty() {
-                    return true;
-                }
-                false
-            }
+            PacketSource::DcqcnPacketSource(source) => source.flow_start_after.is_empty(),
         }
     }
 
