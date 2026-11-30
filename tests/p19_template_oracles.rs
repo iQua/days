@@ -467,21 +467,27 @@ mod native {
             );
         };
         let bucket = |label: &str, group, algorithm, bytes, dtype: &str| {
-            let mut remaining: BTreeSet<_> = o.groups.family(group).groups().collect();
-            assert!(!remaining.is_empty());
-            for row in native.rows.iter().filter(|r| r.label == label) {
-                assert_eq!(row.microbatch, None);
-                assert_eq!(row.dtype, dtype);
-                assert_eq!(
-                    (row.algorithm, row.raw_bytes, row.effective_bytes),
-                    (algorithm, bytes, bytes)
-                );
-                assert!(
-                    remaining.remove(row.group.as_slice()),
-                    "duplicate or wrong {label} ranks"
-                );
+            let copies = if algorithm == IrAlgorithm::AllGather {
+                2
+            } else {
+                1
+            };
+            let mut rows = native.rows.iter().filter(|r| r.label == label);
+            for _ in 0..copies {
+                for ranks in o.groups.family(group).groups() {
+                    let row = rows
+                        .next()
+                        .unwrap_or_else(|| panic!("missing {label} group"));
+                    assert_eq!(row.microbatch, None);
+                    assert_eq!(row.dtype, dtype);
+                    assert_eq!(
+                        (row.algorithm, row.raw_bytes, row.effective_bytes),
+                        (algorithm, bytes, bytes)
+                    );
+                    assert_eq!(row.group.as_slice(), ranks);
+                }
             }
-            assert!(remaining.is_empty(), "missing {label}");
+            assert!(rows.next().is_none(), "extra {label} group");
         };
         match boundary {
             Boundary::TokenCounts => {
@@ -631,7 +637,7 @@ mod native {
         }
         // All ranks must finish both gradients before the shared norm/update and both parameter
         // gathers must follow it. Scan each row once; large fixtures have many TP group rows.
-        let mut state = vec![[None; 7]; h.all_gpus as usize];
+        let mut state = vec![[None; 9]; h.all_gpus as usize];
         for (i, row) in native.rows.iter().enumerate() {
             let slot = match row.label.as_str() {
                 "dense_grad_rs" => 1,
@@ -644,7 +650,13 @@ mod native {
                 _ => continue,
             };
             for &rank in &row.group {
-                state[rank as usize][slot] = Some(i);
+                let stages = &mut state[rank as usize];
+                let slot = if slot >= 5 && stages[slot].is_some() {
+                    slot + 2
+                } else {
+                    slot
+                };
+                stages[slot] = Some(i);
             }
         }
         for sequence in state {
@@ -656,6 +668,8 @@ mod native {
                 norm,
                 dense_ag,
                 expert_ag,
+                dense_ag_again,
+                expert_ag_again,
             ] = sequence.map(Option::unwrap);
             assert!(
                 last_ig < dense_rs
@@ -663,7 +677,8 @@ mod native {
                     && dense_rs < tp_sum
                     && expert_rs < tp_sum
             );
-            assert!(tp_sum < norm && norm < dense_ag && norm < expert_ag);
+            assert!(tp_sum < norm && norm < dense_ag && dense_ag < expert_ag);
+            assert!(expert_ag < dense_ag_again && dense_ag_again < expert_ag_again);
         }
     }
 

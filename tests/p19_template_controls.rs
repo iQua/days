@@ -356,6 +356,106 @@ mod native {
     }
 
     #[test]
+    fn each_moe_optimizer_child_gathers_both_bucket_families_after_its_own_update() {
+        let native = inspect("reduced");
+        let labels: Vec<_> = native
+            .rows
+            .iter()
+            .filter(|r| r.group.contains(&0) && r.phase == "update")
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "dense_grad_rs",
+                "expert_grad_rs",
+                "tp_grad_sum",
+                "grad_norm_sum",
+                "dense_param_ag",
+                "expert_param_ag",
+                "dense_param_ag",
+                "expert_param_ag",
+                "update_success",
+                "grad_norm_report",
+                "loss_report",
+            ]
+        );
+
+        // Every AG on this fixture crosses servers. The first AG of each
+        // child follows a local update tick in addition to process + issue.
+        let ir = &native.workload;
+        let mut gaps = Vec::new();
+        for op in &ir.operations {
+            let OperationKind::Collective(c) = &op.kind else {
+                continue;
+            };
+            let ranks = &ir.groups[op.group];
+            if c.algorithm != Algorithm::AllGather
+                || ranks[0] != 0
+                || ![820_224, 262_144].contains(&c.bytes)
+            {
+                continue;
+            }
+            let [before] = op.after[..] else {
+                panic!("one compute predecessor")
+            };
+            let OperationKind::Compute { duration_ns } = ir.operations[before].kind else {
+                panic!("missing child update boundary");
+            };
+            gaps.push((c.bytes, duration_ns));
+        }
+        assert_eq!(
+            gaps,
+            [
+                (820_224, 102),
+                (262_144, 101),
+                (820_224, 102),
+                (262_144, 101)
+            ]
+        );
+    }
+
+    #[test]
+    fn ep1_equal_tp_routes_all_trainable_weights_through_one_ordinary_optimizer_bucket() {
+        // Keep the reviewer's ledger fixed independently of revisions to the
+        // published Inkling norm mapping. Rank 0's ordinary DP group is [0,2].
+        let scenario = include_str!("../configs/p19/inkling-mini.toml")
+            .lines()
+            .map(|line| {
+                if line.starts_with("tp_replicas = ") {
+                    "tp_replicas = { sum = 7_196_160, average = 0, other = 0 }".to_owned()
+                } else {
+                    line.replace("ep = 2", "ep = 1")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let native = fixture::inspect(&scenario);
+        let transfers: Vec<_> = native
+            .rows
+            .iter()
+            .filter(|r| {
+                r.group.contains(&0)
+                    && matches!(
+                        r.label.as_str(),
+                        "dense_grad_rs" | "expert_grad_rs" | "dense_param_ag" | "expert_param_ag"
+                    )
+            })
+            .map(|r| {
+                assert_eq!(r.group, [0, 2]);
+                (r.label.as_str(), r.algorithm, r.raw_bytes)
+            })
+            .collect();
+        assert_eq!(
+            transfers,
+            [
+                ("dense_grad_rs", Algorithm::ReduceScatter, 52_155_162_624),
+                ("dense_param_ag", Algorithm::AllGather, 26_077_581_312),
+            ]
+        );
+    }
+
+    #[test]
     fn native_unfused_ce_occurs_per_microbatch_while_aicb_uses_one_tail() {
         small_cases(check_ce);
     }

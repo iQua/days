@@ -234,10 +234,17 @@ fn expected(trace: &Trace, oracle: &PreparedScenario, config: &str) -> Workload 
     let experts = get("routed_expert_parameters");
     let ordinary =
         (get("distinct_parameters") - experts - u.iter().sum::<u64>()) / tp + u.iter().sum::<u64>();
-    let buckets = [
-        (GroupKind::Dp, ordinary),
-        (GroupKind::DpEp, experts / joint),
-    ];
+    let buckets = if h.ep == 1 {
+        [
+            (GroupKind::Dp, ordinary + experts / tp),
+            (GroupKind::DpEp, 0),
+        ]
+    } else {
+        [
+            (GroupKind::Dp, ordinary),
+            (GroupKind::DpEp, experts / joint),
+        ]
+    };
     let issue = |r: &mut Reference, group: Option<GroupKind>, algorithm, bytes, control| {
         let ranks = group.map_or_else(|| vec![r.world.clone()], |kind| r.family(kind));
         if bytes != 0 && !ranks.is_empty() {
@@ -264,15 +271,20 @@ fn expected(trace: &Trace, oracle: &PreparedScenario, config: &str) -> Workload 
         );
     }
     issue(&mut r, None, Algorithm::AllReduce, 4096, true);
-    r.delay += 1;
-    for (group, elements) in buckets {
-        issue(
-            &mut r,
-            Some(group),
-            Algorithm::AllGather,
-            elements * get("parameter_bytes"),
-            false,
-        );
+    // Each child updates its own weights, then synchronously gathers every
+    // bucket on the shared model chunk (Megatron 4753ce86, ChainedOptimizer._step).
+    let children = if h.ep > 1 && experts > 0 { 2 } else { 1 };
+    for _ in 0..children {
+        r.delay += 1;
+        for (group, elements) in buckets {
+            issue(
+                &mut r,
+                Some(group),
+                Algorithm::AllGather,
+                elements * get("parameter_bytes"),
+                false,
+            );
+        }
     }
     for group in [GroupKind::Tp, GroupKind::Tp, GroupKind::Dp] {
         issue(&mut r, Some(group), Algorithm::AllReduce, 4096, true);
