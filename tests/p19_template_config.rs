@@ -219,6 +219,81 @@ fn invalid_layer_ranges_parameter_ledgers_and_group_geometry_are_refused() {
 }
 
 #[test]
+fn sequence_parallelism_splits_the_sequence_axis_even_when_tokens_divide() {
+    let mut wrong = Vec::new();
+    for (routing, micro_batch) in [("uniform", 1), ("imbalanced", 2)] {
+        let mut config = read_fixture("inkling-mini.toml");
+        let t = config["workload"]["template"].as_table_mut().unwrap();
+        t.insert("sequence_length".into(), 3.into());
+        t.insert("micro_batch".into(), micro_batch.into());
+        t.insert("global_batch".into(), (micro_batch * 2).into());
+        if routing == "imbalanced" {
+            t.insert("expert_routing".into(), routing.into());
+            t.insert(
+                "imbalanced".into(),
+                toml::toml! { seed = 11
+                zipf = 1 }
+                .into(),
+            );
+        }
+        if let Some(error) = rejection(&config, "sequence_length", Some("3")) {
+            wrong.push(format!("{routing}: {error}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_floored_nonzero_chunk_cannot_drop_a_tagged_gradient_element() {
+    let mut config = read_fixture("inkling-mini.toml");
+    let t = &mut config["workload"]["template"];
+    t["parallelism"] = toml::toml! { tp = 4
+    ep = 1
+    pp = 1
+    dp = 1 }
+    .into();
+    t["global_batch"] = 1.into();
+    t["gradient_bytes"] = 2.into();
+    t["tp_replicas"] = toml::toml! { sum = 5
+    average = 0
+    other = 7_196_155 }
+    .into();
+    assert_eq!(rejection(&config, "tp_grad_sum", Some("10")), None);
+}
+
+#[test]
+fn shared_experts_require_a_named_refusal() {
+    let mut config = read_fixture("inkling-mini.toml");
+    config["workload"]["template"]
+        .as_table_mut()
+        .unwrap()
+        .insert("shared_experts".into(), 1.into());
+    assert_eq!(
+        rejection(
+            &config,
+            "shared_experts",
+            Some("shared_experts = 1 is unsupported")
+        ),
+        None
+    );
+}
+
+#[test]
+fn both_inkling_examples_use_every_mapped_norm_and_router_tensor() {
+    // Twenty ordinary attention norms, four triples of special Q/K/V norms,
+    // twenty-four MLP norms, two endpoint norms, and each layer's router weight and bias.
+    let elements = (20 + 4 * 3 + 24 + 2) * 2_304 + 24 * 128 * (2_304 + 1);
+    for name in ["inkling-mini.toml", "inkling-datacenter.toml"] {
+        let config = read_fixture(name);
+        assert_eq!(
+            config["workload"]["template"]["tp_replicas"]["sum"].as_integer(),
+            Some(elements),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn an_inkling_loop_reuses_weights_and_repeats_all_layer_communications() {
     use CollectiveAlgorithm::{AllGather, AllToAll, ReduceScatter};
     let mut config = read_fixture("inkling-mini.toml");
@@ -234,10 +309,10 @@ fn an_inkling_loop_reuses_weights_and_repeats_all_layer_communications() {
             ops.get(&(AllToAll, 2, 2 * 16 * 2304 * 8 / 2)),
             Some(&(4 * visits))
         );
-        let replicated = 7_196_160_u64;
+        let replicated = 7_214_592_u64;
         let ordinary = (26_070_385_152 - 24_461_180_928 - replicated) / 2 + replicated;
         assert_eq!(ops.get(&(ReduceScatter, 2, 4 * ordinary)), Some(&1));
-        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&1));
+        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&2));
         // DP/EP = 1: no other RS and no expert AG are generated.
         assert_eq!(
             ops.keys()
@@ -251,7 +326,7 @@ fn an_inkling_loop_reuses_weights_and_repeats_all_layer_communications() {
 #[test]
 fn activation_and_gradient_widths_change_only_their_own_payloads() {
     use CollectiveAlgorithm::{AllGather, AllToAll, ReduceScatter};
-    let ordinary = (26_070_385_152_u64 - 24_461_180_928 - 7_196_160) / 2 + 7_196_160;
+    let ordinary = (26_070_385_152_u64 - 24_461_180_928 - 7_214_592) / 2 + 7_214_592;
     for (activation, gradient) in [(2_i64, 4_i64), (1, 4), (2, 2)] {
         let mut config = read_fixture("inkling-mini.toml");
         config["workload"]["template"]["activation_bytes"] = activation.into();
@@ -263,7 +338,7 @@ fn activation_and_gradient_widths_change_only_their_own_payloads() {
             ops.get(&(ReduceScatter, 2, gradient as u64 * ordinary)),
             Some(&1)
         );
-        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&1));
+        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&2));
         assert_eq!(ops.get(&(AllGather, 4, 8 * 128 * 4)), Some(&48));
     }
 }
@@ -365,7 +440,7 @@ fn assert_datacenter_shape(
     for (ranks, elements) in [(dp, shard_elements.0), (dp / ep, shard_elements.1)] {
         assert_eq!(
             ops.get(&(AllGather, ranks, 2 * elements)),
-            Some(&1),
+            Some(&2),
             "{name}: parameter gather"
         );
         assert_eq!(
@@ -394,7 +469,7 @@ fn assert_datacenter_shape(
 #[test]
 #[ignore = "release gate: validate the complete 1024-rank Inkling image"]
 fn datacenter_inkling_includes_all_shared_weight_visits_and_both_optimizer_buckets() {
-    let ordinary = (26_070_385_152 - 24_461_180_928 - 7_196_160) / 2 + 7_196_160;
+    let ordinary = (26_070_385_152 - 24_461_180_928 - 7_214_592) / 2 + 7_214_592;
     let expert = 24_461_180_928 / (2 * 32);
     assert_datacenter_shape(
         "inkling-datacenter.toml",

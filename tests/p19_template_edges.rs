@@ -1,10 +1,44 @@
 //! A small exact payload still needs its declared collective. All-local
 //! collectives, including the optimizer tail, survive as fused compute time.
+#![allow(unsafe_code)]
+
 #[path = "support/p19_template.rs"]
 mod fixture;
 
 use days::scenario::compile_config;
 use days_executor::{SimulationImage, StageRole};
+
+// Track the largest single allocation on the calling test thread. A compact range which
+// fails in its first segment must not allocate a visit vector proportional to its count.
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct AllocationProbe;
+thread_local! {
+    static MAX_ALLOCATION: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record_allocation(bytes: usize) {
+    let _ = MAX_ALLOCATION.try_with(|max| max.set(bytes.max(max.get())));
+}
+
+// SAFETY: forward each allocation and deallocation to System with its original layout.
+unsafe impl GlobalAlloc for AllocationProbe {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_allocation(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        record_allocation(size);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: AllocationProbe = AllocationProbe;
 
 fn local_dense_text(seq: u64, nvlink_delay: u64) -> String {
     let template = fixture::dense_template("reduced")
@@ -27,9 +61,9 @@ fn compile(text: String) -> Result<SimulationImage, String> {
 }
 
 #[test]
-fn a_four_byte_exact_ce_vector_cannot_disappear_across_eight_tp_ranks() {
+fn a_32_byte_exact_ce_vector_cannot_disappear_across_eight_tp_ranks() {
     let err =
-        compile(local_dense_text(1, 25)).expect_err("exact CE must reject a zero-byte ring chunk");
+        compile(local_dense_text(8, 25)).expect_err("exact CE must reject a zero-byte ring chunk");
     assert!(err.contains("ce_max") && err.contains("zero"), "{err}");
 }
 
@@ -82,5 +116,31 @@ fn world_norm_refuses_an_unrepresentable_ring_before_expanding_the_body() {
     assert!(
         err.contains("grad_norm_sum") && err.contains("8192"),
         "{err}"
+    );
+}
+
+#[test]
+fn an_overflow_in_the_first_segment_does_not_allocate_the_remaining_visits() {
+    let scenario = include_str!("../configs/p19/inkling-mini.toml");
+    let (prefix, rest) = scenario.split_once("layers = [").unwrap();
+    let (_, suffix) = rest.split_once("]\n").unwrap();
+    let peak = |visits| {
+        let input = format!(
+            "{prefix}compute_ns = 9223372036854775807\nlayers = [{{first=0,count={visits},kind=\"moe\"}}]\n{suffix}"
+        );
+        MAX_ALLOCATION.with(|max| max.set(0));
+        let error = compile(input).expect_err("first compute segment must overflow");
+        let high = MAX_ALLOCATION.with(Cell::get);
+        assert!(
+            error.contains("compute") && error.contains("overflow"),
+            "{error}"
+        );
+        high
+    };
+    let one = peak(1);
+    let million = peak(1_000_000);
+    assert!(
+        million <= one + 1024,
+        "largest allocation grew from {one} to {million} bytes"
     );
 }
