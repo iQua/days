@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use days::scenario::workload::{Algorithm, OperationKind, Transport};
+use days::scenario::workload::{
+    Algorithm, Collective, Operation, OperationKind, Transport, Workload,
+};
 use days::topos::rail::{RailProfile, ServerLocality};
 use days::workload::chakra::{Attribute, AttributeValue, Metadata, Node, Trace, lower};
 
@@ -139,6 +141,57 @@ fn refuses_shared_compute_predecessor_across_communication_streams() {
         "{error}"
     );
     assert!(error.contains("rank 0 node 3"), "{error}");
+}
+
+#[test]
+fn accepts_shared_compute_predecessor_when_queue_is_transitively_ordered() {
+    let traces = [0, 100].map(|base| {
+        trace(vec![
+            collective(base + 4, 7, 2, 4_096, &[base, base + 3]),
+            collective(base + 3, 7, 2, 4_096, &[base + 2]),
+            compute(base + 2, 2, &[base + 1]),
+            collective(base + 1, 2, 1, 8_192, &[base]),
+            compute(base, 0, &[]),
+        ])
+    });
+    let groups = BTreeMap::from([(1, vec![1, 0]), (2, vec![0, 1])]);
+    let workload = lower(&traces, &groups, &locality(2, 1), MTU, transport()).unwrap();
+
+    let operation = |stream, after: &[usize], kind| Operation {
+        group: 0,
+        after: after.to_vec(),
+        stream,
+        kind,
+    };
+    let communication = |algorithm, bytes, ordinal| {
+        OperationKind::Collective(Collective {
+            algorithm,
+            bytes,
+            transport: 0,
+            channels: None,
+            uniform_floor: true,
+            seeded: None,
+            issue_ordinal: Some(ordinal),
+        })
+    };
+    assert_eq!(
+        workload,
+        Workload {
+            groups: vec![vec![0, 1]],
+            transports: vec![transport()],
+            operations: vec![
+                operation(0, &[], OperationKind::Compute { duration_ns: 1 }),
+                operation(0, &[0], communication(Algorithm::AllGather, 16_384, 0)),
+                operation(0, &[1], OperationKind::Compute { duration_ns: 2_000 }),
+                operation(1, &[2], communication(Algorithm::ReduceScatter, 4_096, 1)),
+                operation(
+                    1,
+                    &[0, 3],
+                    communication(Algorithm::ReduceScatter, 4_096, 2)
+                ),
+            ],
+        }
+    );
 }
 
 #[test]
