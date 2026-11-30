@@ -1,0 +1,8 @@
+time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns
+,,,,initial,1,0,3000000000,0,,,,,,,1,50
+,,,,initial_queued,1,0,3000000000,0,0,0,2,0,,,,
+2,0,0,7,enqueue,1,0,3000000000,0,1,0,2,0,,,,
+50,2,1,0,schedule,1,0,3000000000,0,0,0,2,0,,56,,
+56,1,1,1,depart,1,0,3000000000,0,0,0,2,0,,56,,
+56,2,1,3,schedule,1,0,3000000000,0,1,0,2,0,,62,,
+62,1,1,4,depart,1,0,3000000000,0,1,0,2,0,,62,,

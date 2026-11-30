@@ -1,0 +1,2 @@
+exit=1
+REJECT: missing FIFO enqueue for PFC admission
