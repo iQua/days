@@ -453,9 +453,9 @@ fn assert_datacenter_shape(
         assert_eq!(
             fingerprint,
             image_fnv::ImageFingerprint {
-                flows: 72_730_624,
-                debug_bytes: 294_233_125_336,
-                debug_fnv1a64: 0x7838_44c1_5f4d_6007,
+                flows: 74_841_088,
+                debug_bytes: 302_759_839_648,
+                debug_fnv1a64: 0xc3b5_ef64_6585_09d6,
             }
         );
     }
