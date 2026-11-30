@@ -1,0 +1,241 @@
+{
+  "attr": [
+    {
+      "name": "schema",
+      "stringVal": "1.0.2-chakra.0.0.4"
+    },
+    {
+      "name": "input_file",
+      "stringVal": "DATA\n3\nlayer1 -1 1000 NONE 0 1000 NONE 0 1000 ALLREDUCE 4194304 100\nlayer2 -1 2000 NONE 0 2000 NONE 0 2000 ALLREDUCE 8388608 100\nlayer3 -1 1500 NONE 0 1500 NONE 0 1500 ALLREDUCE 2097152 100\n"
+    }
+  ]
+}{
+  "id": "110",
+  "name": "COMP_NODE_layer1_FWD",
+  "type": "COMP_NODE",
+  "durationMicros": "1000"
+}{
+  "id": "111",
+  "name": "COMP_NODE_layer2_FWD",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "110"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "112",
+  "name": "COMP_NODE_layer3_FWD",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "111"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "113",
+  "name": "COMP_NODE_layer3_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "112"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "114",
+  "name": "COMM_COLL_NODE_layer3_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "113"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "2097152"
+    }
+  ]
+}{
+  "id": "115",
+  "name": "COMP_NODE_layer3_BWD_IG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "113"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "116",
+  "name": "COMP_NODE_layer2_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "115"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "117",
+  "name": "COMM_COLL_NODE_layer2_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "116"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "8388608"
+    }
+  ]
+}{
+  "id": "118",
+  "name": "COMP_NODE_layer2_BWD_IG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "116"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "119",
+  "name": "COMP_NODE_layer1_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "118"
+  ],
+  "durationMicros": "1000"
+}{
+  "id": "120",
+  "name": "COMM_COLL_NODE_layer1_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "119"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4194304"
+    }
+  ]
+}{
+  "id": "121",
+  "name": "COMP_NODE_layer1_FWD",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "120"
+  ],
+  "durationMicros": "1000"
+}{
+  "id": "122",
+  "name": "COMP_NODE_layer2_FWD",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "121",
+    "117"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "123",
+  "name": "COMP_NODE_layer3_FWD",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "122",
+    "114"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "124",
+  "name": "COMP_NODE_layer3_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "123"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "125",
+  "name": "COMM_COLL_NODE_layer3_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "124"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "2097152"
+    }
+  ]
+}{
+  "id": "126",
+  "name": "COMP_NODE_layer3_BWD_IG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "124"
+  ],
+  "durationMicros": "1500"
+}{
+  "id": "127",
+  "name": "COMP_NODE_layer2_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "126"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "128",
+  "name": "COMM_COLL_NODE_layer2_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "127"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "8388608"
+    }
+  ]
+}{
+  "id": "129",
+  "name": "COMP_NODE_layer2_BWD_IG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "127"
+  ],
+  "durationMicros": "2000"
+}{
+  "id": "130",
+  "name": "COMP_NODE_layer1_BWD_WG",
+  "type": "COMP_NODE",
+  "dataDeps": [
+    "129"
+  ],
+  "durationMicros": "1000"
+}{
+  "id": "131",
+  "name": "COMM_COLL_NODE_layer1_ALLREDUCE",
+  "type": "COMM_COLL_NODE",
+  "dataDeps": [
+    "130"
+  ],
+  "attr": [
+    {
+      "name": "comm_type",
+      "int64Val": "0"
+    },
+    {
+      "name": "comm_size",
+      "int64Val": "4194304"
+    }
+  ]
+}

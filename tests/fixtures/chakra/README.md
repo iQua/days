@@ -22,3 +22,15 @@ PYTHONPATH="$scratch" python -m chakra.src.jsonizer.jsonizer \
   --output_filename "$scratch/mini_b4.0.json"
 cmp tests/fixtures/chakra/mini_b4.0.json "$scratch/mini_b4.0.json"
 ```
+
+## Independent Text converter fixture
+
+`dp_3layer/` contains all eight unchanged ETs from
+`days-gpu/evidence/dc-baselines/b1-astrasim/raw/chakra/text/conv1/`.
+Chakra's Text converter produced them from `dp_3layer.txt` using eight
+NPUs and two passes. The same pinned jsonizer invocation above produced
+the corresponding streams. Each has metadata and 22 nodes. The ranks
+have disjoint node IDs and the graphs include forks and joins, so the
+set also exercises decoder behavior beyond the P16 exporter convention.
+
+Run `shasum -a 256 -c SHA256SUMS` from `dp_3layer/` to check all 16 files.
