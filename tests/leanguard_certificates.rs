@@ -462,6 +462,10 @@ fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
     for kind in ["enqueue", "schedule", "depart"] {
         assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
     }
+    assert!(
+        rows_with(&csv, "kind", "external_depart") > 0,
+        "a host departure must witness admission to the first FIFO hop"
+    );
     assert_fixture(&csv, "p10c/fifo_compiled_executor_accept.csv");
 }
 

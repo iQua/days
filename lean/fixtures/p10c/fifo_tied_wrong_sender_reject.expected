@@ -1,0 +1,2 @@
+exit=1
+REJECT: FIFO arrival does not match its sender

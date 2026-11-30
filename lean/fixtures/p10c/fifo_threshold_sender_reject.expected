@@ -1,0 +1,2 @@
+exit=1
+REJECT: PFC threshold ingress belongs to another sender
