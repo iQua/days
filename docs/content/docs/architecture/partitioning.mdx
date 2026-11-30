@@ -76,7 +76,12 @@ The target LP and the event kind are implicit: the channel names the target, and
   4. reads back the partition's least pending time and frame lengths;
   5. copies the frames out and sends them.
 - One runner drives every partition placed on its device, so two partitions on one GPU are two plans launched alternately by one thread.
-- The export and import kernels live in a separate module that only `k > 1` loads. The `k = 1` kernels compile to the same SASS as before partitioning existed.
+- A plan holds per-LP arenas only for its own LPs.
+  - **Per-flow rows:** a plan holds them only for the endpoints it owns. Generators, sender ledgers and generator-stream metadata are kept by source, and receiver rows by destination.
+  - **Replicated in every plan:** flow route descriptors, per-flow PFC class words and the stage predecessor region, because LPs in other partitions read them.
+  - **Admission:** sizing accounts for this layout exactly.
+- Export visits only the cut channels that received a write this round, tracked by a bitmap that exists only in the partitioned module. Import stages only the segments that arrived.
+- The export and import kernels live in the partitioned module (`DAYS_ROUND_MODULE == 2`), which only `k > 1` loads. The `k = 1` modules contain no partition code, so a partition-only change leaves their SASS unchanged.
 
 A run may mix kinds: CPU and CUDA partitions together, several partitions on one GPU, or partitions on several GPUs.
 
