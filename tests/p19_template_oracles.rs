@@ -1,0 +1,780 @@
+//! Compare the ordered native serial planner to the independently parsed P16 traces.
+//! Run the native side with --features test. The external flagship uses DAYS_AICB_FLAGSHIP.
+
+#[path = "support/p19_template.rs"]
+mod fixture;
+
+use std::collections::BTreeSet;
+
+use days::scenario::workload::{Algorithm as IrAlgorithm, OperationKind};
+use days::workload::aicb::{
+    self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, Groups, Plan, PlanOptions,
+    PreparedScenario, PropagationBounds, Trace,
+};
+
+struct Oracle {
+    trace: Trace,
+    groups: Groups,
+    plan: Plan,
+    prepared: PreparedScenario,
+}
+
+fn oracle(name: &str) -> Oracle {
+    let (trace, prepared) = fixture::reference(name);
+    let config: toml::Table = toml::from_str(&prepared.text).unwrap();
+    let rail = &config["topology"]["spectrum_x"];
+    let integer = |field: &str| u64::try_from(rail[field].as_integer().unwrap()).unwrap();
+    let groups = aicb::form_groups(
+        &trace.header,
+        Fidelity::Megatron,
+        integer("gpus_per_server") as u32,
+    )
+    .unwrap();
+    let plan = aicb::plan_schedule(
+        &trace,
+        &groups,
+        &PlanOptions {
+            fidelity: Fidelity::Megatron,
+            expert_routing: ExpertRouting::Uniform,
+            mtu_bytes: prepared.manifest.mtu_bytes,
+            gpu_type: rail["gpu_type"].as_str().unwrap().into(),
+            simai_env: None,
+        },
+        &PropagationBounds {
+            link_delay_ns: integer("link_delay_ns"),
+            nic_rate_bps: integer("nic_rate_bps"),
+            nvlink_delay_ns: integer("nvlink_delay_ns"),
+        },
+    )
+    .unwrap();
+    Oracle {
+        trace,
+        groups,
+        plan,
+        prepared,
+    }
+}
+
+fn check_prologue(o: &Oracle) {
+    let h = o.trace.header;
+    let l = u64::from(h.vpp);
+    let (hidden, width, experts, seq, vocab): (u64, u64, u64, u64, u64) = match h.all_gpus {
+        32 => (128, 256, 16, 128, 1024),
+        128 | 1024 => (2048, 768, 128, 4096, 151936),
+        _ => unreachable!(),
+    };
+    let tp = u64::from(h.tp);
+    let ep = u64::from(h.ep);
+    let padded_vocab = vocab.next_multiple_of(128 * tp);
+    // Independent pinned mock counts: five vocab shards, replicated position table,
+    // four sharded attention projections, two replicated norms, two expert projections.
+    let shared =
+        5 * padded_vocab * hidden / tp + seq * hidden + l * (4 * hidden * hidden / tp + 2 * hidden);
+    let routed = 2 * l * hidden * width * experts / (tp * ep);
+    let expected = [
+        (
+            "grad_norm",
+            Column::Forward,
+            GroupKind::Tp,
+            Algorithm::AllGather,
+            2 * (shared + routed),
+        ),
+        (
+            "grad_norm",
+            Column::WeightGradient,
+            GroupKind::Dp,
+            Algorithm::ReduceScatter,
+            4 * (shared + routed),
+        ),
+        (
+            "moe_grad_norm1",
+            Column::WeightGradient,
+            GroupKind::DpEp,
+            Algorithm::AllGather,
+            2 * routed,
+        ),
+        (
+            "moe_grad_norm2",
+            Column::WeightGradient,
+            GroupKind::DpEp,
+            Algorithm::ReduceScatter,
+            4 * routed,
+        ),
+    ];
+    let actual: Vec<_> = o
+        .plan
+        .ops
+        .iter()
+        .filter(|op| op.record < 3)
+        .map(|op| {
+            let record = &o.trace.records[op.record];
+            assert_eq!(op.total_bytes, record.column(op.column).size_bytes);
+            (
+                record.name.as_str(),
+                op.column,
+                op.group,
+                op.algorithm,
+                op.total_bytes,
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    // Acceptance B: the generator dimensions predict the raw trace rows independently of
+    // both lowerings. The native equality tests then tie these values to each actual visit.
+    let top_k = if h.all_gpus == 32 { 2 } else { 8 };
+    let activation = 2 * seq * hidden; // one sequence per microbatch
+    for record in &o.trace.records {
+        for col in [Column::Forward, Column::InputGradient] {
+            let entry = record.column(col);
+            let Some(comm) = entry.comm else { continue };
+            let bytes = match record.name.as_str() {
+                "attention_column" | "attention_row" | "final_column" => activation,
+                "embedding_norm" => 2 * vocab * hidden,
+                "cross_entropy1" | "cross_entropy2" | "cross_entropy3" => 4 * seq,
+                "mlp_moelayer" if comm.algorithm == Algorithm::AllToAll => activation * top_k / tp,
+                "mlp_moelayer" if record.input_gradient.comm.is_some() => activation * top_k,
+                "mlp_moelayer" => 2 * ep * experts * tp,
+                _ => continue,
+            };
+            assert_eq!(
+                entry.size_bytes, bytes,
+                "line {} {:?} {}",
+                record.line, col, record.name
+            );
+        }
+    }
+    let metadata: Vec<_> = o
+        .plan
+        .ops
+        .iter()
+        .filter(|op| {
+            op.record > 0
+                && o.trace.records[op.record - 1].name == "attention_row"
+                && o.trace.records[op.record].name == "mlp_moelayer"
+        })
+        .collect();
+    assert_eq!(metadata.len(), (h.vpp * h.ga) as usize);
+    for op in metadata {
+        let raw = 2 * experts * ep * tp;
+        assert_eq!(o.trace.records[op.record].forward.size_bytes, raw);
+        assert_eq!(
+            (op.column, op.algorithm, op.group),
+            (Column::Forward, Algorithm::AllGather, GroupKind::Tp)
+        );
+        assert!(op.single_server());
+        assert_eq!(
+            (op.total_bytes, op.channels, op.message_bytes),
+            (raw.max(4096), h.tp, raw.max(4096) / (tp * tp))
+        );
+    }
+}
+
+fn check_both_dense_stages(o: &Oracle) {
+    let h = o.trace.header;
+    assert_eq!(h.pp, 2);
+    let stride = u64::from(h.all_gpus / h.pp);
+    let mut transfers = Vec::new();
+    for op in &o.prepared.workload.operations {
+        let OperationKind::Collective(coll) = &op.kind else {
+            continue;
+        };
+        if coll.algorithm == IrAlgorithm::SendRecv {
+            assert_eq!(coll.bytes, h.pp_comm_bytes);
+            let [src, dst] = o.prepared.workload.groups[op.group][..] else {
+                panic!("PP needs exactly two ranks")
+            };
+            transfers.push((src, dst));
+        }
+    }
+    let expected: BTreeSet<_> = (0..stride)
+        .flat_map(|r| [(r, r + stride), (r + stride, r)])
+        .collect();
+    assert_eq!(transfers.len(), expected.len());
+    assert_eq!(transfers.into_iter().collect::<BTreeSet<_>>(), expected);
+    for tp_group in o.groups.tp.groups() {
+        assert_eq!(tp_group.len(), h.tp as usize);
+        assert!(
+            tp_group
+                .iter()
+                .all(|r| u64::from(*r) / stride == u64::from(tp_group[0]) / stride)
+        );
+    }
+    let body: Vec<_> = o
+        .plan
+        .ops
+        .iter()
+        .filter(|op| {
+            ["attention_column", "attention_row", "mlp_column", "mlp_row"]
+                .contains(&o.trace.records[op.record].name.as_str())
+        })
+        .collect();
+    assert_eq!(body.len(), (4 * h.vpp) as usize);
+    for op in body {
+        assert_eq!(op.column, Column::Forward);
+        assert_eq!(op.group, GroupKind::Tp);
+        assert!(op.single_server());
+        assert_eq!(
+            op.total_bytes,
+            if h.all_gpus == 32 { 65_536 } else { 41_943_040 }
+        );
+    }
+}
+
+#[test]
+fn the_committed_oracles_pin_both_dense_stages_and_both_moe_gradient_buckets() {
+    for name in ["reduced-dense-megatron.toml", "b4-megatron.toml"] {
+        check_both_dense_stages(&oracle(name));
+    }
+    for name in ["reduced-moe-simai.toml", "smoke-simai.toml"] {
+        check_prologue(&oracle(name));
+    }
+}
+
+#[test]
+#[ignore = "set DAYS_AICB_FLAGSHIP to the pinned 1024-rank GA2 trace"]
+fn independent_mock_counts_also_match_the_flagship_prologue() {
+    check_prologue(&oracle("flagship-simai.toml"));
+}
+
+/// Even the non-instrumented public path must contain the joint count gather on this rail.
+/// This checks the native 2 KiB record actually reaches the compiled image.
+#[test]
+fn the_reduced_native_metadata_gather_survives_lowering() {
+    use days_executor::{CollectiveAlgorithm, StageRole};
+    let text = fixture::scenario("reduced-moe-simai.toml", &fixture::moe_template("reduced"));
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("template.toml");
+    std::fs::write(&path, text).unwrap();
+    let image = days::scenario::compile_config(&path).expect("native scenario must compile");
+    let ids: BTreeSet<_> = image.host_states[0]
+        .stages
+        .iter()
+        .flatten()
+        .filter_map(|stage| {
+            let StageRole::Collective(identity) = stage.role else {
+                return None;
+            };
+            (identity.algorithm == CollectiveAlgorithm::AllGather
+                && identity.group_size == 16
+                && identity.declared_total_bytes == 2048)
+                .then_some(identity.collective_id)
+        })
+        .collect();
+    assert_eq!(ids.len(), 2, "one forward gather per MoE application");
+}
+
+#[cfg(feature = "test")]
+mod native {
+    use super::*;
+    use days::scenario::workload::Workload;
+
+    const MOE: [&str; 7] = [
+        "attention_column",
+        "attention_row",
+        "token_counts",
+        "dispatch",
+        "expert_column",
+        "expert_row",
+        "combine",
+    ];
+    const DENSE: [&str; 4] = ["attention_column", "attention_row", "mlp_column", "mlp_row"];
+
+    #[derive(Clone, Copy)]
+    struct Visit {
+        batch: usize,
+        layer: Option<usize>,
+        label: &'static str,
+    }
+
+    // Use actual record boundaries rather than the expected number of operations to identify
+    // each visit. The trace carries five identical 'mlp_moelayer' names with different columns.
+    fn visits(trace: &Trace) -> Vec<Option<Visit>> {
+        let mut visits = vec![None; trace.records.len()];
+        let mut batch = 0;
+        for (start, record) in trace.records.iter().enumerate() {
+            if record.name != "embedding_layer" {
+                continue;
+            }
+            let mut index = start + 1;
+            for layer in 0..trace.header.vpp as usize {
+                let labels: &[&str] = if trace.header.ep == 1 { &DENSE } else { &MOE };
+                for (step, label) in labels.iter().enumerate() {
+                    let expected_name = if trace.header.ep > 1 && step >= 2 {
+                        "mlp_moelayer"
+                    } else {
+                        label
+                    };
+                    assert_eq!(trace.records[index].name, expected_name);
+                    visits[index] = Some(Visit {
+                        batch,
+                        layer: Some(layer),
+                        label,
+                    });
+                    index += 1;
+                }
+            }
+            for label in ["final_column", "embedding_norm"] {
+                assert_eq!(trace.records[index].name, label);
+                visits[index] = Some(Visit {
+                    batch,
+                    layer: None,
+                    label,
+                });
+                index += 1;
+            }
+            batch += 1;
+        }
+        assert_eq!(batch, trace.header.ga as usize);
+        visits
+    }
+
+    fn ir_algorithm(algorithm: Algorithm) -> IrAlgorithm {
+        match algorithm {
+            Algorithm::AllGather => IrAlgorithm::AllGather,
+            Algorithm::AllReduce => IrAlgorithm::AllReduce,
+            Algorithm::ReduceScatter => IrAlgorithm::ReduceScatter,
+            Algorithm::AllToAll => IrAlgorithm::AllToAll,
+        }
+    }
+
+    fn compare(name: &str, case: &str, is_moe: bool) {
+        let o = oracle(name);
+        let input = if is_moe {
+            fixture::moe_template(case)
+        } else {
+            fixture::dense_template(case)
+        };
+        let native = fixture::inspect(&fixture::scenario(name, &input));
+        let h = o.trace.header;
+        let visits = visits(&o.trace);
+        let mut rows = native.rows.iter().filter(|r| {
+            r.layer_id.is_some() || ["final_column", "embedding_norm"].contains(&r.label.as_str())
+        });
+        // Stage 0's serial schedule supplies the logical operation order. At PP2 each stage runs
+        // that body; the TP families below cover *both* concrete stage rank sets.
+        for item in &o.plan.stages[0].items {
+            let aicb::ChainItem::Collective(id) = *item else {
+                continue;
+            };
+            let op = &o.plan.ops[id];
+            let Some(visit) = visits[op.record] else {
+                continue;
+            };
+            let entry = o.trace.records[op.record].column(op.column);
+            let mut family: Vec<&[u32]> = o.groups.family(op.group).groups().collect();
+            let ranks: Vec<u32>;
+            let (raw, effective, channels, message) = if visit.label == "token_counts" {
+                ranks = (0..h.all_gpus).collect();
+                let joint = h.tp * h.ep;
+                family = ranks.chunks_exact(joint as usize).collect();
+                let experts = if h.all_gpus == 32 { 16 } else { 128 };
+                let raw = 8 * experts * u64::from(joint);
+                (raw, raw, 8, raw / u64::from(joint) / 8)
+            } else {
+                (
+                    entry.size_bytes,
+                    op.total_bytes,
+                    op.channels,
+                    op.message_bytes,
+                )
+            };
+            let mut remaining: BTreeSet<&[u32]> = family.into_iter().collect();
+            for _ in 0..remaining.len() {
+                let row = rows.next().expect("missing native operation");
+                assert_eq!(
+                    (row.microbatch, row.layer_id, row.label.as_str()),
+                    (Some(visit.batch), visit.layer, visit.label)
+                );
+                assert!(
+                    remaining.remove(row.group.as_slice()),
+                    "unexpected or duplicate ordered rank membership for {}",
+                    row.label
+                );
+                let direction = match op.column {
+                    Column::Forward => "fwd",
+                    Column::InputGradient => "ig",
+                    Column::WeightGradient => "wg",
+                };
+                assert_eq!(row.phase, direction);
+                assert_eq!(row.stream, 0);
+                assert_eq!(row.algorithm, ir_algorithm(op.algorithm));
+                assert_eq!(
+                    (
+                        row.raw_bytes,
+                        row.effective_bytes,
+                        row.channels,
+                        row.message_bytes
+                    ),
+                    (raw, effective, channels, message)
+                );
+                assert_eq!(row.compute_ns, entry.compute_ns);
+                assert_eq!(
+                    row.process_time_ns,
+                    o.trace.records[op.record].process_time_ns
+                );
+            }
+            assert!(remaining.is_empty());
+        }
+        assert!(
+            rows.next().is_none(),
+            "unexpected native application operation"
+        );
+    }
+
+    // Each named boundary has its own test (including the external flagship). Share just the
+    // source- and native-row comparison, keeping the independently derived byte pins explicit.
+    #[derive(Clone, Copy)]
+    enum Boundary {
+        TokenCounts,
+        DenseRs,
+        ParameterAg,
+        ExpertBuckets,
+        TaggedTpSum,
+    }
+
+    fn boundary(case: &str, name: &str, boundary: Boundary) {
+        let o = oracle(name);
+        let input = fixture::moe_template(case);
+        let native = fixture::inspect(&fixture::scenario(name, &input));
+        let h = o.trace.header;
+        let (dense, expert, mock_dense, mock_expert, tp_sum) = match case {
+            "reduced" => (410_112_u64, 131_072_u64, 410_112_u64, 131_072_u64, 512_u64),
+            "smoke" => (887_668_736, 75_497_472, 887_668_736, 75_497_472, 49_152),
+            "flagship" => (
+                776_943_616,
+                452_984_832,
+                1_189_806_080,
+                301_989_888,
+                12_793_856,
+            ),
+            _ => unreachable!(),
+        };
+
+        let original = |name: &str, col, group, algo, bytes| {
+            let matches: Vec<_> = o
+                .plan
+                .ops
+                .iter()
+                .filter(|op| o.trace.records[op.record].name == name && op.column == col)
+                .collect();
+            let [op] = matches[..] else {
+                panic!("expected one {name} {col:?}")
+            };
+            assert_eq!(o.trace.records[op.record].column(col).size_bytes, bytes);
+            assert_eq!(
+                (op.group, op.algorithm, op.total_bytes),
+                (group, algo, bytes)
+            );
+        };
+        let bucket = |label: &str, group, algorithm, bytes, dtype: &str| {
+            let mut remaining: BTreeSet<_> = o.groups.family(group).groups().collect();
+            assert!(!remaining.is_empty());
+            for row in native.rows.iter().filter(|r| r.label == label) {
+                assert_eq!(row.microbatch, None);
+                assert_eq!(row.dtype, dtype);
+                assert_eq!(
+                    (row.algorithm, row.raw_bytes, row.effective_bytes),
+                    (algorithm, bytes, bytes)
+                );
+                assert!(
+                    remaining.remove(row.group.as_slice()),
+                    "duplicate or wrong {label} ranks"
+                );
+            }
+            assert!(remaining.is_empty(), "missing {label}");
+        };
+        match boundary {
+            Boundary::TokenCounts => {
+                let experts = if h.all_gpus == 32 { 16 } else { 128 };
+                let joint = h.tp * h.ep;
+                let visits = h.ga * h.vpp;
+                let raw_legacy = 2 * experts * u64::from(joint);
+                let raw_native = 8 * experts * u64::from(joint);
+                let ranks: Vec<_> = (0..h.all_gpus).collect();
+                assert_eq!(
+                    o.groups.tp.groups().collect::<Vec<_>>(),
+                    ranks.chunks_exact(h.tp as usize).collect::<Vec<_>>()
+                );
+                let mut count = 0;
+                for op in &o.plan.ops {
+                    if op.record == 0
+                        || o.trace.records[op.record - 1].name != "attention_row"
+                        || o.trace.records[op.record].name != "mlp_moelayer"
+                    {
+                        continue;
+                    }
+                    assert_eq!(op.column, Column::Forward);
+                    assert_eq!(
+                        (op.group, op.algorithm, op.single_server()),
+                        (GroupKind::Tp, Algorithm::AllGather, true)
+                    );
+                    assert_eq!(o.trace.records[op.record].forward.size_bytes, raw_legacy);
+                    assert_eq!(
+                        (op.total_bytes, op.message_bytes, op.channels),
+                        (raw_legacy.max(4096), raw_legacy.max(4096) / 4, h.tp)
+                    );
+                    count += 1;
+                }
+                assert_eq!(count, visits);
+                let mut memberships: BTreeSet<_> = (0..h.ga as usize)
+                    .flat_map(|batch| {
+                        let ranks = &ranks;
+                        (0..h.vpp as usize).flat_map(move |layer| {
+                            ranks
+                                .chunks_exact(joint as usize)
+                                .map(move |g| (batch, layer, g))
+                        })
+                    })
+                    .collect();
+                for row in native.rows.iter().filter(|r| r.label == "token_counts") {
+                    assert!(memberships.remove(&(
+                        row.microbatch.unwrap(),
+                        row.layer_id.unwrap(),
+                        row.group.as_slice()
+                    )));
+                    assert_eq!(row.algorithm, IrAlgorithm::AllGather);
+                    assert_eq!(row.dtype, "int64");
+                    assert_eq!(
+                        (
+                            row.raw_bytes,
+                            row.effective_bytes,
+                            row.channels,
+                            row.message_bytes
+                        ),
+                        (raw_native, raw_native, 8, raw_native / u64::from(joint) / 8)
+                    );
+                }
+                assert!(memberships.is_empty());
+                check_edges(&native.workload, h);
+                return;
+            }
+            Boundary::DenseRs => {
+                original(
+                    "grad_norm",
+                    Column::WeightGradient,
+                    GroupKind::Dp,
+                    Algorithm::ReduceScatter,
+                    4 * (mock_dense + mock_expert),
+                );
+                bucket(
+                    "dense_grad_rs",
+                    GroupKind::Dp,
+                    IrAlgorithm::ReduceScatter,
+                    4 * dense,
+                    "fp32",
+                );
+            }
+            Boundary::ParameterAg => {
+                original(
+                    "grad_norm",
+                    Column::Forward,
+                    GroupKind::Tp,
+                    Algorithm::AllGather,
+                    2 * (mock_dense + mock_expert),
+                );
+                bucket(
+                    "dense_param_ag",
+                    GroupKind::Dp,
+                    IrAlgorithm::AllGather,
+                    2 * dense,
+                    "bf16",
+                );
+                assert!(!native.rows.iter().any(|r| r.microbatch.is_none()
+                    && r.algorithm == IrAlgorithm::AllGather
+                    && o.groups.tp.groups().any(|g| g == r.group)));
+            }
+            Boundary::ExpertBuckets => {
+                original(
+                    "moe_grad_norm1",
+                    Column::WeightGradient,
+                    GroupKind::DpEp,
+                    Algorithm::AllGather,
+                    2 * mock_expert,
+                );
+                original(
+                    "moe_grad_norm2",
+                    Column::WeightGradient,
+                    GroupKind::DpEp,
+                    Algorithm::ReduceScatter,
+                    4 * mock_expert,
+                );
+                bucket(
+                    "expert_grad_rs",
+                    GroupKind::DpEp,
+                    IrAlgorithm::ReduceScatter,
+                    4 * expert,
+                    "fp32",
+                );
+                bucket(
+                    "expert_param_ag",
+                    GroupKind::DpEp,
+                    IrAlgorithm::AllGather,
+                    2 * expert,
+                    "bf16",
+                );
+            }
+            Boundary::TaggedTpSum => {
+                assert!(!o.plan.ops.iter().any(|op| op.record < 3
+                    && op.group == GroupKind::Tp
+                    && op.algorithm == Algorithm::AllReduce));
+                bucket(
+                    "tp_grad_sum",
+                    GroupKind::Tp,
+                    IrAlgorithm::AllReduce,
+                    4 * tp_sum,
+                    "fp32",
+                );
+                for row in native.rows.iter().filter(|r| r.label == "tp_grad_sum") {
+                    assert_eq!(row.reduction.as_deref(), Some("sum"));
+                }
+            }
+        }
+        // All ranks must finish both gradients before the shared norm/update and both parameter
+        // gathers must follow it. Scan each row once; large fixtures have many TP group rows.
+        let mut state = vec![[None; 7]; h.all_gpus as usize];
+        for (i, row) in native.rows.iter().enumerate() {
+            let slot = match row.label.as_str() {
+                "dense_grad_rs" => 1,
+                "expert_grad_rs" => 2,
+                "tp_grad_sum" => 3,
+                "grad_norm_sum" => 4,
+                "dense_param_ag" => 5,
+                "expert_param_ag" => 6,
+                _ if row.layer_id.is_some() && row.phase == "ig" => 0,
+                _ => continue,
+            };
+            for &rank in &row.group {
+                state[rank as usize][slot] = Some(i);
+            }
+        }
+        for sequence in state {
+            let [
+                last_ig,
+                dense_rs,
+                expert_rs,
+                tp_sum,
+                norm,
+                dense_ag,
+                expert_ag,
+            ] = sequence.map(Option::unwrap);
+            assert!(
+                last_ig < dense_rs
+                    && last_ig < expert_rs
+                    && dense_rs < tp_sum
+                    && expert_rs < tp_sum
+            );
+            assert!(tp_sum < norm && norm < dense_ag && norm < expert_ag);
+        }
+    }
+
+    macro_rules! boundary_tests {
+        ($name:ident, $flagship:ident, $boundary:ident) => {
+            #[test]
+            fn $name() {
+                boundary("reduced", "reduced-moe-simai.toml", Boundary::$boundary);
+                boundary("smoke", "smoke-simai.toml", Boundary::$boundary);
+            }
+
+            #[test]
+            #[ignore = "set DAYS_AICB_FLAGSHIP to the pinned 1024-rank GA2 trace"]
+            fn $flagship() {
+                boundary("flagship", "flagship-simai.toml", Boundary::$boundary);
+            }
+        };
+    }
+
+    boundary_tests!(
+        joint_int64_count_gather_replaces_local_tp_gather,
+        flagship_joint_int64_count_gather,
+        TokenCounts
+    );
+    boundary_tests!(
+        ordinary_dp_rs_excludes_routed_experts,
+        flagship_ordinary_dp_rs,
+        DenseRs
+    );
+    boundary_tests!(
+        post_update_dp_param_ag_replaces_forward_tp_ag,
+        flagship_post_update_dp_param_ag,
+        ParameterAg
+    );
+    boundary_tests!(
+        expert_dp_bucket_sizes_match_the_mock_and_gather_after_update,
+        flagship_expert_dp_uses_real_checkpoint_buckets,
+        ExpertBuckets
+    );
+    boundary_tests!(
+        tagged_tp_gradient_sum_has_no_aicb_prologue_counterpart,
+        flagship_tagged_tp_gradient_sum,
+        TaggedTpSum
+    );
+
+    // The joint count ring changes TP slot at every server boundary. EP payload pairs preserve
+    // TP slot; if the sets intersect, common payload flows can inherit changed ECMP ordinals.
+    fn check_edges(workload: &Workload, h: aicb::Header) {
+        let mut count_edges = BTreeSet::new();
+        let mut payload_edges = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for op in &workload.operations {
+            let OperationKind::Collective(coll) = &op.kind else {
+                continue;
+            };
+            let g = &workload.groups[op.group];
+            // Group ids can recur with other algorithms. Count and dispatch families have
+            // different widths on these fixtures.
+            if coll.algorithm == IrAlgorithm::AllGather
+                && g.len() == (h.tp * h.ep) as usize
+                && g[1] == g[0] + 1
+            {
+                if !seen.insert((op.group, true)) {
+                    continue;
+                }
+                for channel in coll.channels.as_ref().expect("joint ring channels") {
+                    for (&a, &b) in channel
+                        .iter()
+                        .zip(channel.iter().cycle().skip(1))
+                        .take(g.len())
+                    {
+                        if a / 8 != b / 8 {
+                            count_edges.insert((a, b));
+                        }
+                    }
+                }
+            } else if coll.algorithm == IrAlgorithm::AllToAll {
+                assert_eq!(g.len(), h.ep as usize);
+                if !seen.insert((op.group, false)) {
+                    continue;
+                }
+                for &a in g {
+                    for &b in g {
+                        if a / 8 != b / 8 {
+                            payload_edges.insert((a, b));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!count_edges.is_empty() && !payload_edges.is_empty());
+        assert!(count_edges.is_disjoint(&payload_edges));
+        assert!(count_edges.iter().all(|&(a, b)| a % 2 != b % 2));
+        assert!(payload_edges.iter().all(|&(a, b)| a % 2 == b % 2));
+    }
+
+    #[test]
+    fn both_committed_moe_traces_match_the_native_serial_applications() {
+        compare("reduced-moe-simai.toml", "reduced", true);
+        compare("smoke-simai.toml", "smoke", true);
+    }
+
+    #[test]
+    fn native_pp1_matches_both_stage_local_bodies_of_each_pp2_dense_trace() {
+        compare("reduced-dense-megatron.toml", "reduced", false);
+        compare("b4-megatron.toml", "b4", false);
+    }
+
+    #[test]
+    #[ignore = "set DAYS_AICB_FLAGSHIP to the pinned 1024-rank GA2 trace"]
+    fn flagship_uses_qwen_checkpoint_buckets_and_matches_every_native_application() {
+        compare("flagship-simai.toml", "flagship", true);
+    }
+}

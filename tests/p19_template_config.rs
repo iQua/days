@@ -1,0 +1,446 @@
+//! P19 serial training templates through the public scenario entry points.
+//! The release-only gates use the full parameter counts, including the four-rank completion run.
+
+#[path = "support/aicb.rs"]
+mod support;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
+
+use days::scenario::{CompileError, compile_config, compile_config_validated};
+use days::topos::route::RouteWorkers;
+use days_executor::{
+    Backend, CollectiveAlgorithm, CpuConfig, ObservationMode, SimulationImage, StageRole,
+    run_cpu_with_observations, run_scalar_with_observations,
+};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/p19_template")
+        .join(name)
+}
+
+fn read_fixture(name: &str) -> toml::Value {
+    toml::from_str(&fs::read_to_string(fixture(name)).unwrap()).unwrap()
+}
+
+fn compile_text(text: &str) -> Result<SimulationImage, CompileError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.toml");
+    fs::write(&path, text).unwrap();
+    compile_config(path)
+}
+
+fn compile_variant(config: &toml::Value) -> Result<SimulationImage, CompileError> {
+    // Preserve the scenario's original fabric and transport. The compiler reads exact decimal
+    // literals and requires inline packet distributions in its ordinary traffic parser.
+    use std::fmt::Write;
+    let original = fs::read_to_string(fixture("inkling-mini.toml")).unwrap();
+    let (fabric, workload) = original.split_once("[workload.template]").unwrap();
+    let (_, transport) = workload
+        .split_once("[workload.template.transport]")
+        .unwrap();
+    let mut text = format!("{fabric}[workload.template]\n");
+    for (field, value) in config["workload"]["template"].as_table().unwrap() {
+        if field != "transport" {
+            writeln!(text, "{field} = {value}").unwrap();
+        }
+    }
+    text.push_str("[workload.template.transport]");
+    text.push_str(transport);
+    compile_text(&text)
+}
+
+#[test]
+fn the_four_test_fabrics_carry_an_ordinary_cross_server_collective() {
+    for name in [
+        "inkling-mini.toml",
+        "inkling-datacenter.toml",
+        "qwen3.toml",
+        "deepseek-v3.toml",
+    ] {
+        let original = fs::read_to_string(fixture(name)).unwrap();
+        let config: toml::Table = toml::from_str(&original).unwrap();
+        let topology = &config["topology"]["spectrum_x"];
+        let world = topology["gpus"].as_integer().unwrap();
+        let next_server = topology["gpus_per_server"].as_integer().unwrap();
+        let (fabric, workload) = original.split_once("[workload.template]").unwrap();
+        let (_, transport) = workload
+            .split_once("[workload.template.transport]")
+            .unwrap();
+        let transport = transport
+            .replace(
+                "[workload.template.transport.traffic]",
+                "[collective.traffic]\nsize = 9000",
+            )
+            .replace(
+                "[workload.template.transport.traffic.",
+                "[collective.traffic.",
+            );
+        let text = format!(
+            "{fabric}[[collective]]\ncollective_type = \"SendRecv\"\nflow_count = 2\nsources = [0, {next_server}]\n{transport}"
+        );
+        let image = compile_text(&text).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(image.host_states.len(), world as usize);
+        assert!(image.flows.iter().any(|flow| !flow.route.is_empty()));
+    }
+}
+
+// A multi-channel ring has many stage records per host. Count each group instance once.
+type Operations = BTreeMap<(CollectiveAlgorithm, u32, u64), usize>;
+
+fn operations_at_rank_zero(image: &SimulationImage) -> Operations {
+    let mut ids = BTreeSet::new();
+    let mut counts = BTreeMap::new();
+    for stage in image.host_states[0].stages.iter().flatten() {
+        let StageRole::Collective(id) = stage.role else {
+            continue;
+        };
+        if ids.insert(id.collective_id) {
+            *counts
+                .entry((id.algorithm, id.group_size, id.declared_total_bytes))
+                .or_default() += 1;
+        }
+    }
+    counts
+}
+
+fn rejection(config: &toml::Value, field: &str, value: Option<&str>) -> Option<String> {
+    match compile_variant(config) {
+        Ok(_) => Some(format!("{field}: configuration was accepted")),
+        Err(error) => {
+            let reason = error.to_string();
+            (!reason.contains(field) || value.is_some_and(|value| !reason.contains(value)))
+                .then(|| format!("{field} {value:?}: {reason}"))
+        }
+    }
+}
+
+#[test]
+fn the_fixed_profile_rejects_each_unsupported_flag_by_name() {
+    use toml::Value;
+    let mut wrong = Vec::new();
+    for (table, field, value) in [
+        ("optimizer", "model_dtype", Value::from("fp16")),
+        ("optimizer", "loss_scaling", Value::from("static")),
+        ("optimizer", "loss_scaling", Value::from("dynamic")),
+        ("optimizer", "clip_grad", Value::from(0.0)),
+        ("optimizer", "step", Value::from("first")),
+        ("optimizer", "check_success", Value::from(false)),
+        ("optimizer", "report_grad_norm", Value::from(false)),
+        ("optimizer", "log_zeros", Value::from(true)),
+        ("loss", "cross_entropy", Value::from("fused")),
+        ("loss", "per_token_normalization", Value::from(true)),
+    ] {
+        let mut config = read_fixture("inkling-mini.toml");
+        let token = value.to_string();
+        let token = token.trim_matches('"');
+        config["workload"]["template"][table][field] = value;
+        wrong.extend(rejection(&config, field, Some(token)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn every_wire_precision_is_required_independently() {
+    let mut wrong = Vec::new();
+    for field in ["activation_bytes", "parameter_bytes", "gradient_bytes"] {
+        let mut config = read_fixture("inkling-mini.toml");
+        let template = config["workload"]["template"].as_table_mut().unwrap();
+        template.remove(field).unwrap();
+        wrong.extend(rejection(&config, field, None));
+    }
+    for (field, width) in [
+        ("activation_bytes", 0),
+        ("parameter_bytes", 1),
+        ("gradient_bytes", 3),
+    ] {
+        let mut config = read_fixture("inkling-mini.toml");
+        config["workload"]["template"][field] = width.into();
+        wrong.extend(rejection(&config, field, None));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn invalid_layer_ranges_parameter_ledgers_and_group_geometry_are_refused() {
+    let valid = read_fixture("inkling-mini.toml");
+    let mut wrong = Vec::new();
+    for (path, value, field) in [
+        ("layers.1.repeat", 0, "repeat"),
+        ("layers.1.count", 0, "count"),
+        (
+            "routed_expert_parameters",
+            26_070_385_153,
+            "routed_expert_parameters",
+        ),
+        ("tp_replicas.sum", 1_609_204_225, "tp_replicas"),
+        (
+            "routed_expert_parameters",
+            24_461_180_930,
+            "routed_expert_parameters",
+        ),
+        ("hidden", 0, "hidden"),
+        ("top_k", 129, "top_k"),
+        ("global_batch", 3, "global_batch"),
+        ("parallelism.pp", 2, "pp"),
+        ("parallelism.ep", 3, "ep"),
+    ] {
+        let mut config = valid.clone();
+        let mut slot = &mut config["workload"]["template"];
+        for key in path.split('.') {
+            slot = match key.parse::<usize>() {
+                Ok(index) => &mut slot[index],
+                Err(_) => &mut slot[key],
+            };
+        }
+        *slot = toml::Value::Integer(value);
+        wrong.extend(rejection(&config, field, None));
+    }
+    let mut config = valid.clone();
+    config["workload"]["template"]["layers"][2]["first"] = toml::Value::Integer(6);
+    config["workload"]["template"]["layers"][2]["kind"] = toml::Value::from("dense");
+    wrong.extend(rejection(&config, "kind", None));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_inkling_loop_reuses_weights_and_repeats_all_layer_communications() {
+    use CollectiveAlgorithm::{AllGather, AllToAll, ReduceScatter};
+    let mut config = read_fixture("inkling-mini.toml");
+    for (repeats, visits) in [(1, 24), (3, 48)] {
+        config["workload"]["template"]["layers"][1]["repeat"] = toml::Value::Integer(repeats);
+        let image = compile_variant(&config).unwrap();
+        assert_eq!(image.host_states.len(), 4);
+        let ops = operations_at_rank_zero(&image);
+        // One FP8/BF16-independent int64 token-count gather, then dispatch + combine
+        // in forward and their inverses in backward. All four ranks participate in metadata.
+        assert_eq!(ops.get(&(AllGather, 4, 8 * 128 * 4)), Some(&visits));
+        assert_eq!(
+            ops.get(&(AllToAll, 2, 2 * 16 * 2304 * 8 / 2)),
+            Some(&(4 * visits))
+        );
+        let replicated = 7_196_160_u64;
+        let ordinary = (26_070_385_152 - 24_461_180_928 - replicated) / 2 + replicated;
+        assert_eq!(ops.get(&(ReduceScatter, 2, 4 * ordinary)), Some(&1));
+        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&1));
+        // DP/EP = 1: no other RS and no expert AG are generated.
+        assert_eq!(
+            ops.keys()
+                .filter(|(algorithm, _, _)| *algorithm == ReduceScatter)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn activation_and_gradient_widths_change_only_their_own_payloads() {
+    use CollectiveAlgorithm::{AllGather, AllToAll, ReduceScatter};
+    let ordinary = (26_070_385_152_u64 - 24_461_180_928 - 7_196_160) / 2 + 7_196_160;
+    for (activation, gradient) in [(2_i64, 4_i64), (1, 4), (2, 2)] {
+        let mut config = read_fixture("inkling-mini.toml");
+        config["workload"]["template"]["activation_bytes"] = activation.into();
+        config["workload"]["template"]["gradient_bytes"] = gradient.into();
+        let ops = operations_at_rank_zero(&compile_variant(&config).unwrap());
+        let dispatch = activation as u64 * 16 * 2304 * 8 / 2;
+        assert_eq!(ops.get(&(AllToAll, 2, dispatch)), Some(&(4 * 48)));
+        assert_eq!(
+            ops.get(&(ReduceScatter, 2, gradient as u64 * ordinary)),
+            Some(&1)
+        );
+        assert_eq!(ops.get(&(AllGather, 2, 2 * ordinary)), Some(&1));
+        assert_eq!(ops.get(&(AllGather, 4, 8 * 128 * 4)), Some(&48));
+    }
+}
+
+#[test]
+fn compute_uses_the_default_or_the_per_visit_direction_table() {
+    let config = read_fixture("inkling-mini.toml");
+    let image = compile_variant(&config).unwrap();
+    let mut explicit = config.clone();
+    explicit["workload"]["template"]
+        .as_table_mut()
+        .unwrap()
+        .insert("compute_ns".into(), 1.into());
+    assert!(
+        image == compile_variant(&explicit).unwrap(),
+        "default model compute is 1 ns"
+    );
+    let rank_zero_delay = |fwd: i64, ig: i64, wg: i64| {
+        let mut config = read_fixture("inkling-mini.toml");
+        let table = toml::toml! { moe = { fwd = fwd, ig = ig, wg = wg } };
+        config["workload"]["template"]
+            .as_table_mut()
+            .unwrap()
+            .insert("compute_ns".into(), table.into());
+        compile_variant(&config).unwrap().host_states[0]
+            .stages
+            .iter()
+            .flatten()
+            .map(|stage| match stage.role {
+                StageRole::Compute(compute) => compute.duration_ns,
+                StageRole::Collective(_) => 0,
+            })
+            .sum::<u64>()
+    };
+    assert_eq!(
+        rank_zero_delay(31, 42, 53) - rank_zero_delay(30, 40, 50),
+        48 * (1 + 2 + 3)
+    );
+}
+
+#[test]
+#[ignore = "release gate: simulate the full four-rank Inkling decoder step"]
+fn four_rank_inkling_drains_across_servers_and_is_cpu_byte_identical() {
+    let image = compile_config(fixture("inkling-mini.toml")).unwrap();
+    assert_eq!(image.host_states.len(), 4);
+    assert!(
+        support::stage_kinds(&image)
+            .0
+            .iter()
+            .any(|(algorithm, count)| *algorithm == CollectiveAlgorithm::AllToAll && *count > 0)
+    );
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    assert_eq!(support::unfinished(&scalar), 0);
+    assert!(scalar.pending_events.is_empty());
+    for workers in [1, 2, 4] {
+        let cpu = run_cpu_with_observations(
+            &image,
+            None,
+            CpuConfig {
+                workers,
+                ..CpuConfig::default()
+            },
+            ObservationMode::Summary,
+        )
+        .unwrap()
+        .result;
+        assert_eq!(cpu, scalar, "CPU workers={workers}");
+    }
+}
+
+// Run separately in release to avoid retaining multiple datacenter images at once.
+fn assert_datacenter_shape(
+    name: &str,
+    world: usize,
+    ep: u32,
+    moe_visits: usize,
+    all_to_all_bytes: u64,
+    experts: u64,
+    shard_elements: (u64, u64),
+) {
+    let (validated, _) =
+        compile_config_validated(fixture(name), RouteWorkers::serial(), Backend::Scalar).unwrap();
+    let image = validated.into_image();
+    assert_eq!(image.host_states.len(), world);
+    let ops = operations_at_rank_zero(&image);
+    let metadata_bytes = 8 * experts * u64::from(2 * ep);
+    use CollectiveAlgorithm::{AllGather, AllToAll, ReduceScatter};
+    assert_eq!(
+        ops.get(&(AllGather, 2 * ep, metadata_bytes)),
+        Some(&moe_visits),
+        "{name}: joint token-count gathers"
+    );
+    assert_eq!(
+        ops.get(&(AllToAll, ep, all_to_all_bytes)),
+        Some(&(4 * moe_visits)),
+        "{name}: forward and backward EP exchanges"
+    );
+    let dp = u32::try_from(world / 2).unwrap();
+    for (ranks, elements) in [(dp, shard_elements.0), (dp / ep, shard_elements.1)] {
+        assert_eq!(
+            ops.get(&(AllGather, ranks, 2 * elements)),
+            Some(&1),
+            "{name}: parameter gather"
+        );
+        assert_eq!(
+            ops.get(&(ReduceScatter, ranks, 4 * elements)),
+            Some(&1),
+            "{name}: gradient reduce-scatter"
+        );
+    }
+}
+
+#[test]
+#[ignore = "release gate: validate the complete 1024-rank Inkling image"]
+fn datacenter_inkling_includes_all_shared_weight_visits_and_both_optimizer_buckets() {
+    let ordinary = (26_070_385_152 - 24_461_180_928 - 7_196_160) / 2 + 7_196_160;
+    let expert = 24_461_180_928 / (2 * 32);
+    assert_datacenter_shape(
+        "inkling-datacenter.toml",
+        1024,
+        32,
+        96,
+        2 * 4096 * 2304 * 8 / 2,
+        128,
+        (ordinary, expert),
+    );
+}
+
+#[test]
+#[ignore = "release gate: validate the complete 1024-rank Qwen-like image"]
+fn the_flagship_qwen_template_uses_its_checkpoint_ledger() {
+    assert_datacenter_shape(
+        "qwen3.toml",
+        1024,
+        32,
+        96,
+        67_108_864,
+        128,
+        (776_943_616, 452_984_832),
+    );
+}
+
+#[test]
+#[ignore = "release gate: validate the complete 256-rank DeepSeek-like image"]
+fn deepseek_distinguishes_three_dense_visits_and_58_routed_visits() {
+    let ordinary = (671_026_404_352 - 653_908_770_816 - 107_437_056) / 2 + 107_437_056;
+    let expert = 653_908_770_816 / (2 * 64);
+    assert_datacenter_shape(
+        "deepseek-v3.toml",
+        256,
+        64,
+        58,
+        4096 * 7168 * 8 / 2,
+        256,
+        (ordinary, expert),
+    );
+}
+
+#[test]
+fn imbalanced_routing_pairs_each_visits_dispatch_with_its_transpose() {
+    use days_executor::RoutingSkew;
+
+    let mut config = read_fixture("inkling-mini.toml");
+    let table = config["workload"]["template"].as_table_mut().unwrap();
+    table.insert("expert_routing".into(), "imbalanced".into());
+    table.insert(
+        "imbalanced".into(),
+        toml::toml! { seed = 11
+        zipf = 1 }
+        .into(),
+    );
+    let image = compile_variant(&config).expect("native imbalanced EP template");
+    let mut visits = BTreeMap::new();
+    for entry in image.seeded_all_to_alls {
+        let m = entry.matrix;
+        assert_eq!((m.seed, m.experts, m.topk, m.tokens), (11, 128, 8, 8));
+        assert_eq!(m.bytes_per_copy, 2 * 2304);
+        assert_eq!(m.skew, RoutingSkew::Zipf1);
+        visits
+            .entry((m.matrix, m.group))
+            .or_insert_with(Vec::new)
+            .push(m.transpose);
+    }
+    assert_eq!(visits.len(), 48 * 2);
+    for layer_visit in 0..48 {
+        for ep_group in 0..2 {
+            // Fwd dispatch, fwd combine, reverse combine, reverse dispatch.
+            assert_eq!(visits[&(layer_visit, ep_group)], [false, true, false, true]);
+        }
+    }
+}
