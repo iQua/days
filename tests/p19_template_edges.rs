@@ -28,9 +28,8 @@ fn compile(text: String) -> Result<SimulationImage, String> {
 
 #[test]
 fn a_four_byte_exact_ce_vector_cannot_disappear_across_eight_tp_ranks() {
-    let err = compile(local_dense_text(1, 25))
-        .err()
-        .expect("exact CE must reject a zero-byte ring chunk");
+    let err =
+        compile(local_dense_text(1, 25)).expect_err("exact CE must reject a zero-byte ring chunk");
     assert!(err.contains("ce_max") && err.contains("zero"), "{err}");
 }
 
@@ -69,8 +68,7 @@ fn a_fully_local_template_checks_its_transport_before_fusion() {
     let err = compile(
         local_dense_text(128, 25).replace("flow_type = \"RoCE\"", "flow_type = \"unreliable\""),
     )
-    .err()
-    .expect("unsupported transport on local collectives");
+    .expect_err("unsupported transport on local collectives");
     assert!(err.contains("unreliable"), "{err}");
 }
 
@@ -80,9 +78,7 @@ fn world_norm_refuses_an_unrepresentable_ring_before_expanding_the_body() {
         .replace("gpus = 8\n", "gpus = 8192\n")
         .replace("dp = 1 }", "dp = 1024 }")
         .replace("global_batch = 1\n", "global_batch = 1024\n");
-    let err = compile(text)
-        .err()
-        .expect("mandatory world norm cannot be represented");
+    let err = compile(text).expect_err("mandatory world norm cannot be represented");
     assert!(
         err.contains("grad_norm_sum") && err.contains("8192"),
         "{err}"
