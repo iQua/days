@@ -1,2 +1,2 @@
 exit=1
-REJECT: FIFO arrival does not match its sender
+REJECT: line 18: FIFO arrival of payload 16 has no transmission on ingress link 1

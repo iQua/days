@@ -1,5 +1,5 @@
-time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns
-,,,,initial,15,0,8000000000,1,,,,,,,15,2000
-,,,,initial_queued,15,0,8000000000,1,3,2,1,3,,,,
-2000,2,15,0,schedule,15,0,8000000000,1,3,2,1,3,,2001,,
-2001,1,15,1,depart,15,0,8000000000,1,3,2,1,3,,2001,,
+time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,rate_bps,pfc_monitor,payload,flow_id,size_bytes,pfc_priority,paused_priorities,departure_time_ns,egress_link,ready_time_ns,ingress_link,next_node,propagation_ns,initial_packet_priority
+,,,,initial,15,0,8000000000,1,,,,,,,15,2000,,,0,
+,,,,initial_queued,15,0,8000000000,1,3,2,1,3,,,,,11,,,
+2000,2,15,0,schedule,15,0,8000000000,1,3,2,1,3,,2001,,,,,,
+2001,1,15,1,depart,15,0,8000000000,1,3,2,1,3,,2001,,,,0,,

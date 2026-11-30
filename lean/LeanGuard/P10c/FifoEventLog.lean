@@ -36,6 +36,10 @@ structure Row where
   kind : Kind
   id : QueueId
   egress : Option Nat
+  ingress : Option Nat
+  nextNode : Option Nat
+  propagation : Option Nat
+  initialPriority : Option Nat
   rate : Nat
   monitor : Bool
   packet : Option Packet
@@ -76,6 +80,16 @@ def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
     let egress ← parseOpt parseNat (← read "egress_link")
     unless egress.isSome = (kind == .initial) && egress.all (· < 2^64) do
       throw "FIFO initial declaration must name its egress link; other rows must leave it empty"
+    let requiredFor := fun name (present : Bool) => do
+      let value ← parseOpt parseNat (← read name)
+      unless value.isSome = present && value.all (· < 2^64) do throw s!"invalid FIFO {name}"
+      pure value
+    let ingress ← requiredFor "ingress_link" (kind == .enqueue || kind == .initialQueued)
+    let nextNode ← requiredFor "next_node" (kind == .depart)
+    let propagation ← requiredFor "propagation_ns" (kind == .initial)
+    let initialPriority ← requiredFor "initial_packet_priority"
+      (!monitor && (kind == .initialQueued || kind == .initialInService))
+    unless initialPriority.all (· < 8) do throw "invalid FIFO initial packet priority"
     unless kind.isInitial do
       let phase := if kind = .schedule then 2 else if kind = .depart then 1 else 0
       unless key.phase = phase do throw s!"FIFO event must have phase {phase}"
@@ -83,10 +97,59 @@ def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
     let paused ← parseNatList (← read "paused_priorities")
     unless WfqLog.strictlyIncreasing paused && paused.all (· < 8) &&
            (monitor || paused.isEmpty) do throw "invalid FIFO paused priorities"
-    pure { kind, key, id, egress, rate, monitor, packet, paused, departure, readyTime, line }
+    pure { kind, key, id, egress, ingress, nextNode, propagation, initialPriority, rate, monitor, packet, paused, departure, readyTime, line }
   parse.mapError fun error => s!"line {line}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := parseRows content parseRow
+/-- Evidence from the Full result for an external sender, or a RemoteArrival already in flight
+when the checkpoint was loaded. Only imported arrivals carry their original sequence number. -/
+structure Boundary where
+  checkpoint : Bool
+  time : Nat
+  sequence : Option Nat
+  sender : Nat
+  receiver : QueueId
+  packet : Packet
+  link : Nat
+  propagation : Nat
+  line : Nat
+
+private def parseBoundary (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
+    (checkpoint : Bool) : Except String Boundary := do
+  let read := getField idx fields
+  let number := fun name => do
+    let value ← parseNat (← read name)
+    if value ≥ 2^64 then throw s!"{name} exceeds u64"
+    pure value
+  let parse : Except String Boundary := do
+    for name in ["rate_bps", "pfc_monitor", "paused_priorities", "departure_time_ns",
+                 "egress_link", "ready_time_ns", "next_node", "initial_packet_priority"] do
+      unless (← read name).isEmpty do throw s!"unexpected {name} on FIFO boundary row"
+    let sequence ← if checkpoint then do
+        unless (← number "event_phase") = 0 do throw "checkpoint arrival must have phase zero"
+        pure (some (← number "event_origin_sequence"))
+      else do
+        unless (← read "event_phase").isEmpty && (← read "event_origin_sequence").isEmpty do
+          throw "external departure carries only its time and sender"
+        pure none
+    let packet : Packet := { payload := ← number "payload", flow := ← number "flow_id",
+                             sizeBytes := ← number "size_bytes", priority := ← number "pfc_priority" }
+    unless packet.priority < 8 && packet.sizeBytes > 0 do throw "invalid FIFO boundary packet"
+    pure { checkpoint, sequence, packet, line
+           sender := ← number "event_origin_node", time := ← number "time_ns"
+           receiver := (← number "node_id", ← number "queue_id"), link := ← number "ingress_link"
+           propagation := ← number "propagation_ns" }
+  parse.mapError fun error => s!"line {line}: {error}"
+
+inductive Record
+  | fifo (row : Row)
+  | boundary (row : Boundary)
+
+def parseCsv (content : String) : Except String (List Record) := do
+  parseRows content fun line idx fields => do
+    match ← getField idx fields "kind" with
+    | "external_depart" => .boundary <$> parseBoundary line idx fields false
+    | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields true
+    | _ => .fifo <$> parseRow line idx fields
 
 structure Queue where
   rate : Nat
@@ -119,10 +182,17 @@ ownership at exactly the upstream deadline, before the upstream phase-1 departur
 structure PayloadHistory where
   flow : Nat
   sizeBytes : Nat
+  /-- The first observed class from a monitor or an imported packet descriptor. -/
+  priority : Option Nat := none
   visited : Std.HashSet Nat := {}
   releaseTime : Option Nat := none
 
 abbrev Payloads := Std.HashMap Nat PayloadHistory
+
+/-- Timed rows at unmonitored queues have a zero placeholder. For a packet already resident
+there, the writer separately exports the actual class from its checkpoint descriptor. -/
+private def knownPriority (row : Row) (packet : Packet) : Option Nat :=
+  if row.monitor then some packet.priority else row.initialPriority
 
 def trackPayload (payloads : Payloads) (row : Row) : Except String Payloads := do
   let some p := row.packet | return payloads
@@ -132,12 +202,17 @@ def trackPayload (payloads : Payloads) (row : Row) : Except String Payloads := d
     let history := prior.getD { flow := p.flow, sizeBytes := p.sizeBytes }
     require row.line (p.flow = history.flow && p.sizeBytes = history.sizeBytes)
       s!"FIFO payload {p.payload} changed flow or size"
+    let priority := knownPriority row p
+    if let some observed := priority then
+      require row.line (history.priority.all (· = observed))
+        s!"FIFO payload {p.payload} changed PFC class across hops"
     if prior.isSome then
       require row.line (row.kind == .enqueue && history.releaseTime.any (· ≤ row.key.timeNs))
         s!"FIFO payload {p.payload} still occupies another queue"
     require row.line (!history.visited.contains row.id.1)
       s!"FIFO payload {p.payload} revisits switch {row.id.1}"
     return payloads.insert p.payload { history with
+      priority := priority.orElse (fun _ => history.priority)
       visited := history.visited.insert row.id.1
       releaseTime := row.departure }
   | .schedule =>
@@ -304,7 +379,7 @@ def Event.line : Event → Nat
 
 /-- Replay a complete instant before checking its service decision. A later control at phase zero
 can pause the last eligible priority even after an enqueue requested a same-time TxReady. -/
-def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
+private def replay (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
   let (initialRows, timed) := rows.span (·.kind.isInitial)
   let mut queues ← initialRows.foldlM initial {}
   for (id, q) in queues do
@@ -350,5 +425,161 @@ def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String
     if let some (_, due) := q.inService then
       if (previous.isSome || !pfcRows.isEmpty) && due ≤ endTime then
         throw s!"FIFO missing departure at {due} ns"
+
+/-- One observed outgoing link, with its immutable owner and propagation delay. -/
+private structure Link where
+  sender : Nat
+  propagation : Nat
+  deriving BEq
+
+/-- A completed transmission supplies one delivery. A checkpoint may instead supply an
+already-in-flight arrival. Recipient queue slots are available on the boundary witnesses. -/
+private structure Delivery where
+  sender : Nat
+  receiver : Nat
+  queueSlot : Option Nat
+  arrivalTime : Nat
+  sequence : Option Nat
+  packet : Packet
+  boundary : Option Boundary
+
+private abbrev Deliveries := Std.HashMap (Nat × Nat) Delivery
+
+/-- The ingress counted by a PFC monitor is the physical link on which this packet reached the
+queue. A drain counts the same ingress even for a packet already waiting in the checkpoint. -/
+private def checkThresholdLinks (rows : List Row) (pfc : List PfcLog.Row)
+    (links : Std.HashMap Nat Link) : Except String Unit := do
+  if pfc.isEmpty then return
+  let mut ingresses : Std.HashMap (QueueId × Nat) Nat := {}
+  let mut events : Std.TreeMap DaysExecutor.EventKey Row := {}
+  for row in rows do
+    if let some packet := row.packet then
+      if let some link := row.ingress then ingresses := ingresses.insert (row.id, packet.payload) link
+    unless row.kind.isInitial do events := events.insert row.key row
+  for threshold in pfc do
+    if threshold.kind == .threshold then
+      if let some fifo := events.get? threshold.key then
+        let packet ← requireSome fifo.line "packet" fifo.packet
+        if fifo.kind == .enqueue then
+          if let some owner := links.get? threshold.controlledLink then
+            require threshold.srcLine (owner.sender = fifo.key.originNode)
+              s!"PFC ingress link {threshold.controlledLink} belongs to node {owner.sender}, but FIFO payload {packet.payload} arrived from node {fifo.key.originNode}"
+        require threshold.srcLine (ingresses.get? (fifo.id, packet.payload) = some threshold.controlledLink)
+          s!"PFC threshold names the wrong ingress link for FIFO payload {packet.payload}"
+
+/-- Pair each enqueue with a single sending hop. Index departures before consuming them because
+a zero-propagation phase-0 arrival precedes its sibling phase-1 completion in canonical order. -/
+private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List PfcLog.Row) :
+    Except String Unit := do
+  let mut egresses : Std.HashMap QueueId Nat := {}
+  let mut fifoSenders : Std.HashSet Nat := {}
+  let mut links : Std.HashMap Nat Link := {}
+  let mut classes : Std.HashMap Nat Nat := {}
+  let mut lastHop : Std.HashMap Nat QueueId := {}
+  let mut deliveries : Deliveries := {}
+  let mut arrivals : Array Row := #[]
+  for row in rows do
+    match row.kind with
+    | .initial =>
+      let egress ← requireSome row.line "egress_link" row.egress
+      let propagation ← requireSome row.line "propagation_ns" row.propagation
+      links := links.insert egress { sender := row.id.1, propagation }
+      fifoSenders := fifoSenders.insert row.id.1
+      egresses := egresses.insert row.id egress
+    | _ =>
+      let packet ← requireSome row.line "packet" row.packet
+      if let some priority := knownPriority row packet then classes := classes.insert packet.payload priority
+      if row.kind.isInitial then lastHop := lastHop.insert packet.payload row.id
+      if row.kind == .enqueue then arrivals := arrivals.push row
+      if row.kind == .depart then
+        let egress ← requireSome row.line "declared FIFO egress" (egresses.get? row.id)
+        let link ← requireSome row.line "declared FIFO link" (links.get? egress)
+        let receiver ← requireSome row.line "next_node" row.nextNode
+        let arrivalTime := row.key.timeNs + link.propagation
+        let sequence := row.key.originSeq + 1
+        require row.line (arrivalTime < 2^64 && sequence < 2^64)
+          "FIFO transmission's remote arrival exceeds event-key bounds"
+        deliveries := deliveries.insert (egress, packet.payload)
+          { sender := link.sender, receiver, queueSlot := none, arrivalTime,
+            sequence := some sequence, packet, boundary := none }
+  let fifoLinks := links
+  let mut externalCompletions : Std.HashSet (Nat × Nat) := {}
+  for b in boundaries do
+    require b.line (b.checkpoint || (!fifoLinks.contains b.link && !fifoSenders.contains b.sender))
+      "external departure claims a FIFO sender or egress link"
+    unless b.checkpoint do
+      require b.line (!externalCompletions.contains (b.link, b.time))
+        s!"two external transmissions complete on link {b.link} at {b.time} ns"
+      externalCompletions := externalCompletions.insert (b.link, b.time)
+    if b.checkpoint && fifoSenders.contains b.sender then
+      require b.line (fifoLinks.contains b.link)
+        s!"checkpoint arrival from FIFO node {b.sender} names undeclared egress link {b.link}"
+    let link : Link := { sender := b.sender, propagation := b.propagation }
+    require b.line ((links.get? b.link).all (· == link))
+      s!"boundary sender or propagation disagrees with link {b.link}"
+    links := links.insert b.link link
+    require b.line ((classes.get? b.packet.payload).all (· = b.packet.priority))
+      s!"FIFO boundary payload {b.packet.payload} changed PFC class"
+    classes := classes.insert b.packet.payload b.packet.priority
+    let id := (b.link, b.packet.payload)
+    require b.line (!deliveries.contains id) s!"duplicate delivery evidence for FIFO payload {b.packet.payload}"
+    let arrivalTime := if b.checkpoint then b.time else b.time + b.propagation
+    require b.line (arrivalTime < 2^64) "FIFO boundary arrival exceeds event-key bounds"
+    deliveries := deliveries.insert id
+      { sender := b.sender, receiver := b.receiver.1, queueSlot := some b.receiver.2,
+        packet := b.packet, sequence := b.sequence, arrivalTime, boundary := some b }
+  checkThresholdLinks rows pfc links
+  let mut used : Std.HashSet (Nat × Nat) := {}
+  for row in arrivals.qsort (fun a b => decide (a.key < b.key)) do
+    let packet ← requireSome row.line "packet" row.packet
+    let ingress ← requireSome row.line "ingress_link" row.ingress
+    require row.line (row.key.timeNs < 2^64 && row.key.originSeq < 2^64 && row.key.originNode < 2^64)
+      "FIFO arrival exceeds event-key bounds"
+    let id := (ingress, packet.payload)
+    let some source := deliveries.get? id
+      | throw s!"line {row.line}: FIFO arrival of payload {packet.payload} has no transmission on ingress link {ingress}"
+    require row.line (!used.contains id) s!"FIFO transmission of payload {packet.payload} already delivered"
+    require row.line (source.sender = row.key.originNode && source.receiver = row.id.1 &&
+      source.queueSlot.all (· = row.id.2))
+      s!"FIFO arrival of payload {packet.payload} disagrees with its sender or receiver"
+    require row.line (source.arrivalTime = row.key.timeNs && source.sequence.all (· = row.key.originSeq))
+      s!"FIFO arrival of payload {packet.payload} disagrees with its transmission's arrival key"
+    require row.line (source.packet.flow = packet.flow && source.packet.sizeBytes = packet.sizeBytes)
+      s!"FIFO arrival of payload {packet.payload} disagrees with its transmitted flow or size"
+    let priorLink := (lastHop.get? packet.payload).bind egresses.get?
+    match source.boundary with
+    | none =>
+      require row.line (priorLink = some ingress)
+        s!"FIFO arrival of payload {packet.payload} does not come from its preceding hop"
+    | some b =>
+      if let some previous := priorLink then
+        require row.line (!b.checkpoint)
+          s!"checkpoint arrival reuses previously observed FIFO payload {packet.payload}"
+        let prior ← requireSome row.line "previous FIFO transmission" (deliveries.get? (previous, packet.payload))
+        require row.line (!fifoSenders.contains prior.receiver)
+          s!"external departure bypasses the preceding FIFO transmission of payload {packet.payload}"
+        -- Each hidden link serializes a positive-sized packet for at least one nanosecond.
+        let minTransmissions := if prior.receiver = b.sender then 1 else 2
+        let earliest := prior.arrivalTime + minTransmissions
+        require row.line (earliest ≤ b.time)
+          s!"external departure of payload {packet.payload} at {b.time} ns precedes its earliest possible time {earliest} ns"
+    used := used.insert id
+    lastHop := lastHop.insert packet.payload row.id
+  for b in boundaries do
+    require b.line (used.contains (b.link, b.packet.payload))
+      s!"unused FIFO boundary witness for payload {b.packet.payload}"
+
+def checkRows (records : List Record) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
+  let mut rows := []
+  let mut boundaries := []
+  for record in records do
+    match record with
+    | .fifo row =>
+      require row.line boundaries.isEmpty "FIFO queue row after boundary witnesses"
+      rows := row :: rows
+    | .boundary witness => boundaries := witness :: boundaries
+  let orderedRows := rows.reverse
+  replay orderedRows pfc
+  checkHops orderedRows boundaries.reverse (pfc.getD [])
 
 end LeanGuard.P10c.MechanismEventLog.FifoLog
