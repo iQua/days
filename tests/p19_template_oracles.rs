@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use days::scenario::workload::{Algorithm as IrAlgorithm, OperationKind};
 use days::workload::aicb::{
-    self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, Groups, Plan, PlanOptions,
-    PreparedScenario, PropagationBounds, Trace,
+    self, Algorithm, Column, Fidelity, GroupKind, Groups, Plan, PlanOptions, PreparedScenario,
+    PropagationBounds, Trace,
 };
 
 struct Oracle {
@@ -267,6 +267,7 @@ fn the_reduced_native_metadata_gather_survives_lowering() {
 mod native {
     use super::*;
     use days::scenario::workload::Workload;
+    use days::workload::aicb::ExpertRouting;
 
     const MOE: [&str; 7] = [
         "attention_column",
