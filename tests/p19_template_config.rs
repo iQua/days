@@ -380,6 +380,14 @@ fn assert_datacenter_shape(
             "record=p19_inkling_image flows={} image_bytes={} fnv1a64={:#018x}",
             fingerprint.flows, fingerprint.debug_bytes, fingerprint.debug_fnv1a64
         );
+        assert_eq!(
+            fingerprint,
+            image_fnv::ImageFingerprint {
+                flows: 72_730_624,
+                debug_bytes: 294_233_125_336,
+                debug_fnv1a64: 0x7838_44c1_5f4d_6007,
+            }
+        );
     }
 }
 
