@@ -23,6 +23,7 @@ pub use parse::{
     Algorithm, Column, ColumnEntry, Comm, GroupKind, Header, Record, Trace, parse_trace,
 };
 pub use scenario::{AicbManifest, DIVERGENCES, PreparedScenario, is_aicb_scenario, prepare};
+pub(super) use scenario::{fabric_tables, simai_transport};
 pub use schedule::{
     ChainItem, CollectiveOp, DataQueue, DataQueueOrder, ExpertRouting, HopBounds, ImbalanceParams,
     MatrixRef, OpId, PipelineTransfer, Plan, PlanCounters, PlanOptions, PropagationBounds, Segment,

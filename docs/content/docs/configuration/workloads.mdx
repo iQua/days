@@ -1,6 +1,6 @@
 ---
 title: Workloads
-description: Lower an AICB/SimAI training trace onto the Spectrum-X fabric with [workload.aicb], taking every fabric parameter from SimAI.conf.
+description: Lower AICB and Chakra training workloads onto Spectrum-X with network parameters from SimAI.conf.
 ---
 
 **Scope: Days AGO.** A `[workload.aicb]` table makes an AICB trace the scenario's traffic. The legacy loader rejects the `workload` key.
@@ -115,3 +115,36 @@ The nine recorded divergences are the parts of SimAI that Days AGO does not repr
 `tests/fixtures/aicb/README.md` records the provenance and SHA-256 of every committed input: the dense b4 trace (`b4-gpt13b-w128-tp8-pp2-gbs8.txt`), the MoE smoke trace (`smoke-moe-w128-tp2-ep32.txt`: a Qwen3-30B-A3B-like model on 128 GPUs, TP2, EP32), SimAI's shipped `SimAI.conf`, three `MockNcclGroup` dumps from SimAI's own code, and three reduced traces generated with the vendored AICB for 32- and 256-GPU rails. The scenarios cover both fidelities and both routings: `b4-simai.toml`, `b4-megatron.toml` (per-stage groups and pipeline `SendRecv`), `smoke-simai.toml`, `smoke-imbalanced.toml`, `reduced-dense-simai.toml`, `reduced-dense-megatron.toml`, `reduced-moe-simai.toml`, `reduced-moe-imbalanced.toml`, and `reduced-moe-w256-simai.toml`. The 1,024-GPU flagship trace is not committed; `flagship-simai.toml` names it, and `tests/p16_aicb_flagship.rs` (ignored by default) reads its path from `DAYS_AICB_FLAGSHIP`.
 
 `tests/p16_aicb_runs.rs` runs the four reduced scenarios to completion on Scalar, with every stage finished, and requires CPU (1, 2 and 4 workers), Metal and CUDA to equal it under Full and Summary observation, at the stop, at half the stop and from checkpoints; it lowers b4 and the smoke in full and runs them to a cutoff past their first cross-host collectives. b4 to completion (51.8 M data packets) is an `#[ignore]` test. On a device under Full observation the plan is sized from the requested run, and a plan larger than the device's memory limit is refused before allocation (see [Internals](/docs/internals#device-planning-and-bounded-arenas)).
+
+## Chakra execution traces
+
+Use `[workload.chakra]` with a Spectrum-X rail topology. The table names the
+prefix for extracted Chakra ET files. Days reads `<et_prefix>.<rank>.et` for
+each GPU and maps rank `r` to Days host `r`. Paths are relative to the TOML
+file.
+
+```toml
+[workload.chakra]
+et_prefix = "traces/workload"
+comm_groups = "traces/comm_groups.json"
+simai_conf = "SimAI.conf"
+simai_conf_sha256 = "<sha256 of SimAI.conf>"
+```
+
+The required `simai_conf` supplies the rail network and transport settings.
+The ET files supply the workload timing. `comm_groups` maps numeric communicator
+IDs to rank lists. Omit it when all collectives use the default all-rank
+communicator.
+
+Days accepts a shared model chain with an optional serialized terminal data
+queue. Every pair of collectives on a rank must be ordered by a path through
+data and control edges. `UnsupportedChakraDependencies` identifies the rank
+and both node IDs of an unordered pair. Each rank can use its own node IDs.
+Collective instances match by communicator and dependency order, and every
+member must agree on kind and byte size. Supported operations are compute,
+AllReduce, AllGather, ReduceScatter, and AllToAll. Unsupported nodes and DAG
+shapes fail with named errors.
+
+Days replays a positive compute duration in microseconds and uses 1 ns for a
+zero-duration compute node. Server-local collectives use the AICB delay rule.
+Across servers, ring collectives use one ring in ascending rank order.
