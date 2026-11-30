@@ -341,8 +341,11 @@ fn plan_rank(
                 "model and terminal collectives lack a dependency order",
             ));
         }
-        // ASTRA-sim uses one GPU communication slot for both branches.
-        if matches!(model.get(anchor + 1), Some(Step::Collective(c)) if !groups[&c.pg].local) {
+        // ASTRA-sim uses one GPU communication slot for both branches. A later
+        // anchor inherited through the queue already orders the two collectives.
+        if latest_anchor[i] == anchor
+            && matches!(model.get(anchor + 1), Some(Step::Collective(c)) if !groups[&c.pg].local)
+        {
             return Err(error(
                 i,
                 DEPENDENCIES,
@@ -634,14 +637,25 @@ fn lower_plans(
                     pending.add_local(local.len());
                     local.push(shape);
                 } else {
-                    let compute = take_compute(&mut pending, &mut local, locality, mtu)?
-                        .ok_or_else(|| {
-                            ChakraError::new(
-                                DEPENDENCIES,
-                                "model collective has no preceding compute",
-                            )
-                        })?;
-                    let index = builder.push(ranks, compute, 0, std::mem::take(&mut previous));
+                    let index = if let Some(compute) =
+                        take_compute(&mut pending, &mut local, locality, mtu)?
+                    {
+                        builder.push(ranks, compute, 0, std::mem::take(&mut previous))
+                    } else {
+                        // A queue fork can have emitted the immediately preceding compute.
+                        let index = i
+                            .checked_sub(1)
+                            .and_then(|position| anchors.get(&position))
+                            .copied()
+                            .ok_or_else(|| {
+                                ChakraError::new(
+                                    DEPENDENCIES,
+                                    "model collective has no preceding compute",
+                                )
+                            })?;
+                        previous.clear();
+                        index
+                    };
                     for instance in instances {
                         previous.push(builder.collective(
                             instance,
