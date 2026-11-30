@@ -341,6 +341,14 @@ fn plan_rank(
                 "model and terminal collectives lack a dependency order",
             ));
         }
+        // ASTRA-sim uses one GPU communication slot for both branches.
+        if matches!(model.get(anchor + 1), Some(Step::Collective(c)) if !groups[&c.pg].local) {
+            return Err(error(
+                i,
+                DEPENDENCIES,
+                "model and terminal collectives share a compute predecessor. Cross-stream communication ordering is unsupported",
+            ));
+        }
         if previous != last_queue {
             first_unserialized.get_or_insert(i);
         }

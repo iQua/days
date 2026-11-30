@@ -395,7 +395,10 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
     let conf = parse_simai_conf(&conf_text)?;
     let shape = RailShape::from(&spectrum_x);
     let mtu = conf.mtu_bytes()?;
-    let fabric = derive_fabric(&conf, &shape, locality.max_bdp_bytes(mtu))?;
+    let max_bdp_bytes = locality
+        .max_bdp_bytes(mtu)
+        .ok_or_else(|| invalid("the rail fabric: maximum BDP does not fit in u64 bytes"))?;
+    let fabric = derive_fabric(&conf, &shape, max_bdp_bytes)?;
 
     let trace = parse_trace(&trace_text).map_err(|error| prefixed(error, "the AICB trace"))?;
     if u64::from(trace.header.all_gpus) != spectrum_x.gpus {

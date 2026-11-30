@@ -211,13 +211,17 @@ fn decode_attribute(bytes: &[u8]) -> WireResult<Attribute> {
     let mut wire = Wire(bytes);
     let mut attribute = Attribute::default();
     while let Some((field, kind)) = wire.tag()? {
-        match field {
-            1 => attribute.name = wire.string(kind)?,
-            9 => attribute.value = Some(AttributeValue::Int64(wire.scalar(kind)? as i64)),
-            27 => attribute.value = Some(AttributeValue::Bool(wire.scalar(kind)? != 0)),
-            29 => attribute.value = Some(AttributeValue::String(wire.string(kind)?)),
-            3..=32 => {
-                // The last schema member selects the oneof, including members Days skips.
+        match (field, kind) {
+            (1, _) => attribute.name = wire.string(kind)?,
+            (9, VARINT) => attribute.value = Some(AttributeValue::Int64(wire.varint()? as i64)),
+            (27, VARINT) => attribute.value = Some(AttributeValue::Bool(wire.varint()? != 0)),
+            (29, BYTES) => attribute.value = Some(AttributeValue::String(wire.string(kind)?)),
+            (3 | 21 | 25, FIXED64)
+            | (5 | 19 | 23, FIXED32)
+            | (7 | 11 | 13 | 15 | 17, VARINT)
+            | (4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 31 | 32, BYTES) =>
+            {
+                // An unmodeled member selects the oneof only with its schema wire type.
                 wire.skip(kind)?;
                 attribute.value = None;
             }

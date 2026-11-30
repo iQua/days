@@ -108,12 +108,11 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, ChakraError>
     let mtu = conf
         .mtu_bytes()
         .map_err(|error| invalid(error.to_string()).at_path(&conf_path))?;
-    let fabric = derive_fabric(
-        &conf,
-        &RailShape::from(&spectrum_x),
-        locality.max_bdp_bytes(mtu),
-    )
-    .map_err(|error| invalid(error.to_string()).at_path(&conf_path))?;
+    let max_bdp_bytes = locality
+        .max_bdp_bytes(mtu)
+        .ok_or_else(|| invalid("rail fabric: maximum BDP does not fit in u64 bytes"))?;
+    let fabric = derive_fabric(&conf, &RailShape::from(&spectrum_x), max_bdp_bytes)
+        .map_err(|error| invalid(error.to_string()).at_path(&conf_path))?;
 
     let mut groups = BTreeMap::new();
     if let Some(filename) = config.comm_groups {
