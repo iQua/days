@@ -453,3 +453,13 @@ fn the_wfq_record_does_not_grow_the_mechanism_record() {
     // 384 B).
     assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
 }
+
+#[test]
+fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
+    let image = lower("sched_fifo");
+    let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    assert!(
+        !full.diagnostics.unwrap().mechanism_transitions.is_empty(),
+        "the FIFO egress produced no transitions"
+    );
+}
