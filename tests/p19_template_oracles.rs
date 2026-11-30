@@ -345,14 +345,29 @@ mod native {
             fixture::dense_template(case)
         };
         let native = fixture::inspect(&fixture::scenario(name, &input));
-        let h = o.trace.header;
         let visits = visits(&o.trace);
+        assert_eq!(o.plan.stages.len(), if is_moe { 1 } else { 2 });
+        for stage in 0..o.plan.stages.len() {
+            compare_stage(&o, &native, &visits, stage);
+        }
+    }
+
+    fn compare_stage(
+        o: &Oracle,
+        native: &days::workload::template::Inspection,
+        visits: &[Option<Visit>],
+        stage: usize,
+    ) {
+        let h = o.trace.header;
+        // In Megatron placement each PP stage owns a contiguous block of ranks. Compare only
+        // that block of native TP instances to the chain actually issued by this AICB stage.
+        let in_stage = |group: &[u32]| group[0] / o.groups.stage_ranks() == stage as u32;
         let mut rows = native.rows.iter().filter(|r| {
-            r.layer_id.is_some() || ["final_column", "embedding_norm"].contains(&r.label.as_str())
+            in_stage(&r.group)
+                && (r.layer_id.is_some()
+                    || ["final_column", "embedding_norm"].contains(&r.label.as_str()))
         });
-        // Stage 0's serial schedule supplies the logical operation order. At PP2 each stage runs
-        // that body; the TP families below cover *both* concrete stage rank sets.
-        for item in &o.plan.stages[0].items {
+        for item in &o.plan.stages[stage].items {
             let aicb::ChainItem::Collective(id) = *item else {
                 continue;
             };
@@ -378,12 +393,15 @@ mod native {
                     op.message_bytes,
                 )
             };
-            let mut remaining: BTreeSet<&[u32]> = family.into_iter().collect();
+            let mut remaining: BTreeSet<&[u32]> =
+                family.into_iter().filter(|group| in_stage(group)).collect();
             for _ in 0..remaining.len() {
                 let row = rows.next().expect("missing native operation");
                 assert_eq!(
                     (row.microbatch, row.layer_id, row.label.as_str()),
-                    (Some(visit.batch), visit.layer, visit.label)
+                    (Some(visit.batch), visit.layer, visit.label),
+                    "pipeline stage {stage}, AICB record {}",
+                    op.record
                 );
                 assert!(
                     remaining.remove(row.group.as_slice()),
@@ -417,7 +435,7 @@ mod native {
         }
         assert!(
             rows.next().is_none(),
-            "unexpected native application operation"
+            "unexpected native application operation on pipeline stage {stage}"
         );
     }
 
@@ -724,6 +742,47 @@ mod native {
         TaggedTpSum
     );
 
+    #[test]
+    fn nonzero_tp_gradient_classes_use_separate_sum_and_avg_reductions() {
+        let text = include_str!("../configs/p19/inkling-mini.toml");
+        let config: toml::Table = toml::from_str(text).unwrap();
+        let mut replicas = config["workload"]["template"]["tp_replicas"].clone();
+        let sum = replicas["sum"].as_integer().unwrap() - 1024;
+        replicas["sum"] = sum.into();
+        replicas["average"] = 1024.into();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("tp_replicas ="))
+            .unwrap();
+        let native = fixture::inspect(&text.replace(line, &format!("tp_replicas = {replicas}")));
+        let actual: Vec<_> = native
+            .rows
+            .iter()
+            .filter(|r| r.label == "tp_grad_sum" || r.label == "tp_grad_avg")
+            .map(|r| {
+                assert_eq!(r.algorithm, IrAlgorithm::AllReduce);
+                assert_eq!(r.dtype, "fp32");
+                assert_eq!(r.raw_bytes, r.effective_bytes);
+                (
+                    r.group.as_slice(),
+                    r.label.as_str(),
+                    r.reduction.as_deref(),
+                    r.raw_bytes,
+                )
+            })
+            .collect();
+        let sum_bytes = 4 * u64::try_from(sum).unwrap();
+        assert_eq!(
+            actual,
+            [
+                (&[0, 1][..], "tp_grad_sum", Some("sum"), sum_bytes),
+                (&[2, 3][..], "tp_grad_sum", Some("sum"), sum_bytes),
+                (&[0, 1][..], "tp_grad_avg", Some("avg"), 4096),
+                (&[2, 3][..], "tp_grad_avg", Some("avg"), 4096),
+            ]
+        );
+    }
+
     // The joint count ring changes TP slot at every server boundary. EP payload pairs preserve
     // TP slot; if the sets intersect, common payload flows can inherit changed ECMP ordinals.
     fn check_edges(workload: &Workload, h: aicb::Header) {
@@ -782,8 +841,12 @@ mod native {
     }
 
     #[test]
-    fn native_pp1_matches_both_stage_local_bodies_of_each_pp2_dense_trace() {
+    fn reduced_dense_native_pp1_matches_both_actual_pp2_stage_chains() {
         compare("reduced-dense-megatron.toml", "reduced", false);
+    }
+
+    #[test]
+    fn b4_dense_native_pp1_matches_both_actual_pp2_stage_chains() {
         compare("b4-megatron.toml", "b4", false);
     }
 
