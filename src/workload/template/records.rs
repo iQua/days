@@ -1,5 +1,5 @@
 //! One serial step in issue order. Model records use the same forward / reverse
-//! IG+WG clock as the AICB body. Distinct parameters synchronize once after backward.
+//! IG+WG clock as the AICB body. The optimizer runs after the final backward pass.
 use super::config::{Config, Durations, LayerKind};
 use crate::scenario::workload::Algorithm;
 
@@ -293,129 +293,94 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
         Ok(())
     }
 
+    fn update_collective(
+        &mut self,
+        (label, algorithm, family, bytes): (&'static str, Algorithm, Family, u64),
+        dtype: &'static str,
+        reduction: Option<&'static str>,
+        sizing: Sizing,
+    ) -> Result<(), String> {
+        if bytes == 0 || !self.active(family) {
+            return Ok(());
+        }
+        (self.emit)(Event::Collective(Step {
+            label,
+            algorithm,
+            family,
+            bytes,
+            dtype,
+            reduction,
+            sizing,
+            matrix: None,
+            phase: "update",
+            microbatch: None,
+            layer_id: None,
+            compute_ns: 0,
+        }))?;
+        (self.emit)(Event::Delay(1))
+    }
+
     fn update(&mut self) -> Result<(), String> {
         use Algorithm::{AllGather as AG, AllReduce as AR, ReduceScatter as RS};
         use Family::{Dp, ExpertDp, Tp, World};
-        let s = &self.cfg.sizes;
-        let grad = if self.cfg.gradient_bytes == 4 {
+        use Sizing::{Control, Exact};
+        let cfg = self.cfg;
+        let s = &cfg.sizes;
+        let grad = if cfg.gradient_bytes == 4 {
             "fp32"
         } else {
             "bf16"
         };
-        for (label, algorithm, family, bytes, dtype, reduction, sizing) in [
+
+        // At EP1 equal TP layouts give routed parameters the ordinary DDP tag.
+        let (dense_rs, dense_ag, expert_rs, expert_ag) = if cfg.header.ep == 1 {
             (
-                "dense_grad_rs",
-                RS,
-                Dp,
-                s.dense_rs,
-                grad,
-                Some("sum"),
-                Sizing::Exact,
-            ),
-            (
-                "expert_grad_rs",
-                RS,
-                ExpertDp,
-                s.expert_rs,
-                grad,
-                Some("sum"),
-                Sizing::Exact,
-            ),
-            (
-                "tp_grad_sum",
-                AR,
-                Tp,
-                s.tp_sum,
-                grad,
-                Some("sum"),
-                Sizing::Exact,
-            ),
-            (
-                "tp_grad_avg",
-                AR,
-                Tp,
-                s.tp_average,
-                grad,
-                Some("avg"),
-                Sizing::Exact,
-            ),
-            (
-                "grad_norm_sum",
-                AR,
-                World,
-                4,
-                "fp32",
-                Some("sum"),
-                Sizing::Control,
-            ),
-            (
-                "dense_param_ag",
-                AG,
-                Dp,
-                s.dense_ag,
-                "bf16",
-                None,
-                Sizing::Exact,
-            ),
-            (
-                "expert_param_ag",
-                AG,
-                ExpertDp,
-                s.expert_ag,
-                "bf16",
-                None,
-                Sizing::Exact,
-            ),
-            (
-                "update_success",
-                AR,
-                Tp,
-                4,
-                "int32",
-                Some("min"),
-                Sizing::Control,
-            ),
-            (
-                "grad_norm_report",
-                AR,
-                Tp,
-                4,
-                "fp32",
-                Some("max"),
-                Sizing::Control,
-            ),
-            (
-                "loss_report",
-                AR,
-                Dp,
-                8,
-                "fp32",
-                Some("sum"),
-                Sizing::Control,
-            ),
+                s.dense_rs
+                    .checked_add(s.expert_rs)
+                    .ok_or("ordinary gradient bytes overflow")?,
+                s.dense_ag
+                    .checked_add(s.expert_ag)
+                    .ok_or("ordinary parameter bytes overflow")?,
+                0,
+                0,
+            )
+        } else {
+            (s.dense_rs, s.dense_ag, s.expert_rs, s.expert_ag)
+        };
+        for (op, reduction) in [
+            (("dense_grad_rs", RS, Dp, dense_rs), "sum"),
+            (("expert_grad_rs", RS, ExpertDp, expert_rs), "sum"),
+            (("tp_grad_sum", AR, Tp, s.tp_sum), "sum"),
+            (("tp_grad_avg", AR, Tp, s.tp_average), "avg"),
         ] {
-            if bytes == 0 || !self.active(family) {
-                continue;
-            }
-            (self.emit)(Event::Collective(Step {
-                label,
-                algorithm,
-                family,
-                bytes,
-                dtype,
-                reduction,
-                sizing,
-                matrix: None,
-                phase: "update",
-                microbatch: None,
-                layer_id: None,
-                compute_ns: 0,
-            }))?;
+            self.update_collective(op, grad, Some(reduction), Exact)?;
+        }
+        self.update_collective(
+            ("grad_norm_sum", AR, World, 4),
+            "fp32",
+            Some("sum"),
+            Control,
+        )?;
+
+        // Each optimizer child synchronously gathers every bucket on its shared
+        // model chunk after updating its own weights (Megatron 4753ce86).
+        let children = if expert_ag > 0 { 2 } else { 1 };
+        for _ in 0..children {
             (self.emit)(Event::Delay(1))?;
-            if label == "grad_norm_sum" {
-                // One tick for the successful local optimizer update.
-                (self.emit)(Event::Delay(1))?;
-            }
+            self.update_collective(("dense_param_ag", AG, Dp, dense_ag), "bf16", None, Exact)?;
+            self.update_collective(
+                ("expert_param_ag", AG, ExpertDp, expert_ag),
+                "bf16",
+                None,
+                Exact,
+            )?;
+        }
+        for (op, dtype, reduction) in [
+            (("update_success", AR, Tp, 4), "int32", "min"),
+            (("grad_norm_report", AR, Tp, 4), "fp32", "max"),
+            (("loss_report", AR, Dp, 8), "fp32", "sum"),
+        ] {
+            self.update_collective(op, dtype, Some(reduction), Control)?;
         }
         Ok(())
     }

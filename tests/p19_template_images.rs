@@ -193,7 +193,7 @@ impl Reference {
 
 // Append the steady update on a single serial stream. Each update collective is a forward-shaped
 // control record with zero model compute, the oracle's 100 ns post-collective delay and 1 ns issue.
-// The local successful optimizer update uses one compute tick before the first parameter gather.
+// Each optimizer child uses one local update tick before it gathers the shared model chunk.
 fn expected(trace: &Trace, oracle: &PreparedScenario, config: &str) -> Workload {
     let table: toml::Table = toml::from_str(config).unwrap();
     let t = &table["workload"]["template"];
