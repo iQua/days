@@ -72,6 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.99.0  # pinned: every P18 gate ran at 1.99.0; stable 1.100.x adds clippy lints in untouched legacy code (P18 decision 285)
+        with:
+          components: rustfmt, clippy  # a pinned toolchain installs the minimal profile; @stable had them preinstalled on the runner
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
