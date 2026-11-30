@@ -34,5 +34,8 @@ fn named_distributed_optimizer_matches_the_default_image() {
 #[test]
 fn unsupported_gradient_profile_names_the_supported_value() {
     let error = compile_profile(Some("fsdp2")).unwrap_err().to_string();
-    assert!(error.contains("fsdp2") && error.contains(PROFILE), "{error}");
+    assert!(
+        error.contains("fsdp2") && error.contains(PROFILE),
+        "{error}"
+    );
 }
