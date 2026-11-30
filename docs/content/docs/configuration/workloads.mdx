@@ -7,6 +7,8 @@ description: Lower an AICB/SimAI training trace onto the Spectrum-X fabric with 
 
 AICB (Alibaba's AI communication benchmark) writes one trace per training configuration: a header with the parallelism (`TP`, `EP`, `PP`, `ga`, `all_gpus`) and one record per model layer with its forward, input-gradient and weight-gradient compute times, collective types and sizes. SimAI runs such a trace on a topology file and a `SimAI.conf`. Days AGO's adapter (`src/workload/aicb/`) reads the same three inputs: it parses the trace, forms SimAI's communicator groups, plans each rank's schedule as SimAI's workload loop runs it, derives every switch, link and transport parameter from `SimAI.conf`, and lowers the result through the workload IR (`src/scenario/workload.rs`) into the same stage groups a TOML `[[collective]]` or `[[compute]]` lowers to. Every backend runs the lowered image; see [Collectives](/docs/configuration/collectives) and [Spectrum-X](/docs/configuration/topology#spectrum-x).
 
+To generate a training step from model dimensions and parallelism settings, see [Native training workloads](/docs/configuration/workload-templates).
+
 ## A scenario
 
 `tests/fixtures/aicb/b4-simai.toml` runs SimAI's dense GPT-13B baseline (128 A100 GPUs, TP8, gradient accumulation 1) under the SimAI fidelity:
