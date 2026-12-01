@@ -159,10 +159,10 @@ nvlink_delay_ns = 25
 fn window_is_simai_max_bdp() {
     // MEASURED: SimAI prints `maxRtt=5800 maxBdp=72500` on the 128g file (P16 N1 runs).
     let small = ServerLocality::new(RailTopology::new(&shape_128g()).unwrap().profile());
-    assert_eq!(small.max_bdp_bytes(9_000), 72_500);
+    assert_eq!(small.max_bdp_bytes(9_000), Some(72_500));
     // DERIVED (simai-semantics-facts §7 item 2): 4,720 ns at 400 Gb/s.
     let large = ServerLocality::new(RailTopology::new(&shape_1024g()).unwrap().profile());
-    assert_eq!(large.max_bdp_bytes(9_000), 236_000);
+    assert_eq!(large.max_bdp_bytes(9_000), Some(236_000));
 }
 
 #[test]

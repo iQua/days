@@ -268,14 +268,7 @@ pub struct PreparedScenario {
 
 /// Whether a scenario declares `[workload.aicb]`.
 pub fn is_aicb_scenario(text: &str) -> bool {
-    #[derive(Deserialize)]
-    struct Probe {
-        workload: Option<toml::Table>,
-    }
-    toml::from_str::<Probe>(text)
-        .ok()
-        .and_then(|probe| probe.workload)
-        .is_some_and(|workload| workload.contains_key("aicb"))
+    crate::workload::workload_table(text).is_some_and(|table| table.contains_key("aicb"))
 }
 
 fn invalid(message: impl Into<String>) -> AicbError {
@@ -397,7 +390,10 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
     let conf = parse_simai_conf(&conf_text)?;
     let shape = RailShape::from(&spectrum_x);
     let mtu = conf.mtu_bytes()?;
-    let fabric = derive_fabric(&conf, &shape, locality.max_bdp_bytes(mtu))?;
+    let max_bdp_bytes = locality
+        .max_bdp_bytes(mtu)
+        .ok_or_else(|| invalid("the rail fabric: maximum BDP does not fit in u64 bytes"))?;
+    let fabric = derive_fabric(&conf, &shape, max_bdp_bytes)?;
 
     let trace = parse_trace(&trace_text).map_err(|error| prefixed(error, "the AICB trace"))?;
     if u64::from(trace.header.all_gpus) != spectrum_x.gpus {
@@ -427,11 +423,7 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
     };
     let plan = plan_schedule(&trace, &groups, &options, &bounds)
         .map_err(|error| prefixed(error, "the AICB trace"))?;
-    let transport = Transport {
-        flow_type: "RoCE".to_owned(),
-        priority: fabric.data_priority,
-        traffic: transport_traffic(&fabric),
-    };
+    let transport = simai_transport(&fabric);
     let workload = lower_plan(
         &plan,
         &groups,
@@ -541,6 +533,15 @@ fn decimal(value: u64, digits: u32) -> String {
     format!("{whole}.{}", fraction.trim_end_matches('0'))
 }
 
+/// The rail adapter's RoCE transport.
+pub(in crate::workload) fn simai_transport(fabric: &SimaiFabric) -> Transport {
+    Transport {
+        flow_type: "RoCE".to_owned(),
+        priority: fabric.data_priority,
+        traffic: transport_traffic(fabric),
+    }
+}
+
 /// The RoCE transport's `[collective.traffic]` body (H1's transport template).
 fn transport_traffic(fabric: &SimaiFabric) -> String {
     let dcqcn = &fabric.dcqcn;
@@ -592,7 +593,7 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
 }
 
 /// The derived `[routing]`, `[switch]` and `[link]` tables (H2's §4 rows).
-fn fabric_tables(fabric: &SimaiFabric) -> String {
+pub(in crate::workload) fn fabric_tables(fabric: &SimaiFabric) -> String {
     let class = |value: u64| {
         let mut row = [0_u64; 8];
         row[usize::from(fabric.data_priority)] = value;

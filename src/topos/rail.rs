@@ -421,34 +421,36 @@ impl ServerLocality {
     /// SimAI's window `maxBdp` (`HAS_WIN 1`, `GLOBAL_T 1`): the largest bandwidth-delay product
     /// over host pairs, `rtt · min_bw / 1e9 / 8` with `rtt = 2·Σ delay + Σ mtu·8·1e9 / bw` in
     /// SimAI's own integer steps. NVLink pairs are included, as SimAI includes them.
-    pub fn max_bdp_bytes(&self, mtu: u64) -> u64 {
+    /// Returns `None` for a zero hop rate or a window outside the `u64` byte range.
+    pub fn max_bdp_bytes(&self, mtu: u64) -> Option<u64> {
         let profile = self.profile;
+        let scale = NANOS_PER_SECOND * 8;
         // SimAI's per-hop transmission delay: `packet_payload_size * 1e9 * 8 / bw`, truncated.
-        let tx = |bw: u64| u128::from(mtu) * NANOS_PER_SECOND * 8 / u128::from(bw);
+        let tx = |bw: u64| (u128::from(mtu) * scale).checked_div(u128::from(bw));
         let bdp = |hops: &[(u64, u64)]| {
             let delay: u128 = hops.iter().map(|(_, delay)| u128::from(*delay)).sum();
-            let tx_delay: u128 = hops.iter().map(|(bw, _)| tx(*bw)).sum();
-            let bw = hops
+            let tx_delay = hops
                 .iter()
-                .map(|(bw, _)| *bw)
-                .min()
-                .expect("a path has a hop");
-            (2 * delay + tx_delay) * u128::from(bw) / NANOS_PER_SECOND / 8
+                .try_fold(0_u128, |sum, (bw, _)| Some(sum + tx(*bw)?))?;
+            let bw = hops.iter().map(|(bw, _)| *bw).min()?;
+            // A product beyond u128 still exceeds u64 after division by scale.
+            let bytes = (2 * delay + tx_delay).checked_mul(u128::from(bw))? / scale;
+            u64::try_from(bytes).ok()
         };
         let nic = (profile.nic_rate_bps, profile.link_delay_ns);
         let up = (profile.uplink_rate_bps, profile.link_delay_ns);
         let nvlink = (profile.nvlink_rate_bps, profile.nvlink_delay_ns);
-        let mut best = bdp(&[nvlink, nvlink]);
-        let segment = profile.segment_gpus();
+        let mut best = bdp(&[nvlink, nvlink])?;
+        let segment = u64::from(profile.gpus_per_server) * u64::from(profile.nics_per_asw);
         // Same ASW: two GPUs of one rail in one segment (servers differ).
-        if profile.gpus.min(segment) > profile.gpus_per_server {
-            best = best.max(bdp(&[nic, nic]));
+        if u64::from(profile.gpus).min(segment) > u64::from(profile.gpus_per_server) {
+            best = best.max(bdp(&[nic, nic])?);
         }
         // Different ASWs: through a PSW.
         if profile.asws > 1 {
-            best = best.max(bdp(&[nic, up, up, nic]));
+            best = best.max(bdp(&[nic, up, up, nic])?);
         }
-        u64::try_from(best).expect("a fabric's BDP fits u64")
+        Some(best)
     }
 }
 

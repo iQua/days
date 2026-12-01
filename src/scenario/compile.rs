@@ -79,7 +79,7 @@ macro_rules! scenario_root {
         #[derive(Debug, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SourceConfig {
-            /// Workload adapters are resolved only when their table is present.
+            /// Resolve workload adapters only when their table is present.
             workload: Option<serde::de::IgnoredAny>,
             seed: Option<u64>,
             duration: Option<ExactDecimal>,
@@ -1122,8 +1122,8 @@ pub fn compile_config_validated(
     let path = path.as_ref();
     let content = read_scenario(path)?;
     match compile_text(&content, route_workers, None, backend) {
-        Err(CompileError::Parse(_)) if crate::workload::aicb::is_aicb_scenario(&content) => {
-            compile_aicb(path, &content, route_workers, backend)
+        Err(error @ CompileError::Parse(_)) => {
+            compile_adapter(path, &content, route_workers, backend, error)
         }
         other => other.map(|image| (image, None)),
     }
@@ -1147,14 +1147,46 @@ fn compile_scenario(
 ) -> Result<ValidatedImage, CompileError> {
     let content = read_scenario(path)?;
     match compile_text(&content, route_workers, workload, backend) {
-        // An AICB scenario has no `[switch]` of its own, so it does not parse as an ordinary one.
-        Err(CompileError::Parse(_))
-            if workload.is_none() && crate::workload::aicb::is_aicb_scenario(&content) =>
-        {
-            compile_aicb(path, &content, route_workers, backend).map(|(image, _)| image)
+        // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
+        Err(error @ CompileError::Parse(_)) if workload.is_none() => {
+            compile_adapter(path, &content, route_workers, backend, error).map(|(image, _)| image)
         }
         other => other,
     }
+}
+
+#[cold]
+fn compile_adapter(
+    path: &Path,
+    content: &str,
+    route_workers: RouteWorkers,
+    backend: Backend,
+    parse_error: CompileError,
+) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
+    use crate::workload::{self, Adapter};
+
+    match workload::adapter(content) {
+        Some(Adapter::Aicb) => compile_aicb(path, content, route_workers, backend),
+        Some(Adapter::Chakra) => {
+            let prepared = workload::chakra::prepare(path, content)
+                .map_err(|error| CompileError::Invalid(format!("Chakra scenario: {error}")))?;
+            let image = compile_text(
+                &prepared.text,
+                route_workers,
+                Some(&prepared.workload),
+                backend,
+            )?;
+            Ok((image, None))
+        }
+        Some(Adapter::Conflicting) => Err(conflicting_adapters()),
+        Some(Adapter::Template) | None => Err(parse_error),
+    }
+}
+
+fn conflicting_adapters() -> CompileError {
+    CompileError::Unsupported(
+        "a scenario must choose one of `[workload.aicb]`, `[workload.chakra]`, and `[workload.template]`".to_owned(),
+    )
 }
 
 /// Lowers an AICB scenario: the adapter reads the trace and `SimAI.conf` it names and returns the
@@ -1188,18 +1220,31 @@ fn compile_text(
         toml::from_str(content).map_err(|error| parse_error(content, error))?;
     let native;
     let workload = if source.workload.is_some() {
+        use crate::workload::Adapter;
+
         if workload.is_some() {
             return Err(CompileError::Invalid(
                 "the scenario already declares a workload".into(),
             ));
         }
-        if crate::workload::aicb::is_aicb_scenario(content) {
-            return Err(CompileError::Unsupported(
-                "a `[workload.aicb]` scenario takes its `[switch]`, `[link]` and `[routing]` tables from SimAI.conf; remove them".into(),
-            ));
+        match crate::workload::adapter(content) {
+            Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
+            Some(adapter @ (Adapter::Chakra | Adapter::Aicb)) => {
+                let name = if matches!(adapter, Adapter::Chakra) {
+                    "chakra"
+                } else {
+                    "aicb"
+                };
+                return Err(CompileError::Unsupported(format!(
+                    "a `[workload.{name}]` scenario takes its `[switch]`, `[link]` and `[routing]` tables from SimAI.conf; remove them"
+                )));
+            }
+            Some(Adapter::Template) | None => {
+                native =
+                    crate::workload::template::prepare(content).map_err(CompileError::Invalid)?;
+                Some(&native)
+            }
         }
-        native = crate::workload::template::prepare(content).map_err(CompileError::Invalid)?;
-        Some(&native)
     } else {
         workload
     };
