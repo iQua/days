@@ -68,3 +68,31 @@ fn selecting_more_experts_than_exist_is_impossible() {
     };
     assert!(matrix.bytes(4).is_none());
 }
+
+#[test]
+fn one_token_selects_each_expert_at_most_once() {
+    // With one expert per rank, each remote byte names one choice. The
+    // diagonal is omitted on the wire, so at most one choice can be missing.
+    for skew in [RoutingSkew::Uniform, RoutingSkew::Zipf1] {
+        for topk in 1..=8 {
+            for seed in 0..16 {
+                let params = SeededAllToAll {
+                    seed,
+                    matrix: 0,
+                    group: 0,
+                    transpose: false,
+                    experts: 8,
+                    topk,
+                    tokens: 1,
+                    bytes_per_copy: 1,
+                    skew,
+                };
+                for row in params.bytes(8).unwrap().as_chunks::<8>().0 {
+                    let remote = row.iter().sum::<u64>();
+                    assert!(row.iter().all(|&copies| copies <= 1), "{params:?}: {row:?}");
+                    assert!(remote == topk || remote + 1 == topk, "{params:?}: {row:?}");
+                }
+            }
+        }
+    }
+}
