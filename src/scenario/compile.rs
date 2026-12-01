@@ -5676,6 +5676,7 @@ fn canonical_flows(
         next_collective_id = next_collective_id
             .checked_add(1)
             .ok_or_else(|| CompileError::Invalid("collective identity exceeds u64".to_owned()))?;
+        let first_stage = flows.len();
         expand_collective(
             &mut flows,
             &plan,
@@ -5684,17 +5685,18 @@ fn canonical_flows(
             duplicate_ordinal,
             collective_id,
         )?;
-        // The image names the matrix of every seeded collective that has stages (ids ascend).
-        if let Some(&matrix) = semantic.seeded() {
-            if collective_has_stages(semantic) {
-                seeded.push(days_executor::SeededCollective {
-                    collective_id,
-                    matrix,
-                });
-            }
+        // A seeded group can route every copy to its source. Only operations
+        // with transport stages appear in the image's matrix and stream tables.
+        if flows.len() == first_stage {
+            continue;
         }
-        let stream = semantic.name.as_ref().and_then(|name| streams.get(name));
-        if let Some(&stream) = stream.filter(|_| collective_has_stages(semantic)) {
+        if let Some(&matrix) = semantic.seeded() {
+            seeded.push(days_executor::SeededCollective {
+                collective_id,
+                matrix,
+            });
+        }
+        if let Some(&stream) = semantic.name.as_ref().and_then(|name| streams.get(name)) {
             stage_streams.push(days_executor::StageStream {
                 operation: days_executor::StageOperation::Collective(collective_id),
                 stream,
@@ -5774,11 +5776,6 @@ fn ring_phases(algorithm: CollectiveAlgorithm) -> &'static [CollectivePhase] {
     }
 }
 
-/// Whether a collective expands to any stage.
-fn collective_has_stages(semantic: &CollectiveKey) -> bool {
-    semantic.flow_count > 1
-}
-
 /// How many stages [`expand_collective`] pushes for `semantic`, computed without expanding it, so
 /// the flow table can be reserved at its exact length: a ring's phases × channels × n × (n - 1),
 /// an all-to-all's ordered pairs with bytes, a send/recv's one message.
@@ -5786,7 +5783,7 @@ fn collective_stage_count(semantic: &CollectiveKey, layout: &CollectiveLayout) -
     let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
-    if !collective_has_stages(semantic) || total_bytes == 0 {
+    if semantic.flow_count <= 1 || total_bytes == 0 {
         return 0;
     }
     let n = semantic.flow_count;
@@ -6196,7 +6193,7 @@ fn expand_collective(
     let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
-    if !collective_has_stages(semantic) || total_bytes == 0 {
+    if semantic.flow_count <= 1 || total_bytes == 0 {
         return Ok(());
     }
     let layout = plan.layout(collective);
@@ -6464,7 +6461,7 @@ fn resolve_stage_groups<'a>(
                     &predecessor.hosts
                 }
                 Some(StageGroup::Collective(collective)) => {
-                    if !collective_has_stages(collective) {
+                    if collective.flow_count <= 1 {
                         return Err(CompileError::Invalid(format!(
                             "{kind} `{label}` depends on collective `{after}`, which has no stages"
                         )));

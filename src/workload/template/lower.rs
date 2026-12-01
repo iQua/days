@@ -270,10 +270,10 @@ impl Emitter {
             }
             _ => None,
         };
-        // Seeded probability pairs carry whole routed copies even when their
+        // Seeded pairs carry whole routed copies even when their
         // nominal equal split is fractional or smaller than a byte.
         let exact = matches!(step.sizing, Sizing::Exact);
-        if message == 0 && routed_tp.is_none() && !(exact && matrix.is_some()) {
+        if message == 0 && routed_tp.is_none() && matrix.is_none() {
             if exact {
                 return Err(format!(
                     "{}: exact {}-byte collective over {} ranks and {channels} channels floors to zero bytes per message",
