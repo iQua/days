@@ -569,10 +569,20 @@ fn check_image(fixture_name: &str, template: String) {
 fn reduced_moe_matches_the_complete_fixture_derived_image() {
     check_image("reduced-moe-simai.toml", fixture::moe_template("reduced"));
 }
+fn check_seeded_image(name: &str, case: &str) {
+    let text = fixture::moe_template(case).replace("[workload.template]", "[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }");
+    check_image(name, text);
+}
+
 #[test]
 fn reduced_seeded_probabilities_match_the_complete_fixture_derived_image() {
-    let text = fixture::moe_template("reduced").replace("[workload.template]", "[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }");
-    check_image("reduced-moe-imbalanced.toml", text);
+    check_seeded_image("reduced-moe-imbalanced.toml", "reduced");
+}
+
+#[test]
+#[ignore = "large image: run the full two-microbatch seeded reference in release, alone"]
+fn smoke_seeded_expert_delays_match_the_complete_fixture_derived_image() {
+    check_seeded_image("smoke-imbalanced.toml", "smoke");
 }
 #[test]
 #[ignore = "large image: run in release, alone"]
