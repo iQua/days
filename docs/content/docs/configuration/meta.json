@@ -1,11 +1,12 @@
 {
   "title": "Configuration Settings",
-  "pages": ["overview", "topology", "switches", "flows", "collectives", "workloads", "l2"],
+  "pages": ["overview", "topology", "switches", "flows", "collectives", "workloads", "workload-templates", "l2"],
   "overview": "Overview",
   "topology": "Topology",
   "switches": "Switches & Queues",
   "flows": "Flows",
   "collectives": "Collectives",
   "workloads": "Workloads",
+  "workload-templates": "Native training workloads",
   "l2": "Link Layer (L2 / PFC)"
 }

@@ -19,7 +19,8 @@
 //! - every collective carries its record column's (or transfer's) position in the realized start
 //!   order as its `issue_ordinal` (ruling A7/C2), so SimAI's ECMP ports follow issue order.
 
-use std::collections::BTreeMap;
+use crate::workload::expert_tp::{ExpertDelays, predecessors};
+use std::{collections::BTreeMap, ops::Range};
 
 use crate::scenario::collective_shapes::{RoutingSkew, SeededAllToAll, simai_ring_channels};
 use crate::scenario::workload::{
@@ -56,6 +57,7 @@ pub fn lower_plan(
     }
     let stage_ranks = groups.stage_ranks();
     let mut builder = Builder {
+        experts: ExpertDelays::default(),
         workload: Workload {
             groups: Vec::new(),
             transports: vec![transport],
@@ -80,7 +82,7 @@ pub fn lower_plan(
         let mut segments = chain.segments.iter();
         for item in &chain.items {
             let end = match *item {
-                ChainItem::Collective(op) if !plan.ops[op].single_server() => {
+                ChainItem::Collective(op) if !plan.ops[op].fuses_into_segment() => {
                     SegmentEnd::Collective(op)
                 }
                 ChainItem::Fork(op) => SegmentEnd::Fork(op),
@@ -97,30 +99,10 @@ pub fn lower_plan(
                     segment.end
                 )));
             }
-            let local_shapes = segment.single_server_ops.iter().map(|&single| {
-                let collective = &plan.ops[single];
-                (
-                    collective.steps,
-                    collective.message_bytes,
-                    collective.channels,
-                )
-            });
-            let duration = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu_bytes)
-                .map_err(|error| match error {
-                DelayOverflow::LocalCollective => {
-                    AicbError::new("a single-server collective's delay overflows")
-                }
-                DelayOverflow::Segment => AicbError::new("a fused segment's delay overflows"),
-            })?;
-            let compute = builder.push_hosts(
-                &ranks,
-                std::mem::take(&mut previous),
-                0,
-                OperationKind::Compute {
-                    duration_ns: duration,
-                },
-            );
+            let compute =
+                builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?;
             match end {
+                SegmentEnd::Terminal => unreachable!("a terminal segment has no network boundary"),
                 SegmentEnd::Collective(op) => {
                     let collective = &plan.ops[op];
                     let ordinal = ordinals[&op];
@@ -129,31 +111,43 @@ pub fn lower_plan(
                         previous.push(builder.push_instance(
                             collective.group,
                             instance,
-                            vec![compute],
+                            predecessors(
+                                &compute,
+                                ranks[0],
+                                builder.groups.family(collective.group).group(instance),
+                            ),
                             0,
                             kind,
                         ));
                     }
                 }
                 SegmentEnd::Fork(op) => {
-                    forks.insert((op, stage), compute);
-                    previous.push(compute);
+                    forks.insert((op, stage), compute.start);
+                    previous.extend(compute);
                 }
                 SegmentEnd::Send(transfer) => {
                     let operations =
                         builder.transfer(&mut transfers, transfer, &transfer_ordinals, plan)?;
                     for &operation in &operations {
-                        builder.workload.operations[operation].after = vec![compute];
+                        let group = builder.workload.operations[operation].group;
+                        builder.workload.operations[operation].after =
+                            predecessors(&compute, ranks[0], &builder.workload.groups[group][..1]);
                     }
                     previous.extend(operations);
                 }
                 SegmentEnd::Receive(transfer) => {
                     let operations =
                         builder.transfer(&mut transfers, transfer, &transfer_ordinals, plan)?;
-                    previous.push(compute);
+                    previous.extend(compute);
                     previous.extend(operations);
                 }
             }
+        }
+        if let Some(segment) = segments.next() {
+            if segment.end != SegmentEnd::Terminal {
+                return Err(AicbError::new("unexpected trailing segment"));
+            }
+            builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?;
         }
     }
     // The data queue, in R9's start order.
@@ -168,7 +162,16 @@ pub fn lower_plan(
             let fork = *forks
                 .get(&(op, stage))
                 .ok_or_else(|| AicbError::new("a data collective has no fork in its stage"))?;
-            let mut after = vec![fork];
+            let mut after =
+                if builder.workload.groups[builder.workload.operations[fork].group].len() == 1 {
+                    family
+                        .group(instance)
+                        .iter()
+                        .map(|&rank| fork + (rank - stage * stage_ranks) as usize)
+                        .collect()
+                } else {
+                    vec![fork]
+                };
             if let Some((previous_kind, previous_operations)) = &previous_data {
                 // The previous data collective's instances that share a host with this one.
                 let previous_family = groups.family(*previous_kind);
@@ -197,6 +200,7 @@ pub fn lower_plan(
 }
 
 struct Builder<'a> {
+    experts: ExpertDelays,
     workload: Workload,
     group_index: BTreeMap<Vec<u64>, usize>,
     groups: &'a Groups,
@@ -204,6 +208,67 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn segment(
+        &mut self,
+        plan: &Plan,
+        segment: &super::Segment,
+        ranks: &[u64],
+        previous: &mut Vec<usize>,
+        locality: &ServerLocality,
+        mtu: u64,
+    ) -> Result<Range<usize>, AicbError> {
+        let hosts = ranks[0] as usize..(ranks[ranks.len() - 1] as usize + 1);
+        let local_shapes = segment.single_server_ops.iter().filter_map(|&id| {
+            let op = &plan.ops[id];
+            if op.group == GroupKind::Tp && op.matrix.is_some() {
+                return None;
+            }
+            Some((op.steps, op.message_bytes, op.channels))
+        });
+        let duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
+            .map_err(|err| match err {
+                DelayOverflow::LocalCollective => {
+                    AicbError::new("a single-server collective's delay overflows")
+                }
+                DelayOverflow::Segment => AicbError::new("a fused segment's delay overflows"),
+            })?;
+        if let ExpertRouting::Imbalanced(p) = self.routing {
+            for &id in &segment.single_server_ops {
+                let op = &plan.ops[id];
+                if let (GroupKind::Tp, Some(m)) = (op.group, op.matrix) {
+                    self.experts
+                        .charge(
+                            (p, u64::from(m.matrix)),
+                            self.groups.ep.groups(),
+                            hosts.clone(),
+                            (m.bytes_per_copy, op.steps, op.channels),
+                            locality,
+                            mtu,
+                        )
+                        .map_err(AicbError::new)?;
+                }
+            }
+            if self.experts.pending() {
+                return self
+                    .experts
+                    .push_segment(
+                        &mut self.workload,
+                        hosts,
+                        &std::mem::take(previous),
+                        duration_ns,
+                    )
+                    .map_err(AicbError::new);
+            }
+        }
+        let id = self.push_hosts(
+            ranks,
+            std::mem::take(previous),
+            0,
+            OperationKind::Compute { duration_ns },
+        );
+        Ok(id..id + 1)
+    }
+
     fn group(&mut self, hosts: Vec<u64>) -> usize {
         let workload = &mut self.workload;
         *self.group_index.entry(hosts).or_insert_with_key(|hosts| {
@@ -310,53 +375,91 @@ impl Builder<'_> {
             .iter()
             .map(|&rank| u64::from(rank))
             .collect::<Vec<_>>();
-        let (algorithm, channels, seeded) = match collective.algorithm {
-            Algorithm::AllToAll => {
-                let seeded = match (self.routing, collective.matrix) {
-                    (ExpertRouting::Imbalanced(params), Some(matrix)) => Some(SeededAllToAll {
-                        seed: params.seed,
-                        matrix: u64::from(matrix.matrix),
-                        group: instance as u64,
-                        transpose: matrix.transpose,
-                        experts: u64::from(params.experts),
-                        topk: u64::from(params.topk),
-                        tokens: params.tokens_per_rank,
-                        bytes_per_copy: matrix.bytes_per_copy,
-                        skew: if params.zipf == 0 {
-                            RoutingSkew::Uniform
-                        } else {
-                            RoutingSkew::Zipf1
-                        },
-                    }),
-                    _ => None,
-                };
-                (IrAlgorithm::AllToAll, None, seeded)
-            }
-            ring => {
-                let gpus_per_server = u64::from(self.groups.gpus_per_server);
-                let channels = simai_ring_channels(&hosts, |rank| rank / gpus_per_server)
-                    .ok_or_else(|| {
-                        AicbError::new(format!(
-                            "{:?} group {instance} is not SimAI-regular",
-                            collective.group
-                        ))
-                    })?;
-                let algorithm = match ring {
-                    Algorithm::AllGather => IrAlgorithm::AllGather,
-                    Algorithm::ReduceScatter => IrAlgorithm::ReduceScatter,
-                    _ => IrAlgorithm::AllReduce,
-                };
-                (algorithm, Some(channels), None)
-            }
+        let algorithm = match collective.algorithm {
+            Algorithm::AllGather => IrAlgorithm::AllGather,
+            Algorithm::AllReduce => IrAlgorithm::AllReduce,
+            Algorithm::ReduceScatter => IrAlgorithm::ReduceScatter,
+            Algorithm::AllToAll => IrAlgorithm::AllToAll,
         };
-        Ok(OperationKind::Collective(Collective {
+        let seeded = match (self.routing, collective.matrix) {
+            (ExpertRouting::Imbalanced(params), Some(m)) => {
+                Some(params.matrix(u64::from(m.matrix), instance, m.transpose, m.bytes_per_copy))
+            }
+            _ => None,
+        };
+        WireCollective {
             algorithm,
             bytes: collective.total_bytes,
+            single_ring: false,
+            seeded,
+        }
+        .operation(&hosts, self.groups.gpus_per_server, issue_ordinal)
+        .ok_or_else(|| {
+            AicbError::new(format!(
+                "{:?} group {instance} is not SimAI-regular",
+                collective.group
+            ))
+        })
+    }
+}
+
+impl super::ImbalanceParams {
+    pub(in crate::workload) fn matrix(
+        self,
+        matrix: u64,
+        instance: usize,
+        transpose: bool,
+        bytes_per_copy: u64,
+    ) -> SeededAllToAll {
+        SeededAllToAll {
+            seed: self.seed,
+            matrix,
+            group: instance as u64,
+            transpose,
+            experts: u64::from(self.experts),
+            topk: u64::from(self.topk),
+            tokens: self.tokens_per_rank,
+            bytes_per_copy,
+            skew: if self.zipf == 0 {
+                RoutingSkew::Uniform
+            } else {
+                RoutingSkew::Zipf1
+            },
+        }
+    }
+}
+
+/// Materialize an issued collective. The ordinary channel rings and a mesh's
+/// seeded token matrix have the same IR representation for both workload inputs.
+pub(in crate::workload) struct WireCollective {
+    pub algorithm: IrAlgorithm,
+    pub bytes: u64,
+    pub single_ring: bool,
+    pub seeded: Option<SeededAllToAll>,
+}
+
+impl WireCollective {
+    pub(in crate::workload) fn operation(
+        self,
+        hosts: &[u64],
+        gpus_per_server: u32,
+        ordinal: u64,
+    ) -> Option<OperationKind> {
+        let channels = if self.algorithm == IrAlgorithm::AllToAll || self.single_ring {
+            None
+        } else {
+            Some(simai_ring_channels(hosts, |rank| {
+                rank / u64::from(gpus_per_server)
+            })?)
+        };
+        Some(OperationKind::Collective(Collective {
+            algorithm: self.algorithm,
+            bytes: self.bytes,
             transport: 0,
             channels,
-            uniform_floor: seeded.is_none(),
-            seeded,
-            issue_ordinal: Some(issue_ordinal),
+            uniform_floor: self.seeded.is_none(),
+            seeded: self.seeded,
+            issue_ordinal: Some(ordinal),
         }))
     }
 }

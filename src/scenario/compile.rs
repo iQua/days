@@ -79,7 +79,7 @@ macro_rules! scenario_root {
         #[derive(Debug, Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SourceConfig {
-            /// Workload adapters remove their configuration before ordinary lowering.
+            /// Resolve workload adapters only when their table is present.
             workload: Option<serde::de::IgnoredAny>,
             seed: Option<u64>,
             duration: Option<ExactDecimal>,
@@ -1179,13 +1179,13 @@ fn compile_adapter(
             Ok((image, None))
         }
         Some(Adapter::Conflicting) => Err(conflicting_adapters()),
-        None => Err(parse_error),
+        Some(Adapter::Template) | None => Err(parse_error),
     }
 }
 
 fn conflicting_adapters() -> CompileError {
     CompileError::Unsupported(
-        "a scenario must choose one of `[workload.aicb]` and `[workload.chakra]`".to_owned(),
+        "a scenario must choose one of `[workload.aicb]`, `[workload.chakra]`, and `[workload.template]`".to_owned(),
     )
 }
 
@@ -1218,19 +1218,36 @@ fn compile_text(
 
     let source: SourceConfig =
         toml::from_str(content).map_err(|error| parse_error(content, error))?;
-    if source.workload.is_some() {
-        use crate::workload::{self, Adapter};
+    let native;
+    let workload = if source.workload.is_some() {
+        use crate::workload::Adapter;
 
-        let adapter = match workload::adapter(content) {
-            Some(Adapter::Chakra) => "chakra",
+        if workload.is_some() {
+            return Err(CompileError::Invalid(
+                "the scenario already declares a workload".into(),
+            ));
+        }
+        match crate::workload::adapter(content) {
             Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
-            _ => "aicb",
-        };
-        return Err(CompileError::Unsupported(format!(
-            "a `[workload.{adapter}]` scenario takes its `[switch]`, `[link]` and `[routing]` tables \
-             from SimAI.conf; remove them"
-        )));
-    }
+            Some(adapter @ (Adapter::Chakra | Adapter::Aicb)) => {
+                let name = if matches!(adapter, Adapter::Chakra) {
+                    "chakra"
+                } else {
+                    "aicb"
+                };
+                return Err(CompileError::Unsupported(format!(
+                    "a `[workload.{name}]` scenario takes its `[switch]`, `[link]` and `[routing]` tables from SimAI.conf; remove them"
+                )));
+            }
+            Some(Adapter::Template) | None => {
+                native =
+                    crate::workload::template::prepare(content).map_err(CompileError::Invalid)?;
+                Some(&native)
+            }
+        }
+    } else {
+        workload
+    };
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
@@ -2238,18 +2255,6 @@ fn collective_key(
             "RingAllReduce byte size {total_bytes} must be at least flow_count {flow_count}"
         )));
     }
-    if total_bytes < flow_count || algorithm == CollectiveAlgorithm::SendRecv && total_bytes == 0 {
-        // EqualRemainderLast would leave an empty chunk, and a TCP flow or a RoCE queue pair must
-        // carry bytes.
-        let transport = if flow_kind == SourceFlowKind::Roce {
-            "RoCE"
-        } else {
-            "TCP"
-        };
-        return Err(CompileError::Invalid(format!(
-            "{transport} collective byte size {total_bytes} must be at least flow_count {flow_count}"
-        )));
-    }
     Ok(CollectiveKey {
         issue_ordinal: None,
         algorithm,
@@ -2279,6 +2284,17 @@ fn shape_collective(
     let Termination::Bytes(total_bytes) = key.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
+    // Sparse seeded matrices omit empty pairs. Only their matrix determines pair sizes.
+    if total_bytes < n && !(algorithm == CollectiveAlgorithm::AllToAll && seeded.is_some()) {
+        let transport = if matches!(key.traffic.kind, TrafficKind::Roce(_)) {
+            "RoCE"
+        } else {
+            "TCP"
+        };
+        return Err(CompileError::Invalid(format!(
+            "{transport} collective byte size {total_bytes} must be at least flow_count {n}"
+        )));
+    }
     key.chunk = match chunk {
         None => match algorithm {
             CollectiveAlgorithm::AllToAll => CollectiveChunkPolicy::UniformFloor,
@@ -2352,6 +2368,12 @@ fn shape_collective(
             return Err(CompileError::Invalid(format!(
                 "all-to-all experts {} must be a positive multiple of the {n} ranks",
                 seeded.experts
+            )));
+        }
+        if seeded.topk > seeded.experts {
+            return Err(CompileError::Invalid(format!(
+                "all-to-all topk {} exceeds the {} distinct experts",
+                seeded.topk, seeded.experts
             )));
         }
         if seeded.routed_bytes_per_source() != Some(total_bytes) {
@@ -3388,6 +3410,25 @@ fn exact_i64_literal(literal: &str, label: &str) -> Result<i64, CompileError> {
     let signed = if negative { -magnitude } else { magnitude };
     i64::try_from(signed)
         .map_err(|_| CompileError::Invalid(format!("{label} `{literal}` exceeds i64")))
+}
+
+/// Validate the transport even if fusion turns every collective into local delay.
+pub(crate) fn workload_transport_mtu(
+    flow_type: &str,
+    priority: u8,
+    text: &str,
+) -> Result<u64, CompileError> {
+    let kind = validate_collective_transport(Some(flow_type))?;
+    if priority > 7 {
+        return Err(CompileError::Invalid(
+            "collective priority must be in IEEE 802.1Q range 0..=7".into(),
+        ));
+    }
+    let mut traffic: SourceTraffic = toml::from_str(text)?;
+    // As in workload_keys, the operation supplies the transfer size. The MTU is
+    // independent of that size, including for a transfer shorter than one packet.
+    traffic.size = Some(1);
+    Ok(validate_traffic(traffic, kind, priority, text, &mut Vec::new())?.packet_size_bytes)
 }
 
 fn constant_packet_size_bytes(
@@ -5635,6 +5676,7 @@ fn canonical_flows(
         next_collective_id = next_collective_id
             .checked_add(1)
             .ok_or_else(|| CompileError::Invalid("collective identity exceeds u64".to_owned()))?;
+        let first_stage = flows.len();
         expand_collective(
             &mut flows,
             &plan,
@@ -5643,17 +5685,18 @@ fn canonical_flows(
             duplicate_ordinal,
             collective_id,
         )?;
-        // The image names the matrix of every seeded collective that has stages (ids ascend).
-        if let Some(&matrix) = semantic.seeded() {
-            if collective_has_stages(semantic) {
-                seeded.push(days_executor::SeededCollective {
-                    collective_id,
-                    matrix,
-                });
-            }
+        // A seeded group can route every copy to its source. Only operations
+        // with transport stages appear in the image's matrix and stream tables.
+        if flows.len() == first_stage {
+            continue;
         }
-        let stream = semantic.name.as_ref().and_then(|name| streams.get(name));
-        if let Some(&stream) = stream.filter(|_| collective_has_stages(semantic)) {
+        if let Some(&matrix) = semantic.seeded() {
+            seeded.push(days_executor::SeededCollective {
+                collective_id,
+                matrix,
+            });
+        }
+        if let Some(&stream) = semantic.name.as_ref().and_then(|name| streams.get(name)) {
             stage_streams.push(days_executor::StageStream {
                 operation: days_executor::StageOperation::Collective(collective_id),
                 stream,
@@ -5733,11 +5776,6 @@ fn ring_phases(algorithm: CollectiveAlgorithm) -> &'static [CollectivePhase] {
     }
 }
 
-/// Whether a collective expands to any stage.
-fn collective_has_stages(semantic: &CollectiveKey) -> bool {
-    semantic.flow_count > 1
-}
-
 /// How many stages [`expand_collective`] pushes for `semantic`, computed without expanding it, so
 /// the flow table can be reserved at its exact length: a ring's phases × channels × n × (n - 1),
 /// an all-to-all's ordered pairs with bytes, a send/recv's one message.
@@ -5745,7 +5783,7 @@ fn collective_stage_count(semantic: &CollectiveKey, layout: &CollectiveLayout) -
     let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
-    if !collective_has_stages(semantic) || total_bytes == 0 {
+    if semantic.flow_count <= 1 || total_bytes == 0 {
         return 0;
     }
     let n = semantic.flow_count;
@@ -6155,7 +6193,7 @@ fn expand_collective(
     let Termination::Bytes(total_bytes) = semantic.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
-    if !collective_has_stages(semantic) || total_bytes == 0 {
+    if semantic.flow_count <= 1 || total_bytes == 0 {
         return Ok(());
     }
     let layout = plan.layout(collective);
@@ -6211,9 +6249,6 @@ fn expand_collective(
     match semantic.algorithm {
         CollectiveAlgorithm::AllToAll => {
             let size = usize::try_from(n).expect("the group size fits usize");
-            flows
-                .try_reserve(size * (size - 1))
-                .map_err(|error| CompileError::Invalid(format!("stage table: {error}")))?;
             for rank in 0..group_size {
                 let entry = entry_predecessors(
                     plan,
@@ -6423,7 +6458,7 @@ fn resolve_stage_groups<'a>(
                     &predecessor.hosts
                 }
                 Some(StageGroup::Collective(collective)) => {
-                    if !collective_has_stages(collective) {
+                    if collective.flow_count <= 1 {
                         return Err(CompileError::Invalid(format!(
                             "{kind} `{label}` depends on collective `{after}`, which has no stages"
                         )));

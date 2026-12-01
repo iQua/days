@@ -2,28 +2,36 @@
 
 pub mod aicb;
 pub mod chakra;
+mod expert_tp;
 mod fusion;
+pub mod template;
 
 pub(crate) enum Adapter {
     Aicb,
     Chakra,
+    Template,
     Conflicting,
 }
 
-/// Identify the adapter after the ordinary scenario parser refuses the file.
-pub(crate) fn adapter(text: &str) -> Option<Adapter> {
+fn workload_table(text: &str) -> Option<toml::Table> {
     #[derive(serde::Deserialize)]
     struct Probe {
         workload: Option<toml::Table>,
     }
-    let workload = toml::from_str::<Probe>(text).ok()?.workload?;
+    toml::from_str::<Probe>(text).ok()?.workload
+}
+
+pub(crate) fn adapter(text: &str) -> Option<Adapter> {
+    let workload = workload_table(text)?;
     match (
         workload.contains_key("aicb"),
         workload.contains_key("chakra"),
+        workload.contains_key("template"),
     ) {
-        (true, false) => Some(Adapter::Aicb),
-        (false, true) => Some(Adapter::Chakra),
-        (true, true) => Some(Adapter::Conflicting),
-        (false, false) => None,
+        (true, false, false) => Some(Adapter::Aicb),
+        (false, true, false) => Some(Adapter::Chakra),
+        (false, false, true) => Some(Adapter::Template),
+        (false, false, false) => None,
+        _ => Some(Adapter::Conflicting),
     }
 }

@@ -268,12 +268,7 @@ pub struct PreparedScenario {
 
 /// Whether a scenario declares `[workload.aicb]`.
 pub fn is_aicb_scenario(text: &str) -> bool {
-    use crate::workload::Adapter;
-
-    matches!(
-        crate::workload::adapter(text),
-        Some(Adapter::Aicb | Adapter::Conflicting)
-    )
+    crate::workload::workload_table(text).is_some_and(|table| table.contains_key("aicb"))
 }
 
 fn invalid(message: impl Into<String>) -> AicbError {

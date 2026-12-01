@@ -7,6 +7,8 @@ description: Lower AICB and Chakra training workloads onto Spectrum-X with netwo
 
 AICB (Alibaba's AI communication benchmark) writes one trace per training configuration: a header with the parallelism (`TP`, `EP`, `PP`, `ga`, `all_gpus`) and one record per model layer with its forward, input-gradient and weight-gradient compute times, collective types and sizes. SimAI runs such a trace on a topology file and a `SimAI.conf`. Days AGO's adapter (`src/workload/aicb/`) reads the same three inputs: it parses the trace, forms SimAI's communicator groups, plans each rank's schedule as SimAI's workload loop runs it, derives every switch, link and transport parameter from `SimAI.conf`, and lowers the result through the workload IR (`src/scenario/workload.rs`) into the same stage groups a TOML `[[collective]]` or `[[compute]]` lowers to. Every backend runs the lowered image; see [Collectives](/docs/configuration/collectives) and [Spectrum-X](/docs/configuration/topology#spectrum-x).
 
+To generate a training step from model dimensions and parallelism settings, see [Native training workloads](/docs/configuration/workload-templates).
+
 ## A scenario
 
 `tests/fixtures/aicb/b4-simai.toml` runs SimAI's dense GPT-13B baseline (128 A100 GPUs, TP8, gradient accumulation 1) under the SimAI fidelity:
@@ -84,7 +86,7 @@ Size rules, applied in SimAI's order under both fidelities: a forward collective
 ## Expert routing
 
 - **`uniform`**: SimAI's all-to-all, `floor(S / n)` bytes per ordered pair.
-- **`imbalanced`**: a Days AGO-only arm, refused under the SimAI fidelity ("imbalanced expert routing is a Days-only arm; use fidelity = \"megatron\""). Each dispatch and combine pair of all-to-alls in the trace becomes one seeded routing matrix (the combine sends the transpose), with the semantics of a TOML [`[collective.alltoall]`](/docs/configuration/collectives#seeded-all-to-all): `seed`, `experts` (a multiple of the expert-parallel group size), `topk`, `tokens_per_rank`, and `zipf` (`1` for Zipf(1) popularity, `0` for equal popularity). The bytes per routed copy are `S / (tokens_per_rank * topk)`, which must divide exactly. `tests/fixtures/aicb/smoke-imbalanced.toml` is this arm on the MoE smoke trace.
+- **`imbalanced`**: a Days AGO-only arm, refused under the SimAI fidelity ("imbalanced expert routing is a Days-only arm; use fidelity = \"megatron\""). Each dispatch and combine pair of all-to-alls in the trace becomes one seeded routing matrix (the combine sends the transpose), with the semantics of a TOML [`[collective.alltoall]`](/docs/configuration/collectives#seeded-all-to-all): `seed`, `experts` (a multiple of the expert-parallel group size), `topk`, `tokens_per_rank`, and `zipf` (`1` for Zipf(1) popularity, `0` for equal popularity). The bytes per routed copy are `S / (tokens_per_rank * topk)`, which must divide exactly. Each token selects `topk` distinct experts. The expert-TP gather and reduce-scatter use each rank's received copy count, including its own retained copies, to size its local NVLink delay. Imbalanced expert TP spanning servers is refused with `UnsupportedImbalancedCrossServerExpertTp`. `tests/fixtures/aicb/smoke-imbalanced.toml` is this arm on the MoE smoke trace.
 
 ## What SimAI.conf sets
 

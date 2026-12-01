@@ -19,7 +19,7 @@ pub enum RoutingSkew {
 
 /// The seeded, deterministic per-pair bytes of an imbalanced all-to-all (ruling R7).
 ///
-/// Each source rank routes `tokens x topk` copies to experts drawn from the popularity weights
+/// Each source rank routes `tokens x topk` copies to distinct experts per token, drawn from the popularity weights
 /// with an integer SplitMix64 stream; expert `e` lives on rank `e / (experts / n)`. A pair's bytes
 /// are its copies times `bytes_per_copy`; copies to the source itself are not sent. `matrix` and
 /// `group` distinguish the matrices of one scenario (a layer and microbatch, an EP group); the
@@ -59,15 +59,22 @@ impl SplitMix64 {
 }
 
 impl SeededAllToAll {
-    /// The bytes from rank `source` to rank `target` of an `n`-rank group, row-major
-    /// (`bytes[source * n + target]`), zero on the diagonal. `None` when `experts` is not a
-    /// positive multiple of `n`, or a product overflows.
-    pub fn bytes(&self, ranks: u64) -> Option<Vec<u64>> {
-        if ranks == 0 || self.experts == 0 || !self.experts.is_multiple_of(ranks) {
+    /// Dispatch copy counts by source and target, including copies retained locally.
+    fn dispatch_counts(&self, ranks: u64) -> Option<Vec<u64>> {
+        if ranks == 0
+            || self.experts == 0
+            || self.topk > self.experts
+            || !self.experts.is_multiple_of(ranks)
+        {
             return None;
         }
+        self.tokens.checked_mul(self.topk)?;
         let n = usize::try_from(ranks).ok()?;
         let experts = usize::try_from(self.experts).ok()?;
+        let mut counts = vec![0_u64; n.checked_mul(n)?];
+        if self.tokens == 0 || self.topk == 0 {
+            return Some(counts);
+        }
         let per_rank = self.experts / ranks;
         let key = mix(mix(mix(self.seed) ^ self.matrix) ^ self.group);
         // The popularity order: a Fisher-Yates permutation of the experts.
@@ -88,28 +95,71 @@ impl SeededAllToAll {
             total = total.checked_add(weight)?;
             cumulative.push(total);
         }
-        let copies = self.tokens.checked_mul(self.topk)?;
-        let mut counts = vec![0_u64; n * n];
+        let mut chosen = Vec::<(u64, u64)>::with_capacity(self.topk as usize);
         for source in 0..n {
             let mut stream = SplitMix64(mix(key ^ (source as u64 + 1)));
-            for _ in 0..copies {
-                let draw = stream.below(total);
-                let expert = cumulative.partition_point(|&bound| bound <= draw) as u64;
-                let target = usize::try_from(expert / per_rank).ok()?;
-                if target != source {
+            for _ in 0..self.tokens {
+                let mut remaining = total;
+                chosen.clear();
+                for _ in 0..self.topk {
+                    // Draw from the remaining weight, then skip the already selected
+                    // intervals to recover a point in the original cumulative weights.
+                    let mut draw = stream.below(remaining);
+                    let mut position = 0;
+                    for &(start, weight) in &chosen {
+                        if draw < start {
+                            break;
+                        }
+                        draw += weight;
+                        position += 1;
+                    }
+                    let expert = cumulative.partition_point(|&upper| upper <= draw);
+                    let start = if expert == 0 {
+                        0
+                    } else {
+                        cumulative[expert - 1]
+                    };
+                    let weight = cumulative[expert] - start;
+                    chosen.insert(position, (start, weight));
+                    remaining -= weight;
+                    let target = expert / per_rank as usize;
                     counts[source * n + target] += 1;
                 }
             }
         }
-        let mut bytes = vec![0_u64; n * n];
+        Some(counts)
+    }
+
+    /// Copies accumulated on each expert rank after dispatch, including local copies.
+    /// These counts always refer to the forward routing, including when sizing its adjoint.
+    pub fn received_copies(&self, ranks: u64) -> Option<Vec<u64>> {
+        let counts = self.dispatch_counts(ranks)?;
+        let mut received = vec![0_u64; ranks as usize];
+        for row in counts.chunks_exact(received.len()) {
+            for (total, &copies) in received.iter_mut().zip(row) {
+                *total = total.checked_add(copies)?;
+            }
+        }
+        Some(received)
+    }
+
+    /// Row-major wire bytes. Locally retained copies use no wire bytes. Combine
+    /// transposes the dispatch. Impossible dimensions and arithmetic overflow return None.
+    pub fn bytes(&self, ranks: u64) -> Option<Vec<u64>> {
+        let mut bytes = self.dispatch_counts(ranks)?;
+        let n = ranks as usize;
         for source in 0..n {
+            bytes[source * n + source] = 0;
             for target in 0..n {
-                let count = if self.transpose {
-                    counts[target * n + source]
-                } else {
-                    counts[source * n + target]
-                };
-                bytes[source * n + target] = count.checked_mul(self.bytes_per_copy)?;
+                let pair = &mut bytes[source * n + target];
+                *pair = pair.checked_mul(self.bytes_per_copy)?;
+            }
+        }
+        if self.transpose {
+            for source in 0..n {
+                for target in 0..source {
+                    bytes.swap(source * n + target, target * n + source);
+                }
             }
         }
         Some(bytes)
