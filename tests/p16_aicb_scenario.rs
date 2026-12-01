@@ -276,3 +276,48 @@ fn the_manifest_records_what_the_run_was_made_from() {
     .unwrap();
     assert!(none.is_none());
 }
+
+#[test]
+fn sparse_seeded_aicb_and_native_send_the_same_activations() {
+    // Forward is clamped to 4096 B. Each backward copy is 4 B, below EP8.
+    let activation_sends = |path: PathBuf| {
+        let image = compile_config(path).unwrap();
+        let mut sends = std::collections::BTreeMap::new();
+        for entry in &image.seeded_all_to_alls {
+            let matrix = entry.matrix;
+            if !matches!(matrix.bytes_per_copy, 4 | 4096) {
+                continue;
+            }
+            let pairs = sends
+                .entry((matrix.bytes_per_copy, matrix.transpose))
+                .or_insert_with(Vec::new);
+            for host in &image.host_states {
+                for (generator, stage) in host.generators.iter().zip(&host.stages) {
+                    let Some(StageRole::Collective(id)) = stage.as_ref().map(|s| s.role) else {
+                        continue;
+                    };
+                    if id.collective_id == entry.collective_id {
+                        let flow = &image.flows[generator.flow.0 as usize];
+                        assert_ne!(flow.source.0 / 2, flow.target.0 / 2);
+                        assert_eq!(id.chunk_bytes, matrix.bytes_per_copy);
+                        pairs.push((matrix.group, flow.source, flow.target, id.chunk_bytes));
+                    }
+                }
+            }
+        }
+        for pairs in sends.values_mut() {
+            pairs.sort_unstable();
+        }
+        sends
+    };
+    let aicb = activation_sends(fixture("sparse-moe-imbalanced.toml"));
+    let native = activation_sends(fixture("../template/seeded-small-activation-w32.toml"));
+    for width in [4096, 4] {
+        for transpose in [false, true] {
+            let key = (width, transpose);
+            assert_eq!(native[&key].len(), 29);
+            assert_eq!(aicb.get(&key).map(Vec::len), Some(29), "{key:?}");
+            assert_eq!(aicb[&key], native[&key]);
+        }
+    }
+}

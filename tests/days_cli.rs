@@ -279,3 +279,25 @@ fn an_aicb_scenario_prints_its_workload_manifest() {
     assert!(ok, "{stderr}");
     assert!(record(&stdout, "days_workload").is_empty());
 }
+
+#[test]
+fn sparse_seeded_aicb_retains_the_input_gradient_all_to_alls() {
+    let (ok, stdout, stderr) = days(&[
+        "tests/fixtures/aicb/sparse-moe-imbalanced.toml",
+        "--engine",
+        "scalar",
+        "--exclusive-horizon-ns",
+        "1",
+    ]);
+    assert!(ok, "{stderr}");
+    let manifest = record(&stdout, "days_workload");
+    assert_eq!(manifest.len(), 1);
+    assert!(
+        manifest[0]
+            .split_whitespace()
+            .any(|field| field == "elided=0"),
+        "{}",
+        manifest[0]
+    );
+    assert_eq!(record(&stdout, "days_result").len(), 1);
+}

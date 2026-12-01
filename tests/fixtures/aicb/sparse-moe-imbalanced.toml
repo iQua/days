@@ -1,0 +1,38 @@
+# One BF16 token copy per source. The matching native fixture uses the same fabric and seed.
+seed = 7
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 32
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 4
+gpu_type = "A100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[workload.aicb]
+trace = "sparse-moe-w32-tp2-ep8.txt"
+trace_sha256 = "b52a2a540c6de28939eaa1ae9967799bd7875ee67d4e76f235eb820bece808c3"
+fidelity = "megatron"
+expert_routing = "imbalanced"
+
+[workload.aicb.imbalanced]
+seed = 7
+experts = 128
+topk = 1
+tokens_per_rank = 1
+zipf = 1
+
+[workload.aicb.simai]
+conf = "SimAI.conf"
+conf_sha256 = "1fe56bee9c2a0e0f27fdbe816c2c51c9254b5d5a6c5e05adaac347a758e77fcf"
+send_lat_us = 3
+nvls_enable = true
+pxn_enable = false
