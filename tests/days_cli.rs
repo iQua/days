@@ -301,3 +301,26 @@ fn sparse_seeded_aicb_retains_the_input_gradient_all_to_alls() {
     );
     assert_eq!(record(&stdout, "days_result").len(), 1);
 }
+
+#[test]
+fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
+    let (ok, stdout, stderr) = days(&[
+        "tests/fixtures/aicb/sparse-moe-w144-ep36-pp2.toml",
+        "--engine",
+        "scalar",
+    ]);
+    assert!(ok, "{stderr}");
+    let scalar = record(&stdout, "days_scalar");
+    assert_eq!(scalar.len(), 1);
+    assert!(
+        scalar[0].contains("received_packets=144 received_bytes=5184 dropped_packets=0"),
+        "{stdout}"
+    );
+    let result = record(&stdout, "days_result");
+    assert_eq!(result.len(), 1);
+    assert!(
+        result[0]
+            .contains("result_bytes=6230043 result_fnv1a64=5b95bb48baf2c503 pending_events=0 "),
+        "{stdout}"
+    );
+}
