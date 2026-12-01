@@ -626,3 +626,57 @@ fn layout_sparse_seeded_probabilities_reach_a_validated_public_image() {
         .filter(|entry| entry.matrix.bytes_per_copy == 2);
     assert_eq!(probabilities.count(), 192);
 }
+
+#[test]
+fn seeded_ep_small_backward_activations_follow_each_routed_pair() {
+    let image = compile_text(include_str!(
+        "fixtures/template/seeded-small-activation.toml"
+    ))
+    .unwrap();
+    // Each of the two TP groups routes one 4 B activation per source. Backward
+    // dispatch and combine use opposite directions of the same routing matrix.
+    let mut totals = BTreeMap::new();
+    for entry in image
+        .seeded_all_to_alls
+        .iter()
+        .filter(|e| e.matrix.bytes_per_copy == 4)
+    {
+        let mut pairs = vec![0; 8 * 8];
+        for stage in image
+            .host_states
+            .iter()
+            .flat_map(|host| host.stages.iter().flatten())
+        {
+            if let StageRole::Collective(id) = stage.role {
+                if id.collective_id == entry.collective_id {
+                    let dest = (id.rank + id.step) % id.group_size;
+                    let index = (id.rank * id.group_size + dest) as usize;
+                    assert_eq!(pairs[index], 0);
+                    pairs[index] = id.chunk_bytes;
+                    let (sends, bytes) = totals.entry(entry.matrix.transpose).or_insert((0, 0));
+                    *sends += 1;
+                    *bytes += id.chunk_bytes;
+                }
+            }
+        }
+        assert_eq!(pairs, entry.matrix.bytes(8).unwrap());
+    }
+    assert_eq!(
+        totals,
+        BTreeMap::from([(false, (13, 52)), (true, (13, 52))])
+    );
+}
+
+#[test]
+fn seeded_ep_keeps_the_remote_group_when_its_peer_routes_entirely_locally() {
+    let image = compile_text(include_str!("fixtures/template/seeded-local-group.toml")).unwrap();
+    assert_eq!(image.seeded_all_to_alls.len(), 6);
+    for entry in &image.seeded_all_to_alls {
+        assert_eq!(entry.matrix.group, 1);
+        if entry.matrix.bytes_per_copy == 2 {
+            let bytes = entry.matrix.bytes(4).unwrap();
+            assert_eq!(bytes.iter().filter(|&&b| b != 0).count(), 4);
+            assert_eq!(bytes.iter().sum::<u64>(), 8);
+        }
+    }
+}

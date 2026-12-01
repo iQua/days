@@ -1322,3 +1322,43 @@ fn sub_rank_all_to_all_size_requires_a_consistent_seeded_matrix() {
         "{invalid}"
     );
 }
+
+fn check_all_local_seeded_collective(transport: &str) {
+    let body = compute("before", H4, 100, "")
+        + &collective(
+            "self-only",
+            "AllToAll",
+            transport,
+            H4,
+            r#"
+after = "before"
+stream = 1
+[collective.alltoall]
+seed = 32
+matrix = 0
+group = 0
+transpose = false
+experts = 128
+topk = 1
+tokens = 1
+bytes_per_copy = 2
+skew = "Zipf1"
+"#,
+            2,
+        )
+        + &compute("after", H4, 100, "after = \"self-only\"");
+    let image = lower("all-local-seeded", &star(4, &body));
+    assert_eq!(image.flows.len(), 8);
+    assert!(image.seeded_all_to_alls.is_empty());
+    assert!(image.stage_streams.is_empty());
+}
+
+#[test]
+fn seeded_ep_all_local_tcp() {
+    check_all_local_seeded_collective("TCP");
+}
+
+#[test]
+fn seeded_ep_all_local_roce() {
+    check_all_local_seeded_collective("RoCE");
+}
