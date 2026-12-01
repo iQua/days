@@ -2,6 +2,10 @@
 //! Cross-server TP requires a variable-split network collective.
 use std::{fs, path::Path};
 
+#[cfg(feature = "test")]
+#[path = "support/p19_template.rs"]
+mod fixture;
+
 use days::workload::aicb::{
     self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, ImbalanceParams, PlanOptions,
     PropagationBounds,
@@ -71,18 +75,40 @@ fn native_refuses_imbalanced_expert_tp_that_crosses_servers() {
 
 #[test]
 fn aicb_fuses_rank_local_expert_time_until_combine_using_received_tokens() {
-    use days::scenario::workload::OperationKind;
     let path = Path::new("tests/fixtures/aicb/reduced-moe-imbalanced.toml");
     let oracle = aicb::prepare(path, &fs::read_to_string(path).unwrap()).unwrap();
     let ir = &oracle.workload;
-    let mut received = vec![0; 32];
-    let mut elapsed = vec![None; 32];
+    let (received, elapsed) = observed(ir, 32, 256);
+    let residuals: Vec<_> = elapsed
+        .iter()
+        .zip(&received)
+        .map(|(time, &bytes)| i128::from(time.unwrap()) - i128::from(2 * local(bytes)))
+        .collect();
+    assert!(received.windows(2).any(|x| x[0] != x[1]));
+    assert!(
+        residuals.iter().all(|&d| d == residuals[0]),
+        "forward expert AG+RS must charge each destination's received shard; delays {elapsed:?}, received {received:?}"
+    );
+    let plan = plan(8, 16, 2).unwrap();
+    assert!(plan.ops.iter().any(|o| o.group == GroupKind::Tp
+        && o.column == Column::InputGradient
+        && o.algorithm == Algorithm::ReduceScatter));
+}
+
+fn observed(
+    ir: &days::scenario::workload::Workload,
+    world: usize,
+    width: u64,
+) -> (Vec<u64>, Vec<Option<u64>>) {
+    use days::scenario::workload::OperationKind;
+    let mut received = vec![0; world];
+    let mut elapsed = vec![None; world];
     for op in &ir.operations {
         let OperationKind::Collective(c) = &op.kind else {
             continue;
         };
         let Some(m) = c.seeded else { continue };
-        if m.matrix != 0 {
+        if m.matrix != 0 || m.bytes_per_copy != width {
             continue;
         }
         let ranks = &ir.groups[op.group];
@@ -114,26 +140,43 @@ fn aicb_fuses_rank_local_expert_time_until_combine_using_received_tokens() {
             }
         }
     }
-    let tx = |bytes: u64| (bytes * 8 * 1_000_000_000).div_ceil(2_400_000_000_000);
-    let local = |bytes: u64| {
-        if bytes == 0 {
-            0
-        } else {
-            50 + tx(bytes) + tx(bytes.div_ceil(2).min(9000))
-        }
-    };
-    let residuals: Vec<_> = elapsed
+    (received, elapsed)
+}
+
+fn local(bytes: u64) -> u64 {
+    let tx = |n: u64| (n * 8 * 1_000_000_000).div_ceil(2_400_000_000_000);
+    if bytes == 0 {
+        0
+    } else {
+        50 + tx(bytes) + tx(bytes.div_ceil(2).min(9000))
+    }
+}
+
+#[cfg(feature = "test")]
+#[test]
+fn zero_received_copies_add_no_local_expert_delay() {
+    let name = "reduced-moe-imbalanced.toml";
+    let t = fixture::moe_template("reduced")
+        .replace(
+            "[workload.template]",
+            "[workload.template]\nexpert_routing='imbalanced'\nimbalanced={seed=11,zipf=1}",
+        )
+        .replace("sequence_length = 128", "sequence_length = 6")
+        .replace("top_k = 2", "top_k = 1")
+        .replace("hidden = 128", "hidden = 1024");
+    let native = fixture::inspect(&fixture::scenario(name, &t));
+    let (received, elapsed) = observed(&native.workload, 32, 2048);
+    let zero = received
         .iter()
-        .zip(&received)
-        .map(|(time, &bytes)| i128::from(time.unwrap()) - i128::from(2 * local(bytes)))
-        .collect();
-    assert!(received.windows(2).any(|x| x[0] != x[1]));
-    assert!(
-        residuals.iter().all(|&d| d == residuals[0]),
-        "forward expert AG+RS must charge each destination's received shard; delays {elapsed:?}, received {received:?}"
-    );
-    let plan = plan(8, 16, 2).unwrap();
-    assert!(plan.ops.iter().any(|o| o.group == GroupKind::Tp
-        && o.column == Column::InputGradient
-        && o.algorithm == Algorithm::ReduceScatter));
+        .position(|&n| n == 0)
+        .expect("seeded dispatch contains an empty expert-TP shard");
+    let base = elapsed[zero].unwrap();
+    for (duration, bytes) in elapsed.into_iter().zip(received) {
+        let copies = bytes / 2048;
+        assert_eq!(
+            duration.unwrap(),
+            base + 2 * local(bytes) + local(2 * copies),
+            "rank receiving {copies} copies"
+        );
+    }
 }
