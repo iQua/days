@@ -31,24 +31,27 @@ fn selecting_every_expert_routes_each_token_once_to_every_expert() {
 
 #[test]
 fn weighted_distinct_draws_reproduce_the_per_source_seed_and_transpose() {
-    for (skew, expected) in [
+    for (skew, expected, receipts) in [
         (
             RoutingSkew::Uniform,
             [0, 4, 4, 2, 4, 0, 0, 4, 2, 4, 0, 4, 4, 4, 0, 0],
+            [6, 8, 3, 7],
         ),
         (
             RoutingSkew::Zipf1,
             [0, 6, 0, 2, 6, 0, 4, 0, 2, 6, 0, 0, 4, 4, 2, 0],
+            [8, 9, 5, 2],
         ),
     ] {
         let matrix = fixture(skew);
         assert_eq!(matrix.bytes(4).unwrap(), expected);
-        let reverse = SeededAllToAll {
+        assert_eq!(matrix.received_copies(4).unwrap(), receipts);
+        let adjoint = SeededAllToAll {
             transpose: true,
             ..matrix
-        }
-        .bytes(4)
-        .unwrap();
+        };
+        assert_eq!(adjoint.received_copies(4).unwrap(), receipts);
+        let reverse = adjoint.bytes(4).unwrap();
         for src in 0..4 {
             for dst in 0..4 {
                 assert_eq!(reverse[dst * 4 + src], expected[src * 4 + dst]);
