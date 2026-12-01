@@ -6249,9 +6249,6 @@ fn expand_collective(
     match semantic.algorithm {
         CollectiveAlgorithm::AllToAll => {
             let size = usize::try_from(n).expect("the group size fits usize");
-            flows
-                .try_reserve(size * (size - 1))
-                .map_err(|error| CompileError::Invalid(format!("stage table: {error}")))?;
             for rank in 0..group_size {
                 let entry = entry_predecessors(
                     plan,
