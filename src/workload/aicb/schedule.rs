@@ -468,7 +468,17 @@ pub fn plan_schedule(
                 .forward
                 .comm
                 .is_some_and(|comm| comm.algorithm == Algorithm::AllToAll);
-        let expert_visit = imbalance.filter(|_| !ep_exchange && expert_dispatches % 2 == 1);
+        let expert_visit = imbalance.filter(|_| {
+            // EP1 has no dispatch/combine markers. The expert activation AG/RS
+            // pair has TP adjoints; the similarly named count gather has none.
+            let singleton_expert = trace.header.ep == 1
+                && record.name == "mlp_moelayer"
+                && record.input_gradient.comm.is_some_and(|c| {
+                    c.group == GroupKind::Tp
+                        && matches!(c.algorithm, Algorithm::AllGather | Algorithm::ReduceScatter)
+                });
+            singleton_expert || (!ep_exchange && expert_dispatches % 2 == 1)
+        });
         if ep_exchange {
             expert_dispatches += 1;
         }
