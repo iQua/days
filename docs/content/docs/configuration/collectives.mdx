@@ -249,11 +249,11 @@ skew = "Zipf1"
 | `matrix`, `group` | Optional, default `0`. They tell apart the matrices of one scenario (a layer and microbatch; an expert-parallel group): the expert permutation is drawn once per `(seed, matrix, group)`. |
 | `transpose` | Optional, default `false`. `true` sends the transpose of the matrix: an MoE combine sends back what its dispatch sent, so a dispatch and combine pair shares `seed`, `matrix`, and `group` and differs in `transpose`. |
 | `experts` | Required. A positive multiple of `flow_count`; expert `e` lives on rank `e / (experts / n)`. |
-| `topk`, `tokens` | Required. Each source rank routes `tokens * topk` expert copies. |
+| `topk`, `tokens` | Required. Each token selects `topk` distinct experts, so `topk` must be at most `experts`. Each source routes `tokens * topk` copies. |
 | `bytes_per_copy` | Required. The traffic `size` must equal `tokens * topk * bytes_per_copy`. |
 | `skew` | `Zipf1` (the default) or `Uniform`. |
 
-The matrix is integer arithmetic throughout: a SplitMix64 stream keyed by `(seed, matrix, group, source)`, a seeded permutation of the experts, popularity weights `floor(2^40 / (p + 1))` for the expert at popularity rank `p` under `Zipf1` (equal weights under `Uniform`), and `tokens * topk` draws mapped to experts through the integer cumulative weights. A pair's bytes are its copies times `bytes_per_copy`; copies to the source itself are not sent, and a pair with zero copies has no stage. The matrix is computed at lowering, so every backend runs the same sizes. The example above routes 3,200 bytes per source rank (`16 * 2 * 100`); a combine that answers it sets `transpose = true` with the same `seed`, `matrix` and `group`.
+The matrix is integer arithmetic throughout: a SplitMix64 stream keyed by `(seed, matrix, group, source)`, a seeded permutation of the experts, popularity weights `floor(2^40 / (p + 1))` for the expert at popularity rank `p` under `Zipf1` (equal weights under `Uniform`), and weighted draws without replacement within each token. A draw removes that expert's weight for the rest of the token. The next token starts with the full weights. A pair's bytes are its copies times `bytes_per_copy`; copies to the source itself are not sent, and a pair with zero copies has no stage. The matrix is computed at lowering, so every backend runs the same sizes. The example above routes 3,200 bytes per source rank (`16 * 2 * 100`); a combine that answers it sets `transpose = true` with the same `seed`, `matrix` and `group`.
 
 ### When a stage starts
 
