@@ -549,7 +549,9 @@ fn layout_cross_server_tensor_parallelism_is_refused_for_uniform_moe_and_dense_l
         original.clone(),
         original.replace("kind = \"moe\"", "kind = \"dense\""),
     ] {
-        let err = compile_text(&text).err().expect("TP2 spans two servers");
+        let err = compile_text(&text)
+            .map(drop)
+            .expect_err("TP2 spans two servers");
         assert!(
             err.to_string().contains("UnsupportedCrossServerTemplateTp"),
             "{err}"
@@ -563,8 +565,8 @@ fn layout_uniform_ep_cannot_split_one_copy_across_two_destinations() {
         .replace("sequence_length = 16", "sequence_length = 2")
         .replace("top_k = 8", "top_k = 1");
     let err = compile_text(&text)
-        .err()
-        .expect("one routed copy cannot divide across EP2");
+        .map(drop)
+        .expect_err("one routed copy cannot divide across EP2");
     assert!(
         err.to_string()
             .contains("UnsupportedFractionalUniformEpCopy"),
@@ -597,8 +599,8 @@ fn layout_uniform_ep_forward_clamp_must_also_preserve_whole_activations() {
         .replace("top_k = 8", "top_k = 1")
         .replace("hidden = 2304", "hidden = 600");
     let err = compile_text(&text)
-        .err()
-        .expect("clamped peer payload splits a copy");
+        .map(drop)
+        .expect_err("clamped peer payload splits a copy");
     assert!(
         err.to_string()
             .contains("UnsupportedFractionalUniformEpCopy"),
