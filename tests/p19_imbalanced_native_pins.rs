@@ -31,9 +31,9 @@ fn check(name: &str, expected: ImageFingerprint) {
         "{name}: flows={}, pretty_bytes={}, pretty_fnv1a64={:#018x}",
         actual.flows, actual.debug_bytes, actual.debug_fnv1a64
     );
-    assert_ne!(
+    assert_eq!(
         actual, expected,
-        "{name} still has the old balanced expert TP and repeated-draw image"
+        "{name} complete image with distinct expert draws and rank-local TP delays"
     );
 }
 
@@ -43,8 +43,8 @@ fn imbalanced_four_rank_inkling_image() {
         "inkling",
         ImageFingerprint {
             flows: 3_788,
-            debug_bytes: 16_915_493,
-            debug_fnv1a64: 0xfe4c_d655_abc1_2124,
+            debug_bytes: 16_915_906,
+            debug_fnv1a64: 0x9f33_6026_c69f_c8f1,
         },
     );
 }
@@ -55,8 +55,8 @@ fn imbalanced_reduced_native_image() {
         "reduced",
         ImageFingerprint {
             flows: 52_544,
-            debug_bytes: 197_818_704,
-            debug_fnv1a64: 0x19d8_e91d_612e_a684,
+            debug_bytes: 197_819_000,
+            debug_fnv1a64: 0xb95a_4c9e_8e61_f1f2,
         },
     );
 }
@@ -68,8 +68,8 @@ fn imbalanced_smoke_native_image() {
         "smoke",
         ImageFingerprint {
             flows: 2_824_192,
-            debug_bytes: 11_607_106_525,
-            debug_fnv1a64: 0xa920_c606_9aec_5187,
+            debug_bytes: 11_607_256_322,
+            debug_fnv1a64: 0x2803_21d2_c64a_537b,
         },
     );
 }
