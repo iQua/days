@@ -583,7 +583,13 @@ pub fn plan_schedule(
             let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
             // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
             let steps = steps as u32;
-            if message_bytes == 0 && expert_matrix.is_none() {
+            // assign_matrices sizes each routed EP pair after matching dispatch and
+            // combine. A zero uniform share says nothing about those pairs.
+            let seeded_ep = imbalance.is_some()
+                && comm.algorithm == Algorithm::AllToAll
+                && comm.group == GroupKind::Ep
+                && column != Column::WeightGradient;
+            if message_bytes == 0 && expert_matrix.is_none() && !seeded_ep {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
                         message_bytes = 1;
