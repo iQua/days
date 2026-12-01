@@ -422,7 +422,7 @@ mutate_case "join-inbound-cause-totals" "$a2a_roce" \
 mutate_case "cause-total-changes" "$a2a_roce" \
   '$column["flow_id"] == 28 && $column["cause_flow_id"] == 21 && ++seen == 2 { $column["cause_total_bytes"] = 2500 }' \
   'REJECT: line 26: cause byte total disagrees with an earlier row of the same cause'
-# Flow 13 (rank 0 -> rank 2, 600 B) of the seeded dispatch is deleted, and the activation
+# Flow 13 (rank 0 -> rank 2, 400 B) of the seeded dispatch is deleted, and the activation
 # ordinals of its event keys closed up.
 mutate_case "seeded-deleted-pair" "$seeded" \
   '{ key = $column["time_ns"] SUBSEP $column["event_phase"] SUBSEP $column["event_origin_node"] SUBSEP $column["event_origin_sequence"] } $column["flow_id"] == 13 { removed[key]++; next } { $column["ordinal"] -= removed[key] }' \

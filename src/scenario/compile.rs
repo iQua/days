@@ -2326,6 +2326,12 @@ fn shape_collective(
                 seeded.experts
             )));
         }
+        if seeded.topk > seeded.experts {
+            return Err(CompileError::Invalid(format!(
+                "all-to-all topk {} exceeds the {} distinct experts",
+                seeded.topk, seeded.experts
+            )));
+        }
         if seeded.routed_bytes_per_source() != Some(total_bytes) {
             return Err(CompileError::Invalid(format!(
                 "a seeded all-to-all's size {total_bytes} must equal tokens x topk x bytes_per_copy"
