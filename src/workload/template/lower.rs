@@ -293,7 +293,8 @@ impl Emitter {
                 step.label, family.size
             ));
         }
-        let local = family.size == ordinary && matrix.is_none();
+        // Seeded EP uses the shared per-pair NVLink timing even on one server.
+        let fuse_local = family.size == ordinary && matrix.is_none();
         if CAPTURE {
             for &id in &family.groups {
                 let ranks = &self.result.workload.groups[id];
@@ -334,7 +335,7 @@ impl Emitter {
         if routed_tp.is_some() {
             return self.delay(100);
         }
-        if local {
+        if fuse_local {
             self.pending.add_local(self.local_shapes.len());
             self.local_shapes.push((
                 u32::try_from(steps).map_err(|_| "too many local ring steps")?,

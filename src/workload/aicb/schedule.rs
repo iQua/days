@@ -167,9 +167,14 @@ pub struct CollectiveOp {
 }
 
 impl CollectiveOp {
-    /// A collective whose every group lies in one server: per-rank delays only (H2-2(a)).
+    /// Whether every group lies in one server.
     pub fn single_server(&self) -> bool {
         self.servers == 1
+    }
+
+    /// Local seeded EP sends need individual NVLink timings from the pair matrix.
+    pub(super) fn fuses_into_segment(&self) -> bool {
+        self.single_server() && !(self.group == GroupKind::Ep && self.matrix.is_some())
     }
 
     /// Network messages of one group instance (one per server boundary per ring channel and
@@ -975,7 +980,7 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
                 run += ns;
                 continue;
             }
-            ChainItem::Collective(op) if ops[op].single_server() => {
+            ChainItem::Collective(op) if ops[op].fuses_into_segment() => {
                 pending.add_local(op);
                 if run > 0 {
                     unfused += 1;
@@ -1099,11 +1104,11 @@ fn start_order(
     let mut next_data = queue.order.iter();
     for item in chain {
         match *item {
-            ChainItem::Collective(op) if !ops[op].single_server() => {
+            ChainItem::Collective(op) if !ops[op].fuses_into_segment() => {
                 exact &= !first_fork_seen;
                 order.push(StartItem::Collective(op));
             }
-            // Single-server collectives fuse into compute segments and send no network message.
+            // Fused operations have no separate issue ordinal.
             ChainItem::Collective(_) => {}
             ChainItem::Send(transfer) => {
                 exact &= !first_fork_seen;

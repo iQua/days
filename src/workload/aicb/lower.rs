@@ -82,7 +82,7 @@ pub fn lower_plan(
         let mut segments = chain.segments.iter();
         for item in &chain.items {
             let end = match *item {
-                ChainItem::Collective(op) if !plan.ops[op].single_server() => {
+                ChainItem::Collective(op) if !plan.ops[op].fuses_into_segment() => {
                     SegmentEnd::Collective(op)
                 }
                 ChainItem::Fork(op) => SegmentEnd::Fork(op),
