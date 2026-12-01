@@ -2255,18 +2255,6 @@ fn collective_key(
             "RingAllReduce byte size {total_bytes} must be at least flow_count {flow_count}"
         )));
     }
-    if total_bytes < flow_count || algorithm == CollectiveAlgorithm::SendRecv && total_bytes == 0 {
-        // EqualRemainderLast would leave an empty chunk, and a TCP flow or a RoCE queue pair must
-        // carry bytes.
-        let transport = if flow_kind == SourceFlowKind::Roce {
-            "RoCE"
-        } else {
-            "TCP"
-        };
-        return Err(CompileError::Invalid(format!(
-            "{transport} collective byte size {total_bytes} must be at least flow_count {flow_count}"
-        )));
-    }
     Ok(CollectiveKey {
         issue_ordinal: None,
         algorithm,
@@ -2296,6 +2284,17 @@ fn shape_collective(
     let Termination::Bytes(total_bytes) = key.traffic.termination else {
         unreachable!("collective validation requires byte termination")
     };
+    // Sparse seeded matrices omit empty pairs. Only their matrix determines pair sizes.
+    if total_bytes < n && !(algorithm == CollectiveAlgorithm::AllToAll && seeded.is_some()) {
+        let transport = if matches!(key.traffic.kind, TrafficKind::Roce(_)) {
+            "RoCE"
+        } else {
+            "TCP"
+        };
+        return Err(CompileError::Invalid(format!(
+            "{transport} collective byte size {total_bytes} must be at least flow_count {n}"
+        )));
+    }
     key.chunk = match chunk {
         None => match algorithm {
             CollectiveAlgorithm::AllToAll => CollectiveChunkPolicy::UniformFloor,

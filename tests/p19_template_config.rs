@@ -242,12 +242,7 @@ fn sequence_parallelism_splits_the_sequence_axis_even_when_tokens_divide() {
 fn a_floored_nonzero_chunk_cannot_drop_a_tagged_gradient_element() {
     let mut config = read_fixture("inkling-mini.toml");
     let t = &mut config["workload"]["template"];
-    t["parallelism"] = toml::toml! { tp = 4
-    ep = 1
-    pp = 1
-    dp = 1 }
-    .into();
-    t["global_batch"] = 1.into();
+    // Keep TP2 server-local. Ten bytes across two ranks and two channels leaves a remainder.
     t["gradient_bytes"] = 2.into();
     t["tp_replicas"] = toml::toml! { sum = 5
     average = 0

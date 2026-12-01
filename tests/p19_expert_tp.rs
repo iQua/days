@@ -170,7 +170,7 @@ fn native_refuses_imbalanced_expert_tp_that_crosses_servers() {
     let err = days::workload::template::inspect(&text)
         .err()
         .expect("TP2 crosses two one-GPU servers");
-    assert!(err.contains(REFUSAL), "{err}");
+    assert!(err.contains("UnsupportedCrossServerTemplateTp"), "{err}");
 }
 
 #[test]

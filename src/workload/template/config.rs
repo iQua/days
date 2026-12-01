@@ -307,12 +307,13 @@ impl Template {
     fn header(&self, rail: RailProfile) -> Result<Header, String> {
         let Parallelism { tp, ep, pp, dp } = self.parallelism;
         require("parallelism.pp", pp, 1)?;
-        if tp < 2
-            || (!tp.is_multiple_of(rail.gpus_per_server)
-                && !rail.gpus_per_server.is_multiple_of(tp))
-        {
+        if tp < 2 {
+            return Err(format!("parallelism.tp = {tp} must be >= 2"));
+        }
+        // Model TP and expert TP use the same contiguous ranks on this profile.
+        if !rail.gpus_per_server.is_multiple_of(tp) {
             return Err(format!(
-                "parallelism.tp = {tp} must be >= 2 and form regular groups on {} GPUs per server",
+                "UnsupportedCrossServerTemplateTp: TP{tp} groups must fit within each {}-GPU server",
                 rail.gpus_per_server
             ));
         }
@@ -573,11 +574,26 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
     )?;
     let sizes = t.sizes(tokens)?;
     let routing = t.routing(tokens)?;
-    if matches!(routing, ExpertRouting::Imbalanced(_))
-        && header.tp > rail.gpus_per_server
+    if matches!(routing, ExpertRouting::Uniform)
+        && header.ep > 1
         && t.layers.iter().any(|layer| layer.kind == LayerKind::Moe)
     {
-        return Err(crate::workload::expert_tp::CROSS_SERVER.into());
+        let peers = u64::from(header.ep);
+        // The BF16 probabilities count the same copies as the unclamped activations
+        // in both directions. Forward activations can also be padded to 4 KiB.
+        for (bytes, width) in [
+            (sizes.router_probs_ep, 2),
+            (
+                sizes.dispatch.max(crate::workload::aicb::FP_CLAMP_BYTES),
+                t.hidden * t.activation_bytes,
+            ),
+        ] {
+            if !bytes.is_multiple_of(peers) || !(bytes / peers).is_multiple_of(width) {
+                return Err(format!(
+                    "UnsupportedFractionalUniformEpCopy: {bytes} bytes per source across {peers} EP ranks must split into whole {width}-byte copies"
+                ));
+            }
+        }
     }
     let mtu = workload_transport_mtu(&t.transport.flow_type, t.transport.priority, &traffic)
         .map_err(|err| err.to_string())?;
