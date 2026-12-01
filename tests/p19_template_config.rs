@@ -538,3 +538,60 @@ fn imbalanced_routing_pairs_each_visits_dispatch_with_its_transpose() {
         }
     }
 }
+
+#[test]
+fn layout_cross_server_tensor_parallelism_is_refused_for_uniform_moe_and_dense_layers() {
+    let original = include_str!("../configs/p19/inkling-mini.toml")
+        .replace("gpus_per_server = 2", "gpus_per_server = 1");
+    for text in [original.clone(), original.replace("kind = \"moe\"", "kind = \"dense\"")] {
+        let err = compile_text(&text).err().expect("TP2 spans two servers");
+        assert!(err.to_string().contains("UnsupportedCrossServerTemplateTp"), "{err}");
+    }
+}
+
+#[test]
+fn layout_uniform_ep_cannot_split_one_copy_across_two_destinations() {
+    let text = include_str!("../configs/p19/inkling-mini.toml")
+        .replace("sequence_length = 16", "sequence_length = 2")
+        .replace("top_k = 8", "top_k = 1");
+    let err = compile_text(&text).err().expect("one routed copy cannot divide across EP2");
+    assert!(err.to_string().contains("UnsupportedFractionalUniformEpCopy"), "{err}");
+
+    // Two source copies give each peer one complete activation and BF16 probability.
+    let image = compile_text(&text.replace("sequence_length = 2", "sequence_length = 4")).unwrap();
+    let mut chunks = BTreeMap::new();
+    for stage in image.host_states.iter().flat_map(|host| host.stages.iter().flatten()) {
+        if let StageRole::Collective(id) = stage.role
+            && id.algorithm == CollectiveAlgorithm::AllToAll {
+            *chunks.entry(id.chunk_bytes).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(chunks, BTreeMap::from([(2, 384), (4608, 768)]));
+}
+
+#[test]
+fn layout_uniform_ep_forward_clamp_must_also_preserve_whole_activations() {
+    // Two 1,200-byte copies divide across EP2. The forward clamp would send 2,048 B per peer.
+    let text = include_str!("../configs/p19/inkling-mini.toml")
+        .replace("sequence_length = 16", "sequence_length = 4")
+        .replace("top_k = 8", "top_k = 1")
+        .replace("hidden = 2304", "hidden = 600");
+    let err = compile_text(&text).err().expect("clamped peer payload splits a copy");
+    assert!(err.to_string().contains("UnsupportedFractionalUniformEpCopy"), "{err}");
+}
+
+#[test]
+fn layout_sparse_seeded_probabilities_reach_a_validated_public_image() {
+    let text = include_str!("../configs/p19/inkling-mini.toml")
+        .replace("gpus = 4\n", "gpus = 16\n")
+        .replace("sequence_length = 16", "sequence_length = 6")
+        .replace("top_k = 8", "top_k = 1")
+        .replace("global_batch = 2", "global_batch = 8")
+        .replace("ep = 2, pp = 1, dp = 2", "ep = 8, pp = 1, dp = 8")
+        .replace("[workload.template]", "[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = {seed = 7, zipf = 1}");
+    let image = compile_text(&text).expect("three BF16 copies can route sparsely to eight peers");
+    assert_eq!(image.flows.len(), 41_288);
+    assert_eq!(image.seeded_all_to_alls.len(), 576);
+    let probabilities = image.seeded_all_to_alls.iter().filter(|entry| entry.matrix.bytes_per_copy == 2);
+    assert_eq!(probabilities.count(), 192);
+}
