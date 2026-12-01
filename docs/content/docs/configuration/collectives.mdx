@@ -217,7 +217,7 @@ The two chunk policies differ in how `S` is divided:
 - `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the ring moves exactly `S` bytes per phase.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
-A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Because a message must carry at least one byte, `S` must be at least `n` for every collective with an equal split. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. A `UniformFloor` ring needs `floor(floor(S / n) / c) >= 1`; otherwise lowering fails with "AllGather of 7 bytes over 4 ranks and 2 channels sends empty messages; every message must carry a byte".
+A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Because a message must carry at least one byte, `S` must be at least `n` except for seeded all-to-all. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. A `UniformFloor` ring needs `floor(floor(S / n) / c) >= 1`; otherwise lowering fails with "AllGather of 7 bytes over 4 ranks and 2 channels sends empty messages; every message must carry a byte".
 
 ### Seeded all-to-all
 

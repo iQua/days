@@ -1297,3 +1297,28 @@ mod metal {
         }
     }
 }
+
+#[test]
+fn sub_rank_all_to_all_size_requires_a_consistent_seeded_matrix() {
+    let hosts = "0,1,2,3,4,5,6,7";
+    let mesh = |extra, size| {
+        star(
+            8,
+            &collective("sparse", "AllToAll", "RoCE", hosts, extra, size),
+        )
+    };
+    let matrix =
+        "[collective.alltoall]\nseed=7\nmatrix=0\nexperts=8\ntopk=1\ntokens=3\nbytes_per_copy=2\n";
+    let image = lower("sparse-seeded", &mesh(matrix, 6));
+    assert_eq!(image.seeded_all_to_alls.len(), 1);
+    let uniform = lower_text("sparse-uniform", &mesh("", 6)).unwrap_err();
+    assert_eq!(
+        uniform,
+        "invalid scenario: RoCE collective byte size 6 must be at least flow_count 8"
+    );
+    let invalid = lower_text("sparse-inconsistent", &mesh(matrix, 5)).unwrap_err();
+    assert!(
+        invalid.contains("must equal tokens x topk x bytes_per_copy"),
+        "{invalid}"
+    );
+}

@@ -56,34 +56,36 @@ fn compile_variant(config: &toml::Value) -> Result<SimulationImage, CompileError
     compile_text(&text)
 }
 
-#[test]
-fn the_example_fabrics_carry_an_ordinary_cross_server_collective() {
-    for name in ["inkling-mini.toml", "inkling-datacenter.toml", "qwen3.toml"] {
-        let original = fs::read_to_string(fixture(name)).unwrap();
-        let config: toml::Table = toml::from_str(&original).unwrap();
-        let topology = &config["topology"]["spectrum_x"];
-        let world = topology["gpus"].as_integer().unwrap();
-        let next_server = topology["gpus_per_server"].as_integer().unwrap();
-        let (fabric, workload) = original.split_once("[workload.template]").unwrap();
-        let (_, transport) = workload
-            .split_once("[workload.template.transport]")
-            .unwrap();
-        let transport = transport
-            .replace(
-                "[workload.template.transport.traffic]",
-                "[collective.traffic]\nsize = 9000",
-            )
-            .replace(
-                "[workload.template.transport.traffic.",
-                "[collective.traffic.",
-            );
-        let text = format!(
-            "{fabric}[[collective]]\ncollective_type = \"SendRecv\"\nflow_count = 2\nsources = [0, {next_server}]\n{transport}"
+fn check_example_fabric(name: &str) {
+    let original = fs::read_to_string(fixture(name)).unwrap();
+    let config: toml::Table = toml::from_str(&original).unwrap();
+    let topology = &config["topology"]["spectrum_x"];
+    let world = topology["gpus"].as_integer().unwrap();
+    let next_server = topology["gpus_per_server"].as_integer().unwrap();
+    let (fabric, workload) = original.split_once("[workload.template]").unwrap();
+    let (_, transport) = workload
+        .split_once("[workload.template.transport]")
+        .unwrap();
+    let transport = transport
+        .replace(
+            "[workload.template.transport.traffic]",
+            "[collective.traffic]\nsize = 9000",
+        )
+        .replace(
+            "[workload.template.transport.traffic.",
+            "[collective.traffic.",
         );
-        let image = compile_text(&text).unwrap_or_else(|err| panic!("{name}: {err}"));
-        assert_eq!(image.host_states.len(), world as usize);
-        assert!(image.flows.iter().any(|flow| !flow.route.is_empty()));
-    }
+    let text = format!(
+        "{fabric}[[collective]]\ncollective_type = \"SendRecv\"\nflow_count = 2\nsources = [0, {next_server}]\n{transport}"
+    );
+    let image = compile_text(&text).unwrap_or_else(|err| panic!("{name}: {err}"));
+    assert_eq!(image.host_states.len(), world as usize);
+    assert!(image.flows.iter().any(|flow| !flow.route.is_empty()));
+}
+
+#[test]
+fn four_rank_inkling_fabric_carries_an_ordinary_cross_server_collective() {
+    check_example_fabric("inkling-mini.toml");
 }
 
 // A multi-channel ring has many stage records per host. Count each group instance once.
@@ -269,18 +271,20 @@ fn shared_experts_require_a_named_refusal() {
 }
 
 #[test]
-fn both_inkling_examples_use_every_mapped_norm_and_router_tensor() {
+fn four_rank_inkling_uses_every_mapped_norm_and_router_tensor() {
+    check_inkling_replica_ledger("inkling-mini.toml");
+}
+
+fn check_inkling_replica_ledger(name: &str) {
     // Twenty ordinary attention norms, four triples of special Q/K/V norms,
     // twenty-four MLP norms, two endpoint norms, and each layer's router weight and bias.
     let elements = (20 + 4 * 3 + 24 + 2) * 2_304 + 24 * 128 * (2_304 + 1);
-    for name in ["inkling-mini.toml", "inkling-datacenter.toml"] {
-        let config = read_fixture(name);
-        assert_eq!(
-            config["workload"]["template"]["tp_replicas"]["sum"].as_integer(),
-            Some(elements),
-            "{name}"
-        );
-    }
+    let config = read_fixture(name);
+    assert_eq!(
+        config["workload"]["template"]["tp_replicas"]["sum"].as_integer(),
+        Some(elements),
+        "{name}"
+    );
 }
 
 #[test]
@@ -461,6 +465,8 @@ fn assert_datacenter_shape(
 #[test]
 #[ignore = "release gate: validate the complete 1024-rank Inkling image"]
 fn datacenter_inkling_includes_all_shared_weight_visits_and_both_optimizer_buckets() {
+    check_example_fabric("inkling-datacenter.toml");
+    check_inkling_replica_ledger("inkling-datacenter.toml");
     let ordinary = (26_070_385_152 - 24_461_180_928 - 7_214_592) / 2 + 7_214_592;
     let expert = 24_461_180_928 / (2 * 32);
     assert_datacenter_shape(
@@ -477,6 +483,7 @@ fn datacenter_inkling_includes_all_shared_weight_visits_and_both_optimizer_bucke
 #[test]
 #[ignore = "release gate: validate the complete 1024-rank Qwen-like image"]
 fn the_flagship_qwen_template_uses_its_checkpoint_ledger() {
+    check_example_fabric("qwen3.toml");
     assert_datacenter_shape(
         "qwen3.toml",
         1024,
