@@ -1145,6 +1145,20 @@ fn a_zero_send_ranks_release_takes_each_predecessor_once() {
     }
 }
 
+#[test]
+fn a_seeded_all_to_all_refuses_more_choices_than_experts() {
+    let config = fixtures()[8]
+        .1
+        .replace("topk = 2", "topk = 9")
+        .replace("size = 3200", "size = 14400");
+    let error =
+        lower_text("impossible-topk", &config).expect_err("nine choices among eight experts");
+    assert!(
+        error.contains("topk") && error.contains("experts"),
+        "{error}"
+    );
+}
+
 /// A seeded all-to-all's image names its matrix (review F3): the lowering gives each ordered pair
 /// exactly the matrix's bytes and no stage to a pair of zero bytes, and an image whose table omits
 /// a seeded collective is refused.
