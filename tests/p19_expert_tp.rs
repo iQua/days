@@ -1,0 +1,139 @@
+//! The imbalanced dispatcher uses its actual received copies for local expert TP.
+//! Cross-server TP requires a variable-split network collective.
+use std::{fs, path::Path};
+
+use days::workload::aicb::{
+    self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, ImbalanceParams, PlanOptions,
+    PropagationBounds,
+};
+
+const REFUSAL: &str = "UnsupportedImbalancedCrossServerExpertTp";
+
+fn plan(servers: u32, experts: u32, topk: u32) -> Result<aicb::Plan, String> {
+    let trace =
+        aicb::parse_trace(include_str!("fixtures/aicb/reduced-moe-w32-tp2-ep8.txt")).unwrap();
+    let groups = aicb::form_groups(&trace.header, Fidelity::Megatron, servers).unwrap();
+    let options = PlanOptions {
+        fidelity: Fidelity::Megatron,
+        expert_routing: ExpertRouting::Imbalanced(ImbalanceParams {
+            seed: 11,
+            experts,
+            topk,
+            tokens_per_rank: 64,
+            zipf: 1,
+        }),
+        gpu_type: "A100".into(),
+        mtu_bytes: 9000,
+        simai_env: None,
+    };
+    aicb::plan_schedule(
+        &trace,
+        &groups,
+        &options,
+        &PropagationBounds {
+            link_delay_ns: 500,
+            nic_rate_bps: 100_000_000_000,
+            nvlink_delay_ns: 25,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn aicb_refuses_imbalanced_expert_tp_that_crosses_servers() {
+    assert!(
+        plan(1, 16, 2)
+            .expect_err("TP2 crosses two one-GPU servers")
+            .contains(REFUSAL)
+    );
+}
+
+#[test]
+fn aicb_refuses_more_distinct_expert_choices_than_experts() {
+    let err = plan(8, 8, 16).expect_err("sixteen choices cannot fit in eight experts");
+    assert!(err.contains("topk") && err.contains("experts"), "{err}");
+}
+
+#[cfg(feature = "test")]
+#[test]
+fn native_refuses_imbalanced_expert_tp_that_crosses_servers() {
+    let text = include_str!("../configs/p19/inkling-mini.toml")
+        .replace("gpus_per_server = 2", "gpus_per_server = 1")
+        .replace(
+            "[workload.template]",
+            "[workload.template]\nexpert_routing='imbalanced'\nimbalanced={seed=11,zipf=1}",
+        );
+    let err = days::workload::template::inspect(&text)
+        .err()
+        .expect("TP2 crosses two one-GPU servers");
+    assert!(err.contains(REFUSAL), "{err}");
+}
+
+#[test]
+fn aicb_fuses_rank_local_expert_time_until_combine_using_received_tokens() {
+    use days::scenario::workload::OperationKind;
+    let path = Path::new("tests/fixtures/aicb/reduced-moe-imbalanced.toml");
+    let oracle = aicb::prepare(path, &fs::read_to_string(path).unwrap()).unwrap();
+    let ir = &oracle.workload;
+    let mut received = vec![0; 32];
+    let mut elapsed = vec![None; 32];
+    for op in &ir.operations {
+        let OperationKind::Collective(c) = &op.kind else {
+            continue;
+        };
+        let Some(m) = c.seeded else { continue };
+        if m.matrix != 0 {
+            continue;
+        }
+        let ranks = &ir.groups[op.group];
+        let n = ranks.len();
+        let pairs = m.bytes(n as u64).unwrap();
+        for (i, &rank) in ranks.iter().enumerate() {
+            if !m.transpose {
+                let sent: u64 = pairs[i * n..(i + 1) * n].iter().sum();
+                let got: u64 = (0..n).map(|j| pairs[j * n + i]).sum();
+                received[rank as usize] = m.routed_bytes_per_source().unwrap() - sent + got;
+            } else if elapsed[rank as usize].is_none() {
+                let before = op
+                    .after
+                    .iter()
+                    .filter_map(|&id| {
+                        let pred = &ir.operations[id];
+                        match pred.kind {
+                            OperationKind::Compute { duration_ns }
+                                if ir.groups[pred.group].contains(&rank) =>
+                            {
+                                Some(duration_ns)
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(before.len(), 1, "one matching decision per host {rank}");
+                elapsed[rank as usize] = Some(before[0]);
+            }
+        }
+    }
+    let tx = |bytes: u64| (bytes * 8 * 1_000_000_000).div_ceil(2_400_000_000_000);
+    let local = |bytes: u64| {
+        if bytes == 0 {
+            0
+        } else {
+            50 + tx(bytes) + tx(bytes.div_ceil(2).min(9000))
+        }
+    };
+    let residuals: Vec<_> = elapsed
+        .iter()
+        .zip(&received)
+        .map(|(time, &bytes)| i128::from(time.unwrap()) - i128::from(2 * local(bytes)))
+        .collect();
+    assert!(received.windows(2).any(|x| x[0] != x[1]));
+    assert!(
+        residuals.iter().all(|&d| d == residuals[0]),
+        "forward expert AG+RS must charge each destination's received shard; delays {elapsed:?}, received {received:?}"
+    );
+    let plan = plan(8, 16, 2).unwrap();
+    assert!(plan.ops.iter().any(|o| o.group == GroupKind::Tp
+        && o.column == Column::InputGradient
+        && o.algorithm == Algorithm::ReduceScatter));
+}
