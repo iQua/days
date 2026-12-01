@@ -97,6 +97,62 @@ fn aicb_dense_only_does_not_infer_experts_from_empty_optimizer_rows() {
 }
 
 #[test]
+fn ep1_expert_tp_keeps_short_local_shards_through_the_end_of_the_trace() {
+    use days::scenario::workload::OperationKind;
+    use days::topos::rail::{RailTopology, ServerLocality};
+    let root = Path::new("tests/fixtures/aicb");
+    let path = root.join("reduced-moe-imbalanced.toml");
+    let source = aicb::prepare(&path, &fs::read_to_string(&path).unwrap()).unwrap();
+    let mut trace =
+        aicb::parse_trace(include_str!("fixtures/aicb/reduced-moe-w32-tp2-ep8.txt")).unwrap();
+    trace.header.ep = 1;
+    // An EP1 trace omits the A2A pair; the count gather has no IG adjoint.
+    trace.records.retain(|r| {
+        r.name == "mlp_moelayer"
+            && r.forward.comm.is_some_and(|c| c.group == GroupKind::Tp)
+            && r.input_gradient.comm.is_some()
+    });
+    trace.records.truncate(2);
+    for row in &mut trace.records {
+        row.forward.size_bytes = 1024;
+        row.input_gradient.size_bytes = 1024;
+    }
+    let groups = aicb::form_groups(&trace.header, Fidelity::Megatron, 8).unwrap();
+    let plan = plan_trace(&trace, 8, 16, 2).unwrap();
+    let table: toml::Table = toml::from_str(&source.text).unwrap();
+    let cfg = table["topology"]["spectrum_x"].clone().try_into().unwrap();
+    let local = ServerLocality::new(RailTopology::new(&cfg).unwrap().profile());
+    let ir = aicb::lower_plan(
+        &plan,
+        &groups,
+        source.manifest.expert_routing,
+        &local,
+        9000,
+        source.workload.transports[0].clone(),
+    )
+    .unwrap();
+    for rank in 0..32 {
+        let times: Vec<_> = ir
+            .operations
+            .iter()
+            .filter_map(|op| match op.kind {
+                OperationKind::Compute { duration_ns } if ir.groups[op.group].contains(&rank) => {
+                    Some(duration_ns)
+                }
+                _ => None,
+            })
+            .collect();
+        // Each of four expert calls uses a 512-byte rank shard. Forward consumes
+        // 2 × 102 ns and backward 2 × 104 ns of unmodified process/issue/compute.
+        assert_eq!(
+            times,
+            [412 + 4 * local_delay(512)],
+            "rank {rank} must retain its true local shard"
+        );
+    }
+}
+
+#[test]
 fn aicb_refuses_more_distinct_expert_choices_than_experts() {
     let err = plan(8, 8, 16).expect_err("sixteen choices cannot fit in eight experts");
     assert!(err.contains("topk") && err.contains("experts"), "{err}");
@@ -126,7 +182,7 @@ fn aicb_fuses_rank_local_expert_time_until_combine_using_received_tokens() {
     let residuals: Vec<_> = elapsed
         .iter()
         .zip(&received)
-        .map(|(time, &bytes)| i128::from(time.unwrap()) - i128::from(2 * local(bytes)))
+        .map(|(time, &bytes)| i128::from(time.unwrap()) - i128::from(2 * local_delay(bytes)))
         .collect();
     assert!(received.windows(2).any(|x| x[0] != x[1]));
     assert!(
@@ -187,7 +243,7 @@ fn observed(
     (received, elapsed)
 }
 
-fn local(bytes: u64) -> u64 {
+fn local_delay(bytes: u64) -> u64 {
     let tx = |n: u64| (n * 8 * 1_000_000_000).div_ceil(2_400_000_000_000);
     if bytes == 0 {
         0
@@ -219,7 +275,7 @@ fn zero_received_copies_add_no_local_expert_delay() {
         let copies = bytes / 2048;
         assert_eq!(
             duration.unwrap(),
-            base + 2 * local(bytes) + local(2 * copies),
+            base + 2 * local_delay(bytes) + local_delay(2 * copies),
             "rank receiving {copies} copies"
         );
     }
