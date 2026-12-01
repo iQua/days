@@ -372,13 +372,33 @@ impl ServerLocality {
         if bytes == 0 || concurrency == 0 || mtu == 0 {
             return None;
         }
-        let port_bytes = u128::from(bytes) * u128::from(concurrency);
+        self.port_and_switch_delay_ns(u128::from(bytes) * u128::from(concurrency), bytes.min(mtu))
+    }
+
+    fn port_and_switch_delay_ns(&self, port_bytes: u128, last_packet: u64) -> Option<u64> {
         let rate = u128::from(self.profile.nvlink_rate_bps);
         let serialize = |bytes: u128| (bytes * 8 * NANOS_PER_SECOND).div_ceil(rate);
         let total = 2 * u128::from(self.profile.nvlink_delay_ns)
             + serialize(port_bytes)
-            + serialize(u128::from(bytes.min(mtu)));
+            + serialize(u128::from(last_packet));
         u64::try_from(total).ok()
+    }
+
+    /// Rank-local expert shard striped across concurrent channels. The sender serializes
+    /// every byte and the switch forwards the largest channel's final packet.
+    pub(crate) fn local_expert_tp_delay_ns(
+        &self,
+        bytes: u64,
+        channels: u64,
+        steps: u64,
+        mtu: u64,
+    ) -> Option<u64> {
+        if bytes == 0 {
+            return Some(0);
+        }
+        let tail = bytes.div_ceil(channels).min(mtu);
+        self.port_and_switch_delay_ns(u128::from(bytes), tail)?
+            .checked_mul(steps)
     }
 
     /// Delay of a collective whose members all share one server (ruling H2-2: one delay stage per

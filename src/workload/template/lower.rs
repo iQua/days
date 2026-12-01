@@ -2,7 +2,8 @@
 //! until the next network collective. Each rank waits for the previous
 //! collective's instance at that same rank through the world compute group.
 
-use std::collections::BTreeMap;
+use crate::workload::expert_tp::{ExpertDelays, predecessors};
+use std::{collections::BTreeMap, ops::Range};
 
 use crate::scenario::collective_shapes::CollectiveShape;
 use crate::scenario::workload::{Algorithm, Operation, OperationKind, Workload};
@@ -142,6 +143,7 @@ impl Families {
 }
 
 struct Emitter {
+    expert: ExpertDelays,
     result: Inspection,
     pending: PendingSegment,
     local_shapes: Vec<(u32, u64, u32)>,
@@ -159,7 +161,7 @@ impl Emitter {
             .ok_or_else(|| "fused compute duration overflows".into())
     }
 
-    fn compute(&mut self) -> Result<usize, String> {
+    fn compute(&mut self) -> Result<Range<usize>, String> {
         let (delay, locals) = self
             .pending
             .take()
@@ -173,6 +175,15 @@ impl Emitter {
         .map_err(|_| "fused local collective duration overflows")?;
         self.local_shapes.clear();
         let ir = &mut self.result.workload;
+        if self.expert.pending() {
+            let n = ir.groups[self.world].len();
+            return self.expert.push_segment(
+                ir,
+                0..n,
+                &std::mem::take(&mut self.after),
+                duration_ns,
+            );
+        }
         let id = ir.operations.len();
         ir.operations.push(Operation {
             group: self.world,
@@ -180,15 +191,16 @@ impl Emitter {
             stream: 0,
             kind: OperationKind::Compute { duration_ns },
         });
-        Ok(id)
+        Ok(id..id + 1)
     }
 
     fn issue<const CAPTURE: bool>(
         &mut self,
         cfg: &Config,
         step: Step,
-        family: &RankFamily,
+        families: &Families,
     ) -> Result<(), String> {
+        let family = families.get(step.family);
         if family.size < 2 {
             return Ok(());
         }
@@ -218,8 +230,29 @@ impl Emitter {
                 ));
             }
         }
-        let matrix = match (cfg.routing, step.matrix) {
-            (ExpertRouting::Imbalanced(p), Some((matrix, transpose))) => {
+        let routed_tp = match (cfg.routing, step.matrix, step.family) {
+            (ExpertRouting::Imbalanced(params), Some((matrix, _)), Family::Tp) => {
+                let copies = params
+                    .tokens_per_rank
+                    .checked_mul(u64::from(params.topk))
+                    .and_then(|v| v.checked_mul(u64::from(family.size)))
+                    .ok_or("expert TP copies overflow")?;
+                let width = step.bytes / copies;
+                let groups = &self.result.workload.groups;
+                let received = self.expert.charge(
+                    (params, matrix),
+                    families.ep.groups.iter().map(|&id| groups[id].as_slice()),
+                    0..cfg.header.all_gpus as usize,
+                    (width, steps as u32, channels),
+                    &self.locality,
+                    self.mtu,
+                )?;
+                Some((received, width))
+            }
+            _ => None,
+        };
+        let matrix = match (cfg.routing, step.matrix, step.family) {
+            (ExpertRouting::Imbalanced(p), Some((matrix, transpose)), Family::Ep) => {
                 let copies = p
                     .tokens_per_rank
                     .checked_mul(u64::from(p.topk))
@@ -240,7 +273,7 @@ impl Emitter {
         // Seeded probability pairs carry whole routed copies even when their
         // nominal equal split is fractional or smaller than a byte.
         let exact = matches!(step.sizing, Sizing::Exact);
-        if message == 0 && !(exact && matrix.is_some()) {
+        if message == 0 && routed_tp.is_none() && !(exact && matrix.is_some()) {
             if exact {
                 return Err(format!(
                     "{}: exact {}-byte collective over {} ranks and {channels} channels floors to zero bytes per message",
@@ -251,6 +284,7 @@ impl Emitter {
             return Ok(());
         }
         if exact
+            && routed_tp.is_none()
             && matrix.is_none()
             && !bytes.is_multiple_of(u64::from(family.size) * u64::from(channels))
         {
@@ -262,10 +296,22 @@ impl Emitter {
         let local = family.size == ordinary && matrix.is_none();
         if CAPTURE {
             for &id in &family.groups {
-                let group = self.result.workload.groups[id]
-                    .iter()
-                    .map(|&r| r as u32)
-                    .collect();
+                let ranks = &self.result.workload.groups[id];
+                let (raw_bytes, effective_bytes, message_bytes) =
+                    if let Some((received, width)) = routed_tp {
+                        let sum = ranks
+                            .iter()
+                            .try_fold(0_u64, |total, &rank| {
+                                total.checked_add(received[rank as usize])
+                            })
+                            .ok_or("expert TP group count overflow")?
+                            .checked_mul(width)
+                            .ok_or("expert TP group bytes overflow")?;
+                        (sum, sum, sum / u64::from(family.size) / u64::from(channels))
+                    } else {
+                        (step.bytes, bytes, message)
+                    };
+                let group = ranks.iter().map(|&r| r as u32).collect();
                 self.result.rows.push(Row {
                     label: step.label.to_owned(),
                     phase: step.phase,
@@ -275,15 +321,18 @@ impl Emitter {
                     reduction: step.reduction.map(str::to_owned),
                     algorithm: step.algorithm,
                     group,
-                    raw_bytes: step.bytes,
-                    effective_bytes: bytes,
-                    message_bytes: message,
+                    raw_bytes,
+                    effective_bytes,
+                    message_bytes,
                     channels,
                     stream: 0,
                     compute_ns: step.compute_ns,
                     process_time_ns: 100,
                 });
             }
+        }
+        if routed_tp.is_some() {
+            return self.delay(100);
         }
         if local {
             self.pending.add_local(self.local_shapes.len());
@@ -311,7 +360,7 @@ impl Emitter {
                 ir.operations.push(Operation {
                     group,
                     stream: 0,
-                    after: vec![compute],
+                    after: predecessors(&compute, 0, &ir.groups[group]),
                     kind,
                 });
             }
@@ -328,6 +377,7 @@ pub(super) fn lower<const CAPTURE: bool>(cfg: &Config) -> Result<Inspection, Str
     };
     let families = Families::new(cfg, &mut workload)?;
     let mut emitter = Emitter {
+        expert: ExpertDelays::default(),
         result: Inspection {
             workload,
             rows: Vec::new(),
@@ -342,14 +392,11 @@ pub(super) fn lower<const CAPTURE: bool>(cfg: &Config) -> Result<Inspection, Str
     };
     records::schedule(cfg, &mut |event| match event {
         Event::Delay(ns) => emitter.delay(ns),
-        Event::Collective(step) => {
-            let family = families.get(step.family);
-            emitter.issue::<CAPTURE>(cfg, step, family)
-        }
+        Event::Collective(step) => emitter.issue::<CAPTURE>(cfg, step, &families),
     })?;
     // Local collectives after the last network boundary still execute. A bare
     // loop bookkeeping delay after the last issue creates no further stage.
-    if !emitter.local_shapes.is_empty() {
+    if !emitter.local_shapes.is_empty() || emitter.expert.pending() {
         emitter.compute()?;
     }
     Ok(emitter.result)

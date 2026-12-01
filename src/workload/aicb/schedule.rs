@@ -131,7 +131,8 @@ impl HopBounds for PropagationBounds {
 /// Index of a collective in [`Plan::ops`].
 pub type OpId = usize;
 
-/// The imbalanced arm's routing matrix of an all-to-all (R7).
+/// An imbalanced dispatch visit. EP traffic uses its directed matrix; local expert TP uses
+/// the original dispatch receipt counts at its per-copy width.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MatrixRef {
     /// The (dispatch, combine) pair this all-to-all belongs to, in trace order.
@@ -234,6 +235,8 @@ pub enum ChainItem {
 /// What ends a fused segment (a cross-host point of the chain).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentEnd {
+    /// A trailing imbalanced expert-TP delay with no further network boundary.
+    Terminal,
     Collective(OpId),
     Fork(OpId),
     Receive(PipelineTransfer),
@@ -416,6 +419,11 @@ pub fn plan_schedule(
                 "imbalanced expert routing is a Days-only arm; use fidelity = \"megatron\"",
             ));
         }
+        ExpertRouting::Imbalanced(params) if params.topk > params.experts => {
+            return Err(AicbError::new(
+                "topk cannot exceed experts in imbalanced routing",
+            ));
+        }
         ExpertRouting::Imbalanced(params) => Some(params),
         ExpertRouting::Uniform => None,
     };
@@ -425,9 +433,19 @@ pub fn plan_schedule(
     let mut counters = PlanCounters::default();
     let mut shapes: [Option<(u32, u32)>; 4] = [None; 4];
     let mut ops = Vec::new();
+    let mut expert_dispatches = 0;
     // ops[op_of[record][column]]
     let mut op_of = vec![[None::<OpId>; 3]; trace.records.len()];
     for (index, record) in trace.records.iter().enumerate() {
+        let ep_exchange = imbalance.is_some()
+            && record
+                .forward
+                .comm
+                .is_some_and(|comm| comm.algorithm == Algorithm::AllToAll);
+        let expert_visit = imbalance.filter(|_| !ep_exchange && expert_dispatches % 2 == 1);
+        if ep_exchange {
+            expert_dispatches += 1;
+        }
         for (slot, column) in [
             Column::Forward,
             Column::InputGradient,
@@ -480,6 +498,41 @@ pub fn plan_schedule(
                 None => *shapes[shape_slot].insert(family_shape(groups, comm.group)?),
             };
             let n = family.group_size();
+            // A dispatch and its matching combine bracket the expert's forward and backward
+            // TP operations. Their per-copy width comes from the tensor before the FP clamp.
+            let expert_matrix = if let Some(params) = expert_visit.filter(|_| {
+                column != Column::WeightGradient
+                    && comm.group == GroupKind::Tp
+                    && matches!(
+                        comm.algorithm,
+                        Algorithm::AllGather | Algorithm::ReduceScatter
+                    )
+            }) {
+                if servers != 1 {
+                    return Err(AicbError::at(
+                        record.line,
+                        crate::workload::expert_tp::CROSS_SERVER,
+                    ));
+                }
+                let copies = params
+                    .tokens_per_rank
+                    .checked_mul(u64::from(params.topk))
+                    .and_then(|v| v.checked_mul(u64::from(n)))
+                    .ok_or_else(|| AicbError::at(record.line, "expert TP copy count overflows"))?;
+                if copies == 0 || !entry.size_bytes.is_multiple_of(copies) {
+                    return Err(AicbError::at(
+                        record.line,
+                        "expert TP bytes must contain token copies of a whole number of bytes",
+                    ));
+                }
+                Some(MatrixRef {
+                    matrix: expert_dispatches / 2,
+                    transpose: false,
+                    bytes_per_copy: entry.size_bytes / copies,
+                })
+            } else {
+                None
+            };
             if nvls
                 && comm.algorithm == Algorithm::AllReduce
                 && comm.group == GroupKind::Tp
@@ -500,7 +553,7 @@ pub fn plan_schedule(
             let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
             // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
             let steps = steps as u32;
-            if message_bytes == 0 {
+            if message_bytes == 0 && expert_matrix.is_none() {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
                         message_bytes = 1;
@@ -555,7 +608,7 @@ pub fn plan_schedule(
                 servers,
                 channels,
                 steps,
-                matrix: None,
+                matrix: expert_matrix,
             });
         }
         if simai && record.process_time_ns > SIMAI_TICK_MAX {
@@ -625,6 +678,7 @@ fn assign_matrices(
             "experts, topk and tokens_per_rank must be positive",
         ));
     }
+
     if params.zipf > 1 {
         return Err(AicbError::new("zipf must be 0 or 1"));
     }
@@ -910,6 +964,17 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
                 end,
             });
         }
+    }
+    if let Some((delay_ns, single_server_ops)) = pending.take().filter(|(_, ops_in_segment)| {
+        ops_in_segment
+            .iter()
+            .any(|&i| ops[i].group == GroupKind::Tp && ops[i].matrix.is_some())
+    }) {
+        segments.push(Segment {
+            end: SegmentEnd::Terminal,
+            delay_ns,
+            single_server_ops,
+        });
     }
     Ok((segments, unfused))
 }

@@ -204,6 +204,9 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
             let matrix = match role {
                 Role::Dispatch | Role::RouterProbsEp => visit.matrix.map(|m| (m, !forward)),
                 Role::Combine => visit.matrix.map(|m| (m, forward)),
+                Role::ExpertColumn | Role::ExpertRow | Role::RouterProbsTp => {
+                    visit.matrix.map(|m| (m, false))
+                }
                 _ => None,
             };
             (self.emit)(Event::Collective(Step {

@@ -573,6 +573,12 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
     )?;
     let sizes = t.sizes(tokens)?;
     let routing = t.routing(tokens)?;
+    if matches!(routing, ExpertRouting::Imbalanced(_))
+        && header.tp > rail.gpus_per_server
+        && t.layers.iter().any(|layer| layer.kind == LayerKind::Moe)
+    {
+        return Err(crate::workload::expert_tp::CROSS_SERVER.into());
+    }
     let mtu = workload_transport_mtu(&t.transport.flow_type, t.transport.priority, &traffic)
         .map_err(|err| err.to_string())?;
     t.check_layer_kinds()?;
