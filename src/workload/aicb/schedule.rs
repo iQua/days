@@ -427,6 +427,32 @@ pub fn plan_schedule(
         ExpertRouting::Imbalanced(params) => Some(params),
         ExpertRouting::Uniform => None,
     };
+    if imbalance.is_some() && groups.tp.group_size() > groups.gpus_per_server {
+        // EP1 traces can omit singleton exchanges, and an EP-only trace may
+        // omit expert TP records entirely. Dense fixtures have empty MoE
+        // optimizer rows, so only the MoE body or live expert traffic counts.
+        if let Some(record) = trace.records.iter().find(|record| {
+            record.name == "mlp_moelayer"
+                || [
+                    record.forward,
+                    record.input_gradient,
+                    record.weight_gradient,
+                ]
+                .iter()
+                .any(|e| {
+                    e.size_bytes > 0
+                        && e.comm.is_some_and(|c| {
+                            c.algorithm == Algorithm::AllToAll
+                                || matches!(c.group, GroupKind::Ep | GroupKind::DpEp)
+                        })
+                })
+        }) {
+            return Err(AicbError::at(
+                record.line,
+                crate::workload::expert_tp::CROSS_SERVER,
+            ));
+        }
+    }
     let nvls = simai
         && env.is_some_and(|env| env.nvls_enable)
         && matches!(options.gpu_type.as_str(), "H100" | "H800");
@@ -508,12 +534,6 @@ pub fn plan_schedule(
                         Algorithm::AllGather | Algorithm::ReduceScatter
                     )
             }) {
-                if servers != 1 {
-                    return Err(AicbError::at(
-                        record.line,
-                        crate::workload::expert_tp::CROSS_SERVER,
-                    ));
-                }
                 let copies = params
                     .tokens_per_rank
                     .checked_mul(u64::from(params.topk))
