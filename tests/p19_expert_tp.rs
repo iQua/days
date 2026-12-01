@@ -16,6 +16,15 @@ const REFUSAL: &str = "UnsupportedImbalancedCrossServerExpertTp";
 fn plan(servers: u32, experts: u32, topk: u32) -> Result<aicb::Plan, String> {
     let trace =
         aicb::parse_trace(include_str!("fixtures/aicb/reduced-moe-w32-tp2-ep8.txt")).unwrap();
+    plan_trace(&trace, servers, experts, topk)
+}
+
+fn plan_trace(
+    trace: &aicb::Trace,
+    servers: u32,
+    experts: u32,
+    topk: u32,
+) -> Result<aicb::Plan, String> {
     let groups = aicb::form_groups(&trace.header, Fidelity::Megatron, servers).unwrap();
     let options = PlanOptions {
         fidelity: Fidelity::Megatron,
@@ -31,7 +40,7 @@ fn plan(servers: u32, experts: u32, topk: u32) -> Result<aicb::Plan, String> {
         simai_env: None,
     };
     aicb::plan_schedule(
-        &trace,
+        trace,
         &groups,
         &options,
         &PropagationBounds {
@@ -50,6 +59,41 @@ fn aicb_refuses_imbalanced_expert_tp_that_crosses_servers() {
             .expect_err("TP2 crosses two one-GPU servers")
             .contains(REFUSAL)
     );
+}
+
+#[test]
+fn aicb_refuses_cross_server_expert_tp_even_when_the_trace_omits_columns() {
+    let source =
+        aicb::parse_trace(include_str!("fixtures/aicb/reduced-moe-w32-tp2-ep8.txt")).unwrap();
+    for ep in [1, 8] {
+        let mut trace = source.clone();
+        trace.header.ep = ep;
+        if ep == 1 {
+            // A named MoE application is still an expert application at singleton EP.
+            trace.records.retain(|r| {
+                r.name == "mlp_moelayer" && r.forward.comm.is_some_and(|c| c.group == GroupKind::Tp)
+            });
+        } else {
+            // Keep only the EP calls, as in a trace omitting expert TP. The group
+            // itself identifies MoE even with independent record labels.
+            trace
+                .records
+                .retain(|r| r.forward.comm.is_some_and(|c| c.group == GroupKind::Ep));
+            for r in &mut trace.records {
+                r.name = "layer".into();
+            }
+        }
+        let err = plan_trace(&trace, 1, 16, 2).err().unwrap_or_default();
+        assert!(err.contains(REFUSAL), "EP{ep} must issue {REFUSAL}: {err}");
+    }
+}
+
+#[test]
+fn aicb_dense_only_does_not_infer_experts_from_empty_optimizer_rows() {
+    let dense =
+        aicb::parse_trace(include_str!("fixtures/aicb/reduced-dense-w32-tp8-pp2.txt")).unwrap();
+    assert!(dense.records.iter().any(|r| r.name == "moe_grad_norm1"));
+    plan_trace(&dense, 4, 16, 2).unwrap();
 }
 
 #[test]
