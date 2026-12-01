@@ -24,6 +24,8 @@ struct Reference {
     locality: ServerLocality,
     mtu: u64,
     delay: u64,
+    rank_delay: Vec<u64>,
+    receipts: std::collections::BTreeMap<u64, fixture::DispatchReceipts>,
     after: Vec<usize>,
     ordinal: u64,
     routing: aicb::ExpertRouting,
@@ -44,6 +46,8 @@ impl Reference {
             locality: ServerLocality::new(rail),
             mtu: oracle.manifest.mtu_bytes,
             delay: 0,
+            rank_delay: Vec::new(),
+            receipts: fixture::dispatch_receipts(&oracle.workload, header.all_gpus as usize),
             after: Vec::new(),
             ordinal: 0,
             routing: oracle.manifest.expert_routing,
@@ -120,13 +124,35 @@ impl Reference {
             self.delay > 0,
             "cross-host operation needs a positive compute predecessor"
         );
-        let compute = self.push(
-            &world,
-            OperationKind::Compute {
-                duration_ns: self.delay,
-            },
-            prior,
-        );
+        let compute = if self.rank_delay.is_empty() {
+            vec![self.push(
+                &world,
+                OperationKind::Compute {
+                    duration_ns: self.delay,
+                },
+                prior,
+            )]
+        } else {
+            let durations = std::mem::take(&mut self.rank_delay);
+            world
+                .iter()
+                .zip(durations)
+                .map(|(&rank, extra)| {
+                    let after = prior
+                        .iter()
+                        .copied()
+                        .filter(|&op| self.ir.groups[self.ir.operations[op].group].contains(&rank))
+                        .collect();
+                    self.push(
+                        &[rank],
+                        OperationKind::Compute {
+                            duration_ns: self.delay + extra,
+                        },
+                        after,
+                    )
+                })
+                .collect()
+        };
         self.delay = 0;
         let wire = match algorithm {
             Algorithm::AllReduce => Wire::AllReduce,
@@ -168,7 +194,11 @@ impl Reference {
                     seeded,
                     issue_ordinal: Some(self.ordinal),
                 }),
-                vec![compute],
+                if compute.len() == 1 {
+                    compute.clone()
+                } else {
+                    ranks.iter().map(|&r| compute[r as usize]).collect()
+                },
             );
             self.after.push(op);
         }
@@ -183,6 +213,27 @@ impl Reference {
             .collect()
     }
 
+    // A local uneven TP step sends all locally received copies from this rank's
+    // NVLink port, including assignments to experts on the source itself. The final
+    // packet is bounded by the largest of the rank's TP-channel chunks.
+    fn expert_delay(&mut self, matrix: u64, width: u64) {
+        let copies = &self.receipts[&matrix].copies;
+        let tp = u64::from(self.groups.tp.group_size());
+        let rail = self.locality.profile();
+        let serialization = |bytes: u64| (bytes * 8 * 1_000_000_000).div_ceil(rail.nvlink_rate_bps);
+        self.rank_delay.resize(copies.len(), 0);
+        for (delay, &count) in self.rank_delay.iter_mut().zip(copies) {
+            let bytes = count * width;
+            if bytes > 0 {
+                let final_packet = bytes.div_ceil(tp).min(self.mtu);
+                *delay += (tp - 1)
+                    * (2 * rail.nvlink_delay_ns
+                        + serialization(bytes)
+                        + serialization(final_packet));
+            }
+        }
+    }
+
     // Some(E) replaces the fixture's counting gather and gives CE its actual FP32 vector size.
     fn column(
         &mut self,
@@ -191,6 +242,7 @@ impl Reference {
         experts: Option<u64>,
         tp_ep: usize,
         matrix: Option<(u64, bool)>,
+        expert_visit: Option<u64>,
     ) {
         let entry = record.column(column);
         self.delay += entry.compute_ns;
@@ -211,7 +263,11 @@ impl Reference {
                 }
                 self.family(comm.group)
             };
-            self.routed_collective(&family, comm.algorithm, bytes, false, matrix);
+            if let Some(visit) = expert_visit {
+                self.expert_delay(visit, self.receipts[&visit].bytes_per_copy);
+            } else {
+                self.routed_collective(&family, comm.algorithm, bytes, false, matrix);
+            }
             self.delay += record.process_time_ns;
         }
         self.delay += 1;
@@ -259,11 +315,16 @@ impl Reference {
                     _ => {}
                 }
             }
-            ordered.push((r, matrix, probability));
+            let expert_visit = (r.name == "mlp_moelayer"
+                && matrix.is_none()
+                && r.input_gradient.comm.is_some()
+                && !self.receipts.is_empty())
+            .then(|| (batch * (ep_calls / 2) + ep_index / 2) as u64);
+            ordered.push((r, matrix, probability, expert_visit));
         }
         for forward in [true, false] {
             for index in 0..ordered.len() {
-                let (r, matrix, probability) = ordered[if forward {
+                let (r, matrix, probability, expert_visit) = ordered[if forward {
                     index
                 } else {
                     ordered.len() - 1 - index
@@ -285,27 +346,39 @@ impl Reference {
                                 None,
                             )
                         };
-                        reference.routed_collective(
-                            &reference.family(group),
-                            algorithm,
-                            bytes,
-                            false,
-                            seed,
-                        );
+                        if let Some(visit) = expert_visit {
+                            assert_eq!(group, GroupKind::Tp);
+                            reference.expert_delay(visit, 2);
+                        } else {
+                            reference.routed_collective(
+                                &reference.family(group),
+                                algorithm,
+                                bytes,
+                                false,
+                                seed,
+                            );
+                        }
                         reference.delay += 101; // zero model compute, one process and issue tick
                     }
                 };
                 if forward {
-                    self.column(r, Column::Forward, experts, tp_ep, matrix);
+                    self.column(r, Column::Forward, experts, tp_ep, matrix, expert_visit);
                     probs(self);
                 } else {
                     probs(self);
-                    self.column(r, Column::InputGradient, experts, tp_ep, matrix);
+                    self.column(
+                        r,
+                        Column::InputGradient,
+                        experts,
+                        tp_ep,
+                        matrix,
+                        expert_visit,
+                    );
                     assert!(
                         r.weight_gradient.comm.is_none(),
                         "unexpected application WG"
                     );
-                    self.column(r, Column::WeightGradient, experts, tp_ep, None);
+                    self.column(r, Column::WeightGradient, experts, tp_ep, None, None);
                 }
             }
         }

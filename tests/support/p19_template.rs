@@ -157,3 +157,44 @@ compute_ns = 1
 {FLAGS}"#
     )
 }
+
+/// Count the first dispatch's destination tokens including local routes, which the wire
+/// matrix omits. Use the AICB workload's actual EP membership and activation payload.
+pub struct DispatchReceipts {
+    pub copies: Vec<u64>,
+    pub bytes_per_copy: u64,
+}
+
+pub fn dispatch_receipts(
+    workload: &days::scenario::workload::Workload,
+    world: usize,
+) -> std::collections::BTreeMap<u64, DispatchReceipts> {
+    use days::scenario::workload::OperationKind;
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut result = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for op in &workload.operations {
+        let OperationKind::Collective(c) = &op.kind else {
+            continue;
+        };
+        let Some(m) = c.seeded else { continue };
+        if m.transpose || !seen.insert((m.matrix, m.group)) {
+            continue;
+        }
+        let ranks = &workload.groups[op.group];
+        let n = ranks.len();
+        let pairs = m.bytes(n as u64).unwrap();
+        let copies = m.tokens * m.topk;
+        let visit = result.entry(m.matrix).or_insert_with(|| DispatchReceipts {
+            copies: vec![0; world],
+            bytes_per_copy: m.bytes_per_copy,
+        });
+        assert_eq!(visit.bytes_per_copy, m.bytes_per_copy);
+        for (dst, &rank) in ranks.iter().enumerate() {
+            let sent = pairs[dst * n..(dst + 1) * n].iter().sum::<u64>() / m.bytes_per_copy;
+            let remote = pairs.chunks_exact(n).map(|row| row[dst]).sum::<u64>() / m.bytes_per_copy;
+            visit.copies[rank as usize] = copies - sent + remote;
+        }
+    }
+    result
+}

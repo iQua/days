@@ -376,6 +376,7 @@ mod native {
         let h = o.trace.header;
         // In Megatron placement each PP stage owns a contiguous block of ranks. Compare only
         // that block of native TP instances to the chain actually issued by this AICB stage.
+        let receipts = fixture::dispatch_receipts(&o.prepared.workload, h.all_gpus as usize);
         let in_stage = |group: &[u32]| group[0] / o.groups.stage_ranks() == stage as u32;
         let mut rows = native.rows.iter().filter(|r| {
             in_stage(&r.group)
@@ -437,15 +438,32 @@ mod native {
                 assert_eq!(row.phase, direction);
                 assert_eq!(row.stream, 0);
                 assert_eq!(row.algorithm, ir_algorithm(op.algorithm));
-                assert_eq!(
-                    (
-                        row.raw_bytes,
-                        row.effective_bytes,
-                        row.channels,
-                        row.message_bytes
-                    ),
-                    (raw, effective, channels, message)
-                );
+                let matrix = (visit.batch * h.vpp as usize + visit.layer.unwrap_or(0)) as u64;
+                if let Some(dispatch) = receipts
+                    .get(&matrix)
+                    .filter(|_| matches!(visit.label, "expert_column" | "expert_row"))
+                {
+                    let bytes = row
+                        .group
+                        .iter()
+                        .map(|&rank| dispatch.copies[rank as usize] * dispatch.bytes_per_copy)
+                        .sum();
+                    assert_eq!(
+                        (row.raw_bytes, row.effective_bytes, row.channels),
+                        (bytes, bytes, channels),
+                        "expert TP size follows this group's actual dispatch on both adjoints"
+                    );
+                } else {
+                    assert_eq!(
+                        (
+                            row.raw_bytes,
+                            row.effective_bytes,
+                            row.channels,
+                            row.message_bytes
+                        ),
+                        (raw, effective, channels, message)
+                    );
+                }
                 assert_eq!(row.compute_ns, entry.compute_ns);
                 assert_eq!(
                     row.process_time_ns,
@@ -933,6 +951,7 @@ mod native {
             name,
             &routed_template(case, o.prepared.manifest.expert_routing),
         ));
+        let receipts = fixture::dispatch_receipts(&o.prepared.workload, o.groups.world as usize);
         let mut calls = 0;
         for instances in native.rows.chunk_by(|a, b| {
             (a.microbatch, a.layer_id, a.phase, &a.label)
@@ -958,6 +977,17 @@ mod native {
             assert_eq!(instances.len(), family.len());
             for (row, group) in instances.iter().zip(family.groups()) {
                 assert_eq!(row.group, group);
+                let matrix = (r.microbatch.unwrap() * o.trace.header.vpp as usize
+                    + r.layer_id.unwrap()) as u64;
+                let bytes = if let Some(dispatch) = receipts.get(&matrix).filter(|_| !ep) {
+                    group
+                        .iter()
+                        .map(|&rank| 2 * dispatch.copies[rank as usize])
+                        .sum()
+                } else {
+                    bytes
+                };
+
                 assert_eq!(
                     (row.algorithm, row.raw_bytes, row.effective_bytes),
                     (algorithm, bytes, bytes)
