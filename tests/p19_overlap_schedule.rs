@@ -896,25 +896,22 @@ fn check_overlap_causality(
         rank_reaches.push(RankReach { to_local, reach });
     }
 
-    let gate_of = |rank: usize, op: usize| -> Result<usize, String> {
+    // Identify a collective's launching Stream-0 compute op INDEPENDENTLY of `ops[op].after`:
+    // the immediately preceding Stream-0 compute op on `rank` in issue order.
+    let preceding_compute = |rank: usize, op: usize| -> Result<usize, String> {
         let host = rank as u64;
-        let gates: Vec<usize> = ops[op]
-            .after
-            .iter()
-            .copied()
-            .filter(|&p| {
+        (0..op)
+            .rev()
+            .find(|&p| {
                 ops[p].stream == 0
                     && matches!(ops[p].kind, OperationKind::Compute { .. })
                     && groups[ops[p].group].contains(&host)
             })
-            .collect();
-        req(
-            gates.len() == 1,
-            format!(
-                "{name}: rank {rank} collective op {op} must have 1 direct Stream-0 compute gate, got {gates:?}"
-            ),
-        )?;
-        Ok(gates[0])
+            .ok_or_else(|| {
+                format!(
+                    "{name}: rank {rank} collective op {op} has no preceding Stream-0 compute op"
+                )
+            })
     };
 
     // 3. Per-rank stream direct chain invariant & direct compute gate invariant.
@@ -937,7 +934,22 @@ fn check_overlap_causality(
                 )?;
             }
             if matches!(op.kind, OperationKind::Collective(_)) {
-                let _ = gate_of(rank, idx)?;
+                let gates: Vec<usize> = op
+                    .after
+                    .iter()
+                    .copied()
+                    .filter(|&p| {
+                        ops[p].stream == 0
+                            && matches!(ops[p].kind, OperationKind::Compute { .. })
+                            && groups[ops[p].group].contains(&host)
+                    })
+                    .collect();
+                req(
+                    gates.len() == 1,
+                    format!(
+                        "{name}: rank {rank} collective op {idx} must have 1 direct Stream-0 compute gate, got {gates:?}"
+                    ),
+                )?;
             } else if let OperationKind::Compute { duration_ns } = op.kind {
                 req(
                     duration_ns > 0,
@@ -961,6 +973,7 @@ fn check_overlap_causality(
     )?;
 
     for (rank, rr) in rank_reaches.iter().enumerate() {
+        let host = rank as u64;
         let edge = |src: usize, dst: usize, why: &str| -> Result<(), String> {
             req(
                 rr.reaches(src, dst),
@@ -973,10 +986,12 @@ fn check_overlap_causality(
         let mut by_key: BTreeMap<(Option<usize>, &'static str, String), Vec<usize>> =
             BTreeMap::new();
         let mut update: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut wire_launching_computes = BTreeSet::new();
         for (row, &op_id) in wire_rows.iter().zip(&wire_op_ids) {
             if !row.group.contains(&(rank as u32)) {
                 continue;
             }
+            wire_launching_computes.insert(preceding_compute(rank, op_id)?);
             if row.phase == "update" {
                 update.entry(row.label.clone()).or_default().push(op_id);
             } else {
@@ -991,14 +1006,21 @@ fn check_overlap_causality(
         let vote = update["rerun_vote"][0];
         let norm = update["grad_norm_sum"][0];
         let loss = update["loss_report"][0];
-        let dense_rs_gate = gate_of(rank, dense_rs)?;
-        let vote_gate = gate_of(rank, vote)?;
-        let norm_gate = gate_of(rank, norm)?;
-        let loss_gate = gate_of(rank, loss)?;
+        // Identify each collective's launching compute independently of `after`.
+        let final_bwd_tail = preceding_compute(rank, dense_rs)?;
+        let vote_gate = preceding_compute(rank, vote)?;
+        let norm_gate = preceding_compute(rank, norm)?;
+        let loss_gate = preceding_compute(rank, loss)?;
 
         if name != "ep1_ga2" {
             let expert_rs = update["expert_grad_rs"][0];
-            let expert_rs_gate = gate_of(rank, expert_rs)?;
+            let expert_rs_gate = preceding_compute(rank, expert_rs)?;
+            req(
+                final_bwd_tail > expert_rs,
+                format!(
+                    "{name}: rank {rank} final local-backward tail {final_bwd_tail} must follow early expert_grad_rs {expert_rs}"
+                ),
+            )?;
 
             for m in 0..ga_count {
                 let counts = &by_key[&(Some(m), "fwd", "token_counts".into())];
@@ -1014,9 +1036,9 @@ fn check_overlap_causality(
                 // Forward visits: counts -> disp_gate -> disp -> probs_gate -> probs,
                 // (disp, probs) -> expert_compute (comb_gate) -> comb -> next counts_gate.
                 for v in 0..visits {
-                    let disp_gate = gate_of(rank, fwd_disp[v])?;
-                    let probs_gate = gate_of(rank, fwd_probs[v])?;
-                    let expert_fwd = gate_of(rank, fwd_comb[v])?;
+                    let disp_gate = preceding_compute(rank, fwd_disp[v])?;
+                    let probs_gate = preceding_compute(rank, fwd_probs[v])?;
+                    let expert_fwd = preceding_compute(rank, fwd_comb[v])?;
                     edge(counts[v], disp_gate, "fwd counts -> dispatch gate")?;
                     edge(disp_gate, fwd_disp[v], "fwd dispatch gate -> dispatch")?;
                     edge(fwd_disp[v], probs_gate, "fwd dispatch -> router_probs gate")?;
@@ -1033,7 +1055,7 @@ fn check_overlap_causality(
                     )?;
                     edge(expert_fwd, fwd_comb[v], "fwd expert compute -> combine")?;
                     if v + 1 < visits {
-                        let next_counts_gate = gate_of(rank, counts[v + 1])?;
+                        let next_counts_gate = preceding_compute(rank, counts[v + 1])?;
                         edge(
                             fwd_comb[v],
                             next_counts_gate,
@@ -1043,7 +1065,7 @@ fn check_overlap_causality(
                 }
 
                 // Saved forward -> backward consuming compute for every visit.
-                let bwd_first_gate = gate_of(rank, bwd_comb[0])?;
+                let bwd_first_gate = preceding_compute(rank, bwd_comb[0])?;
                 edge(
                     fwd_comb[visits - 1],
                     bwd_first_gate,
@@ -1051,8 +1073,8 @@ fn check_overlap_causality(
                 )?;
                 for (v, &bwd_c) in bwd_comb.iter().enumerate().take(visits) {
                     let fwd_v = visits - 1 - v;
-                    let bwd_comb_gate = gate_of(rank, bwd_c)?;
-                    let expert_fwd = gate_of(rank, fwd_comb[fwd_v])?;
+                    let bwd_comb_gate = preceding_compute(rank, bwd_c)?;
+                    let expert_fwd = preceding_compute(rank, fwd_comb[fwd_v])?;
                     edge(
                         fwd_comb[fwd_v],
                         bwd_comb_gate,
@@ -1068,8 +1090,8 @@ fn check_overlap_causality(
                 // Backward visits: bwd_comb -> bwd_expert_compute (bwd_probs_gate) -> bwd_probs
                 // -> bwd_disp_gate -> bwd_disp -> next bwd_comb_gate.
                 for v in 0..visits {
-                    let expert_bwd = gate_of(rank, bwd_probs[v])?;
-                    let bwd_disp_gate = gate_of(rank, bwd_disp[v])?;
+                    let expert_bwd = preceding_compute(rank, bwd_probs[v])?;
+                    let bwd_disp_gate = preceding_compute(rank, bwd_disp[v])?;
                     edge(bwd_comb[v], expert_bwd, "bwd combine -> bwd expert compute")?;
                     edge(
                         expert_bwd,
@@ -1087,7 +1109,7 @@ fn check_overlap_causality(
                         "bwd dispatch gate -> bwd dispatch",
                     )?;
                     if v + 1 < visits {
-                        let next_bwd_gate = gate_of(rank, bwd_comb[v + 1])?;
+                        let next_bwd_gate = preceding_compute(rank, bwd_comb[v + 1])?;
                         edge(
                             bwd_disp[v],
                             next_bwd_gate,
@@ -1096,8 +1118,59 @@ fn check_overlap_causality(
                     }
                 }
 
+                // Final backward visit -> this pass's dense/embedding backward tail, identified
+                // independently of any collective's declared `after` predecessors.
+                let last_bwd_disp = bwd_disp[visits - 1];
+                let pass_bwd_tail = if m + 1 < ga_count {
+                    // Paired backward pass B(m) finishes its dense/embedding tail on Stream 0
+                    // while F(m+1) still has wire boundaries remaining, emitting the unique
+                    // non-wire-launching Stream-0 compute op between B(m)'s last dispatch and
+                    // B(m+1)'s first backward collective.
+                    let next_bwd_start = by_key[&(Some(m + 1), "ig", "combine".into())][0];
+                    let tails: Vec<usize> = ((last_bwd_disp + 1)..next_bwd_start)
+                        .filter(|&p| {
+                            ops[p].stream == 0
+                                && matches!(ops[p].kind, OperationKind::Compute { .. })
+                                && groups[ops[p].group].contains(&host)
+                                && !wire_launching_computes.contains(&p)
+                        })
+                        .collect();
+                    req(
+                        tails.len() == 1,
+                        format!(
+                            "{name}: rank {rank} microbatch {m} expected 1 paired dense/embedding backward tail in ({last_bwd_disp}..{next_bwd_start}), got {tails:?}"
+                        ),
+                    )?;
+                    tails[0]
+                } else {
+                    // Final microbatch B(M-1) finishes its dense/embedding backward tail in
+                    // the Stream-0 compute op immediately preceding ordinary `dense_grad_rs`.
+                    final_bwd_tail
+                };
+                edge(
+                    last_bwd_disp,
+                    pass_bwd_tail,
+                    "final backward dispatch -> pass dense/embedding backward tail",
+                )?;
+                edge(
+                    pass_bwd_tail,
+                    dense_rs,
+                    "pass dense/embedding backward tail -> ordinary dense_grad_rs",
+                )?;
+                if m + 2 < ga_count {
+                    let m2_counts_gate = preceding_compute(
+                        rank,
+                        by_key[&(Some(m + 2), "fwd", "token_counts".into())][0],
+                    )?;
+                    edge(
+                        pass_bwd_tail,
+                        m2_counts_gate,
+                        "window drain pass backward tail -> microbatch m+2 fwd compute",
+                    )?;
+                }
+
                 // Cross-microbatch and window-drain ordering to consuming compute.
-                let first_counts_gate = gate_of(rank, counts[0])?;
+                let first_counts_gate = preceding_compute(rank, counts[0])?;
                 if m >= 1 {
                     let prev_fwd_comb = &by_key[&(Some(m - 1), "fwd", "combine".into())];
                     edge(
@@ -1116,10 +1189,14 @@ fn check_overlap_causality(
                 }
 
                 // Gradient-RS readiness: every backward MoE visit reaches both expert_grad_rs
-                // and dense_grad_rs launching compute gates.
+                // and final local-backward tail preceding ordinary dense_grad_rs.
                 for &d in bwd_disp {
                     edge(d, expert_rs_gate, "bwd dispatch -> expert_grad_rs gate")?;
-                    edge(d, dense_rs_gate, "bwd dispatch -> dense_grad_rs gate")?;
+                    edge(
+                        d,
+                        final_bwd_tail,
+                        "bwd dispatch -> final local-backward tail",
+                    )?;
                 }
             }
 
@@ -1136,11 +1213,12 @@ fn check_overlap_causality(
         }
 
         // Optimizer reductions & tail on every participating rank (including EP1):
-        // dense_grad_rs -> TP reduction segment (vote_gate) -> rerun_vote -> ... -> loss_report.
+        // final local-backward tail -> dense_grad_rs -> TP reduction segment (vote_gate)
+        // -> rerun_vote -> ... -> loss_report.
         edge(
-            dense_rs_gate,
+            final_bwd_tail,
             dense_rs,
-            "dense_grad_rs gate -> dense_grad_rs",
+            "final microbatch local-backward tail -> ordinary dense_grad_rs",
         )?;
         edge(
             dense_rs,
@@ -1172,7 +1250,7 @@ fn check_overlap_causality(
                 loss,
             ];
             for pair in tail_seq.windows(2) {
-                let next_gate = gate_of(rank, pair[1])?;
+                let next_gate = preceding_compute(rank, pair[1])?;
                 edge(
                     pair[0],
                     next_gate,
@@ -1185,7 +1263,7 @@ fn check_overlap_causality(
                 dense_ags.len() == 1,
                 format!("{name}: ep1 dense_param_ag len"),
             )?;
-            let dag_gate = gate_of(rank, dense_ags[0])?;
+            let dag_gate = preceding_compute(rank, dense_ags[0])?;
             edge(norm, dag_gate, "grad_norm_sum -> dense_param_ag gate")?;
             edge(
                 dag_gate,
@@ -1514,9 +1592,12 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
     overlap.workload.operations[b0_tail_op]
         .after
         .retain(|&p| p != b0_last_disp_r5);
+    let err_a = check_overlap_causality("ga2", &overlap, 2).expect_err(
+        "causality verifier passed after removing B0 last dispatch op 86 from B0 dense/embedding tail op 92",
+    );
     assert!(
-        check_overlap_causality("ga2", &overlap, 2).is_err(),
-        "causality verifier passed after removing B0 last dispatch op {b0_last_disp_r5} from B0 dense/embedding tail op {b0_tail_op}"
+        err_a.contains("rank 5") && err_a.contains("86 -> 92"),
+        "unexpected diagnostic for B0 tail mutation: {err_a}"
     );
     overlap.workload.operations[b0_tail_op].after = saved_b0_tail;
 
@@ -1549,9 +1630,12 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
             *p = expert_rs_gate;
         }
     }
+    let err_b = check_overlap_causality("ga2", &overlap, 2).expect_err(
+        "causality verifier passed after moving dense_grad_rs op 139 compute prerequisite from 138 to 133",
+    );
     assert!(
-        check_overlap_causality("ga2", &overlap, 2).is_err(),
-        "causality verifier passed after moving dense_grad_rs op {dense_rs} compute prerequisite from {dense_rs_gate} to {expert_rs_gate}"
+        err_b.contains("rank 0") && err_b.contains("138 -> 139"),
+        "unexpected diagnostic for ordinary RS readiness mutation: {err_b}"
     );
     overlap.workload.operations[dense_rs].after = saved_dense_rs;
 }
