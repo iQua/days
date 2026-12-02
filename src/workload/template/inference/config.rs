@@ -4,7 +4,10 @@ use serde::Deserialize;
 use toml::de::DeTable;
 
 use crate::{
-    scenario::{workload::Transport, workload_transport_mtu},
+    scenario::{
+        workload::{Operation, Transport},
+        workload_transport_mtu,
+    },
     topos::rail::RailTopology,
 };
 
@@ -94,6 +97,7 @@ pub(in crate::workload::template) struct Config {
     pub(super) copy_width: u64,
     pub(super) activation_bytes: u64,
     pub(super) decode_steps: u64,
+    pub(super) total_ops: usize,
     layers: Vec<LayerRange>,
     pub(super) prefill: PhaseSpec,
     pub(super) decode: Option<PhaseSpec>,
@@ -317,7 +321,32 @@ pub(in crate::workload::template) fn parse(
         .checked_add(1)
         .ok_or("decode_steps + 1 overflows u64")?;
     product("layer applications × phases", &[u64::from(visits), passes])?;
-    product("MoE exchanges across phases", &[moe_visits, passes, 2])?;
+    let exchanges = product("MoE exchanges across phases", &[moe_visits, passes, 2])?;
+    if exchanges > u64::from(u32::MAX) {
+        return Err(format!(
+            "MoE exchanges across phases ({exchanges}) exceed the u32 issue_ordinal limit ({})",
+            u32::MAX
+        ));
+    }
+    let ops_per_phase = moe_visits
+        .checked_mul(4)
+        .and_then(|v| v.checked_add(1))
+        .ok_or("workload operations per phase overflows u64")?;
+    let total_ops = product(
+        "workload operations across phases",
+        &[ops_per_phase, passes],
+    )?;
+    let total_ops_usize = usize::try_from(total_ops).map_err(|_| {
+        format!("workload operation count ({total_ops}) exceeds platform index domain")
+    })?;
+    if total_ops_usize
+        .checked_mul(std::mem::size_of::<Operation>())
+        .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(format!(
+            "workload operation count ({total_ops}) exceeds vector capacity bounds"
+        ));
+    }
 
     let copy_width = product("hidden × activation_bytes", &[t.hidden, t.activation_bytes])?;
     let prefill_tokens_per_rank =
@@ -414,6 +443,7 @@ pub(in crate::workload::template) fn parse(
         copy_width,
         activation_bytes: t.activation_bytes,
         decode_steps: t.decode_steps,
+        total_ops: total_ops_usize,
         layers: t.layers,
         prefill: PhaseSpec {
             tokens_per_rank: prefill_tokens_per_rank,

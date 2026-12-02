@@ -188,10 +188,14 @@ pub(in crate::workload::template) fn lower<const CAPTURE: bool>(
     cfg: &Config,
 ) -> Result<Inspection, String> {
     let ranks: Vec<u64> = (0..u64::from(cfg.ep)).collect();
+    let mut operations = Vec::new();
+    operations
+        .try_reserve_exact(cfg.total_ops)
+        .map_err(|err| format!("workload operation table exceeds capacity: {err}"))?;
     let workload = Workload {
         groups: vec![ranks],
         transports: vec![cfg.transport.clone()],
-        operations: Vec::new(),
+        operations,
     };
     let mut emitter = Emitter {
         cfg,
@@ -208,6 +212,7 @@ pub(in crate::workload::template) fn lower<const CAPTURE: bool>(
             emitter.emit_phase::<CAPTURE>("decode", Some(step_idx), decode)?;
         }
     }
+    debug_assert_eq!(emitter.workload.operations.len(), cfg.total_ops);
     Ok(Inspection {
         workload: emitter.workload,
         rows: emitter.rows,
