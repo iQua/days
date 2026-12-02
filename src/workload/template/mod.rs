@@ -5,6 +5,7 @@ mod config;
 mod inference;
 mod lower;
 mod records;
+mod schedule;
 
 use crate::scenario::workload::Workload;
 

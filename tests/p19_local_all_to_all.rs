@@ -467,6 +467,189 @@ fn ep4_template_inspection_preserves_channel_metadata_and_message_bytes() {
     }
 }
 
+fn total_compute_durations(image: &SimulationImage) -> Vec<u64> {
+    image
+        .host_states
+        .iter()
+        .map(|host| {
+            host.stages
+                .iter()
+                .flatten()
+                .filter_map(|stage| match stage.role {
+                    StageRole::Compute(c) => Some(c.duration_ns),
+                    StageRole::Collective(_) => None,
+                })
+                .sum()
+        })
+        .collect()
+}
+
+fn with_overlap_schedule(template: &str) -> String {
+    template.replacen(
+        "[workload.template]\n",
+        "[workload.template]\nschedule = \"overlap\"\n",
+        1,
+    )
+}
+
+#[test]
+fn ep4_template_overlap_fuses_uniform_local_all_to_all_at_notify_delay() {
+    let (_, dispatch_ns) = explicit_notify_delay_ns(&[0, 2, 4, 6], 32_768);
+    let (_, prob_ep_ns) = explicit_notify_delay_ns(&[0, 2, 4, 6], 256);
+    assert_eq!(dispatch_ns, 160);
+    assert_eq!(prob_ep_ns, 52);
+
+    // GA1: early `expert_grad_rs` splits off the trailing 4 ns embedding backward from the
+    // initial fused compute segment, so all 8 local EP4 exchanges sit in segment 0 (`expected - 4`).
+    let expected_serial =
+        expected_template_first_segment_ns(4, &locality_32(), dispatch_ns, prob_ep_ns);
+    let expected_overlap_ga1 = expected_serial - 4;
+    let serial_tpl = fixture::moe_template("reduced").replace("ep = 8", "ep = 4");
+    let overlap_tpl = with_overlap_schedule(&serial_tpl);
+    let serial_img = compile_text(
+        "template-ep4-serial-ga1.toml",
+        &fixture::scenario("reduced-moe-simai.toml", &serial_tpl),
+    );
+    let overlap_img = compile_text(
+        "template-ep4-overlap-ga1.toml",
+        &fixture::scenario("reduced-moe-simai.toml", &overlap_tpl),
+    );
+    let durations = first_compute_durations(&overlap_img);
+    assert_eq!(durations.len(), 32);
+    assert_eq!(
+        durations,
+        vec![expected_overlap_ga1; 32],
+        "overlap GA1: each 8,192 B EP4 dispatch/combine must contribute 160 ns, not 106 ns (delta {} ns vs expected)",
+        expected_overlap_ga1 as i64 - durations[0] as i64
+    );
+    assert_eq!(
+        total_compute_durations(&overlap_img),
+        total_compute_durations(&serial_img),
+        "overlap GA1 must conserve total per-host fused compute duration against serial"
+    );
+
+    // GA2: both microbatches' local EP4 exchanges (16 total) fuse before early `expert_grad_rs`.
+    let expected_overlap_ga2 = 2 * expected_serial - 4;
+    let serial_ga2_tpl = serial_tpl.replace("global_batch = 16", "global_batch = 32");
+    let overlap_ga2_tpl = with_overlap_schedule(&serial_ga2_tpl);
+    let serial_ga2_img = compile_text(
+        "template-ep4-serial-ga2.toml",
+        &fixture::scenario("reduced-moe-simai.toml", &serial_ga2_tpl),
+    );
+    let overlap_ga2_img = compile_text(
+        "template-ep4-overlap-ga2.toml",
+        &fixture::scenario("reduced-moe-simai.toml", &overlap_ga2_tpl),
+    );
+    let durations_ga2 = first_compute_durations(&overlap_ga2_img);
+    assert_eq!(
+        durations_ga2,
+        vec![expected_overlap_ga2; 32],
+        "overlap GA2: each 8,192 B EP4 dispatch/combine must contribute 160 ns (delta {} ns vs expected)",
+        expected_overlap_ga2 as i64 - durations_ga2[0] as i64
+    );
+    assert_eq!(
+        total_compute_durations(&overlap_ga2_img),
+        total_compute_durations(&serial_ga2_img),
+        "overlap GA2 must conserve total per-host fused compute duration against serial"
+    );
+
+    // Controls under `schedule = "overlap"`: EP2 keeps concurrency n - 1 = 1, and local TP4 rings
+    // keep channel concurrency 4.
+    let (_, ep2_32k_ns) = explicit_notify_delay_ns(&[0, 2], 32_768);
+    let (_, ep2_prob_ns) = explicit_notify_delay_ns(&[0, 2], 256);
+    let expected_ep2_overlap =
+        expected_template_first_segment_ns(2, &locality_32(), ep2_32k_ns, ep2_prob_ns) - 4;
+    let ep2_overlap_tpl =
+        with_overlap_schedule(&fixture::moe_template("reduced").replace("ep = 8", "ep = 2"));
+    let ep2_overlap_img = compile_text(
+        "template-ep2-overlap.toml",
+        &fixture::scenario("reduced-moe-simai.toml", &ep2_overlap_tpl),
+    );
+    assert_eq!(
+        first_compute_durations(&ep2_overlap_img),
+        vec![expected_ep2_overlap; 32],
+        "overlap EP2 control keeps single-peer concurrency 1"
+    );
+
+    let locality = locality_32();
+    let step_c4 = locality.nvlink_message_delay_ns(2_048, 4, MTU).unwrap();
+    let act_tp4 = 3 * step_c4;
+    let embed_tp4 = locality
+        .single_server_collective_delay_ns(6, 262_144 / 4 / 4, 4, MTU)
+        .unwrap();
+    let ce_tp4 = locality
+        .single_server_collective_delay_ns(6, 512 / 4 / 4, 4, MTU)
+        .unwrap();
+    let expected_tp4 = 2
+        + 4 * (1 + act_tp4 + 100 + 1)
+        + (1 + act_tp4 + 100 + 1)
+        + (1 + embed_tp4 + 100 + 1)
+        + 3 * (ce_tp4 + 100 + 1)
+        + 3 * 2
+        + 4
+        + 4
+        + 4 * 4
+        + 4;
+    let tp4_overlap_tpl = with_overlap_schedule(
+        &fixture::dense_template("reduced")
+            .replace("count = 2", "count = 1")
+            .replace(
+                "tp = 8, ep = 1, pp = 1, dp = 4",
+                "tp = 4, ep = 1, pp = 1, dp = 8",
+            )
+            .replace("global_batch = 4", "global_batch = 8")
+            .replace("hidden = 256", "hidden = 128"),
+    );
+    let tp4_overlap_img = compile_text(
+        "template-tp4-overlap-ring.toml",
+        &fixture::scenario("reduced-dense-megatron.toml", &tp4_overlap_tpl),
+    );
+    assert_eq!(
+        first_compute_durations(&tp4_overlap_img),
+        vec![expected_tp4; 32],
+        "overlap local TP4 ring control keeps port concurrency 4"
+    );
+}
+
+#[cfg(feature = "test")]
+#[test]
+fn ep4_template_overlap_inspection_preserves_channel_metadata_and_message_bytes() {
+    let (_, dispatch_ns) = explicit_notify_delay_ns(&[0, 2, 4, 6], 32_768);
+    let (_, prob_ep_ns) = explicit_notify_delay_ns(&[0, 2, 4, 6], 256);
+    let expected_overlap =
+        expected_template_first_segment_ns(4, &locality_32(), dispatch_ns, prob_ep_ns) - 4;
+
+    let template =
+        with_overlap_schedule(&fixture::moe_template("reduced").replace("ep = 8", "ep = 4"));
+    let scenario = fixture::scenario("reduced-moe-simai.toml", &template);
+    let prepared = fixture::inspect(&scenario);
+    let OperationKind::Compute { duration_ns } = prepared.workload.operations[0].kind else {
+        panic!("expected initial fused compute segment");
+    };
+    assert_eq!(
+        duration_ns,
+        expected_overlap,
+        "overlap inspection segment under-timed by {} ns",
+        expected_overlap as i64 - duration_ns as i64
+    );
+
+    let ep_rows: Vec<_> = prepared
+        .rows
+        .iter()
+        .filter(|row| {
+            row.group == [0, 2, 4, 6] && matches!(row.label.as_str(), "dispatch" | "combine")
+        })
+        .collect();
+    assert_eq!(ep_rows.len(), 8, "2 layers x (dispatch + combine) x 2 dirs");
+    for row in ep_rows {
+        assert_eq!(row.algorithm, days::scenario::workload::Algorithm::AllToAll);
+        assert_eq!(row.channels, 1, "bulk_shape metadata keeps one channel");
+        assert_eq!(row.effective_bytes, 32_768);
+        assert_eq!(row.message_bytes, 8_192);
+        assert_eq!(row.stream, 0, "local fused EP4 rows stay on stream 0");
+    }
+}
+
 #[test]
 fn ep4_aicb_fuses_uniform_local_all_to_all_at_notify_delay() {
     let (_, dispatch_ns) = explicit_notify_delay_ns(&[0, 2, 4, 6], 32_768);
