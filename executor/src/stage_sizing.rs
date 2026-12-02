@@ -92,6 +92,9 @@ pub(crate) struct SizingConcurrency {
     /// Per flow: `ceil(window_bytes / mtu) + 1` for a windowed queue pair with its retransmission
     /// timeout off, else zero. Empty when the image has no such pair.
     window_packets: Vec<usize>,
+    /// Future stage-notify and compute-timer transitions not already in `initial_events`:
+    /// `2 × blocked notifies + scheduled notifies + blocked computes`.
+    stage_events: usize,
     /// Whether any host carries a stage (the stage region is planned exactly then).
     has_stages: bool,
 }
@@ -120,6 +123,7 @@ impl SizingConcurrency {
             generations: Vec::new(),
             compute_timers: Vec::new(),
             window_packets,
+            stage_events: 0,
             has_stages,
         };
         if has_stages {
@@ -150,6 +154,7 @@ impl SizingConcurrency {
                 }
             }
         }
+        let mut stage_events = 0_usize;
         let mut groups = vec![NO_GROUP; flow_count];
         let mut scratch = WidthScratch::default();
         for state in &image.host_states {
@@ -174,7 +179,25 @@ impl SizingConcurrency {
                 let flow = generator.flow.0 as usize;
                 groups[flow] = group;
                 source.get_or_insert(image.flows[flow].source.0 as usize);
-                compute += usize::from(matches!(stage.role, StageRole::Compute(_)));
+                match stage.role {
+                    StageRole::Compute(_) => {
+                        compute += 1;
+                        if generator.next_emission.status == GeneratorStatus::Blocked {
+                            stage_events = stage_events.saturating_add(1);
+                        }
+                    }
+                    StageRole::Collective(_)
+                        if matches!(generator.kind, FlowGeneratorKind::Constant(_)) =>
+                    {
+                        let events = if generator.next_emission.status == GeneratorStatus::Blocked {
+                            2
+                        } else {
+                            1
+                        };
+                        stage_events = stage_events.saturating_add(events);
+                    }
+                    StageRole::Collective(_) => {}
+                }
                 if joins {
                     scratch
                         .unfinished
@@ -194,11 +217,18 @@ impl SizingConcurrency {
             }
         }
         self.groups = groups;
+        self.stage_events = stage_events;
     }
 
     /// Whether any host carries a stage.
     pub(crate) fn has_stages(&self) -> bool {
         self.has_stages
+    }
+
+    /// Future stage-notify and compute-timer transitions not already in `initial_events`.
+    #[allow(dead_code)]
+    pub(crate) fn stage_event_bound(&self) -> usize {
+        self.stage_events
     }
 
     /// The concurrency group of `flow` if it is an unfinished stage.

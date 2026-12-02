@@ -3528,12 +3528,20 @@ impl CudaPlan {
         );
         let (inbound_meta, inbound_producers) =
             remote_inbound_producers(image, pfc_state, notify.as_ref());
+        let execution_event_bound = event_bound.saturating_add(
+            concurrency
+                .as_ref()
+                .map_or(0, crate::stage_sizing::SizingConcurrency::stage_event_bound),
+        );
         let round_capacity = config
             .max_rounds
-            .unwrap_or_else(|| derived_round_bound(image, exclusive_horizon_ns, event_bound))
+            .unwrap_or_else(|| {
+                derived_round_bound(image, exclusive_horizon_ns, execution_event_bound)
+            })
             .max(1);
-        let dispatch_capacity = round_capacity
-            .saturating_add(event_bound.div_ceil(config.max_transitions_per_lp_per_round));
+        let dispatch_capacity = round_capacity.saturating_add(
+            execution_event_bound.div_ceil(config.max_transitions_per_lp_per_round),
+        );
         let run_end = exclusive_horizon_ns
             .map(u128::from)
             .unwrap_or(1_u128 << 64)
