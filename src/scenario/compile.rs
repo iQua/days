@@ -6509,26 +6509,10 @@ fn resolve_stage_groups<'a>(
             StageGroup::Compute(compute) => after_names(compute.after.as_ref()),
         }
     }
-    if groups.values().all(|group| afters_of(group).len() <= 1) {
-        // Each group has at most one `after`, so a cycle is a revisited name on one chain.
-        for start in groups.keys() {
-            let mut seen = BTreeSet::new();
-            let mut current = start.as_str();
-            loop {
-                if !seen.insert(current) {
-                    return Err(CompileError::Invalid(format!(
-                        "stage group dependencies form a cycle through `{current}`"
-                    )));
-                }
-                match afters_of(&groups[current]).first() {
-                    Some(next) => current = next,
-                    None => break,
-                }
-            }
-        }
+    if groups.values().all(|group| afters_of(group).is_empty()) {
         return Ok(groups);
     }
-    // A join: a depth-first walk over the `after` edges, in name order, finds any cycle; groups
+    // Depth-first walk over the `after` edges, in name order, finds any cycle in O(G); groups
     // are indexed by their position in name order.
     let names = groups.keys().map(String::as_str).collect::<Vec<_>>();
     let afters = |index: usize| -> &[String] { afters_of(&groups[names[index]]) };

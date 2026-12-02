@@ -356,6 +356,33 @@ fn compute_dependency_errors_are_precise() {
 }
 
 #[test]
+fn single_chain_cycle_names_the_revisited_node() {
+    let base = tcp::tcp_collective_config("RingAllReduce", 3, 9_001, 100);
+    // Every group has after.len() == 1: rho-shaped chain a -> b -> c -> b names `b`.
+    let rho = format!(
+        "{base}\n\
+         [[compute]]\nname = \"a\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"b\"\n\
+         [[compute]]\nname = \"b\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"c\"\n\
+         [[compute]]\nname = \"c\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"b\"\n"
+    );
+    assert_eq!(
+        lowering_error(&rho),
+        "invalid scenario: stage group dependencies form a cycle through `b`"
+    );
+    // Pure single-chain cycle a -> b -> c -> a names `a`.
+    let ring = format!(
+        "{base}\n\
+         [[compute]]\nname = \"a\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"b\"\n\
+         [[compute]]\nname = \"b\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"c\"\n\
+         [[compute]]\nname = \"c\"\nhosts = [0, 1, 2]\nduration_ns = 1\nafter = \"a\"\n"
+    );
+    assert_eq!(
+        lowering_error(&ring),
+        "invalid scenario: stage group dependencies form a cycle through `a`"
+    );
+}
+
+#[test]
 fn compute_validator_rejects_inconsistent_stage_state() {
     let image = tcp::compile_text("compute-validator", &chain_config());
     let stages = compute_stages(&image);
