@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 184: drain of dropped payload 83 at queue (19, 0)
