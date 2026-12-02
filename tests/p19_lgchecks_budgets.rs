@@ -271,3 +271,83 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         assert_eq!(fingerprint(&full), full_pin, "{relative} Full");
     }
 }
+
+#[test]
+#[ignore = "requires external days-gpu corpus fixtures and release-scale runtime; run with --release -- --ignored"]
+fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
+    use days::scenario::compile_config_with_route_workers;
+    use days::topos::route::RouteWorkers;
+    use std::path::PathBuf;
+
+    type Fingerprint = (u64, u64);
+    let external_root = PathBuf::from(
+        std::env::var("DAYS_CORPUS_FIXTURES").unwrap_or_else(|_| {
+            "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
+        }),
+    );
+
+    // Pinned at `598e66ab` (Summary and Full, Scalar oracle) across all seven corpus workloads.
+    let pins: [(&str, PathBuf, u64, Fingerprint, Fingerprint); 7] = [
+        (
+            "dp1",
+            external_root.join("dp16rs-b4-1ring.toml"),
+            500_000,
+            (2_392_240, 0x3ad9_0ff0_28cc_37b0),
+            (273_976_496, 0x1c38_5a13_dced_661f),
+        ),
+        (
+            "a2a",
+            external_root.join("a2a-ep32-m2s.toml"),
+            500_000,
+            (417_989_411, 0xef66_0504_e16e_f030),
+            (6_795_714_370, 0x8a6b_59d8_3b94_9015),
+        ),
+        (
+            "dp8",
+            external_root.join("dp16rs-b4-8rings.toml"),
+            500_000,
+            (13_608_757, 0x8304_dfd5_2647_50f8),
+            (2_187_416_080, 0xde03_1f76_876f_08fb),
+        ),
+        (
+            "b4",
+            scenario_path("tests/fixtures/aicb/b4-simai.toml"),
+            29_000_000,
+            (14_189_989, 0x227f_279e_0501_ae5b),
+            (49_121_635_438, 0xda1f_7110_7a16_df58),
+        ),
+        (
+            "M2s",
+            external_root.join("m2s/m2s-simai.toml"),
+            7_267_228,
+            (1_193_902_468, 0xbf9d_7e74_f6a2_535f),
+            (34_728_375_360, 0xa628_9de5_271f_b02c),
+        ),
+        (
+            "E5",
+            scenario_path("configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml"),
+            30_000,
+            (89_095_514, 0x8add_978d_cd0b_917e),
+            (1_397_521_950, 0x959a_2346_4ee3_f22e),
+        ),
+        (
+            "e1long",
+            scenario_path("configs/benchmarks/evaluation/e1long_open_k32_load_30.toml"),
+            30_000,
+            (140_187_381, 0xa672_3d3c_b907_dc08),
+            (9_547_900_895, 0x997d_2759_3f40_9175),
+        ),
+    ];
+
+    for (name, path, horizon, summary_pin, full_pin) in pins {
+        let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
+            .unwrap_or_else(|err| panic!("{name} ({}) failed to lower: {err}", path.display()));
+        let summary =
+            run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary).unwrap();
+        assert_eq!(fingerprint(&summary), summary_pin, "{name} Summary");
+        drop(summary);
+        let full =
+            run_scalar_with_observations(&image, Some(horizon), ObservationMode::Full).unwrap();
+        assert_eq!(fingerprint(&full), full_pin, "{name} Full");
+    }
+}
