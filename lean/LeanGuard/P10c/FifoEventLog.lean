@@ -505,6 +505,8 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
   let fifoLinks := links
   let mut externalCompletions : Std.HashSet (Nat × Nat) := {}
   for b in boundaries do
+    require b.line (egresses.contains b.receiver)
+      s!"FIFO boundary witness names undeclared queue {b.receiver}"
     require b.line (b.checkpoint || (!fifoLinks.contains b.link && !fifoSenders.contains b.sender))
       "external departure claims a FIFO sender or egress link"
     unless b.checkpoint do
@@ -566,8 +568,21 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
     used := used.insert id
     lastHop := lastHop.insert packet.payload row.id
   for b in boundaries do
-    require b.line (used.contains (b.link, b.packet.payload))
-      s!"unused FIFO boundary witness for payload {b.packet.payload}"
+    if b.checkpoint then
+      require b.line (used.contains (b.link, b.packet.payload))
+        s!"unused FIFO boundary witness for payload {b.packet.payload}"
+    else if !used.contains (b.link, b.packet.payload) then
+      -- An external departure not consumed by a FIFO enqueue represents a packet dropped at the
+      -- receiving FIFO queue's admission gate (verified by the companion TailDrop certificate).
+      if let some previous := (lastHop.get? b.packet.payload).bind egresses.get? then
+        let prior ← requireSome b.line "previous FIFO transmission"
+          (deliveries.get? (previous, b.packet.payload))
+        require b.line (!fifoSenders.contains prior.receiver)
+          s!"external departure bypasses the preceding FIFO transmission of payload {b.packet.payload}"
+        let minTransmissions := if prior.receiver = b.sender then 1 else 2
+        let earliest := prior.arrivalTime + minTransmissions
+        require b.line (earliest ≤ b.time)
+          s!"external departure of payload {b.packet.payload} at {b.time} ns precedes its earliest possible time {earliest} ns"
 
 def checkRows (records : List Record) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
   let mut rows := []

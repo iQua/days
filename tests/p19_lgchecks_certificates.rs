@@ -1122,6 +1122,69 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
         &unlim_fifo_csv,
         "p10c/taildrop_unlimited_capacity_executor_accept.fifo.csv",
     );
+
+    // 8. Compiled single-ToR incast where every TailDrop drop arrives directly on a host link.
+    let tor_image =
+        compile_config(scenario_path("configs/leanguard/taildrop_tor_incast.toml")).unwrap();
+    let (tor_res, tor_cap) =
+        run_scalar_with_certificate_capture(&tor_image, None, CaptureRequest::taildrop_only())
+            .unwrap();
+    verify_scalar_cpu_and_partition_identity("taildrop_tor_incast", &tor_image, None, &tor_res);
+    assert!(
+        tor_res.summary.dropped_packets > 0,
+        "taildrop_tor_incast must experience real TailDrop drops on host links"
+    );
+    let host_nodes: std::collections::BTreeSet<u64> = tor_image
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Host)
+        .map(|n| n.id.0)
+        .collect();
+    let tor_td_csv = taildrop_transitions_csv(&tor_cap, &tor_res, &tor_image).unwrap();
+    let tor_fifo_csv = fifo_transitions_csv(&tor_res, &tor_image).unwrap();
+    let host_link_drops = tor_td_csv
+        .lines()
+        .skip(1)
+        .filter(|line| {
+            let cols: Vec<&str> = line.split(',').collect();
+            cols.get(4) == Some(&"arrival")
+                && cols.get(19) == Some(&"drop")
+                && cols
+                    .get(2)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|origin| host_nodes.contains(&origin))
+        })
+        .count();
+    assert_eq!(
+        u128::try_from(host_link_drops).unwrap(),
+        tor_res.summary.dropped_packets,
+        "every drop in taildrop_tor_incast must arrive directly from a host link"
+    );
+    assert_fixture(
+        &tor_td_csv,
+        "p10c/taildrop_tor_incast_compiled_executor_accept.csv",
+    );
+    assert_fixture(
+        &tor_fifo_csv,
+        "p10c/taildrop_tor_incast_compiled_executor_accept.fifo.csv",
+    );
+    // Dropping a host-link packet's departure from `RunResult::departures` must make
+    // `fifo_transitions_csv` refuse to fabricate its `external_depart` witness.
+    let dropped_payload = tor_res
+        .arrivals
+        .iter()
+        .find(|a| a.disposition == days_executor::ArrivalDisposition::Dropped)
+        .expect("tor_incast has a dropped host-link arrival")
+        .payload;
+    let mut missing_dep_res = tor_res.clone();
+    missing_dep_res
+        .departures
+        .retain(|d| d.payload != dropped_payload);
+    assert!(matches!(
+        fifo_transitions_csv(&missing_dep_res, &tor_image),
+        Err(days_executor::SchedulerTraceError::MissingTransmission { payload, .. })
+            if payload == dropped_payload
+    ));
 }
 
 #[test]

@@ -1,2 +1,2 @@
 exit=1
-REJECT: line 10: TailDrop admit for payload 3 missing in FIFO certificate
+REJECT: line 17: TailDrop upstream_tx for payload 3 disagrees with FIFO departure on external link 1

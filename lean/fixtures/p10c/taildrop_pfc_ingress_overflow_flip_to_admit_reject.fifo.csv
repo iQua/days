@@ -12,3 +12,4 @@ time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_i
 100,,0,,external_depart,2,0,,,0,0,100,0,,,,,0,,10,
 1200,,1,,external_depart,2,0,,,1,1,1000,3,,,,,1,,10,
 2200,,1,,external_depart,2,0,,,2,1,1000,3,,,,,1,,10,
+3200,,1,,external_depart,2,0,,,3,1,1000,3,,,,,1,,10,
