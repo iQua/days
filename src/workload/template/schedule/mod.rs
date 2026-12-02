@@ -709,8 +709,8 @@ fn emit_optimizer<const CAPTURE: bool>(
     let (dense_rs, dense_ag, expert_rs, expert_ag) = optimizer_buckets(cfg)?;
 
     // Ordinary gradient RS launches at the end of local backward on Stream 2 (after any
-    // early expert_grad_rs on Stream 2). Local TP gradient reductions run concurrently
-    // on Stream 0 before joining at `rerun_vote`.
+    // early expert_grad_rs on Stream 2). Its completion feeds the subsequent TP SUM/AVG
+    // gradient reductions on every participating rank before `rerun_vote`.
     issue_update::<CAPTURE>(
         cfg,
         families,
@@ -725,7 +725,7 @@ fn emit_optimizer<const CAPTURE: bool>(
             sizing: Exact,
         },
         &mut bwd_waiting,
-        false,
+        true,
     )?;
     if !expert_rs_issued {
         issue_update::<CAPTURE>(
@@ -742,7 +742,7 @@ fn emit_optimizer<const CAPTURE: bool>(
                 sizing: Exact,
             },
             &mut bwd_waiting,
-            false,
+            true,
         )?;
     }
     issue_update::<CAPTURE>(
@@ -759,7 +759,7 @@ fn emit_optimizer<const CAPTURE: bool>(
             sizing: Exact,
         },
         &mut bwd_waiting,
-        false,
+        true,
     )?;
     issue_update::<CAPTURE>(
         cfg,
@@ -775,7 +775,7 @@ fn emit_optimizer<const CAPTURE: bool>(
             sizing: Exact,
         },
         &mut bwd_waiting,
-        false,
+        true,
     )?;
 
     // World rerun vote joins all remaining backward work and Stream-2 gradient RS.

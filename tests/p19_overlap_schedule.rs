@@ -501,8 +501,19 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
         gates[0]
     };
 
-    // 1. Server-local TP (acceptance fixture: TP2/EP2/DP4, 2 GPUs/server, GA2) + GA1/EP1 control.
+    // 1. Server-local TP (acceptance fixture, both TP SUM+AVG, seeded GA2, and GA1/EP1 control).
+    // Native training templates require TP groups to fit within a server
+    // (`UnsupportedCrossServerTemplateTp`), so TP SUM and TP AVG always fuse into the
+    // Stream-0 compute segment immediately preceding `rerun_vote`.
     let ga2_local_tp = step_time_fixture(Some("overlap"));
+    let ga2_tp_sum_avg = step_time_fixture(Some("overlap")).replace(
+        "tp_replicas = { sum = 4096, average = 0, other = 0 }",
+        "tp_replicas = { sum = 4096, average = 4096, other = 0 }",
+    );
+    let ga2_seeded = step_time_fixture(Some("overlap")).replace(
+        "compute_ns = 20_000",
+        "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 7, zipf = 1 }",
+    );
     let ga1_ep1_overlap = step_time_fixture(Some("overlap"))
         .replace("global_batch = 8", "global_batch = 4")
         .replace(
@@ -518,9 +529,11 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
             "tp_replicas = { sum = 4096, average = 4096, other = 0 }",
         );
 
-    for (label, text) in [
-        ("ga2_local_tp", &ga2_local_tp),
-        ("ga1_ep1", &ga1_ep1_overlap),
+    for (label, text, expect_avg) in [
+        ("ga2_local_tp", &ga2_local_tp, false),
+        ("ga2_tp_sum_avg", &ga2_tp_sum_avg, true),
+        ("ga2_seeded", &ga2_seeded, false),
+        ("ga1_ep1", &ga1_ep1_overlap, true),
     ] {
         let insp = days::workload::template::inspect(text).expect("overlap inspect");
         let ops = &insp.workload.operations;
@@ -539,6 +552,14 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
                 .any(|r| r.label == "tp_grad_sum" && r.stream == 0),
             "{label}: expected server-local tp_grad_sum on stream 0"
         );
+        if expect_avg {
+            assert!(
+                insp.rows
+                    .iter()
+                    .any(|r| r.label == "tp_grad_avg" && r.stream == 0),
+                "{label}: expected server-local tp_grad_avg on stream 0"
+            );
+        }
         for rank in 0..world {
             let dense_rs = wire_rows
                 .iter()
@@ -556,6 +577,11 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
                 .expect("rerun_vote op on rank");
             let tp_segment = direct_compute_gate(ops, groups, rank, rerun_vote);
             assert!(
+                ops[tp_segment].after.contains(&dense_rs),
+                "{label}: rank {rank} TP reduction segment (op {tp_segment}, after={:?}) missing direct host-matched dense_grad_rs (op {dense_rs})",
+                ops[tp_segment].after
+            );
+            assert!(
                 rank_reaches(ops, groups, rank, dense_rs, tp_segment),
                 "{label}: rank {rank} TP reduction segment (op {tp_segment}, after={:?}) does not wait for dense_grad_rs (op {dense_rs})",
                 ops[tp_segment].after
@@ -563,55 +589,7 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
         }
     }
 
-    // 2. Cross-server wire TP (1 GPU/server, both tp_grad_sum and tp_grad_avg non-zero).
-    let wire_tp = step_time_fixture(Some("overlap"))
-        .replace("gpus_per_server = 2", "gpus_per_server = 1")
-        .replace(
-            "tp_replicas = { sum = 4096, average = 0, other = 0 }",
-            "tp_replicas = { sum = 4096, average = 4096, other = 0 }",
-        );
-    let wire_insp = days::workload::template::inspect(&wire_tp).expect("wire tp inspect");
-    let w_ops = &wire_insp.workload.operations;
-    let w_groups = &wire_insp.workload.groups;
-    let w_world = w_groups.iter().flatten().copied().max().unwrap_or(0) as usize + 1;
-    let w_rows: Vec<_> = wire_insp.rows.iter().filter(|r| r.stream > 0).collect();
-    let w_op_ids: Vec<usize> = w_ops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, op)| matches!(op.kind, OperationKind::Collective(_)).then_some(i))
-        .collect();
-    for rank in 0..w_world {
-        let find_op = |label: &str| {
-            w_rows
-                .iter()
-                .zip(&w_op_ids)
-                .find_map(|(r, &id)| {
-                    (r.label == label && r.group.contains(&(rank as u32))).then_some(id)
-                })
-                .unwrap_or_else(|| panic!("missing {label} on rank {rank}"))
-        };
-        let dense_rs = find_op("dense_grad_rs");
-        let tp_sum = find_op("tp_grad_sum");
-        let tp_avg = find_op("tp_grad_avg");
-        let vote = find_op("rerun_vote");
-        let tp_sum_gate = direct_compute_gate(w_ops, w_groups, rank, tp_sum);
-        let tp_avg_gate = direct_compute_gate(w_ops, w_groups, rank, tp_avg);
-        let vote_gate = direct_compute_gate(w_ops, w_groups, rank, vote);
-        assert!(
-            rank_reaches(w_ops, w_groups, rank, dense_rs, tp_sum_gate),
-            "wire_tp: rank {rank} tp_grad_sum gate (op {tp_sum_gate}) does not wait for dense_grad_rs (op {dense_rs})"
-        );
-        assert!(
-            rank_reaches(w_ops, w_groups, rank, tp_sum, tp_avg_gate),
-            "wire_tp: rank {rank} tp_grad_avg gate (op {tp_avg_gate}) does not wait for tp_grad_sum (op {tp_sum})"
-        );
-        assert!(
-            rank_reaches(w_ops, w_groups, rank, tp_avg, vote_gate),
-            "wire_tp: rank {rank} rerun_vote gate (op {vote_gate}) does not wait for tp_grad_avg (op {tp_avg})"
-        );
-    }
-
-    // 3. GA1/EP1 control (neither paired MoE overlap nor early expert RS active): zero gain.
+    // 2. GA1/EP1 control (neither paired MoE overlap nor early expert RS active): zero gain.
     let ga1_ep1_serial = ga1_ep1_overlap.replace("schedule = \"overlap\"", "schedule = \"serial\"");
     let serial_img = compile_text_validated(&ga1_ep1_serial, Backend::Scalar);
     let overlap_img = compile_text_validated(&ga1_ep1_overlap, Backend::Scalar);
