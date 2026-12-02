@@ -465,6 +465,10 @@ fn folds_two_rank_local_all_to_all_and_four_rank_local_ring_controls() {
     );
 }
 
+fn mixed_local_groups() -> BTreeMap<u32, Vec<u64>> {
+    BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![3, 4, 5, 6, 7])])
+}
+
 fn mixed_local_all_to_all_inputs() -> (Vec<Trace>, BTreeMap<u32, Vec<u64>>) {
     let traces = (0_u64..8)
         .map(|rank| {
@@ -477,8 +481,36 @@ fn mixed_local_all_to_all_inputs() -> (Vec<Trace>, BTreeMap<u32, Vec<u64>>) {
             ])
         })
         .collect();
-    let groups = BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![3, 4, 5, 6, 7])]);
-    (traces, groups)
+    (traces, mixed_local_groups())
+}
+
+fn slow_single_server_locality() -> ServerLocality {
+    ServerLocality::new(RailProfile {
+        gpus: 8,
+        gpus_per_server: 8,
+        nics_per_asw: 8,
+        asws: 8,
+        psws: 2,
+        nic_rate_bps: 400_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 8_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    })
+}
+
+fn assert_unequal_local_all_to_all_refusal(error: &str) {
+    assert!(
+        error.starts_with("UnsupportedChakraUnequalLocalAllToAll:"),
+        "{error}"
+    );
+    assert!(
+        error.contains("3 ranks")
+            && error.contains("53 ns")
+            && error.contains("5 ranks")
+            && error.contains("55 ns"),
+        "refusal must include both communicator sizes and delays: {error}"
+    );
 }
 
 #[test]
@@ -498,70 +530,81 @@ fn folds_mixed_size_local_all_to_all_when_delays_match() {
 }
 
 #[test]
-fn emits_mixed_size_local_all_to_all_per_communicator_when_delays_differ() {
+fn refuses_mixed_size_local_all_to_all_when_delays_differ() {
     let (traces, groups) = mixed_local_all_to_all_inputs();
-    let loc = ServerLocality::new(RailProfile {
-        gpus: 8,
-        gpus_per_server: 8,
-        nics_per_asw: 8,
-        asws: 8,
-        psws: 2,
-        nic_rate_bps: 400_000_000_000,
-        uplink_rate_bps: 400_000_000_000,
-        nvlink_rate_bps: 8_000_000_000,
-        link_delay_ns: 500,
-        nvlink_delay_ns: 25,
-    });
+    let loc = slow_single_server_locality();
     assert_eq!(loc.nvlink_message_delay_ns(1, 2, MTU), Some(53));
     assert_eq!(loc.nvlink_message_delay_ns(1, 4, MTU), Some(55));
 
-    let workload = lower(&traces, &groups, &loc, MTU, transport()).unwrap();
-    let all_to_all = OperationKind::Collective(Collective {
-        algorithm: Algorithm::AllToAll,
-        bytes: 5,
-        transport: 0,
-        channels: None,
-        uniform_floor: true,
-        seeded: None,
-        issue_ordinal: Some(0),
-    });
-    assert_eq!(
-        workload,
-        Workload {
-            groups: vec![
-                vec![0, 1, 2, 3, 4, 5, 6, 7],
-                vec![0, 1, 2],
-                vec![3, 4, 5, 6, 7]
-            ],
-            transports: vec![transport()],
-            operations: vec![
-                Operation {
-                    group: 0,
-                    after: vec![],
-                    stream: 0,
-                    kind: OperationKind::Compute { duration_ns: 1_000 },
-                },
-                Operation {
-                    group: 1,
-                    after: vec![0],
-                    stream: 0,
-                    kind: all_to_all.clone(),
-                },
-                Operation {
-                    group: 2,
-                    after: vec![0],
-                    stream: 0,
-                    kind: all_to_all,
-                },
-                Operation {
-                    group: 0,
-                    after: vec![1, 2],
-                    stream: 0,
-                    kind: OperationKind::Compute { duration_ns: 2_000 },
-                },
-            ],
-        }
-    );
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_root_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                collective(base, 6, pg, 5, &[]),
+                compute(base + 1, 2, &[base]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_consecutive_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                collective(base + 2, 6, pg, 5, &[base + 1]),
+                compute(base + 3, 2, &[base + 2]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_split_to_world_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                compute(base + 2, 1, &[base + 1]),
+                collective(base + 3, 6, 0, 8, &[base + 2]),
+                compute(base + 4, 2, &[base + 3]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
 }
 
 #[test]
