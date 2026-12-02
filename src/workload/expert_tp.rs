@@ -79,6 +79,27 @@ impl ExpertDelays {
         previous: &[usize],
         common: u64,
     ) -> Result<Range<usize>, String> {
+        self.push_segment_per_rank(
+            ir,
+            hosts,
+            |ir, host| {
+                previous
+                    .iter()
+                    .copied()
+                    .filter(|&op| ir.groups[ir.operations[op].group].contains(&(host as u64)))
+                    .collect()
+            },
+            common,
+        )
+    }
+
+    pub fn push_segment_per_rank(
+        &mut self,
+        ir: &mut Workload,
+        hosts: Range<usize>,
+        mut after_for: impl FnMut(&Workload, usize) -> Vec<usize>,
+        common: u64,
+    ) -> Result<Range<usize>, String> {
         let groups = *self.singleton_groups.get_or_insert_with(|| {
             let first = ir.groups.len();
             ir.groups
@@ -90,11 +111,7 @@ impl ExpertDelays {
             let duration_ns = common
                 .checked_add(self.extra_ns[host])
                 .ok_or("fused compute duration overflows")?;
-            let after = previous
-                .iter()
-                .copied()
-                .filter(|&op| ir.groups[ir.operations[op].group].contains(&(host as u64)))
-                .collect();
+            let after = after_for(ir, host);
             ir.operations.push(Operation {
                 group: groups + host,
                 after,

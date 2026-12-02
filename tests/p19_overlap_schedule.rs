@@ -413,7 +413,7 @@ fn overlap_step_time_is_strictly_shorter_than_serial_and_witnesses_intersections
             s1_intervals.iter().filter_map(move |&(b0, b1, fb)| {
                 let lo = a0.max(b0);
                 let hi = a1.min(b1);
-                (hi > lo).then_some((lo, hi, hi - lo, fa, fb))
+                (hi > lo).then(|| (lo, hi, hi - lo, fa, fb))
             })
         })
         .collect::<Vec<_>>();
@@ -428,7 +428,7 @@ fn overlap_step_time_is_strictly_shorter_than_serial_and_witnesses_intersections
             s2_rs_intervals.iter().filter_map(move |&(b0, b1, fb)| {
                 let lo = a0.max(b0);
                 let hi = a1.min(b1);
-                (hi > lo).then_some((lo, hi, hi - lo, fa, fb))
+                (hi > lo).then(|| (lo, hi, hi - lo, fa, fb))
             })
         })
         .collect::<Vec<_>>();
@@ -540,6 +540,20 @@ fn overlap_edge_matrix_validates_drains_and_matches_cpu_workers() {
                     "compute_ns = 20_000",
                     "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }",
                 ),
+            true,
+        ),
+        (
+            "single_server_seeded_zero_send_group",
+            with_schedule(
+                include_str!("fixtures/template/seeded-local-group.toml"),
+                Some("overlap"),
+            )
+            .replace("gpus_per_server = 2", "gpus_per_server = 8")
+            .replace("distinct_parameters = 26_070_385_152", "distinct_parameters = 2_097_152")
+            .replace("routed_expert_parameters = 24_461_180_928", "routed_expert_parameters = 1_048_576")
+            .replace("tp_replicas = { sum = 7_214_592, average = 0, other = 0 }", "tp_replicas = { sum = 4096, average = 0, other = 0 }")
+            .replace("vocab = 201024", "vocab = 1024")
+            .replace("global_batch = 4", "global_batch = 8"),
             true,
         ),
         (
@@ -785,7 +799,103 @@ fn overlap_preserves_ledgers_and_satisfies_causal_partial_order_and_fork_indepen
             }
         }
 
-        // 4. For GA >= 2 with EP > 1, pin fork independence on Stream 1 AND early expert_grad_rs on Stream 2.
+        // 4. Independent host-local partial-order reconstruction per microbatch, visit and direction.
+        // Every non-fused row (`stream > 0`) maps 1-to-1 in issue order to a collective op.
+        let wire_rows: Vec<_> = overlap.rows.iter().filter(|r| r.stream > 0).collect();
+        let wire_op_ids: Vec<usize> = ops
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, op)| matches!(op.kind, OperationKind::Collective(_)).then_some(idx))
+            .collect();
+        assert_eq!(
+            wire_rows.len(),
+            wire_op_ids.len(),
+            "{name}: wire row count disagrees with collective op count"
+        );
+
+        let mut h0_by_key: BTreeMap<(Option<usize>, &'static str, String), Vec<usize>> =
+            BTreeMap::new();
+        let mut h0_update: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (row, &op_id) in wire_rows.iter().zip(&wire_op_ids) {
+            if !row.group.contains(&0) {
+                continue;
+            }
+            if row.phase == "update" {
+                h0_update.entry(row.label.clone()).or_default().push(op_id);
+            } else {
+                h0_by_key
+                    .entry((row.microbatch, row.phase, row.label.clone()))
+                    .or_default()
+                    .push(op_id);
+            }
+        }
+
+        let ga_count = match name {
+            "ga1" => 1_usize,
+            "ga3" => 3_usize,
+            _ => 2_usize,
+        };
+        if name != "ep1_ga2" {
+            for m in 0..ga_count {
+                let counts = &h0_by_key[&(Some(m), "fwd", "token_counts".into())];
+                let fwd_disp = &h0_by_key[&(Some(m), "fwd", "dispatch".into())];
+                let fwd_probs = &h0_by_key[&(Some(m), "fwd", "router_probs_ep".into())];
+                let fwd_comb = &h0_by_key[&(Some(m), "fwd", "combine".into())];
+                let bwd_comb = &h0_by_key[&(Some(m), "ig", "combine".into())];
+                let bwd_probs = &h0_by_key[&(Some(m), "ig", "router_probs_ep".into())];
+                let bwd_disp = &h0_by_key[&(Some(m), "ig", "dispatch".into())];
+                let visits = counts.len();
+                assert!(visits > 0);
+                for v in 0..visits {
+                    assert!(reach[counts[v]][fwd_disp[v]]);
+                    assert!(reach[fwd_disp[v]][fwd_probs[v]]);
+                    assert!(reach[fwd_probs[v]][fwd_comb[v]]);
+                    if v + 1 < visits {
+                        assert!(reach[fwd_comb[v]][counts[v + 1]]);
+                    }
+                }
+                assert!(reach[fwd_comb[visits - 1]][bwd_comb[0]]);
+                for v in 0..visits {
+                    assert!(reach[bwd_comb[v]][bwd_probs[v]]);
+                    assert!(reach[bwd_probs[v]][bwd_disp[v]]);
+                    if v + 1 < visits {
+                        assert!(reach[bwd_disp[v]][bwd_comb[v + 1]]);
+                    }
+                }
+                if m >= 1 {
+                    let prev_fwd_comb = &h0_by_key[&(Some(m - 1), "fwd", "combine".into())];
+                    assert!(reach[*prev_fwd_comb.last().unwrap()][counts[0]]);
+                }
+                if m >= 2 {
+                    let prev2_bwd_disp = &h0_by_key[&(Some(m - 2), "ig", "dispatch".into())];
+                    assert!(reach[*prev2_bwd_disp.last().unwrap()][counts[0]]);
+                }
+                let expert_rs = h0_update["expert_grad_rs"][0];
+                for &d in bwd_disp {
+                    assert!(
+                        reach[d][expert_rs],
+                        "{name}: expert_grad_rs did not wait for backward dispatch op {d} of m={m}"
+                    );
+                }
+            }
+            let expert_rs = h0_update["expert_grad_rs"][0];
+            let dense_rs = h0_update["dense_grad_rs"][0];
+            let vote = h0_update["rerun_vote"][0];
+            let norm = h0_update["grad_norm_sum"][0];
+            let loss = h0_update["loss_report"][0];
+            assert!(reach[expert_rs][dense_rs]);
+            assert!(reach[dense_rs][vote]);
+            assert!(reach[vote][norm]);
+            assert_eq!(h0_update["dense_param_ag"].len(), 2);
+            assert_eq!(h0_update["expert_param_ag"].len(), 2);
+            assert!(reach[norm][h0_update["dense_param_ag"][0]]);
+            assert!(reach[h0_update["dense_param_ag"][0]][h0_update["expert_param_ag"][0]]);
+            assert!(reach[h0_update["expert_param_ag"][0]][h0_update["dense_param_ag"][1]]);
+            assert!(reach[h0_update["dense_param_ag"][1]][h0_update["expert_param_ag"][1]]);
+            assert!(reach[h0_update["expert_param_ag"][1]][loss]);
+        }
+
+        // 5. For GA >= 2 with EP > 1, pin fork independence on Stream 1 AND early expert_grad_rs on Stream 2.
         if matches!(name, "ga2" | "ga3" | "repeated_ga2" | "seeded_ga2" | "zero_compute") {
             let mut s1_fork_independent = 0_usize;
             let mut s2_rs_fork_independent = 0_usize;

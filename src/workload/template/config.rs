@@ -26,6 +26,7 @@ pub(super) struct Config {
     pub activation_bytes: u64,
     pub gradient_bytes: u64,
     pub gradient_sync_profile: GradientSyncProfile,
+    pub schedule: ScheduleKind,
 }
 
 impl Config {
@@ -37,6 +38,10 @@ impl Config {
                 (layer.first..layer.first + layer.count).map(move |id| (id as usize, layer.kind))
             })
         })
+    }
+
+    pub fn layer_ranges(&self) -> &[LayerRange] {
+        &self.layers
     }
 
     pub fn moe_visits(&self) -> u64 {
@@ -75,12 +80,12 @@ pub(super) enum LayerKind {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LayerRange {
-    first: u32,
-    count: u32,
-    kind: LayerKind,
+pub(super) struct LayerRange {
+    pub first: u32,
+    pub count: u32,
+    pub kind: LayerKind,
     #[serde(default = "one")]
-    repeat: u32,
+    pub repeat: u32,
 }
 
 const fn one() -> u32 {
@@ -147,10 +152,20 @@ struct WorkloadTable {
     template: Template,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ScheduleKind {
+    #[default]
+    Serial,
+    Overlap,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Template {
     kind: String,
+    #[serde(default)]
+    schedule: ScheduleKind,
     layers: Vec<LayerRange>,
     distinct_parameters: u64,
     routed_expert_parameters: u64,
@@ -306,6 +321,11 @@ impl Template {
 
     fn header(&self, rail: RailProfile) -> Result<Header, String> {
         let Parallelism { tp, ep, pp, dp } = self.parallelism;
+        if self.schedule == ScheduleKind::Overlap && pp > 1 {
+            return Err(format!(
+                "UnsupportedOverlapPipelineParallelism: schedule = \"overlap\" requires parallelism.pp = 1, got {pp}"
+            ));
+        }
         require("parallelism.pp", pp, 1)?;
         if tp < 2 {
             return Err(format!("parallelism.tp = {tp} must be >= 2"));
@@ -614,5 +634,6 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
         activation_bytes: t.activation_bytes,
         gradient_bytes: t.gradient_bytes,
         gradient_sync_profile: t.optimizer.profile,
+        schedule: t.schedule,
     })
 }

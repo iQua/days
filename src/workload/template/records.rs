@@ -42,7 +42,7 @@ pub(super) enum Event {
 }
 
 #[derive(Clone, Copy)]
-enum Role {
+pub(super) enum Role {
     Embedding,
     AttentionColumn,
     AttentionRow,
@@ -62,13 +62,13 @@ enum Role {
     CeExp,
 }
 
-const DENSE: &[Role] = &[
+pub(super) const DENSE: &[Role] = &[
     Role::AttentionColumn,
     Role::AttentionRow,
     Role::MlpColumn,
     Role::MlpRow,
 ];
-const MOE: &[Role] = &[
+pub(super) const MOE: &[Role] = &[
     Role::AttentionColumn,
     Role::AttentionRow,
     Role::Count,
@@ -79,7 +79,7 @@ const MOE: &[Role] = &[
     Role::ExpertRow,
     Role::Combine,
 ];
-const LOSS: &[Role] = &[
+pub(super) const LOSS: &[Role] = &[
     Role::FinalColumn,
     Role::EmbeddingNorm,
     Role::CeMax,
@@ -88,11 +88,11 @@ const LOSS: &[Role] = &[
 ];
 
 impl Role {
-    fn is_ce(self) -> bool {
+    pub(super) fn is_ce(self) -> bool {
         matches!(self, Self::CeMax | Self::CePredicted | Self::CeExp)
     }
 
-    fn is_router_probability(self) -> bool {
+    pub(super) fn is_router_probability(self) -> bool {
         matches!(self, Self::RouterProbsEp | Self::RouterProbsTp)
     }
 
@@ -138,10 +138,99 @@ impl Role {
 }
 
 #[derive(Clone, Copy)]
-struct Visit {
-    batch: usize,
-    layer: Option<usize>,
-    matrix: Option<u64>,
+pub(super) struct Visit {
+    pub batch: usize,
+    pub layer: Option<usize>,
+    pub matrix: Option<u64>,
+}
+
+#[inline]
+pub(super) fn is_family_active(cfg: &Config, family: Family) -> bool {
+    let h = cfg.header;
+    let dp = h.all_gpus / h.tp;
+    match family {
+        Family::Ep => h.ep > 1,
+        Family::ExpertDp => dp > h.ep,
+        Family::Dp => dp > 1,
+        _ => true, // the supported tensor group has at least two ranks
+    }
+}
+
+#[inline]
+pub(super) fn role_step(
+    cfg: &Config,
+    role: Role,
+    visit: Visit,
+    forward: bool,
+    compute: u64,
+) -> Option<Step> {
+    let (label, algorithm, family, bytes) = role
+        .collective(cfg, forward)
+        .filter(|(_, _, family, _)| is_family_active(cfg, *family))?;
+    let (dtype, reduction) = match role {
+        Role::Count => ("int64", None),
+        Role::RouterProbsTp if !forward => ("bf16", Some("sum")),
+        Role::RouterProbsEp | Role::RouterProbsTp => ("bf16", None),
+        Role::CeMax => ("fp32", Some("max")),
+        Role::CePredicted | Role::CeExp => ("fp32", Some("sum")),
+        Role::EmbeddingNorm => ("bf16", Some("sum")),
+        _ => (
+            if cfg.activation_bytes == 1 {
+                "fp8"
+            } else {
+                "bf16"
+            },
+            None,
+        ),
+    };
+    let sizing = if role.is_ce() || role.is_router_probability() || matches!(role, Role::Count) {
+        Sizing::Exact
+    } else if forward {
+        Sizing::Forward
+    } else {
+        Sizing::Bulk
+    };
+    let matrix = match role {
+        Role::Dispatch | Role::RouterProbsEp => visit.matrix.map(|m| (m, !forward)),
+        Role::Combine => visit.matrix.map(|m| (m, forward)),
+        Role::ExpertColumn | Role::ExpertRow | Role::RouterProbsTp => {
+            visit.matrix.map(|m| (m, false))
+        }
+        _ => None,
+    };
+    Some(Step {
+        label,
+        algorithm,
+        family,
+        bytes,
+        dtype,
+        reduction,
+        sizing,
+        matrix,
+        phase: if forward { "fwd" } else { "ig" },
+        microbatch: Some(visit.batch),
+        layer_id: visit.layer,
+        compute_ns: compute,
+    })
+}
+
+pub(super) fn optimizer_buckets(cfg: &Config) -> Result<(u64, u64, u64, u64), String> {
+    let s = &cfg.sizes;
+    // At EP1 equal TP layouts give routed parameters the ordinary DDP tag.
+    if cfg.header.ep == 1 {
+        Ok((
+            s.dense_rs
+                .checked_add(s.expert_rs)
+                .ok_or("ordinary gradient bytes overflow")?,
+            s.dense_ag
+                .checked_add(s.expert_ag)
+                .ok_or("ordinary parameter bytes overflow")?,
+            0,
+            0,
+        ))
+    } else {
+        Ok((s.dense_rs, s.dense_ag, s.expert_rs, s.expert_ag))
+    }
 }
 
 struct Schedule<'a, F> {
@@ -151,14 +240,7 @@ struct Schedule<'a, F> {
 
 impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
     fn active(&self, family: Family) -> bool {
-        let h = self.cfg.header;
-        let dp = h.all_gpus / h.tp;
-        match family {
-            Family::Ep => h.ep > 1,
-            Family::ExpertDp => dp > h.ep,
-            Family::Dp => dp > 1,
-            _ => true, // the supported tensor group has at least two ranks
-        }
+        is_family_active(self.cfg, family)
     }
 
     fn record(
@@ -173,56 +255,8 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
             return Ok(());
         }
         (self.emit)(Event::Delay(compute))?;
-        if let Some((label, algorithm, family, bytes)) = role
-            .collective(self.cfg, forward)
-            .filter(|(_, _, family, _)| self.active(*family))
-        {
-            let (dtype, reduction) = match role {
-                Role::Count => ("int64", None),
-                Role::RouterProbsTp if !forward => ("bf16", Some("sum")),
-                Role::RouterProbsEp | Role::RouterProbsTp => ("bf16", None),
-                Role::CeMax => ("fp32", Some("max")),
-                Role::CePredicted | Role::CeExp => ("fp32", Some("sum")),
-                Role::EmbeddingNorm => ("bf16", Some("sum")),
-                _ => (
-                    if self.cfg.activation_bytes == 1 {
-                        "fp8"
-                    } else {
-                        "bf16"
-                    },
-                    None,
-                ),
-            };
-            let sizing =
-                if role.is_ce() || role.is_router_probability() || matches!(role, Role::Count) {
-                    Sizing::Exact
-                } else if forward {
-                    Sizing::Forward
-                } else {
-                    Sizing::Bulk
-                };
-            let matrix = match role {
-                Role::Dispatch | Role::RouterProbsEp => visit.matrix.map(|m| (m, !forward)),
-                Role::Combine => visit.matrix.map(|m| (m, forward)),
-                Role::ExpertColumn | Role::ExpertRow | Role::RouterProbsTp => {
-                    visit.matrix.map(|m| (m, false))
-                }
-                _ => None,
-            };
-            (self.emit)(Event::Collective(Step {
-                label,
-                algorithm,
-                family,
-                bytes,
-                dtype,
-                reduction,
-                sizing,
-                matrix,
-                phase: if forward { "fwd" } else { "ig" },
-                microbatch: Some(visit.batch),
-                layer_id: visit.layer,
-                compute_ns: compute,
-            }))?;
+        if let Some(step) = role_step(self.cfg, role, visit, forward, compute) {
+            (self.emit)(Event::Collective(step))?;
         }
         (self.emit)(Event::Delay(1))?;
         if !forward && !role.is_router_probability() {
@@ -352,21 +386,7 @@ impl<F: FnMut(Event) -> Result<(), String>> Schedule<'_, F> {
             "bf16"
         };
 
-        // At EP1 equal TP layouts give routed parameters the ordinary DDP tag.
-        let (dense_rs, dense_ag, expert_rs, expert_ag) = if cfg.header.ep == 1 {
-            (
-                s.dense_rs
-                    .checked_add(s.expert_rs)
-                    .ok_or("ordinary gradient bytes overflow")?,
-                s.dense_ag
-                    .checked_add(s.expert_ag)
-                    .ok_or("ordinary parameter bytes overflow")?,
-                0,
-                0,
-            )
-        } else {
-            (s.dense_rs, s.dense_ag, s.expert_rs, s.expert_ag)
-        };
+        let (dense_rs, dense_ag, expert_rs, expert_ag) = optimizer_buckets(cfg)?;
         for (op, reduction) in [
             (("dense_grad_rs", RS, Dp, dense_rs), "sum"),
             (("expert_grad_rs", RS, ExpertDp, expert_rs), "sum"),

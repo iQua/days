@@ -3,6 +3,7 @@
 mod config;
 mod lower;
 mod records;
+mod schedule;
 
 use crate::scenario::workload::Workload;
 
