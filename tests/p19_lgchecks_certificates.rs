@@ -1169,7 +1169,7 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
         "p10c/taildrop_tor_incast_compiled_executor_accept.fifo.csv",
     );
     // Dropping a host-link packet's departure from `RunResult::departures` must make
-    // `fifo_transitions_csv` refuse to fabricate its `external_depart` witness.
+    // `fifo_transitions_csv` refuse to fabricate its `external_drop` witness.
     let dropped_payload = tor_res
         .arrivals
         .iter()

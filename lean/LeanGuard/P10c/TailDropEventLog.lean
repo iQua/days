@@ -378,6 +378,12 @@ private structure ResolvedTimedRow where
   derivedPriority : Nat
   packetPriority : Nat
 
+private inductive DeliverySource
+  | fifoDepart
+  | externalDepart
+  | externalDrop
+  deriving DecidableEq
+
 private structure FifoDelivery where
   sender : Nat
   receiver : Nat
@@ -389,7 +395,7 @@ private structure FifoDelivery where
   flow : Nat
   sizeBytes : Nat
   priority : Option Nat
-  isExternal : Bool
+  source : DeliverySource
 
 private def checkCompanionPfc
     (queues : Std.HashMap QueueId QueueState)
@@ -496,11 +502,14 @@ private def checkCompanionFifo
                 flow := pkt.flow
                 sizeBytes := pkt.sizeBytes
                 priority := none
-                isExternal := false }
+                source := .fifoDepart }
       | _ => pure ()
     | .boundary b =>
-      require b.line (!b.checkpoint)
-        "TailDrop FIFO companion cannot contain checkpoint_arrival rows"
+      let source ← match b.kind with
+        | .externalDepart => pure DeliverySource.externalDepart
+        | .externalDrop => pure DeliverySource.externalDrop
+        | .checkpointArrival =>
+          throw s!"line {b.line}: TailDrop FIFO companion cannot contain checkpoint_arrival rows"
       externalBoundaries := externalBoundaries.push b
       fifoDeliveries := fifoDeliveries.insert (b.link, b.packet.payload)
         { sender := b.sender
@@ -513,7 +522,7 @@ private def checkCompanionFifo
           flow := b.packet.flow
           sizeBytes := b.packet.sizeBytes
           priority := some b.packet.priority
-          isExternal := true }
+          source }
   for (qId, _) in queues do
     unless fifoQueues.contains qId do
       throw s!"TailDrop queue {qId} is missing from required FIFO companion certificate"
@@ -546,7 +555,8 @@ private def checkCompanionFifo
     let linkKind := if fromFifo then "FIFO link" else "external link"
     let some d := fifoDeliveries.get? (tx.linkId, tx.payload)
       | throw s!"line {tx.line}: TailDrop upstream_tx for payload {tx.payload} on {linkKind} {tx.linkId} has no matching FIFO departure"
-    require tx.line (d.isExternal = !fromFifo)
+    let kindOk := if fromFifo then d.source == .fifoDepart else d.source != .fifoDepart
+    require tx.line kindOk
       s!"TailDrop upstream_tx for payload {tx.payload} on {linkKind} {tx.linkId} disagrees with FIFO departure kind"
     require tx.line
       (d.sender = tx.key.originNode && d.receiver = tx.targetNode &&
@@ -571,15 +581,16 @@ private def checkCompanionFifo
       else
         require row.line (!fifoEvents.contains row.key)
           s!"dropped TailDrop arrival for payload {row.payload} appears in FIFO certificate"
-        -- Bind EVERY dropped arrival (whether from a FIFO switch queue or an external/host
-        -- sender) to its exact FIFO companion departure witness, consumed once and disjoint
-        -- from admitted enqueues.
+        -- Bind EVERY dropped arrival (whether from a FIFO switch queue `depart` or an
+        -- external/host `external_drop`) to its exact FIFO companion departure witness,
+        -- consumed once and disjoint from admitted enqueues.
         let key := (row.ingressLink, row.payload)
         let fromFifo := fifoLinks.contains row.ingressLink || fifoSenders.contains row.key.originNode
         let linkKind := if fromFifo then "FIFO link" else "external link"
         let some d := fifoDeliveries.get? key
           | throw s!"line {row.line}: dropped TailDrop arrival of payload {row.payload} on {linkKind} {row.ingressLink} has no matching upstream FIFO transmission"
-        require row.line (d.isExternal = !fromFifo)
+        let expectedSource := if fromFifo then DeliverySource.fifoDepart else DeliverySource.externalDrop
+        require row.line (d.source == expectedSource)
           s!"dropped TailDrop arrival of payload {row.payload} on {linkKind} {row.ingressLink} disagrees with FIFO departure kind"
         require row.line (!usedByFifoEnqueue.contains key)
           s!"dropped TailDrop arrival of payload {row.payload} reuses an already-enqueued FIFO transmission"
@@ -593,13 +604,19 @@ private def checkCompanionFifo
             d.priority.all (· = res.packetPriority))
           s!"dropped TailDrop arrival of payload {row.payload} disagrees with upstream FIFO transmission on {linkKind} {row.ingressLink}"
         usedByDrop := usedByDrop.insert key
-  -- Every external departure targeting a TailDrop queue must be accounted for as either admitted
-  -- (enqueued in FIFO) or dropped (consumed by TailDrop).
+  -- Every external boundary targeting a TailDrop queue must match its exact disposition:
+  -- `external_depart` by FIFO enqueue, `external_drop` by TailDrop drop.
   for b in externalBoundaries do
     if queues.contains b.receiver then
       let key := (b.link, b.packet.payload)
-      require b.line (usedByFifoEnqueue.contains key || usedByDrop.contains key)
-        s!"unused FIFO external departure witness for payload {b.packet.payload}"
+      match b.kind with
+      | .externalDepart =>
+        require b.line (usedByFifoEnqueue.contains key)
+          s!"unused FIFO external_depart witness for payload {b.packet.payload}"
+      | .externalDrop =>
+        require b.line (usedByDrop.contains key)
+          s!"unused FIFO external_drop witness for payload {b.packet.payload}"
+      | .checkpointArrival => pure ()
 
 def checkRows
     (records : List Record)

@@ -1,2 +1,2 @@
 exit=1
-REJECT: pending R3 fix
+REJECT: line 121: unused FIFO boundary witness for payload 60

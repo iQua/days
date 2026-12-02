@@ -1852,8 +1852,10 @@ pub fn fifo_transitions_csv(
         .expect("writing to String cannot fail");
     }
     // Also record external departures (hosts or non-FIFO switches) for packets dropped on arrival
-    // at a FIFO switch queue, so companion TailDrop checks bind every dropped arrival to an
-    // independent departure witness without changing the hot simulation path.
+    // at a FIFO switch queue as a distinct `external_drop` boundary row kind, so standalone FIFO
+    // checking still requires every `external_depart` to be enqueued while companion TailDrop
+    // checks bind every dropped arrival to an independent departure witness without changing the
+    // hot simulation path.
     let mut initial_switch_egress: BTreeMap<PayloadId, LinkId> = BTreeMap::new();
     for (_, _, queue) in image_switch_queues(image) {
         if let Some(egress) = queue.egress_link {
@@ -1929,7 +1931,7 @@ pub fn fifo_transitions_csv(
             Some(time) => {
                 writeln!(
                     boundary,
-                    "{time},,{},,external_depart,{},{},,,{},{},{},{},,,,,{},,{},",
+                    "{time},,{},,external_drop,{},{},,,{},{},{},{},,,,,{},,{},",
                     link.source.0,
                     receiver_node.0,
                     receiver_queue,
