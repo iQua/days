@@ -393,6 +393,221 @@ fn folds_server_local_operations_and_preserves_data_queue_anchors() {
 }
 
 #[test]
+fn folds_server_local_all_to_all_with_peer_port_concurrency() {
+    let traces = [0_u64, 1, 2, 3].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 6, 0, 32_768, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let locality = locality(4, 4);
+    let workload = lower(&traces, &BTreeMap::new(), &locality, MTU, transport()).unwrap();
+    // Four co-located ranks: 8,192 B per peer across n - 1 = 3 concurrent sends
+    // -> 50 + ceil(24,576 / 300) + ceil(8,192 / 300) = 160 ns.
+    let expected_a2a = locality
+        .single_server_collective_delay_ns(1, 8_192, 3, MTU)
+        .unwrap();
+    assert_eq!(expected_a2a, 160);
+    assert_eq!(workload.groups, [vec![0, 1, 2, 3]]);
+    assert_eq!(workload.operations.len(), 1);
+    assert_eq!(
+        workload.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_a2a + 2_000,
+        }
+    );
+}
+
+#[test]
+fn folds_two_rank_local_all_to_all_and_four_rank_local_ring_controls() {
+    let a2a_traces = [0_u64, 1].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 6, 0, 16_384, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let loc2 = locality(2, 2);
+    let workload2 = lower(&a2a_traces, &BTreeMap::new(), &loc2, MTU, transport()).unwrap();
+    let expected_ep2 = loc2
+        .single_server_collective_delay_ns(1, 8_192, 1, MTU)
+        .unwrap();
+    assert_eq!(expected_ep2, 106);
+    assert_eq!(
+        workload2.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_ep2 + 2_000,
+        }
+    );
+
+    let ring_traces = [0_u64, 1, 2, 3].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 0, 0, 32_768, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let loc4 = locality(4, 4);
+    let workload4 = lower(&ring_traces, &BTreeMap::new(), &loc4, MTU, transport()).unwrap();
+    let expected_ring = loc4
+        .single_server_collective_delay_ns(6, 2_048, 4, MTU)
+        .unwrap();
+    assert_eq!(expected_ring, 510);
+    assert_eq!(
+        workload4.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_ring + 2_000,
+        }
+    );
+}
+
+fn mixed_local_groups() -> BTreeMap<u32, Vec<u64>> {
+    BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![3, 4, 5, 6, 7])])
+}
+
+fn mixed_local_all_to_all_inputs() -> (Vec<Trace>, BTreeMap<u32, Vec<u64>>) {
+    let traces = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                compute(base + 2, 2, &[base + 1]),
+            ])
+        })
+        .collect();
+    (traces, mixed_local_groups())
+}
+
+fn slow_single_server_locality() -> ServerLocality {
+    ServerLocality::new(RailProfile {
+        gpus: 8,
+        gpus_per_server: 8,
+        nics_per_asw: 8,
+        asws: 8,
+        psws: 2,
+        nic_rate_bps: 400_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 8_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    })
+}
+
+fn assert_unequal_local_all_to_all_refusal(error: &str) {
+    assert!(
+        error.starts_with("UnsupportedChakraUnequalLocalAllToAll:"),
+        "{error}"
+    );
+    assert!(
+        error.contains("3 ranks")
+            && error.contains("53 ns")
+            && error.contains("5 ranks")
+            && error.contains("55 ns"),
+        "refusal must include both communicator sizes and delays: {error}"
+    );
+}
+
+#[test]
+fn folds_mixed_size_local_all_to_all_when_delays_match() {
+    let (traces, groups) = mixed_local_all_to_all_inputs();
+    let loc = locality(8, 8);
+    assert_eq!(loc.nvlink_message_delay_ns(1, 2, MTU), Some(52));
+    assert_eq!(loc.nvlink_message_delay_ns(1, 4, MTU), Some(52));
+
+    let workload = lower(&traces, &groups, &loc, MTU, transport()).unwrap();
+    assert_eq!(workload.groups, [vec![0, 1, 2, 3, 4, 5, 6, 7]]);
+    assert_eq!(workload.operations.len(), 1);
+    assert_eq!(
+        workload.operations[0].kind,
+        OperationKind::Compute { duration_ns: 3_052 }
+    );
+}
+
+#[test]
+fn refuses_mixed_size_local_all_to_all_when_delays_differ() {
+    let (traces, groups) = mixed_local_all_to_all_inputs();
+    let loc = slow_single_server_locality();
+    assert_eq!(loc.nvlink_message_delay_ns(1, 2, MTU), Some(53));
+    assert_eq!(loc.nvlink_message_delay_ns(1, 4, MTU), Some(55));
+
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_root_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                collective(base, 6, pg, 5, &[]),
+                compute(base + 1, 2, &[base]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_consecutive_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                collective(base + 2, 6, pg, 5, &[base + 1]),
+                compute(base + 3, 2, &[base + 2]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
+fn refuses_split_to_world_unequal_local_all_to_all() {
+    let loc = slow_single_server_locality();
+    let groups = mixed_local_groups();
+    let traces: Vec<_> = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                compute(base + 2, 1, &[base + 1]),
+                collective(base + 3, 6, 0, 8, &[base + 2]),
+                compute(base + 4, 2, &[base + 3]),
+            ])
+        })
+        .collect();
+    let error = lower(&traces, &groups, &loc, MTU, transport())
+        .unwrap_err()
+        .to_string();
+    assert_unequal_local_all_to_all_refusal(&error);
+}
+
+#[test]
 fn rejects_ambiguous_and_inconsistent_collectives() {
     let ambiguous = trace(vec![
         compute(0, 0, &[]),

@@ -112,9 +112,14 @@ impl Reference {
                 Algorithm::AllToAll => 1,
                 _ => n - 1,
             };
+            let port_concurrency = if algorithm == Algorithm::AllToAll {
+                n - 1
+            } else {
+                channels
+            };
             self.delay += self
                 .locality
-                .single_server_collective_delay_ns(steps, message, channels, self.mtu)
+                .single_server_collective_delay_ns(steps, message, port_concurrency, self.mtu)
                 .unwrap();
             return;
         }
@@ -535,10 +540,16 @@ impl Write for CompareBytes {
     }
 }
 
-fn check_image(fixture_name: &str, template: String) {
+fn check_prepared_image(
+    label: &str,
+    scenario_text: String,
+    template: &str,
+    trace: &Trace,
+    oracle: &PreparedScenario,
+) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scenario.toml");
-    fs::write(&path, fixture::scenario(fixture_name, &template)).unwrap();
+    fs::write(&path, scenario_text).unwrap();
     let mut file = tempfile::tempfile().unwrap();
     {
         let native = compile_config(&path).expect("native image");
@@ -552,9 +563,8 @@ fn check_image(fixture_name: &str, template: String) {
         expected: BufReader::new(file),
         offset: 0,
     };
-    let (trace, oracle) = fixture::reference(fixture_name);
     fs::write(&path, &oracle.text).unwrap();
-    let ir = expected(&trace, &oracle, &template);
+    let ir = expected(trace, oracle, template);
     let image =
         compile_config_with_workload(&path, &ir, RouteWorkers::serial()).expect("oracle image");
     let mut writer = BufWriter::new(&mut cmp);
@@ -562,12 +572,53 @@ fn check_image(fixture_name: &str, template: String) {
     writer.flush().unwrap();
     drop(writer);
     assert_eq!(cmp.offset, expected_size, "native image has trailing bytes");
-    println!("record=p19_native_image fixture={fixture_name} equal_bytes={expected_size}");
+    println!("record=p19_native_image fixture={label} equal_bytes={expected_size}");
+}
+
+fn check_image(fixture_name: &str, template: String) {
+    let (trace, oracle) = fixture::reference(fixture_name);
+    let scenario_text = fixture::scenario(fixture_name, &template);
+    check_prepared_image(fixture_name, scenario_text, &template, &trace, &oracle);
 }
 
 #[test]
 fn reduced_moe_matches_the_complete_fixture_derived_image() {
     check_image("reduced-moe-simai.toml", fixture::moe_template("reduced"));
+}
+
+#[test]
+fn reduced_moe_ep4_matches_the_complete_fixture_derived_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace_text = fs::read_to_string(fixture::fixture_path("reduced-moe-w32-tp2-ep8.txt"))
+        .unwrap()
+        .replacen("ep: 8", "ep: 4", 1);
+    fs::write(dir.path().join("ep4.txt"), &trace_text).unwrap();
+    fs::copy(
+        fixture::fixture_path("SimAI.conf"),
+        dir.path().join("SimAI.conf"),
+    )
+    .unwrap();
+    let toml_text = fs::read_to_string(fixture::fixture_path("reduced-moe-simai.toml"))
+        .unwrap()
+        .replace("reduced-moe-w32-tp2-ep8.txt", "ep4.txt")
+        .replace(
+            "af3236ebcfffa1003747385a40aef9c7df03fae94f9d29fb2ab8aefd4498047b",
+            "5d3413a7eae5cc5c32027330d1780f1f42f0898f7ed4e6e4944bfe6adc154188",
+        )
+        .replace("fidelity = \"simai\"", "fidelity = \"megatron\"");
+    let toml_path = dir.path().join("ep4.toml");
+    fs::write(&toml_path, &toml_text).unwrap();
+    let oracle = aicb::prepare(&toml_path, &toml_text).unwrap();
+    let trace = aicb::parse_trace(&trace_text).unwrap();
+    let template = fixture::moe_template("reduced").replace("ep = 8", "ep = 4");
+    let scenario_text = fixture::scenario("reduced-moe-simai.toml", &template);
+    check_prepared_image(
+        "reduced-moe-ep4.toml",
+        scenario_text,
+        &template,
+        &trace,
+        &oracle,
+    );
 }
 fn check_seeded_image(name: &str, case: &str) {
     let text = fixture::moe_template(case).replace("[workload.template]", "[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }");

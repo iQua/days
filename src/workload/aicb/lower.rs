@@ -22,12 +22,14 @@
 use crate::workload::expert_tp::{ExpertDelays, predecessors};
 use std::{collections::BTreeMap, ops::Range};
 
-use crate::scenario::collective_shapes::{RoutingSkew, SeededAllToAll, simai_ring_channels};
+use crate::scenario::collective_shapes::{
+    CollectiveShape, RoutingSkew, SeededAllToAll, simai_ring_channels,
+};
 use crate::scenario::workload::{
     Algorithm as IrAlgorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
 use crate::topos::rail::ServerLocality;
-use crate::workload::fusion::{DelayOverflow, fused_duration_ns};
+use crate::workload::fusion::{DelayOverflow, fused_duration_ns, local_port_concurrency};
 
 use super::{
     AicbError, Algorithm, ChainItem, CollectiveOp, ExpertRouting, GroupKind, Groups,
@@ -223,7 +225,18 @@ impl Builder<'_> {
             if op.group == GroupKind::Tp && op.matrix.is_some() {
                 return None;
             }
-            Some((op.steps, op.message_bytes, op.channels))
+            let port_concurrency = if op.matrix.is_some() {
+                op.channels
+            } else {
+                let shape = match op.algorithm {
+                    Algorithm::AllGather => CollectiveShape::AllGather,
+                    Algorithm::AllReduce => CollectiveShape::AllReduce,
+                    Algorithm::ReduceScatter => CollectiveShape::ReduceScatter,
+                    Algorithm::AllToAll => CollectiveShape::AllToAll,
+                };
+                local_port_concurrency(shape, op.group_size, op.channels)
+            };
+            Some((op.steps, op.message_bytes, port_concurrency))
         });
         let duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
             .map_err(|err| match err {

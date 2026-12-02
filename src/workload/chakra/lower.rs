@@ -7,12 +7,13 @@ use crate::scenario::workload::{
     Algorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
 use crate::topos::rail::ServerLocality;
-use crate::workload::fusion::{PendingSegment, fused_duration_ns};
+use crate::workload::fusion::{PendingSegment, fused_duration_ns, local_port_concurrency};
 
 use super::{AttributeValue, ChakraError, Node, Trace};
 
 const DEPENDENCIES: &str = "UnsupportedChakraDependencies";
 const MISMATCH: &str = "ChakraCollectiveMismatch";
+const UNEQUAL_LOCAL_ALL_TO_ALL: &str = "UnsupportedChakraUnequalLocalAllToAll";
 
 struct Group {
     ranks: Vec<u64>,
@@ -506,8 +507,18 @@ fn local_shape(c: Communication, group: &Group) -> Result<(u32, u64, u32), Chakr
     Ok((
         steps,
         uniform_floor_message_bytes(c.shape, c.bytes, ranks, channels),
-        channels as u32,
+        local_port_concurrency(c.shape, ranks as u32, channels as u32),
     ))
+}
+
+fn local_delay(
+    shape: (u32, u64, u32),
+    locality: &ServerLocality,
+    mtu: u64,
+) -> Result<u64, ChakraError> {
+    locality
+        .single_server_collective_delay_ns(u64::from(shape.0), shape.1, u64::from(shape.2), mtu)
+        .ok_or_else(|| ChakraError::new(DEPENDENCIES, "invalid server-local fused delay"))
 }
 
 fn take_compute(
@@ -604,10 +615,30 @@ fn lower_plans(
                     .collect::<Result<Vec<_>, _>>()?;
                 let instances = sorted_instances(all.into_iter(), groups);
                 if groups[&c.pg].local {
-                    let shape = local_shape(c, &groups[&c.pg])?;
-                    for other in instances {
-                        if local_shape(other, &groups[&other.pg])? != shape {
-                            return Err(divergent());
+                    let first_group = &groups[&c.pg];
+                    let shape = local_shape(c, first_group)?;
+                    if c.shape == CollectiveShape::AllToAll {
+                        let first_delay = local_delay(shape, locality, mtu)?;
+                        for other in instances {
+                            let other_group = &groups[&other.pg];
+                            let other_shape = local_shape(other, other_group)?;
+                            let other_delay = local_delay(other_shape, locality, mtu)?;
+                            if other_delay != first_delay {
+                                return Err(ChakraError::new(
+                                    UNEQUAL_LOCAL_ALL_TO_ALL,
+                                    format!(
+                                        "server-local all-to-all communicators have unequal fused delays ({} ranks: {first_delay} ns vs {} ranks: {other_delay} ns)",
+                                        first_group.ranks.len(),
+                                        other_group.ranks.len(),
+                                    ),
+                                ));
+                            }
+                        }
+                    } else {
+                        for other in instances {
+                            if local_shape(other, &groups[&other.pg])? != shape {
+                                return Err(divergent());
+                            }
                         }
                     }
                     pending.add_local(local.len());
