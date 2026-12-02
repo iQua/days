@@ -332,9 +332,14 @@ fn sixteen_rack_scenarios_lower_and_report_default_device_plan_bytes() {
         check_topology(name, &image, 16, experts);
         let plan =
             size_default_device_plan(&image).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let queue_records = plan
+            .planes
+            .iter()
+            .find(|plane| plane.name == "queue_records")
+            .unwrap();
         println!(
-            "record=p19_rubin_plan fixture={name} projected_default_device_bytes={}",
-            plan.total_device_bytes
+            "record=p19_rubin_plan fixture={name} projected_default_device_bytes={} queue_records_bytes={}",
+            plan.total_device_bytes, queue_records.bytes
         );
     }
 }

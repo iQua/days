@@ -61,12 +61,18 @@ layers = [
   { first = 0, count = 3, kind = "dense" },
   { first = 3, count = 58, kind = "moe" },
 ]
-# The 32 redundant slots hold copies. Routed parameters count all 288 slots
-# at 58 * 288 * 3 * 7168 * 2048. This approximation uses PP1 and omits the
-# shared expert. INFERRED TP replica ledger, inherited from the Inkling fixture.
-distinct_parameters = 752_747_352_576
+# Sum element counts from the 163 archived DeepSeek-V3 checkpoint headers.
+# Excluding routed experts, shared experts, MTP layer 61, quantizer scales, and
+# the routing correction-bias buffer leaves 14_563_302_400 ordinary parameters.
+# days-gpu/evidence/P19/template/model-sources/DeepSeek-V3/
+# The 32 redundant slots hold copies. Routed weights count all 288 slots
+# at 58 * 288 * 3 * 7168 * 2048. Add that ledger to the ordinary count.
+distinct_parameters = 750_210_669_568
 routed_expert_parameters = 735_647_367_168
-tp_replicas = { sum = 7_214_592, average = 0, other = 0 }
+# INFERRED TP layout. Keep the existing SUM ledger and place 6,656 ordinary
+# parameters in the replicated class without a TP reduction. This makes the
+# BF16 bucket (ordinary + TP replicas) divide into 576 * 36 DP chunks.
+tp_replicas = { sum = 7_214_592, average = 0, other = 6_656 }
 hidden = 7168
 vocab = 129280
 experts = 288
