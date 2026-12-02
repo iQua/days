@@ -3446,7 +3446,14 @@ impl CudaPlan {
             ownership,
             flow_rows,
         )?;
-        let event_bound = derived_transition_bound(image, &flow_packet_counts, pfc_state)?;
+        let mut first_event_ns = None;
+        let (event_bound, tcp_execution_bound) = derived_transition_bound(
+            image,
+            &flow_packet_counts,
+            pfc_state,
+            exclusive_horizon_ns,
+            &mut first_event_ns,
+        )?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
             config
                 .max_observations
@@ -3528,15 +3535,22 @@ impl CudaPlan {
         );
         let (inbound_meta, inbound_producers) =
             remote_inbound_producers(image, pfc_state, notify.as_ref());
-        let execution_event_bound = event_bound.saturating_add(
-            concurrency
-                .as_ref()
-                .map_or(0, crate::stage_sizing::SizingConcurrency::stage_event_bound),
-        );
+        let execution_event_bound = event_bound
+            .saturating_add(
+                concurrency
+                    .as_ref()
+                    .map_or(0, crate::stage_sizing::SizingConcurrency::stage_event_bound),
+            )
+            .saturating_add(tcp_execution_bound);
         let round_capacity = config
             .max_rounds
             .unwrap_or_else(|| {
-                derived_round_bound(image, exclusive_horizon_ns, execution_event_bound)
+                derived_round_bound(
+                    image,
+                    exclusive_horizon_ns,
+                    execution_event_bound,
+                    &mut first_event_ns,
+                )
             })
             .max(1);
         let dispatch_capacity = round_capacity.saturating_add(
@@ -4553,10 +4567,14 @@ fn derived_transition_bound(
     image: &SimulationImage,
     counts: &[usize],
     pfc_state: PfcState,
-) -> Result<usize, CudaError> {
-    let pfc_frames = match pfc_state {
-        PfcState::Present => crate::device_pfc::pfc_frame_transition_bound(image, counts),
-        PfcState::Absent => 0,
+    exclusive_horizon_ns: Option<u64>,
+    first_event_ns: &mut Option<Option<u64>>,
+) -> Result<(usize, usize), CudaError> {
+    let has_pfc = matches!(pfc_state, PfcState::Present);
+    let pfc_frames = if has_pfc {
+        crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else {
+        0
     };
     let network = image
         .flows
@@ -4575,7 +4593,8 @@ fn derived_transition_bound(
                 .saturating_add(pfc_frames),
             usize::saturating_add,
         );
-    image
+    let mut tcp_execution = 0_usize;
+    let event_bound = image
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
@@ -4594,21 +4613,45 @@ fn derived_transition_bound(
                     image, generator, roce,
                 ))
                 .saturating_add(1)),
-            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Tcp(_) => Ok(bound),
-        })
+            FlowGeneratorKind::Tcp(tcp) => {
+                let first_ns = *first_event_ns.get_or_insert_with(|| {
+                    image
+                        .initial_events
+                        .iter()
+                        .map(|event| event.key.time_ns)
+                        .min()
+                });
+                tcp_execution = tcp_execution.saturating_add(
+                    crate::device_sizing::tcp_execution_transition_bound(
+                        image,
+                        generator,
+                        tcp,
+                        counts[generator.flow.0 as usize],
+                        first_ns,
+                        exclusive_horizon_ns,
+                        has_pfc,
+                    ),
+                );
+                Ok(bound)
+            }
+            FlowGeneratorKind::Constant(_) => Ok(bound),
+        })?;
+    Ok((event_bound, tcp_execution))
 }
 
 fn derived_round_bound(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     event_bound: usize,
+    first_event_ns: &mut Option<Option<u64>>,
 ) -> usize {
-    let Some(first) = image
-        .initial_events
-        .iter()
-        .map(|event| event.key.time_ns)
-        .min()
-    else {
+    let Some(first) = *first_event_ns.get_or_insert_with(|| {
+        image
+            .initial_events
+            .iter()
+            .map(|event| event.key.time_ns)
+            .min()
+    }) else {
         return 1;
     };
     let Some(lookahead) = image
@@ -7611,5 +7654,35 @@ mod tests {
             crate::ObservationMode::Summary,
         );
         assert_eq!(no_event_plan.round_capacity, 1);
+
+        // Routed TCP execution allowance grows round/dispatch limits with horizon while keeping
+        // Full observation_capacity (E) and device plane sizes unchanged.
+        let tcp = crate::stage_sizing::tests::routed_tcp_image();
+        crate::validate(&tcp, crate::Backend::Cuda).expect("valid routed TCP image");
+        let tcp_short = super::CudaPlan::new_with_entity_capacity_floors(
+            &tcp,
+            Some(10_000),
+            super::CudaConfig::default(),
+            crate::ObservationMode::Full,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        let tcp_long = super::CudaPlan::new_with_entity_capacity_floors(
+            &tcp,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Full,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        // Finite E = 1 initial + 1 + 18 packets * (1 + 3*1) = 74; Full observation stays on E.
+        assert_eq!(tcp_short.params[5], 74);
+        assert_eq!(tcp_long.params[5], 74);
+        assert!(tcp_long.round_capacity > 1_000_000);
+        assert!(tcp_long.dispatch_capacity > tcp_short.dispatch_capacity);
+        assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
+        assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
     }
 }

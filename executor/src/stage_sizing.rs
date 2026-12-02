@@ -913,6 +913,10 @@ pub(crate) mod tests {
                 .stage_event_bound(),
             5
         );
+
+        let tcp_image = routed_tcp_image();
+        crate::validate(&tcp_image, crate::Backend::Scalar).expect("valid routed TCP image");
+        assert!(SizingConcurrency::for_image(&tcp_image).is_none());
     }
 
     /// Valid two-host local request (scheduled notify) -> compute (blocked) -> reply (blocked
@@ -1276,6 +1280,122 @@ pub(crate) mod tests {
                 target: NodeId(0),
                 kind: EventKind::PacingTimer,
                 payload: PayloadId(1),
+            }],
+            seed: 11,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        }
+    }
+
+    /// Valid two-host routed TCP image (`stop_time_ns = 10_000 s`) for pinning horizon-aware TCP
+    /// round/dispatch bounds independently of arena and Full observation sizing.
+    pub(crate) fn routed_tcp_image() -> SimulationImage {
+        use crate::{
+            Event, EventKey, EventKind, LinkDescriptor, NodeDescriptor, NodeKind, PacketDescriptor,
+            RemoteChannel, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState,
+        };
+
+        let tcp = TcpGenerator::new(1_000, 1_000, 40, TcpCongestionControl::reno(1_000));
+        let first_packet = PacketDescriptor {
+            id: PayloadId(2),
+            flow: FlowId(0),
+            size_bytes: 1_000,
+            kind: PacketKind::TcpData(TcpDataHeader {
+                sequence: 0,
+                sent_time_ns: 0,
+                retransmission: false,
+            }),
+            ecn_marked: false,
+        };
+        let forward = LinkDescriptor {
+            id: LinkId(0),
+            source: NodeId(0),
+            target: NodeId(1),
+            rate_bps: 100_000_000_000,
+            propagation_ns: 500,
+        };
+        let reverse = LinkDescriptor {
+            id: LinkId(1),
+            source: NodeId(1),
+            target: NodeId(0),
+            rate_bps: 100_000_000_000,
+            propagation_ns: 500,
+        };
+        let mut host0 = host(
+            vec![FlowGeneratorState {
+                flow: FlowId(0),
+                packets_emitted: 0,
+                bytes_emitted: 0,
+                next_emission: ScheduledEmission {
+                    status: GeneratorStatus::Scheduled,
+                    departure_time_ns: 0,
+                    payload: first_packet.id,
+                },
+                rng_state: 0,
+                feedback: GeneratorFeedbackState {
+                    arrivals: 0,
+                    outstanding_bytes: 0,
+                    unacknowledged_bytes: 0,
+                },
+                kind: FlowGeneratorKind::Tcp(tcp),
+            }],
+            Vec::new(),
+        );
+        host0.egress_link = LinkId(0);
+        host0.next_origin_seq = 1;
+        host0.next_payload_seq = 2;
+
+        let mut host1 = host(Vec::new(), Vec::new());
+        host1.egress_link = LinkId(1);
+        host1.tcp_receivers = vec![TcpReceiverState {
+            flow: FlowId(0),
+            ack_size_bytes: 40,
+            next_expected_sequence: 0,
+            out_of_order: Vec::new(),
+        }];
+
+        SimulationImage {
+            stop_time_ns: 10_000_000_000_000,
+            nodes: vec![
+                NodeDescriptor {
+                    id: NodeId(0),
+                    kind: NodeKind::Host,
+                    state_slot: 0,
+                },
+                NodeDescriptor {
+                    id: NodeId(1),
+                    kind: NodeKind::Host,
+                    state_slot: 1,
+                },
+            ],
+            host_states: vec![host0, host1],
+            switch_states: Vec::new(),
+            flows: vec![FlowDescriptor {
+                id: FlowId(0),
+                source: NodeId(0),
+                target: NodeId(1),
+                priority: 0,
+                feedback_priority: 0,
+                route: vec![LinkId(0)],
+                reverse_route: vec![LinkId(1)],
+            }],
+            initial_packets: vec![first_packet],
+            links: vec![forward, reverse],
+            channels: vec![
+                RemoteChannel::for_packet_link(forward, 1).unwrap(),
+                RemoteChannel::for_packet_link(reverse, 40).unwrap(),
+            ],
+            initial_events: vec![Event {
+                key: EventKey {
+                    time_ns: 0,
+                    phase: crate::event_phase(EventKind::PacketArrival),
+                    origin_node: NodeId(0),
+                    origin_seq: 0,
+                },
+                target: NodeId(0),
+                kind: EventKind::PacketArrival,
+                payload: first_packet.id,
             }],
             seed: 11,
             stage_joins: Vec::new(),

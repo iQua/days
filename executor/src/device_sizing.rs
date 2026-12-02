@@ -1467,6 +1467,86 @@ pub(crate) fn tcp_future_data_attempt_bound(
     ))
 }
 
+/// Conservative horizon-aware bound on future execution transitions for one active TCP generator
+/// beyond the finite packet estimate already included in `event_bound`.
+///
+/// Mirrors the trigger bound in `validate.rs`: nominal fresh segments are sent once, and each
+/// send-plan trigger can add at most one retransmission and one congestion-window-limited
+/// fragment, with each data packet answered by at most one ACK. Runtime ACKs are serialized over
+/// the flow's non-preemptive final reverse-route link (`ack_ser_ns`), timeouts re-arm at least
+/// `min_rto_ns` later, and preloaded ACK arrivals are bounded by the initial-packet portion of
+/// `estimated_flow_packets`. Feeds only the scalar round and dispatch limits (never arena sizing
+/// or `ObservationMode::Full` observation capacity).
+#[allow(dead_code)]
+pub(crate) fn tcp_execution_transition_bound(
+    image: &SimulationImage,
+    generator: &crate::FlowGeneratorState,
+    tcp: crate::TcpGenerator,
+    estimated_flow_packets: usize,
+    first_event_ns: Option<u64>,
+    exclusive_horizon_ns: Option<u64>,
+    has_pfc: bool,
+) -> usize {
+    if matches!(
+        generator.next_emission.status,
+        GeneratorStatus::Finished | GeneratorStatus::Stopped
+    ) || tcp.highest_ack >= tcp.total_bytes
+    {
+        return 0;
+    }
+    let Some(first_ns) = first_event_ns else {
+        return 0;
+    };
+    let run_end = exclusive_horizon_ns
+        .map(u128::from)
+        .unwrap_or(1_u128 << 64)
+        .min(u128::from(image.stop_time_ns) + 1);
+    let horizon_span = run_end.saturating_sub(u128::from(first_ns));
+    if horizon_span == 0 {
+        return 0;
+    }
+
+    let flow = &image.flows[generator.flow.0 as usize];
+    let ack_ser_ns = flow
+        .reverse_route
+        .last()
+        .and_then(|link_id| image.links.get(link_id.0 as usize))
+        .and_then(|link| crate::serialization_time_ns(tcp.ack_size_bytes, link.rate_bps).ok())
+        .unwrap_or(1)
+        .max(1);
+    let min_rto_ns = tcp
+        .rto_ns
+        .min(tcp.active_timer.map_or(u64::MAX, |timer| timer.rto_ns))
+        .clamp(1, crate::TcpGenerator::INITIAL_RTO_NS);
+
+    let already_budgeted_future = tcp_future_data_attempt_bound(generator, tcp).saturating_mul(2);
+    let preloaded_ack_bound = estimated_flow_packets.saturating_sub(already_budgeted_future);
+    let runtime_acks = horizon_span.div_ceil(u128::from(ack_ser_ns));
+    let timeouts = horizon_span.div_ceil(u128::from(min_rto_ns));
+    let triggers = 1_u128
+        .saturating_add(preloaded_ack_bound as u128)
+        .saturating_add(runtime_acks)
+        .saturating_add(timeouts);
+
+    let fresh = u128::from(
+        tcp.total_bytes
+            .saturating_sub(tcp.next_sequence)
+            .div_ceil(tcp.mss_bytes.max(1)),
+    );
+    let total_packets = fresh
+        .saturating_add(triggers.saturating_mul(2))
+        .saturating_mul(2);
+    let extra_packets = total_packets.saturating_sub(already_budgeted_future as u128);
+
+    let hops = flow.route.len().max(flow.reverse_route.len()) as u128;
+    let per_hop = if has_pfc { 5_u128 } else { 3_u128 };
+    let per_packet = 1_u128.saturating_add(hops.saturating_mul(per_hop));
+    let transitions = extra_packets
+        .saturating_mul(per_packet)
+        .saturating_add(timeouts);
+    usize::try_from(transitions).unwrap_or(usize::MAX)
+}
+
 fn tcp_encoded_window_segments(tcp: crate::TcpGenerator) -> usize {
     let outstanding = u64_segments(tcp.bytes_in_flight, tcp.mss_bytes);
     let (cwnd, slow_start_ceiling) = match tcp.control {
@@ -2387,6 +2467,132 @@ mod tests {
             ),
             1_024,
             "the reachable one-byte tail must control byte-capacity composition"
+        );
+    }
+
+    #[test]
+    fn tcp_execution_transition_bound_is_horizon_aware_and_saturating() {
+        use super::tcp_execution_transition_bound;
+        use crate::{
+            FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState,
+            GeneratorStatus, LinkDescriptor, LinkId, NodeId, PayloadId, ScheduledEmission,
+            SimulationImage, TcpCongestionControl, TcpGenerator,
+        };
+
+        let tcp = TcpGenerator::new(1_000, 1_000, 40, TcpCongestionControl::reno(1_000));
+        let mut generator = FlowGeneratorState {
+            flow: FlowId(0),
+            packets_emitted: 0,
+            bytes_emitted: 0,
+            next_emission: ScheduledEmission {
+                status: GeneratorStatus::Blocked,
+                departure_time_ns: 0,
+                payload: PayloadId(0),
+            },
+            rng_state: 0,
+            feedback: GeneratorFeedbackState {
+                arrivals: 0,
+                outstanding_bytes: 0,
+                unacknowledged_bytes: 0,
+            },
+            kind: FlowGeneratorKind::Tcp(tcp),
+        };
+        let image = SimulationImage {
+            stop_time_ns: 10_000_000_000_000,
+            nodes: Vec::new(),
+            host_states: Vec::new(),
+            switch_states: Vec::new(),
+            flows: vec![FlowDescriptor {
+                id: FlowId(0),
+                source: NodeId(0),
+                target: NodeId(1),
+                priority: 0,
+                feedback_priority: 0,
+                route: vec![LinkId(0)],
+                reverse_route: vec![LinkId(1)],
+            }],
+            initial_packets: Vec::new(),
+            links: vec![
+                LinkDescriptor {
+                    id: LinkId(0),
+                    source: NodeId(0),
+                    target: NodeId(1),
+                    rate_bps: 100_000_000_000,
+                    propagation_ns: 500,
+                },
+                LinkDescriptor {
+                    id: LinkId(1),
+                    source: NodeId(1),
+                    target: NodeId(0),
+                    rate_bps: 100_000_000_000,
+                    propagation_ns: 500,
+                },
+            ],
+            channels: Vec::new(),
+            initial_events: Vec::new(),
+            seed: 0,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        };
+
+        // Already-estimated finite TCP packets: 2 * (1 + 8) = 18.
+        let est = 18;
+        assert_eq!(
+            tcp_execution_transition_bound(&image, &generator, tcp, est, None, None, false),
+            0
+        );
+        assert_eq!(
+            tcp_execution_transition_bound(
+                &image,
+                &generator,
+                tcp,
+                est,
+                Some(100),
+                Some(100),
+                false
+            ),
+            0
+        );
+
+        let short =
+            tcp_execution_transition_bound(&image, &generator, tcp, est, Some(0), Some(40), false);
+        let long =
+            tcp_execution_transition_bound(&image, &generator, tcp, est, Some(0), None, false);
+        let short_pfc =
+            tcp_execution_transition_bound(&image, &generator, tcp, est, Some(0), Some(40), true);
+        assert!(short > 0);
+        assert!(long > short);
+        assert!(short_pfc > short);
+
+        // Full u64::MAX domain saturates cleanly without overflow in debug or release.
+        let mut full_domain = image.clone();
+        full_domain.stop_time_ns = u64::MAX;
+        assert_eq!(
+            tcp_execution_transition_bound(
+                &full_domain,
+                &generator,
+                tcp,
+                est,
+                Some(0),
+                None,
+                false
+            ),
+            usize::MAX
+        );
+
+        // Finished or fully acknowledged TCP flows contribute zero.
+        generator.next_emission.status = GeneratorStatus::Finished;
+        assert_eq!(
+            tcp_execution_transition_bound(&image, &generator, tcp, est, Some(0), None, false),
+            0
+        );
+        generator.next_emission.status = GeneratorStatus::Blocked;
+        let mut acked = tcp;
+        acked.highest_ack = acked.total_bytes;
+        assert_eq!(
+            tcp_execution_transition_bound(&image, &generator, acked, est, Some(0), None, false),
+            0
         );
     }
 }
