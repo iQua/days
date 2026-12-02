@@ -15,6 +15,10 @@ const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/p19/notify_round_bound.toml"
 );
+const LOSSY_ROUTED_TCP_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/p19/notify_routed_tcp_lossy.toml"
+);
 
 const BASE_HEADER: &str = r#"
 seed = 11
@@ -512,6 +516,18 @@ fn check_continuations(
     }
 }
 
+fn check_lossy_routed_tcp_stage(run_device: impl FnOnce(&SimulationImage) -> RunResult) {
+    let image = compile_config(LOSSY_ROUTED_TCP_FIXTURE).unwrap();
+    let expected = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    assert_eq!(expected.summary.dropped_packets, 172);
+    assert_eq!(expected.pending_events.len(), 1);
+    assert_eq!(
+        expected.pending_events[0].kind,
+        EventKind::RetransmissionTimeout
+    );
+    assert_eq!(run_device(&image), expected);
+}
+
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
 fn metal_drains_a_local_request_and_reply() {
@@ -589,6 +605,25 @@ fn metal_covers_continuations_under_small_lp_transition_budget() {
     });
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
+    check_lossy_routed_tcp_stage(|image| {
+        days_executor::run_metal_with_observations(
+            image,
+            None,
+            days_executor::MetalConfig {
+                capacity_caps: days::STOCK_CAPACITY_CAPS,
+                max_capacity_retries: 16,
+                ..Default::default()
+            },
+            ObservationMode::Summary,
+        )
+        .unwrap()
+        .result
+    });
+}
+
 #[cfg(feature = "cuda")]
 #[test]
 fn cuda_drains_a_local_request_and_reply() {
@@ -663,5 +698,24 @@ fn cuda_covers_continuations_under_small_lp_transition_budget() {
             run.capacity_retry_trace.len(),
             run.continuation_relaunches,
         )
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
+    check_lossy_routed_tcp_stage(|image| {
+        days_executor::run_cuda_with_observations(
+            image,
+            None,
+            days_executor::CudaConfig {
+                capacity_caps: days::STOCK_CAPACITY_CAPS,
+                max_capacity_retries: 16,
+                ..Default::default()
+            },
+            ObservationMode::Summary,
+        )
+        .unwrap()
+        .result
     });
 }

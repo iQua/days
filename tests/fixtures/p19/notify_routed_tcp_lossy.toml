@@ -1,0 +1,61 @@
+# Reviewer H1 reproduction: local request + compute release a routed TCP reply that every
+# attempt drops at the switch across a 10,000 s run.
+seed = 11
+duration = 10000.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 2
+nics_per_asw = 1
+psws = 1
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 300
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100
+ecn = { kmin_bytes = 100, kmax_bytes = 100, pmax = 1 }
+
+[[collective]]
+name = "request"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [0, 1]
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "work"
+hosts = [1]
+duration_ns = 1000
+after = "request"
+
+[[collective]]
+name = "reply"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [1, 2]
+after = "work"
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
