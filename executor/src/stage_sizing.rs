@@ -535,7 +535,7 @@ pub(crate) fn charge(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         CollectiveStage, ComputeStage, ConstantGenerator, FlowDescriptor, FlowGeneratorKind,
@@ -759,6 +759,529 @@ mod tests {
         // ceil(50,001 / 1,000) + 1.
         assert_eq!(concurrency.window_packets(4), Some(52));
         assert_eq!(concurrency.group(4), None);
+        assert_eq!(concurrency.stage_event_bound(), 0);
+    }
+
+    #[test]
+    fn stage_event_bound_counts_future_notify_and_compute_events() {
+        use crate::{
+            CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy, CollectivePhase,
+            CollectiveStageIdentity, TcpCongestionControl, TcpGenerator,
+        };
+        use GeneratorStatus::{Blocked, Finished, Scheduled, Stopped};
+
+        let collective_stage = |step: u32, activated: bool| CollectiveStage {
+            role: StageRole::Collective(CollectiveStageIdentity {
+                collective_id: 1,
+                algorithm: CollectiveAlgorithm::SendRecv,
+                channel: 0,
+                group_size: 2,
+                declared_total_bytes: 1_000,
+                rank: 0,
+                phase: CollectivePhase::AllGather,
+                step,
+                chunk_policy: CollectiveChunkPolicy::EqualRemainderLast,
+                channel_policy: CollectiveChannelPolicy::Pair,
+                chunk_offset_bytes: 0,
+                chunk_bytes: 1_000,
+            }),
+            dependencies: StageDependencies {
+                local: crate::StagePredecessors::None,
+                inbound: crate::StagePredecessors::None,
+                inbound_predecessor_bytes: 0,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated,
+        };
+        let compute_stage = |compute_id: u64, activated: bool| CollectiveStage {
+            role: StageRole::Compute(ComputeStage {
+                compute_id,
+                group_size: 1,
+                rank: 0,
+                duration_ns: 10,
+            }),
+            dependencies: StageDependencies {
+                local: crate::StagePredecessors::None,
+                inbound: crate::StagePredecessors::None,
+                inbound_predecessor_bytes: 0,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated,
+        };
+        let tcp_generator = |flow: u64, status: GeneratorStatus| {
+            let mut gen = generator(flow, status);
+            gen.kind = FlowGeneratorKind::Tcp(TcpGenerator::new(
+                1_000,
+                1_000,
+                40,
+                TcpCongestionControl::reno(1_000),
+            ));
+            gen
+        };
+
+        // Flow 0: blocked notify (+2)
+        // Flow 1: scheduled notify (+1)
+        // Flow 2: finished notify (+0)
+        // Flow 3: stopped notify (+0)
+        // Flow 4: blocked compute (+1)
+        // Flow 5: scheduled compute (+0)
+        // Flow 6: finished compute (+0)
+        // Flow 7: stopped compute (+0)
+        // Flow 8: blocked TCP collective (+0)
+        // Flow 9: scheduled TCP collective (+0)
+        // Flow 10: plain (non-stage) constant (+0)
+        let host0 = host(
+            vec![
+                generator(0, Blocked),
+                generator(1, Scheduled),
+                generator(2, Finished),
+                generator(3, Stopped),
+                generator(4, Blocked),
+                generator(5, Scheduled),
+                generator(6, Finished),
+                generator(7, Stopped),
+                tcp_generator(8, Blocked),
+                tcp_generator(9, Scheduled),
+                generator(10, Scheduled),
+            ],
+            vec![
+                Some(collective_stage(0, false)),
+                Some(collective_stage(1, true)),
+                Some(collective_stage(2, true)),
+                Some(collective_stage(3, true)),
+                Some(compute_stage(0, false)),
+                Some(compute_stage(1, true)),
+                Some(compute_stage(2, true)),
+                Some(compute_stage(3, true)),
+                Some(collective_stage(4, false)),
+                Some(collective_stage(5, true)),
+                None,
+            ],
+        );
+        let image = SimulationImage {
+            stop_time_ns: 10_000,
+            nodes: Vec::new(),
+            host_states: vec![host0],
+            switch_states: Vec::new(),
+            flows: (0..11)
+                .map(|id| FlowDescriptor {
+                    id: FlowId(id),
+                    source: NodeId(0),
+                    target: NodeId(1),
+                    priority: 0,
+                    feedback_priority: 0,
+                    route: Vec::new(),
+                    reverse_route: Vec::new(),
+                })
+                .collect(),
+            initial_packets: Vec::new(),
+            links: Vec::new(),
+            channels: Vec::new(),
+            initial_events: Vec::new(),
+            seed: 0,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        };
+
+        let concurrency = SizingConcurrency::for_image(&image).expect("stages");
+        // 2 * 1 blocked notify + 1 * 1 scheduled notify + 1 * 1 blocked compute = 4.
+        assert_eq!(concurrency.stage_event_bound(), 4);
+
+        // From the existing helper image(): 4 blocked compute stages (flows 1, 3, 4, 7),
+        // 1 scheduled compute stage (flow 2), 1 finished compute stage (flow 0), 2 plain flows.
+        let helper = SizingConcurrency::for_image(&self::image()).expect("stages");
+        assert_eq!(helper.stage_event_bound(), 4);
+
+        let local = local_request_reply_image();
+        crate::validate(&local, crate::Backend::Scalar).expect("valid local request/reply image");
+        assert_eq!(
+            SizingConcurrency::for_image(&local)
+                .expect("stages")
+                .stage_event_bound(),
+            4
+        );
+
+        let no_channel = no_channel_compute_chain_image(5);
+        crate::validate(&no_channel, crate::Backend::Scalar)
+            .expect("valid no-channel compute chain image");
+        assert_eq!(
+            SizingConcurrency::for_image(&no_channel)
+                .expect("stages")
+                .stage_event_bound(),
+            5
+        );
+    }
+
+    /// Valid two-host local request (scheduled notify) -> compute (blocked) -> reply (blocked
+    /// notify) image with zero routed packets, matching `tests/fixtures/p19/notify_round_bound.toml`.
+    pub(crate) fn local_request_reply_image() -> SimulationImage {
+        use crate::{
+            CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy, CollectivePhase,
+            CollectiveStageIdentity, Event, EventKey, EventKind, LinkDescriptor, NodeDescriptor,
+            NodeKind, PacketDescriptor, RemoteChannel, StagePredecessors,
+        };
+        use GeneratorStatus::{Blocked, Scheduled};
+
+        let request_stage = CollectiveStage {
+            role: StageRole::Collective(CollectiveStageIdentity {
+                collective_id: 0,
+                algorithm: CollectiveAlgorithm::SendRecv,
+                channel: 0,
+                group_size: 2,
+                declared_total_bytes: 1_000,
+                rank: 0,
+                phase: CollectivePhase::SendRecv,
+                step: 1,
+                chunk_policy: CollectiveChunkPolicy::EqualRemainderLast,
+                channel_policy: CollectiveChannelPolicy::Pair,
+                chunk_offset_bytes: 0,
+                chunk_bytes: 1_000,
+            }),
+            dependencies: StageDependencies {
+                local: StagePredecessors::None,
+                inbound: StagePredecessors::None,
+                inbound_predecessor_bytes: 0,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated: true,
+        };
+        let work_stage = CollectiveStage {
+            role: StageRole::Compute(ComputeStage {
+                compute_id: 0,
+                group_size: 1,
+                rank: 0,
+                duration_ns: 1_000,
+            }),
+            dependencies: StageDependencies {
+                local: StagePredecessors::None,
+                inbound: StagePredecessors::One(FlowId(0)),
+                inbound_predecessor_bytes: 1_000,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated: false,
+        };
+        let reply_stage = CollectiveStage {
+            role: StageRole::Collective(CollectiveStageIdentity {
+                collective_id: 1,
+                algorithm: CollectiveAlgorithm::SendRecv,
+                channel: 0,
+                group_size: 2,
+                declared_total_bytes: 1_000,
+                rank: 0,
+                phase: CollectivePhase::SendRecv,
+                step: 1,
+                chunk_policy: CollectiveChunkPolicy::EqualRemainderLast,
+                channel_policy: CollectiveChannelPolicy::Pair,
+                chunk_offset_bytes: 0,
+                chunk_bytes: 1_000,
+            }),
+            dependencies: StageDependencies {
+                local: StagePredecessors::One(FlowId(1)),
+                inbound: StagePredecessors::None,
+                inbound_predecessor_bytes: 0,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated: false,
+        };
+
+        let request_gen = FlowGeneratorState {
+            flow: FlowId(0),
+            packets_emitted: 0,
+            bytes_emitted: 0,
+            next_emission: ScheduledEmission {
+                status: Scheduled,
+                departure_time_ns: 4,
+                payload: PayloadId(2),
+            },
+            rng_state: 0,
+            feedback: GeneratorFeedbackState {
+                arrivals: 0,
+                outstanding_bytes: 0,
+                unacknowledged_bytes: 0,
+            },
+            kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                first_departure_ns: 25,
+                interval_ns: 4,
+                packet_size_bytes: 1_000,
+                termination: GeneratorTermination::Bytes(1_000),
+            }),
+        };
+        let work_gen = FlowGeneratorState {
+            flow: FlowId(1),
+            packets_emitted: 0,
+            bytes_emitted: 0,
+            next_emission: ScheduledEmission {
+                status: Blocked,
+                departure_time_ns: 0,
+                payload: PayloadId(0),
+            },
+            rng_state: 0,
+            feedback: GeneratorFeedbackState {
+                arrivals: 0,
+                outstanding_bytes: 0,
+                unacknowledged_bytes: 0,
+            },
+            kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                first_departure_ns: 0,
+                interval_ns: 1_000,
+                packet_size_bytes: 0,
+                termination: GeneratorTermination::Bytes(0),
+            }),
+        };
+        let reply_gen = FlowGeneratorState {
+            flow: FlowId(2),
+            packets_emitted: 0,
+            bytes_emitted: 0,
+            next_emission: ScheduledEmission {
+                status: Blocked,
+                departure_time_ns: 0,
+                payload: PayloadId(0),
+            },
+            rng_state: 0,
+            feedback: GeneratorFeedbackState {
+                arrivals: 0,
+                outstanding_bytes: 0,
+                unacknowledged_bytes: 0,
+            },
+            kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                first_departure_ns: 25,
+                interval_ns: 4,
+                packet_size_bytes: 1_000,
+                termination: GeneratorTermination::Bytes(1_000),
+            }),
+        };
+
+        let mut host0 = host(vec![request_gen], vec![Some(request_stage)]);
+        host0.egress_link = LinkId(0);
+        host0.next_origin_seq = 1;
+        host0.next_payload_seq = 2;
+        let mut host1 = host(
+            vec![work_gen, reply_gen],
+            vec![Some(work_stage), Some(reply_stage)],
+        );
+        host1.egress_link = LinkId(1);
+
+        SimulationImage {
+            stop_time_ns: 10_000_000,
+            nodes: vec![
+                NodeDescriptor {
+                    id: NodeId(0),
+                    kind: NodeKind::Host,
+                    state_slot: 0,
+                },
+                NodeDescriptor {
+                    id: NodeId(1),
+                    kind: NodeKind::Host,
+                    state_slot: 1,
+                },
+            ],
+            host_states: vec![host0, host1],
+            switch_states: Vec::new(),
+            flows: vec![
+                FlowDescriptor {
+                    id: FlowId(0),
+                    source: NodeId(0),
+                    target: NodeId(1),
+                    priority: 0,
+                    feedback_priority: 0,
+                    route: Vec::new(),
+                    reverse_route: Vec::new(),
+                },
+                FlowDescriptor {
+                    id: FlowId(1),
+                    source: NodeId(1),
+                    target: NodeId(1),
+                    priority: 0,
+                    feedback_priority: 0,
+                    route: Vec::new(),
+                    reverse_route: Vec::new(),
+                },
+                FlowDescriptor {
+                    id: FlowId(2),
+                    source: NodeId(1),
+                    target: NodeId(0),
+                    priority: 0,
+                    feedback_priority: 0,
+                    route: Vec::new(),
+                    reverse_route: Vec::new(),
+                },
+            ],
+            initial_packets: vec![PacketDescriptor {
+                id: PayloadId(2),
+                flow: FlowId(0),
+                size_bytes: 1_000,
+                kind: PacketKind::StageNotify,
+                ecn_marked: false,
+            }],
+            links: vec![
+                LinkDescriptor {
+                    id: LinkId(0),
+                    source: NodeId(0),
+                    target: NodeId(1),
+                    rate_bps: 2_400_000_000_000,
+                    propagation_ns: 25,
+                },
+                LinkDescriptor {
+                    id: LinkId(1),
+                    source: NodeId(1),
+                    target: NodeId(0),
+                    rate_bps: 2_400_000_000_000,
+                    propagation_ns: 25,
+                },
+            ],
+            channels: vec![
+                RemoteChannel {
+                    source: NodeId(0),
+                    target: NodeId(1),
+                    link: LinkId(0),
+                    event_kind: EventKind::RemoteArrival,
+                    min_delay_ns: 25,
+                },
+                RemoteChannel {
+                    source: NodeId(1),
+                    target: NodeId(0),
+                    link: LinkId(1),
+                    event_kind: EventKind::RemoteArrival,
+                    min_delay_ns: 25,
+                },
+            ],
+            initial_events: vec![Event {
+                key: EventKey {
+                    time_ns: 4,
+                    phase: crate::event_phase(EventKind::PacingTimer),
+                    origin_node: NodeId(0),
+                    origin_seq: 0,
+                },
+                target: NodeId(0),
+                kind: EventKind::PacingTimer,
+                payload: PayloadId(2),
+            }],
+            seed: 11,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        }
+    }
+
+    /// Valid single-host compute chain with zero channels (`channels.is_empty()`), 1 scheduled root
+    /// compute stage and `blocked_count` chained blocked compute stages.
+    pub(crate) fn no_channel_compute_chain_image(blocked_count: usize) -> SimulationImage {
+        use crate::{
+            Event, EventKey, EventKind, LinkDescriptor, NodeDescriptor, NodeKind, PacketDescriptor,
+            StagePredecessors,
+        };
+        use GeneratorStatus::{Blocked, Scheduled};
+
+        let mut generators = Vec::with_capacity(blocked_count + 1);
+        let mut stages = Vec::with_capacity(blocked_count + 1);
+        let mut flows = Vec::with_capacity(blocked_count + 1);
+        for index in 0..=blocked_count {
+            let id = index as u64;
+            let is_root = index == 0;
+            generators.push(FlowGeneratorState {
+                flow: FlowId(id),
+                packets_emitted: 0,
+                bytes_emitted: 0,
+                next_emission: ScheduledEmission {
+                    status: if is_root { Scheduled } else { Blocked },
+                    departure_time_ns: u64::from(is_root),
+                    payload: PayloadId(u64::from(is_root)),
+                },
+                rng_state: 0,
+                feedback: GeneratorFeedbackState {
+                    arrivals: 0,
+                    outstanding_bytes: 0,
+                    unacknowledged_bytes: 0,
+                },
+                kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                    first_departure_ns: 0,
+                    interval_ns: 1,
+                    packet_size_bytes: 0,
+                    termination: GeneratorTermination::Bytes(0),
+                }),
+            });
+            stages.push(Some(CollectiveStage {
+                role: StageRole::Compute(ComputeStage {
+                    compute_id: id,
+                    group_size: 1,
+                    rank: 0,
+                    duration_ns: 1,
+                }),
+                dependencies: StageDependencies {
+                    local: if is_root {
+                        StagePredecessors::None
+                    } else {
+                        StagePredecessors::One(FlowId(id - 1))
+                    },
+                    inbound: StagePredecessors::None,
+                    inbound_predecessor_bytes: 0,
+                    inbound_bytes_received: 0,
+                    local_completed: 0,
+                },
+                activated: is_root,
+            }));
+            flows.push(FlowDescriptor {
+                id: FlowId(id),
+                source: NodeId(0),
+                target: NodeId(0),
+                priority: 0,
+                feedback_priority: 0,
+                route: Vec::new(),
+                reverse_route: Vec::new(),
+            });
+        }
+        let mut host0 = host(generators, stages);
+        host0.egress_link = LinkId(0);
+        host0.next_origin_seq = 1;
+        host0.next_payload_seq = 2;
+
+        SimulationImage {
+            stop_time_ns: 10_000,
+            nodes: vec![NodeDescriptor {
+                id: NodeId(0),
+                kind: NodeKind::Host,
+                state_slot: 0,
+            }],
+            host_states: vec![host0],
+            switch_states: Vec::new(),
+            flows,
+            initial_packets: vec![PacketDescriptor {
+                id: PayloadId(1),
+                flow: FlowId(0),
+                size_bytes: 0,
+                kind: PacketKind::Data,
+                ecn_marked: false,
+            }],
+            links: vec![LinkDescriptor {
+                id: LinkId(0),
+                source: NodeId(0),
+                target: NodeId(0),
+                rate_bps: 100_000_000_000,
+                propagation_ns: 10,
+            }],
+            channels: Vec::new(),
+            initial_events: vec![Event {
+                key: EventKey {
+                    time_ns: 1,
+                    phase: crate::event_phase(EventKind::PacingTimer),
+                    origin_node: NodeId(0),
+                    origin_seq: 0,
+                },
+                target: NodeId(0),
+                kind: EventKind::PacingTimer,
+                payload: PayloadId(1),
+            }],
+            seed: 11,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        }
     }
 
     #[test]

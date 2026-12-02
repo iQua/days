@@ -2,20 +2,514 @@
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
 use days::scenario::compile_config;
-use days_executor::{ObservationMode, RunResult, SimulationImage, run_scalar_with_observations};
+use days_executor::{
+    CollectiveStage, ComputeStage, ConstantGenerator, Event, EventKey, EventKind, FlowDescriptor,
+    FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus,
+    GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
+    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RunResult, ScheduledEmission,
+    SimulationImage, StageDependencies, StagePredecessors, StageRole, event_phase,
+    run_scalar_with_observations,
+};
+
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/p19/notify_round_bound.toml"
+);
+
+const BASE_HEADER: &str = r#"
+seed = 11
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 2
+gpus_per_server = 2
+nics_per_asw = 1
+psws = 1
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 300
+discipline = "FIFO"
+drop = "TailDrop"
+"#;
+
+fn compile_inline(name: &str, toml: &str) -> SimulationImage {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, toml).unwrap();
+    compile_config(&path).unwrap()
+}
+
+fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> SimulationImage {
+    let mut image = original.clone();
+    image.host_states.clone_from(&checkpoint.host_states);
+    image.switch_states.clone_from(&checkpoint.switch_states);
+    image
+        .initial_packets
+        .clone_from(&checkpoint.resident_packets);
+    image.initial_events.clone_from(&checkpoint.pending_events);
+    image
+}
+
+fn without_diagnostics(mut result: RunResult) -> RunResult {
+    result.diagnostics = None;
+    result
+}
+
+/// Two-round-trip local chain so intermediate checkpoints still have blocked stages and need more
+/// than four rounds to drain.
+fn multi_hop_local_chain_image() -> SimulationImage {
+    let body = r#"
+[[collective]]
+name = "req1"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [0, 1]
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "work1"
+hosts = [1]
+duration_ns = 1000
+after = "req1"
+
+[[collective]]
+name = "rep1"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [1, 0]
+after = "work1"
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "work2"
+hosts = [0]
+duration_ns = 1000
+after = "rep1"
+
+[[collective]]
+name = "req2"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [0, 1]
+after = "work2"
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+[[compute]]
+name = "work3"
+hosts = [1]
+duration_ns = 1000
+after = "req2"
+
+[[collective]]
+name = "rep2"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [1, 0]
+after = "work3"
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#;
+    compile_inline("multi_hop.toml", &format!("{BASE_HEADER}{body}"))
+}
+
+/// One local request, six 1-ns receiver compute stages within the 25-ns NVLink lookahead window,
+/// and one local reply: with LP transition budget 1, host 1 needs continuations in one round.
+fn same_round_continuation_image() -> SimulationImage {
+    let mut toml = String::from(BASE_HEADER);
+    toml.push_str(
+        r#"
+[[collective]]
+name = "request"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [0, 1]
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#,
+    );
+    let mut prev = String::from("request");
+    for step in 1..=6 {
+        let name = format!("c{step}");
+        toml.push_str(&format!(
+            r#"
+[[compute]]
+name = "{name}"
+hosts = [1]
+duration_ns = 1
+after = "{prev}"
+"#
+        ));
+        prev = name;
+    }
+    toml.push_str(&format!(
+        r#"
+[[collective]]
+name = "reply"
+collective_type = "SendRecv"
+flow_type = "TCP"
+flow_count = 2
+sources = [1, 0]
+after = "{prev}"
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"
+"#
+    ));
+    compile_inline("continuations.toml", &toml)
+}
+
+/// Valid single-host compute chain with zero channels (`channels.is_empty()`): round bound is 2,
+/// so LP transition budget 1 relies on `dispatch_capacity` covering all continuations via `E + D`.
+fn no_channel_compute_chain_image(blocked_count: usize) -> SimulationImage {
+    let mut generators = Vec::with_capacity(blocked_count + 1);
+    let mut stages = Vec::with_capacity(blocked_count + 1);
+    let mut flows = Vec::with_capacity(blocked_count + 1);
+    for index in 0..=blocked_count {
+        let id = index as u64;
+        let is_root = index == 0;
+        generators.push(FlowGeneratorState {
+            flow: FlowId(id),
+            packets_emitted: 0,
+            bytes_emitted: 0,
+            next_emission: ScheduledEmission {
+                status: if is_root {
+                    GeneratorStatus::Scheduled
+                } else {
+                    GeneratorStatus::Blocked
+                },
+                departure_time_ns: u64::from(is_root),
+                payload: PayloadId(u64::from(is_root)),
+            },
+            rng_state: 0,
+            feedback: GeneratorFeedbackState {
+                arrivals: 0,
+                outstanding_bytes: 0,
+                unacknowledged_bytes: 0,
+            },
+            kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                first_departure_ns: 0,
+                interval_ns: 1,
+                packet_size_bytes: 0,
+                termination: GeneratorTermination::Bytes(0),
+            }),
+        });
+        stages.push(Some(CollectiveStage {
+            role: StageRole::Compute(ComputeStage {
+                compute_id: id,
+                group_size: 1,
+                rank: 0,
+                duration_ns: 1,
+            }),
+            dependencies: StageDependencies {
+                local: if is_root {
+                    StagePredecessors::None
+                } else {
+                    StagePredecessors::One(FlowId(id - 1))
+                },
+                inbound: StagePredecessors::None,
+                inbound_predecessor_bytes: 0,
+                inbound_bytes_received: 0,
+                local_completed: 0,
+            },
+            activated: is_root,
+        }));
+        flows.push(FlowDescriptor {
+            id: FlowId(id),
+            source: NodeId(0),
+            target: NodeId(0),
+            priority: 0,
+            feedback_priority: 0,
+            route: Vec::new(),
+            reverse_route: Vec::new(),
+        });
+    }
+    SimulationImage {
+        stop_time_ns: 10_000,
+        nodes: vec![NodeDescriptor {
+            id: NodeId(0),
+            kind: NodeKind::Host,
+            state_slot: 0,
+        }],
+        host_states: vec![HostState {
+            egress_link: LinkId(0),
+            queue: Default::default(),
+            in_service: None,
+            tx_ready_pending: false,
+            generators,
+            stages,
+            tcp_receivers: Vec::new(),
+            dcqcn_receivers: Vec::new(),
+            roce_receivers: None,
+            pfc: None,
+            next_origin_seq: 1,
+            next_payload_seq: 2,
+            sourced_packets: 0,
+            departed_packets: 0,
+            received_packets: 0,
+        }],
+        switch_states: Vec::new(),
+        flows,
+        initial_packets: vec![PacketDescriptor {
+            id: PayloadId(1),
+            flow: FlowId(0),
+            size_bytes: 0,
+            kind: PacketKind::Data,
+            ecn_marked: false,
+        }],
+        links: vec![LinkDescriptor {
+            id: LinkId(0),
+            source: NodeId(0),
+            target: NodeId(0),
+            rate_bps: 100_000_000_000,
+            propagation_ns: 10,
+        }],
+        channels: Vec::new(),
+        initial_events: vec![Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::PacingTimer),
+                origin_node: NodeId(0),
+                origin_seq: 0,
+            },
+            target: NodeId(0),
+            kind: EventKind::PacingTimer,
+            payload: PayloadId(1),
+        }],
+        seed: 11,
+        stage_joins: Vec::new(),
+        seeded_all_to_alls: Vec::new(),
+        stage_streams: Vec::new(),
+    }
+}
+
+/// Steps Scalar one event time at a time across `image`, producing every intermediate checkpoint.
+fn all_checkpoints(image: &SimulationImage) -> Vec<(u64, SimulationImage)> {
+    let mut checkpoints = Vec::new();
+    let mut current = image.clone();
+    while let Some(next_ns) = current
+        .initial_events
+        .iter()
+        .map(|event| event.key.time_ns)
+        .min()
+    {
+        let horizon = next_ns + 1;
+        let prefix =
+            run_scalar_with_observations(&current, Some(horizon), ObservationMode::Summary)
+                .unwrap();
+        if prefix.pending_events.is_empty() {
+            break;
+        }
+        let next = checkpoint_image(&current, &prefix);
+        checkpoints.push((horizon, next.clone()));
+        current = next;
+    }
+    checkpoints
+}
 
 fn check(run_device: impl FnOnce(&SimulationImage) -> RunResult) {
-    let image = compile_config(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/p19/notify_round_bound.toml"
-    ))
-    .unwrap();
+    let image = compile_config(FIXTURE).unwrap();
     assert_eq!(image.initial_events.len(), 1);
     assert_eq!(image.flows.len(), 3);
 
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
     assert!(expected.pending_events.is_empty());
     assert_eq!(run_device(&image), expected);
+}
+
+fn assert_matches_scalar(
+    actual: &RunResult,
+    expected: RunResult,
+    mode: ObservationMode,
+    label: &str,
+) {
+    let expected = match mode {
+        ObservationMode::Summary => expected,
+        ObservationMode::Full => without_diagnostics(expected),
+    };
+    assert_eq!(actual, &expected, "{label} {mode:?}");
+}
+
+fn check_full_and_summary(
+    mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, usize),
+) {
+    let image = compile_config(FIXTURE).unwrap();
+    for mode in [ObservationMode::Summary, ObservationMode::Full] {
+        let expected = run_scalar_with_observations(&image, None, mode).unwrap();
+        assert!(expected.pending_events.is_empty());
+        let (actual, retries) = run_device(&image, mode);
+        assert_eq!(retries, 0, "{mode:?}");
+        assert_matches_scalar(&actual, expected, mode, "fixture");
+    }
+}
+
+fn check_checkpoints(
+    mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, usize),
+) {
+    let image = multi_hop_local_chain_image();
+    let checkpoints = all_checkpoints(&image);
+    assert!(
+        checkpoints.len() >= 8,
+        "expected checkpoints across every notify and compute transition"
+    );
+
+    let mut saw_scheduled_notify = false;
+    let mut saw_scheduled_compute = false;
+    let mut saw_in_flight_with_blocked = false;
+    let mut saw_in_flight_only = false;
+
+    for (horizon, checkpoint) in &checkpoints {
+        let mut blocked_notifies = 0_usize;
+        let mut scheduled_notifies = 0_usize;
+        let mut blocked_computes = 0_usize;
+        let mut scheduled_computes = 0_usize;
+        for state in &checkpoint.host_states {
+            for (position, generator) in state.generators.iter().enumerate() {
+                let Some(stage) = state.stage(position) else {
+                    continue;
+                };
+                match (stage.role, generator.kind, generator.next_emission.status) {
+                    (
+                        StageRole::Collective(_),
+                        FlowGeneratorKind::Constant(_),
+                        GeneratorStatus::Blocked,
+                    ) => blocked_notifies += 1,
+                    (
+                        StageRole::Collective(_),
+                        FlowGeneratorKind::Constant(_),
+                        GeneratorStatus::Scheduled,
+                    ) => scheduled_notifies += 1,
+                    (StageRole::Compute(_), _, GeneratorStatus::Blocked) => blocked_computes += 1,
+                    (StageRole::Compute(_), _, GeneratorStatus::Scheduled) => {
+                        scheduled_computes += 1
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let in_flight_notify = checkpoint.initial_events.iter().any(|event| {
+            event.kind == EventKind::RemoteArrival
+                && checkpoint.initial_packets.iter().any(|packet| {
+                    packet.id == event.payload && packet.kind == PacketKind::StageNotify
+                })
+        });
+        if scheduled_notifies > 0 && blocked_computes > 0 {
+            saw_scheduled_notify = true;
+        }
+        if scheduled_computes > 0 && blocked_notifies > 0 {
+            saw_scheduled_compute = true;
+        }
+        if in_flight_notify && (blocked_notifies > 0 || blocked_computes > 0) {
+            saw_in_flight_with_blocked = true;
+        }
+        if in_flight_notify
+            && blocked_notifies == 0
+            && scheduled_notifies == 0
+            && blocked_computes == 0
+            && scheduled_computes == 0
+        {
+            saw_in_flight_only = true;
+        }
+
+        for mode in [ObservationMode::Summary, ObservationMode::Full] {
+            let expected = run_scalar_with_observations(checkpoint, None, mode).unwrap();
+            assert!(expected.pending_events.is_empty(), "horizon {horizon}");
+            let (actual, retries) = run_device(checkpoint, mode);
+            assert_eq!(retries, 0, "horizon {horizon}, {mode:?}");
+            assert_matches_scalar(&actual, expected, mode, &format!("horizon {horizon}"));
+        }
+    }
+
+    assert!(saw_scheduled_notify, "must cover a scheduled notify timer");
+    assert!(
+        saw_scheduled_compute,
+        "must cover a scheduled compute timer"
+    );
+    assert!(
+        saw_in_flight_with_blocked,
+        "must cover an in-flight notify delivery with blocked downstream stages"
+    );
+    assert!(
+        saw_in_flight_only,
+        "must cover a terminal in-flight notify delivery"
+    );
+}
+
+fn check_continuations(
+    mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, usize, u64),
+) {
+    let with_channels = same_round_continuation_image();
+    assert!(!with_channels.channels.is_empty());
+    for mode in [ObservationMode::Summary, ObservationMode::Full] {
+        let expected = run_scalar_with_observations(&with_channels, None, mode).unwrap();
+        assert!(expected.pending_events.is_empty());
+        let (actual, retries, continuations) = run_device(&with_channels, mode);
+        assert_eq!(retries, 0, "with_channels {mode:?}");
+        assert!(
+            continuations >= 6,
+            "expected continuations under LP budget 1, got {continuations}"
+        );
+        assert_matches_scalar(&actual, expected, mode, "with_channels");
+    }
+
+    let no_channel = no_channel_compute_chain_image(5);
+    assert!(no_channel.channels.is_empty());
+    for mode in [ObservationMode::Summary, ObservationMode::Full] {
+        let expected = run_scalar_with_observations(&no_channel, None, mode).unwrap();
+        assert!(expected.pending_events.is_empty());
+        let (actual, retries, continuations) = run_device(&no_channel, mode);
+        assert_eq!(retries, 0, "no_channel {mode:?}");
+        assert!(
+            continuations >= 5,
+            "expected no-channel continuations under LP budget 1, got {continuations}"
+        );
+        assert_matches_scalar(&actual, expected, mode, "no_channel");
+    }
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -33,6 +527,68 @@ fn metal_drains_a_local_request_and_reply() {
     });
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_matches_scalar_in_full_and_summary_modes() {
+    check_full_and_summary(|image, mode| {
+        let run = days_executor::run_metal_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (run.result, run.capacity_retry_trace.len())
+    });
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_resumes_blocked_scheduled_and_in_flight_stage_checkpoints() {
+    check_checkpoints(|image, mode| {
+        let run = days_executor::run_metal_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (run.result, run.capacity_retry_trace.len())
+    });
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_honors_explicit_small_max_rounds() {
+    let image = compile_config(FIXTURE).unwrap();
+    let error = days_executor::run_metal_with_observations(
+        &image,
+        None,
+        days_executor::MetalConfig {
+            max_rounds: Some(2),
+            ..Default::default()
+        },
+        ObservationMode::Summary,
+    )
+    .expect_err("explicit max_rounds=2 must fail");
+    assert_eq!(
+        error,
+        days_executor::MetalError::RoundLimitExceeded { capacity: 2 }
+    );
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_covers_continuations_under_small_lp_transition_budget() {
+    check_continuations(|image, mode| {
+        let run = days_executor::run_metal_with_observations(
+            image,
+            None,
+            days_executor::MetalConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..Default::default()
+            },
+            mode,
+        )
+        .unwrap();
+        (
+            run.result,
+            run.capacity_retry_trace.len(),
+            run.continuation_relaunches,
+        )
+    });
+}
+
 #[cfg(feature = "cuda")]
 #[test]
 fn cuda_drains_a_local_request_and_reply() {
@@ -45,5 +601,67 @@ fn cuda_drains_a_local_request_and_reply() {
         )
         .unwrap()
         .result
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_matches_scalar_in_full_and_summary_modes() {
+    check_full_and_summary(|image, mode| {
+        let run = days_executor::run_cuda_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (run.result, run.capacity_retry_trace.len())
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_resumes_blocked_scheduled_and_in_flight_stage_checkpoints() {
+    check_checkpoints(|image, mode| {
+        let run = days_executor::run_cuda_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (run.result, run.capacity_retry_trace.len())
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_honors_explicit_small_max_rounds() {
+    let image = compile_config(FIXTURE).unwrap();
+    let error = days_executor::run_cuda_with_observations(
+        &image,
+        None,
+        days_executor::CudaConfig {
+            max_rounds: Some(2),
+            ..Default::default()
+        },
+        ObservationMode::Summary,
+    )
+    .expect_err("explicit max_rounds=2 must fail");
+    assert_eq!(
+        error,
+        days_executor::CudaError::RoundLimitExceeded { capacity: 2 }
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_covers_continuations_under_small_lp_transition_budget() {
+    check_continuations(|image, mode| {
+        let run = days_executor::run_cuda_with_observations(
+            image,
+            None,
+            days_executor::CudaConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..Default::default()
+            },
+            mode,
+        )
+        .unwrap();
+        (
+            run.result,
+            run.capacity_retry_trace.len(),
+            run.continuation_relaunches,
+        )
     });
 }

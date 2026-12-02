@@ -6791,4 +6791,94 @@ mod tests {
             assert_eq!(decoded, (event, Some(packet)), "{packet:?}");
         }
     }
+
+    #[test]
+    fn stage_event_bound_updates_round_and_dispatch_limits_without_growing_planes() {
+        let build = |image: &crate::SimulationImage, config, mode| {
+            super::MetalPlan::new_with_entity_capacity_floors(
+                image,
+                None,
+                config,
+                mode,
+                &mut Default::default(),
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let local = crate::stage_sizing::tests::local_request_reply_image();
+        crate::validate(&local, crate::Backend::Metal).expect("valid local notify image");
+
+        // E = 2 (1 initial event + 1), D = 4 (1 scheduled notify + 1 blocked compute + 1 blocked notify).
+        // R = min(time_bound, E + D + 2) = 8; dispatch = 8 + ceil(6 / 4096) = 9.
+        let summary = build(
+            &local,
+            MetalConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(summary.round_capacity, 8);
+        assert_eq!(summary.dispatch_capacity, 9);
+        assert_eq!(summary.params[13], 8);
+
+        // Explicit max_rounds override is preserved and changes zero plane words.
+        let explicit = build(
+            &local,
+            MetalConfig {
+                max_rounds: Some(2),
+                ..MetalConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(explicit.round_capacity, 2);
+        assert_eq!(explicit.dispatch_capacity, 3);
+        assert_eq!(explicit.params[13], 2);
+        assert_eq!(summary.plane_words(), explicit.plane_words());
+        assert_eq!(summary.tcp_state.len(), explicit.tcp_state.len());
+
+        // Full observation parameter stays on E = 2 (not E + D = 6).
+        let full = build(&local, MetalConfig::default(), crate::ObservationMode::Full);
+        assert_eq!(full.round_capacity, 8);
+        assert_eq!(full.params[5], 2);
+
+        // Small LP transition budget covers continuations via ceil((E + D) / budget).
+        let small_budget = build(
+            &local,
+            MetalConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..MetalConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(small_budget.round_capacity, 8);
+        assert_eq!(small_budget.dispatch_capacity, 8 + 6);
+        assert_eq!(summary.plane_words(), small_budget.plane_words());
+        assert_eq!(summary.tcp_state.len(), small_budget.tcp_state.len());
+
+        // No-channel compute chain preserves R = 2 and covers continuations via E + D.
+        let no_channel = crate::stage_sizing::tests::no_channel_compute_chain_image(5);
+        crate::validate(&no_channel, crate::Backend::Metal).expect("valid no-channel image");
+        let no_channel_plan = build(
+            &no_channel,
+            MetalConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..MetalConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(no_channel_plan.round_capacity, 2);
+        assert_eq!(no_channel_plan.dispatch_capacity, 2 + 7);
+
+        // No-event image preserves R = 1.
+        let mut no_events = no_channel;
+        no_events.initial_events.clear();
+        no_events.initial_packets.clear();
+        for generator in &mut no_events.host_states[0].generators {
+            generator.next_emission.status = crate::GeneratorStatus::Finished;
+        }
+        let no_event_plan = build(
+            &no_events,
+            MetalConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(no_event_plan.round_capacity, 1);
+    }
 }
