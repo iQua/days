@@ -510,6 +510,16 @@ fn local_shape(c: Communication, group: &Group) -> Result<(u32, u64, u32), Chakr
     ))
 }
 
+fn local_delay(
+    shape: (u32, u64, u32),
+    locality: &ServerLocality,
+    mtu: u64,
+) -> Result<u64, ChakraError> {
+    locality
+        .single_server_collective_delay_ns(u64::from(shape.0), shape.1, u64::from(shape.2), mtu)
+        .ok_or_else(|| ChakraError::new(DEPENDENCIES, "invalid server-local fused delay"))
+}
+
 fn take_compute(
     pending: &mut PendingSegment,
     local: &mut Vec<(u32, u64, u32)>,
@@ -603,13 +613,31 @@ fn lower_plans(
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let instances = sorted_instances(all.into_iter(), groups);
+                let mut fuse_shape = None;
                 if groups[&c.pg].local {
                     let shape = local_shape(c, &groups[&c.pg])?;
-                    for other in instances {
-                        if local_shape(other, &groups[&other.pg])? != shape {
-                            return Err(divergent());
+                    if c.shape == CollectiveShape::AllToAll {
+                        let delay = local_delay(shape, locality, mtu)?;
+                        let mut uniform_delay = true;
+                        for &other in &instances {
+                            let other_shape = local_shape(other, &groups[&other.pg])?;
+                            if local_delay(other_shape, locality, mtu)? != delay {
+                                uniform_delay = false;
+                            }
                         }
+                        if uniform_delay {
+                            fuse_shape = Some(shape);
+                        }
+                    } else {
+                        for &other in &instances {
+                            if local_shape(other, &groups[&other.pg])? != shape {
+                                return Err(divergent());
+                            }
+                        }
+                        fuse_shape = Some(shape);
                     }
+                }
+                if let Some(shape) = fuse_shape {
                     pending.add_local(local.len());
                     local.push(shape);
                 } else {
