@@ -393,6 +393,79 @@ fn folds_server_local_operations_and_preserves_data_queue_anchors() {
 }
 
 #[test]
+fn folds_server_local_all_to_all_with_peer_port_concurrency() {
+    let traces = [0_u64, 1, 2, 3].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 6, 0, 32_768, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let locality = locality(4, 4);
+    let workload = lower(&traces, &BTreeMap::new(), &locality, MTU, transport()).unwrap();
+    // Four co-located ranks: 8,192 B per peer across n - 1 = 3 concurrent sends
+    // -> 50 + ceil(24,576 / 300) + ceil(8,192 / 300) = 160 ns.
+    let expected_a2a = locality
+        .single_server_collective_delay_ns(1, 8_192, 3, MTU)
+        .unwrap();
+    assert_eq!(expected_a2a, 160);
+    assert_eq!(workload.groups, [vec![0, 1, 2, 3]]);
+    assert_eq!(workload.operations.len(), 1);
+    assert_eq!(
+        workload.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_a2a + 2_000,
+        }
+    );
+}
+
+#[test]
+fn folds_two_rank_local_all_to_all_and_four_rank_local_ring_controls() {
+    let a2a_traces = [0_u64, 1].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 6, 0, 16_384, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let loc2 = locality(2, 2);
+    let workload2 = lower(&a2a_traces, &BTreeMap::new(), &loc2, MTU, transport()).unwrap();
+    let expected_ep2 = loc2
+        .single_server_collective_delay_ns(1, 8_192, 1, MTU)
+        .unwrap();
+    assert_eq!(expected_ep2, 106);
+    assert_eq!(
+        workload2.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_ep2 + 2_000,
+        }
+    );
+
+    let ring_traces = [0_u64, 1, 2, 3].map(|rank| {
+        let base = rank * 100;
+        trace(vec![
+            compute(base, 1, &[]),
+            collective(base + 1, 0, 0, 32_768, &[base]),
+            compute(base + 2, 2, &[base + 1]),
+        ])
+    });
+    let loc4 = locality(4, 4);
+    let workload4 = lower(&ring_traces, &BTreeMap::new(), &loc4, MTU, transport()).unwrap();
+    let expected_ring = loc4
+        .single_server_collective_delay_ns(6, 2_048, 4, MTU)
+        .unwrap();
+    assert_eq!(expected_ring, 510);
+    assert_eq!(
+        workload4.operations[0].kind,
+        OperationKind::Compute {
+            duration_ns: 1_000 + expected_ring + 2_000,
+        }
+    );
+}
+
+#[test]
 fn rejects_ambiguous_and_inconsistent_collectives() {
     let ambiguous = trace(vec![
         compute(0, 0, &[]),
