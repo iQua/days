@@ -1,0 +1,104 @@
+# Vera Rubin NVL72 stage 0, Inkling-like (144 slots incl. 16 redundant).
+# Parameterized lossless scale-up switch model. EP36 and DP36 each stay on one
+# of two rail leaves. The joint token-count gather and world-scope optimizer
+# reductions use the spine (265,824 lowered data flows). TP2 uses local delays.
+# Measured configuration from days-gpu/plans/briefs/p19/reports/rubin-stage0.md.
+# INFERRED run seed and stop time carried over from the stage-0 fixture.
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 72
+gpus_per_server = 2
+nics_per_asw = 36
+psws = 1
+gpu_type = "Rubin"
+# Model switch links at the one-way NVLink rate, 12 Tb/s from 3 TB/s
+# bidirectional. The preliminary NVIDIA .md variant listed 3.6 TB/s.
+# https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/
+nic_rate_bps = 12000000000000
+uplink_rate_bps = 12000000000000
+nvlink_rate_bps = 12000000000000
+# INFERRED 25 ns hops to match the delay-model calibration.
+link_delay_ns = 25
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+# INFERRED 32 MiB buffer; capacity is that buffer rounded up to MTU slots.
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+# INFERRED ECN ramp; marking can begin before either PFC xoff.
+ecn_by_rate = [
+    { rate_bps = 12000000000000, kmin_bytes = 3_000_000, kmax_bytes = 12_000_000, pmax = 0.2 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+# SimAI empty-pool rule: xoff = (32 MiB - ports * (headroom + 4096)) >> 3.
+# xon = xoff - 3072. The ASW has 37 ports and the PSW has 2.
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 3655047, 0, 0, 0, 0], xon = [0, 0, 0, 3651975, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4165155, 0, 0, 0, 0], xon = [0, 0, 0, 4162083, 0, 0, 0, 0] },
+]
+# Headroom is three times the bytes sent during 25 ns at 12 Tb/s.
+headroom_by_rate = [
+    { rate_bps = 12000000000000, bytes = 112500 },
+]
+
+[workload.template]
+kind = "moe_training"
+layers = [
+  { first = 0, count = 6, kind = "moe" },
+  { first = 6, count = 12, kind = "moe", repeat = 3 },
+  { first = 18, count = 6, kind = "moe" },
+]
+# Slot ledger scales the Inkling datacenter routed weights by 144/128. The 16
+# redundant slots hold copies. The ordinary ledger is rounded for DP chunks.
+distinct_parameters = 29_128_026_624
+routed_expert_parameters = 27_518_828_544
+tp_replicas = { sum = 7_214_592, average = 0, other = 0 }
+hidden = 2304
+vocab = 201024
+experts = 144
+top_k = 8
+sequence_length = 4096
+micro_batch = 1
+global_batch = 36
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+optimizer = { profile = "megatron_distributed_optimizer", model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+parallelism = { tp = 2, ep = 36, pp = 1, dp = 36 }
+expert_routing = "imbalanced"
+# INFERRED seed and zero Zipf skew from the stage-0 case.
+imbalanced = { seed = 7, zipf = 0 }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+# INFERRED stage-0 simulation MTU.
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.roce]
+congestion_control = "none"
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+# ServerLocality::max_bdp_bytes(9000) on this rail topology.
+window_bytes = 336000

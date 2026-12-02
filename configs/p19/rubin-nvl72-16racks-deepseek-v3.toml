@@ -1,0 +1,108 @@
+# DeepSeek-V3-like (288 slots incl. 32 redundant), 16 racks, delay-only NVLink.
+# INFERRED run seed and stop time from the predecessor's training probe.
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 1152
+gpus_per_server = 72
+# INFERRED one rail per GPU position, with one port per rack at each leaf
+# and as many spines as racks.
+nics_per_asw = 16
+psws = 16
+gpu_type = "Rubin"
+# ConnectX-9 provides one logical 1.6 Tb/s NIC per GPU. The uplink rate is
+# INFERRED to match the NIC. NVLink is 3 TB/s bidirectional, or 12 Tb/s per direction.
+# https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/
+# NVIDIA's preliminary .md variant listed 3.6 TB/s.
+nic_rate_bps = 1_600_000_000_000
+uplink_rate_bps = 1_600_000_000_000
+nvlink_rate_bps = 12_000_000_000_000
+# INFERRED propagation delays carried over from the Spectrum-X fixture.
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+# BUFFER_SIZE from tests/fixtures/aicb/SimAI.conf, rounded up to MTU slots for capacity.
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+# The 1.6 Tb/s row from SimAI.conf. Its ramp starts below both PFC xoff thresholds.
+ecn_by_rate = [
+    { rate_bps = 1_600_000_000_000, kmin_bytes = 600_000, kmax_bytes = 2_400_000, pmax = 0.2 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+# SimAI empty-pool rule: xoff = (32 MiB - ports * (headroom + 4096)) >> 3.
+# xon = xoff - 3072. The ASW has 32 ports and the PSW has 72.
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 2_977_920, 0, 0, 0, 0], xon = [0, 0, 0, 2_974_848, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 1_457_440, 0, 0, 0, 0], xon = [0, 0, 0, 1_454_368, 0, 0, 0, 0] },
+]
+# Headroom is three times the bytes sent during 500 ns at 1.6 Tb/s.
+headroom_by_rate = [
+    { rate_bps = 1_600_000_000_000, bytes = 300_000 },
+]
+
+[workload.template]
+kind = "moe_training"
+layers = [
+  { first = 0, count = 3, kind = "dense" },
+  { first = 3, count = 58, kind = "moe" },
+]
+# The 32 redundant slots hold copies. Routed parameters count all 288 slots
+# at 58 * 288 * 3 * 7168 * 2048. This approximation uses PP1 and omits the
+# shared expert. INFERRED TP replica ledger, inherited from the Inkling fixture.
+distinct_parameters = 752_747_352_576
+routed_expert_parameters = 735_647_367_168
+tp_replicas = { sum = 7_214_592, average = 0, other = 0 }
+hidden = 7168
+vocab = 129280
+experts = 288
+top_k = 8
+sequence_length = 4096
+# Each source routes 9 * 4096 * 8 / 2 copies, divisible by EP36.
+# global_batch = micro_batch * DP gives one microbatch per DP rank.
+micro_batch = 9
+global_batch = 5184
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+optimizer = { profile = "megatron_distributed_optimizer", model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+parallelism = { tp = 2, ep = 36, pp = 1, dp = 576 }
+expert_routing = "uniform"
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+# INFERRED simulation MTU, inherited from the 32 MiB Spectrum-X fixture.
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 1600.0
+# One 9000 B packet at 1.6 Tb/s takes ceil(9000 * 8 * 1e9 / 1.6e12) ns.
+pacing_interval_ns = 45
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+# ServerLocality::max_bdp_bytes(9000) on this rail topology.
+window_bytes = 836_000
+variable_window = true
