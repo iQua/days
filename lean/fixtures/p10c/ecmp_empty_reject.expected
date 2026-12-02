@@ -1,0 +1,2 @@
+exit=1
+REJECT: ECMP certificate contains zero tx_start rows

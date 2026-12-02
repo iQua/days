@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: ECMP path mismatch for flow 7 payload 449 hop 0: observed (link=2, sender=1, target=14), expected (link=2, sender=1, target=15)

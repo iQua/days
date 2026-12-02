@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 10: non-shortest hop on link 17 (S:1 -> H:3) toward H:2 (dist 3 -> 4)

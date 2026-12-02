@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: remote_target_lp 13 forwards to non-shortest neighbor H:3 toward H:2 (dist 3 -> 4)
