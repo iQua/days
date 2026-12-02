@@ -17,9 +17,9 @@ pub use compile::{
 };
 pub(crate) use compile::{decimal_probability, workload_transport_mtu};
 pub use ecmp_manifest::{
-    EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest, EcmpManifestPolicy,
-    EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs, EcmpTopologyParams,
-    EcmpTrafficInputs, EcmpTrafficKindInputs,
+    EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
+    EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs,
+    EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
 };
 
 /// Distribution configuration shared by legacy traffic models and exact lowering.

@@ -5240,7 +5240,7 @@ fn build_ecmp_input_manifest(
     roce_keys: &[RoceTrafficKey],
 ) -> Result<super::ecmp_manifest::EcmpInputManifest, CompileError> {
     use super::ecmp_manifest::{
-        EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
+        EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
         EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs,
         EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
     };
@@ -5324,6 +5324,23 @@ fn build_ecmp_input_manifest(
         })
         .collect();
 
+    let dcqcn_inputs = |dcqcn: DcqcnTrafficKey| EcmpDcqcnInputs {
+        initial_rate_bps: dcqcn.initial_rate_bps,
+        minimum_rate_bps: dcqcn.minimum_rate_bps,
+        maximum_rate_bps: dcqcn.maximum_rate_bps,
+        additive_rate_bps: dcqcn.additive_rate_bps,
+        hyper_rate_bps: dcqcn.hyper_rate_bps,
+        g_q63: dcqcn.g_q63,
+        alpha_interval_ns: dcqcn.alpha_interval_ns,
+        decrease_interval_ns: dcqcn.decrease_interval_ns,
+        increase_interval_ns: dcqcn.increase_interval_ns,
+        fast_recovery_steps: dcqcn.fast_recovery_steps,
+        clamp_target_rate: dcqcn.clamp_target_rate,
+        cnp_interval_ns: dcqcn.cnp_interval_ns,
+        pacing_interval_ns: dcqcn.pacing_interval_ns,
+        cnp_priority: dcqcn.cnp_priority,
+    };
+
     let traffic_inputs = |traffic: &TrafficKey| EcmpTrafficInputs {
         initial_delay_ns: traffic.initial_delay_ns,
         interval_ns: traffic.interval_ns,
@@ -5337,13 +5354,13 @@ fn build_ecmp_input_manifest(
             TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
             TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
             TrafficKind::Dcqcn(dcqcn) => EcmpTrafficKindInputs::Dcqcn {
-                words: dcqcn.seed_words(),
+                dcqcn: dcqcn_inputs(dcqcn),
             },
             TrafficKind::Roce(ordinal) => {
                 let roce = roce_key(roce_keys, ordinal);
                 match roce.control {
                     RoceControlKey::Dcqcn(dcqcn) => EcmpTrafficKindInputs::RoceDcqcn {
-                        dcqcn_words: dcqcn.seed_words(),
+                        dcqcn: dcqcn_inputs(dcqcn),
                         retransmit_timeout_ns: roce.retransmit_timeout_ns,
                         ack_every_packets: roce.ack_every_packets,
                         nack_interval_ns: roce.nack_interval_ns,

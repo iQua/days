@@ -1,2 +1,2 @@
 exit=1
-REJECT: placeholder_m4a
+REJECT: line 1753: pending_event at 6702 ns cannot precede or coincide with dispatched event at 2000025452 ns under a common exclusive horizon

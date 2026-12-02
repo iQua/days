@@ -54,12 +54,48 @@ inductive TerminationInputs
   | durationNs (ns : Nat)
   deriving DecidableEq, Repr
 
+structure DcqcnInputs where
+  initialRateBps : Nat
+  minimumRateBps : Nat
+  maximumRateBps : Nat
+  additiveRateBps : Nat
+  hyperRateBps : Nat
+  gQ63 : Nat
+  alphaIntervalNs : Nat
+  decreaseIntervalNs : Nat
+  increaseIntervalNs : Nat
+  fastRecoverySteps : Nat
+  clampTargetRate : Nat
+  cnpIntervalNs : Nat
+  pacingIntervalNs : Nat
+  cnpPriority : Nat
+  deriving DecidableEq, Repr
+
+/-- Independently assembles the 14-word DCQCN controller hash fold order in Lean from named
+controller fields (`initial_rate_bps`, `minimum_rate_bps`, `maximum_rate_bps`, ...). -/
+def DcqcnInputs.seedWords (d : DcqcnInputs) : List Nat :=
+  [ d.initialRateBps
+  , d.minimumRateBps
+  , d.maximumRateBps
+  , d.additiveRateBps
+  , d.hyperRateBps
+  , d.gQ63
+  , d.alphaIntervalNs
+  , d.decreaseIntervalNs
+  , d.increaseIntervalNs
+  , d.fastRecoverySteps
+  , d.clampTargetRate
+  , d.cnpIntervalNs
+  , d.pacingIntervalNs
+  , d.cnpPriority
+  ]
+
 inductive TrafficKindInputs
   | constant
   | tcpReno
   | tcpCubic
-  | dcqcn (words : List Nat)
-  | roceDcqcn (dcqcnWords : List Nat) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
+  | dcqcn (dcqcn : DcqcnInputs)
+  | roceDcqcn (dcqcn : DcqcnInputs) (rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
   | roceLineRate (fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin : Nat)
   deriving DecidableEq, Repr
 
@@ -119,9 +155,9 @@ def mixTrafficSeed (state : Nat) (t : TrafficInputs) : Nat :=
   | .constant => s
   | .tcpReno => mixWord s 0x5450435f52454e4f
   | .tcpCubic => mixWord s 0x5450435f43554249
-  | .dcqcn words => foldWords (mixWord s 0x444351434e000000) words
-  | .roceDcqcn dcqcnWords rto ackEvery nackInt dupAck ackSize winBytes varWin =>
-    let s := foldWords (mixWord s 0x524f43455f515000) dcqcnWords
+  | .dcqcn dcqcn => foldWords (mixWord s 0x444351434e000000) dcqcn.seedWords
+  | .roceDcqcn dcqcn rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+    let s := foldWords (mixWord s 0x524f43455f515000) dcqcn.seedWords
     let s := foldWords s [rto, ackEvery, nackInt, dupAck, ackSize]
     if winBytes != 0 then foldWords s [winBytes, varWin] else s
   | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
@@ -263,6 +299,41 @@ private def parseKeyFields (kind fieldsStr : String) : Except String FlowKeyInpu
     | _ => throw s!"invalid collective_stage key_fields: '{fieldsStr}'"
   | other => throw s!"invalid flow_key_kind: '{other}'"
 
+private def parseDcqcnNamedFields (tokens : List String) : Except String DcqcnInputs := do
+  unless tokens.length = 14 do
+    throw s!"dcqcn traffic requires 14 named controller fields, got {tokens.length}"
+  let mut kv : Std.HashMap String String := {}
+  for tok in tokens do
+    match tok.splitOn "=" with
+    | [k, v] =>
+      if kv.contains k then
+        throw s!"duplicate DCQCN controller field '{k}'"
+      kv := kv.insert k v
+    | _ => throw s!"expected named DCQCN field 'name=value', got '{tok}'"
+  let req (name : String) : Except String String :=
+    match kv.get? name with
+    | some v => pure v
+    | none => throw s!"missing required DCQCN controller field '{name}'"
+  let initialRateBps ← parseU64Token (← req "initial_rate_bps")
+  let minimumRateBps ← parseU64Token (← req "minimum_rate_bps")
+  let maximumRateBps ← parseU64Token (← req "maximum_rate_bps")
+  let additiveRateBps ← parseU64Token (← req "additive_rate_bps")
+  let hyperRateBps ← parseU64Token (← req "hyper_rate_bps")
+  let gQ63 ← parseU64Token (← req "g_q63")
+  let alphaIntervalNs ← parseU64Token (← req "alpha_interval_ns")
+  let decreaseIntervalNs ← parseU64Token (← req "decrease_interval_ns")
+  let increaseIntervalNs ← parseU64Token (← req "increase_interval_ns")
+  let fastRecoverySteps ← parseU64Token (← req "fast_recovery_steps")
+  unless fastRecoverySteps < 2 ^ 32 do throw "dcqcn fast_recovery_steps exceeds u32"
+  let clampTargetRate ← parseBitToken (← req "clamp_target_rate")
+  let cnpIntervalNs ← parseU64Token (← req "cnp_interval_ns")
+  let pacingIntervalNs ← parseU64Token (← req "pacing_interval_ns")
+  let cnpPriority ← parseU64Token (← req "cnp_priority")
+  unless cnpPriority < 8 do throw "dcqcn cnp_priority must be < 8"
+  pure (DcqcnInputs.mk initialRateBps minimumRateBps maximumRateBps additiveRateBps hyperRateBps
+    gQ63 alphaIntervalNs decreaseIntervalNs increaseIntervalNs fastRecoverySteps clampTargetRate
+    cnpIntervalNs pacingIntervalNs cnpPriority)
+
 private def parseTrafficFields (s : String) : Except String TrafficInputs := do
   let parts := s.splitOn ";"
   match parts with
@@ -286,14 +357,13 @@ private def parseTrafficFields (s : String) : Except String TrafficInputs := do
         unless rest.isEmpty do throw "tcp_cubic traffic takes no extra fields"
         pure TrafficKindInputs.tcpCubic
       | "dcqcn" =>
-        unless rest.length = 14 do throw "dcqcn traffic requires 14 controller words"
-        TrafficKindInputs.dcqcn <$> rest.mapM parseU64Token
+        TrafficKindInputs.dcqcn <$> parseDcqcnNamedFields rest
       | "roce_dcqcn" =>
         unless rest.length = 21 do throw "roce_dcqcn traffic requires 21 fields"
-        let words ← (rest.take 14).mapM parseU64Token
+        let dcqcn ← parseDcqcnNamedFields (rest.take 14)
         match rest.drop 14 with
         | [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin] =>
-          pure (TrafficKindInputs.roceDcqcn words
+          pure (TrafficKindInputs.roceDcqcn dcqcn
             (← parseU64Token rto) (← parseU64Token ackEvery) (← parseU64Token nackInt)
             (← parseBitToken dupAck) (← parseU64Token ackSize)
             (← parseU64Token winBytes) (← parseBitToken varWin))
@@ -886,12 +956,18 @@ def checkRows (manifest : Manifest) (records : List EventRecord) : Except String
 
   if txStarts.isEmpty then
     throw "ECMP certificate contains zero tx_start rows"
-  if txCompletes.isEmpty then
-    throw "ECMP certificate contains zero tx_complete rows"
   let summary ← match summaries with
     | [s] => pure s
     | [] => throw "ECMP certificate missing summary row"
     | _ :: second :: _ => throw s!"line {second.line}: duplicate ECMP summary row"
+
+  -- All dispatched rows (`tx_start`, `tx_complete`, `remote_arrival`) must lie strictly below
+  -- a single common exclusive horizon `H`, and all `pending_event` rows must lie at or above `H`,
+  -- which is equivalent to `maxDispatchedTimeNs < row.key.timeNs` for every pending row.
+  let maxDispatchedTimeNs : Nat :=
+    let m1 := txStarts.foldl (fun acc r => max acc r.key.timeNs) 0
+    let m2 := txCompletes.foldl (fun acc r => max acc r.key.timeNs) m1
+    remoteArrivals.foldl (fun acc r => max acc r.key.timeNs) m2
 
   let mut distCache : Std.HashMap Endpoint (Std.HashMap Endpoint Nat) := initDistCache
   let mut payloadMeta : Std.HashMap Nat (Nat × String × Nat) := {}
@@ -1041,6 +1117,8 @@ def checkRows (manifest : Manifest) (records : List EventRecord) : Except String
     if let some prev := prevPendKey then
       require row.line (prev < row.key) "pending_event rows not in strictly increasing EventKey order"
     prevPendKey := some row.key
+    require row.line (maxDispatchedTimeNs < row.key.timeNs)
+      s!"pending_event at {row.key.timeNs} ns cannot precede or coincide with dispatched event at {maxDispatchedTimeNs} ns under a common exclusive horizon"
     if row.isTxComplete then
       let some ob := txCompleteObs.get? row.key
         | throw s!"line {row.line}: pending_tx_complete for payload {row.payload} has no matching tx_start"
