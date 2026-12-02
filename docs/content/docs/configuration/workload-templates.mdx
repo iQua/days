@@ -38,3 +38,30 @@ The native profile requires every model-TP and expert-TP group to stay within on
 | M7. Broadcast tokens, labels, loss mask and positions within the TP group per microbatch. | +1,244 ns | +1,244 ns |
 
 These estimates use the example topology's NVLink rate and propagation delay. [Backward TP](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L840-L883) · [Embedding lookup](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L495-L531) · [Batch broadcast](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/utils.py#L2388-L2399)
+
+## Fixed-schedule MoE inference
+
+Set `kind = "moe_inference"` inside `[workload.template]` to lower a fixed-schedule colocated prefill and decode pass over one expert-parallel (EP) group with tensor parallelism `tp = 1`. Every rank holds the full attention weights, a contiguous shard of `experts / ep` routed experts, and the KV cache for its persistent `batch / ep` share of requests. Use `configs/p19/inkling-inference-ep2.toml` for the two-server EP2 fixture and `configs/p19/inkling-inference-ep32.toml` for the 32-GPU Spectrum-X fixture.
+
+```sh
+cargo run --release --bin days -- configs/p19/inkling-inference-ep2.toml --engine scalar
+```
+
+The template requires positive `batch`, `prompt_length`, `hidden` and `activation_bytes`, `decode_steps >= 0`, `1 <= top_k <= experts`, `ep >= 2`, `experts % ep == 0`, `batch % ep == 0`, `ep == topology.spectrum_x.gpus`, and a nonempty `layers` list with positive counts and repeats. Cross-server tensor parallelism is refused with `UnsupportedCrossServerTemplateTp`; other tensor-parallel widths are refused as unsupported for inference.
+
+### Phase schedule and exact payloads
+
+The ordered `layers` list runs once for prefill (`prompt_length` tokens per request) and once per decode step (one token per request per step), expanding repeated ranges in order on every pass. Each MoE application emits `Compute -> EP dispatch -> Compute -> EP combine` on stream 0 with monotonically increasing collective issue ordinals, and every phase ends with a final compute marker. Dense applications and local combine delays accumulate into the following compute stage; each phase takes its own `compute_ns.prefill` and `compute_ns.decode` durations (`dense`, `attention_router`, `expert`, `combine`, and `final`). Decode steps follow the previous phase's marker locally at each rank with no batch-wide synchronization fence.
+
+Each routed copy has width `W = hidden * activation_bytes`. Prefill routes `C = (batch / ep) * prompt_length * top_k` copies per source (`S = C * W` logical bytes), and each decode step routes `C = (batch / ep) * top_k` copies per source. Payloads use exact sizing with no 4 KiB forward clamp:
+
+- **`expert_routing = "uniform"`**: requires `C % ep == 0` for every executed phase so each ordered pair carries `(C / ep) * W` whole-copy bytes. Inputs with a fractional copy or zero byte quotient are refused with `UnsupportedFractionalUniformEpCopy`.
+- **`expert_routing = "imbalanced"`**: reuses the seeded integer router (`imbalanced = { seed, zipf }`, with `zipf` in `0..=1`), drawing `top_k` distinct experts per token with monotonically increasing matrix IDs across prefill and decode and transposed combines. Empty pairs emit no transfer; sparse ranks with empty outgoing rows and collectively empty exchanges retain their rank-local compute and inbound dependencies.
+
+Cross-server pairs generate ordinary RoCE packets and feedback, while same-server nonself pairs on Spectrum-X use delay-only NVLink stage notifications. Self-routed copies and local KV-cache accesses stay local (0 B of KV-cache traffic over the network; disaggregated prefill/decode KV transfer is not built).
+
+### Recorded divergences for the two-GB10 real-run check
+
+- **One-leaf switch hop.** `configs/p19/inkling-inference-ep2.toml` models the two one-GPU servers (`gpus = 2`, `gpus_per_server = 1`) attached to a single Spectrum-X leaf switch (`nics_per_asw = 2`, `asws = 1`, `psws = 1` unused) rather than a switchless direct ConnectX-7 RoCE cable. All data and feedback packets traverse one leaf switch pipeline and two host links (`Host -> ASW 0 -> Host`), adding one switch hop relative to a direct back-to-back link.
+- **Fixed payload and schedule profile.** The template sends one hidden vector per expert assignment and returns one expert output per assignment without extra runtime metadata, coalescing, speculation, request arrivals, or continuous batching.
+

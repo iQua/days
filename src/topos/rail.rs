@@ -192,36 +192,44 @@ impl RailTopology {
                 config.gpus, config.gpus_per_server
             )));
         }
-        let segment = config
-            .gpus_per_server
-            .checked_mul(config.nics_per_asw)
+        let gpus = u32::try_from(config.gpus)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus".into()))?;
+        let gpus_per_server = u32::try_from(config.gpus_per_server)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus_per_server".into()))?;
+        let nics_per_asw = u32::try_from(config.nics_per_asw)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.nics_per_asw".into()))?;
+        let psws = u32::try_from(config.psws)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.psws".into()))?;
+        let segment = gpus_per_server
+            .checked_mul(nics_per_asw)
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x segment size".into()))?;
-        if !config.gpus.is_multiple_of(segment) && config.gpus > segment {
+        let segment_u64 = u64::from(segment);
+        if !config.gpus.is_multiple_of(segment_u64) && config.gpus > segment_u64 {
             return Err(invalid(format!(
                 "spectrum_x.gpus {} leaves a partial segment of {segment} GPUs; Days refuses a \
                  ragged last segment",
                 config.gpus
             )));
         }
-        let segments = config.gpus.div_ceil(segment);
+        let segments = config.gpus.div_ceil(segment_u64);
         let asws = segments
             .checked_mul(config.gpus_per_server)
+            .and_then(|value| u32::try_from(value).ok())
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x ASW count".into()))?;
         let servers = config.gpus / config.gpus_per_server;
-        let nodes = [config.gpus, servers, asws, config.psws]
+        let nodes = [config.gpus, servers, u64::from(asws), config.psws]
             .into_iter()
             .try_fold(0_u64, u64::checked_add)
             .filter(|nodes| *nodes <= u64::from(u32::MAX))
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x node identities".into()))?;
-        let narrow = |value: u64| u32::try_from(value).expect("bounded by the node count");
         debug_assert!(nodes > 0);
         Ok(Self {
             profile: RailProfile {
-                gpus: narrow(config.gpus),
-                gpus_per_server: narrow(config.gpus_per_server),
-                nics_per_asw: narrow(config.nics_per_asw),
-                asws: narrow(asws),
-                psws: narrow(config.psws),
+                gpus,
+                gpus_per_server,
+                nics_per_asw,
+                asws,
+                psws,
                 nic_rate_bps: config.nic_rate_bps,
                 uplink_rate_bps: config.uplink_rate_bps,
                 nvlink_rate_bps: config.nvlink_rate_bps,

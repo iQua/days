@@ -1,14 +1,18 @@
-//! Days-native, serial Megatron training workloads. The scenario describes distinct
-//! parameters and layer visits; all ranks consume the ordinary workload IR.
+//! Days-native workload templates (`moe_training` and `moe_inference`). Each scenario
+//! describes model dimensions, layer visits and parallel groups; all ranks consume the
+//! ordinary workload IR.
 mod config;
+mod inference;
 mod lower;
 mod records;
 
 use crate::scenario::workload::Workload;
 
 pub(crate) fn prepare(text: &str) -> Result<Workload, String> {
-    let cfg = config::parse(text)?;
-    Ok(lower::lower::<false>(&cfg)?.workload)
+    match config::parse(text)? {
+        config::Parsed::Training(cfg) => Ok(lower::lower::<false>(&cfg)?.workload),
+        config::Parsed::Inference(cfg) => Ok(inference::lower::<false>(&cfg)?.workload),
+    }
 }
 
 #[cfg(feature = "test")]
@@ -17,5 +21,8 @@ pub use lower::Inspection;
 /// Observe pre-fusion rows from the same lowering that produces the executable workload.
 #[cfg(feature = "test")]
 pub fn inspect(text: &str) -> Result<Inspection, String> {
-    lower::lower::<true>(&config::parse(text)?)
+    match config::parse(text)? {
+        config::Parsed::Training(cfg) => lower::lower::<true>(&cfg),
+        config::Parsed::Inference(cfg) => inference::lower::<true>(&cfg),
+    }
 }

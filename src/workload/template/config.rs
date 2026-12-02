@@ -14,6 +14,11 @@ use crate::{
     workload::aicb::{ExpertRouting, Header, ImbalanceParams},
 };
 
+pub(super) enum Parsed {
+    Training(Config),
+    Inference(super::inference::Config),
+}
+
 pub(super) struct Config {
     pub header: Header,
     layers: Vec<LayerRange>,
@@ -32,11 +37,7 @@ impl Config {
     // Keep repeated ranges compact. An error in the first fused segment can stop the
     // same schedule traversal that emits valid workloads without materializing later visits.
     pub fn applications(&self) -> impl DoubleEndedIterator<Item = (usize, LayerKind)> + '_ {
-        self.layers.iter().flat_map(|layer| {
-            (0..layer.repeat).flat_map(move |_| {
-                (layer.first..layer.first + layer.count).map(move |id| (id as usize, layer.kind))
-            })
-        })
+        applications(&self.layers)
     }
 
     pub fn moe_visits(&self) -> u64 {
@@ -46,6 +47,16 @@ impl Config {
             .map(|layer| u64::from(layer.count) * u64::from(layer.repeat))
             .sum()
     }
+}
+
+pub(super) fn applications(
+    layers: &[LayerRange],
+) -> impl DoubleEndedIterator<Item = (usize, LayerKind)> + '_ {
+    layers.iter().flat_map(|layer| {
+        (0..layer.repeat).flat_map(move |_| {
+            (layer.first..layer.first + layer.count).map(move |id| (id as usize, layer.kind))
+        })
+    })
 }
 
 /// Whole-collective logical bytes before the planner assigns ranks, channels or chunks.
@@ -75,12 +86,12 @@ pub(super) enum LayerKind {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LayerRange {
-    first: u32,
-    count: u32,
-    kind: LayerKind,
+pub(super) struct LayerRange {
+    pub first: u32,
+    pub count: u32,
+    pub kind: LayerKind,
     #[serde(default = "one")]
-    repeat: u32,
+    pub repeat: u32,
 }
 
 const fn one() -> u32 {
@@ -136,9 +147,9 @@ struct Scenario {
 }
 
 #[derive(Deserialize)]
-struct Topology {
-    category: String,
-    spectrum_x: SpectrumXConfig,
+pub(super) struct Topology {
+    pub category: String,
+    pub spectrum_x: SpectrumXConfig,
 }
 
 #[derive(Deserialize)]
@@ -179,9 +190,9 @@ struct Template {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeTransport {
-    flow_type: String,
-    priority: u8,
+pub(super) struct NativeTransport {
+    pub flow_type: String,
+    pub priority: u8,
     // The literal-preserving rendering is read from the same parsed document.
     #[serde(rename = "traffic")]
     _traffic: serde::de::IgnoredAny,
@@ -189,9 +200,9 @@ struct NativeTransport {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Imbalance {
-    seed: u64,
-    zipf: u8,
+pub(super) struct Imbalance {
+    pub seed: u64,
+    pub zipf: u8,
 }
 
 #[derive(Deserialize)]
@@ -239,7 +250,11 @@ struct Loss {
     per_token_normalization: bool,
 }
 
-fn require<T: PartialEq + Debug>(field: &str, actual: T, expected: T) -> Result<(), String> {
+pub(super) fn require<T: PartialEq + Debug>(
+    field: &str,
+    actual: T,
+    expected: T,
+) -> Result<(), String> {
     if actual == expected {
         Ok(())
     } else {
@@ -249,14 +264,14 @@ fn require<T: PartialEq + Debug>(field: &str, actual: T, expected: T) -> Result<
     }
 }
 
-fn product(label: &str, factors: &[u64]) -> Result<u64, String> {
+pub(super) fn product(label: &str, factors: &[u64]) -> Result<u64, String> {
     factors
         .iter()
         .try_fold(1_u64, |p, &factor| p.checked_mul(factor))
         .ok_or_else(|| format!("{label} overflows u64"))
 }
 
-fn quotient(value: u64, divisor: u64, field: &str) -> Result<u64, String> {
+pub(super) fn quotient(value: u64, divisor: u64, field: &str) -> Result<u64, String> {
     if divisor != 0 && value.is_multiple_of(divisor) {
         Ok(value / divisor)
     } else {
@@ -412,22 +427,7 @@ impl Template {
     }
 
     fn check_layer_kinds(&self) -> Result<(), String> {
-        // Check intersections using only the input ranges, even when a range repeats billions
-        // of times. The header has already checked the end and the total number of visits.
-        let mut ordered: Vec<_> = self.layers.iter().collect();
-        ordered.sort_unstable_by_key(|layer| layer.first);
-        let (mut dense_end, mut moe_end) = (0, 0);
-        for layer in ordered {
-            let (end, other_end) = match layer.kind {
-                LayerKind::Dense => (&mut dense_end, moe_end),
-                LayerKind::Moe => (&mut moe_end, dense_end),
-            };
-            if layer.first < other_end {
-                return Err(format!("layer {} has conflicting kinds", layer.first));
-            }
-            *end = (*end).max(layer.first + layer.count);
-        }
-        Ok(())
+        check_layer_kinds(&self.layers)
     }
 
     fn sizes(&self, tokens: u64) -> Result<Sizes, String> {
@@ -516,6 +516,25 @@ impl Template {
     }
 }
 
+pub(super) fn check_layer_kinds(layers: &[LayerRange]) -> Result<(), String> {
+    // Check intersections using only the input ranges, even when a range repeats billions
+    // of times. The header has already checked the end and the total number of visits.
+    let mut ordered: Vec<_> = layers.iter().collect();
+    ordered.sort_unstable_by_key(|layer| layer.first);
+    let (mut dense_end, mut moe_end) = (0, 0);
+    for layer in ordered {
+        let (end, other_end) = match layer.kind {
+            LayerKind::Dense => (&mut dense_end, moe_end),
+            LayerKind::Moe => (&mut moe_end, dense_end),
+        };
+        if layer.first < other_end {
+            return Err(format!("layer {} has conflicting kinds", layer.first));
+        }
+        *end = (*end).max(layer.first + layer.count);
+    }
+    Ok(())
+}
+
 // Re-root each traffic field as its own TOML assignment. Keep scalar lexemes (including the
 // exact decimal) and emit nested values inline, as required by the collective traffic parser.
 fn render_value(text: &str, value: &toml::Spanned<DeValue<'_>>, output: &mut String) {
@@ -535,10 +554,17 @@ fn render_value(text: &str, value: &toml::Spanned<DeValue<'_>>, output: &mut Str
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Config, String> {
+pub(super) fn parse(text: &str) -> Result<Parsed, String> {
     let doc = DeTable::parse(text).map_err(|err| err.to_string())?;
-    let mut node = doc.get_ref().get("workload").ok_or("missing [workload]")?;
-    for key in ["template", "transport", "traffic"] {
+    let template = doc
+        .get_ref()
+        .get("workload")
+        .ok_or("missing [workload]")?
+        .get_ref()
+        .get("template")
+        .ok_or("missing template template table")?;
+    let mut node = template;
+    for key in ["transport", "traffic"] {
         node = node
             .get_ref()
             .get(key)
@@ -554,6 +580,23 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
         traffic.push_str(" = ");
         render_value(text, val, &mut traffic);
         traffic.push('\n');
+    }
+    if let Some(kind) = template
+        .get_ref()
+        .get("kind")
+        .and_then(|value| match value.get_ref() {
+            DeValue::String(kind) => Some(kind.as_ref()),
+            _ => None,
+        })
+    {
+        if kind == "moe_inference" {
+            return super::inference::parse(doc, traffic).map(Parsed::Inference);
+        }
+        if kind != "moe_training" {
+            return Err(format!(
+                "kind = {kind:?} is unsupported; expected \"moe_training\" or \"moe_inference\""
+            ));
+        }
     }
     let input =
         Scenario::deserialize(toml::de::Deserializer::from(doc)).map_err(|err| err.to_string())?;
@@ -598,7 +641,7 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
     let mtu = workload_transport_mtu(&t.transport.flow_type, t.transport.priority, &traffic)
         .map_err(|err| err.to_string())?;
     t.check_layer_kinds()?;
-    Ok(Config {
+    Ok(Parsed::Training(Config {
         header,
         layers: t.layers,
         rail,
@@ -614,5 +657,5 @@ pub(super) fn parse(text: &str) -> Result<Config, String> {
         activation_bytes: t.activation_bytes,
         gradient_bytes: t.gradient_bytes,
         gradient_sync_profile: t.optimizer.profile,
-    })
+    }))
 }
