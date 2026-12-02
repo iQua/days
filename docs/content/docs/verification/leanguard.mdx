@@ -113,6 +113,9 @@ Days AGO checkers:
 ./.lake/build/bin/p10c_mechanisms_check drr <path/to/drr_events.csv>
 ./.lake/build/bin/p10c_mechanisms_check wrr <path/to/wrr_events.csv>
 ./.lake/build/bin/p10c_mechanisms_check wfq <path/to/wfq_events.csv> [<path/to/pfc_events.csv>]
+./.lake/build/bin/p10c_mechanisms_check fifo <path/to/fifo_events.csv> [<path/to/pfc_events.csv>]
+./.lake/build/bin/p10c_mechanisms_check taildrop <path/to/taildrop_events.csv> [--pfc <path/to/pfc_events.csv>] [--fifo <path/to/fifo_events.csv>]
+./.lake/build/bin/p10c_mechanisms_check ecmp <path/to/ecmp_events.csv> <path/to/ecmp_manifest.csv>
 ./.lake/build/bin/p10c_aqm_check <path/to/aqm_events.csv>
 ./.lake/build/bin/p10c_dcqcn_check <path/to/dcqcn_events.csv>
 ./.lake/build/bin/p10c_dcqcn_check trace <path/to/dcqcn_events.csv> <path/to/dcqcn_cnp_arrivals.csv>
@@ -238,6 +241,9 @@ Committed Days AGO certificate fixtures can be checked directly, for example:
 ./.lake/build/bin/sp_check fixtures/sp/sp_priority_and_fifo_accept.csv
 ./.lake/build/bin/sp_check fixtures/sp/sp_compiled_executor_accept.csv
 ./.lake/build/bin/p10c_mechanisms_check wfq fixtures/p10c/wfq_compiled_executor_accept.csv
+./.lake/build/bin/p10c_mechanisms_check taildrop fixtures/p10c/taildrop_tcp_reno_compiled_executor_accept.csv
+./.lake/build/bin/p10c_mechanisms_check ecmp fixtures/p10c/ecmp_rail_mini_roce_compiled_executor_accept.csv \
+  fixtures/p10c/ecmp_rail_mini_roce_compiled_executor_accept.manifest.csv
 ./.lake/build/bin/tcp_check fixtures/tcp/reno-compiled-tcp-events.csv
 ```
 
@@ -376,6 +382,42 @@ must be such a CNP; and a CNP addressed to a flow without `tick` rows is rejecte
 pair receives no CNP. A queue pair's ticks have no `tick` row: `p10c_roce_check` ties each tick's
 `rate_bps` to the controller instead, as described above.
 
+## Days AGO TailDrop and ECMP certificates
+
+Both TailDrop and ECMP certificates are produced from **from-zero** Scalar runs via the opt-in
+capture entry point `run_scalar_with_certificate_capture`; resumed or checkpoint images are
+refused with `CertificateCaptureError::ResumedImageUnsupported`.
+
+`p10c_mechanisms_check taildrop` replays `taildrop_transitions_csv` (Lean rules:
+`lean/LeanGuard/P10c/TailDropEventLog.lean`). Every row records an `arrival` (phase 0) or `drain`
+(phase 2) at a switch queue, plus `summary` rows for total drops and per-queue drop totals:
+
+- The checker rebuilds each queue's packet count, byte sum, and per-`(ingress_link, priority)`
+  PFC ingress byte counter directly from the `arrival` and `drain` stream (no executor-reported
+  queue length is trusted), checking every implemented branch: plain packet-count limit `C`
+  (`C = 0` unlimited), `u64` byte-sum overflow guard, PFC ingress byte capacity, and the lowered
+  ECN byte cap where present.
+- When `--pfc` or `--fifo` companion certificates are provided, the checker cross-checks PFC
+  ingress admissions/drains and FIFO enqueues/starts against the TailDrop decisions. Empty event
+  logs (zero `arrival` rows) are rejected.
+
+`p10c_mechanisms_check ecmp` replays `ecmp_transitions_csv` against an **INPUT-only** manifest
+written by `compile_config_with_ecmp_manifest` (Lean rules:
+`lean/LeanGuard/P10c/EcmpEventLog.lean`):
+
+- The manifest carries only configuration inputs: ECMP policy (`fat_tree_ecmp` or `simai_ecmp`),
+  scenario seed, topology parameters, host-to-switch attachments, directed physical link LP
+  ownership, and semantic flow key/traffic inputs. No Rust-computed hash, route, or candidate list
+  enters the checker.
+- Lean verifies the physical fabric against `FatTree(k)` or `SpectrumX(...)`, recomputes
+  SplitMix64 (`FatTreeEcmp`) and Murmur3 x86-32 (`SimAiEcmp`, pinned at compile time against
+  SimAI's four golden vectors), derives shortest-path candidate sets via reverse BFS and orders
+  them per policy (ascending switch ID for FatTree, descending for SimAI), and checks every
+  observed `tx_start` hop for strict shortest-path distance decrease, exact hash-selected hop
+  equality, inter-hop arrival causality, and causal joins to `tx_complete`, `remote_arrival`,
+  `pending_event` (for finite-horizon prefixes), and `summary` total departures. Empty event logs
+  (zero `tx_start` rows) are rejected.
+
 ## Continuous integration
 
 `.github/workflows/leanguard.yml` has two jobs.
@@ -389,7 +431,9 @@ message.
   - the P10c collective, DCQCN and RoCE campaigns (`run-p10c-collective-campaign.sh`,
     `run-p10c-dcqcn-campaign.sh`, `run-p10c-roce-campaign.sh`);
   - the P10c switch-mechanism campaign (`run-p10c-mechanism-campaign.sh`): rate, switch-link PFC,
-    DRR, WRR and WFQ;
+    DRR, WRR, WFQ and FIFO;
+  - the P10c TailDrop admission and drop campaign (`run-p10c-taildrop-campaign.sh`) and ECMP path
+    selection campaign (`run-p10c-ecmp-campaign.sh`, covering `FatTreeEcmp` and `SimAiEcmp`);
   - Static Priority (`run-sp-campaign.sh`, with coverage);
   - TCP Reno and CUBIC (`run-tcp-campaign.sh lean/fixtures/tcp`, which builds its mutations);
   - the collective differential and budget and the AQM differential (below). The P10c AQM
@@ -424,6 +468,14 @@ a Rust test in CI's `test` job, which fails on any difference:
   draw. The fixtures are `lean/fixtures/tcp/*-compiled-*.csv`,
   `lean/fixtures/p10c/*_compiled_executor_accept.csv`, the `*_resumed_executor_accept.csv` files
   and `lean/fixtures/sp/sp_compiled_executor_accept.csv`.
+- `tests/p19_lgchecks_certificates.rs` uses the opt-in from-zero Scalar capture
+  (`run_scalar_with_certificate_capture`) and INPUT-only ECMP manifest exporter
+  (`compile_config_with_ecmp_manifest`) to regenerate the `taildrop_*_accept.csv` and
+  `ecmp_*_accept.csv` / `.manifest.csv` fixtures, require identical Full-state results across
+  ordinary Scalar, two-worker CPU, and partitioned CPU runs, verify byte-exact equality against
+  independent hand-authored manifests for `e5_legacy_k4_loss.toml` and `rail_mini_roce.toml`,
+  assert that resumed/checkpoint images are refused with `ResumedImageUnsupported`, and run both
+  campaign scripts.
 - Executor tests build images by hand for cases a scenario cannot reach directly: the adversarial
   TCP recovery, timeout and saturation traces (`executor/tests/tcp_semantics.rs`); the
   `rate_executor_accept`, `pfc_executor_accept`, `drr_executor_accept` and `wrr_executor_accept`
@@ -471,12 +523,15 @@ run describes a different scenario and is accepted. Every CI step below is in
 | Send/Recv | The message's one stage, its local completion at the sender and its delivery at the receiver, both bound to the recorded delivery host: a claim at another host, a claim by another group, or a moved claim rejects (`p10c_collective_check`; the `sendrecv-*` and `ungated-sendrecv-*` cases of `run-p10c-collective-campaign.sh`). | Scalar: `collective_collops_sendrecv`, `collective_hostafter_sendrecv_across_stages` and `collective_hostafter_sendrecv_ungated` (regenerated). | For a message that starts a collective with no predecessor (an ungated root): its source host is not recorded, so a stage falsely claiming to have sent it is accepted; and when it has no sender-side successor, a claim-only rewrite of its receiver's rows is accepted. A consistent rewrite of every record describes a different scenario. |
 | All-to-all, uniform and seeded | Each pair's stage and `floor(S / n)` bytes, or the seeded per-pair bytes re-derived from `seeded_matrix`; the completion join of a rank's sends and arrivals; a zero-send rank's release at its gate and arrivals, counted once (`p10c_collective_check`; the all-to-all, seeded and zero-row cases of `run-p10c-collective-campaign.sh`). | Scalar: the `collective_collops_a2a_*` fixtures (uniform TCP and RoCE, seeded, sparse, isolated rank, zero-row gate, diamond, redundant chain, slow gate) and the rail all-to-alls (regenerated). | Ungated all-to-all pairs log no rows, so they share the ungated-root limits of the row above. The `after` lists are not in the certificate, so a coherent rewrite that drops a zero-send rank's gate is accepted. |
 | Rate sources | Each emission against the rate state (`p10c_mechanisms_check rate`; `run-p10c-mechanism-campaign.sh`). | Scalar: `rate_executor_accept.csv` from a hand-built image (`executor/tests/rate_source.rs`). | No scenario lowers a standalone rate generator (the compiler builds one only inside a DCQCN flow, whose rows the DCQCN row certifies). |
-| FIFO scheduling | On each switch egress, the first admitted packet whose priority is unpaused starts service. PFC controls must name the egress link. PFC admissions and drains must match the FIFO event, byte count, priority and routed ingress link. Each departure must meet its serialization deadline. Each admitted arrival consumes one upstream transmission on its directed link, at departure plus propagation. The payload retains its flow, size and observed PFC class across hops. An idle egress with eligible work must start service at its imported TxReady reservation, or at the instant an enqueue, completion or effective RESUME makes service possible. | `p10c_mechanisms_check fifo` in the mechanism campaign. Scalar, CPU and partitioned CPU write identical certificates for `sched_fifo.toml` (fresh and resumed) and `fifo_pfc.toml` (with its PFC log). | The checker trusts declared link rates, propagation delays and route successors. It uses Full departure observations for senders outside FIFO. At a checkpoint it trusts the starting queue, pending TxReady time, in-service deadline and any arrival already in flight. FIFO admission, drops and host scheduling remain outside its scope. |
+| FIFO scheduling | On each switch egress, the first admitted packet whose priority is unpaused starts service. PFC controls must name the egress link. PFC admissions and drains must match the FIFO event, byte count, priority and routed ingress link. Each departure must meet its serialization deadline. Each admitted arrival consumes one upstream transmission on its directed link, at departure plus propagation. The payload retains its flow, size and observed PFC class across hops. An idle egress with eligible work must start service at its imported TxReady reservation, or at the instant an enqueue, completion or effective RESUME makes service possible. | `p10c_mechanisms_check fifo` in the mechanism campaign. Scalar, CPU and partitioned CPU write identical certificates for `sched_fifo.toml` (fresh and resumed) and `fifo_pfc.toml` (with its PFC log). | The checker trusts declared link rates, propagation delays and route successors. It uses Full departure observations for senders outside FIFO. At a checkpoint it trusts the starting queue, pending TxReady time, in-service deadline and any arrival already in flight. Host FIFO scheduling remains outside its scope; switch TailDrop admission and drops are certified by the TailDrop row below. |
+| TailDrop admission and drops | From-zero replay of every switch queue arrival and drain without trusting executor-reported queue lengths: plain packet-count limit `C` (`C = 0` unlimited), `u64` byte-sum overflow guard, PFC ingress byte capacity, and lowered ECN byte cap; companion `--pfc` and `--fifo` cross-checks and `summary` drop-count completeness (`p10c_mechanisms_check taildrop`; `run-p10c-taildrop-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `tcp_reno.toml` (packet-limit drops), `taildrop_roce.toml`, `taildrop_ecn_bytecap.toml`, `fifo_pfc.toml` (with PFC and FIFO companions), plus hand-built from-zero images for `C = 0` unlimited, `u64` byte-sum overflow, and PFC ingress byte-capacity overflow (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Trusts per-queue declared capacity/policy parameters and packet sizes/kinds from the trace. |
+| ECMP path selection (`FatTreeEcmp`, `SimAiEcmp`) | Physical fabric verification (`FatTree(k)` and `SpectrumX`), directed link LP ownership, SplitMix64 (`FatTreeEcmp`) and Murmur3 x86-32 (`SimAiEcmp`, compile-time pinned against SimAI's four golden vectors) recomputation from INPUT-only manifests, reverse-BFS shortest-path candidate sets and policy ordering (ascending FatTree, descending SimAI), strict shortest-path hop distance decrease, exact hash-selected hop equality, inter-hop causality, and causal joins to `tx_complete`, `remote_arrival`, `pending_event`, and `summary` departures (`p10c_mechanisms_check ecmp`; `run-p10c-ecmp-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `e5_legacy_k4_loss.toml` (cross-pod FatTree), `ecmp_fattree_short.toml` (same-edge, same-pod, cross-pod), `rail_mini_roce.toml` (full and finite-horizon prefix), `ecmp_rail_multi.toml` (same-ASW + multi-PSW spread), plus independent hand-authored manifests for `e5_legacy_k4_loss` and `rail_mini_roce` (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Manifest inputs (topology parameters, seed, host attachments, directed link LP ownership, semantic flow keys/traffic) are trusted except for the two scenarios pinned against independent hand-authored manifests. |
 | Constant (packet-distribution) traffic | Not certified: no checker on either engine. | none | |
 
 Remaining gaps:
 
-- FIFO replay covers admitted switch traffic. TailDrop admission and drops, host FIFO scheduling and constant (packet-distribution) traffic remain uncertified.
+- Out of scope for LeanGuard: **NVLink delay values** (accepted as given in collective/notify certificates) and the **workload front-ends** (AICB, Chakra, and Days-native Template lowering are checked by Rust oracle/fixture tests, not LeanGuard event-log checkers).
+- Host FIFO scheduling and constant (packet-distribution) traffic remain uncertified; TailDrop and ECMP certificates cover from-zero runs only (resumed/checkpoint runs are explicitly refused).
 - Static Priority under PFC: `sp_check` has no pause model (see [Days AGO WFQ and SP rows](#days-ago-wfq-and-sp-rows)).
 - AQM packet kind: `p10c_aqm_check` trusts each packet's kind; only a kind that changes between a
   packet's rows is rejected (see [Days AGO AQM rows](#days-ago-aqm-rows)).

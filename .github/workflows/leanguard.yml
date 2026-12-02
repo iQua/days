@@ -74,8 +74,14 @@ jobs:
       - name: Run P10c RoCE queue-pair checks
         run: bash lean/scripts/run-p10c-roce-campaign.sh
 
-      - name: Run P10c switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ)
+      - name: Run P10c switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ, FIFO)
         run: bash lean/scripts/run-p10c-mechanism-campaign.sh
+
+      - name: Run P10c TailDrop admission and drop checks
+        run: bash lean/scripts/run-p10c-taildrop-campaign.sh
+
+      - name: Run P10c ECMP path selection checks (FatTreeEcmp and SimAiEcmp)
+        run: bash lean/scripts/run-p10c-ecmp-campaign.sh
 
       - name: Run SP checks
         run: bash lean/scripts/run-sp-campaign.sh
