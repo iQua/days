@@ -6,9 +6,10 @@ use days_executor::{
     CollectiveStage, ComputeStage, ConstantGenerator, Event, EventKey, EventKind, FlowDescriptor,
     FlowGeneratorKind, FlowGeneratorState, FlowId, GeneratorFeedbackState, GeneratorStatus,
     GeneratorTermination, HostState, LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind,
-    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RunResult, ScheduledEmission,
-    SimulationImage, StageDependencies, StagePredecessors, StageRole, event_phase,
-    run_scalar_with_observations,
+    ObservationMode, PacketDescriptor, PacketKind, PayloadId, RemoteChannel, RunResult,
+    ScheduledEmission, SimulationImage, StageDependencies, StagePredecessors, StageRole,
+    event_phase, run_scalar_rounds_with_observations, run_scalar_with_observations,
+    size_default_device_plan,
 };
 
 const FIXTURE: &str = concat!(
@@ -528,6 +529,180 @@ fn check_lossy_routed_tcp_stage(run_device: impl FnOnce(&SimulationImage) -> Run
     assert_eq!(run_device(&image), expected);
 }
 
+/// Periodic constant generator with `stop_time_ns = u64::MAX`, first departure 0, interval 1 ns,
+/// and a finite 64-byte (32-packet) termination cap (`generator_image(Bytes(64))` from
+/// `executor/tests/metal_production.rs`).
+fn periodic_generator_u64_max_stop_image() -> SimulationImage {
+    let source = NodeId(0);
+    let sink = NodeId(1);
+    let forward_id = LinkId(0);
+    let reverse_id = LinkId(1);
+    let flow_id = FlowId(0);
+    let first_payload = PayloadId(0);
+    let first_packet = PacketDescriptor {
+        id: first_payload,
+        flow: flow_id,
+        size_bytes: 2,
+        ecn_marked: false,
+        kind: PacketKind::Data,
+    };
+    let forward = LinkDescriptor {
+        id: forward_id,
+        source,
+        target: sink,
+        rate_bps: 8_000_000_000,
+        propagation_ns: 0,
+    };
+    SimulationImage {
+        stop_time_ns: u64::MAX,
+        nodes: vec![
+            NodeDescriptor {
+                id: source,
+                kind: NodeKind::Host,
+                state_slot: 0,
+            },
+            NodeDescriptor {
+                id: sink,
+                kind: NodeKind::Host,
+                state_slot: 1,
+            },
+        ],
+        host_states: vec![
+            HostState {
+                egress_link: forward_id,
+                queue: Default::default(),
+                in_service: None,
+                tx_ready_pending: false,
+                generators: vec![FlowGeneratorState {
+                    flow: flow_id,
+                    packets_emitted: 0,
+                    bytes_emitted: 0,
+                    next_emission: ScheduledEmission {
+                        status: GeneratorStatus::Scheduled,
+                        departure_time_ns: 0,
+                        payload: first_payload,
+                    },
+                    rng_state: 7,
+                    feedback: GeneratorFeedbackState {
+                        arrivals: 0,
+                        outstanding_bytes: 0,
+                        unacknowledged_bytes: 0,
+                    },
+                    kind: FlowGeneratorKind::Constant(ConstantGenerator {
+                        first_departure_ns: 0,
+                        interval_ns: 1,
+                        packet_size_bytes: 2,
+                        termination: GeneratorTermination::Bytes(64),
+                    }),
+                }],
+                stages: Vec::new(),
+                tcp_receivers: Vec::new(),
+                dcqcn_receivers: Vec::new(),
+                roce_receivers: None,
+                pfc: None,
+                next_origin_seq: 1,
+                next_payload_seq: 1,
+                sourced_packets: 0,
+                departed_packets: 0,
+                received_packets: 0,
+            },
+            HostState {
+                egress_link: reverse_id,
+                queue: Default::default(),
+                in_service: None,
+                tx_ready_pending: false,
+                generators: Vec::new(),
+                stages: Vec::new(),
+                tcp_receivers: Vec::new(),
+                dcqcn_receivers: Vec::new(),
+                roce_receivers: None,
+                pfc: None,
+                next_origin_seq: 0,
+                next_payload_seq: 0,
+                sourced_packets: 0,
+                departed_packets: 0,
+                received_packets: 0,
+            },
+        ],
+        switch_states: Vec::new(),
+        flows: vec![FlowDescriptor {
+            id: flow_id,
+            source,
+            target: sink,
+            priority: 0,
+            feedback_priority: 0,
+            route: vec![forward_id],
+            reverse_route: vec![reverse_id],
+        }],
+        initial_packets: vec![first_packet],
+        links: vec![
+            forward,
+            LinkDescriptor {
+                id: reverse_id,
+                source: sink,
+                target: source,
+                rate_bps: 8_000_000_000,
+                propagation_ns: 0,
+            },
+        ],
+        channels: vec![
+            RemoteChannel::for_packet_link(forward, first_packet.size_bytes)
+                .expect("generator link delay must fit"),
+        ],
+        initial_events: vec![Event {
+            key: EventKey {
+                time_ns: 0,
+                phase: event_phase(EventKind::PacketArrival),
+                origin_node: source,
+                origin_seq: 0,
+            },
+            target: source,
+            kind: EventKind::PacketArrival,
+            payload: first_payload,
+        }],
+        seed: 1,
+        stage_joins: Vec::new(),
+        seeded_all_to_alls: Vec::new(),
+        stage_streams: Vec::new(),
+    }
+}
+
+fn check_periodic_generator_u64_max_stop(
+    mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, u64, u64, usize),
+) {
+    let image = periodic_generator_u64_max_stop_image();
+    for mode in [ObservationMode::Summary, ObservationMode::Full] {
+        let expected = run_scalar_rounds_with_observations(&image, None, mode).unwrap();
+        let expected_rounds = expected.rounds.len() as u64;
+        let expected_transitions: u64 = expected
+            .rounds
+            .iter()
+            .map(|round| round.events_processed)
+            .sum();
+        assert_eq!(expected_rounds, 33);
+        assert_eq!(expected_transitions, 128);
+        assert!(expected.result.pending_events.is_empty());
+        assert_eq!(expected.result.summary.sourced_packets, 32);
+        assert_eq!(expected.result.summary.received_packets, 32);
+
+        let (actual, rounds, transitions, retries) = run_device(&image, mode);
+        assert_eq!(retries, 0, "{mode:?}");
+        assert_eq!(rounds, expected_rounds, "{mode:?}");
+        assert_eq!(transitions, expected_transitions, "{mode:?}");
+        assert_matches_scalar(&actual, expected.result, mode, "u64_max_stop");
+    }
+
+    let mut finite_stop_image = image.clone();
+    finite_stop_image.stop_time_ns = 1_000;
+    let plan = size_default_device_plan(&image)
+        .expect("shared device sizing must not overflow at stop_time_ns = u64::MAX");
+    let expected_plan = size_default_device_plan(&finite_stop_image).unwrap();
+    assert_eq!(
+        plan, expected_plan,
+        "stop_time_ns = u64::MAX must match finite stop sizing for a 64-byte periodic generator"
+    );
+}
+
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
 fn metal_drains_a_local_request_and_reply() {
@@ -624,6 +799,21 @@ fn metal_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
     });
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn metal_drains_periodic_generator_at_u64_max_stop() {
+    check_periodic_generator_u64_max_stop(|image, mode| {
+        let run = days_executor::run_metal_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (
+            run.result,
+            run.rounds,
+            run.transitions,
+            run.capacity_retry_trace.len(),
+        )
+    });
+}
+
 #[cfg(feature = "cuda")]
 #[test]
 fn cuda_drains_a_local_request_and_reply() {
@@ -717,5 +907,20 @@ fn cuda_drains_a_lossy_routed_tcp_stage_at_stock_caps() {
         )
         .unwrap()
         .result
+    });
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_drains_periodic_generator_at_u64_max_stop() {
+    check_periodic_generator_u64_max_stop(|image, mode| {
+        let run = days_executor::run_cuda_with_observations(image, None, Default::default(), mode)
+            .unwrap();
+        (
+            run.result,
+            run.rounds,
+            run.transitions,
+            run.capacity_retry_trace.len(),
+        )
     });
 }
