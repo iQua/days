@@ -2906,11 +2906,14 @@ impl CudaPlan {
         let mut initial_fel_counts = vec![0_usize; node_count];
         let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
         let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
+        let mut earliest_event_ns = u64::MAX;
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
+            earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
+        let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
         for (flow_index, flow) in image.flows.iter().enumerate() {
             let packet_count = flow_packet_counts[flow_index];
             let feedback_count = flow_feedback_counts[flow_index];
@@ -3446,7 +3449,13 @@ impl CudaPlan {
             ownership,
             flow_rows,
         )?;
-        let event_bound = derived_transition_bound(image, &flow_packet_counts, pfc_state)?;
+        let (event_bound, tcp_execution_bound) = derived_transition_bound(
+            image,
+            &flow_packet_counts,
+            pfc_state,
+            exclusive_horizon_ns,
+            first_event_ns,
+        )?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
             config
                 .max_observations
@@ -3528,12 +3537,27 @@ impl CudaPlan {
         );
         let (inbound_meta, inbound_producers) =
             remote_inbound_producers(image, pfc_state, notify.as_ref());
+        let execution_event_bound = event_bound
+            .saturating_add(
+                concurrency
+                    .as_ref()
+                    .map_or(0, crate::stage_sizing::SizingConcurrency::stage_event_bound),
+            )
+            .saturating_add(tcp_execution_bound);
         let round_capacity = config
             .max_rounds
-            .unwrap_or_else(|| derived_round_bound(image, exclusive_horizon_ns, event_bound))
+            .unwrap_or_else(|| {
+                derived_round_bound(
+                    image,
+                    exclusive_horizon_ns,
+                    execution_event_bound,
+                    first_event_ns,
+                )
+            })
             .max(1);
-        let dispatch_capacity = round_capacity
-            .saturating_add(event_bound.div_ceil(config.max_transitions_per_lp_per_round));
+        let dispatch_capacity = round_capacity.saturating_add(
+            execution_event_bound.div_ceil(config.max_transitions_per_lp_per_round),
+        );
         let run_end = exclusive_horizon_ns
             .map(u128::from)
             .unwrap_or(1_u128 << 64)
@@ -3731,12 +3755,14 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 }
             };
             let stop_count = if generator.next_emission.departure_time_ns > image.stop_time_ns {
-                0
+                0_u128
             } else {
-                1 + (image.stop_time_ns - generator.next_emission.departure_time_ns)
-                    / constant.interval_ns
+                1_u128
+                    + u128::from(image.stop_time_ns - generator.next_emission.departure_time_ns)
+                        / u128::from(constant.interval_ns)
             };
-            let future = termination_count.min(stop_count) as usize;
+            let future = usize::try_from(u128::from(termination_count).min(stop_count))
+                .unwrap_or(usize::MAX);
             data_counts[index] = data_counts[index].saturating_add(future.saturating_sub(1));
         }
     }
@@ -4545,10 +4571,14 @@ fn derived_transition_bound(
     image: &SimulationImage,
     counts: &[usize],
     pfc_state: PfcState,
-) -> Result<usize, CudaError> {
-    let pfc_frames = match pfc_state {
-        PfcState::Present => crate::device_pfc::pfc_frame_transition_bound(image, counts),
-        PfcState::Absent => 0,
+    exclusive_horizon_ns: Option<u64>,
+    first_event_ns: Option<u64>,
+) -> Result<(usize, usize), CudaError> {
+    let has_pfc = matches!(pfc_state, PfcState::Present);
+    let pfc_frames = if has_pfc {
+        crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else {
+        0
     };
     let network = image
         .flows
@@ -4567,7 +4597,8 @@ fn derived_transition_bound(
                 .saturating_add(pfc_frames),
             usize::saturating_add,
         );
-    image
+    let mut tcp_execution = 0_usize;
+    let event_bound = image
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
@@ -4586,21 +4617,32 @@ fn derived_transition_bound(
                     image, generator, roce,
                 ))
                 .saturating_add(1)),
-            FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Tcp(_) => Ok(bound),
-        })
+            FlowGeneratorKind::Tcp(tcp) => {
+                tcp_execution = tcp_execution.saturating_add(
+                    crate::device_sizing::tcp_execution_transition_bound(
+                        image,
+                        generator,
+                        tcp,
+                        counts[generator.flow.0 as usize],
+                        first_event_ns,
+                        exclusive_horizon_ns,
+                        has_pfc,
+                    ),
+                );
+                Ok(bound)
+            }
+            FlowGeneratorKind::Constant(_) => Ok(bound),
+        })?;
+    Ok((event_bound, tcp_execution))
 }
 
 fn derived_round_bound(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     event_bound: usize,
+    first_event_ns: Option<u64>,
 ) -> usize {
-    let Some(first) = image
-        .initial_events
-        .iter()
-        .map(|event| event.key.time_ns)
-        .min()
-    else {
+    let Some(first) = first_event_ns else {
         return 1;
     };
     let Some(lookahead) = image
@@ -6877,10 +6919,18 @@ impl DirectCuda {
 
             let done = control[CONTROL_DONE] != 0;
             let error = control[CONTROL_ERROR] != 0;
-            if !done && !error && control[CONTROL_CONTINUATION] != 0 {
+            let continuation = control[CONTROL_CONTINUATION] != 0;
+            // Mirror partitioned CUDA (`cuda/partitioned.rs`): once a finished round brings
+            // `CONTROL_ROUNDS` to `round_capacity`, every subsequent `days_horizon` returns
+            // without setting `CONTROL_DONE`, so further graph replays do no work. Preserving
+            // `!continuation` lets an unfinished round finish its continuations, and `finish()` /
+            // `screen()` checks `CONTROL_ERROR` before `CONTROL_DONE` to preserve error precedence.
+            let round_limit_reached =
+                !continuation && control[CONTROL_ROUNDS] >= buffers.round_capacity as u64;
+            if !done && !error && continuation {
                 mid_round_wave_boundary_syncs = mid_round_wave_boundary_syncs.saturating_add(1);
             }
-            if done || error {
+            if done || error || round_limit_reached {
                 break;
             }
         }
@@ -7509,5 +7559,255 @@ mod tests {
                 capacity_retry_trace: vec![retry],
             }
         );
+    }
+
+    #[test]
+    fn stage_event_bound_updates_round_and_dispatch_limits_without_growing_planes() {
+        let build = |image: &crate::SimulationImage, config, mode| {
+            super::CudaPlan::new_with_entity_capacity_floors(
+                image,
+                None,
+                config,
+                mode,
+                &mut Default::default(),
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let local = crate::stage_sizing::tests::local_request_reply_image();
+        crate::validate(&local, crate::Backend::Cuda).expect("valid local notify image");
+
+        // E = 2 (1 initial event + 1), D = 4 (1 scheduled notify + 1 blocked compute + 1 blocked notify).
+        // R = min(time_bound, E + D + 2) = 8; dispatch = 8 + ceil(6 / 4096) = 9.
+        let summary = build(
+            &local,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(summary.round_capacity, 8);
+        assert_eq!(summary.dispatch_capacity, 9);
+        assert_eq!(summary.params[13], 8);
+
+        // Explicit max_rounds override is preserved and changes zero plane words.
+        let explicit = build(
+            &local,
+            super::CudaConfig {
+                max_rounds: Some(2),
+                ..super::CudaConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(explicit.round_capacity, 2);
+        assert_eq!(explicit.dispatch_capacity, 3);
+        assert_eq!(explicit.params[13], 2);
+        assert_eq!(summary.plane_words(), explicit.plane_words());
+        assert_eq!(summary.tcp_state.len(), explicit.tcp_state.len());
+
+        // Full observation parameter stays on E = 2 (not E + D = 6).
+        let full = build(
+            &local,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Full,
+        );
+        assert_eq!(full.round_capacity, 8);
+        assert_eq!(full.params[5], 2);
+
+        // Small LP transition budget covers continuations via ceil((E + D) / budget).
+        let small_budget = build(
+            &local,
+            super::CudaConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..super::CudaConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(small_budget.round_capacity, 8);
+        assert_eq!(small_budget.dispatch_capacity, 8 + 6);
+        assert_eq!(summary.plane_words(), small_budget.plane_words());
+        assert_eq!(summary.tcp_state.len(), small_budget.tcp_state.len());
+
+        // No-channel compute chain preserves R = 2 and covers continuations via E + D.
+        let no_channel = crate::stage_sizing::tests::no_channel_compute_chain_image(5);
+        crate::validate(&no_channel, crate::Backend::Cuda).expect("valid no-channel image");
+        let no_channel_plan = build(
+            &no_channel,
+            super::CudaConfig {
+                max_transitions_per_lp_per_round: 1,
+                ..super::CudaConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(no_channel_plan.round_capacity, 2);
+        assert_eq!(no_channel_plan.dispatch_capacity, 2 + 7);
+
+        // No-event image preserves R = 1.
+        let mut no_events = no_channel;
+        no_events.initial_events.clear();
+        no_events.initial_packets.clear();
+        for generator in &mut no_events.host_states[0].generators {
+            generator.next_emission.status = crate::GeneratorStatus::Finished;
+        }
+        let no_event_plan = build(
+            &no_events,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(no_event_plan.round_capacity, 1);
+
+        // Routed TCP execution allowance grows round/dispatch limits with horizon while keeping
+        // Full observation_capacity (E) and device plane sizes unchanged.
+        let tcp = crate::stage_sizing::tests::routed_tcp_image();
+        crate::validate(&tcp, crate::Backend::Cuda).expect("valid routed TCP image");
+        let tcp_short = super::CudaPlan::new_with_entity_capacity_floors(
+            &tcp,
+            Some(10_000),
+            super::CudaConfig::default(),
+            crate::ObservationMode::Full,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        let tcp_long = super::CudaPlan::new_with_entity_capacity_floors(
+            &tcp,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Full,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        // Finite E = 1 initial + 1 + 18 packets * (1 + 3*1) = 74; Full observation stays on E.
+        assert_eq!(tcp_short.params[5], 74);
+        assert_eq!(tcp_long.params[5], 74);
+        assert!(tcp_long.round_capacity > 1_000_000);
+        assert!(tcp_long.dispatch_capacity > tcp_short.dispatch_capacity);
+        assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
+        assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
+
+        // Single initial event at u64::MAX must still yield Some(u64::MAX), not None (R = 1).
+        let mut max_time = local.clone();
+        max_time.stop_time_ns = u64::MAX;
+        max_time.initial_events[0].key.time_ns = u64::MAX;
+        max_time.host_states[0].generators[0]
+            .next_emission
+            .departure_time_ns = u64::MAX;
+        crate::validate(&max_time, crate::Backend::Cuda).expect("valid u64::MAX event image");
+        let max_time_plan = build(
+            &max_time,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(max_time_plan.round_capacity, 3);
+
+        // Finished TCP sender with an explicit round cap contributes zero TCP allowance.
+        let mut finished_tcp = tcp;
+        finished_tcp.host_states[0].generators[0]
+            .next_emission
+            .status = crate::GeneratorStatus::Finished;
+        finished_tcp.initial_events.clear();
+        finished_tcp.initial_packets.clear();
+        let finished_plan = build(
+            &finished_tcp,
+            super::CudaConfig {
+                max_rounds: Some(2),
+                ..super::CudaConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(finished_plan.round_capacity, 2);
+        assert_eq!(finished_plan.dispatch_capacity, 3);
+    }
+
+    #[test]
+    fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
+        if super::RoundModule::fatbin(super::RoundKernel::Plain).is_empty()
+            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms).is_empty()
+        {
+            // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
+            // tests can compile and run without nvcc or a CUDA device.
+            return;
+        }
+        let executor = super::CudaExecutor::new().expect("CUDA executor");
+        let run_direct = |image: &crate::SimulationImage,
+                          horizon_ns: Option<u64>,
+                          max_rounds: usize,
+                          lp_budget: usize| {
+            let config = super::CudaConfig {
+                max_rounds: Some(max_rounds),
+                max_transitions_per_lp_per_round: lp_budget,
+                ..super::CudaConfig::default()
+            };
+            let round_kernel = super::selected_round_kernel(image, config);
+            let direct = executor.direct_for(config.device_index).unwrap();
+            let held = direct.hold_round_module(round_kernel).unwrap();
+            let mut channel_floors = Default::default();
+            let mut tcp_floors = Default::default();
+            let plan = super::CudaPlan::new_with_entity_capacity_floors(
+                image,
+                horizon_ns,
+                config,
+                crate::ObservationMode::Summary,
+                &mut channel_floors,
+                &mut tcp_floors,
+            )
+            .unwrap();
+            if round_kernel == super::RoundKernel::Plain {
+                plan.refuse_plain_round_kernel().unwrap();
+            }
+            let buffers =
+                super::CudaBuffers::new(&direct.stream, plan, direct.provisioning).unwrap();
+            let timing = direct.run(&buffers, config, &held.module).unwrap();
+            let counts = (
+                timing.wave_boundary_syncs,
+                timing.mid_round_wave_boundary_syncs,
+                timing.encoded_attempts,
+            );
+            let mut run_image = crate::RunImage::from(image);
+            let failure = buffers
+                .finish(
+                    &direct,
+                    &held.module,
+                    &mut run_image,
+                    crate::ObservationMode::Summary,
+                    timing,
+                    &channel_floors,
+                )
+                .expect_err("explicit max_rounds must fail");
+            (counts, failure.error)
+        };
+
+        let tcp = crate::stage_sizing::tests::routed_tcp_image();
+        crate::validate(&tcp, crate::Backend::Cuda).expect("valid routed TCP image");
+        // Assert bounded wave counts on the short horizons before running the full 10,000 s
+        // horizon so any regression fails promptly instead of launching hundreds of millions of
+        // idle waves.
+        for horizon_ns in [100_000_u64, 1_000_000, 10_000_000] {
+            let ((waves, _, attempts), error) = run_direct(&tcp, Some(horizon_ns), 2, 4_096);
+            assert_eq!(
+                error,
+                CudaError::RoundLimitExceeded { capacity: 2 },
+                "horizon={horizon_ns}"
+            );
+            assert_eq!(
+                waves, 1,
+                "explicit max_rounds=2 at horizon {horizon_ns} ns submitted {waves} waves ({attempts} attempts)"
+            );
+            assert!(attempts <= 64);
+        }
+        let ((waves, _, attempts), error) = run_direct(&tcp, None, 2, 4_096);
+        assert_eq!(error, CudaError::RoundLimitExceeded { capacity: 2 });
+        assert_eq!(
+            waves, 1,
+            "full-horizon max_rounds=2 submitted {waves} waves ({attempts} attempts)"
+        );
+        assert!(attempts <= 64);
+
+        let cont = crate::stage_sizing::tests::no_channel_compute_chain_image(70);
+        crate::validate(&cont, crate::Backend::Cuda).expect("valid continuation chain");
+        let ((waves, mid_round_syncs, attempts), error) = run_direct(&cont, None, 1, 1);
+        assert_eq!(error, CudaError::RoundLimitExceeded { capacity: 1 });
+        assert_eq!(waves, 2);
+        assert_eq!(mid_round_syncs, 1);
+        assert!(attempts <= 128);
     }
 }
