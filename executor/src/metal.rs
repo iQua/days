@@ -6085,10 +6085,18 @@ impl DirectMetal {
             let control = &buffers.planes[0];
             let done = control.word(CONTROL_DONE) != 0;
             let error = control.word(CONTROL_ERROR) != 0;
-            if !done && !error && control.word(CONTROL_CONTINUATION) != 0 {
+            let continuation = control.word(CONTROL_CONTINUATION) != 0;
+            // Mirror partitioned CUDA (`cuda/partitioned.rs`): once a finished round brings
+            // `CONTROL_ROUNDS` to `round_capacity`, every subsequent `days_horizon` returns
+            // without setting `CONTROL_DONE`, so further waves do no work. Preserving
+            // `!continuation` lets an unfinished round finish its continuations, and `finish()`
+            // checks `CONTROL_ERROR` before `CONTROL_DONE` to preserve error precedence.
+            let round_limit_reached =
+                !continuation && control.word(CONTROL_ROUNDS) >= buffers.round_capacity as u64;
+            if !done && !error && continuation {
                 mid_round_wave_boundary_syncs = mid_round_wave_boundary_syncs.saturating_add(1);
             }
-            if done || error {
+            if done || error || round_limit_reached {
                 break;
             }
         }

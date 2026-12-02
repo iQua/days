@@ -6948,10 +6948,18 @@ impl DirectCuda {
 
             let done = control[CONTROL_DONE] != 0;
             let error = control[CONTROL_ERROR] != 0;
-            if !done && !error && control[CONTROL_CONTINUATION] != 0 {
+            let continuation = control[CONTROL_CONTINUATION] != 0;
+            // Mirror partitioned CUDA (`cuda/partitioned.rs`): once a finished round brings
+            // `CONTROL_ROUNDS` to `round_capacity`, every subsequent `days_horizon` returns
+            // without setting `CONTROL_DONE`, so further graph replays do no work. Preserving
+            // `!continuation` lets an unfinished round finish its continuations, and `finish()` /
+            // `screen()` checks `CONTROL_ERROR` before `CONTROL_DONE` to preserve error precedence.
+            let round_limit_reached =
+                !continuation && control[CONTROL_ROUNDS] >= buffers.round_capacity as u64;
+            if !done && !error && continuation {
                 mid_round_wave_boundary_syncs = mid_round_wave_boundary_syncs.saturating_add(1);
             }
-            if done || error {
+            if done || error || round_limit_reached {
                 break;
             }
         }
