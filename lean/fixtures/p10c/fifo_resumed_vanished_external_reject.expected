@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 84: unused FIFO boundary witness for payload 60

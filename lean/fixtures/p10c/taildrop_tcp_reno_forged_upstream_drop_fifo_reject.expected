@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 793: TailDrop upstream_tx for payload 9999999 on FIFO link 12 has no matching FIFO departure

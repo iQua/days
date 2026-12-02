@@ -1,0 +1,2 @@
+exit=1
+REJECT: unmatched emitted TxComplete obligations: matched 583, emitted 584

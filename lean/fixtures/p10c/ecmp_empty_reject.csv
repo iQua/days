@@ -1,0 +1,2 @@
+kind,time_ns,event_phase,event_origin_node,event_origin_sequence,sender_lp,egress_link,remote_target_lp,payload,flow_id,packet_kind,size_bytes,tx_complete_time_ns,tx_complete_seq,remote_arrival_time_ns,remote_arrival_seq,status,count
+summary,,,,,,,,,,,,,,,,total_departures,0

@@ -1655,6 +1655,7 @@ pub fn fifo_transitions_csv(
         })
         .collect();
     let mut configs = BTreeMap::new();
+    let mut egress_to_queue = BTreeMap::new();
     let mut fifo_links = BTreeSet::new();
     for (node, queue_id, queue) in image_switch_queues(image) {
         let (SchedulerKind::Fifo, Some(egress)) = (&queue.scheduler, queue.egress_link) else {
@@ -1669,6 +1670,7 @@ pub fn fifo_transitions_csv(
             return Err(invalid);
         }
         configs.insert((node, queue_id), (egress, rate, monitor));
+        egress_to_queue.insert(egress, (node, queue_id));
         fifo_links.insert(egress);
         writeln!(
             csv,
@@ -1848,6 +1850,117 @@ pub fn fifo_transitions_csv(
             optional_u64(next)
         )
         .expect("writing to String cannot fail");
+    }
+    // Also record external departures (hosts or non-FIFO switches) for packets dropped on arrival
+    // at a FIFO switch queue as a distinct `external_drop` boundary row kind, so standalone FIFO
+    // checking still requires every `external_depart` to be enqueued while companion TailDrop
+    // checks bind every dropped arrival to an independent departure witness without changing the
+    // hot simulation path.
+    let mut initial_switch_egress: BTreeMap<PayloadId, LinkId> = BTreeMap::new();
+    for (_, _, queue) in image_switch_queues(image) {
+        if let Some(egress) = queue.egress_link {
+            if let Some(payload) = queue.in_service {
+                initial_switch_egress.insert(payload, egress);
+            }
+            for &payload in &queue.queue {
+                initial_switch_egress.insert(payload, egress);
+            }
+        }
+    }
+    let mut imported_target: BTreeMap<PayloadId, NodeId> = BTreeMap::new();
+    for event in &image.initial_events {
+        if event.kind == EventKind::RemoteArrival {
+            imported_target.insert(event.payload, event.target);
+        }
+    }
+    let mut arrival_counts: BTreeMap<PayloadId, usize> = BTreeMap::new();
+    for arrival in &result.arrivals {
+        let count = arrival_counts.entry(arrival.payload).or_insert(0);
+        let arrival_index = *count;
+        *count += 1;
+        if arrival.disposition != crate::ArrivalDisposition::Dropped {
+            continue;
+        }
+        let payload = arrival.payload;
+        let packet = result
+            .observed_packets
+            .binary_search_by_key(&payload, |p| p.id)
+            .ok()
+            .map(|i| &result.observed_packets[i])
+            .ok_or(SchedulerTraceError::MissingTransmission {
+                node: NodeId(0),
+                payload,
+            })?;
+        let flow = image
+            .flows
+            .get(packet.flow.0 as usize)
+            .filter(|flow| flow.id == packet.flow)
+            .ok_or(SchedulerTraceError::MissingTransmission {
+                node: NodeId(0),
+                payload,
+            })?;
+        let route = crate::validate::packet_route(flow, packet.kind);
+        let start_hop = if let Some(&target) = imported_target.get(&payload) {
+            crate::validate::packet_incoming_link_at(image, packet, target)
+                .and_then(|link_id| route.iter().position(|hop| *hop == link_id))
+                .unwrap_or(0)
+        } else if let Some(&egress) = initial_switch_egress.get(&payload) {
+            route.iter().position(|hop| *hop == egress).unwrap_or(0)
+        } else {
+            0
+        };
+        let hop_index = start_hop + arrival_index;
+        let (Some(&link_id), Some(&egress_id)) = (route.get(hop_index), route.get(hop_index + 1))
+        else {
+            continue;
+        };
+        let Some((receiver_node, receiver_queue)) = egress_to_queue.get(&egress_id).copied() else {
+            continue;
+        };
+        let missing = SchedulerTraceError::MissingTransmission {
+            node: receiver_node,
+            payload,
+        };
+        let link = links.get(&link_id).ok_or(missing)?;
+        let sent = arrival
+            .time_ns
+            .checked_sub(link.propagation_ns)
+            .filter(|time| departures.remove(&(payload, *time)));
+        match sent {
+            Some(_) if fifo_links.contains(&link_id) => {}
+            Some(time) => {
+                writeln!(
+                    boundary,
+                    "{time},,{},,external_drop,{},{},,,{},{},{},{},,,,,{},,{},",
+                    link.source.0,
+                    receiver_node.0,
+                    receiver_queue,
+                    payload.0,
+                    packet.flow.0,
+                    packet.size_bytes,
+                    flow.packet_priority(packet.kind),
+                    link_id.0,
+                    link.propagation_ns,
+                )
+                .expect("writing to String cannot fail");
+            }
+            None => {
+                let checkpoint_key = imported
+                    .iter()
+                    .find(|(key, target, id)| {
+                        key.time_ns == arrival.time_ns
+                            && key.origin_node == link.source
+                            && *target == receiver_node
+                            && *id == payload
+                    })
+                    .map(|(key, _, _)| *key);
+                if let Some(key) = checkpoint_key {
+                    imported.remove(&(key, receiver_node, payload));
+                } else {
+                    return Err(missing);
+                }
+            }
+        }
     }
     csv.push_str(&boundary);
     Ok(csv)

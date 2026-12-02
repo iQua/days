@@ -1,12 +1,48 @@
 import LeanGuard.P10c.FifoEventLog
+import LeanGuard.P10c.TailDropEventLog
+import LeanGuard.P10c.EcmpEventLog
 
 open LeanGuard.P10c.MechanismEventLog
 
 def usage : String :=
-  "usage: p10c_mechanisms_check <rate|pfc|drr|wrr|wfq|fifo> <events.csv> | p10c_mechanisms_check <wfq|fifo> <events.csv> <pfc_events.csv>"
+  "usage: p10c_mechanisms_check <rate|pfc|drr|wrr|wfq|fifo> <events.csv> | " ++
+  "p10c_mechanisms_check <wfq|fifo> <events.csv> <pfc_events.csv> | " ++
+  "p10c_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] --fifo <fifo.csv> | " ++
+  "p10c_mechanisms_check ecmp <events.csv> <manifest.csv>"
+
+private def parseTailDropFlags :
+    List String → Option String → Option String → Except String (Option String × Option String)
+  | [], pfc, fifo => pure (pfc, fifo)
+  | "--pfc" :: path :: rest, none, fifo => parseTailDropFlags rest (some path) fifo
+  | "--fifo" :: path :: rest, pfc, none => parseTailDropFlags rest pfc (some path)
+  | _, _, _ => throw usage
+
+private def runOutcome (result : Except String Unit) : IO UInt32 :=
+  match result with
+  | .ok _ => do
+      IO.println "ACCEPT"
+      pure 0
+  | .error error => do
+      IO.eprintln s!"REJECT: {error}"
+      pure 1
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "taildrop" :: path :: rest =>
+      match parseTailDropFlags rest none none with
+      | .error msg =>
+          IO.eprintln msg
+          pure 2
+      | .ok (pfcPath, fifoPath) =>
+          let content ← IO.FS.readFile path
+          let pfcContent ← pfcPath.mapM IO.FS.readFile
+          let fifoContent ← fifoPath.mapM IO.FS.readFile
+          let result := do
+            let records ← TailDropLog.parseCsv content
+            let pfc ← pfcContent.mapM PfcLog.parseCsv
+            let fifo ← fifoContent.mapM FifoLog.parseCsv
+            TailDropLog.checkRows records pfc fifo
+          runOutcome result
   | [mechanism, path] =>
       let content ← IO.FS.readFile path
       let result :=
@@ -18,13 +54,15 @@ def main (args : List String) : IO UInt32 := do
         | "wfq" => WfqLog.parseCsv content >>= (WfqLog.checkRows · none)
         | "fifo" => FifoLog.parseCsv content >>= (FifoLog.checkRows · none)
         | other => .error s!"invalid mechanism: {other}"
-      match result with
-      | .ok _ =>
-          IO.println "ACCEPT"
-          pure 0
-      | .error error =>
-          IO.eprintln s!"REJECT: {error}"
-          pure 1
+      runOutcome result
+  | ["ecmp", eventsPath, manifestPath] =>
+      let eventsContent ← IO.FS.readFile eventsPath
+      let manifestContent ← IO.FS.readFile manifestPath
+      let result := do
+        let manifest ← EcmpLog.parseManifestCsv manifestContent
+        let records ← EcmpLog.parseEventsCsv eventsContent
+        EcmpLog.checkRows manifest records
+      runOutcome result
   | [mechanism, path, pfcPath] =>
       unless mechanism = "wfq" || mechanism = "fifo" do
         IO.eprintln usage
@@ -35,13 +73,7 @@ def main (args : List String) : IO UInt32 := do
         let pfc ← PfcLog.parseCsv pfcContent
         if mechanism = "wfq" then WfqLog.parseCsv content >>= (WfqLog.checkRows · (some pfc))
         else FifoLog.parseCsv content >>= (FifoLog.checkRows · (some pfc))
-      match result with
-      | .ok _ =>
-          IO.println "ACCEPT"
-          pure 0
-      | .error error =>
-          IO.eprintln s!"REJECT: {error}"
-          pure 1
+      runOutcome result
   | _ =>
       IO.eprintln usage
       pure 2

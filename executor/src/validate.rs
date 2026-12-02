@@ -8562,7 +8562,7 @@ pub(crate) fn packet_incoming_link_at(
         })
 }
 
-fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[LinkId] {
+pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[LinkId] {
     match packet_kind {
         PacketKind::Data | PacketKind::TcpData(_) | PacketKind::RoceData(_) => &flow.route,
         PacketKind::Feedback

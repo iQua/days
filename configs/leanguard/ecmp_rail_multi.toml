@@ -1,0 +1,96 @@
+# P19 lgchecks fixture: SimAiEcmp on a miniature Spectrum-X rail fabric covering
+# a same-ASW pair (0 -> 2, both on ASW 0, no PSW) and four duplicate explicit flows
+# on one cross-ASW ordered pair (0 -> 4) whose per-pair ordinals 0..3 spread across
+# both PSWs.
+seed = 11
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+# Same-ASW pair: GPU 0 and GPU 2 share ASW 0 (no PSW crossed).
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+# Four duplicate flows on 0 -> 4 (ASW 0 -> PSW -> ASW 2), ordinals 0..3.
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"

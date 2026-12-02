@@ -1,0 +1,2 @@
+exit=1
+REJECT: TailDrop certificate has a PFC-monitored queue: pass --pfc <pfc.csv>

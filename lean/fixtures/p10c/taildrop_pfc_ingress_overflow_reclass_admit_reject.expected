@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 10: TailDrop pfc_priority 4 disagrees with declared flow 1 priority 3 for packet_kind 'data'

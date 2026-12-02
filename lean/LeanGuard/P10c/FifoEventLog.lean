@@ -100,10 +100,21 @@ def parseRow (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
     pure { kind, key, id, egress, ingress, nextNode, propagation, initialPriority, rate, monitor, packet, paused, departure, readyTime, line }
   parse.mapError fun error => s!"line {line}: {error}"
 
-/-- Evidence from the Full result for an external sender, or a RemoteArrival already in flight
-when the checkpoint was loaded. Only imported arrivals carry their original sequence number. -/
+/-- Boundary row kinds: an external departure enqueued at a FIFO queue (`external_depart`),
+an external departure dropped at a FIFO queue's admission gate (`external_drop`, consumed by the
+companion TailDrop checker and forbidden from FIFO enqueue), or a `RemoteArrival` already in
+flight when a checkpoint was loaded (`checkpoint_arrival`). -/
+inductive BoundaryKind
+  | externalDepart
+  | externalDrop
+  | checkpointArrival
+  deriving DecidableEq
+
+/-- Evidence from the Full result for an external sender (enqueued or admission-dropped), or a
+RemoteArrival already in flight when the checkpoint was loaded. Only imported arrivals carry
+their original sequence number. -/
 structure Boundary where
-  checkpoint : Bool
+  kind : BoundaryKind
   time : Nat
   sequence : Option Nat
   sender : Nat
@@ -114,7 +125,7 @@ structure Boundary where
   line : Nat
 
 private def parseBoundary (line : Nat) (idx : Std.HashMap String Nat) (fields : Array String)
-    (checkpoint : Bool) : Except String Boundary := do
+    (kind : BoundaryKind) : Except String Boundary := do
   let read := getField idx fields
   let number := fun name => do
     let value ← parseNat (← read name)
@@ -124,7 +135,7 @@ private def parseBoundary (line : Nat) (idx : Std.HashMap String Nat) (fields : 
     for name in ["rate_bps", "pfc_monitor", "paused_priorities", "departure_time_ns",
                  "egress_link", "ready_time_ns", "next_node", "initial_packet_priority"] do
       unless (← read name).isEmpty do throw s!"unexpected {name} on FIFO boundary row"
-    let sequence ← if checkpoint then do
+    let sequence ← if kind == .checkpointArrival then do
         unless (← number "event_phase") = 0 do throw "checkpoint arrival must have phase zero"
         pure (some (← number "event_origin_sequence"))
       else do
@@ -134,7 +145,7 @@ private def parseBoundary (line : Nat) (idx : Std.HashMap String Nat) (fields : 
     let packet : Packet := { payload := ← number "payload", flow := ← number "flow_id",
                              sizeBytes := ← number "size_bytes", priority := ← number "pfc_priority" }
     unless packet.priority < 8 && packet.sizeBytes > 0 do throw "invalid FIFO boundary packet"
-    pure { checkpoint, sequence, packet, line
+    pure { kind, sequence, packet, line
            sender := ← number "event_origin_node", time := ← number "time_ns"
            receiver := (← number "node_id", ← number "queue_id"), link := ← number "ingress_link"
            propagation := ← number "propagation_ns" }
@@ -147,8 +158,9 @@ inductive Record
 def parseCsv (content : String) : Except String (List Record) := do
   parseRows content fun line idx fields => do
     match ← getField idx fields "kind" with
-    | "external_depart" => .boundary <$> parseBoundary line idx fields false
-    | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields true
+    | "external_depart" => .boundary <$> parseBoundary line idx fields .externalDepart
+    | "external_drop" => .boundary <$> parseBoundary line idx fields .externalDrop
+    | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields .checkpointArrival
     | _ => .fifo <$> parseRow line idx fields
 
 structure Queue where
@@ -505,13 +517,16 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
   let fifoLinks := links
   let mut externalCompletions : Std.HashSet (Nat × Nat) := {}
   for b in boundaries do
-    require b.line (b.checkpoint || (!fifoLinks.contains b.link && !fifoSenders.contains b.sender))
+    let isCheckpoint := b.kind == .checkpointArrival
+    require b.line (egresses.contains b.receiver)
+      s!"FIFO boundary witness names undeclared queue {b.receiver}"
+    require b.line (isCheckpoint || (!fifoLinks.contains b.link && !fifoSenders.contains b.sender))
       "external departure claims a FIFO sender or egress link"
-    unless b.checkpoint do
+    unless isCheckpoint do
       require b.line (!externalCompletions.contains (b.link, b.time))
         s!"two external transmissions complete on link {b.link} at {b.time} ns"
       externalCompletions := externalCompletions.insert (b.link, b.time)
-    if b.checkpoint && fifoSenders.contains b.sender then
+    if isCheckpoint && fifoSenders.contains b.sender then
       require b.line (fifoLinks.contains b.link)
         s!"checkpoint arrival from FIFO node {b.sender} names undeclared egress link {b.link}"
     let link : Link := { sender := b.sender, propagation := b.propagation }
@@ -523,7 +538,7 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
     classes := classes.insert b.packet.payload b.packet.priority
     let id := (b.link, b.packet.payload)
     require b.line (!deliveries.contains id) s!"duplicate delivery evidence for FIFO payload {b.packet.payload}"
-    let arrivalTime := if b.checkpoint then b.time else b.time + b.propagation
+    let arrivalTime := if isCheckpoint then b.time else b.time + b.propagation
     require b.line (arrivalTime < 2^64) "FIFO boundary arrival exceeds event-key bounds"
     deliveries := deliveries.insert id
       { sender := b.sender, receiver := b.receiver.1, queueSlot := some b.receiver.2,
@@ -552,8 +567,10 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
       require row.line (priorLink = some ingress)
         s!"FIFO arrival of payload {packet.payload} does not come from its preceding hop"
     | some b =>
+      require row.line (b.kind != .externalDrop)
+        s!"FIFO enqueue of payload {packet.payload} cannot consume external_drop witness"
       if let some previous := priorLink then
-        require row.line (!b.checkpoint)
+        require row.line (b.kind != .checkpointArrival)
           s!"checkpoint arrival reuses previously observed FIFO payload {packet.payload}"
         let prior ← requireSome row.line "previous FIFO transmission" (deliveries.get? (previous, packet.payload))
         require row.line (!fifoSenders.contains prior.receiver)
@@ -566,8 +583,22 @@ private def checkHops (rows : List Row) (boundaries : List Boundary) (pfc : List
     used := used.insert id
     lastHop := lastHop.insert packet.payload row.id
   for b in boundaries do
-    require b.line (used.contains (b.link, b.packet.payload))
-      s!"unused FIFO boundary witness for payload {b.packet.payload}"
+    match b.kind with
+    | .externalDepart | .checkpointArrival =>
+      require b.line (used.contains (b.link, b.packet.payload))
+        s!"unused FIFO boundary witness for payload {b.packet.payload}"
+    | .externalDrop =>
+      require b.line (!used.contains (b.link, b.packet.payload))
+        s!"FIFO external_drop witness for payload {b.packet.payload} was enqueued"
+      if let some previous := (lastHop.get? b.packet.payload).bind egresses.get? then
+        let prior ← requireSome b.line "previous FIFO transmission"
+          (deliveries.get? (previous, b.packet.payload))
+        require b.line (!fifoSenders.contains prior.receiver)
+          s!"external departure bypasses the preceding FIFO transmission of payload {b.packet.payload}"
+        let minTransmissions := if prior.receiver = b.sender then 1 else 2
+        let earliest := prior.arrivalTime + minTransmissions
+        require b.line (earliest ≤ b.time)
+          s!"external departure of payload {b.packet.payload} at {b.time} ns precedes its earliest possible time {earliest} ns"
 
 def checkRows (records : List Record) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
   let mut rows := []

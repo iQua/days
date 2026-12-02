@@ -1129,6 +1129,33 @@ pub fn compile_config_validated(
     }
 }
 
+/// Lowers an ECMP scenario together with its INPUT-only [`super::ecmp_manifest::EcmpInputManifest`]
+/// for LeanGuard (`p10c_mechanisms_check ecmp`).
+///
+/// The manifest is collected before routing runs and carries only scenario inputs and physical
+/// fabric LP ownership (never Rust-computed hashes, routes, or valid-next-hop lists). Ordinary
+/// lowering calls `lower_impl::<false>` so this opt-in path adds zero cost when unused.
+pub fn compile_config_with_ecmp_manifest(
+    path: impl AsRef<Path>,
+) -> Result<(SimulationImage, super::ecmp_manifest::EcmpInputManifest), CompileError> {
+    let content = read_scenario(path.as_ref())?;
+    let mut manifest = None;
+    let image = compile_text_impl::<true>(
+        &content,
+        RouteWorkers::serial(),
+        None,
+        Backend::Scalar,
+        &mut manifest,
+    )?;
+    let manifest = manifest.ok_or_else(|| {
+        CompileError::Unsupported(
+            "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
+                .to_owned(),
+        )
+    })?;
+    Ok((image.into_image(), manifest))
+}
+
 fn read_scenario(path: &Path) -> Result<String, CompileError> {
     let content = fs::read_to_string(path).map_err(|source| CompileError::Read {
         path: path.display().to_string(),
@@ -1214,6 +1241,17 @@ fn compile_text(
     workload: Option<&super::workload::Workload>,
     backend: Backend,
 ) -> Result<ValidatedImage, CompileError> {
+    let mut unused = None;
+    compile_text_impl::<false>(content, route_workers, workload, backend, &mut unused)
+}
+
+fn compile_text_impl<const CAPTURE_ECMP: bool>(
+    content: &str,
+    route_workers: RouteWorkers,
+    workload: Option<&super::workload::Workload>,
+    backend: Backend,
+    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
+) -> Result<ValidatedImage, CompileError> {
     crate::validate_config_text(content).map_err(CompileError::Unsupported)?;
 
     let source: SourceConfig =
@@ -1251,7 +1289,8 @@ fn compile_text(
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
-    let image = lower(model, &graph, hosts, profile, route_workers)?;
+    let image =
+        lower_impl::<CAPTURE_ECMP>(model, &graph, hosts, profile, route_workers, ecmp_manifest)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
         CompileError::Invalid(format!("lowered image failed validation: {error}"))
@@ -3935,12 +3974,13 @@ impl LinkDelay {
     }
 }
 
-fn lower(
+fn lower_impl<const CAPTURE_ECMP: bool>(
     model: SupportedModel,
     graph: &petgraph::graph::UnGraph<usize, ()>,
     hosts: HostAttachments,
     profile: TopologyProfile,
     route_workers: RouteWorkers,
+    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
 ) -> Result<SimulationImage, CompileError> {
     let link_delay = link_delay_model(model.propagation, profile)?;
     let link_rate = LinkRate::resolve(model.rate_bps, profile)?;
@@ -4066,6 +4106,18 @@ fn lower(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
+    if CAPTURE_ECMP {
+        *ecmp_manifest = Some(build_ecmp_input_manifest(
+            model.routing,
+            model.seed,
+            profile,
+            &host_attachment_switches,
+            &ids,
+            &flows,
+            &collective_table,
+            &roce_keys,
+        )?);
+    }
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
     let flow_ids = CanonicalFlowIds::new(&flows)?;
     // Compute stages and stage notifies send nothing over the fabric and have no route; every
@@ -5172,6 +5224,239 @@ fn lower(
         stage_joins,
         seeded_all_to_alls,
         stage_streams,
+    })
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+fn build_ecmp_input_manifest(
+    routing: RoutingPolicy,
+    seed: u64,
+    profile: TopologyProfile,
+    host_attachment_switches: &BTreeMap<u64, u64>,
+    ids: &StableIds,
+    flows: &[FlowInput],
+    collectives: &[CollectiveKey],
+    roce_keys: &[RoceTrafficKey],
+) -> Result<super::ecmp_manifest::EcmpInputManifest, CompileError> {
+    use super::ecmp_manifest::{
+        EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
+        EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs,
+        EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
+    };
+
+    let (policy, topology) = match (routing, profile) {
+        (
+            RoutingPolicy::FatTreeEcmp,
+            TopologyProfile::FatTree {
+                edge_switches,
+                aggregation_switches,
+                core_switches,
+            },
+        ) => {
+            let mut half_k = 1_u64;
+            while half_k
+                .checked_mul(half_k)
+                .is_some_and(|sq| sq < core_switches)
+            {
+                half_k += 1;
+            }
+            if core_switches == 0
+                || half_k.checked_mul(half_k) != Some(core_switches)
+                || edge_switches != core_switches.saturating_mul(2)
+                || aggregation_switches != core_switches.saturating_mul(2)
+            {
+                return Err(CompileError::Unsupported(
+                    "ECMP manifest requires a canonical even-k FatTree topology".to_owned(),
+                ));
+            }
+            (
+                EcmpManifestPolicy::FatTreeEcmp,
+                EcmpTopologyParams::FatTree { k: half_k * 2 },
+            )
+        }
+        (RoutingPolicy::SimAiEcmp, TopologyProfile::Rail(rail)) => (
+            EcmpManifestPolicy::SimAiEcmp,
+            EcmpTopologyParams::SpectrumX {
+                gpus: rail.gpus,
+                gpus_per_server: rail.gpus_per_server,
+                nics_per_asw: rail.nics_per_asw,
+                asws: rail.asws,
+                psws: rail.psws,
+            },
+        ),
+        _ => {
+            return Err(CompileError::Unsupported(
+                "ECMP manifest export supports only FatTreeEcmp on FatTree or SimAiEcmp on SpectrumX"
+                    .to_owned(),
+            ));
+        }
+    };
+
+    let hosts = host_attachment_switches
+        .iter()
+        .map(|(&host_id, &switch_id)| EcmpHostAttachment {
+            host_id,
+            host_lp: ids.node(LpKey::Host(host_id)),
+            switch_id,
+        })
+        .collect();
+
+    let links = ids
+        .links()
+        .filter(|(key, _)| {
+            !matches!(
+                (key.source, key.target),
+                (PhysicalNodeKey::Host(_), PhysicalNodeKey::Host(_))
+            )
+        })
+        .map(|(key, link_id)| {
+            let endpoint = |node: PhysicalNodeKey| match node {
+                PhysicalNodeKey::Host(id) => EcmpPhysicalEndpoint::Host(id),
+                PhysicalNodeKey::Switch(id) => EcmpPhysicalEndpoint::Switch(id),
+            };
+            EcmpPhysicalLink {
+                link_id,
+                source: endpoint(key.source),
+                target: endpoint(key.target),
+                sending_lp: ids.node(LpKey::for_link_source(key)),
+            }
+        })
+        .collect();
+
+    let dcqcn_inputs = |dcqcn: DcqcnTrafficKey| EcmpDcqcnInputs {
+        initial_rate_bps: dcqcn.initial_rate_bps,
+        minimum_rate_bps: dcqcn.minimum_rate_bps,
+        maximum_rate_bps: dcqcn.maximum_rate_bps,
+        additive_rate_bps: dcqcn.additive_rate_bps,
+        hyper_rate_bps: dcqcn.hyper_rate_bps,
+        g_q63: dcqcn.g_q63,
+        alpha_interval_ns: dcqcn.alpha_interval_ns,
+        decrease_interval_ns: dcqcn.decrease_interval_ns,
+        increase_interval_ns: dcqcn.increase_interval_ns,
+        fast_recovery_steps: dcqcn.fast_recovery_steps,
+        clamp_target_rate: dcqcn.clamp_target_rate,
+        cnp_interval_ns: dcqcn.cnp_interval_ns,
+        pacing_interval_ns: dcqcn.pacing_interval_ns,
+        cnp_priority: dcqcn.cnp_priority,
+    };
+
+    let traffic_inputs = |traffic: &TrafficKey| EcmpTrafficInputs {
+        initial_delay_ns: traffic.initial_delay_ns,
+        interval_ns: traffic.interval_ns,
+        packet_size_bytes: traffic.packet_size_bytes,
+        termination: match traffic.termination {
+            Termination::Bytes(bytes) => EcmpTerminationInputs::Bytes(bytes),
+            Termination::DurationNs(ns) => EcmpTerminationInputs::DurationNs(ns),
+        },
+        kind: match traffic.kind {
+            TrafficKind::Constant => EcmpTrafficKindInputs::Constant,
+            TrafficKind::Tcp(TcpAlgorithm::Reno) => EcmpTrafficKindInputs::TcpReno,
+            TrafficKind::Tcp(TcpAlgorithm::Cubic) => EcmpTrafficKindInputs::TcpCubic,
+            TrafficKind::Dcqcn(dcqcn) => EcmpTrafficKindInputs::Dcqcn {
+                dcqcn: dcqcn_inputs(dcqcn),
+            },
+            TrafficKind::Roce(ordinal) => {
+                let roce = roce_key(roce_keys, ordinal);
+                match roce.control {
+                    RoceControlKey::Dcqcn(dcqcn) => EcmpTrafficKindInputs::RoceDcqcn {
+                        dcqcn: dcqcn_inputs(dcqcn),
+                        retransmit_timeout_ns: roce.retransmit_timeout_ns,
+                        ack_every_packets: roce.ack_every_packets,
+                        nack_interval_ns: roce.nack_interval_ns,
+                        duplicate_ack: roce.duplicate_ack,
+                        ack_size_bytes: roce.ack_size_bytes,
+                        window_bytes: roce.window_bytes,
+                        variable_window: roce.variable_window,
+                    },
+                    RoceControlKey::LineRate { feedback_priority } => {
+                        EcmpTrafficKindInputs::RoceLineRate {
+                            feedback_priority,
+                            retransmit_timeout_ns: roce.retransmit_timeout_ns,
+                            ack_every_packets: roce.ack_every_packets,
+                            nack_interval_ns: roce.nack_interval_ns,
+                            duplicate_ack: roce.duplicate_ack,
+                            ack_size_bytes: roce.ack_size_bytes,
+                            window_bytes: roce.window_bytes,
+                            variable_window: roce.variable_window,
+                        }
+                    }
+                }
+            }
+        },
+    };
+
+    let mut flow_inputs = Vec::with_capacity(flows.len());
+    for (index, flow) in flows.iter().enumerate() {
+        let routed = flow.compute.is_none() && flow.notify_delay_ns().is_none();
+        let (key, traffic) = if !routed {
+            (EcmpFlowKeyInputs::NonRouted, None)
+        } else {
+            match &flow.key {
+                FlowKey::Explicit {
+                    semantic,
+                    duplicate_ordinal,
+                } => (
+                    EcmpFlowKeyInputs::Explicit {
+                        priority: semantic.priority,
+                        duplicate_ordinal: *duplicate_ordinal,
+                    },
+                    Some(traffic_inputs(&semantic.traffic)),
+                ),
+                FlowKey::SetMember {
+                    semantic,
+                    duplicate_ordinal,
+                    member_ordinal,
+                    ..
+                } => (
+                    EcmpFlowKeyInputs::SetMember {
+                        flow_count: semantic.flow_count,
+                        priority: semantic.priority,
+                        pairing: semantic.pairing,
+                        duplicate_ordinal: *duplicate_ordinal,
+                        member_ordinal: *member_ordinal,
+                    },
+                    Some(traffic_inputs(&semantic.traffic)),
+                ),
+                FlowKey::CollectiveStage {
+                    collective,
+                    duplicate_ordinal,
+                    stage,
+                } => {
+                    let semantic = &collectives[usize::try_from(*collective)
+                        .expect("collective ordinal indexes the in-memory collective table")];
+                    (
+                        EcmpFlowKeyInputs::CollectiveStage {
+                            flow_count: semantic.flow_count,
+                            duplicate_ordinal: *duplicate_ordinal,
+                            phase: stage.phase as u8,
+                            channel: stage.channel,
+                            rank: stage.rank,
+                            step: stage.step,
+                        },
+                        Some(traffic_inputs(&semantic.traffic)),
+                    )
+                }
+                FlowKey::ComputeStage { .. } => (EcmpFlowKeyInputs::NonRouted, None),
+            }
+        };
+        flow_inputs.push(EcmpFlowInputs {
+            flow_id: index as u64,
+            routed,
+            source_host: flow.source,
+            target_host: flow.target,
+            key,
+            traffic,
+        });
+    }
+
+    Ok(EcmpInputManifest {
+        policy,
+        seed,
+        topology,
+        hosts,
+        links,
+        flows: flow_inputs,
     })
 }
 

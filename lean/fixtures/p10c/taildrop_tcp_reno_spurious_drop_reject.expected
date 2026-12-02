@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 21: TailDrop disposition mismatch at queue (6, 0) for payload 0: observed drop, expected admit (within packet and byte limits)
