@@ -1501,32 +1501,35 @@ fn overlap_stock_device_width_bounds_observed_active_stage_peaks() {
         let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
         assert!(all_stages_finished(&full) && full.pending_events.is_empty());
 
-        let mut times: Vec<u64> = full
-            .departures
-            .iter()
-            .map(|d| d.time_ns)
-            .chain(
-                full.diagnostics
-                    .as_ref()
-                    .unwrap()
-                    .mechanism_transitions
-                    .iter()
-                    .map(|r| r.key().time_ns),
-            )
-            .collect();
-        times.sort_unstable();
-        times.dedup();
-
-        // Sample up to 200 evenly spaced transition timestamps plus endpoints to keep test crisp,
-        // or all timestamps when small.
-        let step = (times.len() / 200).max(1);
-        let mut peaks = vec![0_usize; widths.len()];
-        for (idx, &time) in times.iter().enumerate() {
-            if idx % step != 0 && idx + 1 != times.len() {
-                continue;
+        // Every distinct timestamp where at least one stage becomes active and remains
+        // unfinished (plus t = 0 for initially active stages). A stage with
+        // `after_status == Finished` on activation contributes 0 to the active set at `t + 1`,
+        // so filtering on `after_status != Finished` is exact while skipping single-packet
+        // instantaneous completions. Querying Scalar's exclusive horizon at `t + 1` counts
+        // active stages immediately AFTER every activation boundary, with zero subsampling.
+        let mut activation_times: Vec<u64> = vec![0];
+        for rec in &full
+            .diagnostics
+            .as_ref()
+            .expect("Full mode retains diagnostics")
+            .mechanism_transitions
+        {
+            if let MechanismTransitionRecord::Collective(c) = rec {
+                if c.activated && c.after_status != GeneratorStatus::Finished {
+                    activation_times.push(c.key.time_ns);
+                }
             }
+        }
+        activation_times.sort_unstable();
+        activation_times.dedup();
+
+        let mut peaks = vec![0_usize; widths.len()];
+        let mut first_peak_horizon = vec![0_u64; widths.len()];
+        for &time in &activation_times {
+            let horizon = time.saturating_add(1);
             let state =
-                run_scalar_with_observations(&image, Some(time), ObservationMode::Summary).unwrap();
+                run_scalar_with_observations(&image, Some(horizon), ObservationMode::Summary)
+                    .unwrap();
             for (host_idx, host) in state.host_states.iter().enumerate() {
                 let active = host
                     .generators_with_stages()
@@ -1535,15 +1538,21 @@ fn overlap_stock_device_width_bounds_observed_active_stage_peaks() {
                             && g.next_emission.status != GeneratorStatus::Finished
                     })
                     .count();
-                peaks[host_idx] = peaks[host_idx].max(active);
+                if active > peaks[host_idx] {
+                    peaks[host_idx] = active;
+                    first_peak_horizon[host_idx] = horizon;
+                }
                 assert!(
                     active <= widths[host_idx],
-                    "{label} host {host_idx} at {time} ns: active {active} > width {}",
+                    "{label} host {host_idx} at horizon {horizon} ns: active {active} > width {}",
                     widths[host_idx]
                 );
             }
         }
-        println!("record=overlap_width label={label} widths={widths:?} peaks={peaks:?}");
+        println!(
+            "record=overlap_width label={label} activation_boundaries={} widths={widths:?} peaks={peaks:?} first_peak_horizon_ns={first_peak_horizon:?}",
+            activation_times.len()
+        );
         assert!(
             peaks.iter().all(|&p| p >= 3),
             "{label}: expected every rank to observe concurrent active-stage peak >= 3 (stock widths={widths:?}), got peaks={peaks:?}"
