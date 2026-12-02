@@ -224,7 +224,9 @@ All fixtures use sequence length 4,096. The uniform cases use `micro_batch = 9` 
 
 The archived stage-0 packet run completed a full training step on a GB10 with zero drops and zero pending events. Scalar, CPU with four workers, Metal, and CUDA reported the same complete-state fingerprint, `0c69dcf36ea6d803`. CUDA processed 2,133,017,356 transitions in 665,318 rounds, taking a median 384.1 s of device time across three runs with about 3.46 GB peak host RSS. In the calibration at 2,101,248 B per peer, estimated packet delivery took 57,266 ns, or 1.167× the NVLink delay formula's 49,086 ns. On the simulator's integer-nanosecond clock, every 60 B RoCE ACK takes 1 ns on the same egress as each 9,000 B data packet's 6 ns. [Stage-0 measurement report](https://github.com/baochunli/days-gpu/blob/c4fd807f4bba9234193a9f9631bc3173d2e72213/plans/briefs/p19/reports/rubin-stage0.md)
 
-The integration tests lower every fixture and record lowering time and projected default GPU plan bytes for both 16-rack scenarios. For each one-rack fixture, the parity test uses sequence length 16 and drains the workload through the first forward MoE combine. It compares complete state byte for byte on Scalar, CPU with one, two and four workers, and Metal.
+The opt-in 16-rack release gate covers host-side lowering and sizing. Both uncapped default GPU plan projections exceed one GB10's 128 GB of unified memory. Inkling-like projects 184,307,943,624 B and DeepSeek-V3-like projects 2,424,153,823,432 B. Both images lower 78,230,016 flows. The `queue_records` plane sizes switch queues from data and feedback packet counts along their routes. DeepSeek-V3-like's larger expert-DP gradient and parameter payloads drive most of the 13× gap. The stock CLI applies capacity caps. Actual 16-rack device allocation and completion remain unmeasured.
+
+For each one-rack fixture, the parity test uses sequence length 16 and drains the workload through the first forward MoE combine. It compares complete state byte for byte on Scalar, CPU with one, two and four workers, and Metal.
 
 ## Propagation
 
