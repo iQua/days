@@ -291,10 +291,10 @@ impl OverlapEmitter {
             StepOutcome::Local {
                 steps,
                 message,
-                channels,
+                port_concurrency,
             } => {
                 self.pending.add_local(self.local_shapes.len());
-                self.local_shapes.push((steps, message, channels));
+                self.local_shapes.push((steps, message, port_concurrency));
                 self.delay(100)?;
                 Ok(None)
             }

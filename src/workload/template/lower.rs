@@ -148,7 +148,7 @@ pub(super) enum StepOutcome {
     Local {
         steps: u32,
         message: u64,
-        channels: u32,
+        port_concurrency: u32,
     },
     Wire {
         bytes: u64,
@@ -311,7 +311,7 @@ pub(super) fn prepare_step<const CAPTURE: bool>(
         Ok(StepOutcome::Local {
             steps: u32::try_from(steps).map_err(|_| "too many local ring steps")?,
             message,
-            channels,
+            port_concurrency: local_port_concurrency(shape, family.size, channels),
         })
     } else {
         Ok(StepOutcome::Wire {
@@ -395,24 +395,10 @@ impl Emitter {
             StepOutcome::Local {
                 steps,
                 message,
-                channels,
+                port_concurrency,
             } => {
-                let family = families.get(step.family);
-                let shape = match step.algorithm {
-                    Algorithm::AllGather => CollectiveShape::AllGather,
-                    Algorithm::ReduceScatter => CollectiveShape::ReduceScatter,
-                    Algorithm::AllReduce => CollectiveShape::AllReduce,
-                    Algorithm::AllToAll => CollectiveShape::AllToAll,
-                    Algorithm::SendRecv => {
-                        return Err("SendRecv needs a pipeline schedule".into());
-                    }
-                };
                 self.pending.add_local(self.local_shapes.len());
-                self.local_shapes.push((
-                    steps,
-                    message,
-                    local_port_concurrency(shape, family.size, channels),
-                ));
+                self.local_shapes.push((steps, message, port_concurrency));
             }
             StepOutcome::Wire {
                 bytes,
