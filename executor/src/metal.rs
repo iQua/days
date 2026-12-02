@@ -118,6 +118,20 @@ const MAX_COMMAND_BUFFERS: usize = 64;
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
 static METAL_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
 
+std::thread_local! {
+    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed Metal
+    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
+    static LAST_WAVE_COUNTS: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
+/// Metal attempt.
+#[doc(hidden)]
+pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
+    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
+}
+
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
     static PANIC_AFTER_NEXT_EXECUTION: std::cell::Cell<bool> =
@@ -1285,6 +1299,7 @@ impl MetalExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<MetalRun, MetalError> {
+        LAST_WAVE_COUNTS.with(|counts| counts.set(None));
         #[cfg(feature = "metal-test-hooks")]
         {
             reset_dominant_arena_high_water();
@@ -1353,6 +1368,9 @@ impl MetalExecutor {
                     round_kernel,
                     &mut high_water_pipeline,
                 )?;
+                LAST_WAVE_COUNTS.with(|counts| {
+                    counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
+                });
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
                 panic_after_execution_if_requested();

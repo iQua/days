@@ -305,6 +305,20 @@ fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clon
         .saturating_add(plan_host_bytes.max(readback_copy))
 }
 
+std::thread_local! {
+    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed CUDA
+    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
+    static LAST_WAVE_COUNTS: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
+/// CUDA attempt.
+#[doc(hidden)]
+pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
+    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
+}
+
 #[cfg(feature = "cuda-test-hooks")]
 std::thread_local! {
     static PANIC_AFTER_NEXT_EXECUTION: Cell<bool> = const { Cell::new(false) };
@@ -1585,6 +1599,7 @@ impl CudaExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<CudaRun, CudaError> {
+        LAST_WAVE_COUNTS.with(|counts| counts.set(None));
         #[cfg(feature = "cuda-test-hooks")]
         {
             crate::device_pfc::take_resume_scan_counts_for_testing();
@@ -1671,6 +1686,9 @@ impl CudaExecutor {
                 record_run_step("buffers_allocated");
                 crate::phase_marks::mark("uploaded", planned_bytes);
                 let timing = direct.run(&buffers, attempt_config, &held.module)?;
+                LAST_WAVE_COUNTS.with(|counts| {
+                    counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
+                });
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "cuda-test-hooks")]
                 panic_after_execution_if_requested();
