@@ -1477,6 +1477,83 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
         "causality verifier passed after removing backward combine op {bwd_comb} from backward expert compute op {bwd_expert}"
     );
     overlap.workload.operations[bwd_expert].after = saved_bwd;
+
+    // Reviewer Fix-round-2 negative control (a): remove B0's last dispatch (op 86, ranks [5, 7])
+    // from B0's dense/embedding backward tail compute (op 92).
+    let b0_last_disp_r5 = wire_rows
+        .iter()
+        .zip(&wire_ops)
+        .filter_map(|(r, &id)| {
+            (r.microbatch == Some(0)
+                && r.phase == "ig"
+                && r.label == "dispatch"
+                && r.group.contains(&5))
+            .then_some(id)
+        })
+        .next_back()
+        .unwrap();
+    let b0_tail_op = 92_usize;
+    assert_eq!(
+        b0_last_disp_r5, 86,
+        "expected reviewer's B0 last dispatch op 86"
+    );
+    assert_eq!(
+        overlap.workload.groups[overlap.workload.operations[b0_last_disp_r5].group],
+        vec![5, 7]
+    );
+    assert!(
+        matches!(
+            overlap.workload.operations[b0_tail_op].kind,
+            OperationKind::Compute { .. }
+        ) && overlap.workload.operations[b0_tail_op]
+            .after
+            .contains(&b0_last_disp_r5),
+        "expected B0 dense/embedding tail op {b0_tail_op} to wait on op {b0_last_disp_r5}"
+    );
+    let saved_b0_tail = overlap.workload.operations[b0_tail_op].after.clone();
+    overlap.workload.operations[b0_tail_op]
+        .after
+        .retain(|&p| p != b0_last_disp_r5);
+    assert!(
+        check_overlap_causality("ga2", &overlap, 2).is_err(),
+        "causality verifier passed after removing B0 last dispatch op {b0_last_disp_r5} from B0 dense/embedding tail op {b0_tail_op}"
+    );
+    overlap.workload.operations[b0_tail_op].after = saved_b0_tail;
+
+    // Reviewer Fix-round-2 negative control (b): move ordinary dense_grad_rs (op 139) compute
+    // prerequisite from B1's final local-backward tail (op 138) to the earlier expert-ready
+    // gate (op 133).
+    let expert_rs = find_first("update", "expert_grad_rs");
+    let expert_rs_gate = gate_of(
+        &overlap.workload.operations,
+        &overlap.workload.groups,
+        expert_rs,
+    );
+    let dense_rs_gate = gate_of(
+        &overlap.workload.operations,
+        &overlap.workload.groups,
+        dense_rs,
+    );
+    assert_eq!(dense_rs, 139, "expected reviewer's ordinary RS op 139");
+    assert_eq!(
+        dense_rs_gate, 138,
+        "expected reviewer's final backward tail op 138"
+    );
+    assert_eq!(
+        expert_rs_gate, 133,
+        "expected reviewer's expert-ready gate op 133"
+    );
+    let saved_dense_rs = overlap.workload.operations[dense_rs].after.clone();
+    for p in &mut overlap.workload.operations[dense_rs].after {
+        if *p == dense_rs_gate {
+            *p = expert_rs_gate;
+        }
+    }
+    assert!(
+        check_overlap_causality("ga2", &overlap, 2).is_err(),
+        "causality verifier passed after moving dense_grad_rs op {dense_rs} compute prerequisite from {dense_rs_gate} to {expert_rs_gate}"
+    );
+    overlap.workload.operations[dense_rs].after = saved_dense_rs;
 }
 
 #[cfg(feature = "test")]
