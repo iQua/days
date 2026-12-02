@@ -465,6 +465,105 @@ fn folds_two_rank_local_all_to_all_and_four_rank_local_ring_controls() {
     );
 }
 
+fn mixed_local_all_to_all_inputs() -> (Vec<Trace>, BTreeMap<u32, Vec<u64>>) {
+    let traces = (0_u64..8)
+        .map(|rank| {
+            let base = rank * 100;
+            let pg = if rank < 3 { 1 } else { 2 };
+            trace(vec![
+                compute(base, 1, &[]),
+                collective(base + 1, 6, pg, 5, &[base]),
+                compute(base + 2, 2, &[base + 1]),
+            ])
+        })
+        .collect();
+    let groups = BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![3, 4, 5, 6, 7])]);
+    (traces, groups)
+}
+
+#[test]
+fn folds_mixed_size_local_all_to_all_when_delays_match() {
+    let (traces, groups) = mixed_local_all_to_all_inputs();
+    let loc = locality(8, 8);
+    assert_eq!(loc.nvlink_message_delay_ns(1, 2, MTU), Some(52));
+    assert_eq!(loc.nvlink_message_delay_ns(1, 4, MTU), Some(52));
+
+    let workload = lower(&traces, &groups, &loc, MTU, transport()).unwrap();
+    assert_eq!(workload.groups, [vec![0, 1, 2, 3, 4, 5, 6, 7]]);
+    assert_eq!(workload.operations.len(), 1);
+    assert_eq!(
+        workload.operations[0].kind,
+        OperationKind::Compute { duration_ns: 3_052 }
+    );
+}
+
+#[test]
+fn emits_mixed_size_local_all_to_all_per_communicator_when_delays_differ() {
+    let (traces, groups) = mixed_local_all_to_all_inputs();
+    let loc = ServerLocality::new(RailProfile {
+        gpus: 8,
+        gpus_per_server: 8,
+        nics_per_asw: 8,
+        asws: 8,
+        psws: 2,
+        nic_rate_bps: 400_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 8_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    });
+    assert_eq!(loc.nvlink_message_delay_ns(1, 2, MTU), Some(53));
+    assert_eq!(loc.nvlink_message_delay_ns(1, 4, MTU), Some(55));
+
+    let workload = lower(&traces, &groups, &loc, MTU, transport()).unwrap();
+    let all_to_all = OperationKind::Collective(Collective {
+        algorithm: Algorithm::AllToAll,
+        bytes: 5,
+        transport: 0,
+        channels: None,
+        uniform_floor: true,
+        seeded: None,
+        issue_ordinal: Some(0),
+    });
+    assert_eq!(
+        workload,
+        Workload {
+            groups: vec![
+                vec![0, 1, 2, 3, 4, 5, 6, 7],
+                vec![0, 1, 2],
+                vec![3, 4, 5, 6, 7]
+            ],
+            transports: vec![transport()],
+            operations: vec![
+                Operation {
+                    group: 0,
+                    after: vec![],
+                    stream: 0,
+                    kind: OperationKind::Compute { duration_ns: 1_000 },
+                },
+                Operation {
+                    group: 1,
+                    after: vec![0],
+                    stream: 0,
+                    kind: all_to_all.clone(),
+                },
+                Operation {
+                    group: 2,
+                    after: vec![0],
+                    stream: 0,
+                    kind: all_to_all,
+                },
+                Operation {
+                    group: 0,
+                    after: vec![1, 2],
+                    stream: 0,
+                    kind: OperationKind::Compute { duration_ns: 2_000 },
+                },
+            ],
+        }
+    );
+}
+
 #[test]
 fn rejects_ambiguous_and_inconsistent_collectives() {
     let ambiguous = trace(vec![

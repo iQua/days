@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use days::scenario::compile_config;
 use days::scenario::workload::{OperationKind, Transport};
+use days::scenario::{compile_config, compile_config_with_workload};
 use days::topos::config::SpectrumXConfig;
 use days::topos::rail::{RailTopology, ServerLocality};
+use days::topos::route::RouteWorkers;
 use days::workload::aicb::{
     self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, PlanOptions, PropagationBounds,
     SegmentEnd,
@@ -868,4 +869,189 @@ fn local_ring_control_keeps_channel_port_concurrency_across_all_three_adapters()
         vec![expected_tpl; 32],
         "template local TP4 rings must charge port concurrency 4"
     );
+}
+
+#[test]
+fn chakra_mixed_local_all_to_all_compiles_with_rank_matched_notifies_when_delays_differ() {
+    let build_for_rate = |nvlink_rate_bps: u64| {
+        let rail = RailTopology::new(&SpectrumXConfig {
+            gpus: 8,
+            gpus_per_server: 8,
+            nics_per_asw: 2,
+            psws: 2,
+            gpu_type: "A100".to_owned(),
+            nic_rate_bps: 100_000_000_000,
+            uplink_rate_bps: 400_000_000_000,
+            nvlink_rate_bps,
+            link_delay_ns: 500,
+            nvlink_delay_ns: 25,
+        })
+        .expect("8-GPU single-server rail");
+        let locality = ServerLocality::new(rail.profile());
+        let traces: Vec<_> = (0_u64..8)
+            .map(|rank| {
+                let base = rank * 10;
+                let pg = if rank < 3 { "1" } else { "2" };
+                ChakraTrace {
+                    metadata: Metadata {
+                        version: String::new(),
+                        attributes: Vec::new(),
+                    },
+                    nodes: vec![
+                        Node {
+                            id: base,
+                            name: "c0".into(),
+                            node_type: 4,
+                            data_deps: Vec::new(),
+                            ctrl_deps: Vec::new(),
+                            start_time_micros: 0,
+                            duration_micros: 1,
+                            attributes: Vec::new(),
+                        },
+                        Node {
+                            id: base + 1,
+                            name: "a2a".into(),
+                            node_type: 7,
+                            data_deps: vec![base],
+                            ctrl_deps: Vec::new(),
+                            start_time_micros: 0,
+                            duration_micros: 0,
+                            attributes: vec![
+                                Attribute {
+                                    name: "comm_type".into(),
+                                    value: Some(AttributeValue::Int64(6)),
+                                },
+                                Attribute {
+                                    name: "pg_name".into(),
+                                    value: Some(AttributeValue::String(pg.into())),
+                                },
+                                Attribute {
+                                    name: "comm_size".into(),
+                                    value: Some(AttributeValue::Int64(5)),
+                                },
+                            ],
+                        },
+                        Node {
+                            id: base + 2,
+                            name: "c1".into(),
+                            node_type: 4,
+                            data_deps: vec![base + 1],
+                            ctrl_deps: Vec::new(),
+                            start_time_micros: 0,
+                            duration_micros: 2,
+                            attributes: Vec::new(),
+                        },
+                    ],
+                }
+            })
+            .collect();
+        let groups = BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![3, 4, 5, 6, 7])]);
+        let transport = Transport {
+            flow_type: "RoCE".into(),
+            priority: 3,
+            traffic: format!(
+                "initial_delay = 0.0\n\
+                 arr_dist = {{ type = \"Uniform\", low = 1, high = 1 }}\n\
+                 pkt_size_dist = {{ type = \"DiscreteUniform\", low = {MTU}, high = {MTU} }}\n\
+                 [dcqcn]\n\
+                 max_rate_gbps = 100.0\n\
+                 pacing_interval_ns = 80\n\
+                 [roce]\n\
+                 retransmit_timeout_ns = 1000000\n"
+            ),
+        };
+        let workload = chakra::lower(&traces, &groups, &locality, MTU, transport)
+            .expect("lower mixed local Chakra all-to-all");
+        let fabric = RAIL_FABRIC_32
+            .replace("gpus = 32", "gpus = 8")
+            .replace("psws = 4", "psws = 2")
+            .replace(
+                "nvlink_rate_bps = 2400000000000",
+                &format!("nvlink_rate_bps = {nvlink_rate_bps}"),
+            );
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("chakra-mixed.toml");
+        fs::write(&path, fabric).expect("write fabric");
+        compile_config_with_workload(&path, &workload, RouteWorkers::serial())
+            .expect("compile mixed Chakra image")
+    };
+
+    // At 2.4 Tb/s both exchanges take 52 ns -> single fused 3,052 ns compute per rank.
+    let fast = build_for_rate(2_400_000_000_000);
+    assert_eq!(first_compute_durations(&fast), vec![3_052; 8]);
+    let (net, notifies, computes) = aicb_support::stage_kinds(&fast);
+    assert!(net.is_empty());
+    assert_eq!((notifies, computes), (0, 8));
+
+    // At 8 Gb/s delays differ (53 vs 55 ns) -> per-communicator notifies with
+    // rank-matched successor release on Scalar (ranks 0..3 at 1,053 ns, ranks 3..8 at 1,055 ns).
+    let slow = build_for_rate(8_000_000_000);
+    let mut delays_by_host: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for host in &slow.host_states {
+        for (generator, stage) in host.generators_with_stages() {
+            if let (FlowGeneratorKind::Constant(timer), Some(StageRole::Collective(id))) =
+                (generator.kind, stage.map(|s| s.role))
+            {
+                assert_eq!(id.algorithm, CollectiveAlgorithm::AllToAll);
+                assert_eq!(id.chunk_bytes, 1);
+                let flow = &slow.flows[generator.flow.0 as usize];
+                assert!(flow.route.is_empty());
+                delays_by_host
+                    .entry(flow.source.0)
+                    .or_default()
+                    .push(timer.interval_ns + timer.first_departure_ns);
+            }
+        }
+    }
+    assert_eq!(delays_by_host.len(), 8);
+    for rank in 0..3_u64 {
+        assert_eq!(delays_by_host[&rank], vec![53; 2]);
+    }
+    for rank in 3..8_u64 {
+        assert_eq!(delays_by_host[&rank], vec![55; 4]);
+    }
+
+    let active_successors = |horizon: u64| {
+        let res =
+            run_scalar_with_observations(&slow, Some(horizon), ObservationMode::Full).unwrap();
+        let active: Vec<u64> = res
+            .host_states
+            .iter()
+            .enumerate()
+            .filter_map(|(host, state)| {
+                state
+                    .stages
+                    .iter()
+                    .flatten()
+                    .any(|s| {
+                        matches!(s.role, StageRole::Compute(c) if c.duration_ns == 2_000)
+                            && s.activated
+                    })
+                    .then_some(host as u64)
+            })
+            .collect();
+        let mut pending: Vec<u64> = res.pending_events.iter().map(|e| e.key.time_ns).collect();
+        pending.sort_unstable();
+        (active, pending)
+    };
+    let (active_1053, _) = active_successors(1_053);
+    assert!(
+        active_1053.is_empty(),
+        "no successor active before 1,053 ns"
+    );
+    let (active_1054, _) = active_successors(1_054);
+    assert_eq!(
+        active_1054,
+        vec![0, 1, 2],
+        "only [0,1,2] release at 1,053 ns"
+    );
+    let (active_1056, pending_1056) = active_successors(1_056);
+    assert_eq!(active_1056, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        pending_1056,
+        vec![3_053, 3_053, 3_053, 3_055, 3_055, 3_055, 3_055, 3_055]
+    );
+    let done = run_scalar_with_observations(&slow, None, ObservationMode::Summary).unwrap();
+    assert!(done.pending_events.is_empty());
+    assert_eq!(aicb_support::unfinished(&done), 0);
 }
