@@ -108,7 +108,7 @@ impl FutureEvents {
 
     /// Removes and returns the minimum pending event. A pending event with the same key, which
     /// is then the minimum, is a duplicate.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
         let from_timers = self.timers.first_key_value().is_some_and(|(timer, _)| {
             self.heap

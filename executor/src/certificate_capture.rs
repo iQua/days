@@ -307,6 +307,7 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
 ///
 /// The returned `RunResult` is identical to `run_scalar_with_observations(image,
 /// exclusive_horizon_ns, ObservationMode::Full)`. Resumed or checkpoint images are refused.
+#[cold]
 pub fn run_scalar_with_certificate_capture(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
