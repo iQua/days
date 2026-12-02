@@ -3753,12 +3753,14 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 }
             };
             let stop_count = if generator.next_emission.departure_time_ns > image.stop_time_ns {
-                0
+                0_u128
             } else {
-                1 + (image.stop_time_ns - generator.next_emission.departure_time_ns)
-                    / constant.interval_ns
+                1_u128
+                    + u128::from(image.stop_time_ns - generator.next_emission.departure_time_ns)
+                        / u128::from(constant.interval_ns)
             };
-            let future = termination_count.min(stop_count) as usize;
+            let future = usize::try_from(u128::from(termination_count).min(stop_count))
+                .unwrap_or(usize::MAX);
             data_counts[index] = data_counts[index].saturating_add(future.saturating_sub(1));
         }
     }
