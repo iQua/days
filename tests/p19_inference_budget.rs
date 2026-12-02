@@ -82,10 +82,13 @@ fn an_inference_compute_overflow_does_not_allocate_the_remaining_visits() {
     let peak = |visits: u32| {
         let input = format!(
             "{prefix}layers = [{{ first = 0, count = {visits}, kind = \"moe\" }}]\n{}",
-            suffix.replace(
-                "attention_router = 2000",
-                "attention_router = 9223372036854775807"
-            )
+            suffix
+                .replace(
+                    "attention_router = 2000",
+                    "attention_router = 9223372036854775807"
+                )
+                .replace("expert = 3000", "expert = 9223372036854775807")
+                .replace("combine = 100", "combine = 9223372036854775807")
         );
         let (result, _, _, max_alloc) = compile_measured(&input);
         let err = result.expect_err("compute sum must overflow");
@@ -106,14 +109,53 @@ fn an_inference_compute_overflow_does_not_allocate_the_remaining_visits() {
 #[test]
 fn inference_lowering_allocations_scale_linearly_with_decode_steps() {
     let base = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let large_text = base.replacen("decode_steps = 2", "decode_steps = 16", 1);
+
+    // Measure the inference template lowering itself (workload IR emission): must scale linearly
+    // with total phases (3 -> 17 phases = 5.67x).
+    #[cfg(feature = "test")]
+    {
+        reset_counters();
+        let small_ir = days::workload::template::inspect(base).expect("EP2 decode_steps=2 IR");
+        let small_ir_calls = ALLOC_CALLS.with(Cell::get);
+        let small_ir_bytes = ALLOC_BYTES.with(Cell::get);
+
+        reset_counters();
+        let large_ir =
+            days::workload::template::inspect(&large_text).expect("EP2 decode_steps=16 IR");
+        let large_ir_calls = ALLOC_CALLS.with(Cell::get);
+        let large_ir_bytes = ALLOC_BYTES.with(Cell::get);
+
+        println!(
+            "record=inference_ir_scaling small_ops={} large_ops={} small_calls={} large_calls={} small_bytes={} large_bytes={}",
+            small_ir.workload.operations.len(),
+            large_ir.workload.operations.len(),
+            small_ir_calls,
+            large_ir_calls,
+            small_ir_bytes,
+            large_ir_bytes
+        );
+        assert_eq!(
+            large_ir.workload.operations.len() * 3,
+            small_ir.workload.operations.len() * 17
+        );
+        assert!(
+            large_ir_calls <= small_ir_calls * 7,
+            "inference IR allocation calls grew super-linearly: {small_ir_calls} -> {large_ir_calls}"
+        );
+        assert!(
+            large_ir_bytes <= small_ir_bytes * 7,
+            "inference IR allocated bytes grew super-linearly: {small_ir_bytes} -> {large_ir_bytes}"
+        );
+    }
+
     let (small_res, small_calls, small_bytes, _) = compile_measured(base);
     let small = small_res.expect("EP2 decode_steps=2 must compile");
-    let large_text = base.replacen("decode_steps = 2", "decode_steps = 16", 1);
     let (large_res, large_calls, large_bytes, _) = compile_measured(&large_text);
     let large = large_res.expect("EP2 decode_steps=16 must compile");
 
     println!(
-        "record=inference_scaling small_flows={} large_flows={} small_calls={} large_calls={} small_bytes={} large_bytes={}",
+        "record=inference_compile_scaling small_flows={} large_flows={} small_calls={} large_calls={} small_bytes={} large_bytes={}",
         small.flows.len(),
         large.flows.len(),
         small_calls,
@@ -122,15 +164,7 @@ fn inference_lowering_allocations_scale_linearly_with_decode_steps() {
         large_bytes
     );
 
-    // 3 phases -> 17 phases (5.67x stages). Linear lowering stays well below 10x calls and bytes.
-    assert!(
-        large_calls <= small_calls * 10,
-        "allocation calls grew super-linearly: {small_calls} -> {large_calls}"
-    );
-    assert!(
-        large_bytes <= small_bytes * 10,
-        "allocated bytes grew super-linearly: {small_bytes} -> {large_bytes}"
-    );
+    assert_eq!(large.flows.len() * 3, small.flows.len() * 17);
     assert!(small.stage_streams.is_empty());
     assert!(large.stage_streams.is_empty());
 

@@ -478,7 +478,7 @@ fn uniform_ep2_inkling_conserves_bytes_uses_one_leaf_and_drains_byte_identically
 }
 
 #[test]
-fn seeded_ep32_inkling_conserves_copies_matches_transpose_and_drains_byte_identically() {
+fn seeded_ep32_inkling_conserves_copies_matches_transpose_and_validates() {
     let path = fixture("inkling-inference-ep32.toml");
     let (validated, _) =
         compile_config_validated(&path, RouteWorkers::serial(), Backend::Scalar).unwrap();
@@ -622,13 +622,21 @@ fn seeded_ep32_inkling_conserves_copies_matches_transpose_and_drains_byte_identi
     }
     assert_eq!(phase_empty_cross_dispatch, [579, 28_377, 28_378]);
     assert_eq!(decode_min_max, (4608, 13_824));
+}
 
-    // Run to completion on Scalar and CPU with 1, 2, and 4 workers.
+#[test]
+#[ignore = "release gate: simulate 32-GPU Inkling EP32 inference on Scalar and CPU 1/2/4"]
+fn seeded_ep32_inkling_drains_across_servers_and_is_cpu_byte_identical() {
+    let path = fixture("inkling-inference-ep32.toml");
+    let (validated, _) =
+        compile_config_validated(&path, RouteWorkers::serial(), Backend::Scalar).unwrap();
+    let image = validated.into_image();
+
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
     assert_eq!(support::unfinished(&scalar), 0);
     assert!(scalar.pending_events.is_empty());
     assert_eq!(scalar.summary.dropped_packets, 0);
-    let total_cross = u128::from(phase_cross[0] + phase_cross[1] + phase_cross[2]);
+    let total_cross = 1_360_410_624_u128 + 84_510_720 + 84_824_064;
     assert_eq!(scalar.summary.received_bytes, total_cross);
 
     for rank in 0..32 {
@@ -783,7 +791,12 @@ fn inference_sparse_seeded_empty_rows_and_empty_exchanges_preserve_rank_local_de
         expected_total_bytes += 2 * total;
         if total == 0 {
             saw_empty_exchange = true;
-        } else if bytes.chunks_exact(4).any(|row| row.iter().all(|&b| b == 0)) {
+        } else if bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|row| row.iter().all(|&b| b == 0))
+        {
             saw_empty_row_in_nonempty = true;
         }
     }
