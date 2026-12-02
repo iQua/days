@@ -17,8 +17,8 @@ use days::topos::config::SpectrumXConfig;
 use days::topos::rail::{RailTopology, ServerLocality};
 use days::topos::route::RouteWorkers;
 use days::workload::aicb::{
-    self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, PlanOptions, PropagationBounds,
-    SegmentEnd,
+    self, Algorithm, Column, ExpertRouting, Fidelity, GroupKind, ImbalanceParams, PlanOptions,
+    PropagationBounds, SegmentEnd,
 };
 use days::workload::chakra::{
     self, Attribute, AttributeValue, Metadata, Node, Trace as ChakraTrace,
@@ -1054,4 +1054,85 @@ fn chakra_mixed_local_all_to_all_compiles_with_rank_matched_notifies_when_delays
     let done = run_scalar_with_observations(&slow, None, ObservationMode::Summary).unwrap();
     assert!(done.pending_events.is_empty());
     assert_eq!(aicb_support::unfinished(&done), 0);
+}
+
+#[test]
+fn aicb_matrix_bearing_local_dp_ep_all_to_all_preserves_existing_timing() {
+    let text = "\
+HYBRID_TRANSFORMER_FWD_IN_BCKWD model_parallel_NPU_group: 2 ep: 1 pp: 1 vpp: 1 ga: 1 all_gpus: 8 checkpoints: 0 checkpoint_initiates: 0 pp_comm: 0
+3
+dp_fork\t-1\t1\tNONE\t0\t1\tNONE\t0\t1\tREDUCESCATTER\t262144\t100
+dispatch\t-1\t1\tALLTOALL_DP_EP\t32768\t1\tNONE\t0\t1\tNONE\t0\t100
+combine\t-1\t1\tALLTOALL_DP_EP\t32768\t1\tNONE\t0\t1\tNONE\t0\t100
+";
+    let trace = aicb::parse_trace(text).expect("parse DP_EP trace");
+    let groups = aicb::form_groups(&trace.header, Fidelity::Megatron, 8).expect("groups");
+    let routing = ExpertRouting::Imbalanced(ImbalanceParams {
+        seed: 7,
+        experts: 4,
+        topk: 1,
+        tokens_per_rank: 1,
+        zipf: 0,
+    });
+    let options = PlanOptions {
+        fidelity: Fidelity::Megatron,
+        expert_routing: routing,
+        mtu_bytes: MTU,
+        gpu_type: "A100".to_owned(),
+        simai_env: None,
+    };
+    let bounds = PropagationBounds {
+        link_delay_ns: 500,
+        nic_rate_bps: 400_000_000_000,
+        nvlink_delay_ns: 25,
+    };
+    let plan = aicb::plan_schedule(&trace, &groups, &options, &bounds).expect("plan");
+    let local_ops = &plan.stages[0].segments[0].single_server_ops;
+    assert_eq!(local_ops.len(), 2);
+    for &id in local_ops {
+        let op = plan.ops[id];
+        assert_eq!(
+            (
+                op.group,
+                op.algorithm,
+                op.group_size,
+                op.servers,
+                op.channels,
+                op.message_bytes
+            ),
+            (GroupKind::DpEp, Algorithm::AllToAll, 4, 1, 1, 8_192)
+        );
+        assert_eq!(op.matrix.expect("attached matrix").bytes_per_copy, 32_768);
+    }
+    let rail = RailTopology::new(&SpectrumXConfig {
+        gpus: 8,
+        gpus_per_server: 8,
+        nics_per_asw: 2,
+        psws: 2,
+        gpu_type: "A100".to_owned(),
+        nic_rate_bps: 400_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 2_400_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    })
+    .expect("8-GPU rail");
+    let workload = aicb::lower_plan(
+        &plan,
+        &groups,
+        routing,
+        &ServerLocality::new(rail.profile()),
+        MTU,
+        Transport {
+            flow_type: "RoCE".into(),
+            priority: 3,
+            traffic: String::new(),
+        },
+    )
+    .expect("lower");
+    assert_eq!(
+        workload.operations[0].kind,
+        OperationKind::Compute { duration_ns: 429 },
+        "matrix-bearing DP_EP all-to-all must keep its existing 429 ns fused segment (not uniform n-1)"
+    );
 }
