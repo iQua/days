@@ -70,8 +70,8 @@ pub use aqm_trace::{AqmTraceError, aqm_transitions_csv};
 pub use certificate_capture::{
     CaptureRequest, CertificateCaptureError, EcmpPendingEventRecord, EcmpPendingKind,
     EcmpRemoteArrivalRecord, EcmpTxCompleteRecord, EcmpTxStartRecord, ScalarCertificateCapture,
-    TailDropDisposition, TailDropEventRecord, ecmp_transitions_csv, ensure_from_zero_image,
-    run_scalar_with_certificate_capture, taildrop_transitions_csv,
+    TailDropDisposition, TailDropEventRecord, TailDropUpstreamTxRecord, ecmp_transitions_csv,
+    ensure_from_zero_image, run_scalar_with_certificate_capture, taildrop_transitions_csv,
 };
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]

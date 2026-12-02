@@ -1,2 +1,2 @@
 exit=1
-REJECT: placeholder_m3b
+REJECT: line 2: PFC threshold on undeclared TailDrop ingress ((14, 0), (5, 3))

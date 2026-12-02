@@ -1,2 +1,2 @@
 exit=1
-REJECT: line 8: TailDrop disposition mismatch at queue (2, 0) for payload 3: observed admit, expected drop (PFC ingress byte capacity overflow)
+REJECT: line 10: TailDrop disposition mismatch at queue (2, 0) for payload 3: observed admit, expected drop (PFC ingress byte capacity overflow)

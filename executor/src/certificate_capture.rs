@@ -101,6 +101,9 @@ pub enum TailDropDisposition {
 }
 
 /// One switch queue arrival or service-start drain captured for TailDrop replay.
+///
+/// Does not record a Rust-derived PFC class; Lean derives the class from the declared flow's
+/// `data_priority` and `feedback_priority` together with `packet_kind` and `pfc_monitor`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TailDropEventRecord {
     Arrival {
@@ -108,7 +111,6 @@ pub enum TailDropEventRecord {
         node: NodeId,
         queue_id: u64,
         ingress_link: LinkId,
-        pfc_priority: u8,
         payload: PayloadId,
         flow: FlowId,
         packet_kind: PacketKind,
@@ -120,12 +122,24 @@ pub enum TailDropEventRecord {
         node: NodeId,
         queue_id: u64,
         ingress_link: LinkId,
-        pfc_priority: u8,
         payload: PayloadId,
         flow: FlowId,
         packet_kind: PacketKind,
         size_bytes: u64,
     },
+}
+
+/// One upstream physical transmission delivering a packet to a switch queue (admitted or dropped).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TailDropUpstreamTxRecord {
+    pub arrival_key: EventKey,
+    pub departure_time_ns: u64,
+    pub target_node: NodeId,
+    pub link: LinkId,
+    pub payload: PayloadId,
+    pub flow: FlowId,
+    pub packet_kind: PacketKind,
+    pub size_bytes: u64,
 }
 
 impl TailDropEventRecord {
@@ -200,6 +214,7 @@ pub struct EcmpPendingEventRecord {
 pub struct ScalarCertificateCapture {
     pub request: CaptureRequest,
     pub taildrop_events: Vec<TailDropEventRecord>,
+    pub taildrop_upstream_txs: Vec<TailDropUpstreamTxRecord>,
     pub ecmp_tx_starts: Vec<EcmpTxStartRecord>,
     pub ecmp_tx_completes: Vec<EcmpTxCompleteRecord>,
     pub ecmp_remote_arrivals: Vec<EcmpRemoteArrivalRecord>,
@@ -316,10 +331,12 @@ pub fn run_scalar_with_certificate_capture(
     ensure_from_zero_image(image)?;
 
     let mut taildrop_events = Vec::new();
+    let mut taildrop_upstream_txs = Vec::new();
     let mut ecmp_tx_starts = Vec::new();
     let mut ecmp_tx_completes = Vec::new();
     let mut ecmp_remote_arrivals = Vec::new();
-    let mut in_flight_links: BTreeMap<(EventKey, NodeId, PayloadId), LinkId> = BTreeMap::new();
+    let mut in_flight_links: BTreeMap<(EventKey, NodeId, PayloadId), (LinkId, u64)> =
+        BTreeMap::new();
     let mut admitted_ingresses: BTreeMap<(NodeId, u64, PayloadId), LinkId> = BTreeMap::new();
     let mut capture_error: Option<CertificateCaptureError> = None;
 
@@ -356,7 +373,7 @@ pub fn run_scalar_with_certificate_capture(
                         if in_flight_links
                             .insert(
                                 (remote_arrival.key, remote_arrival.target, payload),
-                                egress_link,
+                                (egress_link, tx_complete.key.time_ns),
                             )
                             .is_some()
                         {
@@ -425,7 +442,7 @@ pub fn run_scalar_with_certificate_capture(
                         if in_flight_links
                             .insert(
                                 (remote_arrival.key, remote_arrival.target, payload),
-                                egress_link,
+                                (egress_link, tx_complete.key.time_ns),
                             )
                             .is_some()
                         {
@@ -445,17 +462,11 @@ pub fn run_scalar_with_certificate_capture(
                                         node.id, payload
                                     ),
                                 })?;
-                            let pfc_priority = if queue.pfc.is_some() {
-                                flow_descriptor(image, packet.flow)?.packet_priority(packet.kind)
-                            } else {
-                                0
-                            };
                             taildrop_events.push(TailDropEventRecord::Drain {
                                 key: event.key,
                                 node: node.id,
                                 queue_id,
                                 ingress_link,
-                                pfc_priority,
                                 payload,
                                 flow: packet.flow,
                                 packet_kind: packet.kind,
@@ -577,7 +588,7 @@ pub fn run_scalar_with_certificate_capture(
                                 ),
                             });
                         }
-                        let ingress_link = in_flight_links
+                        let (ingress_link, departure_time_ns) = in_flight_links
                             .remove(&(event.key, event.target, event.payload))
                             .ok_or_else(|| CertificateCaptureError::CaptureInvariant {
                                 detail: format!(
@@ -619,11 +630,6 @@ pub fn run_scalar_with_certificate_capture(
                                     ),
                                 });
                             }
-                            let pfc_priority = if queue.pfc.is_some() {
-                                flow_descriptor(image, packet.flow)?.packet_priority(packet.kind)
-                            } else {
-                                0
-                            };
                             let disposition = match obs.disposition {
                                 ArrivalDisposition::Admitted => {
                                     if !queue.queue.contains(&event.payload) {
@@ -656,12 +662,21 @@ pub fn run_scalar_with_certificate_capture(
                                     });
                                 }
                             };
+                            taildrop_upstream_txs.push(TailDropUpstreamTxRecord {
+                                arrival_key: event.key,
+                                departure_time_ns,
+                                target_node: node.id,
+                                link: ingress_link,
+                                payload: event.payload,
+                                flow: packet.flow,
+                                packet_kind: packet.kind,
+                                size_bytes: packet.size_bytes,
+                            });
                             taildrop_events.push(TailDropEventRecord::Arrival {
                                 key: event.key,
                                 node: node.id,
                                 queue_id,
                                 ingress_link,
-                                pfc_priority,
                                 payload: event.payload,
                                 flow: packet.flow,
                                 packet_kind: packet.kind,
@@ -844,6 +859,7 @@ pub fn run_scalar_with_certificate_capture(
         ScalarCertificateCapture {
             request,
             taildrop_events,
+            taildrop_upstream_txs,
             ecmp_tx_starts,
             ecmp_tx_completes,
             ecmp_remote_arrivals,
@@ -898,19 +914,6 @@ fn extract_tx_children(
     Ok(Some((tx_complete, remote_arrival)))
 }
 
-fn flow_descriptor(
-    image: &SimulationImage,
-    flow_id: FlowId,
-) -> Result<&crate::FlowDescriptor, CertificateCaptureError> {
-    image
-        .flows
-        .get(flow_id.0 as usize)
-        .filter(|flow| flow.id == flow_id)
-        .ok_or_else(|| CertificateCaptureError::CaptureInvariant {
-            detail: format!("unknown flow {:?}", flow_id),
-        })
-}
-
 const fn packet_kind_name(kind: PacketKind) -> &'static str {
     match kind {
         PacketKind::Data => "data",
@@ -931,15 +934,17 @@ const fn bit(value: bool) -> u8 {
     if value { 1 } else { 0 }
 }
 
-const TAILDROP_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,policy,capacity_packets,capacity_bytes,pfc_monitor,ingress_link,pfc_priority,xoff_bytes,buffer_capacity_bytes,payload,flow_id,packet_kind,size_bytes,disposition,final_arrived_packets,final_dropped_packets,final_waiting_packets,final_waiting_bytes\n";
+const TAILDROP_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,policy,capacity_packets,capacity_bytes,pfc_monitor,ingress_link,pfc_priority,xoff_bytes,buffer_capacity_bytes,payload,flow_id,packet_kind,size_bytes,disposition,final_arrived_packets,final_dropped_packets,final_waiting_packets,final_waiting_bytes,data_priority,feedback_priority,departure_time_ns,propagation_ns\n";
 
 /// Serializes the TailDrop admission/drain certificate for LeanGuard (`p10c_mechanisms_check
 /// taildrop`).
 ///
-/// The CSV carries queue and active PFC ingress declarations from `image`, every switch arrival
-/// (admitted or dropped) and successful switch drain in canonical `EventKey` order, and final
-/// waiting-payload and per-switch/per-queue reconciliation rows from `result`. Occupancy is never
-/// reported on timed rows; Lean rebuilds it from arrival and drain transitions alone.
+/// The CSV carries queue, active PFC ingress, and raw per-flow priority declarations from `image`,
+/// every switch arrival (admitted or dropped) and successful switch drain in canonical `EventKey`
+/// order, upstream physical transmission witnesses reconciled against `result.departures` and
+/// `image.links`, and final waiting-payload and per-switch/per-queue reconciliation rows from
+/// `result`. Neither occupancy nor derived PFC class is reported on timed rows; Lean rebuilds
+/// occupancy and derives PFC classes independently from the declared inputs.
 pub fn taildrop_transitions_csv(
     capture: &ScalarCertificateCapture,
     result: &RunResult,
@@ -976,7 +981,7 @@ pub fn taildrop_transitions_csv(
             let monitor = bit(queue.pfc.is_some());
             writeln!(
                 csv,
-                ",,,,queue,{},{queue_id},{policy},{cap_packets},{cap_bytes},{monitor},,,,,,,,,,,,,",
+                ",,,,queue,{},{queue_id},{policy},{cap_packets},{cap_bytes},{monitor},,,,,,,,,,,,,,,,,",
                 node.0
             )
             .expect("writing to String cannot fail");
@@ -990,7 +995,7 @@ pub fn taildrop_transitions_csv(
                         if xoff != 0 {
                             writeln!(
                                 csv,
-                                ",,,,pfc_ingress,{},{queue_id},,,,,{},{priority},{xoff},{},,,,,,,,,",
+                                ",,,,pfc_ingress,{},{queue_id},,,,,{},{priority},{xoff},{},,,,,,,,,,,,,",
                                 node.0,
                                 ingress.controlled_link.0,
                                 ingress.buffer_capacity_bytes[priority]
@@ -1001,6 +1006,19 @@ pub fn taildrop_transitions_csv(
                 }
             }
         }
+    }
+
+    // Export raw flow data and feedback priorities directly from `image.flows` without calling
+    // `FlowDescriptor::packet_priority`; Lean derives the per-packet class independently.
+    let mut flows: Vec<_> = image.flows.iter().collect();
+    flows.sort_by_key(|flow| flow.id);
+    for flow in flows {
+        writeln!(
+            csv,
+            ",,,,flow,,,,,,,,,,,,{},,,,,,,,{},{},,",
+            flow.id.0, flow.priority, flow.feedback_priority
+        )
+        .expect("writing to String cannot fail");
     }
 
     let mut events = capture.taildrop_events.clone();
@@ -1019,7 +1037,6 @@ pub fn taildrop_transitions_csv(
                 node,
                 queue_id,
                 ingress_link,
-                pfc_priority,
                 payload,
                 flow,
                 packet_kind,
@@ -1032,7 +1049,7 @@ pub fn taildrop_transitions_csv(
                 };
                 writeln!(
                     csv,
-                    "{},{},{},{},arrival,{},{queue_id},,,,,{},{pfc_priority},,,{},{},{},{size_bytes},{disp},,,,",
+                    "{},{},{},{},arrival,{},{queue_id},,,,,{},,,,{},{},{},{size_bytes},{disp},,,,,,,,",
                     key.time_ns,
                     key.phase,
                     key.origin_node.0,
@@ -1050,7 +1067,6 @@ pub fn taildrop_transitions_csv(
                 node,
                 queue_id,
                 ingress_link,
-                pfc_priority,
                 payload,
                 flow,
                 packet_kind,
@@ -1058,7 +1074,7 @@ pub fn taildrop_transitions_csv(
             } => {
                 writeln!(
                     csv,
-                    "{},{},{},{},drain,{},{queue_id},,,,,{},{pfc_priority},,,{},{},{},{size_bytes},,,,,",
+                    "{},{},{},{},drain,{},{queue_id},,,,,{},,,,{},{},{},{size_bytes},,,,,,,,,",
                     key.time_ns,
                     key.phase,
                     key.origin_node.0,
@@ -1072,6 +1088,68 @@ pub fn taildrop_transitions_csv(
                 .expect("writing to String cannot fail");
             }
         }
+    }
+
+    // Reconcile and emit upstream physical transmission witnesses for every switch arrival
+    // (both admitted and dropped) against `result.departures` and `image.links`.
+    let links_by_id: BTreeMap<LinkId, &crate::LinkDescriptor> =
+        image.links.iter().map(|link| (link.id, link)).collect();
+    let departures: BTreeSet<(PayloadId, u64)> = result
+        .departures
+        .iter()
+        .map(|dep| (dep.payload, dep.time_ns))
+        .collect();
+    let mut upstream_txs = capture.taildrop_upstream_txs.clone();
+    upstream_txs.sort_by_key(|tx| (tx.arrival_key, tx.link, tx.payload));
+    for tx in &upstream_txs {
+        let link = links_by_id.get(&tx.link).copied().ok_or_else(|| {
+            CertificateCaptureError::CaptureInvariant {
+                detail: format!("TailDrop upstream_tx references unknown link {:?}", tx.link),
+            }
+        })?;
+        if link.source != tx.arrival_key.origin_node {
+            return Err(CertificateCaptureError::CaptureInvariant {
+                detail: format!(
+                    "TailDrop upstream_tx link {:?} source {:?} != arrival origin {:?}",
+                    tx.link, link.source, tx.arrival_key.origin_node
+                ),
+            });
+        }
+        if tx.departure_time_ns.checked_add(link.propagation_ns)
+            != Some(tx.arrival_key.time_ns)
+        {
+            return Err(CertificateCaptureError::CaptureInvariant {
+                detail: format!(
+                    "TailDrop upstream_tx departure {} + prop {} != arrival {}",
+                    tx.departure_time_ns, link.propagation_ns, tx.arrival_key.time_ns
+                ),
+            });
+        }
+        if !departures.contains(&(tx.payload, tx.departure_time_ns)) {
+            return Err(CertificateCaptureError::CaptureInvariant {
+                detail: format!(
+                    "TailDrop upstream_tx for payload {:?} at {} ns missing in RunResult::departures",
+                    tx.payload, tx.departure_time_ns
+                ),
+            });
+        }
+        writeln!(
+            csv,
+            "{},{},{},{},upstream_tx,{},,,,,,{},,,,{},{},{},{},,,,,,,,{},{}",
+            tx.arrival_key.time_ns,
+            tx.arrival_key.phase,
+            tx.arrival_key.origin_node.0,
+            tx.arrival_key.origin_seq,
+            tx.target_node.0,
+            tx.link.0,
+            tx.payload.0,
+            tx.flow.0,
+            packet_kind_name(tx.packet_kind),
+            tx.size_bytes,
+            tx.departure_time_ns,
+            link.propagation_ns,
+        )
+        .expect("writing to String cannot fail");
     }
 
     let packet_map: BTreeMap<PayloadId, PacketDescriptor> = result
@@ -1104,7 +1182,7 @@ pub fn taildrop_transitions_csv(
                     })?;
                 writeln!(
                     csv,
-                    ",,,,final_waiting,{},{queue_id},,,,,,,,,{},{},{},{},,,,,",
+                    ",,,,final_waiting,{},{queue_id},,,,,,,,,{},{},{},{},,,,,,,,,",
                     node.0,
                     payload.0,
                     packet.flow.0,
@@ -1115,7 +1193,7 @@ pub fn taildrop_transitions_csv(
             }
             writeln!(
                 csv,
-                ",,,,queue_final,{},{queue_id},,,,,,,,,,,,,,,,{},{waiting_bytes}",
+                ",,,,queue_final,{},{queue_id},,,,,,,,,,,,,,,,{},{waiting_bytes},,,,",
                 node.0,
                 waiting_payloads.len(),
             )
@@ -1123,7 +1201,7 @@ pub fn taildrop_transitions_csv(
         }
         writeln!(
             csv,
-            ",,,,switch_final,{},,,,,,,,,,,,,,,{},{},,",
+            ",,,,switch_final,{},,,,,,,,,,,,,,,{},{},,,,,,",
             node.0, state.arrived_packets, state.dropped_packets
         )
         .expect("writing to String cannot fail");

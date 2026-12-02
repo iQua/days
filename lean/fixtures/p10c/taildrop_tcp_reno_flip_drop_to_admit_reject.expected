@@ -1,2 +1,2 @@
 exit=1
-REJECT: line 181: TailDrop disposition mismatch at queue (19, 0) for payload 83: observed admit, expected drop (packet capacity 10 exceeded)
+REJECT: line 185: TailDrop disposition mismatch at queue (19, 0) for payload 83: observed admit, expected drop (packet capacity 10 exceeded)

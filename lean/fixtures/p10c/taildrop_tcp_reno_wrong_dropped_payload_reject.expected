@@ -1,2 +1,2 @@
 exit=1
-REJECT: placeholder_h1
+REJECT: line 185: TailDrop arrival of payload 9999999 on link 12 has no upstream_tx witness
