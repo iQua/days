@@ -32,6 +32,20 @@ fn fixture_text(name: &str) -> String {
     fs::read_to_string(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
+#[test]
+fn deepseek_ledger_counts_routed_slots_and_excludes_shared_experts() {
+    for name in [DEEPSEEK, DEEPSEEK_16] {
+        let config: toml::Table = toml::from_str(&fixture_text(name)).unwrap();
+        let template = &config["workload"]["template"];
+        let distinct = template["distinct_parameters"].as_integer().unwrap();
+        let routed = template["routed_expert_parameters"].as_integer().unwrap();
+        assert_eq!(distinct - routed, 14_563_302_400, "{name}");
+        assert_eq!(routed, 735_647_367_168, "{name}");
+        // Align the ordinary-DP chunks without increasing the distinct parameter count.
+        assert_eq!(template["tp_replicas"]["other"].as_integer(), Some(6_656));
+    }
+}
+
 fn lower(path: &Path) -> SimulationImage {
     compile_config(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
