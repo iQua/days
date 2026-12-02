@@ -166,6 +166,15 @@ fn inference_lowering_allocations_scale_linearly_with_decode_steps() {
     );
 
     assert_eq!(large.flows.len() * 3, small.flows.len() * 17);
+    // 3 phases -> 17 phases (5.67x stages). Public compile must stay within 10x calls and bytes.
+    assert!(
+        large_calls <= small_calls * 10,
+        "allocation calls grew super-linearly: {small_calls} -> {large_calls}"
+    );
+    assert!(
+        large_bytes <= small_bytes * 10,
+        "allocated bytes grew super-linearly: {small_bytes} -> {large_bytes}"
+    );
     assert!(small.stage_streams.is_empty());
     assert!(large.stage_streams.is_empty());
 
