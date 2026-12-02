@@ -13,6 +13,7 @@ use super::{AttributeValue, ChakraError, Node, Trace};
 
 const DEPENDENCIES: &str = "UnsupportedChakraDependencies";
 const MISMATCH: &str = "ChakraCollectiveMismatch";
+const UNEQUAL_LOCAL_ALL_TO_ALL: &str = "UnsupportedChakraUnequalLocalAllToAll";
 
 struct Group {
     ranks: Vec<u64>,
@@ -613,31 +614,33 @@ fn lower_plans(
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let instances = sorted_instances(all.into_iter(), groups);
-                let mut fuse_shape = None;
                 if groups[&c.pg].local {
-                    let shape = local_shape(c, &groups[&c.pg])?;
+                    let first_group = &groups[&c.pg];
+                    let shape = local_shape(c, first_group)?;
                     if c.shape == CollectiveShape::AllToAll {
-                        let delay = local_delay(shape, locality, mtu)?;
-                        let mut uniform_delay = true;
-                        for &other in &instances {
-                            let other_shape = local_shape(other, &groups[&other.pg])?;
-                            if local_delay(other_shape, locality, mtu)? != delay {
-                                uniform_delay = false;
+                        let first_delay = local_delay(shape, locality, mtu)?;
+                        for other in instances {
+                            let other_group = &groups[&other.pg];
+                            let other_shape = local_shape(other, other_group)?;
+                            let other_delay = local_delay(other_shape, locality, mtu)?;
+                            if other_delay != first_delay {
+                                return Err(ChakraError::new(
+                                    UNEQUAL_LOCAL_ALL_TO_ALL,
+                                    format!(
+                                        "server-local all-to-all communicators have unequal fused delays ({} ranks: {first_delay} ns vs {} ranks: {other_delay} ns)",
+                                        first_group.ranks.len(),
+                                        other_group.ranks.len(),
+                                    ),
+                                ));
                             }
                         }
-                        if uniform_delay {
-                            fuse_shape = Some(shape);
-                        }
                     } else {
-                        for &other in &instances {
+                        for other in instances {
                             if local_shape(other, &groups[&other.pg])? != shape {
                                 return Err(divergent());
                             }
                         }
-                        fuse_shape = Some(shape);
                     }
-                }
-                if let Some(shape) = fuse_shape {
                     pending.add_local(local.len());
                     local.push(shape);
                 } else {

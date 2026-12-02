@@ -148,5 +148,8 @@ AllReduce, AllGather, ReduceScatter, and AllToAll. Unsupported nodes and DAG
 shapes fail with named errors.
 
 Days replays a positive compute duration in microseconds and uses 1 ns for a
-zero-duration compute node. Server-local collectives use the AICB delay rule.
-Across servers, ring collectives use one ring in ascending rank order.
+zero-duration compute node. Server-local collectives use the AICB delay rule. A
+server-local all-to-all segment whose communicators would have unequal fused
+delays is refused with `UnsupportedChakraUnequalLocalAllToAll` (such inputs were
+accepted at `598e66ab` with one-message, concurrency-1 timing). Across servers,
+ring collectives use one ring in ascending rank order.
