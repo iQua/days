@@ -1,0 +1,958 @@
+//! P19 PP1 overlap schedule: config selection, refusals, causality, partial order,
+//! byte/operation ledgers, fork independence, positive-time overlap, width bounds,
+//! step-time comparison (prediction written before measurement), and target-model coverage.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+
+use days::scenario::{CompileError, compile_config, compile_config_validated};
+use days::topos::route::RouteWorkers;
+use days_executor::{
+    Backend, CollectiveAlgorithm, CpuConfig, GeneratorStatus, MechanismTransitionRecord,
+    ObservationMode, SimulationImage, StageOperation, StageRole, run_cpu_with_observations,
+    run_scalar_with_observations,
+};
+
+fn compile_text(text: &str) -> Result<SimulationImage, CompileError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overlap.toml");
+    fs::write(&path, text).unwrap();
+    compile_config(path)
+}
+
+fn compile_text_validated(text: &str, backend: Backend) -> SimulationImage {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overlap.toml");
+    fs::write(&path, text).unwrap();
+    compile_config_validated(path, RouteWorkers::serial(), backend)
+        .unwrap_or_else(|err| panic!("validation failed on {backend:?}: {err}"))
+        .0
+        .into_image()
+}
+
+fn with_schedule(text: &str, schedule: Option<&str>) -> String {
+    match schedule {
+        Some(value) => text.replacen(
+            "[workload.template]\n",
+            &format!("[workload.template]\nschedule = \"{value}\"\n"),
+            1,
+        ),
+        None => text.to_owned(),
+    }
+}
+
+fn repo_fixture(rel: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+    fs::read_to_string(path).unwrap()
+}
+
+/// The approved small PP1 RoCE step-time fixture (p19-overlap.md acceptance item 3):
+/// 8 ranks on 4 servers (2 GPUs/server), TP2/EP2/DP4 (expert_dp = 2), GA2,
+/// 1 dense layer followed by 2 MoE layers, uniform routing, small integral parameter
+/// buckets, fixed 20,000 ns per ordinary model record.
+///
+/// Prediction (written before measurement):
+/// `schedule = "overlap"` achieves a strictly shorter simulated step time than
+/// `schedule = "serial"` because the second forward supplies independent compute during
+/// EP transfers in the paired `(B0, F1)` window and the final dense + embedding backward
+/// hides early `expert_grad_rs` on Stream 2.
+fn step_time_fixture(schedule: Option<&str>) -> String {
+    let schedule_line = schedule
+        .map(|s| format!("schedule = \"{s}\"\n"))
+        .unwrap_or_default();
+    format!(
+        r#"seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+ecn_by_rate = [
+    {{ rate_bps = 100000000000, kmin_bytes = 400_000, kmax_bytes = 1_600_000, pmax = 0.2 }},
+    {{ rate_bps = 400000000000, kmin_bytes = 800_000, kmax_bytes = 3_200_000, pmax = 0.2 }},
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    {{ tier = "asw", xoff = [0, 0, 0, 4168818, 0, 0, 0, 0], xon = [0, 0, 0, 4165746, 0, 0, 0, 0] }},
+    {{ tier = "psw", xoff = [0, 0, 0, 4154756, 0, 0, 0, 0], xon = [0, 0, 0, 4151684, 0, 0, 0, 0] }},
+]
+headroom_by_rate = [
+    {{ rate_bps = 100000000000, bytes = 30574 }},
+    {{ rate_bps = 400000000000, bytes = 75000 }},
+]
+
+[workload.template]
+kind = "moe_training"
+{schedule_line}layers = [
+  {{ first = 0, count = 1, kind = "dense" }},
+  {{ first = 1, count = 2, kind = "moe" }},
+]
+distinct_parameters = 2_097_152
+routed_expert_parameters = 1_048_576
+tp_replicas = {{ sum = 4096, average = 0, other = 0 }}
+hidden = 1024
+vocab = 1024
+experts = 4
+top_k = 2
+sequence_length = 128
+micro_batch = 1
+global_batch = 8
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+compute_ns = 20_000
+optimizer = {{ profile = "megatron_distributed_optimizer", model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }}
+loss = {{ cross_entropy = "unfused", per_token_normalization = false }}
+parallelism = {{ tp = 2, ep = 2, pp = 1, dp = 4 }}
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 9000, high = 9000 }}
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 100.0
+pacing_interval_ns = 720
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+window_bytes = 72500
+variable_window = true
+"#
+    )
+}
+
+fn all_stages_finished(result: &days_executor::RunResult) -> bool {
+    result.host_states.iter().all(|host| {
+        host.generators_with_stages().all(|(generator, stage)| {
+            stage.is_none() || generator.next_emission.status == GeneratorStatus::Finished
+        })
+    })
+}
+
+/// Exact step completion time measured from time 0 through the last event completing all
+/// stages and draining pending work, verified with Scalar's exclusive horizon just before
+/// and just after that timestamp.
+fn exact_step_time_ns(image: &SimulationImage) -> (u64, days_executor::RunResult) {
+    let full = run_scalar_with_observations(image, None, ObservationMode::Full)
+        .expect("Scalar full run succeeds");
+    assert!(full.pending_events.is_empty(), "pending events remain");
+    assert!(all_stages_finished(&full), "unfinished stages remain");
+    assert_eq!(full.summary.dropped_packets, 0, "unexpected packet drops");
+
+    let mut last_event_ns = 0_u64;
+    for dep in &full.departures {
+        last_event_ns = last_event_ns.max(dep.time_ns);
+    }
+    for arr in &full.arrivals {
+        last_event_ns = last_event_ns.max(arr.time_ns);
+    }
+    if let Some(diag) = &full.diagnostics {
+        for rec in &diag.mechanism_transitions {
+            last_event_ns = last_event_ns.max(rec.key().time_ns);
+        }
+    }
+    assert!(last_event_ns > 0, "expected positive step completion time");
+
+    // Exclusive horizon at `last_event_ns` stops strictly before the final event.
+    let before = run_scalar_with_observations(image, Some(last_event_ns), ObservationMode::Summary)
+        .expect("Scalar before-horizon run");
+    assert!(
+        !all_stages_finished(&before) || !before.pending_events.is_empty(),
+        "step already complete strictly before {last_event_ns} ns"
+    );
+
+    // Exclusive horizon at `last_event_ns + 1` includes the final event.
+    let after =
+        run_scalar_with_observations(image, Some(last_event_ns + 1), ObservationMode::Summary)
+            .expect("Scalar after-horizon run");
+    assert!(
+        all_stages_finished(&after) && after.pending_events.is_empty(),
+        "step not complete through {last_event_ns} ns"
+    );
+
+    (last_event_ns, full)
+}
+
+fn total_payload_bytes(image: &SimulationImage) -> u64 {
+    image
+        .host_states
+        .iter()
+        .flat_map(|h| h.stages.iter().flatten())
+        .filter_map(|stage| match stage.role {
+            StageRole::Collective(id) => Some(id.chunk_bytes),
+            StageRole::Compute(_) => None,
+        })
+        .sum()
+}
+
+fn total_compute_ns_per_host(image: &SimulationImage) -> Vec<u64> {
+    image
+        .host_states
+        .iter()
+        .map(|h| {
+            h.stages
+                .iter()
+                .flatten()
+                .filter_map(|stage| match stage.role {
+                    StageRole::Compute(c) => Some(c.duration_ns),
+                    StageRole::Collective(_) => None,
+                })
+                .sum()
+        })
+        .collect()
+}
+
+fn stream_of_op(image: &SimulationImage, op: StageOperation) -> u32 {
+    image
+        .stage_streams
+        .binary_search_by_key(&op, |entry| entry.operation)
+        .map_or(0, |idx| image.stage_streams[idx].stream)
+}
+
+#[test]
+fn explicit_serial_matches_omission_and_invalid_schedules_are_refused() {
+    let omitted = compile_text(&step_time_fixture(None)).expect("omitted schedule");
+    let explicit = compile_text(&step_time_fixture(Some("serial"))).expect("explicit serial");
+    assert!(omitted == explicit, "explicit serial changed the image");
+
+    let unknown = compile_text(&step_time_fixture(Some("dualpipe")))
+        .map(drop)
+        .expect_err("unknown schedule must be refused")
+        .to_string();
+    assert!(
+        unknown.contains("dualpipe") && unknown.contains("serial") && unknown.contains("overlap"),
+        "{unknown}"
+    );
+
+    // PP > 1 with overlap stays a configuration error with a named refusal (ruling 1).
+    let pp2_overlap = step_time_fixture(Some("overlap"))
+        .replace("gpus = 8\n", "gpus = 16\n")
+        .replace("pp = 1", "pp = 2");
+    let err = compile_text(&pp2_overlap)
+        .map(drop)
+        .expect_err("overlap with PP > 1 must be refused")
+        .to_string();
+    assert!(
+        err.contains("UnsupportedOverlapPipelineParallelism")
+            && err.contains("pp")
+            && err.contains("overlap"),
+        "{err}"
+    );
+
+    // Serial with PP > 1 keeps its existing refusal.
+    let pp2_serial = step_time_fixture(Some("serial")).replace("pp = 1", "pp = 2");
+    let err_serial = compile_text(&pp2_serial)
+        .map(drop)
+        .expect_err("serial with PP > 1 must be refused")
+        .to_string();
+    assert!(err_serial.contains("parallelism.pp"), "{err_serial}");
+}
+
+#[test]
+fn overlap_step_time_is_strictly_shorter_than_serial_and_witnesses_intersections() {
+    let serial_img = compile_text_validated(&step_time_fixture(Some("serial")), Backend::Scalar);
+    let overlap_img = compile_text_validated(&step_time_fixture(Some("overlap")), Backend::Scalar);
+
+    // Exact byte and compute conservation across the whole step.
+    assert_eq!(
+        total_payload_bytes(&overlap_img),
+        total_payload_bytes(&serial_img),
+        "overlap changed total wire payload bytes"
+    );
+    assert_eq!(
+        total_compute_ns_per_host(&overlap_img),
+        total_compute_ns_per_host(&serial_img),
+        "overlap changed per-host total compute duration"
+    );
+
+    // Overlap must use Streams 1 (model comms) and 2 (DP/optimizer comms).
+    let streams: BTreeSet<u32> = overlap_img.stage_streams.iter().map(|s| s.stream).collect();
+    assert_eq!(streams, BTreeSet::from([1, 2]), "expected streams 1 and 2");
+
+    let (serial_ns, _serial_full) = exact_step_time_ns(&serial_img);
+    let (overlap_ns, overlap_full) = exact_step_time_ns(&overlap_img);
+
+    println!(
+        "record=step_time serial_ns={serial_ns} overlap_ns={overlap_ns} diff_ns={} ratio={:.6} payload_bytes={}",
+        serial_ns.saturating_sub(overlap_ns),
+        overlap_ns as f64 / serial_ns as f64,
+        total_payload_bytes(&overlap_img),
+    );
+    assert!(
+        overlap_ns < serial_ns,
+        "predicted strictly shorter overlap step time, got overlap={overlap_ns} ns vs serial={serial_ns} ns"
+    );
+
+    // Extract active intervals [start, end] per stage on host 0 and witness positive-time
+    // intersections for both (a) Stream-0 compute with Stream-1 MoE communication and
+    // (b) Stream-0 backward compute with Stream-2 early expert_grad_rs.
+    let host0_stages: BTreeMap<days_executor::FlowId, (StageRole, u32, bool)> = overlap_img
+        .host_states[0]
+        .generators_with_stages()
+        .filter_map(|(gen, st)| {
+            let stage = st?;
+            let op = match stage.role {
+                StageRole::Collective(id) => StageOperation::Collective(id.collective_id),
+                StageRole::Compute(c) => StageOperation::Compute(c.compute_id),
+            };
+            Some((
+                gen.flow,
+                (stage.role, stream_of_op(&overlap_img, op), stage.activated),
+            ))
+        })
+        .collect();
+
+    let mut starts: BTreeMap<days_executor::FlowId, u64> = BTreeMap::new();
+    let mut ends: BTreeMap<days_executor::FlowId, u64> = BTreeMap::new();
+    for (&flow, &(role, _, initially_active)) in &host0_stages {
+        if initially_active {
+            starts.insert(flow, 0);
+            if let StageRole::Compute(c) = role {
+                ends.insert(flow, c.duration_ns);
+            }
+        }
+    }
+    let diag = overlap_full
+        .diagnostics
+        .as_ref()
+        .expect("Full mode retains diagnostics");
+    for rec in &diag.mechanism_transitions {
+        if let MechanismTransitionRecord::Collective(c) = rec {
+            if c.activated && host0_stages.contains_key(&c.flow) {
+                starts.entry(c.flow).or_insert(c.key.time_ns);
+                if c.algorithm.is_none() && c.duration_ns > 0 {
+                    ends.insert(c.flow, c.key.time_ns + c.duration_ns);
+                }
+            }
+            if host0_stages.contains_key(&c.cause_flow) && c.cause_delay_ns > 0 {
+                let entry = ends.entry(c.cause_flow).or_insert(0);
+                *entry = (*entry).max(c.key.time_ns);
+            }
+        }
+    }
+    let payload_flow: BTreeMap<_, _> = overlap_full
+        .observed_packets
+        .iter()
+        .map(|pkt| (pkt.id, pkt.flow))
+        .collect();
+    for dep in &overlap_full.departures {
+        if let Some(&flow) = payload_flow.get(&dep.payload) {
+            if host0_stages.contains_key(&flow) {
+                let entry = ends.entry(flow).or_insert(0);
+                *entry = (*entry).max(dep.time_ns);
+            }
+        }
+    }
+    for arr in &overlap_full.arrivals {
+        if let Some(&flow) = payload_flow.get(&arr.payload) {
+            if host0_stages.contains_key(&flow) {
+                let entry = ends.entry(flow).or_insert(0);
+                *entry = (*entry).max(arr.time_ns);
+            }
+        }
+    }
+
+    let mut s0_intervals = Vec::new();
+    let mut s1_intervals = Vec::new();
+    let mut s2_rs_intervals = Vec::new();
+    for (&flow, &(role, stream, _)) in &host0_stages {
+        let (Some(&s), Some(&e)) = (starts.get(&flow), ends.get(&flow)) else {
+            continue;
+        };
+        if e <= s {
+            continue;
+        }
+        match (stream, role) {
+            (0, StageRole::Compute(_)) => s0_intervals.push((s, e, flow)),
+            (1, StageRole::Collective(_)) => s1_intervals.push((s, e, flow)),
+            (2, StageRole::Collective(id))
+                if id.algorithm == CollectiveAlgorithm::ReduceScatter && id.group_size == 2 =>
+            {
+                s2_rs_intervals.push((s, e, flow));
+            }
+            _ => {}
+        }
+    }
+
+    let s0_s1_overlap = s0_intervals
+        .iter()
+        .flat_map(|&(a0, a1, fa)| {
+            s1_intervals.iter().filter_map(move |&(b0, b1, fb)| {
+                let lo = a0.max(b0);
+                let hi = a1.min(b1);
+                (hi > lo).then_some((lo, hi, hi - lo, fa, fb))
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !s0_s1_overlap.is_empty(),
+        "expected positive-time intersection between Stream-0 compute and Stream-1 MoE comm"
+    );
+
+    let s0_s2_overlap = s0_intervals
+        .iter()
+        .flat_map(|&(a0, a1, fa)| {
+            s2_rs_intervals.iter().filter_map(move |&(b0, b1, fb)| {
+                let lo = a0.max(b0);
+                let hi = a1.min(b1);
+                (hi > lo).then_some((lo, hi, hi - lo, fa, fb))
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !s0_s2_overlap.is_empty(),
+        "expected positive-time intersection between Stream-0 backward compute and Stream-2 early expert_grad_rs"
+    );
+    println!(
+        "record=overlap_witnesses s0_s1_pairs={} s0_s1_max_ns={} s0_s2_pairs={} s0_s2_max_ns={}",
+        s0_s1_overlap.len(),
+        s0_s1_overlap.iter().map(|x| x.2).max().unwrap_or(0),
+        s0_s2_overlap.len(),
+        s0_s2_overlap.iter().map(|x| x.2).max().unwrap_or(0),
+    );
+}
+
+#[test]
+fn overlap_edge_matrix_validates_drains_and_matches_cpu_workers() {
+    // 1. GA1, GA2, GA3
+    // 2. Repeated weights (Inkling-style loop)
+    // 3. Seeded EP imbalanced + sparse zero-send group (seed 32)
+    // 4. EP1 (merged DP buckets)
+    // 5. Singleton expert DP (dp == ep) and non-singleton expert DP (dp > ep)
+    // 6. Zero compute inputs (constant 0 and ByKind zeros) + positive ByKind
+    // 7. Single-server all-local (uniform and seeded)
+    let base = step_time_fixture(Some("overlap"));
+    let cases: Vec<(&str, String, bool)> = vec![
+        ("ga1", base.replace("global_batch = 8", "global_batch = 4"), true),
+        ("ga2", base.clone(), true),
+        ("ga3", base.replace("global_batch = 8", "global_batch = 12"), true),
+        (
+            "repeated_weights_ga2",
+            base.replace(
+                "{ first = 1, count = 2, kind = \"moe\" },",
+                "{ first = 1, count = 2, kind = \"moe\", repeat = 2 },",
+            ),
+            true,
+        ),
+        (
+            "seeded_imbalanced_ga2",
+            base.replace(
+                "compute_ns = 20_000",
+                "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 7, zipf = 1 }",
+            ),
+            true,
+        ),
+        (
+            "seeded_sparse_local_group",
+            with_schedule(
+                include_str!("fixtures/template/seeded-local-group.toml"),
+                Some("overlap"),
+            )
+            .replace("distinct_parameters = 26_070_385_152", "distinct_parameters = 2_097_152")
+            .replace("routed_expert_parameters = 24_461_180_928", "routed_expert_parameters = 1_048_576")
+            .replace("tp_replicas = { sum = 7_214_592, average = 0, other = 0 }", "tp_replicas = { sum = 4096, average = 0, other = 0 }")
+            .replace("vocab = 201024", "vocab = 1024")
+            .replace("global_batch = 4", "global_batch = 8"),
+            true,
+        ),
+        (
+            "ep1_merged_dp_ga2",
+            base.replace("parallelism = { tp = 2, ep = 2, pp = 1, dp = 4 }", "parallelism = { tp = 2, ep = 1, pp = 1, dp = 4 }")
+                .replace("routed_expert_parameters = 1_048_576", "routed_expert_parameters = 524_288"),
+            true,
+        ),
+        (
+            "singleton_expert_dp_ga2",
+            base.replace("gpus = 8\n", "gpus = 4\n")
+                .replace("global_batch = 8", "global_batch = 4")
+                .replace("parallelism = { tp = 2, ep = 2, pp = 1, dp = 4 }", "parallelism = { tp = 2, ep = 2, pp = 1, dp = 2 }"),
+            true,
+        ),
+        (
+            "zero_compute_constant",
+            base.replace("compute_ns = 20_000", "compute_ns = 0"),
+            true,
+        ),
+        (
+            "zero_compute_by_kind",
+            base.replace(
+                "compute_ns = 20_000",
+                "compute_ns = { dense = { fwd = 0, ig = 0, wg = 0 }, moe = { fwd = 0, ig = 0, wg = 0 } }",
+            ),
+            true,
+        ),
+        (
+            "positive_compute_by_kind",
+            base.replace(
+                "compute_ns = 20_000",
+                "compute_ns = { dense = { fwd = 40_000, ig = 30_000, wg = 50_000 }, moe = { fwd = 25_000, ig = 20_000, wg = 35_000 } }",
+            ),
+            true,
+        ),
+        (
+            "single_server_uniform_local",
+            base.replace("gpus = 8\n", "gpus = 4\n")
+                .replace("gpus_per_server = 2", "gpus_per_server = 4")
+                .replace("global_batch = 8", "global_batch = 4")
+                .replace("parallelism = { tp = 2, ep = 2, pp = 1, dp = 4 }", "parallelism = { tp = 2, ep = 2, pp = 1, dp = 2 }"),
+            true,
+        ),
+        (
+            "single_server_seeded_local",
+            base.replace("gpus = 8\n", "gpus = 4\n")
+                .replace("gpus_per_server = 2", "gpus_per_server = 4")
+                .replace("global_batch = 8", "global_batch = 4")
+                .replace("parallelism = { tp = 2, ep = 2, pp = 1, dp = 4 }", "parallelism = { tp = 2, ep = 2, pp = 1, dp = 2 }")
+                .replace(
+                    "compute_ns = 20_000",
+                    "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }",
+                ),
+            true,
+        ),
+        (
+            "pure_dense_ga2",
+            base.replace(
+                "layers = [\n  { first = 0, count = 1, kind = \"dense\" },\n  { first = 1, count = 2, kind = \"moe\" },\n]",
+                "layers = [\n  { first = 0, count = 2, kind = \"dense\" },\n]",
+            )
+            .replace("routed_expert_parameters = 1_048_576", "routed_expert_parameters = 0"),
+            true,
+        ),
+        (
+            "inkling_mini_ga1",
+            with_schedule(&repo_fixture("configs/p19/inkling-mini.toml"), Some("overlap")),
+            false,
+        ),
+    ];
+
+    for (name, text, run_cpu) in cases {
+        let serial_text = text.replace("schedule = \"overlap\"", "schedule = \"serial\"");
+        let serial_img = compile_text_validated(&serial_text, Backend::Scalar);
+        let overlap_img = compile_text_validated(&text, Backend::Scalar);
+
+        assert_eq!(
+            total_payload_bytes(&overlap_img),
+            total_payload_bytes(&serial_img),
+            "{name}: total payload bytes differ between serial and overlap"
+        );
+        assert_eq!(
+            total_compute_ns_per_host(&overlap_img),
+            total_compute_ns_per_host(&serial_img),
+            "{name}: total compute ns per host differ between serial and overlap"
+        );
+
+        if run_cpu {
+            let scalar = run_scalar_with_observations(&overlap_img, None, ObservationMode::Summary)
+                .unwrap_or_else(|e| panic!("{name}: Scalar failed: {e}"));
+            assert!(
+                all_stages_finished(&scalar) && scalar.pending_events.is_empty(),
+                "{name}: Scalar did not drain completely"
+            );
+            for workers in [1, 2, 4] {
+                let cpu = run_cpu_with_observations(
+                    &overlap_img,
+                    None,
+                    CpuConfig {
+                        workers,
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                )
+                .unwrap_or_else(|e| panic!("{name}: CPU({workers}) failed: {e}"));
+                assert_eq!(
+                    cpu.result, scalar,
+                    "{name}: CPU({workers}) diverged from Scalar complete state"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "test")]
+#[test]
+fn overlap_preserves_ledgers_and_satisfies_causal_partial_order_and_fork_independence() {
+    use days::scenario::workload::OperationKind;
+    use std::collections::VecDeque;
+
+    type LedgerKey = (
+        String,
+        &'static str,
+        Option<usize>,
+        Option<usize>,
+        &'static str,
+        Option<String>,
+        String,
+        Vec<u32>,
+        u64,
+        u64,
+        u64,
+        u32,
+    );
+
+    let ledger = |inspection: &days::workload::template::Inspection| -> BTreeMap<LedgerKey, usize> {
+        let mut counts = BTreeMap::new();
+        for r in &inspection.rows {
+            let key = (
+                r.label.clone(),
+                r.phase,
+                r.microbatch,
+                r.layer_id,
+                r.dtype,
+                r.reduction.clone(),
+                format!("{:?}", r.algorithm),
+                r.group.clone(),
+                r.raw_bytes,
+                r.effective_bytes,
+                r.message_bytes,
+                r.channels,
+            );
+            *counts.entry(key).or_default() += 1;
+        }
+        counts
+    };
+
+    let build_reachability = |ops: &[days::scenario::workload::Operation]| -> Vec<Vec<bool>> {
+        let n = ops.len();
+        // Forward adjacency: pred -> succ
+        let mut succs = vec![Vec::new(); n];
+        let mut indeg = vec![0_usize; n];
+        for (i, op) in ops.iter().enumerate() {
+            for &p in &op.after {
+                assert!(p < n, "op {i} references out-of-range predecessor {p}");
+                succs[p].push(i);
+                indeg[i] += 1;
+            }
+        }
+        let mut q = VecDeque::new();
+        for (i, &d) in indeg.iter().enumerate() {
+            if d == 0 {
+                q.push_back(i);
+            }
+        }
+        let mut topo = Vec::with_capacity(n);
+        while let Some(u) = q.pop_front() {
+            topo.push(u);
+            for &v in &succs[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        assert_eq!(topo.len(), n, "workload operation DAG has a cycle");
+
+        // reach[u][v] = true iff u reaches v (u <= v in partial order)
+        let mut reach = vec![vec![false; n]; n];
+        for &u in topo.iter().rev() {
+            reach[u][u] = true;
+            for &v in &succs[u] {
+                for w in 0..n {
+                    if reach[v][w] {
+                        reach[u][w] = true;
+                    }
+                }
+            }
+        }
+        reach
+    };
+
+    let base = step_time_fixture(Some("overlap"));
+    for (name, text) in [
+        ("ga1", base.replace("global_batch = 8", "global_batch = 4")),
+        ("ga2", base.clone()),
+        ("ga3", base.replace("global_batch = 8", "global_batch = 12")),
+        (
+            "repeated_ga2",
+            base.replace(
+                "{ first = 1, count = 2, kind = \"moe\" },",
+                "{ first = 1, count = 2, kind = \"moe\", repeat = 2 },",
+            ),
+        ),
+        (
+            "seeded_ga2",
+            base.replace(
+                "compute_ns = 20_000",
+                "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 7, zipf = 1 }",
+            ),
+        ),
+        (
+            "ep1_ga2",
+            base.replace("parallelism = { tp = 2, ep = 2, pp = 1, dp = 4 }", "parallelism = { tp = 2, ep = 1, pp = 1, dp = 4 }")
+                .replace("routed_expert_parameters = 1_048_576", "routed_expert_parameters = 524_288"),
+        ),
+        (
+            "zero_compute",
+            base.replace("compute_ns = 20_000", "compute_ns = 0"),
+        ),
+    ] {
+        let serial_text = text.replace("schedule = \"overlap\"", "schedule = \"serial\"");
+        let serial = days::workload::template::inspect(&serial_text).expect("serial inspect");
+        let overlap = days::workload::template::inspect(&text).expect("overlap inspect");
+
+        // 1. Exact multiset ledger equality per group, microbatch, visit and direction.
+        assert_eq!(
+            ledger(&overlap),
+            ledger(&serial),
+            "{name}: logical collective ledger differs"
+        );
+
+        // 2. Exact seeded matrix identity & transposes preserved.
+        let seeded_of = |w: &days::scenario::workload::Workload| {
+            let mut m = BTreeMap::new();
+            for op in &w.operations {
+                if let OperationKind::Collective(c) = &op.kind {
+                    if let Some(s) = c.seeded {
+                        *m.entry((s.matrix, s.group, s.transpose, s.bytes_per_copy))
+                            .or_insert(0_usize) += 1;
+                    }
+                }
+            }
+            m
+        };
+        assert_eq!(
+            seeded_of(&overlap.workload),
+            seeded_of(&serial.workload),
+            "{name}: seeded matrix multiset differs"
+        );
+
+        let ops = &overlap.workload.operations;
+        let groups = &overlap.workload.groups;
+        let reach = build_reachability(ops);
+
+        // 3. Per-rank stream direct chain invariant & direct compute gate invariant.
+        let world = groups.iter().flatten().copied().max().unwrap_or(0) as usize + 1;
+        for rank in 0..world {
+            let host = rank as u64;
+            let mut last_on_stream: [Option<usize>; 3] = [None; 3];
+            for (idx, op) in ops.iter().enumerate() {
+                if !groups[op.group].contains(&host) {
+                    continue;
+                }
+                let s = op.stream as usize;
+                assert!(s <= 2, "{name}: unexpected stream {s} on op {idx}");
+                if let Some(prev) = last_on_stream[s] {
+                    assert!(
+                        op.after.contains(&prev),
+                        "{name}: rank {rank} stream {s} op {idx} missing direct edge from previous stream-{s} op {prev} (after={:?})",
+                        op.after
+                    );
+                }
+                if matches!(op.kind, OperationKind::Collective(_)) {
+                    assert!(
+                        op.after.iter().any(|&p| {
+                            matches!(ops[p].kind, OperationKind::Compute { .. })
+                                && groups[ops[p].group].contains(&host)
+                        }),
+                        "{name}: rank {rank} collective op {idx} lacks direct compute gate"
+                    );
+                } else if let OperationKind::Compute { duration_ns } = op.kind {
+                    assert!(duration_ns > 0, "{name}: compute op {idx} has zero duration");
+                }
+                last_on_stream[s] = Some(idx);
+            }
+        }
+
+        // 4. For GA >= 2 with EP > 1, pin fork independence on Stream 1 AND early expert_grad_rs on Stream 2.
+        if matches!(name, "ga2" | "ga3" | "repeated_ga2" | "seeded_ga2" | "zero_compute") {
+            let mut s1_fork_independent = 0_usize;
+            let mut s2_rs_fork_independent = 0_usize;
+            for (idx, op) in ops.iter().enumerate() {
+                if !matches!(op.kind, OperationKind::Collective(_)) {
+                    continue;
+                }
+                // Find the next Stream-0 compute op sharing host 0 after `idx` in issue order.
+                if !groups[op.group].contains(&0) {
+                    continue;
+                }
+                if let Some(next_comp) = ((idx + 1)..ops.len()).find(|&j| {
+                    ops[j].stream == 0
+                        && matches!(ops[j].kind, OperationKind::Compute { .. })
+                        && groups[ops[j].group].contains(&0)
+                }) {
+                    if !reach[idx][next_comp] {
+                        if op.stream == 1 {
+                            s1_fork_independent += 1;
+                        } else if op.stream == 2 {
+                            s2_rs_fork_independent += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                s1_fork_independent > 0,
+                "{name}: no fork-independent Stream-1 model comm before next compute"
+            );
+            assert!(
+                s2_rs_fork_independent > 0,
+                "{name}: early expert_grad_rs on Stream 2 is not fork-independent from remaining backward compute"
+            );
+        }
+
+        // 5. Required join: every Stream-1 and Stream-2 op before the final optimizer collective
+        // must precede the last operation in the workload at every shared host.
+        let last_world_or_dp: Vec<usize> = (0..world)
+            .filter_map(|r| {
+                let host = r as u64;
+                (0..ops.len())
+                    .rev()
+                    .find(|&i| groups[ops[i].group].contains(&host))
+            })
+            .collect();
+        for (idx, op) in ops.iter().enumerate() {
+            for &host in &groups[op.group] {
+                let terminal = last_world_or_dp[host as usize];
+                assert!(
+                    reach[idx][terminal],
+                    "{name}: op {idx} on host {host} does not join before terminal op {terminal}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "test")]
+#[test]
+fn overlap_stock_device_width_bounds_observed_active_stage_peaks() {
+    let base = step_time_fixture(Some("overlap"));
+    let cases = [
+        ("uniform_ga2", base.clone()),
+        (
+            "seeded_ga2",
+            base.replace(
+                "compute_ns = 20_000",
+                "compute_ns = 20_000\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 7, zipf = 1 }",
+            ),
+        ),
+    ];
+    for (label, text) in cases {
+        let image = compile_text_validated(&text, Backend::Scalar);
+        let widths = days_executor::stage_widths_for_testing(&image);
+        assert_eq!(widths.len(), image.host_states.len());
+
+        let full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        assert!(all_stages_finished(&full) && full.pending_events.is_empty());
+
+        let mut times: Vec<u64> = full
+            .departures
+            .iter()
+            .map(|d| d.time_ns)
+            .chain(
+                full.diagnostics
+                    .as_ref()
+                    .unwrap()
+                    .mechanism_transitions
+                    .iter()
+                    .map(|r| r.key().time_ns),
+            )
+            .collect();
+        times.sort_unstable();
+        times.dedup();
+
+        // Sample up to 200 evenly spaced transition timestamps plus endpoints to keep test crisp,
+        // or all timestamps when small.
+        let step = (times.len() / 200).max(1);
+        let mut peaks = vec![0_usize; widths.len()];
+        for (idx, &time) in times.iter().enumerate() {
+            if idx % step != 0 && idx + 1 != times.len() {
+                continue;
+            }
+            let state =
+                run_scalar_with_observations(&image, Some(time), ObservationMode::Summary).unwrap();
+            for (host_idx, host) in state.host_states.iter().enumerate() {
+                let active = host
+                    .generators_with_stages()
+                    .filter(|(g, s)| {
+                        s.is_some_and(|st| st.activated)
+                            && g.next_emission.status != GeneratorStatus::Finished
+                    })
+                    .count();
+                peaks[host_idx] = peaks[host_idx].max(active);
+                assert!(
+                    active <= widths[host_idx],
+                    "{label} host {host_idx} at {time} ns: active {active} > width {}",
+                    widths[host_idx]
+                );
+            }
+        }
+        println!("record=overlap_width label={label} widths={widths:?} peaks={peaks:?}");
+    }
+}
+
+#[test]
+fn overlap_validates_deepseek_like_design_example() {
+    // Small DeepSeek-like GA1 layout (dense prefix + MoE body, uniform routing).
+    let text = step_time_fixture(Some("overlap"))
+        .replace(
+            "layers = [\n  { first = 0, count = 1, kind = \"dense\" },\n  { first = 1, count = 2, kind = \"moe\" },\n]",
+            "layers = [\n  { first = 0, count = 3, kind = \"dense\" },\n  { first = 3, count = 4, kind = \"moe\" },\n]",
+        )
+        .replace("global_batch = 8", "global_batch = 4")
+        .replace("compute_ns = 20_000", "compute_ns = 1");
+    let img = compile_text_validated(&text, Backend::Scalar);
+    let scalar = run_scalar_with_observations(&img, None, ObservationMode::Summary).unwrap();
+    assert!(all_stages_finished(&scalar) && scalar.pending_events.is_empty());
+}
+
+#[test]
+#[ignore = "opt-in datacenter scale gate: Qwen-like 1,024-rank overlap lowering and validation"]
+fn overlap_validates_qwen_1024_datacenter_config() {
+    let text = with_schedule(&repo_fixture("configs/p19/qwen3.toml"), Some("overlap"));
+    let img = compile_text_validated(&text, Backend::Scalar);
+    let streams: BTreeSet<u32> = img.stage_streams.iter().map(|s| s.stream).collect();
+    assert_eq!(streams, BTreeSet::from([1, 2]));
+    println!(
+        "record=qwen_overlap flows={} stage_streams={}",
+        img.flows.len(),
+        img.stage_streams.len()
+    );
+}
+
+#[test]
+#[ignore = "opt-in datacenter scale gate: Inkling 1,024-rank overlap lowering and validation"]
+fn overlap_validates_inkling_1024_datacenter_config() {
+    let text = with_schedule(
+        &repo_fixture("configs/p19/inkling-datacenter.toml"),
+        Some("overlap"),
+    );
+    let img = compile_text_validated(&text, Backend::Scalar);
+    let streams: BTreeSet<u32> = img.stage_streams.iter().map(|s| s.stream).collect();
+    assert_eq!(streams, BTreeSet::from([1, 2]));
+    println!(
+        "record=inkling_overlap flows={} stage_streams={}",
+        img.flows.len(),
+        img.stage_streams.len()
+    );
+}
