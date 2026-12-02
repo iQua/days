@@ -10,9 +10,11 @@ use std::fmt::{self, Write};
 
 use crate::scalar::run_scalar_events;
 use crate::{
-    ArrivalDisposition, DropMarkPolicy, Event, EventKey, EventKind, ExecutionError, FlowId, LinkId,
-    NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind, PayloadId, RunResult,
-    SimulationImage,
+    ArrivalDisposition, DcqcnController, DropMarkPolicy, DrrSchedulerState, Event, EventKey,
+    EventKind, ExecutionError, FlowGeneratorKind, FlowId, GeneratorFeedbackState, GeneratorStatus,
+    GeneratorTermination, LinkId, NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind,
+    PayloadId, RunResult, SchedulerKind, SimulationImage, StageRole, WfqSchedulerState,
+    WrrSchedulerState,
 };
 
 /// Which opt-in certificate planes to record during a Scalar capture run.
@@ -222,9 +224,77 @@ pub struct ScalarCertificateCapture {
     pub total_departures: usize,
 }
 
-/// Verifies that `image` starts from zero with no checkpointed queues, counters, pauses, or
-/// in-flight/service events.
+/// Verifies that `image` starts from zero with no checkpointed queues, counters, pauses,
+/// progressed generators/stages/receivers/schedulers, or consumed/in-flight events.
 pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), CertificateCaptureError> {
+    let mut initial_seqs_by_node: BTreeMap<NodeId, Vec<u64>> = BTreeMap::new();
+    for event in &image.initial_events {
+        if !matches!(
+            event.kind,
+            EventKind::PacketArrival | EventKind::PacingTimer
+        ) {
+            return Err(CertificateCaptureError::ResumedImageUnsupported {
+                reason: "initial_events contains in-flight or service event",
+            });
+        }
+        if event.target != event.key.origin_node {
+            return Err(CertificateCaptureError::ResumedImageUnsupported {
+                reason: "initial_events contains cross-node event",
+            });
+        }
+        initial_seqs_by_node
+            .entry(event.key.origin_node)
+            .or_default()
+            .push(event.key.origin_seq);
+    }
+
+    for packet in &image.initial_packets {
+        if packet.kind.is_feedback() {
+            return Err(CertificateCaptureError::ResumedImageUnsupported {
+                reason: "initial_packets contains feedback or control packet",
+            });
+        }
+    }
+
+    for node in &image.nodes {
+        let mut seqs = initial_seqs_by_node.remove(&node.id).unwrap_or_default();
+        seqs.sort_unstable();
+        match node.kind {
+            NodeKind::Host => {
+                let host = &image.host_states[node.state_slot as usize];
+                if host.next_origin_seq != seqs.len() as u64
+                    || seqs
+                        .iter()
+                        .enumerate()
+                        .any(|(expected, &actual)| actual != expected as u64)
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host next_origin_seq disagrees with contiguous initial_events",
+                    });
+                }
+            }
+            NodeKind::Switch => {
+                let switch = &image.switch_states[node.state_slot as usize];
+                if switch.next_origin_seq != 0 || !seqs.is_empty() {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "switch has nonzero next_origin_seq or initial_events",
+                    });
+                }
+            }
+        }
+    }
+    if !initial_seqs_by_node.is_empty() {
+        return Err(CertificateCaptureError::ResumedImageUnsupported {
+            reason: "initial_events references unknown origin node",
+        });
+    }
+
+    let zero_feedback = GeneratorFeedbackState {
+        arrivals: 0,
+        outstanding_bytes: 0,
+        unacknowledged_bytes: 0,
+    };
+
     for host in &image.host_states {
         if !host.queue.is_empty() {
             return Err(CertificateCaptureError::ResumedImageUnsupported {
@@ -255,13 +325,181 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                 });
             }
         }
-        if host.stages.iter().flatten().any(|stage| {
-            stage.dependencies.inbound_bytes_received != 0
-                || stage.dependencies.local_completed != 0
-        }) {
+        for (generator, stage) in host.generators_with_stages() {
+            if generator.packets_emitted != 0 || generator.bytes_emitted != 0 {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "host generator already emitted packets or bytes",
+                });
+            }
+            if generator.feedback != zero_feedback {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "host generator feedback state is non-zero",
+                });
+            }
+            if let Some(stage) = stage {
+                if stage.dependencies.inbound_bytes_received != 0
+                    || stage.dependencies.local_completed != 0
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host stage dependencies already have progress",
+                    });
+                }
+                let is_gated = stage.dependencies.inbound.count() != 0
+                    || stage.dependencies.local.count() != 0;
+                if is_gated && stage.activated {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "gated host stage is already activated",
+                    });
+                }
+                if matches!(stage.role, StageRole::Compute(_))
+                    && generator.next_emission.status == GeneratorStatus::Finished
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host compute stage is already finished",
+                    });
+                }
+            }
+            match generator.kind {
+                FlowGeneratorKind::Constant(c) => {
+                    if generator.next_emission.status == GeneratorStatus::Finished
+                        && (stage.is_some() || c.termination != GeneratorTermination::Bytes(0))
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "constant generator is already finished",
+                        });
+                    }
+                    if stage.is_none()
+                        && generator.next_emission.status == GeneratorStatus::Scheduled
+                        && generator.next_emission.departure_time_ns != c.first_departure_ns
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "constant generator next departure progressed past initial time",
+                        });
+                    }
+                }
+                FlowGeneratorKind::Tcp(tcp) => {
+                    if tcp.next_sequence != 0
+                        || tcp.highest_ack != 0
+                        || tcp.bytes_in_flight != 0
+                        || tcp.duplicate_acks != 0
+                        || tcp.recovery_high_sequence != 0
+                        || tcp.timer_generation != 0
+                        || tcp.active_timer.is_some()
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "TCP generator state is not pristine",
+                        });
+                    }
+                    if tcp.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "TCP generator is already finished",
+                        });
+                    }
+                }
+                FlowGeneratorKind::Rate(rate) => {
+                    if rate.credit_quanta != 0 {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "rate generator pacer credit is nonzero",
+                        });
+                    }
+                    if generator.next_emission.status == GeneratorStatus::Scheduled
+                        && generator.next_emission.departure_time_ns != rate.first_pacing_time_ns
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "rate generator pacer progressed past first tick",
+                        });
+                    }
+                    if rate.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "rate generator is already finished",
+                        });
+                    }
+                }
+                FlowGeneratorKind::Dcqcn(dcqcn) => {
+                    if dcqcn.rate.credit_quanta != 0
+                        || dcqcn.controller != DcqcnController::pristine(dcqcn.controller.config)
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "DCQCN generator pacer or controller is not pristine",
+                        });
+                    }
+                    if generator.next_emission.status == GeneratorStatus::Scheduled
+                        && generator.next_emission.departure_time_ns
+                            != dcqcn.rate.first_pacing_time_ns
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "DCQCN generator pacer progressed past first tick",
+                        });
+                    }
+                    if dcqcn.rate.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "DCQCN generator is already finished",
+                        });
+                    }
+                }
+                FlowGeneratorKind::Roce(roce) => {
+                    if roce.pacer.credit_quanta != 0
+                        || roce.next_psn != 0
+                        || roce.snd_una != 0
+                        || roce.rto_deadline_ns != 0
+                        || roce.window_parked
+                        || roce.controller != DcqcnController::pristine(roce.controller.config)
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "RoCE generator state is not pristine",
+                        });
+                    }
+                    if roce.pacer_armed
+                        && generator.next_emission.status == GeneratorStatus::Scheduled
+                        && generator.next_emission.departure_time_ns
+                            != roce.pacer.first_pacing_time_ns
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "RoCE generator pacer progressed past first tick",
+                        });
+                    }
+                    if roce.pacer.total_bytes != 0
+                        && generator.next_emission.status == GeneratorStatus::Finished
+                    {
+                        return Err(CertificateCaptureError::ResumedImageUnsupported {
+                            reason: "RoCE generator is already finished",
+                        });
+                    }
+                }
+            }
+        }
+        if host
+            .tcp_receivers
+            .iter()
+            .any(|rx| rx.next_expected_sequence != 0 || !rx.out_of_order.is_empty())
+        {
             return Err(CertificateCaptureError::ResumedImageUnsupported {
-                reason: "host stage dependencies already have progress",
+                reason: "TCP receiver state is non-zero",
             });
+        }
+        if host
+            .dcqcn_receivers
+            .iter()
+            .any(|rx| rx.last_cnp_time_ns.is_some())
+        {
+            return Err(CertificateCaptureError::ResumedImageUnsupported {
+                reason: "DCQCN receiver state is non-zero",
+            });
+        }
+        if let Some(receivers) = &host.roce_receivers {
+            if receivers.iter().any(|rx| {
+                rx.expected_psn != 0 || rx.packets_since_ack != 0 || rx.last_nack.is_some()
+            }) {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "RoCE receiver state is non-zero",
+                });
+            }
         }
     }
 
@@ -290,6 +528,23 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     reason: "switch queue has pending TxReady",
                 });
             }
+            let scheduler_pristine = match &queue.scheduler {
+                SchedulerKind::Fifo | SchedulerKind::StaticPriority { .. } => true,
+                SchedulerKind::WeightedFairQueue(wfq) => {
+                    wfq == &WfqSchedulerState::new(wfq.weights.clone())
+                }
+                SchedulerKind::DeficitRoundRobin(drr) => {
+                    drr == &DrrSchedulerState::new(drr.quanta_bytes.clone())
+                }
+                SchedulerKind::WeightedRoundRobin(wrr) => {
+                    wrr == &WrrSchedulerState::new(wrr.weights.clone())
+                }
+            };
+            if !scheduler_pristine {
+                return Err(CertificateCaptureError::ResumedImageUnsupported {
+                    reason: "switch scheduler state is not pristine",
+                });
+            }
             if let Some(pfc) = &queue.pfc {
                 if pfc.paused_by_controller.iter().any(|set| !set.is_empty())
                     || pfc.ingresses.iter().any(|ingress| {
@@ -301,17 +556,6 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     });
                 }
             }
-        }
-    }
-
-    for event in &image.initial_events {
-        if !matches!(
-            event.kind,
-            EventKind::PacketArrival | EventKind::PacingTimer
-        ) {
-            return Err(CertificateCaptureError::ResumedImageUnsupported {
-                reason: "initial_events contains in-flight or service event",
-            });
         }
     }
 

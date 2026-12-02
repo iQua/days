@@ -13,7 +13,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use days::scenario::{compile_config, compile_config_with_ecmp_manifest};
 use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
@@ -181,6 +180,40 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
             CertificateCaptureError::ResumedImageUnsupported { .. }
         ),
         "pre-traffic checkpoint: expected ResumedImageUnsupported, got {pre_err:?}"
+    );
+
+    // M6 pre-traffic progressed pacer checkpoint: take a 1001 ns prefix of `ecmp_fattree_dcqcn`
+    // where the 2 Gbps pacers have ticked twice (250 B < 1000 B MTU -> zero packets emitted yet,
+    // all network counters still zero) and verify capture refuses the validated checkpoint.
+    let dcqcn_img = compile_config(scenario_path("configs/leanguard/ecmp_fattree_dcqcn.toml"))
+        .expect("compile ecmp_fattree_dcqcn");
+    let pacer_prefix =
+        run_scalar_with_observations(&dcqcn_img, Some(1_001), ObservationMode::Full).unwrap();
+    assert_eq!(pacer_prefix.summary.sourced_packets, 0);
+    let mut pacer_checkpoint = dcqcn_img.clone();
+    pacer_checkpoint
+        .host_states
+        .clone_from(&pacer_prefix.host_states);
+    pacer_checkpoint
+        .switch_states
+        .clone_from(&pacer_prefix.switch_states);
+    pacer_checkpoint
+        .initial_packets
+        .clone_from(&pacer_prefix.resident_packets);
+    pacer_checkpoint
+        .initial_events
+        .clone_from(&pacer_prefix.pending_events);
+    validate(&pacer_checkpoint, Backend::Scalar)
+        .expect("progressed pacer checkpoint must remain a validated image");
+    let pacer_err =
+        run_scalar_with_certificate_capture(&pacer_checkpoint, None, CaptureRequest::both())
+            .expect_err("validated progressed pacer checkpoint must be refused");
+    assert!(
+        matches!(
+            pacer_err,
+            CertificateCaptureError::ResumedImageUnsupported { .. }
+        ),
+        "progressed pacer checkpoint: expected ResumedImageUnsupported, got {pacer_err:?}"
     );
 }
 
@@ -1328,43 +1361,101 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
 }
 
 #[test]
-fn taildrop_campaign_script_exists_and_checks_fixtures_and_mutations() {
+fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
+    // Lean execution belongs to `.github/workflows/leanguard.yml` and the Mac merge gate
+    // (`lg-taildrop`), because default Rust CI shards do not install `lake`. Here the Rust
+    // suite pins script presence, CI wiring, and non-empty accept/reject `.expected` pairs.
     let script = repo_root().join("lean/scripts/run-p10c-taildrop-campaign.sh");
     assert!(
         script.exists(),
         "missing TailDrop campaign script: {}",
         script.display()
     );
-    let output = Command::new("bash")
-        .arg(&script)
-        .current_dir(repo_root())
-        .output()
-        .expect("run TailDrop campaign script");
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/leanguard.yml"))
+        .expect("read leanguard.yml");
     assert!(
-        output.status.success(),
-        "TailDrop campaign failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        workflow.contains("bash lean/scripts/run-p10c-taildrop-campaign.sh"),
+        "leanguard.yml must run run-p10c-taildrop-campaign.sh"
+    );
+
+    let fixture_dir = repo_root().join("lean/fixtures/p10c");
+    let mut accepted = 0_usize;
+    let mut rejected = 0_usize;
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/p10c") {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.starts_with("taildrop_")
+            || !name.ends_with(".csv")
+            || name.ends_with(".pfc.csv")
+            || name.ends_with(".fifo.csv")
+        {
+            continue;
+        }
+        let expected_path = path.with_extension("expected");
+        let expected = fs::read_to_string(&expected_path).unwrap_or_else(|err| {
+            panic!("missing expected file for {name}: {err}");
+        });
+        let first_line = expected.lines().next().unwrap_or("");
+        match first_line {
+            "exit=0" => accepted += 1,
+            "exit=1" => rejected += 1,
+            other => panic!("unexpected first line in {}: '{other}'", expected_path.display()),
+        }
+    }
+    assert!(
+        accepted > 0 && rejected > 0,
+        "TailDrop campaign must have non-empty accepted ({accepted}) and rejected ({rejected}) fixtures"
     );
 }
 
 #[test]
-fn ecmp_campaign_script_exists_and_checks_fixtures_and_mutations() {
+fn ecmp_campaign_script_and_fixtures_are_wired_in_ci() {
+    // Lean execution belongs to `.github/workflows/leanguard.yml` and the Mac merge gate
+    // (`lg-ecmp`), because default Rust CI shards do not install `lake`. Here the Rust suite
+    // pins script presence, CI wiring, and non-empty accept/reject `.manifest.csv` + `.expected`
+    // pairs.
     let script = repo_root().join("lean/scripts/run-p10c-ecmp-campaign.sh");
     assert!(
         script.exists(),
         "missing ECMP campaign script: {}",
         script.display()
     );
-    let output = Command::new("bash")
-        .arg(&script)
-        .current_dir(repo_root())
-        .output()
-        .expect("run ECMP campaign script");
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/leanguard.yml"))
+        .expect("read leanguard.yml");
     assert!(
-        output.status.success(),
-        "ECMP campaign failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        workflow.contains("bash lean/scripts/run-p10c-ecmp-campaign.sh"),
+        "leanguard.yml must run run-p10c-ecmp-campaign.sh"
+    );
+
+    let fixture_dir = repo_root().join("lean/fixtures/p10c");
+    let mut accepted = 0_usize;
+    let mut rejected = 0_usize;
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/p10c") {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.starts_with("ecmp_") || !name.ends_with(".csv") || name.ends_with(".manifest.csv")
+        {
+            continue;
+        }
+        let manifest_path = path.with_extension("manifest.csv");
+        assert!(
+            manifest_path.exists(),
+            "missing manifest for {name}: {}",
+            manifest_path.display()
+        );
+        let expected_path = path.with_extension("expected");
+        let expected = fs::read_to_string(&expected_path).unwrap_or_else(|err| {
+            panic!("missing expected file for {name}: {err}");
+        });
+        let first_line = expected.lines().next().unwrap_or("");
+        match first_line {
+            "exit=0" => accepted += 1,
+            "exit=1" => rejected += 1,
+            other => panic!("unexpected first line in {}: '{other}'", expected_path.display()),
+        }
+    }
+    assert!(
+        accepted > 0 && rejected > 0,
+        "ECMP campaign must have non-empty accepted ({accepted}) and rejected ({rejected}) fixtures"
     );
 }
