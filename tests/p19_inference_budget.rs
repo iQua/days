@@ -4,6 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::mem::size_of;
+use std::time::{Duration, Instant};
 
 use days::scenario::compile_config_with_route_workers;
 use days::topos::route::RouteWorkers;
@@ -198,5 +199,83 @@ fn inference_ep32_device_stage_width_stays_constant_as_decode_steps_grow() {
     assert_eq!(
         w2, w6,
         "device stage width must stay constant as decode_steps grows"
+    );
+}
+
+#[test]
+fn unrepresentable_issue_ordinal_count_refuses_fast_without_large_allocation() {
+    // Reviewer's exact M2 case: EP2 with 1 MoE application and decode_steps = 2^31 - 1
+    // produces 2^32 collectives (final ordinal 2^32 - 1 overflows NonZeroU32 after +1).
+    let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let (prefix, rest) = scenario.split_once("layers = [").unwrap();
+    let (_, suffix) = rest.split_once("]\n").unwrap();
+    let input = format!(
+        "{}layers = [{{ first = 0, count = 1, kind = \"moe\" }}]\n{}",
+        prefix.replacen("decode_steps = 2", "decode_steps = 2147483647", 1),
+        suffix
+    );
+    let started = Instant::now();
+    let (result, calls, bytes, max_alloc) = compile_measured(&input);
+    let elapsed = started.elapsed();
+    let err = result.expect_err("2^32 collectives must be refused before emission");
+    println!(
+        "record=m2_ordinal_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
+        elapsed.as_micros()
+    );
+    assert!(
+        err.contains("issue_ordinal") && err.contains("4294967296"),
+        "expected issue_ordinal refusal naming 4294967296, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "refusal took {elapsed:?}, expected well under 1s"
+    );
+    assert!(
+        max_alloc <= 256 * 1024 && bytes <= 2 * 1024 * 1024,
+        "refusal allocated too much: max_alloc={max_alloc} bytes={bytes}"
+    );
+}
+
+#[test]
+fn unrepresentable_operation_count_capacity_refuses_fast_without_large_allocation() {
+    // Dense-only schedule has 0 collectives (passes ordinal check) and compute sum <= u64::MAX,
+    // but 10^18 + 1 operations exceeds Vec<Operation> byte capacity (isize::MAX).
+    let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let (prefix, rest) = scenario.split_once("layers = [").unwrap();
+    let (_, suffix) = rest.split_once("]\n").unwrap();
+    let input = format!(
+        "{}layers = [{{ first = 0, count = 1, kind = \"dense\" }}]\n{}",
+        prefix.replacen("decode_steps = 2", "decode_steps = 1000000000000000000", 1),
+        suffix
+            .replacen(
+                "compute_ns.prefill = { dense = 3000, attention_router = 2000, expert = 3000, combine = 100, final = 1000 }",
+                "compute_ns.prefill = { dense = 1, final = 0 }",
+                1
+            )
+            .replacen(
+                "compute_ns.decode = { dense = 500, attention_router = 300, expert = 500, combine = 100, final = 300 }",
+                "compute_ns.decode = { dense = 1, final = 0 }",
+                1
+            )
+    );
+    let started = Instant::now();
+    let (result, calls, bytes, max_alloc) = compile_measured(&input);
+    let elapsed = started.elapsed();
+    let err = result.expect_err("unrepresentable operation count must be refused before emission");
+    println!(
+        "record=m2_capacity_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
+        elapsed.as_micros()
+    );
+    assert!(
+        err.contains("operation") && err.contains("capacity"),
+        "expected operation capacity refusal, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "refusal took {elapsed:?}, expected well under 1s"
+    );
+    assert!(
+        max_alloc <= 256 * 1024 && bytes <= 2 * 1024 * 1024,
+        "refusal allocated too much: max_alloc={max_alloc} bytes={bytes}"
     );
 }
