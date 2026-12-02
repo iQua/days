@@ -13,7 +13,7 @@ The ordered `layers` ranges describe forward applications. A range with `repeat 
 
 ## Serial schedule
 
-The native planner uses `Fidelity::Megatron`. Its current steady BF16 profile supports PP1. Each microbatch finishes backward before the next starts. Trace-backed AICB fixtures verify the algorithms, groups, sizes and ordering of their common layer operations. Three differences affect the traffic or its release order.
+Set `schedule = "serial"` inside `[workload.template]` or omit the field to use the default serial schedule. The native planner uses `Fidelity::Megatron`. Its current steady BF16 profile supports PP1. Each microbatch finishes backward before the next starts. Trace-backed AICB fixtures verify the algorithms, groups, sizes and ordering of their common layer operations. Three differences affect the traffic or its release order.
 
 | Difference | AICB trace | Native template |
 | --- | --- | --- |
@@ -22,6 +22,14 @@ The native planner uses `Fidelity::Megatron`. Its current steady BF16 profile su
 | D11. Microbatch order | All forwards, then backwards in reverse order | With two microbatches the serial order is F0, B0, F1, B1. |
 
 For the two datacenter examples, one probability dispatch sends 32,768 B per source across its EP group. The following expert-TP gather has a 65,536 B group payload. The backward adjoints use the same payloads. The joint expert-TP × EP token-count gather carries 64-bit counts. Under imbalanced routing, each token selects distinct experts. Each rank's expert-TP activation and probability delays use the copies it received after dispatch, including copies routed to itself. Under uniform routing, the number of copies per source (microbatch size × sequence length × top-k / TP) must divide evenly among the EP ranks. Both activation and BF16 probability exchanges carry whole copies in forward and backward. The forward activation payload must still split into whole copies after the 4 KiB clamp. The compiler reports `UnsupportedFractionalUniformEpCopy` when a peer would receive a partial copy. [Dispatcher](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/transformer/moe/token_dispatcher.py#L719-L765) · [Gather adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L356-L369) · [Exchange adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L502-L515) · [PP1 schedule](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/pipeline_parallel/schedules.py#L809-L869) · [Rerun vote](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/rerun_state_machine.py#L269-L276)
+
+## Overlap schedule
+
+Set `schedule = "overlap"` inside `[workload.template]` to opt into PP1 compute/communication overlap. `schedule = "overlap"` with `parallelism.pp > 1` is refused with `UnsupportedOverlapPipelineParallelism`.
+
+- **Streams.** Stream 0 carries compute and server-local TP delays. Stream 1 carries model communication (joint token-count gathers, EP activation/probability dispatch and combine). Stream 2 carries DP and optimizer synchronization. Every collective follows a direct compute gate and its previous operation on the same stream at every shared rank.
+- **Paired microbatches.** For `M` microbatches, `F(0)` runs alone, each `(B(i), F(i+1))` pair alternates across network boundaries starting with backward (draining both passes before advancing), and `B(M-1)` runs alone.
+- **Early gradient reduce-scatter.** When routed expert gradients use a separate non-singleton expert-DP communicator (`EP > 1`, `DP > EP`), `expert_grad_rs` launches asynchronously on Stream 2 at the end of the last contributing MoE backward visit so preceding dense and embedding backward compute overlaps with it. Ordinary `dense_grad_rs` launches at the end of local backward on Stream 2, and all gradient reductions join before `rerun_vote`, clipping, post-update child parameter all-gathers and final reports.
 
 ## Gradient synchronization
 
