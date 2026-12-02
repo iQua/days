@@ -1359,9 +1359,7 @@ pub fn taildrop_transitions_csv(
                 ),
             });
         }
-        if tx.departure_time_ns.checked_add(link.propagation_ns)
-            != Some(tx.arrival_key.time_ns)
-        {
+        if tx.departure_time_ns.checked_add(link.propagation_ns) != Some(tx.arrival_key.time_ns) {
             return Err(CertificateCaptureError::CaptureInvariant {
                 detail: format!(
                     "TailDrop upstream_tx departure {} + prop {} != arrival {}",

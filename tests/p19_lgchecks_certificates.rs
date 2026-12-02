@@ -170,7 +170,10 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         .clone_from(&pre_prefix.pending_events);
     validate(&pre_checkpoint, Backend::Scalar)
         .expect("pre-traffic compute checkpoint must remain a validated image");
-    assert_eq!(pre_checkpoint.initial_events.len(), pre_img.initial_events.len() - 1);
+    assert_eq!(
+        pre_checkpoint.initial_events.len(),
+        pre_img.initial_events.len() - 1
+    );
     let pre_err =
         run_scalar_with_certificate_capture(&pre_checkpoint, None, CaptureRequest::both())
             .expect_err("validated pre-traffic compute checkpoint must be refused");
@@ -1399,7 +1402,10 @@ fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
         match first_line {
             "exit=0" => accepted += 1,
             "exit=1" => rejected += 1,
-            other => panic!("unexpected first line in {}: '{other}'", expected_path.display()),
+            other => panic!(
+                "unexpected first line in {}: '{other}'",
+                expected_path.display()
+            ),
         }
     }
     assert!(
@@ -1451,7 +1457,10 @@ fn ecmp_campaign_script_and_fixtures_are_wired_in_ci() {
         match first_line {
             "exit=0" => accepted += 1,
             "exit=1" => rejected += 1,
-            other => panic!("unexpected first line in {}: '{other}'", expected_path.display()),
+            other => panic!(
+                "unexpected first line in {}: '{other}'",
+                expected_path.display()
+            ),
         }
     }
     assert!(

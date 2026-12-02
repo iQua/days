@@ -280,11 +280,9 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
     use std::path::PathBuf;
 
     type Fingerprint = (u64, u64);
-    let external_root = PathBuf::from(
-        std::env::var("DAYS_CORPUS_FIXTURES").unwrap_or_else(|_| {
-            "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
-        }),
-    );
+    let external_root = PathBuf::from(std::env::var("DAYS_CORPUS_FIXTURES").unwrap_or_else(|_| {
+        "/Users/bli/Playground/days-gpu/evidence/P18/timing/tooling/fixtures".to_owned()
+    }));
 
     // Pinned at `598e66ab` (Summary and Full, Scalar oracle) across all seven corpus workloads.
     let pins: [(&str, PathBuf, u64, Fingerprint, Fingerprint); 7] = [
