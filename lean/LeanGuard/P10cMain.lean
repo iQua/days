@@ -7,7 +7,7 @@ open LeanGuard.P10c.MechanismEventLog
 def usage : String :=
   "usage: p10c_mechanisms_check <rate|pfc|drr|wrr|wfq|fifo> <events.csv> | " ++
   "p10c_mechanisms_check <wfq|fifo> <events.csv> <pfc_events.csv> | " ++
-  "p10c_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] [--fifo <fifo.csv>] | " ++
+  "p10c_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] --fifo <fifo.csv> | " ++
   "p10c_mechanisms_check ecmp <events.csv> <manifest.csv>"
 
 private def parseTailDropFlags :

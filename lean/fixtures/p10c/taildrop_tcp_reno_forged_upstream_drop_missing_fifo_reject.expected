@@ -1,2 +1,2 @@
 exit=1
-REJECT: placeholder_r1_missing_fifo
+REJECT: TailDrop certificate requires a FIFO companion: pass --fifo <fifo.csv>

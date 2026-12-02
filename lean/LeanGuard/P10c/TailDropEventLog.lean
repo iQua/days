@@ -489,6 +489,9 @@ private def checkCompanionFifo
                 flow := pkt.flow
                 sizeBytes := pkt.sizeBytes }
       | _ => pure ()
+  for (qId, _) in queues do
+    unless fifoQueues.contains qId do
+      throw s!"TailDrop queue {qId} is missing from required FIFO companion certificate"
   let mut tdByKey : Std.TreeMap DaysExecutor.EventKey ResolvedTimedRow := {}
   for res in resolvedTimed do
     tdByKey := tdByKey.insert res.row.key res
@@ -626,6 +629,8 @@ def checkRows
     if q.monitor then anyMonitor := true
   if anyMonitor && pfc.isNone then
     throw "TailDrop certificate has a PFC-monitored queue: pass --pfc <pfc.csv>"
+  let some fifoRecords := fifo
+    | throw "TailDrop certificate requires a FIFO companion: pass --fifo <fifo.csv>"
 
   -- Index upstream physical transmission witnesses and verify link-level consistency.
   let mut upstreamByLinkPayload : Std.HashMap (Nat × Nat) UpstreamTxRow := {}
@@ -847,11 +852,10 @@ def checkRows
     if ing.occupancyBytes + ing.drainedBytes != ing.admittedBytes then
       throw s!"PFC ingress byte conservation violated at {ingId}"
 
-  -- Companion certificate cross-checks.
+  -- Companion certificate cross-checks (FIFO companion is mandatory).
   let resolvedTimed := resolvedTimedRev.reverse
   if let some pfcRows := pfc then
     checkCompanionPfc queues ingresses resolvedTimed replayedIngressSteps pfcRows
-  if let some fifoRecords := fifo then
-    checkCompanionFifo queues resolvedTimed upstreamTxs fifoRecords pfc
+  checkCompanionFifo queues resolvedTimed upstreamTxs fifoRecords pfc
 
 end LeanGuard.P10c.MechanismEventLog.TailDropLog

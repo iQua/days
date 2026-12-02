@@ -1,2 +1,2 @@
 exit=1
-REJECT: placeholder_r1_roce
+REJECT: line 993: TailDrop upstream_tx for payload 9999999 on FIFO link 13 has no matching FIFO departure

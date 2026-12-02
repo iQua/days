@@ -1010,9 +1010,14 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
         "taildrop_roce must experience real packet-limit drops"
     );
     let roce_td_csv = taildrop_transitions_csv(&roce_cap, &roce_res, &roce_image).unwrap();
+    let roce_fifo_csv = fifo_transitions_csv(&roce_res, &roce_image).unwrap();
     assert_fixture(
         &roce_td_csv,
         "p10c/taildrop_roce_compiled_executor_accept.csv",
+    );
+    assert_fixture(
+        &roce_fifo_csv,
+        "p10c/taildrop_roce_compiled_executor_accept.fifo.csv",
     );
 
     // 4. Lowered ECN ramp byte-cap branch.
@@ -1035,9 +1040,14 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
         "taildrop_ecn_bytecap must experience real ECN byte-capacity drops"
     );
     let ecn_td_csv = taildrop_transitions_csv(&ecn_cap, &ecn_res, &ecn_image).unwrap();
+    let ecn_fifo_csv = fifo_transitions_csv(&ecn_res, &ecn_image).unwrap();
     assert_fixture(
         &ecn_td_csv,
         "p10c/taildrop_ecn_bytecap_compiled_executor_accept.csv",
+    );
+    assert_fixture(
+        &ecn_fifo_csv,
+        "p10c/taildrop_ecn_bytecap_compiled_executor_accept.fifo.csv",
     );
 
     // 5. Focused PFC ingress exact-fit then overflow drop while packet slots remain.
@@ -1062,6 +1072,7 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
             .mechanism_transitions,
     )
     .unwrap();
+    let ingress_fifo_csv = fifo_transitions_csv(&ingress_res, &ingress_img).unwrap();
     assert_fixture(
         &ingress_td_csv,
         "p10c/taildrop_pfc_ingress_overflow_executor_accept.csv",
@@ -1069,6 +1080,10 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     assert_fixture(
         &ingress_pfc_csv,
         "p10c/taildrop_pfc_ingress_overflow_executor_accept.pfc.csv",
+    );
+    assert_fixture(
+        &ingress_fifo_csv,
+        "p10c/taildrop_pfc_ingress_overflow_executor_accept.fifo.csv",
     );
 
     // 6. From-zero u64 byte-sum overflow drop while packet slots remain.
@@ -1079,9 +1094,14 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     verify_scalar_cpu_and_partition_identity("u64_byte_overflow", &ovf_img, None, &ovf_res);
     assert_eq!(ovf_res.summary.dropped_packets, 1);
     let ovf_td_csv = taildrop_transitions_csv(&ovf_cap, &ovf_res, &ovf_img).unwrap();
+    let ovf_fifo_csv = fifo_transitions_csv(&ovf_res, &ovf_img).unwrap();
     assert_fixture(
         &ovf_td_csv,
         "p10c/taildrop_byte_overflow_executor_accept.csv",
+    );
+    assert_fixture(
+        &ovf_fifo_csv,
+        "p10c/taildrop_byte_overflow_executor_accept.fifo.csv",
     );
 
     // 7. Unlimited capacity (C = 0) admits >10 simultaneous waiting packets without drops.
@@ -1093,9 +1113,14 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
     assert_eq!(unlim_res.summary.dropped_packets, 0);
     assert_eq!(unlim_res.summary.admitted_packets, 13);
     let unlim_td_csv = taildrop_transitions_csv(&unlim_cap, &unlim_res, &unlim_img).unwrap();
+    let unlim_fifo_csv = fifo_transitions_csv(&unlim_res, &unlim_img).unwrap();
     assert_fixture(
         &unlim_td_csv,
         "p10c/taildrop_unlimited_capacity_executor_accept.csv",
+    );
+    assert_fixture(
+        &unlim_fifo_csv,
+        "p10c/taildrop_unlimited_capacity_executor_accept.fifo.csv",
     );
 }
 
@@ -1400,7 +1425,15 @@ fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
         });
         let first_line = expected.lines().next().unwrap_or("");
         match first_line {
-            "exit=0" => accepted += 1,
+            "exit=0" => {
+                let fifo_path = path.with_extension("fifo.csv");
+                assert!(
+                    fifo_path.exists(),
+                    "accepted TailDrop fixture {name} must commit a required FIFO companion: {}",
+                    fifo_path.display()
+                );
+                accepted += 1;
+            }
             "exit=1" => rejected += 1,
             other => panic!(
                 "unexpected first line in {}: '{other}'",
