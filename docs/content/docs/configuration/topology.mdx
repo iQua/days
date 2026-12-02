@@ -207,6 +207,25 @@ cargo run --release --bin days -- --engine scalar configs/p16/rail_mini_roce.tom
 
 The Scalar run ends with `result_bytes=663358 result_fnv1a64=e7519b333b17eb1b`. `window_bytes = 72500` is SimAI's `maxBdp` for a 128-GPU, 100 Gb/s fabric, which `ServerLocality::max_bdp_bytes` computes (236,000 B for the 1,024-GPU, 400 Gb/s one); the AICB adapter sets it from the topology.
 
+## Vera Rubin NVL72
+
+The delay-only scenarios represent each NVL72 rack as one 72-GPU NVLink domain (`gpus_per_server = 72`). They use 12 Tb/s per GPU per direction for scale-up, from NVIDIA's 3 TB/s bidirectional NVLink 6 specification. For scale-out, each GPU has one logical 1.6 Tb/s ConnectX-9 NIC on the Spectrum-X RoCE fabric. [NVIDIA NVLink](https://www.nvidia.com/en-us/data-center/nvlink/) · [NVIDIA Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/)
+
+TP2 and EP36 form two 36-rank expert-parallel groups per rack. Tensor-parallel traffic and expert all-to-alls stay inside the rack. Seeded exchanges use NVLink stage notifications, and uniform exchanges fuse into a delay that charges the sender for 35 concurrent peers. In the 16-rack scenarios, data-parallel gradients, parameter gathers, and world-scope optimizer reductions use the scale-out network.
+
+| Delay-only scenario | Inkling-like | DeepSeek-V3-like |
+| --- | --- | --- |
+| 1 rack, 72 GPUs, seeded routing | `configs/p19/rubin-nvl72-1rack-inkling.toml` | `configs/p19/rubin-nvl72-1rack-deepseek-v3.toml` |
+| 16 racks, 1,152 GPUs, uniform routing | `configs/p19/rubin-nvl72-16racks-inkling.toml` | `configs/p19/rubin-nvl72-16racks-deepseek-v3.toml` |
+
+All fixtures use sequence length 4,096. The uniform cases use `micro_batch = 9` so each source can send an equal whole number of routed copies to each member of its EP36 group. Inkling-like uses 144 expert slots, including 16 redundant replicas. DeepSeek-V3-like uses 288 slots, including 32 redundant replicas, with PP1 and zero shared experts. Replicas hold copies of expert weights, so the routed-expert parameter count scales with the slot count.
+
+`configs/p19/rubin-nvl72-1rack-inkling-packet.toml` is a **parameterized lossless scale-up switch model**. It represents one rack as 36 two-GPU servers connected by two rail leaf switches and one spine. The 12 Tb/s scale-up fabric carries RoCE packets with PFC enabled and congestion control disabled. Rail-aligned EP36 and DP36 traffic stays on its own leaf. The joint token-count gather and world-scope optimizer reductions cross the spine, accounting for 265,824 lowered data flows. TP2 remains a local delay within each GPU pair.
+
+The archived stage-0 packet run completed a full training step on a GB10 with zero drops and zero pending events. Scalar, CPU with four workers, Metal, and CUDA reported the same complete-state fingerprint, `0c69dcf36ea6d803`. CUDA processed 2,133,017,356 transitions in 665,318 rounds, taking a median 384.1 s of device time across three runs with about 3.46 GB peak host RSS. In the calibration at 2,101,248 B per peer, estimated packet delivery took 57,266 ns, or 1.167× the NVLink delay formula's 49,086 ns. On the simulator's integer-nanosecond clock, every 60 B RoCE ACK takes 1 ns on the same egress as each 9,000 B data packet's 6 ns. [Stage-0 measurement report](https://github.com/baochunli/days-gpu/blob/c4fd807f4bba9234193a9f9631bc3173d2e72213/plans/briefs/p19/reports/rubin-stage0.md)
+
+The integration tests lower every fixture and record lowering time and projected default GPU plan bytes for both 16-rack scenarios. For each one-rack fixture, the parity test uses sequence length 16 and drains the workload through the first forward MoE combine. It compares complete state byte for byte on Scalar, CPU with one, two and four workers, and Metal.
+
 ## Propagation
 
 Uniform propagation works in legacy and exact execution:
