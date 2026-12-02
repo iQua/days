@@ -1544,6 +1544,10 @@ fn overlap_stock_device_width_bounds_observed_active_stage_peaks() {
             }
         }
         println!("record=overlap_width label={label} widths={widths:?} peaks={peaks:?}");
+        assert!(
+            peaks.iter().all(|&p| p >= 3),
+            "{label}: expected every rank to observe concurrent active-stage peak >= 3 (stock widths={widths:?}), got peaks={peaks:?}"
+        );
     }
 }
 
