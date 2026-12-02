@@ -874,3 +874,61 @@ fn inference_sparse_seeded_empty_rows_and_empty_exchanges_preserve_rank_local_de
     .result;
     assert_eq!(cpu, scalar);
 }
+
+#[test]
+fn spectrum_x_nics_per_asw_above_u32_returns_error_without_panicking() {
+    let ep2 = read_text("inkling-inference-ep2.toml");
+    let text = replace_once(&ep2, "nics_per_asw = 2", "nics_per_asw = 4294967296");
+    let err = compile_text(&text)
+        .map(drop)
+        .expect_err("nics_per_asw = 2^32 must return a named error, never panic")
+        .to_string();
+    assert!(
+        err.contains("nics_per_asw") && err.contains("overflow"),
+        "unexpected error: {err}"
+    );
+
+    // Training reaches the same shared RailTopology::new validation path.
+    let training = read_text("inkling-mini.toml");
+    let training_text = replace_once(&training, "nics_per_asw = 2", "nics_per_asw = 4294967296");
+    let err = compile_text(&training_text)
+        .map(drop)
+        .expect_err("training nics_per_asw = 2^32 must return a named error, never panic")
+        .to_string();
+    assert!(
+        err.contains("nics_per_asw") && err.contains("overflow"),
+        "unexpected training error: {err}"
+    );
+}
+
+#[test]
+fn spectrum_x_segment_above_u32_returns_error_without_panicking() {
+    // Both gpus_per_server = 2 and nics_per_asw = 2^31 fit u32 individually,
+    // but their product (segment = 2^32) overflows RailProfile::segment_gpus().
+    let ep2 = read_text("inkling-inference-ep2.toml");
+    let text = replace_once(
+        &replace_once(&ep2, "gpus_per_server = 1", "gpus_per_server = 2"),
+        "nics_per_asw = 2",
+        "nics_per_asw = 2147483648",
+    );
+    let err = compile_text(&text)
+        .map(drop)
+        .expect_err("segment = 2^32 must return a named error, never panic")
+        .to_string();
+    assert!(
+        err.contains("segment") && err.contains("overflow"),
+        "unexpected error: {err}"
+    );
+
+    // Training (inkling-mini.toml already has gpus_per_server = 2) reaches the same path.
+    let training = read_text("inkling-mini.toml");
+    let training_text = replace_once(&training, "nics_per_asw = 2", "nics_per_asw = 2147483648");
+    let err = compile_text(&training_text)
+        .map(drop)
+        .expect_err("training segment = 2^32 must return a named error, never panic")
+        .to_string();
+    assert!(
+        err.contains("segment") && err.contains("overflow"),
+        "unexpected training error: {err}"
+    );
+}
