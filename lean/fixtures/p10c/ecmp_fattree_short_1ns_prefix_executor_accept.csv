@@ -1,0 +1,17 @@
+kind,time_ns,event_phase,event_origin_node,event_origin_sequence,sender_lp,egress_link,remote_target_lp,payload,flow_id,packet_kind,size_bytes,tx_complete_time_ns,tx_complete_seq,remote_arrival_time_ns,remote_arrival_seq,status,count
+tx_start,0,2,0,4,0,0,18,0,0,tcp_data,1000,80,7,580,8,,
+tx_start,0,2,1,2,1,1,22,1,3,tcp_data,1000,80,3,580,4,,
+tx_start,0,2,2,2,2,2,27,2,4,tcp_data,1000,80,3,580,4,,
+tx_start,0,2,3,2,3,3,31,3,5,tcp_data,1000,80,3,580,4,,
+tx_start,0,2,8,2,8,8,18,8,6,tcp_data,1000,80,3,580,4,,
+pending_event,80,1,0,7,0,,,0,0,tcp_data,1000,,,,,pending_tx_complete,
+pending_event,80,1,1,3,1,,,1,3,tcp_data,1000,,,,,pending_tx_complete,
+pending_event,80,1,2,3,2,,,2,4,tcp_data,1000,,,,,pending_tx_complete,
+pending_event,80,1,3,3,3,,,3,5,tcp_data,1000,,,,,pending_tx_complete,
+pending_event,80,1,8,3,8,,,8,6,tcp_data,1000,,,,,pending_tx_complete,
+pending_event,580,0,0,8,,,18,0,0,tcp_data,1000,,,,,pending_remote_arrival,
+pending_event,580,0,1,4,,,22,1,3,tcp_data,1000,,,,,pending_remote_arrival,
+pending_event,580,0,2,4,,,27,2,4,tcp_data,1000,,,,,pending_remote_arrival,
+pending_event,580,0,3,4,,,31,3,5,tcp_data,1000,,,,,pending_remote_arrival,
+pending_event,580,0,8,4,,,18,8,6,tcp_data,1000,,,,,pending_remote_arrival,
+summary,,,,,,,,,,,,,,,,total_departures,0

@@ -136,6 +136,52 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
             "{config}: expected ResumedImageUnsupported, got {err:?}"
         );
     }
+
+    // M6 pre-traffic checkpoint: delay all flows to 0.0001 s and add an independent 5 ns compute
+    // stage on host 0, take a prefix at 6 ns so the compute stage finishes while every network
+    // counter stays zero, verify the checkpoint still passes `validate`, and assert capture
+    // refuses it with `ResumedImageUnsupported`.
+    let base_toml = fs::read_to_string(scenario_path("configs/leanguard/ecmp_fattree_short.toml"))
+        .expect("read ecmp_fattree_short.toml");
+    let delayed_toml = format!(
+        "{}\n[[compute]]\nname = \"pre_traffic\"\nhosts = [0]\nduration_ns = 5\n",
+        base_toml.replace("initial_delay = 0.0", "initial_delay = 0.0001")
+    );
+    let tmp_path = std::env::temp_dir().join(format!(
+        "p19_lgchecks_pre_traffic_checkpoint_{}.toml",
+        std::process::id()
+    ));
+    fs::write(&tmp_path, delayed_toml).expect("write temp pre-traffic checkpoint config");
+    let pre_img = compile_config(&tmp_path).expect("compile pre-traffic compute scenario");
+    let _ = fs::remove_file(&tmp_path);
+    let pre_prefix =
+        run_scalar_with_observations(&pre_img, Some(6), ObservationMode::Full).unwrap();
+    let mut pre_checkpoint = pre_img.clone();
+    pre_checkpoint
+        .host_states
+        .clone_from(&pre_prefix.host_states);
+    pre_checkpoint
+        .switch_states
+        .clone_from(&pre_prefix.switch_states);
+    pre_checkpoint
+        .initial_packets
+        .clone_from(&pre_prefix.resident_packets);
+    pre_checkpoint
+        .initial_events
+        .clone_from(&pre_prefix.pending_events);
+    validate(&pre_checkpoint, Backend::Scalar)
+        .expect("pre-traffic compute checkpoint must remain a validated image");
+    assert_eq!(pre_checkpoint.initial_events.len(), pre_img.initial_events.len() - 1);
+    let pre_err =
+        run_scalar_with_certificate_capture(&pre_checkpoint, None, CaptureRequest::both())
+            .expect_err("validated pre-traffic compute checkpoint must be refused");
+    assert!(
+        matches!(
+            pre_err,
+            CertificateCaptureError::ResumedImageUnsupported { .. }
+        ),
+        "pre-traffic checkpoint: expected ResumedImageUnsupported, got {pre_err:?}"
+    );
 }
 
 /// Builds a from-zero image where a monitored PFC ingress class fills its byte pool exactly
@@ -1098,6 +1144,86 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     assert_fixture(
         &ft_short_manifest.to_csv(),
         "p10c/ecmp_fattree_short_compiled_executor_accept.manifest.csv",
+    );
+
+    // M4 valid zero-completion prefix: horizon 1 ns produces starts and pending children only.
+    let (ft_1ns_res, ft_1ns_cap) =
+        run_scalar_with_certificate_capture(&ft_short_img, Some(1), CaptureRequest::ecmp_only())
+            .unwrap();
+    verify_scalar_cpu_and_partition_identity(
+        "ecmp_fattree_short_1ns_prefix",
+        &ft_short_img,
+        Some(1),
+        &ft_1ns_res,
+    );
+    assert!(!ft_1ns_cap.ecmp_tx_starts.is_empty());
+    assert!(ft_1ns_cap.ecmp_tx_completes.is_empty());
+    assert_eq!(
+        ft_1ns_cap.ecmp_pending_events.len(),
+        ft_1ns_cap.ecmp_tx_starts.len() * 2
+    );
+    assert_fixture(
+        &ecmp_transitions_csv(&ft_1ns_cap, &ft_1ns_res).unwrap(),
+        "p10c/ecmp_fattree_short_1ns_prefix_executor_accept.csv",
+    );
+    assert_fixture(
+        &ft_short_manifest.to_csv(),
+        "p10c/ecmp_fattree_short_1ns_prefix_executor_accept.manifest.csv",
+    );
+
+    // M5 FatTreeEcmp DCQCN + RoCE-DCQCN with initial_rate_bps (2 Gbps) != maximum_rate_bps (100 Gbps).
+    let (ft_dcqcn_img, ft_dcqcn_manifest) = compile_config_with_ecmp_manifest(scenario_path(
+        "configs/leanguard/ecmp_fattree_dcqcn.toml",
+    ))
+    .unwrap();
+    let ft_dcqcn_manifest_csv = ft_dcqcn_manifest.to_csv();
+    for needle in [
+        "initial_rate_bps=2000000000",
+        "minimum_rate_bps=100000000",
+        "maximum_rate_bps=100000000000",
+        "additive_rate_bps=50000000",
+        "hyper_rate_bps=100000000",
+        "cnp_priority=6",
+        "cnp_priority=5",
+    ] {
+        assert!(
+            ft_dcqcn_manifest_csv.contains(needle),
+            "M5: ECMP manifest must export named DCQCN field '{needle}', got:\n{ft_dcqcn_manifest_csv}"
+        );
+    }
+    let (ft_dcqcn_res, ft_dcqcn_cap) =
+        run_scalar_with_certificate_capture(&ft_dcqcn_img, None, CaptureRequest::ecmp_only())
+            .unwrap();
+    verify_scalar_cpu_and_partition_identity(
+        "ecmp_fattree_dcqcn",
+        &ft_dcqcn_img,
+        None,
+        &ft_dcqcn_res,
+    );
+    let ft_dcqcn_cores: BTreeSet<u64> = ft_dcqcn_cap
+        .ecmp_tx_starts
+        .iter()
+        .filter_map(|row| {
+            let node = ft_dcqcn_img.nodes[row.sender_lp.0 as usize];
+            if node.kind == NodeKind::Switch {
+                let sw = ft_dcqcn_img.switch_states[node.state_slot as usize].physical_switch;
+                (sw >= 16).then_some(sw)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        ft_dcqcn_cores.len() > 1,
+        "ecmp_fattree_dcqcn must traverse >1 core switch, saw {ft_dcqcn_cores:?}"
+    );
+    assert_fixture(
+        &ecmp_transitions_csv(&ft_dcqcn_cap, &ft_dcqcn_res).unwrap(),
+        "p10c/ecmp_fattree_dcqcn_compiled_executor_accept.csv",
+    );
+    assert_fixture(
+        &ft_dcqcn_manifest_csv,
+        "p10c/ecmp_fattree_dcqcn_compiled_executor_accept.manifest.csv",
     );
 
     // 3. SimAiEcmp: rail_mini_roce.toml (8-GPU Spectrum-X, RingAllReduce RoCE).
