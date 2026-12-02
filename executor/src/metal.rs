@@ -122,10 +122,6 @@ static METAL_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
 std::thread_local! {
     static PANIC_AFTER_NEXT_EXECUTION: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
-    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed Metal
-    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
-    static LAST_WAVE_COUNTS: std::cell::Cell<Option<(u64, u64)>> =
-        const { std::cell::Cell::new(None) };
     /// High-water occupancy of the three dominant record arenas in the last completed run.
     ///
     /// The device counters live beyond the production control-buffer extent and exist only when
@@ -187,12 +183,9 @@ pub fn take_dominant_arena_high_water_for_testing() -> Option<DominantArenaHighW
     DOMINANT_ARENA_HIGH_WATER.with(|high_water| high_water.borrow_mut().take())
 }
 
-/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
-/// Metal attempt.
 #[cfg(feature = "metal-test-hooks")]
-#[doc(hidden)]
-pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
-    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
+fn reset_dominant_arena_high_water() {
+    DOMINANT_ARENA_HIGH_WATER.with(|high_water| *high_water.borrow_mut() = None);
 }
 
 /// One dispatch of the maximum attempt DAG, in encode order.
@@ -1294,8 +1287,7 @@ impl MetalExecutor {
     ) -> Result<MetalRun, MetalError> {
         #[cfg(feature = "metal-test-hooks")]
         {
-            LAST_WAVE_COUNTS.with(|counts| counts.set(None));
-            DOMINANT_ARENA_HIGH_WATER.with(|high_water| *high_water.borrow_mut() = None);
+            reset_dominant_arena_high_water();
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
@@ -1363,12 +1355,7 @@ impl MetalExecutor {
                 )?;
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
-                {
-                    LAST_WAVE_COUNTS.with(|counts| {
-                        counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
-                    });
-                    panic_after_execution_if_requested();
-                }
+                panic_after_execution_if_requested();
                 let run = buffers.finish(
                     &self.direct,
                     &mut run_image,
@@ -7049,19 +7036,29 @@ mod tests {
 
         let tcp = crate::stage_sizing::tests::routed_tcp_image();
         crate::validate(&tcp, crate::Backend::Metal).expect("valid routed TCP image");
-        for horizon_ns in [Some(100_000_u64), Some(1_000_000), Some(10_000_000), None] {
-            let ((waves, _, attempts), error) = run_direct(&tcp, horizon_ns, 2, 4_096);
+        // Assert bounded wave counts on the short horizons before running the full 10,000 s
+        // horizon so any regression fails promptly instead of launching hundreds of millions of
+        // idle waves.
+        for horizon_ns in [100_000_u64, 1_000_000, 10_000_000] {
+            let ((waves, _, attempts), error) = run_direct(&tcp, Some(horizon_ns), 2, 4_096);
             assert_eq!(
                 error,
                 MetalError::RoundLimitExceeded { capacity: 2 },
-                "horizon={horizon_ns:?}"
+                "horizon={horizon_ns}"
             );
             assert_eq!(
                 waves, 1,
-                "explicit max_rounds=2 at horizon {horizon_ns:?} submitted {waves} waves ({attempts} attempts)"
+                "explicit max_rounds=2 at horizon {horizon_ns} ns submitted {waves} waves ({attempts} attempts)"
             );
             assert!(attempts <= 64);
         }
+        let ((waves, _, attempts), error) = run_direct(&tcp, None, 2, 4_096);
+        assert_eq!(error, MetalError::RoundLimitExceeded { capacity: 2 });
+        assert_eq!(
+            waves, 1,
+            "full-horizon max_rounds=2 submitted {waves} waves ({attempts} attempts)"
+        );
+        assert!(attempts <= 64);
 
         let cont = crate::stage_sizing::tests::no_channel_compute_chain_image(70);
         crate::validate(&cont, crate::Backend::Metal).expect("valid continuation chain");

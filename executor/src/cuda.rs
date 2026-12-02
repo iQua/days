@@ -308,9 +308,6 @@ fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clon
 #[cfg(feature = "cuda-test-hooks")]
 std::thread_local! {
     static PANIC_AFTER_NEXT_EXECUTION: Cell<bool> = const { Cell::new(false) };
-    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed CUDA
-    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
-    static LAST_WAVE_COUNTS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// Test-only: the steps of the CUDA runs on this thread, in order
     /// ([`take_cuda_run_steps_for_testing`]). Per thread, so parallel tests never share it.
     static RUN_STEPS: std::cell::RefCell<Vec<&'static str>> =
@@ -345,12 +342,11 @@ pub fn panic_after_next_execution_for_testing() {
     PANIC_AFTER_NEXT_EXECUTION.set(true);
 }
 
-/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
-/// CUDA attempt.
-#[doc(hidden)]
 #[cfg(feature = "cuda-test-hooks")]
-pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
-    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
+fn panic_after_execution_if_requested() {
+    if PANIC_AFTER_NEXT_EXECUTION.replace(false) {
+        panic!("injected panic after CUDA execution");
+    }
 }
 
 /// Bounded device arena reported by a production CUDA capacity fault.
@@ -1591,7 +1587,6 @@ impl CudaExecutor {
     ) -> Result<CudaRun, CudaError> {
         #[cfg(feature = "cuda-test-hooks")]
         {
-            LAST_WAVE_COUNTS.with(|counts| counts.set(None));
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
@@ -1678,14 +1673,7 @@ impl CudaExecutor {
                 let timing = direct.run(&buffers, attempt_config, &held.module)?;
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "cuda-test-hooks")]
-                {
-                    LAST_WAVE_COUNTS.with(|counts| {
-                        counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
-                    });
-                    if PANIC_AFTER_NEXT_EXECUTION.replace(false) {
-                        panic!("injected panic after CUDA execution");
-                    }
-                }
+                panic_after_execution_if_requested();
                 let mut run = buffers.finish(
                     &direct,
                     &held.module,
@@ -7728,5 +7716,98 @@ mod tests {
         );
         assert_eq!(finished_plan.round_capacity, 2);
         assert_eq!(finished_plan.dispatch_capacity, 3);
+    }
+
+    #[test]
+    fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
+        if super::RoundModule::fatbin(super::RoundKernel::Plain).is_empty()
+            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms).is_empty()
+        {
+            // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
+            // tests can compile and run without nvcc or a CUDA device.
+            return;
+        }
+        let executor = super::CudaExecutor::new().expect("CUDA executor");
+        let run_direct = |image: &crate::SimulationImage,
+                          horizon_ns: Option<u64>,
+                          max_rounds: usize,
+                          lp_budget: usize| {
+            let config = super::CudaConfig {
+                max_rounds: Some(max_rounds),
+                max_transitions_per_lp_per_round: lp_budget,
+                ..super::CudaConfig::default()
+            };
+            let round_kernel = super::selected_round_kernel(image, config);
+            let direct = executor.direct_for(config.device_index).unwrap();
+            let held = direct.hold_round_module(round_kernel).unwrap();
+            let mut channel_floors = Default::default();
+            let mut tcp_floors = Default::default();
+            let plan = super::CudaPlan::new_with_entity_capacity_floors(
+                image,
+                horizon_ns,
+                config,
+                crate::ObservationMode::Summary,
+                &mut channel_floors,
+                &mut tcp_floors,
+            )
+            .unwrap();
+            if round_kernel == super::RoundKernel::Plain {
+                plan.refuse_plain_round_kernel().unwrap();
+            }
+            let buffers =
+                super::CudaBuffers::new(&direct.stream, plan, direct.provisioning).unwrap();
+            let timing = direct.run(&buffers, config, &held.module).unwrap();
+            let counts = (
+                timing.wave_boundary_syncs,
+                timing.mid_round_wave_boundary_syncs,
+                timing.encoded_attempts,
+            );
+            let mut run_image = crate::RunImage::from(image);
+            let failure = buffers
+                .finish(
+                    &direct,
+                    &held.module,
+                    &mut run_image,
+                    crate::ObservationMode::Summary,
+                    timing,
+                    &channel_floors,
+                )
+                .expect_err("explicit max_rounds must fail");
+            (counts, failure.error)
+        };
+
+        let tcp = crate::stage_sizing::tests::routed_tcp_image();
+        crate::validate(&tcp, crate::Backend::Cuda).expect("valid routed TCP image");
+        // Assert bounded wave counts on the short horizons before running the full 10,000 s
+        // horizon so any regression fails promptly instead of launching hundreds of millions of
+        // idle waves.
+        for horizon_ns in [100_000_u64, 1_000_000, 10_000_000] {
+            let ((waves, _, attempts), error) = run_direct(&tcp, Some(horizon_ns), 2, 4_096);
+            assert_eq!(
+                error,
+                CudaError::RoundLimitExceeded { capacity: 2 },
+                "horizon={horizon_ns}"
+            );
+            assert_eq!(
+                waves, 1,
+                "explicit max_rounds=2 at horizon {horizon_ns} ns submitted {waves} waves ({attempts} attempts)"
+            );
+            assert!(attempts <= 64);
+        }
+        let ((waves, _, attempts), error) = run_direct(&tcp, None, 2, 4_096);
+        assert_eq!(error, CudaError::RoundLimitExceeded { capacity: 2 });
+        assert_eq!(
+            waves, 1,
+            "full-horizon max_rounds=2 submitted {waves} waves ({attempts} attempts)"
+        );
+        assert!(attempts <= 64);
+
+        let cont = crate::stage_sizing::tests::no_channel_compute_chain_image(70);
+        crate::validate(&cont, crate::Backend::Cuda).expect("valid continuation chain");
+        let ((waves, mid_round_syncs, attempts), error) = run_direct(&cont, None, 1, 1);
+        assert_eq!(error, CudaError::RoundLimitExceeded { capacity: 1 });
+        assert_eq!(waves, 2);
+        assert_eq!(mid_round_syncs, 1);
+        assert!(attempts <= 128);
     }
 }
