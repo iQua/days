@@ -7,7 +7,7 @@ use crate::scenario::workload::{
     Algorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
 use crate::topos::rail::ServerLocality;
-use crate::workload::fusion::{PendingSegment, fused_duration_ns};
+use crate::workload::fusion::{PendingSegment, fused_duration_ns, local_port_concurrency};
 
 use super::{AttributeValue, ChakraError, Node, Trace};
 
@@ -506,7 +506,7 @@ fn local_shape(c: Communication, group: &Group) -> Result<(u32, u64, u32), Chakr
     Ok((
         steps,
         uniform_floor_message_bytes(c.shape, c.bytes, ranks, channels),
-        channels as u32,
+        local_port_concurrency(c.shape, ranks as u32, channels as u32),
     ))
 }
 

@@ -9,7 +9,7 @@ use crate::scenario::collective_shapes::CollectiveShape;
 use crate::scenario::workload::{Algorithm, Operation, OperationKind, Workload};
 use crate::topos::rail::ServerLocality;
 use crate::workload::aicb::{self, ExpertRouting, Fidelity, WireCollective};
-use crate::workload::fusion::{PendingSegment, fused_duration_ns};
+use crate::workload::fusion::{PendingSegment, fused_duration_ns, local_port_concurrency};
 
 use super::config::Config;
 use super::records::{self, Event, Family, Sizing, Step};
@@ -340,7 +340,7 @@ impl Emitter {
             self.local_shapes.push((
                 u32::try_from(steps).map_err(|_| "too many local ring steps")?,
                 message,
-                channels,
+                local_port_concurrency(shape, family.size, channels),
             ));
         } else {
             let compute = self.compute()?;

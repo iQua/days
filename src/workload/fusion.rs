@@ -1,5 +1,6 @@
 //! The delay-only segments shared by workload lowering paths.
 
+use crate::scenario::collective_shapes::CollectiveShape;
 use crate::topos::rail::ServerLocality;
 
 /// Compute delay and server-local collectives accumulated before an operation boundary.
@@ -39,7 +40,23 @@ pub(super) enum DelayOverflow {
     Segment,
 }
 
-/// Add the server-local costs in issue order. Each shape supplies steps, message bytes and channels.
+/// Concurrent same-server sends sharing a rank's NVLink port per fused step:
+/// `ranks - 1` peer sends for a uniform all-to-all, or `channels` for a ring.
+#[inline]
+pub(super) const fn local_port_concurrency(
+    shape: CollectiveShape,
+    ranks: u32,
+    channels: u32,
+) -> u32 {
+    match shape {
+        CollectiveShape::AllToAll => ranks.saturating_sub(1),
+        CollectiveShape::AllGather
+        | CollectiveShape::ReduceScatter
+        | CollectiveShape::AllReduce => channels,
+    }
+}
+
+/// Add the server-local costs in issue order. Each shape supplies steps, message bytes and port concurrency.
 #[inline]
 pub(super) fn fused_duration_ns(
     mut duration_ns: u64,
@@ -47,12 +64,12 @@ pub(super) fn fused_duration_ns(
     locality: &ServerLocality,
     mtu_bytes: u64,
 ) -> Result<u64, DelayOverflow> {
-    for (steps, message_bytes, channels) in local_shapes {
+    for (steps, message_bytes, port_concurrency) in local_shapes {
         let delay = locality
             .single_server_collective_delay_ns(
                 u64::from(steps),
                 message_bytes,
-                u64::from(channels),
+                u64::from(port_concurrency),
                 mtu_bytes,
             )
             .ok_or(DelayOverflow::LocalCollective)?;
