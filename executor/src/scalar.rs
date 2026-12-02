@@ -891,16 +891,17 @@ pub fn run_scalar_with_observations(
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
     let (transitions, pending_events) =
-        run_scalar_events(image, exclusive_horizon_ns, observation_mode, |_, _| {})?;
+        run_scalar_events(image, exclusive_horizon_ns, observation_mode, |_, _, _| {})?;
     Ok(transitions.finish(pending_events))
 }
 
-/// The Scalar event loop, handing `after_dispatch` the transition state after every event.
-fn run_scalar_events<'image>(
+/// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
+/// the child events emitted by that dispatch before the loop drains them into the event queue.
+pub(crate) fn run_scalar_events<'image>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    mut after_dispatch: impl FnMut(&TransitionState<'image>, Event),
+    mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
     let mut events = initial_event_queue(image)?;
@@ -913,7 +914,7 @@ fn run_scalar_events<'image>(
     }) {
         let event = events.pop()?.expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
-        after_dispatch(&transitions, event);
+        after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
             events.remove_superseded_timer(timer)?;
@@ -941,7 +942,7 @@ pub fn run_scalar_counting_stage_scans_for_testing(
     observation_mode: ObservationMode,
 ) -> Result<(RunResult, u64, u64), ExecutionError> {
     let (transitions, pending_events) =
-        run_scalar_events(image, None, observation_mode, |_, _| {})?;
+        run_scalar_events(image, None, observation_mode, |_, _, _| {})?;
     let dispatches = transitions.stage_probe.dispatches();
     let visits = transitions
         .hosts
@@ -964,7 +965,7 @@ pub fn run_scalar_counting_pfc_service_for_testing(
     observation_mode: ObservationMode,
 ) -> Result<(RunResult, PfcServiceCounts), ExecutionError> {
     let (transitions, pending_events) =
-        run_scalar_events(image, None, observation_mode, |_, _| {})?;
+        run_scalar_events(image, None, observation_mode, |_, _, _| {})?;
     let counts = transitions.pfc_service_probe.counts;
     Ok((transitions.finish(pending_events), counts))
 }
@@ -1007,7 +1008,7 @@ pub fn assert_scalar_stage_index_equivalent_for_testing(
         image,
         exclusive_horizon_ns,
         ObservationMode::Full,
-        |transitions, event| {
+        |transitions, event, _| {
             if first_mismatch.is_some() {
                 return;
             }
@@ -1795,6 +1796,52 @@ impl<'image> TransitionState<'image> {
         payload: PayloadId,
     ) -> Result<PacketDescriptor, ExecutionError> {
         self.packet(payload)
+    }
+
+    pub(crate) fn node_descriptor(&self, id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
+        self.node(id)
+    }
+
+    pub(crate) fn switch_state_ref(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<&SwitchState, ExecutionError> {
+        self.switch_state(node)
+    }
+
+    pub(crate) fn host_state_ref(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<&HostState, ExecutionError> {
+        self.host_state(node)
+    }
+
+    pub(crate) fn observed_packet(&self, payload: PayloadId) -> Option<PacketDescriptor> {
+        self.observed_packets.get(&payload).copied()
+    }
+
+    pub(crate) fn last_arrival(&self) -> Option<(EventKey, PacketArrivalObservation)> {
+        self.arrivals.last().copied()
+    }
+
+    pub(crate) fn last_departure(&self) -> Option<(EventKey, PacketDeparture)> {
+        self.departures.last().copied()
+    }
+
+    pub(crate) fn packet_egress_link(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<Option<LinkId>, ExecutionError> {
+        self.packet_egress_at(packet, node)
+    }
+
+    pub(crate) fn packet_incoming_link(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<Option<LinkId>, ExecutionError> {
+        self.packet_incoming_link_at(packet, node)
     }
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {

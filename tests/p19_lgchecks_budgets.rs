@@ -184,8 +184,9 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
 
 #[test]
 fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints() {
+    type Fingerprint = (u64, u64);
     // Pinned at `598e66ab` (Summary and Full, Scalar oracle).
-    let pins: [(&str, (u64, u64), (u64, u64)); 15] = [
+    let pins: [(&str, Fingerprint, Fingerprint); 15] = [
         (
             "configs/leanguard/tcp_reno.toml",
             (28_886, 0x0b85_deb1_df13_cb1f),
