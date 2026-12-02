@@ -717,19 +717,27 @@ fn round_two_queue_fault_image() -> SimulationImage {
 /// submitting waves once round capacity is reached, preserves continuations across a wave
 /// boundary inside an unfinished round, and preserves capacity-error precedence.
 fn check_explicit_round_limit_stops_waves(
-    mut run_explicit_limit: impl FnMut(&SimulationImage, Option<u64>, usize, usize) -> (usize, u64, u64),
+    mut run_explicit_limit: impl FnMut(
+        &SimulationImage,
+        Option<u64>,
+        usize,
+        usize,
+    ) -> (usize, Option<(u64, u64)>),
     mut run_continuation_drain: impl FnMut(&SimulationImage, Option<usize>) -> (RunResult, u64, u64),
     mut check_round_two_capacity_fault: impl FnMut(&SimulationImage),
 ) {
     let lossy = compile_config(LOSSY_ROUTED_TCP_FIXTURE).unwrap();
 
-    // Reviewer's three finite horizons at default wave size (64): must stop in 1 wave (<= 64
-    // attempts) rather than submitting 5 / 50 / 496 idle waves across the TCP horizon.
+    // Reviewer's three finite horizons at default wave size (64): must return RoundLimitExceeded
+    // and, when backend test hooks report wave counts, stop in 1 wave (<= 64 attempts) rather
+    // than submitting 5 / 50 / 496 idle waves across the TCP horizon.
     let mut observed = Vec::new();
     for horizon_ns in [100_000_u64, 1_000_000, 10_000_000] {
-        let (capacity, waves, attempts) = run_explicit_limit(&lossy, Some(horizon_ns), 2, 4_096);
+        let (capacity, counts) = run_explicit_limit(&lossy, Some(horizon_ns), 2, 4_096);
         assert_eq!(capacity, 2, "horizon={horizon_ns}");
-        observed.push((horizon_ns, waves, attempts));
+        if let Some((waves, attempts)) = counts {
+            observed.push((horizon_ns, waves, attempts));
+        }
     }
     for (horizon_ns, waves, attempts) in &observed {
         assert_eq!(
@@ -745,10 +753,12 @@ fn check_explicit_round_limit_stops_waves(
     }
 
     // Full 10,000 s fixture with max_rounds=2 must also stop in 1 wave (not 495,910,647 waves).
-    let (capacity, waves, attempts) = run_explicit_limit(&lossy, None, 2, 4_096);
+    let (capacity, counts) = run_explicit_limit(&lossy, None, 2, 4_096);
     assert_eq!(capacity, 2);
-    assert_eq!(waves, 1, "full-horizon max_rounds=2 must stop in 1 wave");
-    assert!(attempts <= 64);
+    if let Some((waves, attempts)) = counts {
+        assert_eq!(waves, 1, "full-horizon max_rounds=2 must stop in 1 wave");
+        assert!(attempts <= 64);
+    }
 
     // Continuations inside an unfinished round must cross a 64-attempt wave boundary without
     // being cut short: 71 single-host stages at LP budget 1 need 71 attempts in round 1.
@@ -764,13 +774,15 @@ fn check_explicit_round_limit_stops_waves(
     // With max_rounds = Some(1), wave 1 ends mid-round (CONTROL_ROUNDS == 0,
     // CONTROL_CONTINUATION == 1) and must continue into wave 2 to finish round 1, then stop at
     // wave 2 with RoundLimitExceeded { capacity: 1 }.
-    let (capacity, waves, attempts) = run_explicit_limit(&cont, None, 1, 1);
+    let (capacity, counts) = run_explicit_limit(&cont, None, 1, 1);
     assert_eq!(capacity, 1);
-    assert_eq!(
-        waves, 2,
-        "unfinished round 1 must cross wave 1 and stop at wave 2 (got {waves} waves, {attempts} attempts)"
-    );
-    assert!(attempts <= 128);
+    if let Some((waves, attempts)) = counts {
+        assert_eq!(
+            waves, 2,
+            "unfinished round 1 must cross wave 1 and stop at wave 2 (got {waves} waves, {attempts} attempts)"
+        );
+        assert!(attempts <= 128);
+    }
 
     // Capacity fault during round 2 must take precedence over RoundLimitExceeded { capacity: 2 }.
     let fault_image = round_two_queue_fault_image();
@@ -909,9 +921,13 @@ fn metal_stops_submitting_waves_at_explicit_round_limit() {
             let days_executor::MetalError::RoundLimitExceeded { capacity } = error else {
                 panic!("expected RoundLimitExceeded, got {error:?}");
             };
-            let (waves, attempts) =
-                days_executor::metal::take_last_wave_counts_for_testing().expect("wave counts");
-            (capacity, waves, attempts)
+            #[cfg(feature = "metal-test-hooks")]
+            let counts = Some(
+                days_executor::metal::take_last_wave_counts_for_testing().expect("wave counts"),
+            );
+            #[cfg(not(feature = "metal-test-hooks"))]
+            let counts = None;
+            (capacity, counts)
         },
         |image, max_rounds| {
             let run = days_executor::run_metal_with_observations(
@@ -1093,9 +1109,13 @@ fn cuda_stops_submitting_waves_at_explicit_round_limit() {
             let days_executor::CudaError::RoundLimitExceeded { capacity } = error else {
                 panic!("expected RoundLimitExceeded, got {error:?}");
             };
-            let (waves, attempts) =
-                days_executor::cuda::take_last_wave_counts_for_testing().expect("wave counts");
-            (capacity, waves, attempts)
+            #[cfg(feature = "cuda-test-hooks")]
+            let counts = Some(
+                days_executor::cuda::take_last_wave_counts_for_testing().expect("wave counts"),
+            );
+            #[cfg(not(feature = "cuda-test-hooks"))]
+            let counts = None;
+            (capacity, counts)
         },
         |image, max_rounds| {
             let run = days_executor::run_cuda_with_observations(

@@ -118,24 +118,14 @@ const MAX_COMMAND_BUFFERS: usize = 64;
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
 static METAL_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
 
-std::thread_local! {
-    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed Metal
-    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
-    static LAST_WAVE_COUNTS: std::cell::Cell<Option<(u64, u64)>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
-/// Metal attempt.
-#[doc(hidden)]
-pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
-    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
-}
-
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
     static PANIC_AFTER_NEXT_EXECUTION: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// `(wave_boundary_syncs, encoded_attempts)` recorded by this thread's last executed Metal
+    /// attempt, including attempts that return `RoundLimitExceeded` or `CapacityExceeded`.
+    static LAST_WAVE_COUNTS: std::cell::Cell<Option<(u64, u64)>> =
+        const { std::cell::Cell::new(None) };
     /// High-water occupancy of the three dominant record arenas in the last completed run.
     ///
     /// The device counters live beyond the production control-buffer extent and exist only when
@@ -197,9 +187,12 @@ pub fn take_dominant_arena_high_water_for_testing() -> Option<DominantArenaHighW
     DOMINANT_ARENA_HIGH_WATER.with(|high_water| high_water.borrow_mut().take())
 }
 
+/// Returns and clears `(wave_boundary_syncs, encoded_attempts)` from this thread's last executed
+/// Metal attempt.
 #[cfg(feature = "metal-test-hooks")]
-fn reset_dominant_arena_high_water() {
-    DOMINANT_ARENA_HIGH_WATER.with(|high_water| *high_water.borrow_mut() = None);
+#[doc(hidden)]
+pub fn take_last_wave_counts_for_testing() -> Option<(u64, u64)> {
+    LAST_WAVE_COUNTS.with(|counts| counts.replace(None))
 }
 
 /// One dispatch of the maximum attempt DAG, in encode order.
@@ -1299,10 +1292,10 @@ impl MetalExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<MetalRun, MetalError> {
-        LAST_WAVE_COUNTS.with(|counts| counts.set(None));
         #[cfg(feature = "metal-test-hooks")]
         {
-            reset_dominant_arena_high_water();
+            LAST_WAVE_COUNTS.with(|counts| counts.set(None));
+            DOMINANT_ARENA_HIGH_WATER.with(|high_water| *high_water.borrow_mut() = None);
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
@@ -1368,12 +1361,14 @@ impl MetalExecutor {
                     round_kernel,
                     &mut high_water_pipeline,
                 )?;
-                LAST_WAVE_COUNTS.with(|counts| {
-                    counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
-                });
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
-                panic_after_execution_if_requested();
+                {
+                    LAST_WAVE_COUNTS.with(|counts| {
+                        counts.set(Some((timing.wave_boundary_syncs, timing.encoded_attempts)));
+                    });
+                    panic_after_execution_if_requested();
+                }
                 let run = buffers.finish(
                     &self.direct,
                     &mut run_image,
@@ -7002,5 +6997,78 @@ mod tests {
         );
         assert_eq!(finished_plan.round_capacity, 2);
         assert_eq!(finished_plan.dispatch_capacity, 3);
+    }
+
+    #[test]
+    fn direct_metal_stops_submitting_waves_at_explicit_round_limit() {
+        let executor = super::MetalExecutor::new().expect("Metal executor");
+        let run_direct = |image: &crate::SimulationImage,
+                          horizon_ns: Option<u64>,
+                          max_rounds: usize,
+                          lp_budget: usize| {
+            let config = MetalConfig {
+                max_rounds: Some(max_rounds),
+                max_transitions_per_lp_per_round: lp_budget,
+                ..MetalConfig::default()
+            };
+            let round_kernel = super::selected_round_kernel(image, config);
+            let mut channel_floors = Default::default();
+            let mut tcp_floors = Default::default();
+            let plan = super::MetalPlan::new_with_entity_capacity_floors(
+                image,
+                horizon_ns,
+                config,
+                crate::ObservationMode::Summary,
+                &mut channel_floors,
+                &mut tcp_floors,
+            )
+            .unwrap();
+            let buffers = super::MetalBuffers::new(&executor.direct.device, plan).unwrap();
+            let _guard = super::metal_device_execution_guard();
+            let timing = executor
+                .direct
+                .run(&buffers, config, round_kernel, &mut None)
+                .unwrap();
+            let counts = (
+                timing.wave_boundary_syncs,
+                timing.mid_round_wave_boundary_syncs,
+                timing.encoded_attempts,
+            );
+            let mut run_image = crate::RunImage::from(image);
+            let failure = buffers
+                .finish(
+                    &executor.direct,
+                    &mut run_image,
+                    crate::ObservationMode::Summary,
+                    timing,
+                    &channel_floors,
+                )
+                .expect_err("explicit max_rounds must fail");
+            (counts, failure.error)
+        };
+
+        let tcp = crate::stage_sizing::tests::routed_tcp_image();
+        crate::validate(&tcp, crate::Backend::Metal).expect("valid routed TCP image");
+        for horizon_ns in [Some(100_000_u64), Some(1_000_000), Some(10_000_000), None] {
+            let ((waves, _, attempts), error) = run_direct(&tcp, horizon_ns, 2, 4_096);
+            assert_eq!(
+                error,
+                MetalError::RoundLimitExceeded { capacity: 2 },
+                "horizon={horizon_ns:?}"
+            );
+            assert_eq!(
+                waves, 1,
+                "explicit max_rounds=2 at horizon {horizon_ns:?} submitted {waves} waves ({attempts} attempts)"
+            );
+            assert!(attempts <= 64);
+        }
+
+        let cont = crate::stage_sizing::tests::no_channel_compute_chain_image(70);
+        crate::validate(&cont, crate::Backend::Metal).expect("valid continuation chain");
+        let ((waves, mid_round_syncs, attempts), error) = run_direct(&cont, None, 1, 1);
+        assert_eq!(error, MetalError::RoundLimitExceeded { capacity: 1 });
+        assert_eq!(waves, 2);
+        assert_eq!(mid_round_syncs, 1);
+        assert!(attempts <= 128);
     }
 }
