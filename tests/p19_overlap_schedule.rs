@@ -786,54 +786,138 @@ fn check_overlap_causality(
 
     let ops = &overlap.workload.operations;
     let groups = &overlap.workload.groups;
-
     let n = ops.len();
-    let mut succs = vec![Vec::new(); n];
-    let mut indeg = vec![0_usize; n];
-    for (i, op) in ops.iter().enumerate() {
-        for &p in &op.after {
-            if p >= n {
-                return Err(format!("op {i} references out-of-range predecessor {p}"));
-            }
-            succs[p].push(i);
-            indeg[i] += 1;
-        }
-    }
-    let mut q = VecDeque::new();
-    for (i, &d) in indeg.iter().enumerate() {
-        if d == 0 {
-            q.push_back(i);
-        }
-    }
-    let mut topo = Vec::with_capacity(n);
-    while let Some(u) = q.pop_front() {
-        topo.push(u);
-        for &v in &succs[u] {
-            indeg[v] -= 1;
-            if indeg[v] == 0 {
-                q.push_back(v);
-            }
-        }
-    }
-    if topo.len() != n {
-        return Err(format!("{name}: workload operation DAG has a cycle"));
-    }
-    let mut reach = vec![vec![false; n]; n];
-    for &u in topo.iter().rev() {
-        reach[u][u] = true;
-        for &v in &succs[u] {
-            for w in 0..n {
-                if reach[v][w] {
-                    reach[u][w] = true;
-                }
-            }
-        }
-    }
-
     let req =
         |cond: bool, msg: String| -> Result<(), String> { if cond { Ok(()) } else { Err(msg) } };
 
+    // 1. Validate global DAG acyclicity and valid predecessor indices.
+    {
+        let mut succs = vec![Vec::new(); n];
+        let mut indeg = vec![0_usize; n];
+        for (i, op) in ops.iter().enumerate() {
+            for &p in &op.after {
+                if p >= n {
+                    return Err(format!("op {i} references out-of-range predecessor {p}"));
+                }
+                succs[p].push(i);
+                indeg[i] += 1;
+            }
+        }
+        let mut q = VecDeque::new();
+        for (i, &d) in indeg.iter().enumerate() {
+            if d == 0 {
+                q.push_back(i);
+            }
+        }
+        let mut seen = 0_usize;
+        while let Some(u) = q.pop_front() {
+            seen += 1;
+            for &v in &succs[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        req(
+            seen == n,
+            format!("{name}: workload operation DAG has a cycle"),
+        )?;
+    }
+
+    // 2. Build PER-RANK host-local reachability (only edges whose source and target both run on `rank`).
+    struct RankReach {
+        to_local: Vec<Option<usize>>,
+        reach: Vec<Vec<bool>>,
+    }
+    impl RankReach {
+        fn reaches(&self, src: usize, dst: usize) -> bool {
+            match (self.to_local[src], self.to_local[dst]) {
+                (Some(u), Some(v)) => self.reach[u][v],
+                _ => false,
+            }
+        }
+    }
+
     let world = groups.iter().flatten().copied().max().unwrap_or(0) as usize + 1;
+    let mut rank_reaches: Vec<RankReach> = Vec::with_capacity(world);
+    for rank in 0..world {
+        let host = rank as u64;
+        let mut to_local = vec![None; n];
+        let mut local_ops = Vec::new();
+        for (idx, op) in ops.iter().enumerate() {
+            if groups[op.group].contains(&host) {
+                to_local[idx] = Some(local_ops.len());
+                local_ops.push(idx);
+            }
+        }
+        let k = local_ops.len();
+        let mut succs = vec![Vec::new(); k];
+        let mut indeg = vec![0_usize; k];
+        for (local_i, &op_idx) in local_ops.iter().enumerate() {
+            for &p in &ops[op_idx].after {
+                if let Some(local_p) = to_local[p] {
+                    succs[local_p].push(local_i);
+                    indeg[local_i] += 1;
+                }
+            }
+        }
+        let mut q = VecDeque::new();
+        for (i, &d) in indeg.iter().enumerate() {
+            if d == 0 {
+                q.push_back(i);
+            }
+        }
+        let mut topo = Vec::with_capacity(k);
+        while let Some(u) = q.pop_front() {
+            topo.push(u);
+            for &v in &succs[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        req(
+            topo.len() == k,
+            format!("{name}: rank {rank} host-local DAG has a cycle"),
+        )?;
+        let mut reach = vec![vec![false; k]; k];
+        for &u in topo.iter().rev() {
+            reach[u][u] = true;
+            for &v in &succs[u] {
+                for w in 0..k {
+                    if reach[v][w] {
+                        reach[u][w] = true;
+                    }
+                }
+            }
+        }
+        rank_reaches.push(RankReach { to_local, reach });
+    }
+
+    let gate_of = |rank: usize, op: usize| -> Result<usize, String> {
+        let host = rank as u64;
+        let gates: Vec<usize> = ops[op]
+            .after
+            .iter()
+            .copied()
+            .filter(|&p| {
+                ops[p].stream == 0
+                    && matches!(ops[p].kind, OperationKind::Compute { .. })
+                    && groups[ops[p].group].contains(&host)
+            })
+            .collect();
+        req(
+            gates.len() == 1,
+            format!(
+                "{name}: rank {rank} collective op {op} must have 1 direct Stream-0 compute gate, got {gates:?}"
+            ),
+        )?;
+        Ok(gates[0])
+    };
+
+    // 3. Per-rank stream direct chain invariant & direct compute gate invariant.
     for rank in 0..world {
         let host = rank as u64;
         let mut last_on_stream: [Option<usize>; 3] = [None; 3];
@@ -853,13 +937,7 @@ fn check_overlap_causality(
                 )?;
             }
             if matches!(op.kind, OperationKind::Collective(_)) {
-                req(
-                    op.after.iter().any(|&p| {
-                        matches!(ops[p].kind, OperationKind::Compute { .. })
-                            && groups[ops[p].group].contains(&host)
-                    }),
-                    format!("{name}: rank {rank} collective op {idx} lacks direct compute gate"),
-                )?;
+                let _ = gate_of(rank, idx)?;
             } else if let OperationKind::Compute { duration_ns } = op.kind {
                 req(
                     duration_ns > 0,
@@ -870,6 +948,7 @@ fn check_overlap_causality(
         }
     }
 
+    // 4. Independent PER-RANK partial-order reconstruction to actual consuming compute ops.
     let wire_rows: Vec<_> = overlap.rows.iter().filter(|r| r.stream > 0).collect();
     let wire_op_ids: Vec<usize> = ops
         .iter()
@@ -881,143 +960,253 @@ fn check_overlap_causality(
         format!("{name}: wire row count disagrees with collective op count"),
     )?;
 
-    let mut h0_by_key: BTreeMap<(Option<usize>, &'static str, String), Vec<usize>> =
-        BTreeMap::new();
-    let mut h0_update: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (row, &op_id) in wire_rows.iter().zip(&wire_op_ids) {
-        if !row.group.contains(&0) {
-            continue;
-        }
-        if row.phase == "update" {
-            h0_update.entry(row.label.clone()).or_default().push(op_id);
-        } else {
-            h0_by_key
-                .entry((row.microbatch, row.phase, row.label.clone()))
-                .or_default()
-                .push(op_id);
-        }
-    }
-
-    if name != "ep1_ga2" {
-        for m in 0..ga_count {
-            let counts = &h0_by_key[&(Some(m), "fwd", "token_counts".into())];
-            let fwd_disp = &h0_by_key[&(Some(m), "fwd", "dispatch".into())];
-            let fwd_probs = &h0_by_key[&(Some(m), "fwd", "router_probs_ep".into())];
-            let fwd_comb = &h0_by_key[&(Some(m), "fwd", "combine".into())];
-            let bwd_comb = &h0_by_key[&(Some(m), "ig", "combine".into())];
-            let bwd_probs = &h0_by_key[&(Some(m), "ig", "router_probs_ep".into())];
-            let bwd_disp = &h0_by_key[&(Some(m), "ig", "dispatch".into())];
-            let visits = counts.len();
-            req(visits > 0, format!("{name}: expected visits > 0"))?;
-            for v in 0..visits {
-                req(
-                    reach[counts[v]][fwd_disp[v]],
-                    format!("{name}: counts->disp"),
-                )?;
-                req(
-                    reach[fwd_disp[v]][fwd_probs[v]],
-                    format!("{name}: disp->probs"),
-                )?;
-                req(
-                    reach[fwd_probs[v]][fwd_comb[v]],
-                    format!("{name}: probs->comb"),
-                )?;
-                if v + 1 < visits {
-                    req(
-                        reach[fwd_comb[v]][counts[v + 1]],
-                        format!("{name}: comb->next counts"),
-                    )?;
-                }
-            }
+    for (rank, rr) in rank_reaches.iter().enumerate() {
+        let edge = |src: usize, dst: usize, why: &str| -> Result<(), String> {
             req(
-                reach[fwd_comb[visits - 1]][bwd_comb[0]],
-                format!("{name}: fwd->bwd"),
-            )?;
-            for v in 0..visits {
-                req(
-                    reach[bwd_comb[v]][bwd_probs[v]],
-                    format!("{name}: bwd comb->probs"),
-                )?;
-                req(
-                    reach[bwd_probs[v]][bwd_disp[v]],
-                    format!("{name}: bwd probs->disp"),
-                )?;
-                if v + 1 < visits {
-                    req(
-                        reach[bwd_disp[v]][bwd_comb[v + 1]],
-                        format!("{name}: bwd disp->next comb"),
-                    )?;
-                }
+                rr.reaches(src, dst),
+                format!(
+                    "{name}: rank {rank} missing host-local causal path {src} -> {dst} ({why})"
+                ),
+            )
+        };
+
+        let mut by_key: BTreeMap<(Option<usize>, &'static str, String), Vec<usize>> =
+            BTreeMap::new();
+        let mut update: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (row, &op_id) in wire_rows.iter().zip(&wire_op_ids) {
+            if !row.group.contains(&(rank as u32)) {
+                continue;
             }
-            if m >= 1 {
-                let prev_fwd_comb = &h0_by_key[&(Some(m - 1), "fwd", "combine".into())];
-                req(
-                    reach[*prev_fwd_comb.last().unwrap()][counts[0]],
-                    format!("{name}: prev fwd->counts"),
-                )?;
-            }
-            if m >= 2 {
-                let prev2_bwd_disp = &h0_by_key[&(Some(m - 2), "ig", "dispatch".into())];
-                req(
-                    reach[*prev2_bwd_disp.last().unwrap()][counts[0]],
-                    format!("{name}: prev2 bwd->counts"),
-                )?;
-            }
-            let expert_rs = h0_update["expert_grad_rs"][0];
-            for &d in bwd_disp {
-                req(
-                    reach[d][expert_rs],
-                    format!(
-                        "{name}: expert_grad_rs did not wait for backward dispatch op {d} of m={m}"
-                    ),
-                )?;
+            if row.phase == "update" {
+                update.entry(row.label.clone()).or_default().push(op_id);
+            } else {
+                by_key
+                    .entry((row.microbatch, row.phase, row.label.clone()))
+                    .or_default()
+                    .push(op_id);
             }
         }
-        let expert_rs = h0_update["expert_grad_rs"][0];
-        let dense_rs = h0_update["dense_grad_rs"][0];
-        let vote = h0_update["rerun_vote"][0];
-        let norm = h0_update["grad_norm_sum"][0];
-        let loss = h0_update["loss_report"][0];
-        req(
-            reach[expert_rs][dense_rs],
-            format!("{name}: expert_rs->dense_rs"),
+
+        let dense_rs = update["dense_grad_rs"][0];
+        let vote = update["rerun_vote"][0];
+        let norm = update["grad_norm_sum"][0];
+        let loss = update["loss_report"][0];
+        let dense_rs_gate = gate_of(rank, dense_rs)?;
+        let vote_gate = gate_of(rank, vote)?;
+        let norm_gate = gate_of(rank, norm)?;
+        let loss_gate = gate_of(rank, loss)?;
+
+        if name != "ep1_ga2" {
+            let expert_rs = update["expert_grad_rs"][0];
+            let expert_rs_gate = gate_of(rank, expert_rs)?;
+
+            for m in 0..ga_count {
+                let counts = &by_key[&(Some(m), "fwd", "token_counts".into())];
+                let fwd_disp = &by_key[&(Some(m), "fwd", "dispatch".into())];
+                let fwd_probs = &by_key[&(Some(m), "fwd", "router_probs_ep".into())];
+                let fwd_comb = &by_key[&(Some(m), "fwd", "combine".into())];
+                let bwd_comb = &by_key[&(Some(m), "ig", "combine".into())];
+                let bwd_probs = &by_key[&(Some(m), "ig", "router_probs_ep".into())];
+                let bwd_disp = &by_key[&(Some(m), "ig", "dispatch".into())];
+                let visits = counts.len();
+                req(visits > 0, format!("{name}: expected visits > 0"))?;
+
+                // Forward visits: counts -> disp_gate -> disp -> probs_gate -> probs,
+                // (disp, probs) -> expert_compute (comb_gate) -> comb -> next counts_gate.
+                for v in 0..visits {
+                    let disp_gate = gate_of(rank, fwd_disp[v])?;
+                    let probs_gate = gate_of(rank, fwd_probs[v])?;
+                    let expert_fwd = gate_of(rank, fwd_comb[v])?;
+                    edge(counts[v], disp_gate, "fwd counts -> dispatch gate")?;
+                    edge(disp_gate, fwd_disp[v], "fwd dispatch gate -> dispatch")?;
+                    edge(fwd_disp[v], probs_gate, "fwd dispatch -> router_probs gate")?;
+                    edge(
+                        probs_gate,
+                        fwd_probs[v],
+                        "fwd router_probs gate -> router_probs",
+                    )?;
+                    edge(fwd_disp[v], expert_fwd, "fwd dispatch -> expert compute")?;
+                    edge(
+                        fwd_probs[v],
+                        expert_fwd,
+                        "fwd router_probs -> expert compute",
+                    )?;
+                    edge(expert_fwd, fwd_comb[v], "fwd expert compute -> combine")?;
+                    if v + 1 < visits {
+                        let next_counts_gate = gate_of(rank, counts[v + 1])?;
+                        edge(
+                            fwd_comb[v],
+                            next_counts_gate,
+                            "fwd combine -> next visit compute",
+                        )?;
+                    }
+                }
+
+                // Saved forward -> backward consuming compute for every visit.
+                let bwd_first_gate = gate_of(rank, bwd_comb[0])?;
+                edge(
+                    fwd_comb[visits - 1],
+                    bwd_first_gate,
+                    "last fwd combine -> first bwd compute",
+                )?;
+                for (v, &bwd_c) in bwd_comb.iter().enumerate().take(visits) {
+                    let fwd_v = visits - 1 - v;
+                    let bwd_comb_gate = gate_of(rank, bwd_c)?;
+                    let expert_fwd = gate_of(rank, fwd_comb[fwd_v])?;
+                    edge(
+                        fwd_comb[fwd_v],
+                        bwd_comb_gate,
+                        "saved fwd combine -> matching bwd compute",
+                    )?;
+                    edge(
+                        expert_fwd,
+                        bwd_comb_gate,
+                        "saved fwd expert compute -> matching bwd compute",
+                    )?;
+                }
+
+                // Backward visits: bwd_comb -> bwd_expert_compute (bwd_probs_gate) -> bwd_probs
+                // -> bwd_disp_gate -> bwd_disp -> next bwd_comb_gate.
+                for v in 0..visits {
+                    let expert_bwd = gate_of(rank, bwd_probs[v])?;
+                    let bwd_disp_gate = gate_of(rank, bwd_disp[v])?;
+                    edge(bwd_comb[v], expert_bwd, "bwd combine -> bwd expert compute")?;
+                    edge(
+                        expert_bwd,
+                        bwd_probs[v],
+                        "bwd expert compute -> bwd router_probs",
+                    )?;
+                    edge(
+                        bwd_probs[v],
+                        bwd_disp_gate,
+                        "bwd router_probs -> bwd dispatch gate",
+                    )?;
+                    edge(
+                        bwd_disp_gate,
+                        bwd_disp[v],
+                        "bwd dispatch gate -> bwd dispatch",
+                    )?;
+                    if v + 1 < visits {
+                        let next_bwd_gate = gate_of(rank, bwd_comb[v + 1])?;
+                        edge(
+                            bwd_disp[v],
+                            next_bwd_gate,
+                            "bwd dispatch -> next bwd compute",
+                        )?;
+                    }
+                }
+
+                // Cross-microbatch and window-drain ordering to consuming compute.
+                let first_counts_gate = gate_of(rank, counts[0])?;
+                if m >= 1 {
+                    let prev_fwd_comb = &by_key[&(Some(m - 1), "fwd", "combine".into())];
+                    edge(
+                        *prev_fwd_comb.last().unwrap(),
+                        first_counts_gate,
+                        "prev fwd combine -> next microbatch fwd compute",
+                    )?;
+                }
+                if m >= 2 {
+                    let prev2_bwd_disp = &by_key[&(Some(m - 2), "ig", "dispatch".into())];
+                    edge(
+                        *prev2_bwd_disp.last().unwrap(),
+                        first_counts_gate,
+                        "window drain prev2 bwd dispatch -> microbatch m fwd compute",
+                    )?;
+                }
+
+                // Gradient-RS readiness: every backward MoE visit reaches both expert_grad_rs
+                // and dense_grad_rs launching compute gates.
+                for &d in bwd_disp {
+                    edge(d, expert_rs_gate, "bwd dispatch -> expert_grad_rs gate")?;
+                    edge(d, dense_rs_gate, "bwd dispatch -> dense_grad_rs gate")?;
+                }
+            }
+
+            edge(
+                expert_rs_gate,
+                expert_rs,
+                "expert_grad_rs gate -> expert_grad_rs",
+            )?;
+            edge(
+                expert_rs,
+                dense_rs,
+                "Stream-2 expert_grad_rs -> dense_grad_rs",
+            )?;
+        }
+
+        // Optimizer reductions & tail on every participating rank (including EP1):
+        // dense_grad_rs -> TP reduction segment (vote_gate) -> rerun_vote -> ... -> loss_report.
+        edge(
+            dense_rs_gate,
+            dense_rs,
+            "dense_grad_rs gate -> dense_grad_rs",
         )?;
-        req(reach[dense_rs][vote], format!("{name}: dense_rs->vote"))?;
-        req(reach[vote][norm], format!("{name}: vote->norm"))?;
-        req(
-            h0_update["dense_param_ag"].len() == 2,
-            format!("{name}: dense_param_ag len"),
+        edge(
+            dense_rs,
+            vote_gate,
+            "ordinary dense_grad_rs -> TP reduction compute segment",
         )?;
-        req(
-            h0_update["expert_param_ag"].len() == 2,
-            format!("{name}: expert_param_ag len"),
+        edge(
+            vote_gate,
+            vote,
+            "TP reduction compute segment -> rerun_vote",
         )?;
-        req(
-            reach[norm][h0_update["dense_param_ag"][0]],
-            format!("{name}: norm->dense_ag0"),
-        )?;
-        req(
-            reach[h0_update["dense_param_ag"][0]][h0_update["expert_param_ag"][0]],
-            format!("{name}: dag0->eag0"),
-        )?;
-        req(
-            reach[h0_update["expert_param_ag"][0]][h0_update["dense_param_ag"][1]],
-            format!("{name}: eag0->dag1"),
-        )?;
-        req(
-            reach[h0_update["dense_param_ag"][1]][h0_update["expert_param_ag"][1]],
-            format!("{name}: dag1->eag1"),
-        )?;
-        req(
-            reach[h0_update["expert_param_ag"][1]][loss],
-            format!("{name}: eag1->loss"),
-        )?;
+        edge(vote, norm_gate, "rerun_vote -> grad_norm_sum gate")?;
+        edge(norm_gate, norm, "grad_norm_sum gate -> grad_norm_sum")?;
+
+        let dense_ags = &update["dense_param_ag"];
+        if name != "ep1_ga2" {
+            let expert_ags = &update["expert_param_ag"];
+            req(dense_ags.len() == 2, format!("{name}: dense_param_ag len"))?;
+            req(
+                expert_ags.len() == 2,
+                format!("{name}: expert_param_ag len"),
+            )?;
+            let tail_seq = [
+                norm,
+                dense_ags[0],
+                expert_ags[0],
+                dense_ags[1],
+                expert_ags[1],
+                loss,
+            ];
+            for pair in tail_seq.windows(2) {
+                let next_gate = gate_of(rank, pair[1])?;
+                edge(
+                    pair[0],
+                    next_gate,
+                    "optimizer tail -> next consuming compute gate",
+                )?;
+                edge(next_gate, pair[1], "optimizer tail gate -> collective")?;
+            }
+        } else {
+            req(
+                dense_ags.len() == 1,
+                format!("{name}: ep1 dense_param_ag len"),
+            )?;
+            let dag_gate = gate_of(rank, dense_ags[0])?;
+            edge(norm, dag_gate, "grad_norm_sum -> dense_param_ag gate")?;
+            edge(
+                dag_gate,
+                dense_ags[0],
+                "dense_param_ag gate -> dense_param_ag",
+            )?;
+            edge(
+                dense_ags[0],
+                loss_gate,
+                "dense_param_ag -> loss_report gate",
+            )?;
+            edge(loss_gate, loss, "loss_report gate -> loss_report")?;
+        }
     }
 
+    // 5. Fork independence (per-rank host-local reachability) on Stream 1 and early Stream 2 RS.
     if matches!(
         name,
         "ga2" | "ga3" | "repeated_ga2" | "seeded_ga2" | "zero_compute"
     ) {
+        let rr0 = &rank_reaches[0];
         let mut s1_fork_independent = 0_usize;
         let mut s2_rs_fork_independent = 0_usize;
         for (idx, op) in ops.iter().enumerate() {
@@ -1029,7 +1218,7 @@ fn check_overlap_causality(
                     && matches!(ops[j].kind, OperationKind::Compute { .. })
                     && groups[ops[j].group].contains(&0)
             }) {
-                if !reach[idx][next_comp] {
+                if !rr0.reaches(idx, next_comp) {
                     if op.stream == 1 {
                         s1_fork_independent += 1;
                     } else if op.stream == 2 {
@@ -1050,6 +1239,7 @@ fn check_overlap_causality(
         )?;
     }
 
+    // 6. Required join (per-rank host-local reachability): every op reaches its rank's terminal op.
     let last_world_or_dp: Vec<usize> = (0..world)
         .filter_map(|r| {
             let host = r as u64;
@@ -1060,11 +1250,12 @@ fn check_overlap_causality(
         .collect();
     for (idx, op) in ops.iter().enumerate() {
         for &host in &groups[op.group] {
-            let terminal = last_world_or_dp[host as usize];
+            let rank = host as usize;
+            let terminal = last_world_or_dp[rank];
             req(
-                reach[idx][terminal],
+                rank_reaches[rank].reaches(idx, terminal),
                 format!(
-                    "{name}: op {idx} on host {host} does not join before terminal op {terminal}"
+                    "{name}: op {idx} on host {host} does not join before terminal op {terminal} in host-local DAG"
                 ),
             )?;
         }
