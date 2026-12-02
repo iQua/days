@@ -1965,11 +1965,14 @@ impl MetalPlan {
         let mut initial_fel_counts = vec![0_usize; node_count];
         let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
         let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
+        let mut earliest_event_ns = u64::MAX;
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
+            earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
+        let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
         for (flow_index, flow) in image.flows.iter().enumerate() {
             let packet_count = flow_packet_counts[flow_index];
             let feedback_count = flow_feedback_counts[flow_index];
@@ -2473,13 +2476,12 @@ impl MetalPlan {
             channel_capacity_floors,
             notify.as_ref(),
         )?;
-        let mut first_event_ns = None;
         let (event_bound, tcp_execution_bound) = derived_transition_bound(
             image,
             &flow_packet_counts,
             exclusive_horizon_ns,
             pfc_offset.is_some(),
-            &mut first_event_ns,
+            first_event_ns,
         )?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
             config
@@ -2553,7 +2555,7 @@ impl MetalPlan {
                     image,
                     exclusive_horizon_ns,
                     execution_event_bound,
-                    &mut first_event_ns,
+                    first_event_ns,
                 )
             })
             .max(1);
@@ -3517,7 +3519,7 @@ fn derived_transition_bound(
     counts: &[usize],
     exclusive_horizon_ns: Option<u64>,
     has_pfc: bool,
-    first_event_ns: &mut Option<Option<u64>>,
+    first_event_ns: Option<u64>,
 ) -> Result<(usize, usize), MetalError> {
     let network = image
         .flows
@@ -3557,20 +3559,13 @@ fn derived_transition_bound(
                 ))
                 .saturating_add(1)),
             FlowGeneratorKind::Tcp(tcp) => {
-                let first_ns = *first_event_ns.get_or_insert_with(|| {
-                    image
-                        .initial_events
-                        .iter()
-                        .map(|event| event.key.time_ns)
-                        .min()
-                });
                 tcp_execution = tcp_execution.saturating_add(
                     crate::device_sizing::tcp_execution_transition_bound(
                         image,
                         generator,
                         tcp,
                         counts[generator.flow.0 as usize],
-                        first_ns,
+                        first_event_ns,
                         exclusive_horizon_ns,
                         has_pfc,
                     ),
@@ -3586,15 +3581,9 @@ fn derived_round_bound(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     event_bound: usize,
-    first_event_ns: &mut Option<Option<u64>>,
+    first_event_ns: Option<u64>,
 ) -> usize {
-    let Some(first) = *first_event_ns.get_or_insert_with(|| {
-        image
-            .initial_events
-            .iter()
-            .map(|event| event.key.time_ns)
-            .min()
-    }) else {
+    let Some(first) = first_event_ns else {
         return 1;
     };
     let Some(lookahead) = image
@@ -6980,5 +6969,38 @@ mod tests {
         assert!(tcp_long.dispatch_capacity > tcp_short.dispatch_capacity);
         assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
+
+        // Single initial event at u64::MAX must still yield Some(u64::MAX), not None (R = 1).
+        let mut max_time = local.clone();
+        max_time.stop_time_ns = u64::MAX;
+        max_time.initial_events[0].key.time_ns = u64::MAX;
+        max_time.host_states[0].generators[0]
+            .next_emission
+            .departure_time_ns = u64::MAX;
+        crate::validate(&max_time, crate::Backend::Metal).expect("valid u64::MAX event image");
+        let max_time_plan = build(
+            &max_time,
+            MetalConfig::default(),
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(max_time_plan.round_capacity, 3);
+
+        // Finished TCP sender with an explicit round cap contributes zero TCP allowance.
+        let mut finished_tcp = tcp;
+        finished_tcp.host_states[0].generators[0]
+            .next_emission
+            .status = crate::GeneratorStatus::Finished;
+        finished_tcp.initial_events.clear();
+        finished_tcp.initial_packets.clear();
+        let finished_plan = build(
+            &finished_tcp,
+            MetalConfig {
+                max_rounds: Some(2),
+                ..MetalConfig::default()
+            },
+            crate::ObservationMode::Summary,
+        );
+        assert_eq!(finished_plan.round_capacity, 2);
+        assert_eq!(finished_plan.dispatch_capacity, 3);
     }
 }
