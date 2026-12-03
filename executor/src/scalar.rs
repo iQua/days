@@ -890,17 +890,39 @@ pub fn run_scalar_with_observations(
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let (transitions, pending_events) =
-        run_scalar_events(image, exclusive_horizon_ns, observation_mode, |_, _, _| {})?;
+    let (transitions, pending_events) = run_scalar_events_with_pop(
+        image,
+        exclusive_horizon_ns,
+        observation_mode,
+        FutureEvents::pop_hot,
+        |_, _, _| {},
+    )?;
     Ok(transitions.finish(pending_events))
 }
 
-/// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
-/// the child events emitted by that dispatch before the loop drains them into the event queue.
+/// Runs the Scalar event loop with a callback after each dispatch.
 pub(crate) fn run_scalar_events<'image>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
+    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    run_scalar_events_with_pop(
+        image,
+        exclusive_horizon_ns,
+        observation_mode,
+        FutureEvents::pop,
+        after_dispatch,
+    )
+}
+
+/// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
+/// the child events emitted by that dispatch before the loop drains them into the event queue.
+fn run_scalar_events_with_pop<'image>(
+    image: &'image SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
+    pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
@@ -912,7 +934,7 @@ pub(crate) fn run_scalar_events<'image>(
         key.time_ns <= image.stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
     }) {
-        let event = events.pop()?.expect("peek_key established a pending event");
+        let event = pop(&mut events)?.expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
