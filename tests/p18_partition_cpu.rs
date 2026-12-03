@@ -246,13 +246,13 @@ fn every_image_event_is_seeded_exactly_once_across_partitions() {
             let map = PartitionMap::compute(&image, partitions, *policy, None).unwrap();
             assert_eq!(run.map, map);
             assert_eq!(run.totals.seeded_events.len(), partitions);
-            for partition in 0..partitions {
+            for (partition, &seeded) in run.totals.seeded_events.iter().enumerate() {
                 let owned = image
                     .initial_events
                     .iter()
                     .filter(|event| map.owner(event.target.0 as usize) == partition)
                     .count() as u64;
-                assert_eq!(run.totals.seeded_events[partition], owned);
+                assert_eq!(seeded, owned);
             }
             assert_eq!(
                 run.totals.seeded_events.iter().sum::<u64>(),

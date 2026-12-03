@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: PFC threshold buffer_capacity_bytes (some 3000) disagrees with declared TailDrop ingress capacity 2000

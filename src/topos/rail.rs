@@ -192,36 +192,44 @@ impl RailTopology {
                 config.gpus, config.gpus_per_server
             )));
         }
-        let segment = config
-            .gpus_per_server
-            .checked_mul(config.nics_per_asw)
+        let gpus = u32::try_from(config.gpus)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus".into()))?;
+        let gpus_per_server = u32::try_from(config.gpus_per_server)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.gpus_per_server".into()))?;
+        let nics_per_asw = u32::try_from(config.nics_per_asw)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.nics_per_asw".into()))?;
+        let psws = u32::try_from(config.psws)
+            .map_err(|_| TopologyError::NumericOverflow("spectrum_x.psws".into()))?;
+        let segment = gpus_per_server
+            .checked_mul(nics_per_asw)
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x segment size".into()))?;
-        if !config.gpus.is_multiple_of(segment) && config.gpus > segment {
+        let segment_u64 = u64::from(segment);
+        if !config.gpus.is_multiple_of(segment_u64) && config.gpus > segment_u64 {
             return Err(invalid(format!(
                 "spectrum_x.gpus {} leaves a partial segment of {segment} GPUs; Days refuses a \
                  ragged last segment",
                 config.gpus
             )));
         }
-        let segments = config.gpus.div_ceil(segment);
+        let segments = config.gpus.div_ceil(segment_u64);
         let asws = segments
             .checked_mul(config.gpus_per_server)
+            .and_then(|value| u32::try_from(value).ok())
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x ASW count".into()))?;
         let servers = config.gpus / config.gpus_per_server;
-        let nodes = [config.gpus, servers, asws, config.psws]
+        let nodes = [config.gpus, servers, u64::from(asws), config.psws]
             .into_iter()
             .try_fold(0_u64, u64::checked_add)
             .filter(|nodes| *nodes <= u64::from(u32::MAX))
             .ok_or_else(|| TopologyError::NumericOverflow("spectrum_x node identities".into()))?;
-        let narrow = |value: u64| u32::try_from(value).expect("bounded by the node count");
         debug_assert!(nodes > 0);
         Ok(Self {
             profile: RailProfile {
-                gpus: narrow(config.gpus),
-                gpus_per_server: narrow(config.gpus_per_server),
-                nics_per_asw: narrow(config.nics_per_asw),
-                asws: narrow(asws),
-                psws: narrow(config.psws),
+                gpus,
+                gpus_per_server,
+                nics_per_asw,
+                asws,
+                psws,
                 nic_rate_bps: config.nic_rate_bps,
                 uplink_rate_bps: config.uplink_rate_bps,
                 nvlink_rate_bps: config.nvlink_rate_bps,
@@ -372,13 +380,33 @@ impl ServerLocality {
         if bytes == 0 || concurrency == 0 || mtu == 0 {
             return None;
         }
-        let port_bytes = u128::from(bytes) * u128::from(concurrency);
+        self.port_and_switch_delay_ns(u128::from(bytes) * u128::from(concurrency), bytes.min(mtu))
+    }
+
+    fn port_and_switch_delay_ns(&self, port_bytes: u128, last_packet: u64) -> Option<u64> {
         let rate = u128::from(self.profile.nvlink_rate_bps);
         let serialize = |bytes: u128| (bytes * 8 * NANOS_PER_SECOND).div_ceil(rate);
         let total = 2 * u128::from(self.profile.nvlink_delay_ns)
             + serialize(port_bytes)
-            + serialize(u128::from(bytes.min(mtu)));
+            + serialize(u128::from(last_packet));
         u64::try_from(total).ok()
+    }
+
+    /// Rank-local expert shard striped across concurrent channels. The sender serializes
+    /// every byte and the switch forwards the largest channel's final packet.
+    pub(crate) fn local_expert_tp_delay_ns(
+        &self,
+        bytes: u64,
+        channels: u64,
+        steps: u64,
+        mtu: u64,
+    ) -> Option<u64> {
+        if bytes == 0 {
+            return Some(0);
+        }
+        let tail = bytes.div_ceil(channels).min(mtu);
+        self.port_and_switch_delay_ns(u128::from(bytes), tail)?
+            .checked_mul(steps)
     }
 
     /// Delay of a collective whose members all share one server (ruling H2-2: one delay stage per
@@ -401,34 +429,36 @@ impl ServerLocality {
     /// SimAI's window `maxBdp` (`HAS_WIN 1`, `GLOBAL_T 1`): the largest bandwidth-delay product
     /// over host pairs, `rtt · min_bw / 1e9 / 8` with `rtt = 2·Σ delay + Σ mtu·8·1e9 / bw` in
     /// SimAI's own integer steps. NVLink pairs are included, as SimAI includes them.
-    pub fn max_bdp_bytes(&self, mtu: u64) -> u64 {
+    /// Returns `None` for a zero hop rate or a window outside the `u64` byte range.
+    pub fn max_bdp_bytes(&self, mtu: u64) -> Option<u64> {
         let profile = self.profile;
+        let scale = NANOS_PER_SECOND * 8;
         // SimAI's per-hop transmission delay: `packet_payload_size * 1e9 * 8 / bw`, truncated.
-        let tx = |bw: u64| u128::from(mtu) * NANOS_PER_SECOND * 8 / u128::from(bw);
+        let tx = |bw: u64| (u128::from(mtu) * scale).checked_div(u128::from(bw));
         let bdp = |hops: &[(u64, u64)]| {
             let delay: u128 = hops.iter().map(|(_, delay)| u128::from(*delay)).sum();
-            let tx_delay: u128 = hops.iter().map(|(bw, _)| tx(*bw)).sum();
-            let bw = hops
+            let tx_delay = hops
                 .iter()
-                .map(|(bw, _)| *bw)
-                .min()
-                .expect("a path has a hop");
-            (2 * delay + tx_delay) * u128::from(bw) / NANOS_PER_SECOND / 8
+                .try_fold(0_u128, |sum, (bw, _)| Some(sum + tx(*bw)?))?;
+            let bw = hops.iter().map(|(bw, _)| *bw).min()?;
+            // A product beyond u128 still exceeds u64 after division by scale.
+            let bytes = (2 * delay + tx_delay).checked_mul(u128::from(bw))? / scale;
+            u64::try_from(bytes).ok()
         };
         let nic = (profile.nic_rate_bps, profile.link_delay_ns);
         let up = (profile.uplink_rate_bps, profile.link_delay_ns);
         let nvlink = (profile.nvlink_rate_bps, profile.nvlink_delay_ns);
-        let mut best = bdp(&[nvlink, nvlink]);
-        let segment = profile.segment_gpus();
+        let mut best = bdp(&[nvlink, nvlink])?;
+        let segment = u64::from(profile.gpus_per_server) * u64::from(profile.nics_per_asw);
         // Same ASW: two GPUs of one rail in one segment (servers differ).
-        if profile.gpus.min(segment) > profile.gpus_per_server {
-            best = best.max(bdp(&[nic, nic]));
+        if u64::from(profile.gpus).min(segment) > u64::from(profile.gpus_per_server) {
+            best = best.max(bdp(&[nic, nic])?);
         }
         // Different ASWs: through a PSW.
         if profile.asws > 1 {
-            best = best.max(bdp(&[nic, up, up, nic]));
+            best = best.max(bdp(&[nic, up, up, nic])?);
         }
-        u64::try_from(best).expect("a fabric's BDP fits u64")
+        Some(best)
     }
 }
 

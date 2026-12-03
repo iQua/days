@@ -14,9 +14,9 @@ use days::scenario::compile_config;
 use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
 use days_executor::{
     CpuConfig, DiagnosticPlanes, MechanismTransitionRecord, ObservationMode, RunResult,
-    SimulationImage, aqm_transitions_csv, drr_transitions_csv, pfc_transitions_csv,
-    run_cpu_with_observations, run_scalar_with_observations, sp_transitions_csv,
-    tcp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
+    SimulationImage, aqm_transitions_csv, drr_transitions_csv, fifo_transitions_csv,
+    pfc_transitions_csv, run_cpu_with_observations, run_scalar_with_observations,
+    sp_transitions_csv, tcp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
 
 /// Which certificate family a fixture writes.
@@ -27,6 +27,7 @@ enum Family {
     Drr,
     Wrr,
     Wfq,
+    Fifo,
     Sp,
     Aqm,
 }
@@ -42,6 +43,7 @@ impl Family {
             Self::Drr => drr_transitions_csv(records).unwrap(),
             Self::Wrr => wrr_transitions_csv(records).unwrap(),
             Self::Wfq => wfq_transitions_csv(records, image).unwrap(),
+            Self::Fifo => fifo_transitions_csv(result, image).unwrap(),
             Self::Sp => sp_transitions_csv(records, image).unwrap(),
             Self::Aqm => aqm_transitions_csv(
                 &diagnostics.aqm_transitions,
@@ -452,4 +454,187 @@ fn the_wfq_record_does_not_grow_the_mechanism_record() {
     // 368 B), and P18 f2park Amendment 9 appended `controller_due_ns: u64` (returning to `main`'s
     // 384 B).
     assert_eq!(std::mem::size_of::<MechanismTransitionRecord>(), 384);
+}
+
+#[test]
+fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
+    let csv = certificate("sched_fifo", Family::Fifo);
+    for kind in ["enqueue", "schedule", "depart"] {
+        assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
+    }
+    assert!(
+        rows_with(&csv, "kind", "external_depart") > 0,
+        "a host departure must witness admission to the first FIFO hop"
+    );
+    assert_fixture(&csv, "p10c/fifo_compiled_executor_accept.csv");
+}
+
+/// The producer of a FIFO admission can be a different scheduler. A checkpoint taken during
+/// propagation has its RemoteArrival in the initial image and no longer sees the SP departure.
+#[test]
+fn fifo_witnesses_a_mixed_scheduler_departure_and_its_in_flight_checkpoint() {
+    let mut image = lower("sched_fifo");
+    let ingress = image.flows[0].route[1];
+    let receiver = image.links[image.flows[0].route[2].0 as usize].source;
+    let sender = image.links[ingress.0 as usize].source;
+    let queue = image
+        .switch_states
+        .iter_mut()
+        .flat_map(|switch| &mut switch.queues)
+        .find(|queue| queue.egress_link == Some(ingress))
+        .unwrap();
+    queue.scheduler = days_executor::SchedulerKind::StaticPriority {
+        priorities: vec![0],
+    };
+    image.links[ingress.0 as usize].propagation_ns = 25;
+    days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
+    let mut full = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let (payload, sent) = full
+        .diagnostics
+        .as_ref()
+        .unwrap()
+        .mechanism_transitions
+        .iter()
+        .find_map(|record| match record {
+            MechanismTransitionRecord::Sp(record)
+                if record.node == sender
+                    && record.kind == days_executor::SpTransitionKind::Depart =>
+            {
+                Some((record.packet.payload, record.key.time_ns))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let fresh = fifo_transitions_csv(&full, &image).unwrap();
+    full.departures
+        .retain(|d| (d.payload, d.time_ns) != (payload, sent));
+    assert!(matches!(fifo_transitions_csv(&full, &image),
+        Err(days_executor::SchedulerTraceError::MissingTransmission { node, payload: id })
+            if node == receiver && id == payload));
+
+    let (checkpoint, _) = resumed(&image, sent + 1);
+    let suffix = run_scalar_with_observations(&checkpoint, None, ObservationMode::Full).unwrap();
+    let resumed = fifo_transitions_csv(&suffix, &checkpoint).unwrap();
+    for (csv, kind, time) in [
+        (fresh, "external_depart", sent),
+        (resumed, "checkpoint_arrival", sent + 25),
+    ] {
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let header = reader.headers().unwrap().clone();
+        let col = |name: &str| header.iter().position(|field| field == name).unwrap();
+        let matches = reader
+            .records()
+            .map(Result::unwrap)
+            .filter(|row| {
+                let number = |name| row[col(name)].parse::<u64>().ok();
+                &row[col("kind")] == kind
+                    && number("payload") == Some(payload.0)
+                    && number("ingress_link") == Some(ingress.0)
+                    && number("event_origin_node") == Some(sender.0)
+                    && number("node_id") == Some(receiver.0)
+                    && number("time_ns") == Some(time)
+            })
+            .count();
+        assert_eq!(matches, 1, "expected one matching {kind} witness");
+    }
+}
+
+#[test]
+fn fifo_checkpoint_keeps_an_unmonitored_packets_actual_priority() {
+    let (mut image, _) = resumed(&lower("sched_fifo"), 3_000);
+    for flow in &mut image.flows {
+        flow.priority = 3;
+    }
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let csv = fifo_transitions_csv(&result, &image).unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let header = reader.headers().unwrap().clone();
+    let col = |name: &str| header.iter().position(|field| field == name).unwrap();
+    let actual = header
+        .iter()
+        .position(|field| field == "initial_packet_priority")
+        .expect("missing actual priority of the unmonitored checkpoint packet");
+    let mut checked = 0;
+    for row in reader.records().map(Result::unwrap) {
+        if matches!(&row[col("kind")], "initial_in_service" | "initial_queued") {
+            assert_eq!(&row[col("pfc_monitor")], "0");
+            assert_eq!(&row[col("pfc_priority")], "0");
+            assert_eq!(&row[actual], "3");
+            checked += 1;
+        } else {
+            assert!(row[actual].is_empty());
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn resumed_fifo_certificate_starts_with_the_queue_and_in_service_packet() {
+    let (image, _) = resumed(&lower("sched_fifo"), 3_000);
+    let csv = certificates("resumed FIFO", &image, &[Family::Fifo]).remove(0);
+    for kind in ["initial_queued", "initial_in_service", "depart"] {
+        assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
+    }
+    assert_fixture(&csv, "p10c/fifo_resumed_executor_accept.csv");
+}
+
+#[test]
+fn compiled_fifo_certificate_schedules_an_unpaused_class_under_pfc() {
+    let image = lower("fifo_pfc");
+    let csvs = certificates("FIFO with PFC", &image, &[Family::Fifo, Family::Pfc]);
+    let mut reader = csv::Reader::from_reader(csvs[0].as_bytes());
+    let header = reader.headers().unwrap().clone();
+    let column = |name: &str| header.iter().position(|field| field == name).unwrap();
+    let mut queues = std::collections::BTreeMap::new();
+    let mut bypassed_paused_head = false;
+    for row in reader.records() {
+        let row = row.unwrap();
+        let field = |name| &row[column(name)];
+        let queue = queues
+            .entry((field("node_id").to_owned(), field("queue_id").to_owned()))
+            .or_insert_with(Vec::new);
+        match field("kind") {
+            "enqueue" => queue.push((
+                field("payload").to_owned(),
+                field("pfc_priority").to_owned(),
+            )),
+            "schedule" => {
+                let pos = queue
+                    .iter()
+                    .position(|(id, _)| id == field("payload"))
+                    .unwrap();
+                if pos > 0 {
+                    assert!(queue[..pos].iter().all(|(_, priority)| {
+                        field("paused_priorities").split(';').any(|p| p == priority)
+                    }));
+                    bypassed_paused_head = true;
+                }
+                queue.remove(pos);
+            }
+            _ => {}
+        }
+    }
+    assert!(bypassed_paused_head, "the fixture must exercise PFC bypass");
+    assert!(rows_with(&csvs[1], "control_action", "resume") > 0);
+    assert_fixture(&csvs[0], "p10c/fifo_pfc_compiled_executor_accept.csv");
+    assert_fixture(&csvs[1], "p10c/fifo_pfc_compiled_executor_accept.pfc.csv");
+}
+
+#[test]
+fn fifo_summary_retains_no_certificate_rows() {
+    let image = lower("fifo_pfc");
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    let cpu = run_cpu_with_observations(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            ..CpuConfig::default()
+        },
+        ObservationMode::Summary,
+    )
+    .unwrap();
+    assert!(scalar.summary.departed_packets > 0);
+    assert!(scalar.diagnostics.is_none());
+    assert!(cpu.result.diagnostics.is_none());
 }

@@ -2,17 +2,24 @@
 
 pub mod collective_shapes;
 mod compile;
+pub mod ecmp_manifest;
 mod ids;
 pub mod workload;
 
 use serde::Deserialize;
 
-pub(crate) use compile::decimal_probability;
 pub use compile::{
     CompileError, FatTreeEcmpTermination, FatTreeEcmpTrafficKey, FatTreeEcmpTransport,
     LEGACY_ENGINE_ROOT_KEYS, compile_config, compile_config_validated,
-    compile_config_with_manifest, compile_config_with_route_workers, compile_config_with_workload,
+    compile_config_with_ecmp_manifest, compile_config_with_manifest,
+    compile_config_with_route_workers, compile_config_with_workload,
     fat_tree_ecmp_explicit_flow_hash, fat_tree_ecmp_flow_set_member_hash, scenario_root_keys,
+};
+pub(crate) use compile::{decimal_probability, workload_transport_mtu};
+pub use ecmp_manifest::{
+    EcmpDcqcnInputs, EcmpFlowInputs, EcmpFlowKeyInputs, EcmpHostAttachment, EcmpInputManifest,
+    EcmpManifestPolicy, EcmpPhysicalEndpoint, EcmpPhysicalLink, EcmpTerminationInputs,
+    EcmpTopologyParams, EcmpTrafficInputs, EcmpTrafficKindInputs,
 };
 
 /// Distribution configuration shared by legacy traffic models and exact lowering.

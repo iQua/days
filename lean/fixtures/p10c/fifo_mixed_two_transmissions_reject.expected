@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 7: external departure of payload 10 at 5 ns precedes its earliest possible time 6 ns

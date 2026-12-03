@@ -1,0 +1,65 @@
+# P19 lgchecks fixture: single-ToR Spectrum-X 3-to-1 incast where every arrival and
+# every TailDrop drop occurs directly on a host-to-ToR link (no intermediate switch hop).
+# Hosts 1, 2, 3 all attach directly to ASW 0 and contend for ASW 0's downlink to host 0
+# under a 4-packet TailDrop limit.
+seed = 23
+duration = 0.05
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 1
+nics_per_asw = 4
+psws = 1
+gpu_type = "H100"
+nic_rate_bps = 1000000000
+uplink_rate_bps = 1000000000
+nvlink_rate_bps = 1000000000
+link_delay_ns = 100
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 4
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 15000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[2, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 15000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[3, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 15000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"

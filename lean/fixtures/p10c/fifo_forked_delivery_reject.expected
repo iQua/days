@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 11: FIFO transmission of payload 10 already delivered

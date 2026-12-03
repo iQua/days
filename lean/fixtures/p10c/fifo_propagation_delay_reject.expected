@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 8: FIFO arrival of payload 10 disagrees with its transmission's arrival key

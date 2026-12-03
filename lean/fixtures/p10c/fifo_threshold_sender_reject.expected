@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: PFC ingress link 10 belongs to node 10, but FIFO payload 15 arrived from node 1

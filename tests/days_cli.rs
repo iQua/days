@@ -279,3 +279,48 @@ fn an_aicb_scenario_prints_its_workload_manifest() {
     assert!(ok, "{stderr}");
     assert!(record(&stdout, "days_workload").is_empty());
 }
+
+#[test]
+fn sparse_seeded_aicb_retains_the_input_gradient_all_to_alls() {
+    let (ok, stdout, stderr) = days(&[
+        "tests/fixtures/aicb/sparse-moe-imbalanced.toml",
+        "--engine",
+        "scalar",
+        "--exclusive-horizon-ns",
+        "1",
+    ]);
+    assert!(ok, "{stderr}");
+    let manifest = record(&stdout, "days_workload");
+    assert_eq!(manifest.len(), 1);
+    assert!(
+        manifest[0]
+            .split_whitespace()
+            .any(|field| field == "elided=0"),
+        "{}",
+        manifest[0]
+    );
+    assert_eq!(record(&stdout, "days_result").len(), 1);
+}
+
+#[test]
+fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
+    let (ok, stdout, stderr) = days(&[
+        "tests/fixtures/aicb/sparse-moe-w144-ep36-pp2.toml",
+        "--engine",
+        "scalar",
+    ]);
+    assert!(ok, "{stderr}");
+    let scalar = record(&stdout, "days_scalar");
+    assert_eq!(scalar.len(), 1);
+    assert!(
+        scalar[0].contains("received_packets=144 received_bytes=5184 dropped_packets=0"),
+        "{stdout}"
+    );
+    let result = record(&stdout, "days_result");
+    assert_eq!(result.len(), 1);
+    assert!(
+        result[0]
+            .contains("result_bytes=6230043 result_fnv1a64=5b95bb48baf2c503 pending_events=0 "),
+        "{stdout}"
+    );
+}

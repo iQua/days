@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 4: PFC control link 9 does not belong to FIFO queue (1, 0)

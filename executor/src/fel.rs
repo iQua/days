@@ -110,6 +110,12 @@ impl FutureEvents {
     /// is then the minimum, is a duplicate.
     #[inline]
     pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        self.pop_hot()
+    }
+
+    /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
+    #[inline(always)]
+    pub(crate) fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
         let from_timers = self.timers.first_key_value().is_some_and(|(timer, _)| {
             self.heap
                 .peek()

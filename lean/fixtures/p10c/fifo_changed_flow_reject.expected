@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 7: FIFO payload 10 changed flow or size

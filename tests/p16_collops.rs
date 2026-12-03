@@ -1145,6 +1145,20 @@ fn a_zero_send_ranks_release_takes_each_predecessor_once() {
     }
 }
 
+#[test]
+fn a_seeded_all_to_all_refuses_more_choices_than_experts() {
+    let config = fixtures()[8]
+        .1
+        .replace("topk = 2", "topk = 9")
+        .replace("size = 3200", "size = 14400");
+    let error =
+        lower_text("impossible-topk", &config).expect_err("nine choices among eight experts");
+    assert!(
+        error.contains("topk") && error.contains("experts"),
+        "{error}"
+    );
+}
+
 /// A seeded all-to-all's image names its matrix (review F3): the lowering gives each ordered pair
 /// exactly the matrix's bytes and no stage to a pair of zero bytes, and an image whose table omits
 /// a seeded collective is refused.
@@ -1282,4 +1296,69 @@ mod metal {
             }
         }
     }
+}
+
+#[test]
+fn sub_rank_all_to_all_size_requires_a_consistent_seeded_matrix() {
+    let hosts = "0,1,2,3,4,5,6,7";
+    let mesh = |extra, size| {
+        star(
+            8,
+            &collective("sparse", "AllToAll", "RoCE", hosts, extra, size),
+        )
+    };
+    let matrix =
+        "[collective.alltoall]\nseed=7\nmatrix=0\nexperts=8\ntopk=1\ntokens=3\nbytes_per_copy=2\n";
+    let image = lower("sparse-seeded", &mesh(matrix, 6));
+    assert_eq!(image.seeded_all_to_alls.len(), 1);
+    let uniform = lower_text("sparse-uniform", &mesh("", 6)).unwrap_err();
+    assert_eq!(
+        uniform,
+        "invalid scenario: RoCE collective byte size 6 must be at least flow_count 8"
+    );
+    let invalid = lower_text("sparse-inconsistent", &mesh(matrix, 5)).unwrap_err();
+    assert!(
+        invalid.contains("must equal tokens x topk x bytes_per_copy"),
+        "{invalid}"
+    );
+}
+
+fn check_all_local_seeded_collective(transport: &str) {
+    let body = compute("before", H4, 100, "")
+        + &collective(
+            "self-only",
+            "AllToAll",
+            transport,
+            H4,
+            r#"
+after = "before"
+stream = 1
+[collective.alltoall]
+seed = 32
+matrix = 0
+group = 0
+transpose = false
+experts = 128
+topk = 1
+tokens = 1
+bytes_per_copy = 2
+skew = "Zipf1"
+"#,
+            2,
+        )
+        + &compute("after", H4, 100, "after = \"self-only\"");
+    let image = lower("all-local-seeded", &star(4, &body));
+    assert_eq!(image.flows.len(), 8);
+    assert!(image.seeded_all_to_alls.is_empty());
+    assert!(image.stage_streams.is_empty());
+}
+
+#[test]
+fn seeded_ep_all_local_tcp() {
+    check_all_local_seeded_collective("TCP");
+}
+
+#[test]
+fn seeded_ep_all_local_roce() {
+    check_all_local_seeded_collective("RoCE");
 }

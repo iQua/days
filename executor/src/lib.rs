@@ -4,6 +4,7 @@
 //! later CPU and GPU executors. The scalar backend defines their executable reference behavior.
 
 mod aqm_trace;
+mod certificate_capture;
 pub mod cpu;
 #[cfg(feature = "cuda")]
 pub mod cuda;
@@ -66,6 +67,12 @@ pub mod time;
 pub mod validate;
 
 pub use aqm_trace::{AqmTraceError, aqm_transitions_csv};
+pub use certificate_capture::{
+    CaptureRequest, CertificateCaptureError, EcmpPendingEventRecord, EcmpPendingKind,
+    EcmpRemoteArrivalRecord, EcmpTxCompleteRecord, EcmpTxStartRecord, ScalarCertificateCapture,
+    TailDropDisposition, TailDropEventRecord, TailDropUpstreamTxRecord, ecmp_transitions_csv,
+    ensure_from_zero_image, run_scalar_with_certificate_capture, taildrop_transitions_csv,
+};
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub use cpu::take_cpu_batch_buffer_counts_for_testing;
@@ -131,12 +138,13 @@ pub use image::{
 };
 pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,
-    DrrTransitionRecord, MechanismTraceError, MechanismTransitionRecord, PfcControlAction,
-    PfcControlTransitionRecord, PfcOccupancyAction, PfcThresholdTransitionRecord, RateReplayConfig,
-    RateReplayState, RateTransitionRecord, SchedulerPacket, SchedulerTraceError, SpTransitionKind,
-    SpTransitionRecord, WfqQueuedPacket, WfqReplayState, WfqTransitionKind, WfqTransitionRecord,
-    WrrTransitionRecord, collective_transitions_csv, dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv,
-    drr_transitions_csv, pfc_transitions_csv, rate_transitions_csv, roce_receiver_transitions_csv,
+    DrrTransitionRecord, FifoTransitionKind, FifoTransitionRecord, MechanismTraceError,
+    MechanismTransitionRecord, PfcControlAction, PfcControlTransitionRecord, PfcOccupancyAction,
+    PfcThresholdTransitionRecord, RateReplayConfig, RateReplayState, RateTransitionRecord,
+    SchedulerPacket, SchedulerTraceError, SpTransitionKind, SpTransitionRecord, WfqQueuedPacket,
+    WfqReplayState, WfqTransitionKind, WfqTransitionRecord, WrrTransitionRecord,
+    collective_transitions_csv, dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv, drr_transitions_csv,
+    fifo_transitions_csv, pfc_transitions_csv, rate_transitions_csv, roce_receiver_transitions_csv,
     roce_sender_transitions_csv, sp_transitions_csv, wfq_transitions_csv, wrr_transitions_csv,
 };
 #[cfg(any(

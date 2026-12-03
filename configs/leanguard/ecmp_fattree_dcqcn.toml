@@ -1,0 +1,201 @@
+# P19 lgchecks fixture: FatTreeEcmp DCQCN and RoCE-DCQCN flows where
+# initial_rate_bps (2 Gbit/s) != maximum_rate_bps (100 Gbit/s), pinning
+# independent Lean DCQCN controller field selection and fold order.
+seed = 51001
+duration = 0.01
+model_host_attachment = true
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 500
+
+[routing]
+policy = "FatTreeEcmp"
+
+# Cross-pod unreliable DCQCN flows with distinct initial (2 Gbps) and max (100 Gbps) rates.
+[[flow]]
+flow_type = "DCQCN"
+priority = 1
+graph = [[0, 4]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+cnp_interval_ns = 50000
+pacing_interval_ns = 1000
+cnp_priority = 6
+
+[[flow]]
+flow_type = "DCQCN"
+priority = 1
+graph = [[1, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+cnp_interval_ns = 50000
+pacing_interval_ns = 1000
+cnp_priority = 6
+
+[[flow]]
+flow_type = "DCQCN"
+priority = 1
+graph = [[2, 6]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+cnp_interval_ns = 50000
+pacing_interval_ns = 1000
+cnp_priority = 6
+
+[[flow]]
+flow_type = "DCQCN"
+priority = 1
+graph = [[3, 7]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 1
+clamp_target_rate = false
+cnp_interval_ns = 50000
+pacing_interval_ns = 1000
+cnp_priority = 6
+
+# Cross-pod RoCE-DCQCN flows with distinct initial (2 Gbps) and max (100 Gbps) rates.
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[8, 12]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 2
+clamp_target_rate = true
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+ack_every_packets = 1
+nack_interval_ns = 50000
+duplicate_ack = true
+ack_size_bytes = 64
+feedback_priority = 5
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[9, 13]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 4000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 2.0
+min_rate_gbps = 0.1
+max_rate_gbps = 100.0
+g = 0.00390625
+ai_rate_gbps = 0.05
+hai_rate_gbps = 0.1
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 4000
+rp_timer_ns = 900000
+fast_recovery_times = 2
+clamp_target_rate = true
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+ack_every_packets = 1
+nack_interval_ns = 50000
+duplicate_ack = true
+ack_size_bytes = 64
+feedback_priority = 5

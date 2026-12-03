@@ -1,0 +1,87 @@
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 1024
+gpus_per_server = 8
+nics_per_asw = 64
+psws = 64
+gpu_type = "H100"
+nic_rate_bps = 400000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2880000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+ecn_by_rate = [
+    { rate_bps = 400000000000, kmin_bytes = 800_000, kmax_bytes = 3_200_000, pmax = 0.2 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 2928768, 0, 0, 0, 0], xon = [0, 0, 0, 2925696, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4036112, 0, 0, 0, 0], xon = [0, 0, 0, 4033040, 0, 0, 0, 0] },
+]
+headroom_by_rate = [
+    { rate_bps = 400000000000, bytes = 75000 },
+]
+
+# Inkling 2 Mini text decoder, datacenter lowering/validation scenario
+[workload.template]
+kind = "moe_training"
+layers = [
+  { first = 0, count = 6, kind = "moe" },
+  { first = 6, count = 12, kind = "moe", repeat = 3 },
+  { first = 18, count = 6, kind = "moe" },
+]
+distinct_parameters = 26_070_385_152
+routed_expert_parameters = 24_461_180_928
+tp_replicas = { sum = 7_214_592, average = 0, other = 0 }
+hidden = 2304
+vocab = 201024
+experts = 128
+top_k = 8
+sequence_length = 4096
+micro_batch = 1
+global_batch = 1024
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+optimizer = { profile = "megatron_distributed_optimizer", model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+parallelism = { tp = 2, ep = 32, pp = 1, dp = 512 }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 400.0
+pacing_interval_ns = 180
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+window_bytes = 236000
+variable_window = true

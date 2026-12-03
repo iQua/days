@@ -1,0 +1,87 @@
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 32
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 4
+gpu_type = "A100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+ecn_by_rate = [
+    { rate_bps = 100000000000, kmin_bytes = 400_000, kmax_bytes = 1_600_000, pmax = 0.2 },
+    { rate_bps = 400000000000, kmin_bytes = 800_000, kmax_bytes = 3_200_000, pmax = 0.2 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 4168818, 0, 0, 0, 0], xon = [0, 0, 0, 4165746, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4154756, 0, 0, 0, 0], xon = [0, 0, 0, 4151684, 0, 0, 0, 0] },
+]
+headroom_by_rate = [
+    { rate_bps = 100000000000, bytes = 30574 },
+    { rate_bps = 400000000000, bytes = 75000 },
+]
+
+# Inkling 2 Mini text decoder, short sequence for the completion test
+[workload.template]
+kind = "moe_training"
+layers = [{first=0, count=1, kind="moe"}]
+distinct_parameters = 26_070_385_152
+routed_expert_parameters = 24_461_180_928
+tp_replicas = { sum = 7_196_160, average = 0, other = 0 }
+hidden = 2
+vocab = 1024
+experts = 128
+top_k = 1
+sequence_length = 2
+micro_batch = 1
+global_batch = 16
+activation_bytes = 2
+parameter_bytes = 2
+gradient_bytes = 4
+optimizer = { model_dtype = "bf16", loss_scaling = "none", clip_grad = 1.0, step = "steady", check_success = true, report_grad_norm = true, log_zeros = false }
+loss = { cross_entropy = "unfused", per_token_normalization = false }
+expert_routing = "imbalanced"
+imbalanced = { seed = 7, zipf = 1 }
+parallelism = { tp = 2, ep = 8, pp = 1, dp = 16 }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 100.0
+pacing_interval_ns = 720
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+window_bytes = 72500
+variable_window = true

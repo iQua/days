@@ -158,6 +158,8 @@ impl PoolManager {
         // Ordering: this Release operation synchronizes with the Acquire fence
         // in the below conditional if this is is the last active worker, and/or
         // with the Acquire state load in the `pool_state` method.
+        // Keep fetch_update for Nexosim's Rust 1.93.1 minimum.
+        #[allow(deprecated)]
         let active_workers = self
             .active_workers
             .fetch_update(Ordering::Release, Ordering::Relaxed, |active_workers| {

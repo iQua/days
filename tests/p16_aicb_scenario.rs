@@ -9,11 +9,12 @@
 #[path = "support/aicb.rs"]
 mod aicb;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aicb::stage_kinds;
 use days::scenario::compile_config;
-use days_executor::{CollectiveAlgorithm, SimulationImage, StageRole};
+use days_executor::{CollectiveAlgorithm, FlowGeneratorKind, SimulationImage, StageRole};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -275,4 +276,185 @@ fn the_manifest_records_what_the_run_was_made_from() {
     )
     .unwrap();
     assert!(none.is_none());
+}
+
+/// One routed activation per source in these seed-7 fixtures. Forward copies
+/// are clamped to 4096 B. Backward copies retain their BF16 width.
+fn check_activation_sends(
+    aicb: &SimulationImage,
+    native: &SimulationImage,
+    backward_bytes: u64,
+    gpus_per_server: u64,
+) {
+    let activation_sends = |image: &SimulationImage| {
+        let matrices: BTreeMap<_, _> = image
+            .seeded_all_to_alls
+            .iter()
+            .map(|entry| (entry.collective_id, entry.matrix))
+            .collect();
+        let mut sends = BTreeMap::new();
+        for host in &image.host_states {
+            for (generator, stage) in host.generators_with_stages() {
+                let Some(StageRole::Collective(id)) = stage.map(|s| s.role) else {
+                    continue;
+                };
+                let Some(matrix) = matrices.get(&id.collective_id) else {
+                    continue;
+                };
+                if matrix.bytes_per_copy != backward_bytes && matrix.bytes_per_copy != 4096 {
+                    continue;
+                }
+                let flow = &image.flows[generator.flow.0 as usize];
+                assert_eq!(id.chunk_bytes, matrix.bytes_per_copy);
+                let same_server =
+                    flow.source.0 / gpus_per_server == flow.target.0 / gpus_per_server;
+                assert_eq!(same_server, gpus_per_server == 16);
+                if same_server {
+                    let FlowGeneratorKind::Constant(timer) = generator.kind else {
+                        panic!("server-local EP sends use NVLink notify timers");
+                    };
+                    assert!(flow.route.is_empty());
+                    assert_eq!(timer.packet_size_bytes, id.chunk_bytes);
+                    // Both 25 ns hops serialize at 300 B/ns. All nonempty
+                    // sends in this matrix row share the source port.
+                    let n = id.group_size as usize;
+                    let start = id.rank as usize * n;
+                    let bytes = matrix.bytes(u64::from(id.group_size)).unwrap();
+                    let peers = bytes[start..start + n].iter().filter(|&&b| b > 0).count() as u64;
+                    let delay =
+                        50 + (peers * id.chunk_bytes).div_ceil(300) + id.chunk_bytes.div_ceil(300);
+                    assert_eq!(timer.interval_ns + timer.first_departure_ns, delay);
+                }
+                sends
+                    .entry((matrix.bytes_per_copy, matrix.transpose))
+                    .or_insert_with(Vec::new)
+                    .push((matrix.group, flow.source, flow.target, id.chunk_bytes));
+            }
+        }
+        for pairs in sends.values_mut() {
+            pairs.sort_unstable();
+        }
+        sends
+    };
+    let native = activation_sends(native);
+    let aicb = activation_sends(aicb);
+    for width in [backward_bytes, 4096] {
+        for transpose in [false, true] {
+            let key = (width, transpose);
+            assert_eq!(native[&key].len(), 29);
+            assert_eq!(aicb.get(&key).map(Vec::len), Some(29), "{key:?}");
+            assert_eq!(aicb[&key], native[&key]);
+        }
+    }
+}
+
+#[test]
+fn sparse_seeded_aicb_and_native_send_the_same_activations() {
+    let aicb = compile_config(fixture("sparse-moe-imbalanced.toml")).unwrap();
+    let native = compile_config(fixture("../template/seeded-small-activation-w32.toml")).unwrap();
+    check_activation_sends(&aicb, &native, 4, 2);
+}
+
+fn check_local_seeded_ep(
+    hidden: u64,
+    trace: &str,
+    digest: &str,
+    gather_bytes: u64,
+    scatter_bytes: u64,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::read_to_string(fixture("sparse-moe-imbalanced.toml")).unwrap();
+    let config = base
+        .replace("gpus_per_server = 2", "gpus_per_server = 16")
+        .replace("sparse-moe-w32-tp2-ep8.txt", trace)
+        .replace(
+            "b52a2a540c6de28939eaa1ae9967799bd7875ee67d4e76f235eb820bece808c3",
+            digest,
+        );
+    for name in [trace, "SimAI.conf"] {
+        std::fs::copy(fixture(name), dir.path().join(name)).unwrap();
+    }
+    let path = dir.path().join("aicb.toml");
+    std::fs::write(&path, config).unwrap();
+    let cli = assert_cmd::cargo::cargo_bin_cmd!("days")
+        .arg(&path)
+        .args(["--engine", "scalar"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let stdout = String::from_utf8(cli.stdout).unwrap();
+    let scalar = stdout
+        .lines()
+        .find(|l| l.starts_with("record=days_scalar "))
+        .unwrap();
+    let expected_bytes = format!("received_bytes={}", gather_bytes + scatter_bytes);
+    for field in [
+        "pending_events=0",
+        "received_packets=544",
+        &expected_bytes,
+        "dropped_packets=0",
+    ] {
+        assert!(scalar.split_whitespace().any(|f| f == field), "{scalar}");
+    }
+
+    let text =
+        std::fs::read_to_string(fixture("../template/seeded-small-activation-w32.toml")).unwrap();
+    let native_path = dir.path().join("native.toml");
+    std::fs::write(
+        &native_path,
+        text.replace("gpus_per_server = 2", "gpus_per_server = 16")
+            .replace("hidden = 2", &format!("hidden = {hidden}")),
+    )
+    .unwrap();
+    let native = compile_config(native_path).unwrap();
+    let aicb = compile_config(path).unwrap();
+    check_activation_sends(&aicb, &native, 2 * hidden, 16);
+
+    let mut network = BTreeMap::new();
+    for host in &aicb.host_states {
+        for (generator, stage) in host.generators_with_stages() {
+            let Some(StageRole::Collective(id)) = stage.map(|s| s.role) else {
+                continue;
+            };
+            let flow = &aicb.flows[generator.flow.0 as usize];
+            if flow.source.0 / 16 != flow.target.0 / 16 {
+                let (count, bytes) = network.entry(id.algorithm).or_insert((0, 0));
+                *count += 1;
+                *bytes += id.chunk_bytes;
+            }
+        }
+    }
+    assert_eq!(
+        network,
+        BTreeMap::from([
+            (CollectiveAlgorithm::AllGather, (32, gather_bytes)),
+            (CollectiveAlgorithm::ReduceScatter, (512, scatter_bytes)),
+        ])
+    );
+}
+
+#[test]
+fn local_seeded_ep_below_the_uniform_floor() {
+    check_local_seeded_ep(
+        2,
+        "sparse-moe-w32-tp2-ep8.txt",
+        "b52a2a540c6de28939eaa1ae9967799bd7875ee67d4e76f235eb820bece808c3",
+        8192,
+        97024,
+    );
+}
+
+#[test]
+fn local_seeded_ep_at_the_uniform_floor() {
+    check_local_seeded_ep(
+        4,
+        "sparse-moe-hidden4-w32-tp2-ep8.txt",
+        "ebc8093e70ced67b70c9eba596d09eddd530f531857bac3bc1ef095d1ced44ac",
+        32768,
+        234976,
+    );
 }

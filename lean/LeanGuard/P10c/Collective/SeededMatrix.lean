@@ -6,8 +6,7 @@ import LeanGuard.P10c.SplitMix
 in pure `Nat` arithmetic from the parameters a progress certificate names, exactly as the
 executor's `seeded_matrix.rs` (`SeededAllToAll::bytes`) derives it: a SplitMix64 stream keyed by
 `(seed, matrix, group)`, a Fisher–Yates permutation of the experts that ranks their popularity,
-integer Zipf(1) (or uniform) weights, and `tokens × topk` draws per source rank by inverse
-cumulative weight. Every `u64` step wraps modulo `2^64` as Rust's `wrapping_*` operations do, and
+integer Zipf(1) (or uniform) weights, and weighted draws without replacement for each token. Every `u64` step wraps modulo `2^64` as Rust's `wrapping_*` operations do, and
 every checked step of the Rust code yields `none` here when it would overflow. -/
 
 namespace LeanGuard.P10c.Collective.SeededMatrix
@@ -57,11 +56,25 @@ def partitionPoint (cumulative : Array Nat) (draw : Nat) : Nat := Id.run do
       if cumulative.getD middle 0 ≤ draw then low := middle + 1 else high := middle
   pure low
 
+/-- Lift a draw on the remaining weight into the original CDF by skipping removed
+intervals, in increasing order of their original lower bounds. -/
+private def restoreDraw (draw : Nat) : List (Nat × Nat) → Nat
+  | [] => draw
+  | (start, weight) :: tail =>
+    if draw < start then draw else restoreDraw (draw + weight) tail
+
+private def insertInterval (start weight : Nat) : List (Nat × Nat) → List (Nat × Nat)
+  | [] => [(start, weight)]
+  | head :: tail =>
+    if start < head.1 then (start, weight) :: head :: tail
+    else head :: insertInterval start weight tail
+
 /-- The bytes from rank `source` to rank `target` of an `n`-rank group, row-major
 (`source * n + target`), zero on the diagonal; `none` exactly when the executor's derivation
 returns `None` (experts not a positive multiple of `n`, or an overflow). -/
 def bytes (params : Params) (n : Nat) : Option (Array Nat) := Id.run do
-  if n = 0 || params.experts = 0 || params.experts % n != 0 then return none
+  if n = 0 || params.experts = 0 || params.topk > params.experts || params.experts % n != 0 then
+    return none
   let perRank := params.experts / n
   let key := mix (mix (mix params.seed ^^^ params.matrix) ^^^ params.group)
   -- The popularity order: a Fisher–Yates permutation of the experts, from the last index down.
@@ -87,12 +100,20 @@ def bytes (params : Params) (n : Nat) : Option (Array Nat) := Id.run do
   let mut counts : Array Nat := Array.replicate (n * n) 0
   for source in [0:n] do
     let mut draws : Stream := ⟨mix (key ^^^ (source + 1))⟩
-    for _ in [0:copies] do
-      let (draw, next) := draws.below total
-      draws := next
-      let target := partitionPoint cumulative draw / perRank
-      if target != source then
-        counts := counts.modify (source * n + target) (· + 1)
+    for _ in [0:params.tokens] do
+      let mut remaining := total
+      let mut chosen := []
+      for _ in [0:params.topk] do
+        let (draw, next) := draws.below remaining
+        draws := next
+        let expert := partitionPoint cumulative (restoreDraw draw chosen)
+        let start := if expert = 0 then 0 else cumulative.getD (expert - 1) 0
+        let weight := cumulative.getD expert 0 - start
+        chosen := insertInterval start weight chosen
+        remaining := remaining - weight
+        let target := expert / perRank
+        if target != source then
+          counts := counts.modify (source * n + target) (· + 1)
   let mut result : Array Nat := Array.mkEmpty (n * n)
   for source in [0:n] do
     for target in [0:n] do

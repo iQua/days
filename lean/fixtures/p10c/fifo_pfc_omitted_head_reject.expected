@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 2: PFC threshold has no matching FIFO enqueue on queue (14, 0)

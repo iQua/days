@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 1082: switch_final at switch 19 (arrived=69, dropped=16) disagrees with replayed counts (arrived=68, dropped=15)

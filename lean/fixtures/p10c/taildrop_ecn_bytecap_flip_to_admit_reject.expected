@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 68: TailDrop disposition mismatch at queue (10, 0) for payload 73: observed admit, expected drop (ECN byte capacity 5000 exceeded)

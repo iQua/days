@@ -426,3 +426,50 @@ fn an_ingress_free_pfc_monitor_serves_exactly_what_no_monitor_serves() {
     }
     assert_eq!(observed, reference);
 }
+
+/// A validated image can import a queued packet with service already reserved for a later time.
+/// The arrival of P1 at 2 ns must leave that reservation in force.
+#[test]
+fn fifo_certificate_carries_the_initial_ready_reservation() {
+    let mut image = image();
+    // A flow without a generator accepts one source arrival. The other three packets in the
+    // review's input would be dropped while the two-packet egress queue is full.
+    image.initial_packets.truncate(2);
+    let arriving = PayloadId::from_node_sequence(SOURCE, image.nodes.len() as u64, 1).unwrap();
+    image.initial_packets[1].id = arriving;
+    image.initial_events = vec![source_arrival(0, 1, arriving)];
+    image.host_states[0].next_payload_seq = 2;
+    let state = &mut image.switch_states[0];
+    state.queues[0].queue.push_back(P0);
+    state.queues[0].tx_ready_pending = true;
+    state.next_origin_seq = 1;
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 50,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: SWITCH,
+            origin_seq: 0,
+        },
+        target: SWITCH,
+        kind: EventKind::TxReady,
+        payload: P0,
+    });
+    days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, Some(100), ObservationMode::Full).unwrap();
+    let csv = days_executor::fifo_transitions_csv(&result, &image).unwrap();
+    let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../lean/fixtures/p10c/fifo_initial_ready_executor_accept.csv");
+    let initial = csv.lines().nth(1).unwrap();
+    let ready = csv
+        .lines()
+        .next()
+        .unwrap()
+        .split(',')
+        .position(|column| column == "ready_time_ns")
+        .expect("missing initial ready_time_ns");
+    assert_eq!(initial.split(',').nth(ready), Some("50"));
+    if std::env::var_os("DAYS_UPDATE_LEANGUARD_FIXTURES").is_some() {
+        std::fs::write(&expected, &csv).unwrap();
+    }
+    assert_eq!(csv, std::fs::read_to_string(expected).unwrap());
+}

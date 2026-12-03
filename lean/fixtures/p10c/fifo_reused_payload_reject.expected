@@ -1,0 +1,2 @@
+exit=1
+REJECT: line 20: FIFO payload 1 revisits switch 6

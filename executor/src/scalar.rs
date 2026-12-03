@@ -890,17 +890,40 @@ pub fn run_scalar_with_observations(
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let (transitions, pending_events) =
-        run_scalar_events(image, exclusive_horizon_ns, observation_mode, |_, _| {})?;
+    let (transitions, pending_events) = run_scalar_events_with_pop(
+        image,
+        exclusive_horizon_ns,
+        observation_mode,
+        FutureEvents::pop_hot,
+        |_, _, _| {},
+    )?;
     Ok(transitions.finish(pending_events))
 }
 
-/// The Scalar event loop, handing `after_dispatch` the transition state after every event.
-fn run_scalar_events<'image>(
+/// Runs the Scalar event loop with a callback after each dispatch.
+pub(crate) fn run_scalar_events<'image>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    mut after_dispatch: impl FnMut(&TransitionState<'image>, Event),
+    after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
+) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
+    run_scalar_events_with_pop(
+        image,
+        exclusive_horizon_ns,
+        observation_mode,
+        FutureEvents::pop,
+        after_dispatch,
+    )
+}
+
+/// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
+/// the child events emitted by that dispatch before the loop drains them into the event queue.
+fn run_scalar_events_with_pop<'image>(
+    image: &'image SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
+    pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>,
+    mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
     let mut events = initial_event_queue(image)?;
@@ -911,9 +934,9 @@ fn run_scalar_events<'image>(
         key.time_ns <= image.stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
     }) {
-        let event = events.pop()?.expect("peek_key established a pending event");
+        let event = pop(&mut events)?.expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
-        after_dispatch(&transitions, event);
+        after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
             events.remove_superseded_timer(timer)?;
@@ -941,7 +964,7 @@ pub fn run_scalar_counting_stage_scans_for_testing(
     observation_mode: ObservationMode,
 ) -> Result<(RunResult, u64, u64), ExecutionError> {
     let (transitions, pending_events) =
-        run_scalar_events(image, None, observation_mode, |_, _| {})?;
+        run_scalar_events(image, None, observation_mode, |_, _, _| {})?;
     let dispatches = transitions.stage_probe.dispatches();
     let visits = transitions
         .hosts
@@ -964,7 +987,7 @@ pub fn run_scalar_counting_pfc_service_for_testing(
     observation_mode: ObservationMode,
 ) -> Result<(RunResult, PfcServiceCounts), ExecutionError> {
     let (transitions, pending_events) =
-        run_scalar_events(image, None, observation_mode, |_, _| {})?;
+        run_scalar_events(image, None, observation_mode, |_, _, _| {})?;
     let counts = transitions.pfc_service_probe.counts;
     Ok((transitions.finish(pending_events), counts))
 }
@@ -1007,7 +1030,7 @@ pub fn assert_scalar_stage_index_equivalent_for_testing(
         image,
         exclusive_horizon_ns,
         ObservationMode::Full,
-        |transitions, event| {
+        |transitions, event, _| {
             if first_mismatch.is_some() {
                 return;
             }
@@ -1795,6 +1818,52 @@ impl<'image> TransitionState<'image> {
         payload: PayloadId,
     ) -> Result<PacketDescriptor, ExecutionError> {
         self.packet(payload)
+    }
+
+    pub(crate) fn node_descriptor(&self, id: NodeId) -> Result<NodeDescriptor, ExecutionError> {
+        self.node(id)
+    }
+
+    pub(crate) fn switch_state_ref(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<&SwitchState, ExecutionError> {
+        self.switch_state(node)
+    }
+
+    pub(crate) fn host_state_ref(
+        &self,
+        node: NodeDescriptor,
+    ) -> Result<&HostState, ExecutionError> {
+        self.host_state(node)
+    }
+
+    pub(crate) fn observed_packet(&self, payload: PayloadId) -> Option<PacketDescriptor> {
+        self.observed_packets.get(&payload).copied()
+    }
+
+    pub(crate) fn last_arrival(&self) -> Option<(EventKey, PacketArrivalObservation)> {
+        self.arrivals.last().copied()
+    }
+
+    pub(crate) fn last_departure(&self) -> Option<(EventKey, PacketDeparture)> {
+        self.departures.last().copied()
+    }
+
+    pub(crate) fn packet_egress_link(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<Option<LinkId>, ExecutionError> {
+        self.packet_egress_at(packet, node)
+    }
+
+    pub(crate) fn packet_incoming_link(
+        &self,
+        packet: PacketDescriptor,
+        node: NodeId,
+    ) -> Result<Option<LinkId>, ExecutionError> {
+        self.packet_incoming_link_at(packet, node)
     }
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
@@ -6118,8 +6187,36 @@ impl<'image> TransitionState<'image> {
         Ok(Some((node, queue_slot, egress_link)))
     }
 
+    /// Snapshot the PFC class and pause state while the event is current.
+    fn fifo_record(
+        &self,
+        kind: crate::FifoTransitionKind,
+        key: EventKey,
+        node: NodeId,
+        queue_slot: usize,
+        queue: &crate::SwitchQueueState,
+        packet: PacketDescriptor,
+    ) -> Result<crate::MechanismTransitionRecord, ExecutionError> {
+        let pfc_priority = if queue.pfc.is_some() {
+            self.flow(packet.flow)?.packet_priority(packet.kind)
+        } else {
+            0
+        };
+        Ok(crate::MechanismTransitionRecord::Fifo(
+            crate::FifoTransitionRecord {
+                key,
+                node,
+                queue_id: queue_slot as u64,
+                kind,
+                packet: scheduler_packet(packet),
+                pfc_priority,
+                paused_priorities: crate::mechanism_trace::paused_priorities(queue),
+            },
+        ))
+    }
+
     /// Full observation only (P16 L2 certificates): records an admitted packet's enqueue at a
-    /// WFQ or SP queue, after the enqueue. A WFQ record carries the packet's finish tag and its
+    /// FIFO, WFQ or SP queue, after the enqueue. A WFQ record carries the packet's finish tag and its
     /// virtual start, the tag less its service `size_bytes * 8 / weight`.
     #[cold]
     #[inline(never)]
@@ -6134,6 +6231,14 @@ impl<'image> TransitionState<'image> {
         };
         let queue = &self.switch_state(node)?.queues[queue_slot];
         let record = match &queue.scheduler {
+            SchedulerKind::Fifo => self.fifo_record(
+                crate::FifoTransitionKind::Enqueue,
+                key,
+                node.id,
+                queue_slot,
+                queue,
+                packet,
+            )?,
             SchedulerKind::StaticPriority { priorities } => {
                 let kind = crate::SpTransitionKind::Enqueue;
                 sp_record(kind, key, node.id, queue_slot, priorities, packet, None)?
@@ -6183,7 +6288,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only: records the WFQ or SP service start the `TxReady` at `key` just
+    /// Full observation only: records the FIFO, WFQ or SP service start the `TxReady` at `key` just
     /// performed at queue `queue_slot` of `node`: the packet it put in service, and the time the
     /// transmission completes (the time `switch_tx_ready` gives the `TxComplete` it emits).
     #[cold]
@@ -6197,7 +6302,9 @@ impl<'image> TransitionState<'image> {
         let queue = &self.switch_state(node)?.queues[queue_slot];
         if !matches!(
             queue.scheduler,
-            SchedulerKind::StaticPriority { .. } | SchedulerKind::WeightedFairQueue(_)
+            SchedulerKind::Fifo
+                | SchedulerKind::StaticPriority { .. }
+                | SchedulerKind::WeightedFairQueue(_)
         ) {
             return Ok(());
         }
@@ -6220,10 +6327,10 @@ impl<'image> TransitionState<'image> {
         )
     }
 
-    /// Full observation only (P16 L2 certificates): records a service start at a WFQ or SP
+    /// Full observation only (P16 L2 certificates): records a service start at a FIFO, WFQ or SP
     /// queue, after the selection. The WFQ record lists the served packet and then every packet
     /// still waiting, in queue order, each with its finish tag and PFC class, and the PFC
-    /// priorities paused at the egress. The SP record carries the time the transmission
+    /// priorities paused at the egress. The FIFO and SP records carry the time the transmission
     /// completes.
     fn observe_scheduler_service_start(
         &mut self,
@@ -6237,6 +6344,14 @@ impl<'image> TransitionState<'image> {
         let queue = &self.switch_state(node)?.queues[queue_slot];
         let link = self.link(egress_link)?;
         let record = match &queue.scheduler {
+            SchedulerKind::Fifo => self.fifo_record(
+                crate::FifoTransitionKind::Schedule { departure_time_ns },
+                key,
+                node.id,
+                queue_slot,
+                queue,
+                selected,
+            )?,
             SchedulerKind::StaticPriority { priorities } => {
                 let kind = crate::SpTransitionKind::Schedule;
                 sp_record(
@@ -6273,11 +6388,7 @@ impl<'image> TransitionState<'image> {
                         finish: tag(waiting.id)?,
                     });
                 }
-                let paused_priorities = queue.pfc.as_ref().map_or_else(Vec::new, |pfc| {
-                    (0..8_u8)
-                        .filter(|priority| pfc.is_paused(usize::from(*priority)))
-                        .collect()
-                });
+                let paused_priorities = crate::mechanism_trace::paused_priorities(queue);
                 wfq_record(
                     crate::WfqTransitionKind::Select,
                     key,
@@ -6298,7 +6409,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only (P16 L2 certificates): records a service completion at a WFQ or SP
+    /// Full observation only (P16 L2 certificates): records a service completion at a FIFO, WFQ or SP
     /// queue, after the completion.
     #[cold]
     #[inline(never)]
@@ -6313,6 +6424,14 @@ impl<'image> TransitionState<'image> {
         };
         let queue = &self.switch_state(node)?.queues[queue_slot];
         let record = match &queue.scheduler {
+            SchedulerKind::Fifo => self.fifo_record(
+                crate::FifoTransitionKind::Depart,
+                key,
+                node.id,
+                queue_slot,
+                queue,
+                packet,
+            )?,
             SchedulerKind::StaticPriority { priorities } => {
                 let kind = crate::SpTransitionKind::Depart;
                 sp_record(
@@ -7134,7 +7253,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only: retains a departure and records the WFQ or SP completion it ends.
+    /// Full observation only: retains a departure and records the FIFO, WFQ or SP completion it ends.
     #[cold]
     #[inline(never)]
     fn observe_departure(
@@ -7187,7 +7306,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only: retains an arrival and records the WFQ or SP enqueue it performs.
+    /// Full observation only: retains an arrival and records the FIFO, WFQ or SP enqueue it performs.
     #[cold]
     #[inline(never)]
     fn observe_arrival(

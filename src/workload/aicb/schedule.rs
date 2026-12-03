@@ -17,12 +17,36 @@
 //! imbalanced arm's matrices (R7). Everything here is per trace, not per rank: every rank of a
 //! pipeline stage runs the same chain, so nothing allocates per rank.
 
+use crate::scenario::collective_shapes::{CollectiveShape, uniform_floor_message_bytes};
+use crate::workload::fusion::PendingSegment;
+
 use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
 
 /// SimAI narrows ticks to `int` when it schedules them (`Sys.cc:1973`, `:2110-2115`).
 const SIMAI_TICK_MAX: u64 = i32::MAX as u64;
 /// SimAI's forward-column clamp (`Workload.cc:811-813`): sizes in (0, 4096) become 4096.
-const FP_CLAMP_BYTES: u64 = 4096;
+pub(in crate::workload) const FP_CLAMP_BYTES: u64 = 4096;
+
+/// Steps, channels and per-message payload of a SimAI-regular ring or mesh.
+/// Passing one ring channel is also the existing rank-ordered ring shape.
+pub(in crate::workload) fn bulk_shape(
+    shape: CollectiveShape,
+    bytes: u64,
+    ranks: u32,
+    ring_channels: u32,
+) -> (u32, u64, u64) {
+    let channels = if shape == CollectiveShape::AllToAll {
+        1
+    } else {
+        ring_channels
+    };
+    let ranks = u64::from(ranks);
+    (
+        channels,
+        shape.steps(ranks),
+        uniform_floor_message_bytes(shape, bytes, ranks, u64::from(channels)),
+    )
+}
 /// Wire bytes SimAI adds to a data packet's payload (PPP 14, IP 20, UDP 8, SeqTs 10).
 const WIRE_HEADER_BYTES: u64 = 52;
 /// SimAI raises a message's "sent" only when its last packet's wire size is in (60, 9000)
@@ -107,7 +131,8 @@ impl HopBounds for PropagationBounds {
 /// Index of a collective in [`Plan::ops`].
 pub type OpId = usize;
 
-/// The imbalanced arm's routing matrix of an all-to-all (R7).
+/// An imbalanced dispatch visit. EP traffic uses its directed matrix; local expert TP uses
+/// the original dispatch receipt counts at its per-copy width.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MatrixRef {
     /// The (dispatch, combine) pair this all-to-all belongs to, in trace order.
@@ -142,9 +167,14 @@ pub struct CollectiveOp {
 }
 
 impl CollectiveOp {
-    /// A collective whose every group lies in one server: per-rank delays only (H2-2(a)).
+    /// Whether every group lies in one server.
     pub fn single_server(&self) -> bool {
         self.servers == 1
+    }
+
+    /// Local seeded EP sends need individual NVLink timings from the pair matrix.
+    pub(super) fn fuses_into_segment(&self) -> bool {
+        self.single_server() && !(self.group == GroupKind::Ep && self.matrix.is_some())
     }
 
     /// Network messages of one group instance (one per server boundary per ring channel and
@@ -210,6 +240,8 @@ pub enum ChainItem {
 /// What ends a fused segment (a cross-host point of the chain).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentEnd {
+    /// A trailing imbalanced expert-TP delay with no further network boundary.
+    Terminal,
     Collective(OpId),
     Fork(OpId),
     Receive(PipelineTransfer),
@@ -392,18 +424,69 @@ pub fn plan_schedule(
                 "imbalanced expert routing is a Days-only arm; use fidelity = \"megatron\"",
             ));
         }
+        ExpertRouting::Imbalanced(params) if params.topk > params.experts => {
+            return Err(AicbError::new(
+                "topk cannot exceed experts in imbalanced routing",
+            ));
+        }
         ExpertRouting::Imbalanced(params) => Some(params),
         ExpertRouting::Uniform => None,
     };
+    if imbalance.is_some() && groups.tp.group_size() > groups.gpus_per_server {
+        // EP1 traces can omit singleton exchanges, and an EP-only trace may
+        // omit expert TP records entirely. Dense fixtures have empty MoE
+        // optimizer rows, so only the MoE body or live expert traffic counts.
+        if let Some(record) = trace.records.iter().find(|record| {
+            record.name == "mlp_moelayer"
+                || [
+                    record.forward,
+                    record.input_gradient,
+                    record.weight_gradient,
+                ]
+                .iter()
+                .any(|e| {
+                    e.size_bytes > 0
+                        && e.comm.is_some_and(|c| {
+                            c.algorithm == Algorithm::AllToAll
+                                || matches!(c.group, GroupKind::Ep | GroupKind::DpEp)
+                        })
+                })
+        }) {
+            return Err(AicbError::at(
+                record.line,
+                crate::workload::expert_tp::CROSS_SERVER,
+            ));
+        }
+    }
     let nvls = simai
         && env.is_some_and(|env| env.nvls_enable)
         && matches!(options.gpu_type.as_str(), "H100" | "H800");
     let mut counters = PlanCounters::default();
     let mut shapes: [Option<(u32, u32)>; 4] = [None; 4];
     let mut ops = Vec::new();
+    let mut expert_dispatches = 0;
     // ops[op_of[record][column]]
     let mut op_of = vec![[None::<OpId>; 3]; trace.records.len()];
     for (index, record) in trace.records.iter().enumerate() {
+        let ep_exchange = imbalance.is_some()
+            && record
+                .forward
+                .comm
+                .is_some_and(|comm| comm.algorithm == Algorithm::AllToAll);
+        let expert_visit = imbalance.filter(|_| {
+            // EP1 has no dispatch/combine markers. The expert activation AG/RS
+            // pair has TP adjoints; the similarly named count gather has none.
+            let singleton_expert = trace.header.ep == 1
+                && record.name == "mlp_moelayer"
+                && record.input_gradient.comm.is_some_and(|c| {
+                    c.group == GroupKind::Tp
+                        && matches!(c.algorithm, Algorithm::AllGather | Algorithm::ReduceScatter)
+                });
+            singleton_expert || (!ep_exchange && expert_dispatches % 2 == 1)
+        });
+        if ep_exchange {
+            expert_dispatches += 1;
+        }
         for (slot, column) in [
             Column::Forward,
             Column::InputGradient,
@@ -456,7 +539,35 @@ pub fn plan_schedule(
                 None => *shapes[shape_slot].insert(family_shape(groups, comm.group)?),
             };
             let n = family.group_size();
-            let n64 = u64::from(n);
+            // A dispatch and its matching combine bracket the expert's forward and backward
+            // TP operations. Their per-copy width comes from the tensor before the FP clamp.
+            let expert_matrix = if let Some(params) = expert_visit.filter(|_| {
+                column != Column::WeightGradient
+                    && comm.group == GroupKind::Tp
+                    && matches!(
+                        comm.algorithm,
+                        Algorithm::AllGather | Algorithm::ReduceScatter
+                    )
+            }) {
+                let copies = params
+                    .tokens_per_rank
+                    .checked_mul(u64::from(params.topk))
+                    .and_then(|v| v.checked_mul(u64::from(n)))
+                    .ok_or_else(|| AicbError::at(record.line, "expert TP copy count overflows"))?;
+                if copies == 0 || !entry.size_bytes.is_multiple_of(copies) {
+                    return Err(AicbError::at(
+                        record.line,
+                        "expert TP bytes must contain token copies of a whole number of bytes",
+                    ));
+                }
+                Some(MatrixRef {
+                    matrix: expert_dispatches / 2,
+                    transpose: false,
+                    bytes_per_copy: entry.size_bytes / copies,
+                })
+            } else {
+                None
+            };
             if nvls
                 && comm.algorithm == Algorithm::AllReduce
                 && comm.group == GroupKind::Tp
@@ -468,16 +579,22 @@ pub fn plan_schedule(
                      SimAI's NVLS algorithm, which Days does not model",
                 ));
             }
-            let (channels, steps, mut message_bytes) = match comm.algorithm {
-                Algorithm::AllToAll => (1, 1, size / n64),
-                Algorithm::AllReduce => {
-                    (per_server, 2 * (n - 1), size / n64 / u64::from(per_server))
-                }
-                Algorithm::AllGather | Algorithm::ReduceScatter => {
-                    (per_server, n - 1, size / n64 / u64::from(per_server))
-                }
+            let shape = match comm.algorithm {
+                Algorithm::AllToAll => CollectiveShape::AllToAll,
+                Algorithm::AllReduce => CollectiveShape::AllReduce,
+                Algorithm::AllGather => CollectiveShape::AllGather,
+                Algorithm::ReduceScatter => CollectiveShape::ReduceScatter,
             };
-            if message_bytes == 0 {
+            let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
+            // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
+            let steps = steps as u32;
+            // assign_matrices sizes each routed EP pair after matching dispatch and
+            // combine. A zero uniform share says nothing about those pairs.
+            let seeded_ep = imbalance.is_some()
+                && comm.algorithm == Algorithm::AllToAll
+                && comm.group == GroupKind::Ep
+                && column != Column::WeightGradient;
+            if message_bytes == 0 && expert_matrix.is_none() && !seeded_ep {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
                         message_bytes = 1;
@@ -532,7 +649,7 @@ pub fn plan_schedule(
                 servers,
                 channels,
                 steps,
-                matrix: None,
+                matrix: expert_matrix,
             });
         }
         if simai && record.process_time_ns > SIMAI_TICK_MAX {
@@ -602,6 +719,7 @@ fn assign_matrices(
             "experts, topk and tokens_per_rank must be positive",
         ));
     }
+
     if params.zipf > 1 {
         return Err(AicbError::new("zipf must be 0 or 1"));
     }
@@ -850,21 +968,20 @@ fn build_chain(
 /// Fuses a chain into segments (A1) and counts the unfused stages.
 fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, usize), AicbError> {
     let mut segments = Vec::new();
-    let mut delay = 0_u64;
-    let mut singles = Vec::new();
+    let mut pending = PendingSegment::default();
     let mut unfused = 0;
     let mut run = 0_u64;
     for item in items {
         let end = match *item {
             ChainItem::Delay(ns) => {
-                delay = delay
-                    .checked_add(ns)
+                pending
+                    .add_delay(ns)
                     .ok_or_else(|| AicbError::new("a fused delay overflows u64"))?;
                 run += ns;
                 continue;
             }
-            ChainItem::Collective(op) if ops[op].single_server() => {
-                singles.push(op);
+            ChainItem::Collective(op) if ops[op].fuses_into_segment() => {
+                pending.add_local(op);
                 if run > 0 {
                     unfused += 1;
                 }
@@ -881,14 +998,24 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
             unfused += 1;
         }
         run = 0;
-        if delay > 0 || !singles.is_empty() {
+        if let Some((delay_ns, single_server_ops)) = pending.take() {
             segments.push(Segment {
-                delay_ns: delay,
-                single_server_ops: std::mem::take(&mut singles),
+                delay_ns,
+                single_server_ops,
                 end,
             });
         }
-        delay = 0;
+    }
+    if let Some((delay_ns, single_server_ops)) = pending.take().filter(|(_, ops_in_segment)| {
+        ops_in_segment
+            .iter()
+            .any(|&i| ops[i].group == GroupKind::Tp && ops[i].matrix.is_some())
+    }) {
+        segments.push(Segment {
+            end: SegmentEnd::Terminal,
+            delay_ns,
+            single_server_ops,
+        });
     }
     Ok((segments, unfused))
 }
@@ -977,11 +1104,11 @@ fn start_order(
     let mut next_data = queue.order.iter();
     for item in chain {
         match *item {
-            ChainItem::Collective(op) if !ops[op].single_server() => {
+            ChainItem::Collective(op) if !ops[op].fuses_into_segment() => {
                 exact &= !first_fork_seen;
                 order.push(StartItem::Collective(op));
             }
-            // Single-server collectives fuse into compute segments and send no network message.
+            // Fused operations have no separate issue ordinal.
             ChainItem::Collective(_) => {}
             ChainItem::Send(transfer) => {
                 exact &= !first_fork_seen;
