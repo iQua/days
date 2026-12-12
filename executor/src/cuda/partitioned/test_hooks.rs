@@ -72,9 +72,12 @@ pub fn imported_channels_on_device_for_testing(
         PlanOwnership::new(map, me),
     )?;
     let (mut plane, mut layout) = partition_plane(image, map, me, &mut plan)?;
-    layout
-        .stage_import(frames, image)
-        .map_err(|error| CudaError::Validation(error.to_string()))?;
+    if let Some(failure) = layout
+        .stage_import(frames, image, map)
+        .map_err(|error| CudaError::Validation(error.to_string()))?
+    {
+        return Err(failure.error);
+    }
     let start = layout.import_table_offset;
     plane[start..start + layout.import_words.len()].copy_from_slice(&layout.import_words);
     plan.control
@@ -229,4 +232,88 @@ pub fn pack_frame_on_device_for_testing(
         planes[29].slice(frame_offset..frame_offset + length),
         "frame test frame",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::partition::{PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned};
+
+    #[test]
+    fn requested_device_rounds_match_the_single_cpu_and_direct_device_runs() {
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        for cut in [Some(0), Some(5), None] {
+            let mut config =
+                PartitionedConfig::cpu(1, PartitionPolicy::Lpt, crate::CpuConfig::default());
+            let run = |config: &PartitionedConfig| {
+                run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+            };
+            config.round_records = true;
+            let cpu = run(&config);
+            config.kinds[0] = PartitionKind::Cuda {
+                config: CudaConfig::default(),
+            };
+            config.timing = true;
+            let recorded = run(&config);
+            config.round_records = false;
+            let direct = run(&config);
+            assert_eq!(recorded.rounds, cpu.rounds);
+            assert_eq!(recorded.result, cpu.result);
+            assert_eq!(recorded.result, direct.result);
+            assert_eq!(recorded.totals, direct.totals);
+            assert!(direct.rounds.is_empty());
+        }
+    }
+
+    #[test]
+    fn mixed_import_retries_at_shutdown_and_before_the_next_round() {
+        let mut image = crate::stage_sizing::tests::local_request_reply_image();
+        let start = u64::MAX - 1_054;
+        image.stop_time_ns = u64::MAX;
+        image.initial_events[0].key.time_ns = start;
+        image.host_states[0].generators[0]
+            .next_emission
+            .departure_time_ns = start;
+        // The first cut imports the CPU request at shutdown. The other two exercise
+        // ordinary import, then the CUDA reply at MAX, pending and drained respectively.
+        for cut in [Some(start + 1), Some(u64::MAX), None] {
+            let mut config =
+                PartitionedConfig::cpu(2, PartitionPolicy::Lpt, crate::CpuConfig::default());
+            config.round_records = true;
+            let run = |config: &PartitionedConfig| {
+                run_partitioned(&image, cut, config, ObservationMode::Summary)
+            };
+            let cpu = run(&config).unwrap();
+            let device = |budget| PartitionKind::Cuda {
+                config: CudaConfig {
+                    max_channel_events_per_stream: Some(0),
+                    max_capacity_retries: budget,
+                    ..CudaConfig::default()
+                },
+            };
+            config.kinds[1] = device(0);
+            assert!(matches!(
+                run(&config),
+                Err(PartitionError::Cuda(CudaError::CapacityExceeded {
+                    arena: CudaArena::ChannelInbox,
+                    stream: Some(0),
+                    capacity: 0,
+                    demand: 1,
+                    ..
+                }))
+            ));
+            config.kinds[1] = device(16);
+            let mixed = run(&config).unwrap();
+            assert_eq!(mixed.device_retry_trace[0].stream, Some(0));
+            assert_eq!(mixed.rounds.len() as u64, mixed.totals.rounds);
+            assert_eq!(mixed.rounds, cpu.rounds);
+            for round in &mixed.rounds {
+                assert_eq!(round.post_import_minimum_ns, Some(round.frontier_ns));
+            }
+            assert_eq!(
+                mixed.result.into_run_result(&image).unwrap(),
+                crate::run_scalar(&image, cut).unwrap()
+            );
+        }
+    }
 }
