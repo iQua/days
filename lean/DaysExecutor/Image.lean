@@ -96,31 +96,18 @@ def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
 @[simp] theorem PacketDescriptor.identity_markEcn (packet : PacketDescriptor) :
     packet.markEcn.identity = packet.identity := rfl
 
-/-- The imported TCP sequence, cumulative ACK, normalized ledger size at
-that ACK and presence of another wire ID at the same flow and sequence.
-These values do not advance with the sender. -/
-structure TcpReadyImport where
+/-- The original sequence of a TCP wire attempt and whether its ID is
+in the initial packet table. A generated retry can be on the wire even
+when its ID is unavailable for delayed wakeup readback (L7 scalar.rs:7473–7479). -/
+structure TcpAttempt where
   sequence : Nat
-  highestAck : Nat
-  suffixAtAck : Option Nat
-  sameSequencePeer : Bool
+  imported : Bool
 
-/-- L7 (`8884b553:executor/src/scalar.rs:7490–7546`) retains the length
-shared with any other wire attempt. An obsolete wakeup alone can shrink
-to its acknowledged prefix. The service and retry identities are unchanged. -/
-def TcpReadyImport.token (imported : TcpReadyImport) (packet : PacketIdentity) :
-    PacketIdentity :=
-  let acknowledged := imported.highestAck - imported.sequence
-  if 0 < acknowledged ∧ acknowledged < packet.sizeBytes ∧
-      imported.suffixAtAck ≠ some (packet.sizeBytes - acknowledged) ∧
-      imported.sameSequencePeer = false then
-    { packet with sizeBytes := acknowledged }
-  else packet
-
-@[simp] theorem TcpReadyImport.token_id (imported : TcpReadyImport) (p : PacketIdentity) :
-    (imported.token p).id = p.id := by
-  dsimp only [token]
-  split <;> rfl
+/-- A partial ACK can move a ledger entry's sequence and size without
+changing the packet on the wire (executor/src/tcp_ledger.rs:154–189). -/
+structure TcpSegment where
+  sequence : Nat
+  packet : PacketIdentity
 
 /--
 The structural holder of one descriptor reference. Rust's pending futures are keyed by
@@ -306,9 +293,11 @@ structure SimulationImage (State : StateFamily) where
   /-- The host's normalized unacknowledged segments. Their size may reflect a
   partial ACK, unlike the wire attempt (tcp_ledger.rs:130–150,154–189). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
-    List PacketIdentity := fun _ _ => []
-  /-- L7 import metadata for TCP data wakeups, absent for other payloads. -/
-  tcpReadyImport : PayloadId → Option TcpReadyImport := fun _ => none
+    List TcpSegment := fun _ _ => []
+  /-- Per-wire TCP metadata, absent for other payloads. -/
+  tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
+  /-- Sender's fixed MSS if its state is present (L7 validate.rs:9092–9106). -/
+  tcpMss : FlowId → Option Nat := fun _ => none
 
 /-- A wakeup, timer or control token never carries CE. Imported data packets
 may already be marked (executor/src/validate.rs:4820–4824, scalar.rs:2718–2741).

@@ -1230,28 +1230,84 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hi
     exact ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl, by simp [hm]⟩
 
-/-- A delayed TCP wakeup is a logical hold on a token, separate from a
-wire placement. At gather, a live copy wins, followed by the imported token
-and finally the sender ledger (L7 `8884b553:executor/src/scalar.rs:7548–7570`,
-`cpu.rs:4308–4344`). Only the middle case can need a size adjustment. -/
-def residentIdentity (image : SimulationImage State) (pending : List Event)
-    (held : List PayloadId) (packet : PacketIdentity) : PacketIdentity :=
-  match image.tcpReadyImport packet.id with
-  | none => packet
-  | some imported =>
-    if packet.kind = .data ∧ packet.id ∉ held ∧
-        (∃ e ∈ pending, e.kind = .txReady ∧ e.payload = packet.id) ∧
-        ¬ (∃ e ∈ pending, e.carriesWire = true ∧ e.payload = packet.id) then
-      imported.token packet
-    else packet
+/-- Only an imported TCP ID with its sender present supplies a wakeup
+descriptor. The event itself need not have been imported. A cross-partition
+readback pin represents a surviving wakeup, never a physical wire placement
+(L7 `7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`,
+`cpu.rs:2396–2403,4312–4366`). -/
+def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List PacketIdentity :=
+  pending.filterMap fun e => do
+    guard (e.kind == .txReady)
+    let attempt ← image.tcpAttempt e.payload
+    let p := image.packetIdentity e.payload
+    guard (attempt.imported && p.kind == .data && (image.tcpMss p.flow).isSome)
+    return p
 
-@[simp] theorem residentIdentity_id (image : SimulationImage State) (pending : List Event)
-    (held : List PayloadId) (packet : PacketIdentity) :
-    (residentIdentity image pending held packet).id = packet.id := by
+/-- All controls for one (flow, sequence) use one length at the cut.
+A live attempt wins. Otherwise the sender's first unacknowledged segment
+and any intervening wire predecessor determine whether to keep the original
+length or the first acknowledged byte (L7 `7598e7e9:executor/src/scalar.rs:7507–7598`). -/
+def tcpReadyBytes (image : SimulationImage State) (ready : List PacketIdentity)
+    (wire : List PayloadId) (segments : List TcpSegment) (flow : FlowId) (start : Nat) : Nat :=
+  let sameStart := fun (p : PacketIdentity) =>
+    p.flow == flow && (image.tcpAttempt p.id).any (fun a => a.sequence == start)
+  match (wire.map image.packetIdentity).find? sameStart with
+  | some live => live.sizeBytes
+  | none =>
+    let head := (segments.filter fun s => s.packet.flow == flow).foldl
+      (fun (best : Option TcpSegment) next =>
+        if best.all (fun old => next.sequence < old.sequence) then some next else best) none
+    match head, ready.find? sameStart with
+    | some first, some token =>
+      let acknowledged := first.sequence - start
+      let bytes := token.sizeBytes
+      let later := wire.any fun id =>
+        (image.packetIdentity id).flow == flow && (image.tcpAttempt id).any
+          (fun a => start < a.sequence && a.sequence < first.sequence)
+      if acknowledged = 0 ∨ bytes = acknowledged + first.packet.sizeBytes ∨
+          (acknowledged < min bytes ((image.tcpMss flow).getD 0) ∧ later = true) then bytes
+      else 1
+    | _, _ => 1
+
+def residentIdentity (image : SimulationImage State) (ready : List PacketIdentity)
+    (wire : List PayloadId) (segments : List TcpSegment) (packet : PacketIdentity) :
+    PacketIdentity :=
+  match image.tcpAttempt packet.id with
+  | none => packet
+  | some a =>
+    { packet with sizeBytes := tcpReadyBytes image ready wire segments packet.flow a.sequence }
+
+@[simp] theorem residentIdentity_id (image : SimulationImage State) (ready : List PacketIdentity)
+    (wire : List PayloadId) (segments : List TcpSegment) (packet : PacketIdentity) :
+    (residentIdentity image ready wire segments packet).id = packet.id := by
   unfold residentIdentity
-  split
-  · rfl
-  · split <;> simp
+  split <;> rfl
+
+/-- All surviving wakeups at one flow and sequence use the same readback
+length, even across distinct IDs. -/
+theorem residentIdentity_same_length (image : SimulationImage State)
+    (ready : List PacketIdentity) (wire : List PayloadId) (segments : List TcpSegment)
+    {left right : PacketIdentity} {a b : TcpAttempt}
+    (hl : image.tcpAttempt left.id = some a) (hr : image.tcpAttempt right.id = some b)
+    (hf : left.flow = right.flow) (hs : a.sequence = b.sequence) :
+    (residentIdentity image ready wire segments left).sizeBytes =
+      (residentIdentity image ready wire segments right).sizeBytes := by
+  simp [residentIdentity, hl, hr, hf, hs]
+
+/-- A logical wakeup hold is not a wire copy (L7 scalar.rs:1598–1637,7406–7444).
+At gather the live descriptor takes priority over the unmarked wakeup,
+which in turn wins over the clipped sender seed (scalar.rs:7602–7633). -/
+def gatherResidents (image : SimulationImage State) (pending : List Event)
+    (stored : List PacketIdentity) (held marked : List PayloadId)
+    (segments : List TcpSegment) : List PacketDescriptor :=
+  let pins := image.nodes.flatMap fun node => image.pinnedPayloads node.id
+  let wire := held ++ (pending.filter fun e =>
+    e.kind == .packetArrival || e.kind == .remoteArrival).map Event.payload
+  let live := stored.filter fun p => (image.tcpAttempt p.id).isNone || wire.contains p.id
+  let ready := tcpReadyTokens image pending
+  residentDescriptors (live ++ pins.map image.packetIdentity)
+    (markedPayloads pending (marked ++ pins.filter image.initialCE))
+    (ready.map (residentIdentity image ready wire segments) ++ segments.map TcpSegment.packet)
 
 /-- The six non-arena fields of the modeled result. Counts remain visible
 through per-LP store equality, and roles supply the normalized sender seeds. -/
@@ -1259,17 +1315,11 @@ def projectRunResult
     (image : SimulationImage State)
     (machine : MachineState State) : RunResultView :=
   { summary := machine.summary
-    residentPackets :=
-      let pins := image.nodes.flatMap fun node => image.pinnedPayloads node.id
-      let held := (image.nodes.flatMap fun node => (machine.localState node).wireCopies) ++ pins
-      residentDescriptors
-        (((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor).map
-            (residentIdentity image machine.pending held) ++
-          pins.map image.packetIdentity)
-        (markedPayloads machine.pending
-          ((image.nodes.flatMap fun node => (machine.localState node).marked) ++
-            pins.filter image.initialCE))
-        (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node))
+    residentPackets := gatherResidents image machine.pending
+      ((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor)
+      (image.nodes.flatMap fun node => (machine.localState node).wireCopies)
+      (image.nodes.flatMap fun node => (machine.localState node).marked)
+      (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node))
     observedPackets := canonicalizeDescriptors machine.observedPackets
     departures := machine.departures.map RecordedDeparture.departure
     arrivals := machine.arrivals.map RecordedArrival.arrival

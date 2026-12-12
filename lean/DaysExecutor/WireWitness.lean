@@ -152,24 +152,63 @@ private def snapshot (pending : List Event) : MachineState Ports :=
     pending, summary := RunSummary.zero, observedPackets := [], departures := [], arrivals := []
     nextOriginSeq := fun _ => 0, allocatedKeys := [], emissions := [] }
 
-/-- The original delayed wakeup beats a clipped sender seed. An obsolete
-token straddling the import ACK is shortened unless another wire attempt
-shares its sequence. A live copy takes priority (L7 scalar.rs:7490–7570). -/
+private def tcpImage (segments : List TcpSegment) : SimulationImage Ports :=
+  { image with
+    tcpAttempt := fun id => some ⟨if id = 52 then 200 else if id = 53 then 1000 else 0, true⟩
+    tcpMss := fun _ => some 1000
+    tcpSegments := fun n _ => if n.id = 4 then segments else [] }
+
+private def token := { wakeup with payload := 50 }
+private def twin := { nextReady with payload := 51 }
+private def retired := { data with sizeBytes := 1 }
+
+/-- The delayed wakeup wins over a clipped seed matching its suffix.
+After the last wire copy and the ledger have gone it is a one-byte
+control. A live copy takes priority (L7 scalar.rs:7473–7633). -/
 theorem delayed_ready_after_ack :
-    let token := { wakeup with payload := 50 }
     let suffix := { packet 50 with sizeBytes := 600 }
-    let imported := { image with
-      tcpSegments := fun n _ => if n.id = 4 then [suffix] else []
-      tcpReadyImport := fun _ => some ⟨0, 400, some 600, false⟩ }
-    let obsolete := { image with tcpReadyImport := fun _ => some ⟨0, 400, none, false⟩ }
-    let shared := { image with tcpReadyImport := fun _ => some ⟨0, 400, none, true⟩ }
-    (projectRunResult imported (snapshot [token])).residentPackets = [data] ∧
-      (projectRunResult obsolete (snapshot [token])).residentPackets =
-        [{ data with sizeBytes := 400 }] ∧
-      (projectRunResult shared (snapshot [token])).residentPackets = [data] ∧
-      (projectRunResult obsolete (snapshot [token, forwarded])).residentPackets =
+    let matching := tcpImage [⟨400, suffix⟩]
+    (projectRunResult matching (snapshot [token])).residentPackets = [data] ∧
+      (projectRunResult (tcpImage []) (snapshot [token])).residentPackets = [retired] ∧
+      (projectRunResult (tcpImage []) (snapshot [token, forwarded])).residentPackets =
         [data.markEcn] ∧
-      (projectRunResult imported (snapshot [])).residentPackets = [suffix.toDescriptor false] := by
+      (projectRunResult matching (snapshot [])).residentPackets = [suffix.toDescriptor false] := by
+  decide
+
+/-- Two controls for one segment agree in length. A surviving wire copy can
+supply the length to both but only its own ID retains CE. Once delivered,
+the old length cannot be recovered from the original image or observation
+history (L7 tcp_semantics.rs:5572–5621,5622–5670). -/
+theorem twin_ready_at_cut :
+    let copy := { forwarded with payload := 51 }
+    let both := snapshot [token, twin]
+    (projectRunResult (tcpImage []) (snapshot [token, copy, twin])).residentPackets =
+      [data, { data.markEcn with id := 51 }] ∧
+    (projectRunResult (tcpImage []) { both with observedPackets := [data.markEcn] }).residentPackets =
+      [retired, { retired with id := 51 }] := by
+  decide
+
+/-- The sender exports the delayed control only when the original descriptor
+is available. A generated retry can still have a real wire placement
+(L7 scalar.rs:7473–7479,7562–7565 and cpu.rs:4312–4366). -/
+theorem ready_needs_sender_and_import :
+    let foreign := { tcpImage [] with tcpMss := fun _ => none }
+    let generated := { tcpImage [] with tcpAttempt := fun _ => some ⟨0, false⟩ }
+    (projectRunResult foreign (snapshot [token])).residentPackets = [] ∧
+      (projectRunResult generated (snapshot [token])).residentPackets = [] ∧
+      (projectRunResult generated (snapshot [token, forwarded])).residentPackets =
+        [data.markEcn] := by
+  decide
+
+/-- Only a later wire predecessor inside the segment can take over a
+nonmatching trim. Crossing the next MSS or advancing the ACK cannot bring
+back the retired bytes (L7 scalar.rs:7570–7588, tcp_semantics.rs:5672–5721). -/
+theorem retired_ready_length :
+    let bytes := fun (ack size : Nat) (live : List PayloadId) =>
+      tcpReadyBytes (tcpImage []) [packet 50] live [⟨ack, { packet 52 with sizeBytes := size }⟩] 1 0
+    bytes 0 1000 [] = 1000 ∧ bytes 400 600 [] = 1000 ∧
+      bytes 400 800 [52] = 1000 ∧ bytes 400 800 [] = 1 ∧
+      bytes 400 800 [53] = 1 ∧ bytes 600 600 [] = 1 ∧ bytes 1200 800 [53] = 1 := by
   decide
 
 /-- An imported orphan is still resident with its initial CE, even with
