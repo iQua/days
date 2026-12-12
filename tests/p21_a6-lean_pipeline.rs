@@ -22,7 +22,7 @@ fn taildrop_should_certify_a_non_fifo_switch_queue() {
     let dir = tempdir().unwrap();
     let fifo = dir.path().join("fifo.csv");
     fs::write(&fifo, fifo_transitions_csv(&result, &image).unwrap()).unwrap();
-    Command::new("lean/.lake/build/bin/p10c_mechanisms_check")
+    Command::new("lean/.lake/build/bin/days_mechanisms_check")
         .args(["taildrop", "/dev/stdin", "--fifo"])
         .arg(fifo)
         .write_stdin(csv)
@@ -47,7 +47,7 @@ fn sp_with_a_paused_higher_priority_class_should_certify() {
     let csv =
         sp_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image).unwrap();
     assert!(csv.contains(",schedule,"));
-    Command::new("lean/.lake/build/bin/sp_check")
+    Command::new("lean/.lake/build/bin/days_sp_check")
         .arg("/dev/stdin")
         .write_stdin(csv)
         .assert()
@@ -62,7 +62,7 @@ fn seeded_pairs_smaller_than_the_rank_count_should_certify() {
         collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image)
             .unwrap();
     assert!(csv.contains(",seeded,"));
-    Command::new("lean/.lake/build/bin/p10c_collective_check")
+    Command::new("lean/.lake/build/bin/days_collective_check")
         .arg("/dev/stdin")
         .write_stdin(csv)
         .assert()
@@ -105,7 +105,7 @@ fn simulate_and_check_must_not_reuse_a_previous_runs_trace() {
     )
     .unwrap();
     fs::copy(
-        "lean/fixtures/aqm/taildrop_accept.csv",
+        "lean/fixtures/legacy/aqm/taildrop_accept.csv",
         dir.path().join("aqm_events.csv"),
     )
     .unwrap();
@@ -124,7 +124,7 @@ fn minimize_must_not_replace_a_checker_failure_with_a_simulator_error() {
     let config = dir.path().join("config.toml");
     fs::write(&config, "duration = 1.0\n").unwrap();
     fs::write(dir.path().join("run_summary.json"),
-        r#"{"accept":false,"days":"ok","checker_results":[{"checker":"aqm_check","status":"reject","stderr":"REJECT: line 12: invalid TailDrop decision"}]}"#).unwrap();
+        r#"{"accept":false,"days":"ok","checker_results":[{"checker":"legacy_aqm_check","status":"reject","stderr":"REJECT: line 12: invalid TailDrop decision"}]}"#).unwrap();
     let result = cargo_bin_cmd!("leanguard-testgen")
         .args(["--legacy-runner", "/usr/bin/false", "minimize"])
         .arg(dir.path())
@@ -152,7 +152,7 @@ fn testgen_replay_should_request_checker_coverpoints() {
     fs::create_dir_all(&logs).unwrap();
     fs::write(case.join("config.toml"), "threading = \"single\"\n").unwrap();
     let runner = dir.path().join("emit-aqm");
-    let fixture = fs::canonicalize("lean/fixtures/aqm/taildrop_accept.csv").unwrap();
+    let fixture = fs::canonicalize("lean/fixtures/legacy/aqm/taildrop_accept.csv").unwrap();
     fs::write(
         &runner,
         format!(
@@ -175,7 +175,7 @@ fn testgen_replay_should_request_checker_coverpoints() {
     let summary = fs::read_to_string(case.join("run_summary.json")).unwrap();
     let run: serde_json::Value = serde_json::from_str(&summary).unwrap();
     assert_eq!(run["accept"], true);
-    assert_eq!(run["checker_results"][0]["checker"], "aqm_check");
+    assert_eq!(run["checker_results"][0]["checker"], "legacy_aqm_check");
     assert!(
         run["coverage"]["union"]
             .as_array()

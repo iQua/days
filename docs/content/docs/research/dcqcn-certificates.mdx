@@ -4,7 +4,7 @@ description: Representative DCQCN-specific consequences of trace acceptance (pai
 ---
 
 This page documents the **legacy floating-point DCQCN certificate**
-(`lean/LeanGuard/DcqcnEventLog.lean`): DCQCN-specific consequences of
+(`lean/LeanGuard/Legacy/DcqcnEventLog.lean`): DCQCN-specific consequences of
 **trace acceptance**, as instances of the generic obligation templates in
 [/docs/research/design](/docs/research/design) (pairing, gates, parameter
 stability, bounded state), specialized to the DCQCN event vocabulary
@@ -14,7 +14,7 @@ bound claims below remain current.
 The statements below are with respect to the **canonicalized** trace order
 (sorted by `(time_ns, event_id)`), not raw CSV file order.
 
-A separate **Days AGO DCQCN certificate family** (`p10c_dcqcn_check`)
+A separate **Days AGO DCQCN certificate family** (`days_dcqcn_check`)
 covers the Days AGO DCQCN: the Mellanox-form controller in exact integer
 arithmetic, with a 63-bit fixed-point `alpha` and integer rates, one floor
 per update. Its rows are the controller's `feedback`, `tick` and `advance`

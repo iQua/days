@@ -433,7 +433,7 @@ fn drr_and_wrr_certificates_are_generated_by_the_scalar_oracle() {
                 .mechanism_transitions,
         )
         .unwrap(),
-        include_str!("../../lean/fixtures/p10c/drr_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/drr_executor_accept.csv")
     );
 
     let wrr = image(
@@ -451,7 +451,7 @@ fn drr_and_wrr_certificates_are_generated_by_the_scalar_oracle() {
                 .mechanism_transitions,
         )
         .unwrap(),
-        include_str!("../../lean/fixtures/p10c/wrr_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/wrr_executor_accept.csv")
     );
 }
 

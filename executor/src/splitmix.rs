@@ -1,6 +1,6 @@
 //! SplitMix64's output function, the one integer mixer every seeded derivation of the executor
 //! uses (the seeded all-to-all matrix, the ECN ramp's draw). LeanGuard mirrors it in
-//! `lean/LeanGuard/P10c/SplitMix.lean`.
+//! `lean/LeanGuard/Days/SplitMix.lean`.
 
 /// SplitMix64's output function: a bijection on `u64` whose output bits each depend on every input
 /// bit.

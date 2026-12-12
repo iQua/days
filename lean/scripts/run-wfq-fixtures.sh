@@ -6,10 +6,10 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
 
-lake build wfq_check
+lake build legacy_wfq_check
 
-checker="$lean_dir/.lake/build/bin/wfq_check"
-fixture_dir="$lean_dir/fixtures/wfq"
+checker="$lean_dir/.lake/build/bin/legacy_wfq_check"
+fixture_dir="$lean_dir/fixtures/legacy/wfq"
 
 failures=0
 

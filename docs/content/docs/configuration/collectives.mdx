@@ -360,7 +360,7 @@ The dependency columns name the stage's predecessors and its progress through th
 - `ack_number`, `cause_origin_ns`, `cause_delay_ns`: on a local completion caused by an acknowledgement, the acknowledgement number, the send time it echoes, and the unloaded round trip;
 - `cause_origin_ns`, `cause_delay_ns`: on a local completion caused by a compute timer, the time the timer was armed and its duration.
 
-Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `compute`, or `notify`: what carries the cause), `cause_collective_id` (the collective of a notify cause), and the two delivery hosts `target_node` (the host the row's own stage delivers to; a compute stage's own host) and `cause_target_node` (the host the cause is delivered to). A column that does not apply to a row is 0. The LeanGuard checker `p10c_collective_check` checks these traces; see [LeanGuard](/docs/verification/leanguard).
+Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `compute`, or `notify`: what carries the cause), `cause_collective_id` (the collective of a notify cause), and the two delivery hosts `target_node` (the host the row's own stage delivers to; a compute stage's own host) and `cause_target_node` (the host the cause is delivered to). A column that does not apply to a row is 0. The LeanGuard checker `days_collective_check` checks these traces; see [LeanGuard](/docs/verification/leanguard).
 
 ### Backends
 

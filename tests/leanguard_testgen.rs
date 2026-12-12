@@ -54,7 +54,7 @@ fn fuzz_and_campaign_record_checker_points_unless_signatures_are_selected() {
         .unwrap();
         script(&dir.join("emit"), EMIT);
         script(
-            &dir.join("aqm_check"),
+            &dir.join("legacy_aqm_check"),
             if matches!(operation, "signature" | "missing") {
                 "echo ACCEPT"
             } else {
@@ -107,7 +107,7 @@ fn fuzz_and_campaign_record_checker_points_unless_signatures_are_selected() {
 fn replay_refuses_an_acceptance_bit_without_checker_evidence() {
     for results in [
         json!([]),
-        json!([{"checker":"aqm_check","status":"accept","coverage":[]}]),
+        json!([{"checker":"legacy_aqm_check","status":"accept","coverage":[]}]),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -149,7 +149,7 @@ fn minimize_only_keeps_the_same_first_checker_rejection() {
             "days": if change == "check-only" { "skipped" } else { "ok" },
             "mode": if change == "check-only" { "check-only" } else { "simulate-and-check" },
             "checker_results": [{
-                "checker": "aqm_check",
+                "checker": "legacy_aqm_check",
                 "status": "reject",
                 "stderr": "REJECT: line 2: invalid TailDrop decision"
             }]
@@ -174,9 +174,9 @@ fn minimize_only_keeps_the_same_first_checker_rejection() {
         "#
             ),
         );
-        script(&dir.join("tcp_check"), REJECT);
+        script(&dir.join("days_tcp_check"), REJECT);
         script(
-            &dir.join("aqm_check"),
+            &dir.join("legacy_aqm_check"),
             if change == "stale" {
                 "echo 'REJECT: stale failure was not reproduced' >&2; exit 1"
             } else {
@@ -226,7 +226,7 @@ fn failed_replay_replaces_both_previous_acceptance_records() {
     fs::write(dir.join("case/config.toml"), "threading = 'single'\n").unwrap();
     script(&dir.join("emit"), EMIT);
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         r#"echo '["taildrop_enqueue"]' > "$3""#,
     );
     let replay = ["replay", "case"];
@@ -263,7 +263,7 @@ fn a_campaign_does_not_credit_an_unrelated_checker() {
     .unwrap();
     script(&dir.join("emit"), EMIT);
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         r#"if test "$#" -ge 3; then echo '["taildrop_enqueue"]' > "$3"; fi"#,
     );
     for signature in [false, true] {
@@ -299,7 +299,7 @@ fn minimize_reruns_a_recorded_success_before_refusing_to_replace_it() {
     .unwrap();
     script(&dir.join("emit"), EMIT);
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         "echo checked >> calls; echo REJECT >&2; exit 1",
     );
     let result = run(testgen(dir).args(["minimize", "."]));
@@ -325,7 +325,7 @@ fn an_empty_candidate_does_not_discard_an_earlier_matching_shrink() {
         &format!("if grep -q 'flow_count = 2' \"$1\"; then exit 0; fi\n{EMIT}"),
     );
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         "echo 'REJECT: line 2: invalid TailDrop decision' >&2; exit 1",
     );
     let result = run(testgen(dir).args(["minimize", ".", "--max-iters", "2"]));
@@ -358,7 +358,7 @@ fn accepted_fuzz_case(dir: &Path) -> PathBuf {
     .unwrap();
     script(&dir.join("emit"), EMIT);
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         r#"echo '["taildrop_enqueue"]' > "$3""#,
     );
     let result = run(testgen(dir).args(["fuzz", "--budget", "1", "--rng-seed", "42"]));
@@ -433,7 +433,7 @@ fn campaign_replay_still_requires_the_target_checker() {
         fs::copy(seed, dir.join("corpus/seeds/seed.toml")).unwrap();
         script(&dir.join("emit"), EMIT);
         script(
-            &dir.join("aqm_check"),
+            &dir.join("legacy_aqm_check"),
             r#"echo '["taildrop_enqueue"]' > "$3""#,
         );
         let result = run(testgen(dir).args([
@@ -449,7 +449,7 @@ fn campaign_replay_still_requires_the_target_checker() {
         let case = only_case(dir, "rejected");
         let metadata = case_metadata(dir, &case);
         let before = read_json(&metadata);
-        let error = format!("Missing campaign checker: {protocol}_check");
+        let error = format!("Missing campaign checker: legacy_{protocol}_check");
         let report = case.join("run_summary.json");
         assert_eq!(read_json(&report)["days_error"], error);
         testgen(dir).arg("replay").arg(&case).assert().failure();
@@ -465,11 +465,11 @@ fn campaign_replay_still_requires_the_target_checker() {
             ),
         );
         script(
-            &dir.join(format!("{protocol}_check")),
+            &dir.join(format!("legacy_{protocol}_check")),
             r#"echo '["target_point"]' > "$3""#,
         );
         script(
-            &dir.join("aqm_dcqcn_check"),
+            &dir.join("legacy_aqm_dcqcn_check"),
             r#"echo '["join_point"]' > "$4""#,
         );
         assert_eq!(run(testgen(dir).arg("replay").arg(&case))["accept"], true);
@@ -536,7 +536,7 @@ fn minimize_cannot_hide_a_changed_rejection_behind_a_fixed_stderr_banner() {
         ),
     );
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         r#"echo "starting checker" >&2
         if grep -qx red "$1"; then
             echo 'REJECT: line 2: missing RED witness'

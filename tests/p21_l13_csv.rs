@@ -5,8 +5,8 @@ use std::path::Path;
 use assert_cmd::Command;
 use predicates::str::contains;
 
-const MECHANISMS: &str = "p10c_mechanisms_check";
-const ROCE: &str = "p10c_roce_check";
+const MECHANISMS: &str = "days_mechanisms_check";
+const ROCE: &str = "days_roce_check";
 const PFC: &str = "roce_pending_timeout_twin.pfc.csv";
 
 fn checker(binary: &str) -> Command {
@@ -18,7 +18,7 @@ fn checker(binary: &str) -> Command {
 }
 
 fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
-    let dir = Path::new("lean/fixtures/p10c");
+    let dir = Path::new("lean/fixtures/days/p10c");
     let run = |args: &[&str], csv: String| {
         checker(binary)
             .current_dir(dir)
@@ -81,7 +81,7 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
 
 #[test]
 fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
-    let csv = fs::read_to_string("lean/fixtures/p10c/aqm_mark_mutation_reject.csv").unwrap();
+    let csv = fs::read_to_string("lean/fixtures/days/p10c/aqm_mark_mutation_reject.csv").unwrap();
     let (header, data) = csv.split_once('\n').unwrap();
     // The second column supplies a valid mark, concealing the original zero.
     let rows: String = data
@@ -95,7 +95,7 @@ fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
         "\recn_after",
     ] {
         let header = header.replace("ecn_after", alias);
-        checker("p10c_aqm_check")
+        checker("days_aqm_check")
             .arg("/dev/stdin")
             .write_stdin(format!("{header},ecn_after\n{rows}"))
             .assert()
@@ -107,26 +107,32 @@ fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
 #[test]
 fn standalone_schemas() {
     for (binary, path) in [
-        ("aqm_check", "../aqm/taildrop_accept.csv"),
+        ("legacy_aqm_check", "../../legacy/aqm/taildrop_accept.csv"),
         (
-            "cubic_check",
-            "../cubic/cubic_flight_size_backoff_accept.csv",
+            "legacy_cubic_check",
+            "../../legacy/cubic/cubic_flight_size_backoff_accept.csv",
         ),
-        ("drr_check", "../drr/drr_single_class_accept.csv"),
-        ("wfq_check", "../wfq/wfq_single_class_accept.csv"),
-        ("tcp_check", "../tcp/reno-compiled-tcp-events.csv"),
-        ("sp_check", "../sp/sp_priority_and_fifo_accept.csv"),
-        ("p10c_aqm_check", "aqm_executor_accept.csv"),
-        ("p10c_aqm_diff", "aqm_executor_accept.csv"),
         (
-            "p10c_collective_diff",
+            "legacy_drr_check",
+            "../../legacy/drr/drr_single_class_accept.csv",
+        ),
+        (
+            "legacy_wfq_check",
+            "../../legacy/wfq/wfq_single_class_accept.csv",
+        ),
+        ("days_tcp_check", "../tcp/reno-compiled-tcp-events.csv"),
+        ("days_sp_check", "../sp/sp_priority_and_fifo_accept.csv"),
+        ("days_aqm_check", "aqm_executor_accept.csv"),
+        ("days_aqm_diff", "aqm_executor_accept.csv"),
+        (
+            "days_collective_diff",
             "collective_compute_chain_executor_accept.csv",
         ),
         (
-            "p10c_collective_check",
+            "days_collective_check",
             "collective_compute_chain_executor_accept.csv",
         ),
-        ("p10c_dcqcn_check", "dcqcn_t26_ticks_accept.csv"),
+        ("days_dcqcn_check", "dcqcn_t26_ticks_accept.csv"),
     ] {
         check(binary, &[path], &[]);
     }
@@ -146,11 +152,11 @@ fn legacy_control_and_cross_layer_schemas() {
 ").unwrap();
     let pfc = pfc.to_str().unwrap();
     let dcqcn = dcqcn.to_str().unwrap();
-    check("pfc_check", &[pfc], &[]);
-    check("dcqcn_check", &[dcqcn], &[]);
+    check("legacy_pfc_check", &[pfc], &[]);
+    check("legacy_dcqcn_check", &[dcqcn], &[]);
     check(
-        "aqm_dcqcn_check",
-        &["../aqm/taildrop_accept.csv", dcqcn],
+        "legacy_aqm_dcqcn_check",
+        &["../../legacy/aqm/taildrop_accept.csv", dcqcn],
         &[],
     );
 }
@@ -198,7 +204,7 @@ fn transport_and_companion_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let collective = dir.path().join("collective.csv");
     let header =
-        fs::read_to_string("lean/fixtures/p10c/collective_compute_chain_executor_accept.csv")
+        fs::read_to_string("lean/fixtures/days/p10c/collective_compute_chain_executor_accept.csv")
             .unwrap();
     fs::write(&collective, header.lines().next().unwrap()).unwrap();
     let collective = collective.to_str().unwrap();
@@ -206,7 +212,7 @@ fn transport_and_companion_schemas() {
     fs::write(&cnp, "time_ns,flow_id,payload\n").unwrap();
     let cnp = cnp.to_str().unwrap();
     check(
-        "p10c_dcqcn_check",
+        "days_dcqcn_check",
         &["trace", "dcqcn_qp_timeout_accept.csv", cnp],
         &[cnp],
     );
@@ -244,7 +250,7 @@ fn transport_and_companion_schemas() {
 #[test]
 fn cubic_preserves_optional_columns_and_reordering_but_rejects_duplicate_extensions() {
     // Without flight_size_bytes, backoff uses the 1000-byte congestion window.
-    let csv = fs::read_to_string("lean/fixtures/cubic/cubic_flight_size_backoff_accept.csv")
+    let csv = fs::read_to_string("lean/fixtures/legacy/cubic/cubic_flight_size_backoff_accept.csv")
         .unwrap()
         .replace("flight_size_bytes,", "")
         .replace(",100,70,70,", ",700,700,");
@@ -255,13 +261,13 @@ fn cubic_preserves_optional_columns_and_reordering_but_rejects_duplicate_extensi
             format!("extra,{fields}\r\n")
         })
         .collect::<String>();
-    checker("cubic_check")
+    checker("legacy_cubic_check")
         .arg("/dev/stdin")
         .write_stdin(reordered.clone())
         .assert()
         .success()
         .stdout("ACCEPT\n");
-    checker("cubic_check")
+    checker("legacy_cubic_check")
         .arg("/dev/stdin")
         .write_stdin(reordered.replace("extra,", "extra, extra ,"))
         .assert()

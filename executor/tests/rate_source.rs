@@ -474,7 +474,7 @@ fn rate_certificate_is_generated_byte_for_byte_by_the_scalar_oracle() {
     .unwrap();
     assert_eq!(
         csv,
-        include_str!("../../lean/fixtures/p10c/rate_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/rate_executor_accept.csv")
     );
 }
 

@@ -1,4 +1,4 @@
-//! INPUT-only ECMP manifest exported for LeanGuard (`p10c_mechanisms_check ecmp`).
+//! INPUT-only ECMP manifest exported for LeanGuard (`days_mechanisms_check ecmp`).
 //!
 //! The manifest carries only scenario inputs and physical-fabric LP ownership: policy, seed,
 //! topology parameters, host attachments, directed physical packet links (excluding virtual

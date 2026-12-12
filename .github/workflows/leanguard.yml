@@ -28,9 +28,9 @@ jobs:
           path: |
             ~/.elan
             lean/.lake
-          key: ${{ runner.os }}-lean-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
+          key: ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
           restore-keys: |
-            ${{ runner.os }}-lean-
+            ${{ runner.os }}-leanguard-
 
       - name: Install elan
         run: |
@@ -43,19 +43,19 @@ jobs:
         run: |
           cd lean
           lake build \
-            dcqcn_check \
-            pfc_check \
-            cubic_check \
-            drr_check \
-            wfq_check \
-            p10c_collective_check \
-            p10c_dcqcn_check \
-            p10c_roce_check \
-            aqm_check \
-            aqm_dcqcn_check \
-            tcp_check \
-            sp_check \
-            p10c_mechanisms_check
+            legacy_dcqcn_check \
+            legacy_pfc_check \
+            legacy_cubic_check \
+            legacy_drr_check \
+            legacy_wfq_check \
+            days_collective_check \
+            days_dcqcn_check \
+            days_roce_check \
+            legacy_aqm_check \
+            legacy_aqm_dcqcn_check \
+            days_tcp_check \
+            days_sp_check \
+            days_mechanisms_check
 
       - name: Install ripgrep
         run: |
@@ -65,37 +65,37 @@ jobs:
       - name: Audit DaysExecutor axioms and placeholders
         run: bash lean/scripts/audit-days-executor-axioms.sh
 
-      - name: Run P10c collective progress checks
+      - name: Run Days collective progress checks
         run: bash lean/scripts/run-p10c-collective-campaign.sh
 
-      - name: Run P10c exact-integer DCQCN checks
+      - name: Run Days exact-integer DCQCN checks
         run: bash lean/scripts/run-p10c-dcqcn-campaign.sh
 
-      - name: Run P10c RoCE queue-pair checks
+      - name: Run Days RoCE queue-pair checks
         run: bash lean/scripts/run-p10c-roce-campaign.sh
 
-      - name: Run P10c switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ, FIFO)
+      - name: Run Days switch mechanism checks (rate, switch-link PFC, DRR, WRR, WFQ, FIFO)
         run: bash lean/scripts/run-p10c-mechanism-campaign.sh
 
-      - name: Run P10c TailDrop admission and drop checks
+      - name: Run Days TailDrop admission and drop checks
         run: bash lean/scripts/run-p10c-taildrop-campaign.sh
 
-      - name: Run P10c ECMP path selection checks (FatTreeEcmp and SimAiEcmp)
+      - name: Run Days ECMP path selection checks (FatTreeEcmp and SimAiEcmp)
         run: bash lean/scripts/run-p10c-ecmp-campaign.sh
 
       - name: Run SP checks
         run: bash lean/scripts/run-sp-campaign.sh
 
       - name: Run TCP Reno and CUBIC checks
-        run: bash lean/scripts/run-tcp-campaign.sh lean/fixtures/tcp "$RUNNER_TEMP/tcp-campaign"
+        run: bash lean/scripts/run-tcp-campaign.sh lean/fixtures/days/tcp "$RUNNER_TEMP/tcp-campaign"
 
-      - name: Run P10c collective differential test (keyed checker against the list-scan reference)
+      - name: Run Days collective differential test (keyed checker against the list-scan reference)
         run: bash lean/scripts/run-p10c-collective-differential.sh
 
-      - name: Run P10c collective cost budget (heartbeats across a size step)
+      - name: Run Days collective cost budget (heartbeats across a size step)
         run: bash lean/scripts/run-p10c-collective-budget.sh
 
-      - name: Run P10c AQM differential test (keyed continuity against the list-scan reference)
+      - name: Run Days AQM differential test (keyed continuity against the list-scan reference)
         run: bash lean/scripts/run-p10c-aqm-differential.sh
 
       - name: Run AQM fixture checks
@@ -140,27 +140,27 @@ jobs:
           - protocol: aqm
             config: configs/ci/leanguard_aqm.toml
             features: lean
-            checkers: aqm_check
+            checkers: legacy_aqm_check
           - protocol: dcqcn
             config: configs/ci/leanguard_dcqcn.toml
             features: dcqcn,l2_pfc,lean
-            checkers: aqm_check,dcqcn_check,aqm_dcqcn_check
+            checkers: legacy_aqm_check,legacy_dcqcn_check,legacy_aqm_dcqcn_check
           - protocol: pfc
             config: configs/ci/leanguard_pfc.toml
             features: l2_pfc,lean
-            checkers: pfc_check,aqm_check
+            checkers: legacy_pfc_check,legacy_aqm_check
           - protocol: cubic
             config: configs/ci/leanguard_cubic.toml
             features: lean
-            checkers: aqm_check,cubic_check
+            checkers: legacy_aqm_check,legacy_cubic_check
           - protocol: drr
             config: configs/ci/leanguard_drr.toml
             features: lean
-            checkers: aqm_check,drr_check
+            checkers: legacy_aqm_check,legacy_drr_check
           - protocol: wfq
             config: configs/ci/leanguard_wfq.toml
             features: lean
-            checkers: aqm_check,wfq_check
+            checkers: legacy_aqm_check,legacy_wfq_check
 
     steps:
       - name: Checkout

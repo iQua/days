@@ -5,10 +5,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_dcqcn_check
+lake build days_dcqcn_check
 
-checker="$lean_dir/.lake/build/bin/p10c_dcqcn_check"
-fixture_dir="$lean_dir/fixtures/p10c"
+checker="$lean_dir/.lake/build/bin/days_dcqcn_check"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 
@@ -190,5 +190,5 @@ mutate_cnp "coincident-cnp-of-a-flow-without-ticks" coincident_prefix 'NR == 2 {
 mutate_cnp "multi-ignored-cnp-moved-before-the-freeze" multi 'NR == 2 { $1 = 100 } { print }' \
   "REJECT: cnp: line 2: CNP arrival at 100 before the freeze of flow $(awk -F, 'NR == 2 { print $2 }' "$(join multi cnp)") has no DCQCN feedback row"
 
-echo "P10c exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
+echo "Days exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
 exit "$failures"

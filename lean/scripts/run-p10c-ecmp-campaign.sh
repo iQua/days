@@ -5,10 +5,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_mechanisms_check
+lake build days_mechanisms_check
 
-checker="$lean_dir/.lake/build/bin/p10c_mechanisms_check"
-fixture_dir="$lean_dir/fixtures/p10c"
+checker="$lean_dir/.lake/build/bin/days_mechanisms_check"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 accepted=0
@@ -81,5 +81,5 @@ if [[ "$accepted" -eq 0 || "$rejected" -eq 0 ]]; then
   exit 1
 fi
 
-echo "P10c ECMP campaign checks: $checked (accepted=$accepted, rejected=$rejected)"
+echo "Days ECMP campaign checks: $checked (accepted=$accepted, rejected=$rejected)"
 exit "$failures"

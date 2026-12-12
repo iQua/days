@@ -9,7 +9,7 @@ All protocol instantiations share the same acceptance semantics
 What differs is the **event vocabulary**, the **checker replay state**, the
 **canonical key**, and which obligations matter most. Legacy families use
 `(time_ns, event_id)`; Days AGO families use the full `EventKey`
-`(time_ns, phase, origin_node, origin_sequence)`, and some `p10c_*`
+`(time_ns, phase, origin_node, origin_sequence)`, and some `days_*_check`
 checkers require already-strict canonical order.
 
 See also:
@@ -23,10 +23,10 @@ The Lean build (`lean/lakefile.lean`) currently carries:
 
 - **Legacy-engine families** (float protocols, `(time_ns, event_id)` key):
   DCQCN, PFC, CUBIC, DRR, WFQ, AQM/ECN.
-- **Days AGO families** (full `EventKey`): TCP (`tcp_check`), Static
-  Priority (`sp_check`), and the `p10c_*` checkers for mechanisms (rate,
+- **Days AGO families** (full `EventKey`): TCP (`days_tcp_check`), Static
+  Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms (rate,
   PFC, DRR, WRR, and WFQ), AQM, DCQCN, collectives, and RoCE queue pairs.
-- **Cross-check**: `aqm_dcqcn_check` ties the legacy AQM and DCQCN
+- **Cross-check**: `legacy_aqm_dcqcn_check` ties the legacy AQM and DCQCN
   vocabularies together.
 
 Backend capability boundaries apply to generation, not checking. Device
@@ -56,7 +56,7 @@ identity, occupancy context, policy parameters, chosen action. Checks:
 parameters stable per queue (freeze-on-first-use); the logged action legal
 under the policy and context; any probabilistic witness validated. The
 Days AGO ECN-threshold marking has its own certificate schema
-(`p10c_aqm_check`) under the full `EventKey`.
+(`days_aqm_check`) under the full `EventKey`.
 
 ### PFC (`pfc_events.csv`)
 
@@ -71,10 +71,10 @@ Correctness hinges on small local state and a choice rule. Checks:
 `schedule` chooses a packet with minimal finish tag; tags and virtual-time
 witnesses match the deterministic reference; scheduled packets depart
 exactly once. Days AGO computes WFQ in exact rational arithmetic, and its
-certificate family is the `wfq` mode of `p10c_mechanisms_check`: one row
+certificate family is the `wfq` mode of `days_mechanisms_check`: one row
 per enqueue, service start and completion, with virtual time and finish
 tags as exact rationals normalized by the link rate. The checker replays
-the same Demers-Keshav-Shenker rules as `wfq_check` (the idle resets
+the same Demers-Keshav-Shenker rules as `legacy_wfq_check` (the idle resets
 included), tracks the waiting packets itself, and requires each service
 start to serve the least finish tag among the packets whose PFC priority
 is not paused. A packet's PFC class is fixed at its enqueue, and the paused

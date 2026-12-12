@@ -36,7 +36,7 @@ fn scenario_path(relative: &str) -> std::path::PathBuf {
 }
 
 fn assert_fixture(content: &str, relative: &str) {
-    let path = repo_root().join("lean/fixtures").join(relative);
+    let path = repo_root().join("lean/fixtures/days").join(relative);
     if std::env::var_os("DAYS_UPDATE_LEANGUARD_FIXTURES").is_some() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, content).unwrap();
@@ -92,11 +92,11 @@ fn hand_authored_ecmp_manifests_match_exported_manifests() {
     for (config, hand_authored_path) in [
         (
             "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
-            "lean/fixtures/p10c/ecmp_fattree_e5_k4_hand_authored.manifest.csv",
+            "lean/fixtures/days/p10c/ecmp_fattree_e5_k4_hand_authored.manifest.csv",
         ),
         (
             "configs/p16/rail_mini_roce.toml",
-            "lean/fixtures/p10c/ecmp_rail_mini_roce_hand_authored.manifest.csv",
+            "lean/fixtures/days/p10c/ecmp_rail_mini_roce_hand_authored.manifest.csv",
         ),
     ] {
         let (_image, manifest) = compile_config_with_ecmp_manifest(scenario_path(config))
@@ -1469,10 +1469,10 @@ fn taildrop_campaign_script_and_fixtures_are_wired_in_ci() {
         "leanguard.yml must run run-p10c-taildrop-campaign.sh"
     );
 
-    let fixture_dir = repo_root().join("lean/fixtures/p10c");
+    let fixture_dir = repo_root().join("lean/fixtures/days/p10c");
     let mut accepted = 0_usize;
     let mut rejected = 0_usize;
-    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/p10c") {
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/p10c") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         if !name.starts_with("taildrop_")
@@ -1529,10 +1529,10 @@ fn ecmp_campaign_script_and_fixtures_are_wired_in_ci() {
         "leanguard.yml must run run-p10c-ecmp-campaign.sh"
     );
 
-    let fixture_dir = repo_root().join("lean/fixtures/p10c");
+    let fixture_dir = repo_root().join("lean/fixtures/days/p10c");
     let mut accepted = 0_usize;
     let mut rejected = 0_usize;
-    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/p10c") {
+    for entry in fs::read_dir(&fixture_dir).expect("read lean/fixtures/days/p10c") {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         if !name.starts_with("ecmp_") || !name.ends_with(".csv") || name.ends_with(".manifest.csv")
