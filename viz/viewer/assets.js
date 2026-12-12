@@ -22,6 +22,14 @@ export function installPlatforms(layer, plan) {
   const drum = new T.CylinderGeometry(1, 1, 1, 64)
   const v = new T.Object3D(),
     color = new T.Color()
+  // Collect the same transformed parts we instance, keeping each deck,
+  // gateway and tower separate so the space above an aisle stays open.
+  const solids = []
+  let bounds
+  function beginSolid() {
+    bounds = new T.Box3()
+    solids.push(bounds)
+  }
   function add(geometry, material, xyz, yaw, w, h, l, tint) {
     const key = geometry.id + '-' + material.id
     if (!batches.has(key)) batches.set(key, { geometry, material, parts: [] })
@@ -29,6 +37,10 @@ export function installPlatforms(layer, plan) {
     v.rotation.set(0, yaw, 0)
     v.scale.set(w, h, l)
     v.updateMatrix()
+    if (bounds && geometry.type !== 'TorusGeometry') {
+      if (!geometry.boundingBox) geometry.computeBoundingBox()
+      bounds.union(geometry.boundingBox.clone().applyMatrix4(v.matrix))
+    }
     batches.get(key).parts.push([v.matrix.clone(), tint])
   }
   function part(p, x, y, z, w, h, l, tint, light = false) {
@@ -121,9 +133,12 @@ export function installPlatforms(layer, plan) {
   }
   if (plan.pods.length) {
     for (const p of plan.pods) {
+      beginSolid()
       deck(p)
+      beginSolid()
       gateway(p)
     }
+    beginSolid()
     for (const [r, y, h, c] of [
       [18, -2.5, 2, dark],
       [20, -1.1, 1, edge],
@@ -146,6 +161,7 @@ export function installPlatforms(layer, plan) {
     }
     for (const y of [7, 9, 12, 15, 17.8]) orbit(y < 13 ? 6.64 : 5.65, y, 0.085, blue)
     for (const p of plan.spines) {
+      beginSolid()
       part(p, 0, 10.4, 0, 6.32, 19.6, 5.64, dark)
       for (let j = 0; j < 8; j++) part(p, 0, 1.67 + 2.68 * j, -2.76, 4.5, 0.2, 0.2, blue, true)
       for (const s of [-1, 1]) {
@@ -165,6 +181,7 @@ export function installPlatforms(layer, plan) {
       part(p, 0, 23.07, 3.34, 5.84, 0.25, 0.06, gold, true)
       for (let x = -2; x <= 2; x++) part(p, x, 24.19, 0, 0.48, 0.12, 4, edge)
     }
+    bounds = null
     // Ground contact under the platforms, and low reflected light along
     // the deck. Analytic falloff keeps both crisp without baked maps.
     const shadows = new T.InstancedMesh(
@@ -216,4 +233,5 @@ export function installPlatforms(layer, plan) {
     })
     layer.add(mesh)
   }
+  return solids
 }

@@ -3,6 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
+import { cameraView } from './camera-view.js'
 import { gallery } from './gallery.js'
 import { closPorts, peakHover, overlayFault } from './clos-review.js'
 import { reviewHud } from './review-hud.js'
@@ -327,6 +328,7 @@ try {
   assert.deepEqual(errors, [])
   console.log('Globe tour, takeover, route hops, search, reload and 512-site fixture passed')
   await page.close()
+  await cameraView(browser, base, out)
   for (const grouped of [false, true]) await closPorts(browser, base, out, grouped)
   for (const live of [true, false]) await peakHover(browser, base, ws, out, live)
   await overlayFault(browser, base)

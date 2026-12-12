@@ -1,11 +1,12 @@
 import * as T from 'three'
 import { Text, configureTextBuilder } from 'troika-three-text'
-import { Tour, approach, sitePose } from './tour.js'
+import { Tour } from './tour.js'
+import { hit as cameraHit, navigation } from './navigation.js'
 import { installSites, callouts } from './sites.js'
 import { Descent } from './descent.js'
 import { Flight } from './flight.js'
 import { layout } from './layout.js'
-import { worldPlan, place } from './world.js'
+import { worldPlan, dial, place } from './world.js'
 import { projection } from './store.js'
 import { earth } from './earth.js'
 import { atmosphere } from './atmosphere.js'
@@ -13,7 +14,7 @@ import { installPlatforms } from './assets.js'
 import { library, mount, prepare, locators } from './models.js'
 import { equipment } from './hardware.js'
 import { network } from './geometry.js'
-import { focusFor, pointAt } from './fabric.js'
+import { focusFor } from './fabric.js'
 import { localFonts } from './fonts.js'
 
 const { reader, fonts: subsets, localLabel } = await localFonts()
@@ -67,7 +68,9 @@ function signage(layer, plan, d, nameOf) {
       const id = d.links[index].id
       const caption = (tx ? 'TX / L' : 'RX / L') + id
       const size = Math.min(0.21, (pitch * 1.86) / caption.length)
-      near.push(label(layer, place(p, x, 5.946, 2.22), caption, size, p.angle, tx ? 0xffcf78 : 0x73ffff))
+      near.push(
+        label(layer, place(p, x, dial.top, dial.face), caption, size, p.angle, tx ? 0xffcf78 : 0x73ffff),
+      )
     }
     for (const bank of [p.tx, p.rx]) {
       if (!bank.length) continue
@@ -75,7 +78,7 @@ function signage(layer, plan, d, nameOf) {
       near.push(
         label(
           layer,
-          place(p, tx ? 1.42 : -1.42, 3.139, 2.22),
+          place(p, tx ? 1.42 : -1.42, dial.bottom, dial.face),
           tx ? 'EGRESS    /    B' : 'BUSY    /    %',
           0.143,
           p.angle,
@@ -152,7 +155,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
 
   const world = new T.Scene(),
     camera = new T.PerspectiveCamera(44, 1, 0.00001, 1e11)
-  let tour, lastStep, sites, planet, region, portItem, tags, hardware, settled
+  let tour, lastStep, sites, planet, views, portItem, tags, hardware, settled
   function stopTour() {
     tour?.stop()
     $('travel').hidden = true
@@ -200,11 +203,25 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     const fleet = equipment(plan, dict, models)
     hardware = mount(layer, models, fleet)
     window.onVizLayout?.(plan)
+    let platforms = []
     if (plan.sites) {
       sites = installSites(layer, dict, plan, label)
       tags = callouts($('sites'), plan.sites, dict, choose)
-    } else if (plan.pods.length) installPlatforms(layer, plan)
+    } else if (plan.pods.length) platforms = installPlatforms(layer, plan)
     else locators(layer, plan, dict)
+    const initial = !views
+    if (tour?.running) stopTour()
+    views = navigation(plan, fleet, platforms, camera)
+    const { eye, target } = views.overview()
+    if (initial) flight.home(eye, target, views.approach)
+    else {
+      // A force-layout refinement replaces the geometry under the camera.
+      flight.origin = [eye, target]
+      flight.approach = views.approach
+    }
+    const e = views.port
+    portItem = e ? { type: 'link', index: e.index, row: e.row } : null
+    tour = !fleet.length ? null : plan.sites ? new Tour(flight, dict, plan) : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
     if (active) graphic.highlight(active)
@@ -234,7 +251,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     if (d && dict === d) return
     stopTour()
     $('sites').replaceChildren()
-    portItem = sites = planet = region = tour = tags = null
+    portItem = sites = planet = views = tour = tags = null
     job?.stop?.()
     updated = settled = false
     ready = false
@@ -259,55 +276,11 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     settled = !job.stop
     root.dataset.layout = job.kind
     install()
-    const scale = Math.max(1, 1.47 / camera.aspect)
-    if (plan.pods.length) {
-      const size = (scale * plan.pods[0].radius) / 45
-      flight.home(new V(40, 98, 119).multiplyScalar(size), new V(0, -10, 0))
-      const e = plan.edges.find(e => e.port?.tx)
-      if (e) {
-        portItem = { type: 'link', index: e.index, row: e.row }
-        tour = new Descent(flight)
-      }
-    } else if (plan.kind === 'globe') {
-      const mean = plan.positions.reduce((v, p) => v.add(vector(p)), new V())
-      const axis = mean.lengthSq() ? mean.normalize() : new V(0, 0, 1)
-      flight.home(axis.clone().multiplyScalar(314 * scale), new V(), approach)
-      if (plan.sites.length) {
-        region = { point: axis.clone().multiplyScalar(96), direction: axis.clone(), distance: 76 * scale }
-        tour = new Tour(flight, dict, plan.positions, plan.edges)
-      }
-    } else {
-      const aim =
-        plan.kind === 'tiered'
-          ? new V(52, 74, 230)
-          : plan.kind === 'torus'
-            ? new V(78, 74, 287)
-            : plan.kind === 'dragonfly'
-              ? new V(44, 75, 313)
-              : new V(98, 109, 307)
-      flight.home(aim.multiplyScalar(scale), new V())
-    }
   }
   function hitFor(item) {
     if (!plan || !item) return
     let { type, index } = item
-    if (type === 'node') {
-      const p = vector(plan.positions[index])
-      if (plan.sites) {
-        const { eye, target } = sitePose(plan.positions[index])
-        if (plan.owners[index].index !== index) target.copy(plan.devices[index].point)
-        const offset = eye.sub(target)
-        return { item, point: target, distance: offset.length(), direction: offset.normalize() }
-      }
-      const pod = plan.units?.[index]
-      const dir = pod
-        ? vector(place({ ...pod, radius: 0 }, 0.28, 0.499, 1))
-        : plan.kind === 'globe'
-          ? p.clone().normalize()
-          : undefined
-      const size = plan.spines.includes(pod) ? 25 : pod?.index === index ? 25 : pod ? 4 : 14
-      return { item, point: p, distance: size, direction: dir }
-    }
+    if (type === 'node') return { item, ...cameraHit(views.node(index)) }
     if (type === 'link' || type === 'row') {
       const link = type === 'link' ? index : groups[index].length === 1 ? groups[index][0] : null
       const edge = plan.edges.find(e => (link == null ? e.peak && e.row === index : e.index === link))
@@ -316,40 +289,11 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         // contributing directions, and show the row's exact values on HUD.
         return
       }
-      if (item.bay && edge.bay) {
-        const pose = sitePose(plan.positions[edge.source])
-        return {
-          item,
-          point: edge.bay,
-          distance: Math.max(0.76, edge.pitch * 1.45),
-          direction: pose.eye.sub(pose.target).normalize(),
-        }
-      }
-      if (edge.port) {
-        const p = vector(place(edge.pod, edge.port.x, 4.41, 2.16))
-        const dir = vector(place({ ...edge.pod, radius: 0 }, 0.227, 0.14, 1))
-        return { item, point: p, distance: 6.65, direction: dir }
-      }
-      const point = vector(pointAt(edge.points, 0.5))
-      if (plan.sites)
-        return {
-          item,
-          point,
-          direction: point.clone().normalize(),
-          distance: edge.local
-            ? 3
-            : Math.max(8, vector(edge.points[0]).distanceTo(vector(edge.points.at(-1))) * 1.42),
-        }
-      return { item, point, distance: edge.gpu ? 11 : 27 }
+      const view = views.edge(edge, item.bay)
+      return { item, ...cameraHit(view) }
     }
-    const selection = focusFor(dict, groups, item)
-    const bounds = new T.Box3()
-    for (const i of selection.nodes) bounds.expandByPoint(vector(plan.positions[i]))
-    return {
-      item,
-      point: bounds.getCenter(new V()),
-      distance: Math.max(10, bounds.getSize(new V()).length() * 1.33),
-    }
+    const view = views.selection?.(focusFor(dict, groups, item).nodes)
+    if (view) return { item, ...cameraHit(view) }
   }
   function pick(x, y) {
     if (!plan) return
@@ -384,7 +328,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
       const normal = a.set(Math.sin(pod.angle), 0, Math.cos(pod.angle))
       const facing = r.direction.dot(normal)
       if (facing >= 0) continue
-      const distance = (pod.radius + 2.22 - r.origin.dot(normal)) / facing
+      const distance = (pod.radius + dial.face - r.origin.dot(normal)) / facing
       if (distance < 0 || distance >= Math.min(nearest, 40)) continue
       r.at(distance, point)
       if (point.y < 3.28 || point.y > 6.08) continue
@@ -506,14 +450,9 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         const step = tour.time < 9 ? 0 : tour.time < 15 ? 1 : tour.time < 26 ? 2 : tour.time < 31 ? 1 : 0
         if (step !== lastStep) {
           lastStep = step
-          const item = port()
-          choose(
-            step === 2
-              ? item
-              : step === 1
-                ? { type: 'node', index: dict.lps[dict.links[item.index].sender].hw }
-                : null,
-          )
+          const index = views.device.hw
+          const node = { type: 'node', index }
+          choose(step === 0 ? null : step === 2 && portItem ? portItem : node)
         }
       }
       if (tour instanceof Tour && tour.step !== lastStep) {
@@ -579,7 +518,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     if (links) tour.follow(links)
     else tour.start()
     $('travel').hidden = false
-    $('tourStatus').textContent = 'Port approach'
+    $('tourStatus').textContent = portItem ? 'Port approach' : 'Device approach'
     $('tourPause').textContent = 'Pause tour'
     $('skip').hidden = tour instanceof Descent
     root.dataset.touring = 'true'
@@ -601,9 +540,10 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
       flight.reset()
     },
     region() {
-      if (region) {
+      if (views?.region) {
         stopTour()
-        flight.flyTo(region.point, region.distance, 1.85, region.direction)
+        const { eye, target } = views.region()
+        flight.travel(eye, target, 1.85)
       }
     },
     device(i) {

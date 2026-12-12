@@ -48,10 +48,10 @@ function routed(net, target = (net.gpus || net.hardware) - 1) {
   return net
 }
 
-function fabric(gpus) {
+function fabric(gpus, dimensions = {}) {
   const grouped = gpus > 32
-  const leaves = Math.min(gpus, grouped ? 16 : 2)
-  const spines = grouped ? 8 : 2
+  const leaves = dimensions.leaves ?? Math.min(gpus, grouped ? 16 : 2)
+  const spines = dimensions.spines ?? (grouped ? 8 : 2)
   const links = []
   const bundles = []
   function bundle(count, direction) {
@@ -76,20 +76,25 @@ function fabric(gpus) {
   return { gpus, leaves, hardware: gpus + leaves + spines, links, rows, grouped, id: gpus }
 }
 
-function closSlice() {
-  const net = fabric(2048)
+function closSlice({ leaves = 16, spines = 8, gpusPerLeaf = 128 }) {
+  if (!Number.isInteger(leaves) || leaves < 8 || leaves > 64) throw RangeError('Expected 8–64 leaves')
+  if (!Number.isInteger(spines) || spines < 4 || spines > 64) throw RangeError('Expected 4–64 spines')
+  if (!Number.isInteger(gpusPerLeaf) || gpusPerLeaf < 8 || gpusPerLeaf > 128 || gpusPerLeaf % 8)
+    throw RangeError('Expected 1–16 complete eight-GPU racks per leaf')
+  const net = fabric(leaves * gpusPerLeaf, { leaves, spines })
   net.id = 'clos-slice'
   net.slice = true
   net.lookahead = 2000
-  // Preserve all Link IDs. Pull each leaf's uplink and return direction
-  // to spine (leaf % 8) out of their two original eight-member groups.
-  for (let leaf = 0; leaf < net.leaves; leaf++) {
+  // Keep the original eight-spine measurement cycle on wider rings.
+  // On smaller fabrics ensure two leaves share a measured path via spine 0.
+  const period = Math.min(8, spines, Math.floor(leaves / 2))
+  for (let leaf = 0; leaf < leaves; leaf++) {
     for (const i of [4 * leaf + 2, 4 * leaf + 3]) {
-      net.rows.push(net.rows[i].splice(leaf % 8, 1))
+      net.rows.push(net.rows[i].splice(leaf % period, 1))
     }
   }
   net.rows.sort((a, b) => a[0] - b[0])
-  return net
+  return routed(net, period * gpusPerLeaf)
 }
 
 function untiered(id, hardware, edges, gpus = 0) {
@@ -292,14 +297,15 @@ export function encodePlacement({ system, nodes }) {
   return Buffer.concat([Buffer.of(1, system), ...entries])
 }
 
-function network(topology, gpus, slice) {
+function network(topology, gpus, slice, dimensions) {
   if (slice && topology !== 'clos') throw RangeError('The port slice requires the Clos topology')
+  if (!slice && Object.values(dimensions).some(v => v !== undefined))
+    throw RangeError('Clos dimensions require a port slice')
   switch (topology) {
     case undefined:
       return fabric(gpus)
     case 'clos':
-      // Leaf 0 and leaf 8 share a detailed path through spine 0.
-      return routed(slice ? closSlice() : fabric(2048), 1024)
+      return slice ? closSlice(dimensions) : routed(fabric(2048), 1024)
     case 'fat-tree':
       return fatTree()
     case 'torus':
@@ -521,6 +527,9 @@ export function generate(options) {
 export function* recordStream({
   topology,
   slice = false,
+  leaves,
+  spines,
+  gpusPerLeaf,
   gpus = 8,
   rounds = 20,
   provisional = false,
@@ -530,7 +539,7 @@ export function* recordStream({
   if (!Number.isInteger(gpus) || gpus < 1 || gpus > 2048) throw RangeError('Expected 1–2048 GPUs')
   if (!Number.isInteger(rounds) || rounds < (retry || gap ? 1 : 0) || rounds > 20_000)
     throw RangeError('Expected up to 20,000 rounds and at least one for retry or loss')
-  const net = network(topology, gpus, slice)
+  const net = network(topology, gpus, slice, { leaves, spines, gpusPerLeaf })
   net.lookahead ??= 100 // 64 B at 8 Gb/s plus 36 ns propagation
   const end = rounds * net.lookahead
   const first = Math.floor(rounds / 3)

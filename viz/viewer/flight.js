@@ -19,6 +19,13 @@ const yaw = v => Math.atan2(v.x, v.z)
 const pitch = v => Math.atan2(v.y, Math.hypot(v.x, v.z))
 const direction = (y, p) => new V().setFromSphericalCoords(1, Math.PI / 2 - p, y)
 
+// Distance from the centre of a bounding sphere to fit the narrower
+// dimension of the viewport, including the portion nearest the eye.
+export function fit(camera, radius) {
+  const slope = (Math.tan(MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect)) / camera.zoom
+  return radius * Math.hypot(1, 1 / slope)
+}
+
 export function viewOrientation({ eye, target }, roll = 0) {
   const axis = eye.clone().sub(target)
   return new Quaternion().setFromEuler(new Euler(-pitch(axis), yaw(axis), roll, 'YXZ'))

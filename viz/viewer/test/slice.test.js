@@ -1,7 +1,77 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { Decoder } from '../decoder.js'
+import { layout } from '../layout.js'
+import { worldPlan } from '../world.js'
 import { generate } from './generate.js'
+
+const options = { topology: 'clos', slice: true, rounds: 1 }
+
+function recording(dimensions) {
+  const bytes = Buffer.concat(generate({ ...options, ...dimensions }))
+  const records = []
+  const decoder = new Decoder(r => records.push(r))
+  decoder.push(bytes)
+  decoder.finish()
+  assert.deepEqual(
+    records.map(r => r.type),
+    ['dict', 'round', 'end'],
+  )
+  return { bytes, dict: records[0], round: records[1], end: records[2] }
+}
+
+test('default Clos slice retains its original bytes apart from the random run ID', () => {
+  const hash = createHash('sha256')
+  for (const record of generate(options)) hash.update(record.fill(0, 16, 24))
+  assert.equal(hash.digest('hex'), '03951c6578d7322de2b1086e307810ef396546cd82a2e88ee658170b4cc37161')
+})
+
+for (const spines of [29, 30]) {
+  test('wide Clos with ' + spines + ' spines preserves TX L256 and its measured queue', () => {
+    const { bytes, dict: d, round, end } = recording({ spines })
+    assert.equal(bytes.length, spines === 29 ? 395680 : 397880)
+    assert.equal(d.n_hw, 2064 + spines)
+    assert.equal(d.n_links, 4096 + 32 * spines)
+    assert.equal(d.n_groups, 96)
+    assert.equal(d.lps[d.links[256].sender].hw, 2048)
+    assert.equal(d.links[256].to, 2064)
+    assert.deepEqual(d.groups[2], [256])
+    assert.equal(round.rows[2].wait, 38872n)
+    assert.equal(end.digest, spines === 29 ? 0x1bf2eb39aec6edaan : 0x74f537fdb8f867edn)
+  })
+}
+
+test('custom rings keep finite positions, complete groups and a measured two-leaf route', () => {
+  for (const [leaves, spines, gpusPerLeaf] of [
+    [8, 4, 8],
+    [13, 31, 16],
+    [64, 64, 8],
+  ]) {
+    const { dict: d } = recording({ leaves, spines, gpusPerLeaf })
+    const gpus = leaves * gpusPerLeaf
+    assert.equal(d.n_hw, gpus + leaves + spines)
+    assert.equal(d.n_links, 2 * leaves * (gpusPerLeaf + spines))
+    assert.equal(d.n_groups, 6 * leaves)
+    assert.equal(new Set(d.groups.flat()).size, d.n_links)
+    const ports = d.groups.filter(g => g.length === 1).flat()
+    assert.equal(ports.length, 2 * leaves)
+    for (const hops of [d.routes[0].forward, d.routes[0].reverse]) {
+      assert.equal(hops.length, 4)
+      assert.ok(hops.slice(1, 3).every(i => ports.includes(i)))
+    }
+    const plan = worldPlan(d, d.groups, layout(d))
+    assert.equal(plan.positions.length, d.n_hw)
+    assert.ok(plan.positions.flat().every(Number.isFinite))
+  }
+})
+
+test('custom dimensions require a Clos slice and complete rack sizes', () => {
+  assert.throws(() => generate({ topology: 'clos', spines: 8 }), RangeError)
+  for (const invalid of [{ leaves: 7 }, { spines: 65 }, { gpusPerLeaf: 9 }]) {
+    assert.throws(() => generate({ ...options, ...invalid }), RangeError)
+  }
+})
 
 function slice(rounds) {
   const records = []

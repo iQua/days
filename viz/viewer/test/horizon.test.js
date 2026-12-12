@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { MathUtils, PerspectiveCamera, Vector3 as V } from 'three'
 import { Decoder } from '../decoder.js'
 import { Flight } from '../flight.js'
+import { equipment } from '../hardware.js'
 import { layout } from '../layout.js'
-import { approach, sitePose } from '../tour.js'
+import { navigation } from '../navigation.js'
+import { manifest } from '../server.js'
+import { projection } from '../store.js'
+import { globeApproach } from '../tour.js'
+import { worldPlan } from '../world.js'
 import { generate } from './generate.js'
+
+const { models } = JSON.parse(await readFile(manifest))
 
 function rig() {
   const win = new EventTarget()
@@ -21,7 +29,7 @@ test('automatic globe flights and resets stay outside Earth, including antipodes
   const flight = rig()
   const home = new V(0, 0, 314)
   const destination = new V(0, 0, -100)
-  flight.home(home, new V(), approach)
+  flight.home(home, new V(), globeApproach({ positions: [destination.toArray()] }))
   function arrive(eye, target) {
     for (let i = 0; i < 90; i++) {
       const before = flight.eye.clone()
@@ -48,13 +56,15 @@ test('automatic globe flights and resets stay outside Earth, including antipodes
 function wan() {
   let dict
   new Decoder(d => (dict = d)).message(generate({ topology: 'wan', rounds: 96 })[0])
-  const { positions } = layout(dict)
+  const plan = worldPlan(dict, projection(dict, false), layout(dict))
+  const fleet = equipment(plan, dict, models)
   const flight = rig()
-  const mean = positions.reduce((sum, p) => sum.add(new V(...p)), new V())
-  flight.home(mean.setLength(314), new V(), approach)
+  const views = navigation(plan, fleet, [], flight.camera)
+  const home = views.overview()
+  flight.home(home.eye, home.target, views.approach)
   function search(city) {
     const index = dict.placement.nodes.findIndex(node => node.name === city)
-    const { eye, target } = sitePose(positions[index])
+    const { eye, target } = views.node(index)
     flight.flyTo(target, eye.distanceTo(target), 1.5, eye.clone().sub(target))
     return { eye, target }
   }
@@ -128,7 +138,7 @@ test('a bookmark saved as the Cairo flight crosses vertical restores its roll', 
   flight.remember()
   const copy = rig()
   copy.win.location.hash = flight.win.location.hash
-  copy.home(new V(0, 0, 314), new V(), approach)
+  copy.home(new V(0, 0, 314), new V(), flight.approach)
   const delta = MathUtils.radToDeg(copy.camera.quaternion.angleTo(flight.camera.quaternion))
   assert.ok(delta < 0.00001, 'restoring the bookmark rotated the view by ' + delta + ' degrees')
   flight.update(1.5)

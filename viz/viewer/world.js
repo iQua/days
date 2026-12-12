@@ -14,7 +14,9 @@ function halls(d, groups) {
     cores = [],
     hosts = []
   d.hardware.forEach((h, i) => (!h.kind ? hosts : h.tier === 1 ? leaves : cores).push(i))
-  if (!cores.length || !leaves.length || leaves.length > 48 || !hosts.length) return
+  // Bound procedural scenery on very large fabrics. Larger tiers retain
+  // the structural layout and the same device-based navigation.
+  if (!cores.length || !leaves.length || leaves.length > 64 || !hosts.length) return
   if (cores.some(i => d.hardware[i].tier !== 2)) return
   const owner = new Map(),
     racks = new Map(leaves.map(i => [i, new Map()]))
@@ -68,6 +70,17 @@ export function place({ angle, radius }, x, y, z) {
   const c = Math.cos(angle),
     s = Math.sin(angle)
   return [c * x + s * (radius + z), y, c * (radius + z) - s * x]
+}
+
+// Meter blocks, captions and the optical centre share one placed dial.
+export const dial = {
+  top: 5.946,
+  bottom: 3.139,
+  face: 2.22,
+  depth: 2.207,
+  first: 3.498,
+  step: 0.108,
+  count: 20,
 }
 
 function bend(a, b, height, n) {
@@ -208,6 +221,7 @@ export function worldPlan(d, groups, job) {
       bank.forEach((port, i) => {
         port.pitch = pitch
         port.x = (port.tx ? 1.42 : -1.42) + (i - (bank.length - 1) / 2) * pitch
+        port.point = place(pod, port.x, (dial.bottom + dial.top) / 2, dial.depth)
       })
     }
   }

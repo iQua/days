@@ -1,4 +1,4 @@
-import { MathUtils, Matrix4, Vector3 } from 'three'
+import { Box3, MathUtils, Matrix4, Vector3 } from 'three'
 import { basis } from './sites.js'
 import { place } from './world.js'
 
@@ -35,9 +35,22 @@ const local = (frame, x, y, z) =>
 export function equipment(plan, d, models) {
   const fleet = [],
     devices = []
+  // One local envelope per model, covering both sides of each LOD fade.
+  const envelopes = new Map()
   function add(id, hw, frame, x, y = x, z = x) {
+    if (!envelopes.has(id)) {
+      const box = new Box3()
+      for (const { bounds } of models[id].lods) {
+        box.expandByPoint(vec(bounds.min))
+        box.expandByPoint(vec(bounds.max))
+      }
+      envelopes.set(id, box)
+    }
+    const box = envelopes.get(id)
     const matrix = frame.scale(new Vector3(x, y, z))
     const device = { id, hw, matrix, point: new Vector3().setFromMatrixPosition(matrix), rows: [], fanout: 1 }
+    device.bounds = box.clone().applyMatrix4(matrix)
+    device.dimensions = box.getSize(new Vector3()).multiply(new Vector3(x, y, z))
     if (hw != null) devices[hw] = device
     fleet.push(device)
     return device

@@ -1,26 +1,25 @@
-import { MathUtils, Quaternion, Vector3 as V } from 'three'
-import { viewOrientation } from './flight.js'
-import { arc } from './layout.js'
-import { accessRadii } from './world.js'
+import { MathUtils, Quaternion, Ray, Sphere, Vector3 as V } from 'three'
+import { fit, viewOrientation } from './flight.js'
 
 const vector = xyz => new V().fromArray(xyz)
 const ease = t => MathUtils.smoothstep(t, 0, 1)
 const bearing = p => Math.atan2(p.x, p.z)
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
 
-function view(site, height, south, east, pan = 0) {
-  const up = site.clone().normalize()
-  const heading = bearing(site)
-  const right = new V(Math.cos(heading), 0, -Math.sin(heading))
-  const north = new V().crossVectors(up, right)
-  const target = site.clone().addScaledVector(up, 0.28)
-  const offset = up.multiplyScalar(height).addScaledVector(north, -south).addScaledVector(right, east)
-  if (pan) offset.applyAxisAngle(new V(0, 1, 0), pan)
-  return { eye: offset.add(target), target }
-}
-
-export function sitePose(xyz) {
-  return view(vector(xyz), 1.03, 2.18, 0.5)
+export function sitePose(xyz, device, camera) {
+  // Fit the sphere enclosing the oriented hardware, not its world-axis
+  // extents, which would make identical routers change scale by longitude.
+  const target = device.bounds.getCenter(new V())
+  const range = fit(camera, 0.54 * device.dimensions.length())
+  const front = new V(0, 0, 1).transformDirection(device.matrix)
+  const right = new V(1, 0, 0).transformDirection(device.matrix)
+  const base = vector(xyz)
+  // The lower shelf projects behind the router. Approach its exposed side.
+  const inset = new V().setFromMatrixPosition(device.matrix).sub(base).dot(front)
+  if (inset < -1e-8 * device.dimensions.z) front.negate()
+  const up = base.normalize()
+  const offset = front.addScaledVector(up, 0.47).addScaledVector(right, 0.23).setLength(range)
+  return { eye: target.clone().add(offset), target }
 }
 
 // Choose the router when the site includes both a host and a switch.
@@ -56,69 +55,83 @@ function itinerary(dict, positions) {
   return { center, order }
 }
 
-// Sample the renderer's exact great-circle path, including its choice of
-// plane at antipodes.
-function path(a, b, port = false) {
-  const points = arc(a.toArray(), b.toArray(), false, { port })[0].map(vector)
-  return t => {
-    const at = (points.length - 1) * t
-    const i = Math.min(points.length - 2, Math.floor(at))
-    return new V().lerpVectors(points[i], points[i + 1], at - i)
+// Use the same deterministic plane as layout.arc at antipodes.
+function orbit(a, b) {
+  const from = a.clone().normalize()
+  const to = b.clone().normalize()
+  const axis = new V().crossVectors(from, to)
+  const angle = Math.atan2(axis.length(), from.dot(to))
+  if (axis.lengthSq() < 1e-20) {
+    const along = Math.abs(from.x) < Math.abs(from.z) ? new V(1, 0, 0) : new V(0, 0, 1)
+    axis.crossVectors(from, along)
   }
+  return { axis: axis.normalize(), angle }
 }
 
-function crossing(a, b, follow, fromRouter, cable) {
-  const local = follow && a.distanceToSquared(b) < 1e-12
-  const sample = local ? () => a.clone() : path(a, b, follow)
+function crossing(a, b, cable, radius, startHeight, endHeight) {
+  const { axis, angle } = orbit(a, b)
+  // Sample by length, including both socket leads, independently of the
+  // spacing of subdivisions in the rendered cable.
   const points = cable?.map(vector)
   let total = 0
   const distances = points?.map((p, i) => (total += i ? p.distanceTo(points[i - 1]) : 0))
   function track(t) {
-    // Follow the rendered polyline by distance, including both socket
-    // leads. Ease into the site centre at a handoff between two ports.
     const at = t * total
     let i = 1
     while (i < points.length - 1 && distances[i] < at) i++
     const f = (at - distances[i - 1]) / (distances[i] - distances[i - 1] || 1)
-    const aim = new V().lerpVectors(points[i - 1], points[i], f)
-    return aim.setLength(aim.length() - 0.28)
+    return new V().lerpVectors(points[i - 1], points[i], f)
   }
-  const [start, end] = accessRadii(fromRouter)
   const yaw = wrap(bearing(b) - bearing(a))
-  const rise = Math.min(47, a.distanceTo(b) * 0.24)
+  const rise = Math.min(0.47 * radius, a.distanceTo(b) * 0.24)
   return t => {
-    const p = sample(t)
-    if (!follow) p.setLength(100)
-    else {
-      // view() offsets the aim by .28. Ease to a common site frame at
-      // each junction while tracking the directed fibre between sites.
-      const radius = local ? MathUtils.lerp(start, end, t) : p.length()
-      const blend = ease(10 * Math.min(t, 1 - t))
-      if (points) p.setLength(100).lerp(track(t), blend)
-      else p.setLength(100 + (radius - 100.28) * blend)
+    let target, focus
+    if (points) {
+      focus = track(t)
+      // Ease between socket and chassis at each handoff. Keep the actual
+      // point on the cable as the independent visibility target.
+      const delta = t < 0.5 ? a.clone().sub(points[0]) : b.clone().sub(points.at(-1))
+      target = focus.clone().addScaledVector(delta, 1 - ease(10 * Math.min(t, 1 - t)))
+    } else {
+      target = a
+        .clone()
+        .applyAxisAngle(axis, angle * t)
+        .setLength(MathUtils.lerp(a.length(), b.length(), t))
+      focus = target.clone().setLength(radius)
     }
-    // Longitude becomes singular at the poles. Ease into a continuously
-    // interpolated heading there, retaining local north on the rest of Earth.
-    const polar = MathUtils.smoothstep(Math.abs(p.y) / p.length(), 0.86, 0.998)
-    const pan = polar * wrap(bearing(a) + yaw * t - bearing(p))
-    const h = (follow ? 9 : 16) + rise * Math.sin(Math.PI * t) ** 2
-    return view(p, h, h * 0.52, h * 0.16, pan)
+    // Ease into a continuous heading near the poles.
+    const up = target.clone().normalize()
+    const heading = bearing(target)
+    const east = new V(Math.cos(heading), 0, -Math.sin(heading))
+    const south = new V().crossVectors(east, up)
+    const polar = MathUtils.smoothstep(Math.abs(up.y), 0.86, 0.998)
+    const pan = polar * wrap(bearing(a) + yaw * t - heading)
+    const h = MathUtils.lerp(startHeight, endHeight, t) + rise * Math.sin(Math.PI * t) ** 2
+    const offset = up
+      .multiplyScalar(h)
+      .addScaledVector(south, h * 0.52)
+      .addScaledVector(east, h * 0.16)
+    if (pan) offset.applyAxisAngle(new V(0, 1, 0), pan)
+    return { eye: offset.add(target), target, focus }
   }
 }
 
-export function approach(a, b) {
-  const from = a.eye.clone().setLength(100)
-  const to = b.eye.clone().setLength(100)
+export function globeApproach(plan) {
+  const radius = Math.hypot(...plan.positions[0])
+  return (a, b) => approach(a, b, radius)
+}
+
+function approach(a, b, radius) {
+  const from = a.eye.clone().setLength(radius)
+  const to = b.eye.clone().setLength(radius)
   if (!from.lengthSq()) from.copy(to)
-  const sample = path(from, to)
-  const start = Math.max(0.001, a.eye.length() - 100)
-  const end = b.eye.length() - 100
+  const start = Math.max(1e-5 * radius, a.eye.length() - radius)
+  const end = b.eye.length() - radius
   // Pull back over a long crossing before descending to socket altitude.
-  const rise = Math.min(47, from.distanceTo(to) * 0.24)
+  const rise = Math.min(0.47 * radius, from.distanceTo(to) * 0.24)
   // Carry the gaze around the same great circle. A straight interpolation
   // of targets under the surface whips the view around just before landing.
-  const axis = from.clone().cross(sample(0.5)).normalize()
-  const angle = from.angleTo(to)
+  const { axis, angle } = orbit(from, to)
   const look = a.target.clone().sub(a.eye)
   const finish = b.target.clone().sub(b.eye).applyAxisAngle(axis, -angle)
   const range = look.length()
@@ -134,12 +147,40 @@ export function approach(a, b) {
       .multiply(initial)
   const twist = carry(1).invert().multiply(viewOrientation(b))
   return t => {
-    const eye = sample(t)
+    const eye = from.clone().applyAxisAngle(axis, angle * t)
     const lift = rise * Math.sin(Math.PI * t) ** 2
-    eye.setLength(100 + start * (end / start) ** t + lift)
+    eye.setLength(radius + start * (end / start) ** t + lift)
     const orientation = carry(t).multiply(new Quaternion().slerp(twist, t))
     const aim = new V(0, 0, -1).applyQuaternion(orientation)
     return { eye, target: eye.clone().addScaledVector(aim, range * zoom ** t + lift), orientation }
+  }
+}
+
+// At the start of a route a shallow sightline from a router can point
+// into space as the eye climbs. Carry the ground track independently
+// through the same great-circle rotation, and keep it under the reticle.
+function entry(a, b, globe) {
+  const sample = approach(a, b, globe.radius)
+  const { axis, angle } = orbit(a.eye, b.eye)
+  const sight = new Ray(a.eye, a.target.clone().sub(a.eye).normalize())
+  const start = sight.intersectSphere(globe, new V()) ?? a.eye.clone().setLength(globe.radius)
+  const end = b.target.clone().applyAxisAngle(axis, -angle)
+  return t => {
+    const { eye, target, orientation } = sample(t)
+    const aim = start
+      .clone()
+      .lerp(end, t)
+      .applyAxisAngle(axis, angle * t)
+    const turn = new Quaternion().setFromUnitVectors(
+      target.sub(eye).normalize(),
+      aim.clone().sub(eye).normalize(),
+    )
+    return {
+      eye,
+      target: aim,
+      orientation: orientation.premultiply(turn),
+      focus: aim.clone().setLength(globe.radius),
+    }
   }
 }
 
@@ -150,11 +191,22 @@ export class Tour {
   index = 0
   duration = 0
 
-  constructor(flight, dict, positions, edges = []) {
-    this.edges = edges
+  constructor(flight, dict, plan) {
+    this.plan = plan
     this.flight = flight
     this.dict = dict
-    this.positions = positions.map(vector)
+    this.positions = plan.positions.map(vector)
+    this.globe = new Sphere(new V(), this.positions[0].length())
+    this.centers = plan.devices.map(device => device.bounds.getCenter(new V()))
+  }
+
+  crossing({ from, to, link }) {
+    const { devices, edges } = this.plan
+    const cable = link == null ? null : edges.find(e => e.index === link).points
+    const radius = this.globe.radius
+    const height = i =>
+      Math.max(radius * (cable ? 0.09 : 0.16), fit(this.flight.camera, devices[i].dimensions.length()))
+    return crossing(this.centers[from], this.centers[to], cable, radius, height(from), height(to))
   }
 
   get current() {
@@ -175,9 +227,11 @@ export class Tour {
     const legs = order.map((to, i) => {
       const from = order[i - 1] ?? to
       const length = this.positions[from].distanceTo(this.positions[to])
-      return { from, to, seconds: i ? 4.1 + Math.min(4, length / 36) : 0 }
+      return { from, to, seconds: i ? 4.1 + Math.min(4, length / (0.36 * this.globe.radius)) : 0 }
     })
-    this.begin(legs, { eye: center.multiplyScalar(314), target: new V() }, 8.6, 8.4)
+    const home = this.flight.origin?.[0] ?? this.flight.eye
+    const distance = Math.max(home.length(), fit(this.flight.camera, this.globe.radius))
+    this.begin(legs, { eye: center.multiplyScalar(distance), target: new V() }, 8.6, 8.4)
   }
 
   follow(indices) {
@@ -203,15 +257,8 @@ export class Tour {
     this.outro = outro
     this.time = 0
     this.running = true
-    const { from, to, link } = legs[0]
-    this.frame = crossing(
-      this.positions[from],
-      this.positions[to],
-      link != null,
-      this.dict.hardware?.[from]?.kind,
-      link == null ? null : this.edges.find(e => e.index === link)?.points,
-    )
-    this.entry = approach(initial, this.frame(0))
+    this.frame = this.crossing(legs[0])
+    this.entry = entry(initial, this.frame(0), this.globe)
     this.update(0)
   }
 
@@ -241,14 +288,7 @@ export class Tour {
         this.frame = null
         continue
       }
-      const site = this.positions[leg.to]
-      this.frame ??= crossing(
-        this.positions[leg.from],
-        site,
-        leg.link != null,
-        this.dict.hardware?.[leg.from]?.kind,
-        leg.link == null ? null : this.edges.find(e => e.index === leg.link)?.points,
-      )
+      this.frame ??= this.crossing(leg)
       const t = this.time - intro
       let pose
       if (t < 0) pose = this.entry(ease(this.time / intro))
@@ -256,14 +296,15 @@ export class Tour {
       else if (this.outro) {
         // Descend logarithmically, tilting up toward the front panel.
         const q = ease((t - leg.seconds) / 7)
-        const near = sitePose(site.toArray())
+        const near = sitePose(this.plan.positions[leg.to], this.plan.devices[leg.to], this.flight.camera)
         const far = this.frame(1)
         const a = far.eye.sub(far.target),
           b = near.eye.sub(near.target)
         const distance = a.length() * (b.length() / a.length()) ** q
         const eye = a.normalize().lerp(b.normalize(), q).setLength(distance).add(near.target)
-        pose = { eye, target: near.target }
+        pose = { eye, target: near.target, focus: this.centers[leg.to] }
       } else pose = this.frame(1)
+      this.focus = pose.focus
       this.flight.pose(pose.eye, pose.target, pose.orientation)
       if (this.time >= this.span - 1e-9) this.stop()
       return

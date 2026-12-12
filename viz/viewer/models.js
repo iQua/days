@@ -92,9 +92,7 @@ export function mount(group, models, fleet) {
     projection = new T.Matrix4(),
     sphere = new T.Sphere()
   for (const f of fleet) {
-    const { min, max } = models[f.id].lods[0].bounds
-    const size = new T.Vector3(...max).sub(new T.Vector3(...min))
-    size.multiply(new T.Vector3().setFromMatrixScale(f.matrix))
+    const size = f.dimensions
     f.diameter = Math.max(size.x, size.y, size.z)
     f.radius = 0.53 * size.length()
     f.levels = batches.get(f.id)

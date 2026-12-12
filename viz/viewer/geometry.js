@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { colors, signalColors, signals, utilization } from './fabric.js'
-import { signalSites, place } from './world.js'
+import { dial, signalSites, place } from './world.js'
 
 const palette = colors.map(c => new T.Color(c))
 const ink = signalColors.map(c => new T.Color(c))
@@ -288,9 +288,9 @@ export function network(layer, d, plan, uniforms) {
         const rx = !outgoing
         const link = d.links[e.index]
         const level = rx ? u : link.limit_unit === 2 ? Number(r.wait) / Number(link.limit) : values[0]
-        for (let k = 0; k < 20; k++) {
-          const fill = T.MathUtils.clamp(level * 20 - k, 0, 1)
-          const pos = place(e.pod, e.port.x, 3.498 + 0.108 * k, 2.207)
+        for (let k = 0; k < dial.count; k++) {
+          const fill = T.MathUtils.clamp(level * dial.count - k, 0, 1)
+          const pos = place(e.pod, e.port.x, dial.first + dial.step * k, dial.depth)
           show(
             blocks,
             pos,
