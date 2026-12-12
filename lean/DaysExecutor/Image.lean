@@ -249,6 +249,9 @@ structure SimulationImage (State : StateFamily) where
   The transport and local state carry the per-copy CE bit separately.
   -/
   packetIdentity : PayloadId → PacketIdentity
+  /-- Initial packet-table CE, consulted only for imports and permanent pins
+  (executor/src/scalar.rs:1607–1619, validate.rs:7469–7506). -/
+  initialCE : PayloadId → Bool := fun _ => false
   /--
   Per-LP initial descriptor owners derived from futures, queues, and in-service state by the CPU
   constructor at `executor/src/cpu.rs:3053-3166`; this is semantic prepared-image data, not an
@@ -289,9 +292,23 @@ def LocalMarksValid (image : SimulationImage State) (state : RoleState State kin
   state.marked.Nodup ∧ ∀ p ∈ state.marked,
     p ∈ state.wireCopies ∧ (image.packetIdentity p).kind = .data
 
+/-- Initial siblings and the committed owner come from the *same* imported
+packet. Subsequent copies are LP-local and may have different marks. -/
+def Event.carriesWire (event : Event) : Bool :=
+  event.kind == .packetArrival || event.kind == .remoteArrival || event.kind == .txComplete
+
 def InitialMarksValid (image : SimulationImage State) : Prop :=
-  (∀ e ∈ image.initialEvents, EventMarkValid image e) ∧
-    ∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state
+  (∀ e ∈ image.initialEvents, EventMarkValid image e ∧
+    (e.carriesWire = true → e.ecnMarked = image.initialCE e.payload)) ∧
+  (∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state ∧
+    ∀ p ∈ state.wireCopies, state.marked.contains p = image.initialCE p)
+
+theorem InitialMarksValid.siblings {image : SimulationImage State} (h : InitialMarksValid image)
+    {first second : Event} (hf : first ∈ image.initialEvents) (hs : second ∈ image.initialEvents)
+    (hfw : first.carriesWire = true) (hsw : second.carriesWire = true)
+    (hid : first.payload = second.payload) :
+    first.ecnMarked = second.ecnMarked := by
+  rw [(h.1 first hf).2 hfw, (h.1 second hs).2 hsw, hid]
 
 /--
 Small total list lookup used for Rust's checked state-slot indexing at

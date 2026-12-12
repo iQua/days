@@ -14,7 +14,8 @@ policy chooses it (executor/src/scalar.rs:3019–3062,3150–3205,6883–6889). 
 def MarkableAdmission (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) (p : PayloadId) : Prop :=
   node.kind = .switch ∧ event.kind = .remoteArrival ∧ event.payload = p ∧
-    (image.packetIdentity p).kind = .data ∧ p ∈ result.nextState.serviceQueue
+    (image.packetIdentity p).kind = .data ∧ p ∈ result.nextState.serviceQueue ∧
+    (∀ record ∈ result.arrivals, record.arrival.disposition = .admitted)
 
 /-- A completion and a service arrival carry the selected packet's snapshot.
 PFC, StageNotify and feedback have no local data mark. A timer never inherits

@@ -20,7 +20,8 @@ namespace WireProbe
 `aqm_roce_acks_compiled_executor_accept.csv:32,96` shows payload 50 entering
 LP 9 clear at 47000 ns, then LP 3 marked at 87000 ns. The rows give the two arrival
 keys, size and CE decisions. We project the intervening service of this packet,
-omitting other traffic. The second hop to a terminal host is illustrative.
+omitting other traffic. We deliberately use a different wakeup ID to check
+selection independence. The second hop to a terminal host is illustrative.
 -/
 
 private abbrev Ports : StateFamily := fun _ => Unit
@@ -81,6 +82,8 @@ theorem marked_then_delivered :
     WireEffectsValid image port wakeup admission.nextState service ∧
     ServiceDecisionChildrenMatch image service ∧
     wakeup.payload ≠ forwarded.payload ∧
+    linkArrivalTimeNs ⟨0, 9, 3, 1_000_000_000, 0⟩ wakeup.key.timeNs data.sizeBytes =
+      forwarded.key.timeNs ∧
     RemoteEnvelopesFromStore image port.id
       (holdEmittedChildReferences image port.id service.children [])
       (remoteChildren port.id service.children) [envelope] ∧
@@ -91,7 +94,7 @@ theorem marked_then_delivered :
     canonicalizeDescriptors ([data] ++ admission.observedPackets ++
       reception.observedPackets ++ delivery.observedPackets) = [data.markEcn] ∧
     canonicalizeDescriptors [data.markEcn, data] = [data.markEcn] := by
-  refine ⟨by decide, by decide, by decide, by decide, ?_, by decide⟩
+  refine ⟨by decide, by decide, by decide, by decide, by decide, ?_, by decide⟩
   rw [show remoteChildren port.id service.children = [forwarded] by decide]
   simp only [RemoteEnvelopesFromStore, RemoteEnvelope.Coherent]
   decide
@@ -99,6 +102,8 @@ theorem marked_then_delivered :
 /-- CE cannot disappear in the next queue, in the envelope or on delivery,
 and no permission to set CE at a receiving host. -/
 theorem illegal_ce_changes_rejected :
+    ¬ WireEffectsValid image port ingress empty
+        { admission with arrivals := [⟨ingress.key, ⟨50, 47000, .dropped⟩⟩] } ∧
     ¬ WireEffectsValid image downstream forwarded empty
         { reception with nextState := { queued with marked := [] } } ∧
     ¬ WireEffectsValid image port wakeup queued
@@ -109,6 +114,23 @@ theorem illegal_ce_changes_rejected :
     ¬ EventMarkValid image { wakeup with ecnMarked := true } := by
   unfold RemoteEnvelope.Coherent EventMarkValid
   decide
+
+/-- At import, a remote arrival and its transmission completion must agree.
+A ready token alone cannot supply the mark. -/
+theorem initial_siblings :
+    let imported := { image with
+      initialEvents := [forwarded, complete, wakeup]
+      initialCE := fun id => id == 50 }
+    InitialMarksValid imported ∧
+      ¬ InitialMarksValid { imported with
+        initialEvents := [forwarded, { complete with ecnMarked := false }] } := by
+  constructor
+  · unfold InitialMarksValid EventMarkValid LocalMarksValid
+    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
+  · intro h
+    exact (by decide : true ≠ false) (h.siblings (first := forwarded)
+      (second := { complete with ecnMarked := false }) (by decide) (by decide)
+      rfl rfl rfl)
 
 /-- A live CE-marked copy wins over the shorter unacknowledged suffix. When
 the wire copy has gone, the suffix alone is clear. A retry uses its own ID. -/
