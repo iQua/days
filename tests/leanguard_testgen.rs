@@ -131,13 +131,31 @@ fn replay_refuses_an_acceptance_bit_without_checker_evidence() {
 fn minimize_only_keeps_the_same_first_checker_rejection() {
     const CONFIG: &str = "duration = 1.0\nlog_path = \"case/logs\"\n";
     const REJECT: &str = "echo 'REJECT: line 2: invalid TailDrop decision' >&2; exit 1";
-    for change in ["same", "checker", "reason", "stage", "simulator", "stale"] {
+    for change in [
+        "same",
+        "check-only",
+        "checker",
+        "reason",
+        "stage",
+        "simulator",
+        "stale",
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let case = dir.join("case");
         fs::create_dir(&case).unwrap();
         fs::write(case.join("config.toml"), CONFIG).unwrap();
-        fs::write(case.join("run_summary.json"), r#"{"accept":false,"days":"ok","checker_results":[{"checker":"aqm_check","status":"reject","stderr":"REJECT: line 2: invalid TailDrop decision"}]}"#).unwrap();
+        let saved = json!({
+            "accept": false,
+            "days": if change == "check-only" { "skipped" } else { "ok" },
+            "mode": if change == "check-only" { "check-only" } else { "simulate-and-check" },
+            "checker_results": [{
+                "checker": "aqm_check",
+                "status": "reject",
+                "stderr": "REJECT: line 2: invalid TailDrop decision"
+            }]
+        });
+        fs::write(case.join("run_summary.json"), saved.to_string()).unwrap();
         let candidate = match change {
             "simulator" => "exit 1",
             "checker" => "mv \"$out/aqm_events.csv\" \"$out/tcp_events.csv\"",
@@ -178,7 +196,7 @@ fn minimize_only_keeps_the_same_first_checker_rejection() {
         let config = fs::read_to_string(case.join("config.toml")).unwrap();
         let attempts = fs::read_to_string(dir.join("attempts")).unwrap();
         let paths: Vec<_> = attempts.lines().collect();
-        if change == "same" {
+        if matches!(change, "same" | "check-only") {
             assert_eq!(result["kept_changes"], 1);
             assert_eq!(
                 fs::read_to_string(case.join("config.orig.toml")).unwrap(),

@@ -879,7 +879,8 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
 // Missing executables, invalid inputs and simulator failures are not
 // reproductions of a checker rejection.
 fn first_rejection(summary: &Value) -> Option<(&str, &str)> {
-    if summary["days"] != "ok" || summary["accept"] != false {
+    let checked_existing = summary["mode"] == "check-only" && summary["days"] == "skipped";
+    if summary["accept"] != false || (summary["days"] != "ok" && !checked_existing) {
         return None;
     }
     let first = summary["checker_results"]
@@ -2447,7 +2448,7 @@ fn invoke_leanguard(
         .output()
         .map_err(|e| format!("Failed to run leanguard-run: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let Some(code @ (0 | 1 | 2)) = output.status.code() else {
+    let Some(code @ 0..=2) = output.status.code() else {
         return Err(format!(
             "leanguard-run failed ({}): {}",
             output.status,
@@ -2456,6 +2457,11 @@ fn invoke_leanguard(
     };
     let summary: Value = serde_json::from_str(extract_json(&stdout)?)
         .map_err(|e| format!("Invalid run summary: {e}"))?;
+    // A saved check-only rejection can identify the target, but a live
+    // attempt must always produce its own simulation.
+    if summary["mode"] == "check-only" || summary["days"] == "skipped" {
+        return Err("leanguard-run skipped trace generation".into());
+    }
     if summary["accept"].as_bool() != Some(output.status.success()) {
         return Err("leanguard-run verdict disagrees with its exit status".into());
     }
