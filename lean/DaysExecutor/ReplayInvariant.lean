@@ -56,7 +56,8 @@ theorem freshEventKeys_dispatchResidue {event : Event} {request : Option ArmedTi
 
 private theorem mem_installDescriptor
     (candidate inserted : PacketDescriptor)
-    (store : List PacketDescriptor) :
+    (store : List PacketDescriptor)
+    (compatible : ∀ d ∈ store, inserted.id = d.id → inserted.identity = d.identity) :
     candidate ∈ installDescriptor inserted store →
       candidate = inserted ∨ candidate ∈ store := by
   induction store with
@@ -65,8 +66,20 @@ private theorem mem_installDescriptor
   | cons head tail ih =>
       simp only [installDescriptor]
       split
-      · intro hmem
-        exact Or.inr hmem
+      · rename_i hid
+        intro hmem
+        rcases List.mem_cons.mp hmem with rfl | htail
+        · cases ce : head.ecnMarked with
+          | false =>
+            left
+            change head.identity.toDescriptor inserted.ecnMarked = inserted
+            rw [← compatible head List.mem_cons_self hid, PacketDescriptor.toDescriptor_identity]
+          | true =>
+            right
+            change head.identity.toDescriptor true ∈ head :: tail
+            rw [← ce]
+            exact List.mem_cons_self
+        · exact Or.inr (List.mem_cons_of_mem head htail)
       · split
         · intro hmem
           rcases List.mem_cons.mp hmem with rfl | hmem
@@ -75,7 +88,7 @@ private theorem mem_installDescriptor
         · intro hmem
           rcases List.mem_cons.mp hmem with rfl | hmem
           · exact Or.inr List.mem_cons_self
-          · rcases ih hmem with heq | htail
+          · rcases ih (fun d hd => compatible d (List.mem_cons_of_mem head hd)) hmem with heq | htail
             · exact Or.inl heq
             · exact Or.inr (List.mem_cons_of_mem head htail)
 
@@ -85,12 +98,12 @@ private theorem descriptorListCoherent_install
     (store : List PacketDescriptor)
     (hstore : DescriptorListCoherent image store)
     (hdescriptor :
-      descriptor = image.packetDescriptor descriptor.id) :
+      descriptor.identity = image.packetIdentity descriptor.id) :
     DescriptorListCoherent image (installDescriptor descriptor store) := by
   induction store generalizing descriptor with
   | nil =>
       refine ⟨?_, ?_, ?_⟩
-      · simp [DescriptorStoreSorted, installDescriptor]
+      · simp [installDescriptor]
       · simp [installDescriptor]
       · intro candidate hcandidate
         simp [installDescriptor] at hcandidate
@@ -103,13 +116,17 @@ private theorem descriptorListCoherent_install
       have hheadOracle := horacle head List.mem_cons_self
       have htailOracle :
           ∀ candidate ∈ tail,
-            candidate = image.packetDescriptor candidate.id := by
+            candidate.identity = image.packetIdentity candidate.id := by
         intro candidate hcandidate
         exact horacle candidate (List.mem_cons_of_mem head hcandidate)
       simp only [installDescriptor]
       by_cases hid : descriptor.id = head.id
       · simp only [hid, ↓reduceIte]
-        exact ⟨hsorted, hnodup, horacle⟩
+        refine ⟨List.pairwise_cons.mpr ⟨hhead, htail⟩, hnodup, ?_⟩
+        intro candidate hcandidate
+        rcases List.mem_cons.mp hcandidate with rfl | hcandidate
+        · exact hheadOracle
+        · exact htailOracle candidate hcandidate
       · simp only [hid, ↓reduceIte]
         by_cases hle : descriptorLE descriptor head
         · simp only [hle, ↓reduceIte]
@@ -148,11 +165,14 @@ private theorem descriptorListCoherent_install
           have htailCoherent : DescriptorListCoherent image tail :=
             ⟨htail, (List.nodup_cons.mp hnodup).2, htailOracle⟩
           have hi := ih descriptor htailCoherent hdescriptor
+          have compatible : ∀ d ∈ tail, descriptor.id = d.id → descriptor.identity = d.identity := by
+            intro d hd heq
+            rw [hdescriptor, htailOracle d hd, heq]
           apply And.intro
           · apply List.pairwise_cons.mpr
             constructor
             · intro candidate hcandidate
-              rcases mem_installDescriptor candidate descriptor tail hcandidate with
+              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
                 rfl | hcandidate
               · exact hheadDescriptor
               · exact hhead candidate hcandidate
@@ -163,7 +183,7 @@ private theorem descriptorListCoherent_install
             · intro hmem
               rcases List.mem_map.mp hmem with
                 ⟨candidate, hcandidate, hcandidateId⟩
-              rcases mem_installDescriptor candidate descriptor tail hcandidate with
+              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
                 heq | hcandidate
               · subst candidate
                 exact hid hcandidateId
@@ -182,7 +202,7 @@ theorem descriptorListCoherent_install_many
     (hstore : DescriptorListCoherent image store)
     (hdescriptors :
       ∀ descriptor ∈ descriptors,
-        descriptor = image.packetDescriptor descriptor.id) :
+        descriptor.identity = image.packetIdentity descriptor.id) :
     DescriptorListCoherent image
       (descriptors.foldl
         (fun current descriptor => installDescriptor descriptor current)
@@ -197,6 +217,26 @@ theorem descriptorListCoherent_install_many
           (hdescriptors head List.mem_cons_self)
       · intro descriptor hdescriptor
         exact hdescriptors descriptor (List.mem_cons_of_mem head hdescriptor)
+
+/-- Every normalized observation has its attempt's original identity. -/
+theorem descriptorListCoherent_canonicalize (image : SimulationImage State)
+    (ds : List PacketDescriptor)
+    (h : ∀ d ∈ ds, d.identity = image.packetIdentity d.id) :
+    DescriptorListCoherent image (canonicalizeDescriptors ds) :=
+  descriptorListCoherent_install_many image ds [] (by simp [DescriptorListCoherent]) h
+
+/-- If the route never marks a particular attempt, its result is the original unmarked
+descriptor, even if other attempts were marked. -/
+theorem descriptorListCoherent_unmarked (image : SimulationImage State)
+    (ds : List PacketDescriptor)
+    (h : ∀ d ∈ ds, d.identity = image.packetIdentity d.id)
+    {packet : PacketDescriptor} (hp : packet ∈ canonicalizeDescriptors ds)
+    (hclear : ∀ d ∈ ds, d.id = packet.id → d.ecnMarked = false) :
+    packet = (image.packetIdentity packet.id).toDescriptor false := by
+  have clear := not_congr (canonicalizeDescriptors_marked_iff ds packet.id)
+  simp at clear
+  rw [← (descriptorListCoherent_canonicalize image ds h).2.2 packet hp,
+    ← clear.mpr hclear packet hp rfl, PacketDescriptor.toDescriptor_identity]
 
 theorem childrenOriginSequence_member
     (origin : NodeId)
@@ -303,7 +343,7 @@ theorem mem_storeOwnedReferences
         · exact Or.inr ⟨entry, hentry, owner, howner, heq⟩
 
 private theorem count_ownedReference_map
-    (descriptor : PacketDescriptor)
+    (descriptor : PacketIdentity)
     (owners : List ReferenceOwner)
     (owner : ReferenceOwner) :
     (owners.map fun candidate =>
@@ -332,7 +372,7 @@ theorem storeOwnedReferences_count
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) :
+        image.packetIdentity reference.descriptor.id) :
     (storeOwnedReferences store).count reference =
       ownedReferenceCount reference store := by
   induction store with
@@ -346,7 +386,7 @@ theorem storeOwnedReferences_count
             entry.owners ≠ [] ∧
               entry.owners.Nodup ∧
               entry.descriptor =
-                image.packetDescriptor entry.descriptor.id := by
+                image.packetIdentity entry.descriptor.id := by
         intro entry hentry
         exact hentries entry (List.mem_cons_of_mem head hentry)
       have htailCoherent : DescriptorStoreCoherent image tail :=
@@ -438,7 +478,7 @@ theorem ownedReferencesMatchStore_iff_perm
     (hreferences :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id) :
+          image.packetIdentity reference.descriptor.id) :
     OwnedReferencesMatchStore references store ↔
       references.Perm (storeOwnedReferences store) := by
   constructor
@@ -680,7 +720,7 @@ theorem ownedStoresEquivalent_of_matching_references
     (hreferences :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hleftMatch : OwnedReferencesMatchStore references left)
     (hrightMatch : OwnedReferencesMatchStore references right) :
     OwnedStoresEquivalent left right := by
@@ -699,7 +739,7 @@ theorem storeOwnedReferences_acquire
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) :
+        image.packetIdentity reference.descriptor.id) :
     (storeOwnedReferences
         (acquireOwnedReference reference store)).Perm
       (reference :: storeOwnedReferences store) := by
@@ -729,7 +769,7 @@ theorem storeOwnedReferences_acquire
         rw [hreferenceEq]
         exact .refl _
       · simp only [hid, ↓reduceIte]
-        by_cases hle : descriptorLE reference.descriptor head.descriptor
+        by_cases hle : identityLE reference.descriptor head.descriptor
         · have hreferenceEq :
               OwnedPacketReference.mk
                   reference.descriptor reference.owner =
@@ -748,7 +788,7 @@ theorem storeOwnedReferences_acquire
               List.perm_middle
 
 private theorem map_ownedReference_erase
-    (descriptor : PacketDescriptor)
+    (descriptor : PacketIdentity)
     (owner : ReferenceOwner)
     (owners : List ReferenceOwner) :
     ((owners.erase owner).map fun candidate =>
@@ -779,7 +819,7 @@ theorem storeOwnedReferences_release
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id)
+        image.packetIdentity reference.descriptor.id)
     (hheld : reference ∈ storeOwnedReferences store) :
     storeOwnedReferences (releaseOwnedReference reference store) =
       (storeOwnedReferences store).erase reference := by

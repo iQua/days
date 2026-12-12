@@ -12,22 +12,22 @@ and its replacement beyond it. Other generator and pacing traffic is projected a
 private abbrev Sender : StateFamily := fun _ => Option ArmedTimer
 private def host : NodeDescriptor := ⟨2, .host, 0⟩
 private def peer : NodeDescriptor := ⟨9, .host, 1⟩
-private def ack : Event := ⟨⟨544048, 0, 9, 2⟩, 2, .remoteArrival, 1⟩
+private def ack : Event := ⟨⟨544048, 0, 9, 2⟩, 2, .remoteArrival, 1, false⟩
 private def timeout (deadline seq : Nat) (token : PayloadId := 0) : Event :=
-  ⟨⟨deadline, 1, 2, seq⟩, 2, .retransmissionTimeout, token⟩
+  ⟨⟨deadline, 1, 2, seq⟩, 2, .retransmissionTimeout, token, false⟩
 private def old : ArmedTimer := ⟨.roce 0, 1507000⟩
 private def newArm : ArmedTimer := ⟨.roce 0, 1544048⟩
 private def stale := timeout old.deadlineNs 1
 private def replacement := timeout newArm.deadlineNs 2
 private def state {kind : NodeKind} (arm : Option ArmedTimer) : RoleState Sender kind :=
-  ⟨arm, [], []⟩
-private def packet (p : PayloadId) : PacketDescriptor := ⟨p, 1, 64, false, .feedback⟩
+  ⟨arm, [], [], []⟩
+private def packet (p : PayloadId) : PacketIdentity := ⟨p, 1, 64, .feedback⟩
 private def image : SimulationImage Sender :=
   { stopTimeNs := 1519999, nodes := [host, peer]
     stateArena := fun _ => [state (some old), state none]
     links := [], channels := [], initialEvents := [ack, stale]
     initialNextOriginSeq := fun id => if id = 2 then 2 else 3
-    packetDescriptor := packet, payloadBytes := fun _ => 64
+    packetIdentity := packet, payloadBytes := fun _ => 64
     initialPacketStore := fun id =>
       if id = 2 then [⟨packet 1, [.pendingEvent ack.key]⟩] else []
     armedTimer := fun _ localState flow => if flow = 1 then localState.privateState else none }

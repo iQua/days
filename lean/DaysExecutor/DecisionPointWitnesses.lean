@@ -247,7 +247,8 @@ private theorem privatePayload_privateRelevant :
   have halternateState :
       ({ privateState := privatePayloadAlternateState.privateState
          serviceQueue := privatePayloadWitnessState.serviceQueue
-         committedService := privatePayloadWitnessState.committedService } :
+         committedService := privatePayloadWitnessState.committedService
+         marked := privatePayloadWitnessState.marked } :
         RoleState TinyQueueStateFamily .switch) =
         privatePayloadAlternateState := by
     rfl
@@ -274,9 +275,7 @@ private theorem erasure_privateIrrelevant :
   rcases htransition with
     ⟨hnode, htarget, hrole, hcompletion, rfl⟩
   let alternateState : RoleState TinyQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     tinyQueueErasurePreemptingResult node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩

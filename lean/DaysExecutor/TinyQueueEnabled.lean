@@ -341,7 +341,7 @@ private theorem tinyQueue_ownedRoleStateReference_oracle
       reference ∈
         ownedRoleStateReferences queueCounterexampleImage node state) :
     reference.descriptor =
-      queueCounterexampleImage.packetDescriptor reference.descriptor.id := by
+      queueCounterexampleImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice

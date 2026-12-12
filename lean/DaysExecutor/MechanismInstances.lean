@@ -12,10 +12,6 @@ concrete DRR/WRR counters, RED average/counter, rate credit, and PFC pause-eligi
 fields of `OrderedQueueStateFamily`; no concrete transition-refinement claim is made here.
 -/
 
-/-- Marking changes only the ECN bit in the immutable packet observation. -/
-def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
-  { packet with ecnMarked := true }
-
 @[simp] theorem markEcn_is_marked (packet : PacketDescriptor) :
     packet.markEcn.ecnMarked = true := rfl
 
@@ -113,7 +109,7 @@ private def image : SimulationImage (fun _ => Unit) :=
     channels := [service, control, { control with source := 4 }, lane,
       ⟨4, 2, 2, .remoteArrival, 1, .service⟩]
     initialEvents := []
-    packetDescriptor := packet
+    packetIdentity := fun id => (packet id).identity
     initialPacketStore := fun _ => []
     initialNextOriginSeq := fun _ => 0
     payloadBytes := fun id => (packet id).sizeBytes
@@ -149,14 +145,14 @@ private def result (kind : NodeKind) (children : List Event)
     packetReferenceIncrements := [], packetReferenceConsumptions := []
     summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := [] }
 
-private def admission : Event := ⟨⟨5000, 0, 2, 11⟩, 3, .remoteArrival, 5⟩
-private def pause : Event := ⟨⟨5064, 0, 3, 9⟩, 2, .remoteArrival, 48⟩
-private def timer : Event := ⟨⟨2001, 1, 0, 4⟩, 0, .pacingTimer, 0⟩
-private def notify : Event := ⟨⟨2134, 0, 0, 18⟩, 1, .remoteArrival, 0⟩
-private def ready : Event := ⟨⟨12064, 2, 3, 23⟩, 3, .txReady, 10⟩
-private def resume : Event := ⟨⟨12128, 0, 3, 24⟩, 2, .remoteArrival, 123⟩
-private def completion : Event := ⟨⟨13064, 1, 3, 25⟩, 3, .txComplete, 5⟩
-private def arrival : Event := ⟨⟨13064, 0, 3, 26⟩, 1, .remoteArrival, 5⟩
+private def admission : Event := ⟨⟨5000, 0, 2, 11⟩, 3, .remoteArrival, 5, false⟩
+private def pause : Event := ⟨⟨5064, 0, 3, 9⟩, 2, .remoteArrival, 48, false⟩
+private def timer : Event := ⟨⟨2001, 1, 0, 4⟩, 0, .pacingTimer, 0, false⟩
+private def notify : Event := ⟨⟨2134, 0, 0, 18⟩, 1, .remoteArrival, 0, false⟩
+private def ready : Event := ⟨⟨12064, 2, 3, 23⟩, 3, .txReady, 10, false⟩
+private def resume : Event := ⟨⟨12128, 0, 3, 24⟩, 2, .remoteArrival, 123, false⟩
+private def completion : Event := ⟨⟨13064, 1, 3, 25⟩, 3, .txComplete, 5, false⟩
+private def arrival : Event := ⟨⟨13064, 0, 3, 26⟩, 1, .remoteArrival, 5, false⟩
 
 /-- A switch admission can emit PAUSE without a service decision. -/
 theorem pause_without_service :

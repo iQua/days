@@ -11,7 +11,7 @@ theorem machineOwnedReferencesFor_descriptor_coherent
     (horacle : DescriptorOracleWellFormed image) :
     ∀ reference ∈ machineOwnedReferencesFor image machine node,
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id := by
+        image.packetIdentity reference.descriptor.id := by
   intro reference hreference
   unfold machineOwnedReferencesFor at hreference
   rcases List.mem_append.mp hreference with hpending | hstate
@@ -104,7 +104,7 @@ theorem ownedEnvelopeReference_eq_ownedChildReference
           simp only [List.mem_cons] at henvelope
           rcases henvelope with rfl | htail
           · unfold ownedEnvelopeReference ownedEnvelopeEventReference
-            rw [hfrom.1, hfrom.2.2.2.2.1]
+            rw [hfrom.1, hfrom.2.2.2.2.1, PacketIdentity.identity_toDescriptor]
           · exact ih hfrom.2.2.2.2.2 htail
 
 /-- Pointwise equality on a node list lifts through outbox flattening. -/

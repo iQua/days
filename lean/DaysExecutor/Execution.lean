@@ -68,19 +68,26 @@ instance (left right : PacketDescriptor) : Decidable (descriptorLE left right) :
   infer_instance
 
 /--
-Insert one immutable descriptor into a descriptor-only public result projection. Resident reference
-acquisition is modeled separately below. Rust assembles descriptor-valued result maps at
-`executor/src/scalar.rs:577-590` and `executor/src/cpu.rs:3383-3426`.
+The first observation supplies the packet identity. Later observations OR in the CE bit
+(`executor/src/scalar.rs:7341–7347`, `executor/src/cpu.rs:4428–4441`). Coherence below
+excludes conflicting identities, which CPU result assembly rejects.
 -/
 def installDescriptor (descriptor : PacketDescriptor) : List PacketDescriptor → List PacketDescriptor
   | [] => [descriptor]
   | head :: tail =>
       if descriptor.id = head.id then
-        head :: tail
+        { head with ecnMarked := head.ecnMarked || descriptor.ecnMarked } :: tail
       else if descriptorLE descriptor head then
         descriptor :: head :: tail
       else
         head :: installDescriptor descriptor tail
+
+/-- Store ordering ignores the ECN bit, which belongs to a wire copy. -/
+def identityLE (left right : PacketIdentity) : Prop := left.id ≤ right.id
+
+instance (left right : PacketIdentity) : Decidable (identityLE left right) := by
+  unfold identityLE
+  infer_instance
 
 /--
 An owned descriptor store is in canonical payload order, has one oracle descriptor per payload,
@@ -96,7 +103,7 @@ def DescriptorStoreCoherent
       ∀ entry ∈ store,
         entry.owners ≠ [] ∧
           entry.owners.Nodup ∧
-          entry.descriptor = image.packetDescriptor entry.descriptor.id
+          entry.descriptor = image.packetIdentity entry.descriptor.id
 
 /--
 Acquire one exact owner, inserting its immutable descriptor entry when necessary. Rust creates
@@ -110,7 +117,7 @@ def acquireOwnedReference
   | head :: tail =>
       if reference.descriptor.id = head.descriptor.id then
         { head with owners := reference.owner :: head.owners } :: tail
-      else if descriptorLE reference.descriptor head.descriptor then
+      else if identityLE reference.descriptor head.descriptor then
         { descriptor := reference.descriptor, owners := [reference.owner] } :: head :: tail
       else
         head :: acquireOwnedReference reference tail
@@ -180,7 +187,7 @@ theorem acquireOwnedReference_commutes
         · exact
             ⟨rfl, List.Perm.swap rightOwner leftOwner head.owners⟩
         · exact ownedStoresEquivalent_refl tail
-      · by_cases hle : descriptorLE descriptor head.descriptor
+      · by_cases hle : identityLE descriptor head.descriptor
         · simp only [acquireOwnedReference, hhead, hle, ↓reduceIte]
           apply OwnedStoresEquivalent.cons
           · exact ⟨rfl, List.Perm.swap rightOwner leftOwner []⟩
@@ -203,11 +210,11 @@ theorem acquireOwnedReference_commutes_of_distinct_payload
     have hnle : ¬ right.descriptor.id ≤ left.descriptor.id := Nat.not_le_of_gt hlt
     induction store with
     | nil =>
-        simp [acquireOwnedReference, descriptorLE, hne, hne', hle, hnle]
+        simp [acquireOwnedReference, identityLE, hne, hne', hle, hnle]
     | cons head tail ih =>
         rcases Nat.lt_trichotomy left.descriptor.id head.descriptor.id with hlh | hlh | hlh
         <;> rcases Nat.lt_trichotomy right.descriptor.id head.descriptor.id with hrh | hrh | hrh
-        <;> simp_all! +arith [acquireOwnedReference, descriptorLE,
+        <;> simp_all! +arith [acquireOwnedReference, identityLE,
           Nat.ne_of_lt, Nat.ne_of_gt, Nat.le_of_lt, Nat.not_le_of_gt]
         <;> omega
   · exact False.elim (hne heq)
@@ -216,11 +223,11 @@ theorem acquireOwnedReference_commutes_of_distinct_payload
     have hnle : ¬ left.descriptor.id ≤ right.descriptor.id := Nat.not_le_of_gt hgt
     induction store with
     | nil =>
-        simp [acquireOwnedReference, descriptorLE, hne, hne', hle, hnle]
+        simp [acquireOwnedReference, identityLE, hne, hne', hle, hnle]
     | cons head tail ih =>
         rcases Nat.lt_trichotomy left.descriptor.id head.descriptor.id with hlh | hlh | hlh
         <;> rcases Nat.lt_trichotomy right.descriptor.id head.descriptor.id with hrh | hrh | hrh
-        <;> simp_all! +arith [acquireOwnedReference, descriptorLE,
+        <;> simp_all! +arith [acquireOwnedReference, identityLE,
           Nat.ne_of_lt, Nat.ne_of_gt, Nat.le_of_lt, Nat.not_le_of_gt]
         <;> omega
 
@@ -334,7 +341,7 @@ private theorem acquireOwnedReference_before
   | cons head tail =>
       have hlt := hbefore head List.mem_cons_self
       have hne : reference.descriptor.id ≠ head.descriptor.id := Nat.ne_of_lt hlt
-      have hle : descriptorLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
+      have hle : identityLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
       simp [acquireOwnedReference, hne, hle]
 
 /-- A positive exact-owner count identifies a payload entry in the store. -/
@@ -371,7 +378,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_owner
       acquireOwnedReference acquired (releaseOwnedReference released store) := by
   have hdescriptorId :
       acquired.descriptor.id = released.descriptor.id :=
-    congrArg PacketDescriptor.id hdescriptor
+    congrArg PacketIdentity.id hdescriptor
   induction store with
   | nil =>
       simp [ownedReferenceCount] at hheld
@@ -417,7 +424,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_owner
         have hlt : head.descriptor.id < acquired.descriptor.id := by
           simpa [hentryId, hdescriptorId] using hhead entry hentry
         have hacquiredNe : acquired.descriptor.id ≠ head.descriptor.id := Nat.ne_of_gt hlt
-        have hnle : ¬ descriptorLE acquired.descriptor head.descriptor :=
+        have hnle : ¬ identityLE acquired.descriptor head.descriptor :=
           Nat.not_le_of_gt hlt
         simp only [acquireOwnedReference, releaseOwnedReference, hreleasedNe,
           hacquiredNe, hnle, ↓reduceIte]
@@ -660,23 +667,70 @@ instance
     Decidable (ReferenceIncrementsValid image node state result) := by
   unfold ReferenceIncrementsValid
   infer_instance
-/-- Canonical global payload-ID projection used by `RunResult.resident_packets`. -/
+
+/-- Accumulate observations in payload-ID order with one CE bit per packet attempt. -/
 def canonicalizeDescriptors (descriptors : List PacketDescriptor) : List PacketDescriptor :=
   descriptors.foldl
     (fun current descriptor => installDescriptor descriptor current)
     []
 
-/--
-Coherence for descriptor-only observation/result lists. These carry no lifetime count in Rust's
-`observed_packets` map at `executor/src/scalar.rs:370,577-590`.
--/
+/-- A predicate distributed by the CE join holds somewhere after normalization
+exactly when it held of an input. No ordering or consistency of the input is needed. -/
+private theorem canonicalizeDescriptors_exists_iff
+    (p : PacketDescriptor → Prop)
+    (hjoin : ∀ old new : PacketDescriptor, new.id = old.id →
+      (p { old with ecnMarked := old.ecnMarked || new.ecnMarked } ↔ p old ∨ p new))
+    (ds : List PacketDescriptor) :
+    (∃ d ∈ canonicalizeDescriptors ds, p d) ↔ ∃ d ∈ ds, p d := by
+  have step (d : PacketDescriptor) (store : List PacketDescriptor) :
+      (∃ a ∈ installDescriptor d store, p a) ↔ p d ∨ ∃ a ∈ store, p a := by
+    induction store with
+    | nil => simp [installDescriptor]
+    | cons head tail ih =>
+      rw [installDescriptor]
+      split
+      · rename_i hid
+        simp [hjoin head d hid, or_assoc, or_left_comm]
+      · split
+        · simp
+        · simp [ih, or_left_comm]
+  suffices ∀ store : List PacketDescriptor,
+      (∃ a ∈ ds.foldl (fun acc d => installDescriptor d acc) store, p a) ↔
+        (∃ a ∈ ds, p a) ∨ (∃ a ∈ store, p a) by
+    simpa [canonicalizeDescriptors] using this []
+  induction ds with
+  | nil => simp
+  | cons d tail ih =>
+    intro store
+    rw [List.foldl_cons, ih, step]
+    simp [or_assoc, or_left_comm]
+
+/-- Normalization never creates or loses a payload, including unmarked attempts. -/
+theorem canonicalizeDescriptors_payload_iff (ds : List PacketDescriptor) (id : PayloadId) :
+    id ∈ (canonicalizeDescriptors ds).map PacketDescriptor.id ↔ id ∈ ds.map PacketDescriptor.id := by
+  simp only [List.mem_map]
+  apply canonicalizeDescriptors_exists_iff
+  intro old new hid
+  simp [hid]
+
+/-- A payload is marked in the result iff at least one observation carried CE.
+This also rules out marks leaking between attempts with different payload IDs. -/
+theorem canonicalizeDescriptors_marked_iff (ds : List PacketDescriptor) (id : PayloadId) :
+    (∃ d ∈ canonicalizeDescriptors ds, d.id = id ∧ d.ecnMarked = true) ↔
+    ∃ d ∈ ds, d.id = id ∧ d.ecnMarked = true := by
+  apply canonicalizeDescriptors_exists_iff
+  intro old new hid
+  simp [hid, and_or_left]
+
+/-- Observations agree with the immutable fields of their packet attempt, independently
+of the CE bit (`executor/src/cpu.rs:4428–4441`). -/
 def DescriptorListCoherent
     (image : SimulationImage State)
     (descriptors : List PacketDescriptor) : Prop :=
   descriptors.Pairwise (fun left right => left.id < right.id) ∧
     (descriptors.map PacketDescriptor.id).Nodup ∧
       ∀ descriptor ∈ descriptors,
-        descriptor = image.packetDescriptor descriptor.id
+        descriptor.identity = image.packetIdentity descriptor.id
 
 /--
 Apply structurally checked exact-owner releases followed by queue/in-service acquisitions.
@@ -695,7 +749,7 @@ def ownedEnvelopeEventReference
     (image : SimulationImage State)
     (source : NodeId)
     (event : Event) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor event.payload
+  { descriptor := image.packetIdentity event.payload
     owner := .envelope source event.key }
 
 /-- CPU-side child owner: local future or source outbox envelope. -/
@@ -1141,18 +1195,32 @@ structure RunResultView where
   arrivals : List PacketArrivalObservation
   pendingEvents : List Event
 
-/--
-Deterministic non-arena portion of the full result projection. Resident packet data forgets counts
-and is globally normalized from every LP entry as in `executor/src/cpu.rs:3372-3433`; exact counts
-remain visible to `SameMachineResult` through per-LP store equality.
--/
+/-- CE belongs to live local copies and in-flight messages. Full observation
+history and TCP ledger entries cannot supply a mark (tcp_ledger.rs:130–150). -/
+def markedPayloads (pending : List Event) (queued : List PayloadId) : List PayloadId :=
+  queued ++ (pending.filter fun event => event.ecnMarked).map Event.payload
+
+/-- The live wire copy wins over a sender seed with the same ID. A seed on
+its own is unmarked, including a segment clipped by a partial ACK
+(executor/src/scalar.rs:7433–7446, tcp_ledger.rs:154–189). -/
+def residentDescriptors (live : List PacketIdentity) (marked : List PayloadId)
+    (seeds : List PacketIdentity) : List PacketDescriptor :=
+  canonicalizeDescriptors
+    (live.map (fun packet => packet.toDescriptor (marked.contains packet.id)) ++
+      seeds.map (fun packet => packet.toDescriptor false))
+
+/-- The six non-arena fields of the modeled result. Counts remain visible
+through per-LP store equality, and roles supply the normalized sender seeds. -/
 def projectRunResult
     (image : SimulationImage State)
     (machine : MachineState State) : RunResultView :=
   { summary := machine.summary
     residentPackets :=
-      canonicalizeDescriptors
+      residentDescriptors
         ((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor)
+        (markedPayloads machine.pending
+          (image.nodes.flatMap fun node => (machine.localState node).marked))
+        (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node))
     observedPackets := canonicalizeDescriptors machine.observedPackets
     departures := machine.departures.map RecordedDeparture.departure
     arrivals := machine.arrivals.map RecordedArrival.arrival
@@ -1160,7 +1228,7 @@ def projectRunResult
 
 /-- Aggregate compatibility view derived from one owned descriptor entry. -/
 structure CountedPacketStoreEntry where
-  descriptor : PacketDescriptor
+  descriptor : PacketIdentity
   references : Nat
   deriving DecidableEq, Repr
 
@@ -1229,17 +1297,10 @@ def SameMachineProvenance
     PerLPOwnedStoresEquivalent image left right ∧
     projectRunResult image left = projectRunResult image right
 
-/--
-Complete normalized-result equality used by all cross-executor claims. Derived reference counts,
-descriptor identity, summary counters, full observations, pending events, and both role arenas
-must all agree; exact owner tags and other proof ghosts are excluded.
-
-Per-LP equality is stronger than assembled Rust `RunResult` equality because result assembly
-globally deduplicates descriptors at `executor/src/cpu.rs:3372-3433`. This intentionally strengthens
-the concrete `IndependentStepsCommute` instance obligation: swapped prefixes must retain identical
-LP holdings so equality remains valid under every dependent suffix. Because the statements reuse
-this relation, F2 and F3 also receive the stronger internal congruence guarantee.
--/
+/-- Equality of the modeled results and counted LP holdings, excluding owner
+tags and proof ghosts. The extra per-LP counts distinguish allocations that
+collapse to the same globally deduplicated packet list. This projection omits
+Rust diagnostic planes and does not compare serialized checkpoint bytes. -/
 def SameMachineResult
     (image : SimulationImage State)
     (left right : MachineState State) : Prop :=

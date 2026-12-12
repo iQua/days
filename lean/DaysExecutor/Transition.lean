@@ -135,7 +135,7 @@ deadline and payload coincide. Firing the timer itself never cancels a second co
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
-  let packet := image.packetDescriptor event.payload
+  let packet := image.packetIdentity event.payload
   if node.kind = .host ∧ event.kind = .remoteArrival ∧ packet.kind = .feedback then
     let old := image.armedTimer node state packet.flow
     let next := image.armedTimer node result.nextState packet.flow
@@ -299,7 +299,7 @@ def ChannelCarries (image : SimulationImage State) (source : NodeId)
     (child : Event) (channel : RemoteChannel) : Prop :=
   channel.source = source ∧ channel.target = child.target ∧
     channel.eventKind = child.kind ∧
-    channel.lane = (image.packetDescriptor child.payload).kind.deliveryLane
+    channel.lane = (image.packetIdentity child.payload).kind.deliveryLane
 
 /-- Every cross-LP child has a declared channel of the right type. -/
 def RemoteEmissionCoverage
@@ -380,8 +380,8 @@ packet, which may differ from the ready token (`executor/src/scalar.rs:2973–29
 -/
 def PfcTrigger (image : SimulationImage State) (controller : NodeId)
     (header : PfcHeader) (flow : FlowId) (trigger : PayloadId) : Prop :=
-  (image.packetDescriptor trigger).kind.deliveryLane = .service ∧
-    (image.packetDescriptor trigger).flow = flow ∧
+  (image.packetIdentity trigger).kind.deliveryLane = .service ∧
+    (image.packetIdentity trigger).flow = flow ∧
     image.pfcIngress controller trigger = some (header.controlledLink, header.priority)
 
 /--
@@ -394,8 +394,8 @@ flow's target (2489–2600,4194–4197), with the full positive chunk
 -/
 def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) (child : Event) : Prop :=
-  let packet := image.packetDescriptor child.payload
-  child.kind = .remoteArrival ∧ child.target ≠ node.id ∧ packet.ecnMarked = false ∧
+  let packet := image.packetIdentity child.payload
+  child.kind = .remoteArrival ∧ child.target ≠ node.id ∧ child.ecnMarked = false ∧
     match packet.kind with
     | .pfc header =>
         node.kind = .switch ∧ header.priority < 8 ∧ packet.sizeBytes = 64 ∧
@@ -431,10 +431,10 @@ def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescripto
     (event : Event) (result : TransitionResult State node.kind) : Prop :=
   let controls := result.children.filter fun child =>
     child.kind = .remoteArrival ∧
-      (image.packetDescriptor child.payload).kind.deliveryLane ≠ .service
+      (image.packetIdentity child.payload).kind.deliveryLane ≠ .service
   controls.length ≤ 1 ∧
     (event.kind = .pacingTimer →
-      (image.packetDescriptor event.payload).kind.deliveryLane = .stageNotify →
+      (image.packetIdentity event.payload).kind.deliveryLane = .stageNotify →
       ∃ child ∈ controls, child.payload = event.payload) ∧
     ∀ child ∈ controls, OutOfBandChildValid image node event result child
 
@@ -452,16 +452,15 @@ def OutOfBandEmissionsMatch (image : SimulationImage State)
 /-- Service-only fixtures have no out-of-band obligations. -/
 theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
     (transition : TransitionRelation State)
-    (h : ∀ id, (image.packetDescriptor id).kind.deliveryLane = .service) :
+    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = .service) :
     OutOfBandEmissionsMatch image transition := by
   intro node event state result _
   have hnone : (result.children.filter fun _ => false) = [] := by simp
   simp [OutOfBandChildrenValid, h, hnone]
 
 /--
-Every descriptor whose owned reference is acquired or released, or retained for full observations,
-is the immutable oracle value for its payload. This matches Rust's conflicting-descriptor
-rejection at `executor/src/scalar.rs:545-565`.
+Acquisitions, releases and Full observations agree on immutable attempt identity.
+A wire observation can differ in CE (executor/src/cpu.rs:4428–4441).
 -/
 def TransitionDescriptorEffectsCoherent
     (image : SimulationImage State)
@@ -470,12 +469,12 @@ def TransitionDescriptorEffectsCoherent
     transition node event state result →
     (∀ reference ∈ result.packetReferenceIncrements,
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) ∧
+        image.packetIdentity reference.descriptor.id) ∧
     (∀ reference ∈ result.packetReferenceConsumptions,
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) ∧
+        image.packetIdentity reference.descriptor.id) ∧
     (∀ descriptor ∈ result.observedPackets,
-      descriptor = image.packetDescriptor descriptor.id)
+      descriptor.identity = image.packetIdentity descriptor.id)
 
 /--
 Every transition result binds all keyed observations to its processed event. Together with
@@ -568,7 +567,7 @@ def ServiceDecisionChildrenMatch
       result.decisions.map ServiceDecision.packet ∧
     (result.children.filter fun child =>
         child.kind = .remoteArrival ∧
-          (image.packetDescriptor child.payload).kind.deliveryLane = .service).map Event.payload =
+          (image.packetIdentity child.payload).kind.deliveryLane = .service).map Event.payload =
       result.decisions.map ServiceDecision.packet
 
 /-- Exact bidirectional decision/child coverage is executable for finite transition results. -/
@@ -582,7 +581,7 @@ instance
 /-- For ordinary data and feedback this is exactly the original two equalities. -/
 theorem ServiceDecisionChildrenMatch.serviceOnly
     (image : SimulationImage State) (result : TransitionResult State kind)
-    (h : ∀ id, (image.packetDescriptor id).kind.deliveryLane = .service) :
+    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = .service) :
     ServiceDecisionChildrenMatch image result ↔
       (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
         result.decisions.map ServiceDecision.packet ∧
@@ -658,7 +657,8 @@ def SameServiceSelectionResult
     left.departures = right.departures ∧
     left.arrivals = right.arrivals ∧
     left.decisions = right.decisions ∧
-    left.supersededTimer = right.supersededTimer
+    left.supersededTimer = right.supersededTimer ∧
+    left.nextState.marked = right.nextState.marked
 
 /-- Service-selection result agreement is executable for finite result data. -/
 instance
@@ -668,8 +668,8 @@ instance
   infer_instance
 
 /--
-A `TxReady` service choice is a function only of the ordered queue and committed-service ledger
-visible at that instant. The alternate transition must exist for every replacement private state,
+A `TxReady` service choice sees the ordered queue, committed service and their current
+wire marks. The alternate transition must exist for every replacement private state,
 so a relation cannot make this premise vacuous with a private/ledger consistency guard.
 
 An accepted FIFO instance is satisfiable: arrivals mutate `serviceQueue`, and `TxReady` removes its
@@ -686,7 +686,8 @@ def TxReadySelectionPrivateIrrelevant
         transition node event
           { privateState
             serviceQueue := state.serviceQueue
-            committedService := state.committedService }
+            committedService := state.committedService
+            marked := state.marked }
           alternateResult ∧
         SameServiceSelectionResult result alternateResult
 

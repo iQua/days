@@ -235,13 +235,16 @@ def eventPhase : EventKind → Nat
 @[simp] theorem pacingTimer_fallbackHeap : eventFelClass .pacingTimer = .fallbackHeap := rfl
 
 /--
-Persistent fixed-width semantic event mirroring `executor/src/event.rs:90-101` (`Event`).
+Rust event header (`executor/src/event.rs:90–101`) paired with the CE bit of
+the transported copy (`executor/src/cpu.rs:1199–1202,1236–1239`). This extra
+projection is separate from the Rust key and does not affect queue ordering.
 -/
 structure Event where
   key : EventKey
   target : NodeId
   kind : EventKind
   payload : PayloadId
+  ecnMarked : Bool := false
   deriving DecidableEq, Repr
 
 /--

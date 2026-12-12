@@ -50,7 +50,7 @@ private theorem acquireOwnedReference_before
   | cons head tail =>
       have hlt := hbefore head List.mem_cons_self
       have hne : reference.descriptor.id ≠ head.descriptor.id := Nat.ne_of_lt hlt
-      have hle : descriptorLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
+      have hle : identityLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
       simp [acquireOwnedReference, hne, hle]
 
 set_option linter.unusedSimpArgs false in
@@ -72,7 +72,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
       · have hacquiredNe : acquired.descriptor.id ≠ head.descriptor.id :=
           Nat.ne_of_lt ha
         have hacquiredLE :
-            descriptorLE acquired.descriptor head.descriptor :=
+            identityLE acquired.descriptor head.descriptor :=
           Nat.le_of_lt ha
         by_cases hreleased : head.descriptor.id = released.descriptor.id
         · have hreleasedAcquired :
@@ -115,7 +115,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
       · have hacquiredNe :
             acquired.descriptor.id ≠ head.descriptor.id := Nat.ne_of_gt ha
         have hacquiredNLE :
-            ¬ descriptorLE acquired.descriptor head.descriptor :=
+            ¬ identityLE acquired.descriptor head.descriptor :=
           Nat.not_le_of_gt ha
         by_cases hreleased : head.descriptor.id = released.descriptor.id
         · have hacquiredReleased :
@@ -130,7 +130,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
                   ({ head with owners := head.owners.erase released.owner } :
                     PacketStoreEntry).descriptor.id := hacquiredNe
             have hmodifiedNLE :
-                ¬ descriptorLE acquired.descriptor
+                ¬ identityLE acquired.descriptor
                   ({ head with owners := head.owners.erase released.owner } :
                     PacketStoreEntry).descriptor := hacquiredNLE
             simp only [acquireOwnedReference, releaseOwnedReference,
@@ -147,10 +147,10 @@ theorem acquire_releaseOwnedReference_commutes_of_oracle
     (acquired released : OwnedPacketReference)
     (hacquired :
       acquired.descriptor =
-        image.packetDescriptor acquired.descriptor.id)
+        image.packetIdentity acquired.descriptor.id)
     (hreleased :
       released.descriptor =
-        image.packetDescriptor released.descriptor.id)
+        image.packetIdentity released.descriptor.id)
     (howner : acquired.owner ≠ released.owner)
     (store : List PacketStoreEntry)
     (hcoherent : DescriptorStoreCoherent image store)
@@ -174,7 +174,7 @@ private theorem ownedEventReference_oracle
     (horacle : DescriptorOracleWellFormed image)
     (event : Event) :
     (ownedEventReference image event).descriptor =
-      image.packetDescriptor
+      image.packetIdentity
         (ownedEventReference image event).descriptor.id := by
   simp only [ownedEventReference]
   rw [(horacle event.payload).1]
@@ -188,7 +188,7 @@ private theorem ownedRoleStateReferences_oracle
     (hreference :
       reference ∈ ownedRoleStateReferences image node state) :
     reference.descriptor =
-      image.packetDescriptor reference.descriptor.id := by
+      image.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -208,7 +208,7 @@ theorem machineOwnedReferencesFor_oracle
     (hreference :
       reference ∈ machineOwnedReferencesFor image machine node) :
     reference.descriptor =
-      image.packetDescriptor reference.descriptor.id := by
+      image.packetIdentity reference.descriptor.id := by
   unfold machineOwnedReferencesFor at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hpending | hstate

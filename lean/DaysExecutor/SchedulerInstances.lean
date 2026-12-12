@@ -87,8 +87,8 @@ def orderedQueueReady : Event :=
     payload := 21 }
 
 /-- Immutable packet descriptors used by the concrete scheduler image. -/
-def orderedQueueDescriptor (payload : PayloadId) : PacketDescriptor :=
-  { id := payload, flow := payload, sizeBytes := 1, ecnMarked := false, kind := .data }
+def orderedQueueDescriptor (payload : PayloadId) : PacketIdentity :=
+  { id := payload, flow := payload, sizeBytes := 1, kind := .data }
 
 /-- One descriptor-store entry with explicit structural owners. -/
 def orderedQueueEntry
@@ -117,7 +117,7 @@ def orderedQueueImage : SimulationImage OrderedQueueStateFamily :=
     links := []
     channels := []
     initialEvents := [orderedQueueArrival, orderedQueueReady]
-    packetDescriptor := orderedQueueDescriptor
+    packetIdentity := orderedQueueDescriptor
     initialPacketStore := fun node =>
       if node = 0 then
         [ orderedQueueEntry 12
@@ -464,7 +464,7 @@ private theorem orderedRoleStateReference_oracle
     (hreference :
       reference ∈ ownedRoleStateReferences orderedQueueImage node state) :
     reference.descriptor =
-      orderedQueueImage.packetDescriptor reference.descriptor.id := by
+      orderedQueueImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -642,9 +642,7 @@ private theorem orderedQueue_private_irrelevant (before) :
   intro node event state result htransition hkind privateState
   rcases htransition with ⟨hnode, htarget, hsupport, _, rfl⟩
   let alternateState : RoleState OrderedQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     orderedQueueTransitionResult before node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩

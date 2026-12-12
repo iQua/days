@@ -49,10 +49,17 @@ def PacketKind.deliveryLane : PacketKind → DeliveryLane
   | .pfc header => .pfc header.controlledLink
   | .stageNotify => .stageNotify
 
-/--
-Immutable packet data carried alongside remote events by the CPU backend, mirroring
-`executor/src/image.rs:162-173` (`PacketDescriptor`).
--/
+/-- Per-attempt identity shared by all holders. Projecting the Rust descriptor
+(`executor/src/image.rs:956–963,1004–1044`) leaves the mutable CE bit on the wire.
+A retry has a fresh payload ID, even when it repeats the same sequence number. -/
+structure PacketIdentity where
+  id : PayloadId
+  flow : FlowId
+  sizeBytes : Nat
+  kind : PacketKind
+  deriving DecidableEq, Repr
+
+/-- A particular wire copy or observation, including its current CE bit. -/
 structure PacketDescriptor where
   id : PayloadId
   flow : FlowId
@@ -60,6 +67,31 @@ structure PacketDescriptor where
   ecnMarked : Bool
   kind : PacketKind
   deriving DecidableEq, Repr
+
+def PacketDescriptor.identity (packet : PacketDescriptor) : PacketIdentity :=
+  ⟨packet.id, packet.flow, packet.sizeBytes, packet.kind⟩
+
+def PacketIdentity.toDescriptor (p : PacketIdentity) (ce : Bool) : PacketDescriptor :=
+  ⟨p.id, p.flow, p.sizeBytes, ce, p.kind⟩
+
+@[simp] theorem PacketIdentity.id_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).id = p.id := rfl
+
+@[simp] theorem PacketIdentity.ecnMarked_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).ecnMarked = ce := rfl
+
+@[simp] theorem PacketIdentity.identity_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).identity = p := rfl
+
+@[simp] theorem PacketDescriptor.toDescriptor_identity (p : PacketDescriptor) :
+    p.identity.toDescriptor p.ecnMarked = p := rfl
+
+/-- A successful ECN decision only sets CE (executor/src/scalar.rs:3176–3205,6883–6889). -/
+def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
+  { packet with ecnMarked := true }
+
+@[simp] theorem PacketDescriptor.identity_markEcn (packet : PacketDescriptor) :
+    packet.markEcn.identity = packet.identity := rfl
 
 /--
 The structural holder of one descriptor reference. Rust's pending futures are keyed by
@@ -82,7 +114,7 @@ inductive ReferenceOwner where
 
 /-- One immutable descriptor reference paired with its exact structural holder. -/
 structure OwnedPacketReference where
-  descriptor : PacketDescriptor
+  descriptor : PacketIdentity
   owner : ReferenceOwner
   deriving DecidableEq, Repr
 
@@ -92,7 +124,7 @@ length has the same aggregate meaning as the former reference count, while exact
 prevents a transition from consuming another event's hold.
 -/
 structure PacketStoreEntry where
-  descriptor : PacketDescriptor
+  descriptor : PacketIdentity
   owners : List ReferenceOwner
   deriving DecidableEq, Repr
 
@@ -117,6 +149,9 @@ structure RoleState (State : StateFamily) (kind : NodeKind) where
   privateState : State kind
   serviceQueue : List PayloadId
   committedService : List PayloadId
+  /-- Wire copies marked while queued or in service at this LP. A sender ledger
+  seed or wakeup by itself has no place here (tcp_ledger.rs:130–150). -/
+  marked : List PayloadId := []
 
 /--
 Semantic LP identity and role-specific state slot mirroring
@@ -210,11 +245,10 @@ structure SimulationImage (State : StateFamily) where
   channels : List RemoteChannel
   initialEvents : List Event
   /--
-  Immutable semantic descriptor oracle. Rust materializes generated descriptors on demand and
-  transports them in `RemoteEnvelope`; the model uses this total oracle to state descriptor
-  identity without pretending `initial_packets` is a whole-run table.
+  Immutable identity by wire-attempt ID. Generated packets can appear on demand.
+  The transport and local state carry the per-copy CE bit separately.
   -/
-  packetDescriptor : PayloadId → PacketDescriptor
+  packetIdentity : PayloadId → PacketIdentity
   /--
   Per-LP initial descriptor owners derived from futures, queues, and in-service state by the CPU
   constructor at `executor/src/cpu.rs:3053-3166`; this is semantic prepared-image data, not an
@@ -233,6 +267,10 @@ structure SimulationImage (State : StateFamily) where
   local sender state (scalar.rs:3955–3960,4985–5016). No queue access. -/
   armedTimer : (node : NodeDescriptor) → RoleState State node.kind → FlowId →
     Option ArmedTimer := fun _ _ _ => none
+  /-- The host's normalized unacknowledged segments. Their size may reflect a
+  partial ACK, unlike the wire attempt (tcp_ledger.rs:130–150,154–189). -/
+  tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
+    List PacketIdentity := fun _ _ => []
 
 /--
 Small total list lookup used for Rust's checked state-slot indexing at
@@ -359,8 +397,8 @@ transported at `executor/src/cpu.rs:664-667`.
 -/
 def DescriptorOracleWellFormed (image : SimulationImage State) : Prop :=
   ∀ payload,
-    (image.packetDescriptor payload).id = payload ∧
-      (image.packetDescriptor payload).sizeBytes = image.payloadBytes payload
+    (image.packetIdentity payload).id = payload ∧
+      (image.packetIdentity payload).sizeBytes = image.payloadBytes payload
 
 /--
 An owned descriptor store is in the strict payload-key order exposed by Rust's
@@ -395,7 +433,7 @@ def ownedReferenceCount
 def ownedEventReference
     (image : SimulationImage State)
     (event : Event) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor event.payload
+  { descriptor := image.packetIdentity event.payload
     owner := .pendingEvent event.key }
 
 /--
@@ -427,7 +465,7 @@ def ownedQueueReference
     (image : SimulationImage State)
     (node : NodeId)
     (payload : PayloadId) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor payload
+  { descriptor := image.packetIdentity payload
     owner := .queueEntry node payload }
 
 /-- The hold owned by one committed in-service slot at an LP. -/
@@ -435,7 +473,7 @@ def ownedInServiceReference
     (image : SimulationImage State)
     (node : NodeId)
     (payload : PayloadId) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor payload
+  { descriptor := image.packetIdentity payload
     owner := .inService node payload }
 
 /--
@@ -508,7 +546,7 @@ def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=
         ∀ entry ∈ image.initialPacketStore node.id,
           entry.owners ≠ [] ∧
             entry.owners.Nodup ∧
-            entry.descriptor = image.packetDescriptor entry.descriptor.id) ∧
+            entry.descriptor = image.packetIdentity entry.descriptor.id) ∧
     ∀ node ∈ image.nodes, ∀ state,
       stateAt? image node = some state →
       OwnedReferencesMatchStore

@@ -78,7 +78,7 @@ theorem descriptorStoreCoherent_acquire
     (hcoherent : DescriptorStoreCoherent image store)
     (horacle :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id)
+        image.packetIdentity reference.descriptor.id)
     (habsent : ownedReferenceCount reference store = 0) :
     DescriptorStoreCoherent image (acquireOwnedReference reference store) := by
   induction store with
@@ -117,7 +117,7 @@ theorem descriptorStoreCoherent_acquire
               hhead.2.2⟩
           · exact htailCoherent.2.2 entry htail
       · simp only [acquireOwnedReference, hid, ↓reduceIte]
-        by_cases hle : descriptorLE reference.descriptor head.descriptor
+        by_cases hle : identityLE reference.descriptor head.descriptor
         · simp only [hle, ↓reduceIte]
           refine ⟨by
               simpa [acquireOwnedReference, hid, hle] using
@@ -282,7 +282,7 @@ theorem releaseOwnedReferences_preserves
     (horacle :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hheld : PacketReferencesHeld references store) :
     let after :=
       references.foldl
@@ -331,7 +331,7 @@ theorem releaseOwnedReferences_preserves
       have htailOracle :
           ∀ reference ∈ tail,
             reference.descriptor =
-              image.packetDescriptor reference.descriptor.id := by
+              image.packetIdentity reference.descriptor.id := by
         intro reference hreference
         exact horacle reference (List.mem_cons_of_mem head hreference)
       have hrest :=
@@ -355,7 +355,7 @@ theorem acquireOwnedReferences_preserves
     (horacle :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (habsent :
       ∀ reference ∈ references,
         ownedReferenceCount reference store = 0) :
@@ -381,7 +381,7 @@ theorem acquireOwnedReferences_preserves
       have htailOracle :
           ∀ reference ∈ tail,
             reference.descriptor =
-              image.packetDescriptor reference.descriptor.id := by
+              image.packetIdentity reference.descriptor.id := by
         intro reference hreference
         exact horacle reference (List.mem_cons_of_mem head hreference)
       have htailAbsent :
@@ -527,7 +527,7 @@ theorem ownedReferenceCount_le_acquire
           split <;> omega
         · simp [hquery]
       · simp only [hid, ↓reduceIte]
-        by_cases hle : descriptorLE inserted.descriptor head.descriptor
+        by_cases hle : identityLE inserted.descriptor head.descriptor
         · simp only [hle, ↓reduceIte, ownedReferenceCount]
           by_cases hqueryInserted :
               inserted.descriptor.id = query.descriptor.id
@@ -587,7 +587,7 @@ theorem ownedReferenceCount_acquire_self
       · simp only [ownedReferenceCount, hid.symm, ↓reduceIte,
           List.count_cons_self]
       · simp only [hid, ↓reduceIte]
-        by_cases hle : descriptorLE reference.descriptor head.descriptor
+        by_cases hle : identityLE reference.descriptor head.descriptor
         · have hlt :
               reference.descriptor.id < head.descriptor.id :=
             Std.lt_of_le_of_ne hle hid
@@ -701,7 +701,7 @@ theorem acquisition_batch_fresh_of_final_coherent
     (horacle :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hfinal :
       DescriptorStoreCoherent image
         (references.foldl
@@ -732,7 +732,7 @@ theorem acquisition_batch_fresh_of_final_coherent
         have htailOracle :
             ∀ reference ∈ tail,
               reference.descriptor =
-                image.packetDescriptor reference.descriptor.id := by
+                image.packetIdentity reference.descriptor.id := by
           intro reference hreference
           exact horacle reference (List.mem_cons_of_mem head hreference)
         apply List.nodup_cons.mpr
@@ -764,7 +764,7 @@ theorem acquireOwnedReferences_exact_of_final_coherent
     (horacle :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hfinal :
       DescriptorStoreCoherent image
         (references.foldl
@@ -858,7 +858,7 @@ theorem pendingChildReferences_fresh_for_target
     references.Nodup ∧
       (∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id) ∧
+          image.packetIdentity reference.descriptor.id) ∧
       ∀ reference ∈ references,
         ownedReferenceCount reference (machine.packetStore target) = 0 := by
   let selected :=
@@ -876,7 +876,7 @@ theorem pendingChildReferences_fresh_for_target
   have hreferenceOracle :
       ∀ reference ∈ selected.map (ownedEventReference image),
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id := by
+          image.packetIdentity reference.descriptor.id := by
     intro reference hreference
     rcases List.mem_map.mp hreference with ⟨child, _, rfl⟩
     unfold ownedEventReference
@@ -934,7 +934,7 @@ theorem pendingChildReferences_fresh_for_target
     (selected.map (ownedEventReference image)).Nodup ∧
       (∀ reference ∈ selected.map (ownedEventReference image),
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id) ∧
+          image.packetIdentity reference.descriptor.id) ∧
       ∀ reference ∈ selected.map (ownedEventReference image),
         ownedReferenceCount reference (machine.packetStore target) = 0
   exact ⟨hreferencesNodup, hreferenceOracle, habsent⟩

@@ -181,12 +181,13 @@ structure RemoteEnvelope where
 def RemoteEnvelope.Coherent
     (image : SimulationImage State)
     (envelope : RemoteEnvelope) : Prop :=
-  envelope.packet = image.packetDescriptor envelope.event.payload
+  envelope.packet =
+    (image.packetIdentity envelope.event.payload).toDescriptor envelope.event.ecnMarked
 
 /-- Exact hold owned by one buffered remote envelope. -/
 def ownedEnvelopeReference
     (envelope : RemoteEnvelope) : OwnedPacketReference :=
-  { descriptor := envelope.packet
+  { descriptor := envelope.packet.identity
     owner := .envelope envelope.source envelope.event.key }
 
 /--
@@ -403,7 +404,7 @@ def installRemoteEnvelopesFor
     (fun current envelope =>
       if envelope.event.target = target then
         acquireOwnedReference
-          { descriptor := envelope.packet
+          { descriptor := envelope.packet.identity
             owner := .pendingEvent envelope.event.key }
           current
       else
@@ -437,7 +438,7 @@ theorem singleRemoteEnvelopeTransfersOwnership
     installRemoteEnvelopesFor envelope.event.target [envelope]
         (consumeRemoteEnvelopesFor envelope.source [envelope] store) =
       acquireOwnedReference
-        { descriptor := envelope.packet
+        { descriptor := envelope.packet.identity
           owner := .pendingEvent envelope.event.key }
         (releaseOwnedReference (ownedEnvelopeReference envelope) store) := by
   simp [installRemoteEnvelopesFor, consumeRemoteEnvelopesFor]
@@ -509,11 +510,11 @@ feedback to the same host. The removed event carries that sender's armed timer
 (`executor/src/scalar.rs:3955–4010,4082–4084,4985–5016,5121–5127`).
 -/
 def SupersededByFeedback (image : SimulationImage State) (parent stale : Event) : Prop :=
-  parent.kind = .remoteArrival ∧ (image.packetDescriptor parent.payload).kind = .feedback ∧
+  parent.kind = .remoteArrival ∧ (image.packetIdentity parent.payload).kind = .feedback ∧
     parent.key < stale.key ∧
     ∃ node ∈ image.nodes, node.id = parent.target ∧ node.kind = .host ∧
       ∃ sender timer, image.armedTimer node sender
-          (image.packetDescriptor parent.payload).flow = some timer ∧
+          (image.packetIdentity parent.payload).flow = some timer ∧
         timer.carries parent.target stale
 
 private def CancellationHistory (image : SimulationImage State)

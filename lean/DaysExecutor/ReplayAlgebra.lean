@@ -393,12 +393,25 @@ private theorem installDescriptor_commutes_of_distinct_id
 
 theorem installDescriptor_commutes
     (left right : PacketDescriptor)
-    (hcompatible : left.id = right.id → left = right)
+    (hcompatible : left.id = right.id → left.identity = right.identity)
     (store : List PacketDescriptor) :
     installDescriptor left (installDescriptor right store) =
       installDescriptor right (installDescriptor left store) := by
   by_cases hid : left.id = right.id
-  · rw [hcompatible hid]
+  · have hmerge :
+        { right with ecnMarked := right.ecnMarked || left.ecnMarked } =
+        { left with ecnMarked := left.ecnMarked || right.ecnMarked } := by
+      change right.identity.toDescriptor (right.ecnMarked || left.ecnMarked) =
+        left.identity.toDescriptor (left.ecnMarked || right.ecnMarked)
+      rw [hcompatible hid, Bool.or_comm]
+    induction store with
+    | nil => simp [installDescriptor, hid, hmerge]
+    | cons head tail ih =>
+      by_cases h : right.id = head.id
+      · simp [installDescriptor, hid, h, Bool.or_comm, Bool.or_left_comm]
+      · by_cases hle : right.id ≤ head.id
+        · simp [installDescriptor, hid, h, descriptorLE, hle, hmerge]
+        · simp [installDescriptor, hid, h, descriptorLE, hle, ih]
   · exact installDescriptor_commutes_of_distinct_id left right hid store
 
 theorem foldl_installDescriptor_eq_of_perm
@@ -406,7 +419,7 @@ theorem foldl_installDescriptor_eq_of_perm
     (hperm : List.Perm left right)
     (hcompatible :
       ∀ first ∈ left, ∀ second ∈ left,
-        first.id = second.id → first = second)
+        first.id = second.id → first.identity = second.identity)
     (initial : List PacketDescriptor) :
     left.foldl
         (fun current descriptor => installDescriptor descriptor current)
@@ -423,7 +436,7 @@ theorem foldl_installDescriptor_batches_commute
     (left right : List PacketDescriptor)
     (hcompatible :
       ∀ first ∈ left ++ right, ∀ second ∈ left ++ right,
-        first.id = second.id → first = second)
+        first.id = second.id → first.identity = second.identity)
     (initial : List PacketDescriptor) :
     right.foldl
         (fun current descriptor => installDescriptor descriptor current)

@@ -73,11 +73,11 @@ theorem scalar_source_store_coherent
     (hdescriptorIncrements :
       ∀ reference ∈ result.packetReferenceIncrements,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hdescriptorConsumptions :
       ∀ reference ∈ result.packetReferenceConsumptions,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hafterCanonical :
       CanonicalPending
         (insertEvents result.children (dispatchResidue event result.supersededTimer before.pending)))
@@ -186,7 +186,7 @@ theorem scalar_source_store_coherent
   have hadditionsOracle :
       ∀ reference ∈ additions,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id := by
+          image.packetIdentity reference.descriptor.id := by
     intro reference hreference
     rcases List.mem_append.mp hreference with hincrement | hchild
     · exact hdescriptorIncrements reference hincrement
@@ -389,7 +389,7 @@ theorem availableEventStepCore_preserves_owned_stores
     have hadditionsOracle :
         ∀ reference ∈ additions,
           reference.descriptor =
-            image.packetDescriptor reference.descriptor.id := by
+            image.packetIdentity reference.descriptor.id := by
       intro reference hreference
       rcases List.mem_append.mp hreference with hincrement | hchild
       · exact hdescriptorResult.1 reference hincrement

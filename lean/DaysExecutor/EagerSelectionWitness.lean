@@ -334,7 +334,7 @@ private theorem ownedRoleStateReference_oracle
       reference ∈
         ownedRoleStateReferences queueCounterexampleImage node state) :
     reference.descriptor =
-      queueCounterexampleImage.packetDescriptor reference.descriptor.id := by
+      queueCounterexampleImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -553,9 +553,7 @@ private theorem tinyQueue_canonical_private_irrelevant :
   rcases htransition with
     ⟨hnode, htarget, hsupport, _, rfl⟩
   let alternateState : RoleState TinyQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     tinyQueueTransitionResult false node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩
@@ -859,7 +857,7 @@ def queueCounterexampleRoundTwoEmissions : List (Event × Event) :=
 def queueCounterexampleRemoteEnvelope : RemoteEnvelope :=
   { source := 1
     event := queueCounterexampleRemote
-    packet := queueCounterexampleDescriptor 12 }
+    packet := (queueCounterexampleDescriptor 12).toDescriptor false }
 
 private def queueCounterexampleRoundOneBounds : BoundFamily :=
   fun _ => 6

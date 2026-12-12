@@ -482,11 +482,10 @@ abbrev TinyQueueStateFamily : StateFamily :=
   fun _ => TinyQueuePrivateState
 
 /-- Immutable descriptor data for the two concrete packet IDs. -/
-def queueCounterexampleDescriptor (payload : PayloadId) : PacketDescriptor :=
+def queueCounterexampleDescriptor (payload : PayloadId) : PacketIdentity :=
   { id := payload
     flow := 0
     sizeBytes := 1
-    ecnMarked := false
     kind := .data }
 
 /--
@@ -567,7 +566,7 @@ def queueCounterexampleImage : SimulationImage TinyQueueStateFamily :=
           eventKind := .remoteArrival
           minDelayNs := 1 } ]
     initialEvents := queueCounterexampleStartPending
-    packetDescriptor := queueCounterexampleDescriptor
+    packetIdentity := queueCounterexampleDescriptor
     initialPacketStore := fun node =>
       if node = 1 then
         [ownedReferenceFixtureEntry 12
@@ -758,7 +757,7 @@ def referenceCountBpacCommutativityCheck : Bool :=
   let remoteEnvelope : RemoteEnvelope :=
     { source := referenceCountPEvent.target
       event := referenceCountAEvent
-      packet := queueCounterexampleDescriptor referenceCountAEvent.payload }
+      packet := (queueCounterexampleDescriptor referenceCountAEvent.payload).toDescriptor false }
   let roundAfterExchange : NodeId → List PacketStoreEntry :=
     fun node =>
       installRemoteEnvelopesFor node [remoteEnvelope]
@@ -1103,7 +1102,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           (ownedEnvelopeReference
             { source := node.id
               event := remote
-              packet := queueCounterexampleDescriptor remote.payload })
+              packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false })
           sourceStoreAfterEmission
       let sourceStoreAfterCompletion :=
         applyPacketEffects afterCompletion sourceStoreAfterExchange
@@ -1165,7 +1164,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
       kind := .remoteArrival
       payload }
   let envelope : RemoteEnvelope :=
-    { source := 1, event, packet := descriptor }
+    { source := 1, event, packet := descriptor.toDescriptor false }
   let state := queueCounterexampleLocalState node
   let eventReference := ownedEventReference queueCounterexampleImage event
   let envelopeReference := ownedEnvelopeReference envelope
@@ -1185,7 +1184,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
       (acquireOwnedReference envelopeReference held)
   decide (consumeThenIncrement = incrementThenConsume) &&
     decide (envelope.packet =
-      queueCounterexampleImage.packetDescriptor envelope.event.payload) &&
+      (queueCounterexampleImage.packetIdentity envelope.event.payload).toDescriptor envelope.event.ecnMarked) &&
     decide (PacketReferencesHeld [eventReference] held) &&
     decide (PacketReferencesHeld [envelopeReference] envelopeHeld) &&
     decide (ReferenceConsumptionsValid
@@ -1247,7 +1246,7 @@ def referenceProvenanceLaundererRejectedCheck : Bool :=
     ownedEnvelopeReference
       { source := node.id
         event := remote
-        packet := queueCounterexampleDescriptor remote.payload }
+        packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false }
   let forged :=
     { tinyQueueTransitionResult false node e2 state with
       packetReferenceIncrements := [foreignCompletion, foreignEnvelope]

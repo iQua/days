@@ -102,8 +102,8 @@ theorem acquireOwnedReference_congr
             reference.descriptor.id = rightHead.descriptor.id := by
         rw [hdescriptor]
       have hle :
-          descriptorLE reference.descriptor leftHead.descriptor ↔
-            descriptorLE reference.descriptor rightHead.descriptor := by
+          identityLE reference.descriptor leftHead.descriptor ↔
+            identityLE reference.descriptor rightHead.descriptor := by
         rw [hdescriptor]
       simp only [acquireOwnedReference]
       split
@@ -126,7 +126,7 @@ theorem acquireOwnedReference_congr
           exact .cons ⟨rfl, List.Perm.refl _⟩
             (.cons ⟨hdescriptor, howners⟩ tail)
         next hafter =>
-          have hafter' : ¬ descriptorLE reference.descriptor rightHead.descriptor := by
+          have hafter' : ¬ identityLE reference.descriptor rightHead.descriptor := by
             intro hright
             exact hafter (hle.mpr hright)
           simp only [hafter', ↓reduceIte]
@@ -288,7 +288,7 @@ theorem descriptorStoreSorted_of_ownedStoresEquivalent
     DescriptorStoreSorted right := by
   have hdescriptorsRaw :=
     congrArg
-      (List.map PacketDescriptor.id)
+      (List.map PacketIdentity.id)
       (ownedStoresEquivalent_map_descriptor hequivalent)
   have hdescriptors :
       (left.map fun entry => entry.descriptor.id) =
@@ -333,7 +333,7 @@ theorem descriptorStoreCoherent_of_ownedStoresEquivalent
     ?_, ?_⟩
   · have hidsRaw :=
       congrArg
-        (List.map PacketDescriptor.id)
+        (List.map PacketIdentity.id)
         (ownedStoresEquivalent_map_descriptor hequivalent)
     have hids :
         (left.map fun entry => entry.descriptor.id) =
@@ -485,8 +485,14 @@ theorem strongMachineReplay_implies_provenance
     (hreplay : StrongMachineReplay image left right) :
     SameMachineProvenance image left right := by
   refine ⟨hreplay.1, hreplay.2.1, ?_⟩
+  have hroles {α : Type}
+      (project : (n : NodeDescriptor) → RoleState State n.kind → List α) :
+      (image.nodes.flatMap fun n => project n (left.localState n)) =
+        (image.nodes.flatMap fun n => project n (right.localState n)) :=
+    congrArg List.flatten (List.map_congr_left fun n hn => congrArg (project n) (hreplay.1 n hn))
   unfold projectRunResult
   rw [flattenedStoreDescriptors_eq image left right hreplay.2.1,
+    hroles (fun _ state => state.marked), hroles image.tcpSegments,
     hreplay.2.2.1,
     hreplay.2.2.2.1,
     hreplay.2.2.2.2.1,
