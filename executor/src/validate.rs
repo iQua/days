@@ -2108,7 +2108,7 @@ fn validate_roce_generator(
     }
     // Credit capacity: every remaining tick at the maximum rate stays within u128 (checked
     // arithmetic: exact, and no heap allocation per queue pair).
-    let ticks = remaining_roce_ticks(image, flow_index, generator, roce);
+    let ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
     u128::from(controller.config.maximum_rate_bps)
         .checked_mul(u128::from(pacer.pacing_interval_ns))
         .and_then(|tick| tick.checked_mul(u128::from(ticks)))
@@ -6983,9 +6983,11 @@ fn executable_rate_pacing_ticks(
     }
     remaining_generator_packets(generator)?;
     let rate = pacing_rate(generator);
-    let available_ticks = BigUint::from(
-        (image.stop_time_ns - generator.next_emission.departure_time_ns) / rate.pacing_interval_ns,
-    ) + 1_u8;
+    let available_ticks = BigUint::from(ticks_from(
+        generator.next_emission.departure_time_ns,
+        image.stop_time_ns,
+        rate.pacing_interval_ns,
+    ));
     Ok(remaining_rate_pacing_ticks(generator)?.min(available_ticks))
 }
 
@@ -7136,7 +7138,7 @@ pub(crate) fn roce_grid_ticks(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
     roce: crate::RoceGenerator,
-) -> u64 {
+) -> u128 {
     let start = if roce.pacer_armed {
         generator.next_emission.departure_time_ns
     } else if generator.next_emission.status == GeneratorStatus::Blocked {
@@ -7147,11 +7149,12 @@ pub(crate) fn roce_grid_ticks(
     ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
 }
 
-fn ticks_from(start: u64, stop: u64, interval: u64) -> u64 {
+/// The inclusive unit grid from zero through MAX has 2^64 points.
+pub(crate) fn ticks_from(start: u64, stop: u64, interval: u64) -> u128 {
     if start > stop || interval == 0 {
         return 0;
     }
-    (stop - start) / interval + 1
+    u128::from((stop - start) / interval) + 1
 }
 
 /// Crediting ticks are at least one interval apart and each sends at most one packet.
@@ -7161,12 +7164,15 @@ fn remaining_roce_ticks(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
     roce: crate::RoceGenerator,
-) -> u64 {
+) -> Result<u64, ValidationError> {
+    let count = |ticks| {
+        u64::try_from(ticks).map_err(|_| ValidationError::new("RoCE pacing tick count exceeds u64"))
+    };
     if roce.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked {
-        return roce_grid_ticks(image, &generator, roce);
+        return count(roce_grid_ticks(image, &generator, roce));
     }
     let Some(first) = flow_index.first_admissible_event_time_ns else {
-        return 0;
+        return Ok(0);
     };
     // A stage release or feedback at or beyond a window park's floor may tick
     // immediately, off grid. Before the floor (itself on grid), the next grid
@@ -7177,11 +7183,15 @@ fn remaining_roce_ticks(
         first
     } else {
         let Some(next) = crate::roce::restart_time_ns(&roce, first) else {
-            return 0;
+            return Ok(0);
         };
         next
     };
-    ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
+    count(ticks_from(
+        start,
+        image.stop_time_ns,
+        roce.pacer.pacing_interval_ns,
+    ))
 }
 
 /// Pacing ticks beyond [`roce_grid_ticks`] that a RoCE queue pair can still run until the stop
@@ -7229,10 +7239,8 @@ fn roce_timer_installations(
     let timeouts = flow_index
         .first_admissible_event_time_ns
         .map_or(0, |first| ticks_from(first, image.stop_time_ns, rto_ns));
-    pacing_ticks
-        .checked_add(feedback_packets)
-        .and_then(|total| total.checked_add(timeouts))
-        .ok_or_else(|| ValidationError::new("RoCE timer installation bound exceeds u64"))
+    u64::try_from(u128::from(pacing_ticks) + u128::from(feedback_packets) + timeouts)
+        .map_err(|_| ValidationError::new("RoCE timer installation bound exceeds u64"))
 }
 
 /// The RoCE receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
@@ -8579,7 +8587,7 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
-        return Ok(remaining_roce_ticks(image, flow_index, generator, roce));
+        return remaining_roce_ticks(image, flow_index, generator, roce);
     }
     match generator.next_emission.status {
         GeneratorStatus::Scheduled => remaining_generator_packets(generator),
@@ -8810,7 +8818,7 @@ fn validate_origin_sequences(
                     // Every pacing tick, restarts included (F2's off the grid too), and every
                     // timeout installation is one emitted event (a conservative count: the pending
                     // tick already exists).
-                    let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce);
+                    let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
                     // A PFC resume can generate a TxReady even if another pause
                     // prevents service. Keep the full reservation on those hosts.
