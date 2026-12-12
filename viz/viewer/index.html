@@ -32,8 +32,8 @@
       <h2>Open a recording or live feed</h2>
       <label for="address">HTTP or WebSocket URL</label>
       <input type="url" required id="address" placeholder="ws://127.0.0.1:8080" pattern="(https?|wss?)://.+" autofocus>
-      <label><input type="checkbox" id="provisional"> Show tentative rounds before commitment</label>
-      <p>A retry retracts the entire tentative attempt.</p>
+      <label><input type="checkbox" id="provisional" checked> Show tentative rounds on live feeds</label>
+      <p>A retry clears the entire attempt. File and HTTP replays show only committed rounds.</p>
       <div class="line"><button id="cancel" type="button">Cancel</button><button class="primary">Open source</button></div>
     </form>
   </dialog>
@@ -42,8 +42,7 @@
   <section id="boundary">
     <div class="position">
       <h2>Round <span id="round">—</span></h2>
-      <div>Latest committed <b id="committed">—</b></div>
-      <div id="producer" hidden></div>
+      <div><span id="headLabel">Latest round</span> <b id="head">—</b></div>
     </div>
     <div class="interval">
       <div class="line clock"><span>F · Frontier <b id="f">—</b> ns</span><span>H · Exclusive <b id="h">—</b> ns</span></div>

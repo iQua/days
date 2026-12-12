@@ -16,8 +16,9 @@ Open [the loopback viewer](http://127.0.0.1:8079/). Set `PORT` to change the por
 
 - The initial view pauses on round 3 of **ECN & PFC pulse**. The other examples show a single packet across two partitions, lost history, an invalidated capacity retry and a one-nanosecond interval ending at 2⁶⁴. Select any example to rewind.
 - **File** opens a local binary recording. **URL** accepts an HTTP(S) recording or a ws(s) feed. A cross-origin recording needs CORS permission. For a direct link use `/?source=/golden/recovery.bin` or `/?source=ws%3A%2F%2F127.0.0.1%3A8080`. Encode the source as one URL parameter.
-- Delivery defaults to committed rounds. To follow tentative work, check **Show tentative rounds** in the URL dialog or append `&provisional=1`. A successful END confirms only the surviving attempt. A retry removes the old scene, history and totals. An incomplete feed cannot show an endpoint. Reopening a source starts a fresh decoder.
-- Pause or step, drag the event histogram, or select a speed. At 1× the cursor advances one entry every 700 ms. Space toggles playback and the arrow keys step when the page has focus. **Follow** returns to the newest available entry. Only the cursor moves during replay. The committed position and tentative head come from the producer.
+- WebSockets default to **Tentative**. The scene identifies the run and attempt. INVALIDATE clears that attempt's scene, history and counters. A replacement starts at round zero. Only a validated END confirms the winner and opens the endpoint panel. A premature disconnect clears the attempt. To wait for END, uncheck **Show tentative rounds on live feeds** or append `&provisional=0`.
+- File and HTTP replays show committed rounds only. A recording contains one unflagged winner. An unflagged recording paced over a socket shows **Buffered** until confirmation. A raw capture with tentative updates, such as the retry fixture, is labeled **Protocol trace**. Replay hides tentative rounds and keeps only the winner after END.
+- Pause or step, drag the event histogram, or select a speed. At 1× the cursor advances one entry every 700 ms. Space toggles playback and the arrow keys step when the page has focus. While paused, **Buffered** distinguishes the cursor from the advancing tentative head. **Follow** returns to the newest available entry.
 
 ## Reading a round
 
@@ -43,13 +44,19 @@ mkdir -p /tmp/days-bench
 npm run bench -- /tmp/days-bench
 ```
 
-- `npm test` checks every golden binary against its JSON record by record, malformed inputs, recovery, attempts, sources, playback, generator and timing calculations. The JSON files use decimal strings for wide integers and hexadecimal strings for hashes. Only the binaries travel on the wire.
+- `npm test` checks every golden binary against its JSON record by record, malformed inputs, recovery, attempts, sources, playback, generator and timing calculations. The revision 1 mutations, boundary controls and 596-byte maximum-time send are built in memory. The JSON files use decimal strings for wide integers and hexadecimal strings for hashes. Only the binaries travel on the wire.
 - `npm run check` runs Chrome headlessly, checks rendered values and ownership, exercises controls and a loopback feed, and saves PNGs under `screenshots/` or the supplied directory.
 - `test/generate.js` is a test-only producer. The defaults are 8 GPUs and 20 rounds. Above 32 GPUs it emits fixed groups. The 2,048-GPU case has 16 leaves, 8 spines, 4,352 directions and 64 groups. The options above exercise missing intervals, a discarded attempt, and tentative updates.
-- `npm run bench` presents a 6,000-round synthetic 2,048-GPU WebSocket feed at 1 kHz in headless and foreground Chrome. Keep the foreground window focused. A supplied output directory receives `headless.json` and `foreground.json`. Per-round observations join a submission mark to Chromium compositor presentation feedback. Coalesced rounds and submissions without confirmed presentation are counted separately. The latency clock starts in the message callback. This measures the browser portion only.
+- `npm run bench` presents a 6,000-round synthetic 2,048-GPU WebSocket feed at 1 kHz in headless and foreground Chrome. Keep the foreground window focused. A supplied output directory receives `headless.json` and `foreground.json`. The benchmark counts coalesced rounds and submissions without confirmed presentation separately.
+
+Each trial logs writer handoff (`sent[].pub`) and browser receipt, installation, submission and compositor presentation (`samples[].rx`, `decoded`, `draw`, `present`) outside the stream. `test/timing.js` joins the writer, receiver and frame tags by sequence, run ID, attempt, type and round. It excludes discarded attempts and reports END confirmation separately. All these times are monotonic milliseconds. Raw Chromium trace timestamps use microseconds.
+
+The two sets of loopback probes bound host time minus browser time before and after the trial. The benchmark uses their combined range with timer rounding to bound transport and publication-to-presentation latency. Receipt-to-presentation latency uses the browser clock alone. The synthetic producer precomputes its data. Measuring execution-to-presentation latency and live coverage also requires same-trial executor completion, last productive drain and success times.
 
 ## Reader boundaries
 
 `wire.js` defines field layouts. `decoder.js` validates records, identity, times, counters and digests with exact wide integers. `source.js` feeds arbitrary file chunks or complete binary WebSocket messages into the same decoder. Each message must contain one or more whole consecutive records. Text, trailing data and premature EOF fail the stream. `store.js` controls visibility and seeking. `scene.js` and `main.js` render the fabric and controls.
+
+The decoder and store each use `prefix.js` to track totals across history eviction. Sending ranks and the sum of XOFF and XON must each fit the round's message count. After a gap, the increase in cumulative commands must fit the increase in messages. Waiting bytes must fit any known byte capacity. A group uses its largest member limit only when every member has a byte limit.
 
 The decoder reports malformed data as `WireError` with a specific `code`. Local limits raise `ResourceError` at more than 16 MiB per record, 262,144 total dictionary table entries or 1,048,576 route hops. Display history holds up to 16,384 entries, further limited to 1,048,576 slots counting one per entry plus its sample and partition rows. Each gap occupies one entry. Older entries roll out with a visible notice. This local retention limit applies to files and sockets. It does not reset digest verification or create a wire GAP.

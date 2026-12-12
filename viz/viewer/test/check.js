@@ -35,7 +35,8 @@ try {
     await el('example').selectOption(name)
     await el('endpoint').waitFor()
     await wait('result', end.result_fnv)
-    assert.equal(await value('committed'), String(Number(end.rounds) - 1))
+    await wait('mode', name === 'retry' ? 'Protocol trace' : 'Recorded replay')
+    assert.equal(await value('head'), String(Number(end.rounds) - 1))
     if (name === 'retry') assert.match(await value('notice'), /Attempt 0 invalidated/)
     if (name === 'recovery') assert.match(await el('notice').textContent(), /\[1, 4\)/)
     for (const r of records.filter(r => r.attempt === end.attempt && ['gap', 'round'].includes(r.type))) {
@@ -97,7 +98,7 @@ try {
       buffer: Buffer.concat(generate(options)),
     })
   await upload({ gpus: 2048, rounds: 80 }, 'scale.bin')
-  await wait('committed', 79)
+  await wait('head', 79)
   await shot('scale')
   await el('speed').selectOption('4')
   await el('play').click()
@@ -108,7 +109,7 @@ try {
   await el('prev').click()
   await wait('round', 1)
   await upload({ gpus: 32, rounds: 2 }, 'directions.bin')
-  await wait('committed', 1)
+  await wait('head', 1)
   await el('more').click()
   await page.locator('#rows th').filter({ hasText: /^L64/ }).waitFor()
   assert.equal(await page.locator('#rows tr').count(), 8)
@@ -121,16 +122,19 @@ try {
 
   // Exercise publication and invalidation across real paint boundaries.
   const [dict, round, invalidate, winner, ...rest] = generate({ retry: true, provisional: true })
-  for (const provisional of [false, true]) {
+  for (const provisional of [true, false]) {
     const connection = new Promise(resolve => ws.once('connection', resolve))
-    await page.goto('http://' + base + '/?source=ws://' + base + (provisional ? '&provisional=1' : ''))
+    await page.goto('http://' + base + '/?source=ws://' + base + (provisional ? '' : '&provisional=0'))
     const client = await connection
     client.send(Buffer.concat([dict, round]))
     await wait('round', provisional ? '0' : '—')
     await page.getByText(provisional ? 'Tentative' : 'Awaiting commitment', { exact: true }).waitFor()
     assert.equal(await el('endpoint').isVisible(), false)
-    assert.equal(await value('committed'), '—')
+    assert.equal(await value('head'), provisional ? '0' : '—')
     if (provisional) {
+      await wait('mode', 'Live')
+      await wait('headLabel', 'Tentative head')
+      assert.ok((await value('metadata')).includes('Run ' + dict.readBigUInt64LE(16) + ' · Attempt 0'))
       await shot('tentative')
       await page.getByRole('button', { name: 'Pause' }).click()
       await wait('mode', 'Buffered')
@@ -139,10 +143,15 @@ try {
     await page.getByText(/Attempt 0 invalidated/).waitFor()
     await wait('round', '—')
     assert.equal(await page.locator('#rows tr').count(), 0)
+    await wait('head', '—')
+    await wait('metadata', '')
+    if (provisional) await shot('invalidated')
     client.send(winner)
     client.send(Buffer.concat(rest.slice(0, 4)))
     if (provisional) {
       await wait('round', 3)
+      await wait('status', 'Tentative')
+      assert.match(await value('metadata'), /Attempt 1/)
       await el('prev').click()
       await wait('round', 2)
     } else {
@@ -150,13 +159,33 @@ try {
       assert.equal(await el('prev').isDisabled(), true)
     }
     client.send(Buffer.concat(rest.slice(4)))
-    await wait('committed', 19)
+    await wait('status', 'Confirmed')
+    await wait('headLabel', 'Final round')
+    await wait('head', 19)
     await wait('round', provisional ? 2 : 19)
     await el('endpoint').waitFor()
+    if (provisional) await shot('confirmed')
     client.close()
   }
+  // A paced recording can travel over the same socket. It supplies no
+  // evidence of a simulation still running when the viewer paints.
+  const replay = new Promise(resolve => ws.once('connection', resolve))
+  await page.goto('http://' + base + '/?source=ws://' + base)
+  const playback = await replay
+  const recorded = generate({ rounds: 2 })
+  playback.send(Buffer.concat(recorded.slice(0, -1)))
+  await wait('round', 1)
+  assert.equal(await value('mode'), 'Buffered')
+  assert.equal(await el('endpoint').isVisible(), false)
+  playback.send(recorded.at(-1))
+  await wait('status', 'Confirmed')
+  playback.close()
+
   const disconnected = new Promise(resolve => ws.once('connection', resolve))
-  await page.goto('http://' + base + '/?source=ws://' + base + '&provisional=1')
+  await el('connect').click()
+  await el('address').fill('ws://' + base)
+  assert.ok(await el('provisional').isChecked())
+  await page.getByRole('button', { name: 'Open source' }).click()
   const client = await disconnected
   client.send(Buffer.concat([dict, round]))
   await wait('round', 0)

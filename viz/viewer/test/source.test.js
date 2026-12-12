@@ -58,14 +58,35 @@ test('explicit close discards the tentative scene even if the session is retaine
   ws.on('connection', client => client.send(retry.subarray(0, 716 + 152)))
   const session = await new Promise((resolve, reject) => {
     const feed = connect('ws://127.0.0.1:' + ws.address().port, {
-      provisional: true,
-      changed() {
-        if (feed.store.length) resolve(feed)
+      changed(record) {
+        if (record.type === 'round') resolve(feed)
       },
       error: reject,
     })
   })
-  assert.equal(session.store.current.round, 0n)
+  const visible = session.store.current
   session.close()
+  assert.equal(visible?.round, 0n)
   assert.equal(session.store.current, null)
+})
+
+test('file and HTTP replay publish only the confirmed trace, even with live preferences', async t => {
+  const server = await serve()
+  t.after(() => server.close())
+  const retry = readFileSync(new URL('../../golden/retry.bin', import.meta.url))
+  for (const source of [new Blob([retry]), 'http://127.0.0.1:' + server.address().port + '/golden/retry.bin']) {
+    const published = []
+    await new Promise((resolve, reject) => {
+      const session = connect(source, {
+        provisional: true,
+        changed(record) {
+          const { current } = session.store
+          if (current) published.push([record.type, current.attempt, current.round])
+        },
+        done: resolve,
+        error: reject,
+      })
+    })
+    assert.deepEqual(published, [['end', 1, 0n]])
+  }
 })

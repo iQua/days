@@ -1,9 +1,14 @@
+import { addRound, checkEnd, initial, snapshot } from './prefix.js'
+import { check } from './wire.js'
+
 // A GAP is one selectable unknown range, never a run of fabricated samples.
 // Keep a ring per attempt so a slow display cannot grow history without bound.
 export class Store {
-  constructor({ live = false, provisional = false, capacity = 16384 } = {}) {
+  #prefix
+
+  constructor({ live = false, provisional = live, capacity = 16384 } = {}) {
     this.live = live
-    this.provisional = provisional
+    this.provisional = live && provisional
     this.capacity = capacity
     this.invalidated = null
     this.reset()
@@ -11,7 +16,9 @@ export class Store {
 
   reset(dict = null) {
     this.dictionary = dict
-    this.pending = !!dict?.flags
+    this.#prefix = dict ? initial(dict) : null
+    // No live attempt is confirmed before END, even on a retry-free feed.
+    this.pending = !!dict && (this.live || !!dict.flags)
     this.snapshot = this.end = this.latest = null
     this.missing = 0n
     this.lastGap = null
@@ -57,22 +64,34 @@ export class Store {
   }
 
   abort() {
-    if (this.pending || this.dictionary?.flags) this.reset()
+    if (this.live || this.dictionary?.flags) this.reset()
     this.end = null
   }
 
   accept(r) {
+    const d = this.dictionary
+    if (r.type === 'dict') {
+      check(!d, 'BadAttempt')
+      const prev = this.invalidated
+      if (prev) check(r.run_id === prev.run_id && r.attempt > prev.attempt, 'BadRetry')
+      return this.reset(r)
+    }
+    check(d && !this.end && r.attempt === d.attempt && r.run_id === d.run_id, 'BadAttempt')
+    check(r.flags === (r.type === 'end' ? 0 : d.flags), 'BadFlags')
+    const gap = this.lastGap?.first === this.#prefix.resume ? this.lastGap : null
+    check(!gap || r.type === 'snapshot', 'MissingSnapshot')
     switch (r.type) {
-      case 'dict':
-        return this.reset(r)
       case 'invalidate':
+        check(d.flags === 1, 'BadInvalidation')
         this.invalidated = r
         return this.reset()
       case 'snapshot':
+        this.#prefix = snapshot(d, this.#prefix, gap, r)
         this.snapshot = r
         this.latest = r.resume - 1n
         return
       case 'end':
+        checkEnd(this.#prefix, r)
         this.pending = false
         this.end = r
         return
@@ -81,6 +100,7 @@ export class Store {
         this.missing += r.next - r.first
         break
       case 'round':
+        addRound(this.#prefix, r)
         this.latest = r.round
         break
     }

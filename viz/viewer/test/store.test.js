@@ -8,10 +8,12 @@ const fixture = name =>
     typeof value === 'string' && /^(\d+|0x[\da-f]+)$/.test(value) ? BigInt(value) : value,
   )
 
-test('committed producer advances independently of playback and a frontier break is exact', () => {
+test('committed file advances independently of playback and a frontier break is exact', () => {
   const [dict, a, b, c] = fixture('pulse')
-  const s = new Store({ live: true })
-  for (const r of [dict, a, b]) s.accept(r)
+  const s = new Store()
+  s.accept(dict)
+  s.follow()
+  for (const r of [a, b]) s.accept(r)
   assert.equal(s.current, b)
   assert.equal(s.breakBefore, 886n)
   s.seek(0)
@@ -76,7 +78,7 @@ for (const provisional of [false, true]) {
 }
 
 test('unfinished tentative stream loses gauges, holes and cursor on disconnect', () => {
-  const s = new Store({ provisional: true })
+  const s = new Store({ live: true })
   for (const r of fixture('recovery').slice(0, -1)) s.accept({ ...r, flags: 1 })
   s.abort()
   assert.equal(s.dict, null)
@@ -114,4 +116,76 @@ test('local groups use separate maxima, OR and independent command sums', () => 
     [3, 5],
   ])
   assert.equal(projection(retry, false), retry.groups)
+})
+
+test('live follows each tentative attempt by default, and only END confirms a winner', () => {
+  const s = new Store({ live: true })
+  const [d, first, invalidate, next, a, b, end] = fixture('retry')
+  for (const r of [d, first]) s.accept(r)
+  assert.equal(s.current, first)
+  assert.equal(s.committed, null)
+  s.seek(0)
+  s.accept(invalidate)
+  assert.equal(s.length, 0)
+  assert.equal(s.current, null)
+  assert.equal(s.latest, null)
+  assert.equal(s.snapshot, null)
+  for (const r of [next, a, b]) s.accept(r)
+  assert.equal(s.current, b)
+  assert.equal(s.committed, null)
+  s.accept(end)
+  assert.equal(s.committed, 1n)
+  assert.equal(s.end, end)
+  assert.equal(s.at(0), a)
+})
+
+test('replay hides raw tentative attempts through retry even with an explicit live preference', () => {
+  for (const provisional of [undefined, true]) {
+    const s = new Store({ provisional })
+    const records = fixture('retry')
+    for (const r of records.slice(0, -1)) {
+      s.accept(r)
+      assert.equal(s.current, null)
+      assert.equal(s.dict, null)
+      assert.equal(s.length, 0)
+      assert.equal(s.committed, null)
+    }
+    s.accept(records.at(-1))
+    assert.equal(s.current, records[4])
+    assert.equal(s.end.events_total, 24n)
+  }
+})
+
+test('a discarded attempt cannot send updates or confirm its replacement', () => {
+  const s = new Store({ live: true })
+  const [d, first, invalidate, next, a, b, end] = fixture('retry')
+  for (const r of [d, first, invalidate]) s.accept(r)
+  assert.throws(() => s.accept(d), { code: 'BadRetry' })
+  assert.throws(() => s.accept({ ...next, run_id: 42n }), { code: 'BadRetry' })
+  const stale = { ...end, attempt: d.attempt }
+  assert.throws(() => s.accept(stale), { code: 'BadAttempt' })
+  for (const r of [next, a, b]) s.accept(r)
+  assert.throws(() => s.accept(first), { code: 'BadAttempt' })
+  assert.throws(() => s.accept(stale), { code: 'BadAttempt' })
+  assert.throws(() => s.accept({ ...end, flags: 1 }), { code: 'BadFlags' })
+  assert.throws(() => s.accept({ ...end, events_total: 0n }), { code: 'BadEnd' })
+  assert.throws(() => s.accept({ ...end, digest: 0n }), { code: 'BadDigest' })
+  assert.equal(s.end, null)
+  assert.equal(s.committed, null)
+  s.accept(end)
+  assert.throws(() => s.accept(next), { code: 'BadAttempt' })
+  assert.equal(s.end, end)
+})
+
+test('a live socket needs END even when the bytes carry an unflagged winner', () => {
+  const s = new Store({ live: true })
+  const [d, first, ...rest] = fixture('pulse')
+  s.accept(d)
+  s.accept(first)
+  assert.equal(s.current, first)
+  assert.equal(s.pending, true)
+  assert.equal(s.committed, null)
+  for (const r of rest) s.accept(r)
+  assert.equal(s.pending, false)
+  assert.equal(s.committed, 4n)
 })

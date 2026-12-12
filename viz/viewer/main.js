@@ -41,9 +41,8 @@ function layout(d) {
     .map(([name, n]) => fmt(n) + ' ' + (n === 1 ? name : plurals[name]))
     .join(' · ')
   $('metadata').textContent = d
-    ? `${backends[d.backend]} · Attempt ${d.attempt} · ${fmt(d.n_links)} directions`
+    ? `${backends[d.backend]} · Run ${d.run_id} · Attempt ${d.attempt} · ${fmt(d.n_links)} directions`
     : ''
-  $('metadata').title = d ? 'Run ' + d.run_id : ''
   $('title').textContent = grouped ? 'Group peaks' : 'Directed links'
   $('owner').textContent = grouped ? 'Group' : 'Link'
   $('metric').textContent = grouped ? 'Peak busy' : 'Busy'
@@ -187,16 +186,17 @@ function history() {
 
 function status() {
   const { pending, visible, invalidated, lastGap, evicted, end, live, following } = store
-  text($('mode'), !live ? 'Recorded replay' : !end && following && pending && visible ? 'Live' : 'Buffered')
+  const replay = invalidated || dict?.flags ? 'Protocol trace' : 'Recorded replay'
+  const streaming = following && !end && visible && !failed && dict?.flags !== 0
+  text($('mode'), !live ? replay : streaming ? 'Live' : 'Buffered')
   let state = dict ? 'Committed' : 'Waiting'
   if (pending) state = visible ? 'Tentative' : 'Awaiting commitment'
-  if (end) state = 'Complete'
+  if (end) state = live ? 'Confirmed' : 'Complete'
   if (failed) state = 'Incomplete'
   text($('status'), state)
   $('status').classList.toggle('pending', pending || failed)
-  text($('committed'), fmt(store.committed))
-  $('producer').hidden = !(pending && visible)
-  if (pending && visible) text($('producer'), 'Tentative head ' + fmt(store.latest))
+  text($('headLabel'), end ? 'Final round' : pending && visible ? 'Tentative head' : 'Latest round')
+  text($('head'), fmt(visible ? store.latest : null))
   const notes = []
   if (invalidated) {
     const reason = ['', 'capacity restart', 'execution or readback failure', 'recording failure'][
@@ -262,7 +262,7 @@ function draw(now) {
   text($('marks'), sum('marks'))
   text($('commands'), sum('xoff') + ' / ' + sum('xon'))
   let message = 'Waiting for a visible round'
-  if (failed) message = 'Incomplete recording'
+  if (failed) message = store.live ? 'Incomplete stream' : 'Incomplete recording'
   if (store.end) message = 'No rounds'
   if (gap) message = 'Unknown history · ' + range(current)
   text($('empty'), r ? '' : message)
@@ -292,7 +292,7 @@ function draw(now) {
   lastFrame = tag
 }
 
-function load(source, provisional = false, initial = 0) {
+function load(source, provisional, initial = 0) {
   session?.close()
   $('endpoint').hidden = true
   playing = failed = false
@@ -388,7 +388,7 @@ try {
   const params = new URLSearchParams(location.search)
   if (params.has('source')) {
     $('example').value = 'custom'
-    load(params.get('source'), params.get('provisional') === '1')
+    load(params.get('source'), params.get('provisional') !== '0')
   } else load('/golden/pulse.bin', false, 3)
 } catch (error) {
   $('error').hidden = false
