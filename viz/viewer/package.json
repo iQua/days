@@ -10,7 +10,11 @@
     "bench": "node test/bench.js"
   },
   "dependencies": {
-    "three": "0.186.0"
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "three": "0.186.0",
+    "topojson-client": "3.1.0",
+    "troika-three-text": "0.54.0",
+    "world-atlas": "2.0.2"
   },
   "devDependencies": {
     "playwright-core": "1.66.0",

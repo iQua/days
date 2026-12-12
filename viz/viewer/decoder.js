@@ -200,6 +200,11 @@ export class Decoder {
         )
       }
       dictionary(r)
+      // Layout cache identity covers placement and excludes transport headers.
+      // Keep this local metadata out of the decoded wire fields.
+      Object.defineProperty(r, 'payloadDigest', {
+        value: feed(0xcbf29ce484222325n, this.buffer, headerSize, r.length - headerSize),
+      })
       // Retain only scalar identity and clock fields across an invalidation.
       const { attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead } = r
       this.identity = { attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead }

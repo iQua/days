@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Decoder, ResourceError, WireError, seed } from '../decoder.js'
+import { encodePlacement } from './generate.js'
 
 const fixtures = {
   single: [2120, 0xb0c579c564e18679n, 0x00643e47f6f11c85n],
   pulse: [2144, 0x4636da3017512429n, 0x623272bdb5dd355fn],
   recovery: [1932, 0x4636da3017512429n, 0x623272bdb5dd355fn],
   retry: [2020, 0xcbbc858c6f8bf0ban, 0x4419c97674d54aa0n],
+  geo: [2510, 0xb3f9b2df55dd65c3n, 0xed4cfaa6dab342e0n],
   sentinel: [372, 0x45e9c231b683d40en, 0x003598b9853e8526n],
 }
 const file = name => readFileSync(new URL('../../golden/' + name, import.meta.url))
 const expected = name =>
   JSON.parse(file(name + '.json'), (key, value) =>
-    typeof value === 'string' && !['type', 'magic'].includes(key) ? BigInt(value) : value,
+    typeof value === 'string' && !['type', 'magic', 'name'].includes(key) ? BigInt(value) : value,
   )
 
 function read(chunks, method = 'push') {
@@ -296,4 +299,118 @@ test('anchor and terminal counts round-trip above u64, without wrapping on resum
   events(parts[3], 56, total + 1n)
   events(parts[5], 40, total + 5n)
   assert.throws(() => read(parts), { code: 'BadDelta' })
+})
+
+// Replace only the optional placement inside DICT. Keep the rest of the
+// stream intact to catch attempts to read past that record's boundary.
+function withPlacement(block) {
+  const bytes = file('geo.bin')
+  const result = Buffer.concat([bytes.subarray(0, 1208), block, bytes.subarray(1342)])
+  result.writeUInt32LE(1208 + block.length, 8)
+  return result
+}
+
+test('geo with and without placement identifies the same simulation and rounds', () => {
+  const bytes = file('geo.bin')
+  assert.equal(
+    createHash('sha256').update(bytes).digest('hex'),
+    '1a655cc40805e67f7701e94bb2ad1e97f43e474b28ae3c9a1f54b0531b653866',
+  )
+  const [dict, ...records] = read([bytes])
+  const { placement, ...original } = dict
+  const stripped = read([withPlacement(Buffer.alloc(0))])
+  assert.deepEqual(stripped, [{ ...original, length: 1208 }, ...records])
+  assert.equal(typeof dict.payloadDigest, 'bigint')
+  assert.notEqual(dict.payloadDigest, stripped[0].payloadDigest)
+  assert.equal(placement.nodes[0].name, 'Kōwhai')
+  assert.deepEqual(encodePlacement(placement), bytes.subarray(1208, 1342))
+  assert.deepEqual(withPlacement(encodePlacement(placement)), bytes)
+  for (const edit of [b => b.write('X', 1211), b => b.writeDoubleLE(-22.5, 1226)]) {
+    const changed = Buffer.from(bytes)
+    edit(changed)
+    const [updated, ...rest] = read([changed])
+    assert.notDeepEqual(updated.placement, placement)
+    assert.notEqual(updated.payloadDigest, dict.payloadDigest)
+    assert.equal(updated.image_fnv, dict.image_fnv)
+    assert.equal(seed(updated), seed(dict))
+    assert.deepEqual(rest, records)
+  }
+})
+
+test('placement rejects malformed versions, systems, names and partial or duplicate blocks', () => {
+  rejects('geo', [
+    [0, 1208, 0],
+    [0, 1208, 2],
+    [0, 1209, 3],
+    [0, 1209, 0],
+    [0, 1209, 2],
+    [0, 1210, 0],
+    [0, 1210, 255],
+    [0, 1212, 255],
+    [0, 1211, 0],
+  ])
+  const hosts = expected('geo')[0].placement.nodes
+  hosts[1].name = hosts[0].name
+  assert.throws(() => read([withPlacement(encodePlacement({ system: 1, nodes: hosts }))]), { code: 'BadName' })
+  const dup = file('geo.bin')
+  dup.write('Motu', 1322)
+  assert.throws(() => read([dup]), WireError)
+  const block = file('geo.bin').subarray(1208, 1342)
+  for (let i = 1; i < block.length; i++) {
+    assert.throws(() => read([withPlacement(block.subarray(0, i))]), WireError)
+  }
+  for (const extra of [Buffer.of(0), block]) {
+    assert.throws(() => read([withPlacement(Buffer.concat([block, extra]))]), WireError)
+  }
+})
+
+const nonfinite = [NaN, -Infinity, Infinity]
+test('geo coordinates have inclusive bounds and preserve signed zero', () => {
+  for (const [offset, key, bound] of [
+    [1218, 'lat', 90],
+    [1226, 'lon', 180],
+  ]) {
+    for (const n of [-bound, bound, -0, 0]) {
+      const bytes = file('geo.bin')
+      bytes.writeDoubleLE(n, offset)
+      assert.equal(read([bytes])[0].placement.nodes[0][key], n)
+    }
+    const outside = bound + Number.EPSILON * bound
+    for (const n of [-outside, outside, ...nonfinite]) {
+      const bytes = file('geo.bin')
+      bytes.writeDoubleLE(n, offset)
+      assert.throws(() => read([bytes]), WireError)
+    }
+  }
+})
+
+test('placement preserves exact UTF-8 names, names-only records and extreme finite xyz', () => {
+  const names = ['\uFEFFBOM', 'Z'.repeat(255), 'É', 'E\u0301', 'é', 'e\u0301']
+  const nodes = names.map(name => ({ name }))
+  const block = encodePlacement({ system: 0, nodes })
+  const [namesOnly] = read([withPlacement(block)])
+  assert.deepEqual(namesOnly.placement, { version: 1, system: 0, nodes })
+  assert.throws(() => encodePlacement({ system: 0, nodes: [{ name: 'É'.repeat(128) }] }), RangeError)
+  const xyz = nodes.map(({ name }) => ({
+    name,
+    x: Number.MAX_VALUE,
+    y: -Number.MAX_VALUE,
+    z: Number.MIN_VALUE,
+  }))
+  const encoded = encodePlacement({ system: 2, nodes: xyz })
+  const [cartesian] = read([withPlacement(encoded)])
+  assert.deepEqual(cartesian.placement, { version: 1, system: 2, nodes: xyz })
+  for (let axis = 0; axis < 3; axis++) {
+    for (const n of nonfinite) {
+      const bad = Buffer.from(encoded)
+      bad.writeDoubleLE(n, 3 + Buffer.byteLength(names[0]) + 8 * axis)
+      assert.throws(() => read([withPlacement(bad)]), WireError)
+    }
+  }
+  const [dict, ...rest] = split('retry')
+  const placed = Buffer.concat([dict, encodePlacement({ system: 0, nodes: nodes.slice(0, 4) })])
+  placed.writeUInt32LE(placed.length, 8)
+  const [first, , , replacement] = read([placed, ...rest])
+  assert.ok(first.placement)
+  assert.ok(!('placement' in replacement))
 })

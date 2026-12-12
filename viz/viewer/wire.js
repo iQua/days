@@ -36,7 +36,16 @@ const payload = {
 const hardware = layout({ id: 8, kind: 1, tier: 1, has_server: 1, pad: 5, server: 8 })
 const lp = layout({ id: 8, hw: 4, partition: 4 })
 const link = layout({ id: 8, sender: 4, to: 4, rate: 8, propagation: 8, limit: 8, limit_unit: 1, pad: 7 })
-const route = layout({ flow: 8, source: 4, target: 4, priority: 1, feedback_priority: 1, pad: 2, nf: 4, nr: 4 })
+const route = layout({
+  flow: 8,
+  source: 4,
+  target: 4,
+  priority: 1,
+  feedback_priority: 1,
+  pad: 2,
+  nf: 4,
+  nr: 4,
+})
 const stage = layout({
   flow: 8,
   op: 8,
@@ -81,8 +90,8 @@ export function check(valid, code) {
 }
 
 class Reader {
-  constructor(bytes, start = 0) {
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  constructor(bytes, start = 0, length = bytes.length) {
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, length)
     this.pos = start
   }
 
@@ -134,7 +143,7 @@ export function readHeader(bytes, rows, k) {
 
 // All count products fit exactly in Number (u32 counts and widths ≤ 80).
 // Reserve every fixed table, group member and route header before allocating.
-// Only the two ordered route paths have variable unreserved lengths.
+// The remaining bytes hold the ordered route paths and optional placement.
 function tables(r, d) {
   const directions = d.mode === 1 ? d.n_links : 0
   const fixed =
@@ -145,11 +154,10 @@ function tables(r, d) {
     d.n_routes * route.size +
     d.n_stages * stage.size
   let remaining = d.length - r.pos - fixed
-  check(remaining >= 0 && remaining % 4 === 0 && (d.n_routes > 0 || remaining === 0), 'BadCounts')
+  check(remaining >= 0, 'BadCounts')
   if (d.n_hw + d.n_lp + d.n_links + d.n_groups + d.n_routes + d.n_stages > 262144) {
     throw new ResourceError('262144 dictionary entries')
   }
-  if (remaining / 4 > 1048576) throw new ResourceError('1048576 route hops')
   d.hardware = r.table(hardware, d.n_hw)
   d.lps = r.table(lp, d.n_lp)
   d.links = r.table(link, d.n_links)
@@ -161,19 +169,63 @@ function tables(r, d) {
     return Array.from({ length }, () => r.u32())
   })
   check(members === 0, 'BadCoverage')
+  let hops = 0
   d.routes = Array.from({ length: d.n_routes }, () => {
     const path = r.read(route)
     remaining -= (path.nf + path.nr) * 4
     check(remaining >= 0, 'BadPathSize')
+    hops += path.nf + path.nr
+    if (hops > 1048576) throw new ResourceError('1048576 route hops')
     path.forward = Array.from({ length: path.nf }, () => r.u32())
     path.reverse = Array.from({ length: path.nr }, () => r.u32())
     return path
   })
   d.stages = r.table(stage, d.n_stages)
+  if (r.pos < d.length) d.placement = placement(r, d)
+}
+
+const axes = [[], ['lat', 'lon'], ['x', 'y', 'z']]
+// Ignore BOM processing so that an initial U+FEFF survives in a label.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+function placement(r, d) {
+  const view = r.view
+  check(d.length - r.pos >= 2, 'ShortPlacement')
+  const version = view.getUint8(r.pos++)
+  const system = view.getUint8(r.pos++)
+  check(version === 1 && system < axes.length, 'BadPlacement')
+  const coords = axes[system]
+  const width = 8 * coords.length
+  check(d.length - r.pos >= d.n_hw * (2 + width), 'ShortPlacement')
+  const seen = new Set()
+  const nodes = d.hardware.map(({ kind }) => {
+    check(r.pos < d.length, 'ShortPlacement')
+    const length = view.getUint8(r.pos++)
+    check(length && r.pos + length + width <= d.length, 'BadNameLength')
+    let name
+    try {
+      name = utf8.decode(new Uint8Array(view.buffer, view.byteOffset + r.pos, length))
+    } catch {
+      throw new WireError('BadUTF8')
+    }
+    r.pos += length
+    const key = kind + ':' + name
+    check(!name.includes('\0') && !seen.has(key), 'BadName')
+    seen.add(key)
+    const node = { name }
+    for (const axis of coords) {
+      node[axis] = view.getFloat64(r.pos, true)
+      check(Number.isFinite(node[axis]), 'BadCoordinate')
+      r.pos += 8
+    }
+    if (system === 1) check(Math.abs(node.lat) <= 90 && Math.abs(node.lon) <= 180, 'BadGeo')
+    return node
+  })
+  return { version, system, nodes }
 }
 
 export function readRecord(bytes, h, rows, k) {
-  const r = new Reader(bytes, header.size)
+  const r = new Reader(bytes, header.size, h.length)
   const record = { ...h, ...r.read(payload[h.type]) }
   if (h.type === 'dict') tables(r, record)
   if (h.type === 'round') {
