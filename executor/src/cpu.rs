@@ -4097,13 +4097,14 @@ fn place_static_ownership<'image>(
     }
     let mut remote_tcp_ready = Vec::new();
     if foreign_owner {
+        let mut ready_token = crate::scalar::tcp_ready_tokens(image);
         for event in &image.initial_events {
             if event.kind != crate::EventKind::TxReady
                 || owner_workers[event.target.0 as usize] != workers
             {
                 continue;
             }
-            if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+            if let Some(token) = ready_token(event.payload) {
                 let source = image.flows[token.flow.0 as usize].source.0 as usize;
                 let worker = owner_workers[source];
                 if worker != workers {
@@ -4335,8 +4336,9 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         )?;
     }
     pending_events.sort_unstable_by_key(|event| event.key);
+    let mut ready_token = crate::scalar::tcp_ready_tokens(image);
     for id in ready_tokens {
-        if let Some(token) = crate::scalar::tcp_ready_token(image, id) {
+        if let Some(token) = ready_token(id) {
             tcp_segment_ledger.insert(id, token);
         }
     }

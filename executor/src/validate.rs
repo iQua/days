@@ -9089,6 +9089,15 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
         .filter(|flow| flow.id == id)
 }
 
+pub(crate) fn tcp_highest_ack(image: &SimulationImage, id: crate::FlowId) -> Option<u64> {
+    let source = node(image, flow(image, id)?.source)?;
+    let host = image.host_states.get(source.state_slot as usize)?;
+    match ascending_generator(host, id)?.kind {
+        FlowGeneratorKind::Tcp(tcp) => Some(tcp.highest_ack),
+        _ => None,
+    }
+}
+
 pub(crate) fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
     image
         .initial_packets

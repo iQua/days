@@ -7487,14 +7487,38 @@ fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -
     }
 }
 
-/// A pending wakeup needs the entire original token, even across a
-/// partial ACK and replacement. Only a separate wire copy can supply CE.
-pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
-    let packet = crate::validate::packet(image, id)?;
-    matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
-        ecn_marked: false,
-        ..*packet
-    })
+/// Keep the original wakeup token across ACKs and replacement. Only a
+/// separate wire copy can supply CE. Reconstruct the import ledger at most
+/// once, and only for a pending token straddling the initial ACK.
+pub(crate) fn tcp_ready_tokens(
+    image: &SimulationImage,
+) -> impl FnMut(PayloadId) -> Option<PacketDescriptor> + '_ {
+    let mut ledger = None;
+    move |id| {
+        let mut token = *crate::validate::packet(image, id)?;
+        let PacketKind::TcpData(header) = token.kind else {
+            return None;
+        };
+        token.ecn_marked = false;
+        let ack = crate::validate::tcp_highest_ack(image, token.flow)?;
+        let prefix = ack.saturating_sub(header.sequence);
+        if prefix > 0 && prefix < token.size_bytes {
+            // Import clips only the last segment starting below ACK. If it
+            // superseded this token, saving its suffix at ACK would expose
+            // the older token as a competing segment on the next import.
+            // Keep just the acknowledged bytes of that obsolete copy.
+            let segments = ledger.get_or_insert_with(|| crate::tcp_ledger::seed_image(image));
+            let suffix = segments
+                .as_ref()
+                .ok()?
+                .get(&token.flow)
+                .and_then(|flow| flow.get(&ack));
+            if suffix.is_none_or(|p| p.size_bytes != token.size_bytes - prefix) {
+                token.size_bytes = prefix;
+            }
+        }
+        Some(token)
+    }
 }
 
 fn resumable_packets(
@@ -7508,10 +7532,11 @@ fn resumable_packets(
         .into_iter()
         .map(|packet| (packet.descriptor.id, packet.descriptor))
         .collect::<BTreeMap<_, _>>();
+    let mut ready_token = tcp_ready_tokens(image);
     for token in pending
         .iter()
         .filter(|event| event.kind == EventKind::TxReady)
-        .filter_map(|event| tcp_ready_token(image, event.payload))
+        .filter_map(|event| ready_token(event.payload))
     {
         descriptors.entry(token.id).or_insert(token);
     }

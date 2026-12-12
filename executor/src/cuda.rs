@@ -2885,6 +2885,7 @@ impl CudaPlan {
             .unwrap_or(1_u128 << 64)
             .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
+        let mut ready_token = crate::scalar::tcp_ready_tokens(image);
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
@@ -2892,7 +2893,7 @@ impl CudaPlan {
             // An imported ready cannot be cancelled. Retain its unmarked
             // descriptor on the source through exactly the cuts it survives.
             if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
-                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+                if let Some(token) = ready_token(event.payload) {
                     if plan_owns(
                         ownership,
                         image.flows[token.flow.0 as usize].source.0 as usize,
