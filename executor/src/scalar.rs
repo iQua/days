@@ -8578,12 +8578,12 @@ mod tests {
     #[test]
     fn transition_state_keeps_main_size() {
         const MAIN_TRANSITION_STATE_BYTES: usize = 512;
+        // The probes are zero-sized in production. Include their trailing padding
+        // when instrumentation is enabled, leaving the production budget unchanged.
+        let probes =
+            std::mem::size_of::<StageScanProbe>() + std::mem::size_of::<super::PfcServiceProbe>();
         let bound = MAIN_TRANSITION_STATE_BYTES
-            + std::mem::size_of::<StageScanProbe>()
-            + std::mem::size_of::<super::PfcServiceProbe>();
-        // The two test probes add 40 bytes before the enclosing state's tail padding.
-        #[cfg(feature = "planner-test-hooks")]
-        let bound = bound.next_multiple_of(std::mem::align_of::<TransitionState<'static>>());
+            + probes.next_multiple_of(std::mem::align_of::<TransitionState<'static>>());
         let size = std::mem::size_of::<TransitionState<'static>>();
         assert!(
             size <= bound,
