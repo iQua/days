@@ -1,5 +1,7 @@
 #![cfg(all(feature = "metal", target_vendor = "apple"))]
 
+#[path = "support/l7_admission.rs"]
+mod admission;
 #[path = "support/continuation.rs"]
 mod continuation;
 
@@ -236,6 +238,48 @@ fn feedback_image() -> SimulationImage {
             .expect("feedback delay must fit"),
     );
     image
+}
+
+#[test]
+fn review_closure_reverse() {
+    let image = feedback_image();
+    let before = admission::checkpoint(image.clone(), 1);
+    assert_eq!(before.initial_packets.len(), 1);
+    let mut overclaim = before.clone();
+    overclaim.channels[1].min_delay_ns += 1;
+    admission::reject(&overclaim, "exceeding derived bound");
+
+    let resumed = admission::resume(&before, Some(2));
+    let direct = admission::resume(&image, Some(2));
+    assert!(resumed.resident_packets.is_empty());
+    assert!(resumed.pending_events.is_empty());
+    assert_eq!(resumed.host_states, direct.host_states);
+    assert_eq!(resumed.switch_states, direct.switch_states);
+    assert_eq!(resumed.resident_packets, direct.resident_packets);
+    assert_eq!(resumed.pending_events, direct.pending_events);
+
+    let mut wrong_target = admission::checkpoint(before, 2);
+    wrong_target.channels[1].target = GENERATOR_SINK;
+    admission::reject(&wrong_target, "no possible route-selected packet emission");
+}
+
+#[test]
+fn p21_l7b_future_payload() {
+    let mut image = generator_image(GeneratorTermination::Bytes(6));
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 10,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: GENERATOR_SOURCE,
+            origin_seq: 1,
+        },
+        target: GENERATOR_SOURCE,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PayloadId(2),
+    });
+    image.host_states[0].next_origin_seq = 2;
+    let before = admission::checkpoint(image, 0);
+    admission::resume(&before, Some(1));
 }
 
 fn converging_generators_image() -> SimulationImage {
@@ -2305,13 +2349,27 @@ fn p21_a2_gpu_ignored_pacing_timer_preserves_its_resident_packet() {
     let event = &mut image.initial_events[0];
     event.kind = EventKind::PacingTimer;
     event.key.phase = event_phase(event.kind);
-    validate(&image, Backend::Metal).unwrap();
+    admission::reject(&image, "PacingTimer has no matching generator");
 
-    // A timer with no generator is a no-op. Its data packet remains in the snapshot.
-    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
-    assert_eq!(scalar.resident_packets, image.initial_packets);
-    assert!(scalar.pending_events.is_empty());
-    let metal = run_metal(&image, None, MetalConfig::default()).unwrap();
-    assert_eq!(metal.result.resident_packets, scalar.resident_packets);
-    assert_eq!(metal.result, scalar);
+    // A real insufficient-credit tick rearms the same packet with an owner.
+    let mut fresh = generator_image(GeneratorTermination::Bytes(2));
+    let generator = &mut fresh.host_states[0].generators[0];
+    generator.kind = FlowGeneratorKind::Rate(days_executor::RateGenerator {
+        first_pacing_time_ns: 0,
+        pacing_interval_ns: 1,
+        packet_size_bytes: 2,
+        total_bytes: 2,
+        rate_numerator_bits_per_second: 8_000_000_000,
+        rate_denominator: 1,
+        credit_quanta: 0,
+    });
+    generator.next_emission.status = GeneratorStatus::Blocked;
+    fresh.initial_events[0].kind = EventKind::PacingTimer;
+    fresh.initial_events[0].key.phase = event_phase(EventKind::PacingTimer);
+    let prefix = admission::checkpoint(fresh, 1);
+    assert_eq!(prefix.initial_events[0].kind, EventKind::PacingTimer);
+    assert_eq!(prefix.initial_packets, image.initial_packets);
+    let drained = admission::resume(&prefix, None);
+    assert_eq!(drained.summary.received_packets, 1);
+    assert!(drained.pending_events.is_empty());
 }

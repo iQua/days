@@ -1,5 +1,7 @@
 #![cfg(all(feature = "metal", target_vendor = "apple"))]
 
+#[path = "support/l7_admission.rs"]
+mod admission;
 #[path = "support/continuation.rs"]
 mod continuation;
 
@@ -113,14 +115,20 @@ fn marked_data_does_not_turn_a_roce_receiver_into_a_dcqcn_notification_point() {
     completion.payload = feedback.id;
     image.initial_events.push(completion);
 
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Metal).unwrap();
-    let scalar = run_scalar(&image, None).unwrap();
-    assert_eq!(scalar.host_states[1].received_packets, 1);
-    assert_eq!(scalar.host_states[1].sourced_packets, 1);
-    let metal = run_metal(&image, None, MetalConfig::default()).unwrap();
-    assert_eq!(metal.result.resident_packets, scalar.resident_packets);
-    assert_eq!(metal.result, scalar);
+    admission::reject(&image, "generic Data on a RoCE flow");
+
+    let mut fresh = roce_image(1000, 0);
+    fresh.stop_time_ns = 2000;
+    let prefix = admission::checkpoint(fresh, 1001);
+    assert!(
+        prefix
+            .initial_packets
+            .iter()
+            .any(|p| matches!(p.kind, PacketKind::RoceData(_)))
+    );
+    let drained = admission::resume(&prefix, None);
+    assert_eq!(drained.host_states[1].received_packets, 1);
+    assert_eq!(drained.host_states[1].sourced_packets, 1);
 }
 
 #[test]

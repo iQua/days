@@ -1909,11 +1909,22 @@ impl MetalPlan {
         let mut initial_fel_counts = vec![0_usize; node_count];
         let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
         let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
+        let run_end = exclusive_horizon_ns
+            .map(u128::from)
+            .unwrap_or(1_u128 << 64)
+            .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
+            // An imported ready cannot be cancelled. Retain its unmarked
+            // descriptor on the source through exactly the cuts it survives.
+            if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
+                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+                    orphan_packets.push(token);
+                }
+            }
             earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
         let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
@@ -2553,7 +2564,7 @@ impl MetalPlan {
             tcp_capacity_floors,
         )?;
         publish_live_timer_slots(
-            &fel_meta,
+            &mut fel_meta,
             &fel_records,
             node_count,
             tcp_state.layout.ledger_meta_offset,
@@ -2582,10 +2593,6 @@ impl MetalPlan {
         let dispatch_capacity = round_capacity.saturating_add(
             execution_event_bound.div_ceil(config.max_transitions_per_lp_per_round),
         );
-        let run_end = exclusive_horizon_ns
-            .map(u128::from)
-            .unwrap_or(1_u128 << 64)
-            .min(u128::from(image.stop_time_ns) + 1);
         let mut control = vec![0_u64; CONTROL_STORAGE_WORDS];
         control[CONTROL_RUN_END_LO] = run_end as u64;
         control[CONTROL_RUN_END_HI] = (run_end >> 64) as u64;
@@ -3858,11 +3865,11 @@ fn record_less(left: &[u64], right: &[u64]) -> bool {
 ///
 /// The kernel removes a superseded timer through this slot, so the import must apply the same
 /// ownership rule the runtime does: a flow owns the canonically first heap record carrying its
-/// armed identity. Later duplicates and records the heap build could not attribute to an armed
-/// timer are legacy residue, which keeps the lazy pop recognition as its only consumer. The stored
-/// value is `slot + 1` so that zero means "this flow owns no heap record".
+/// armed identity. The stored value is `slot + 1` so that zero means "this flow owns no heap
+/// record". Unowned records and later duplicates are legacy residue. Use the linear heap's
+/// unused ring-head word (+2) to bound the deadlines that can collide with a future arm.
 fn publish_live_timer_slots(
-    fel_meta: &[u64],
+    fel_meta: &mut [u64],
     fel_records: &[u64],
     node_count: usize,
     ledger_meta_offset: usize,
@@ -3881,6 +3888,7 @@ fn publish_live_timer_slots(
             }
             let flow = fel_records[record + 8];
             if flow == NONE {
+                fel_meta[base + 2] = fel_meta[base + 2].max(fel_records[record]);
                 continue;
             }
             let key = [
@@ -3889,12 +3897,14 @@ fn publish_live_timer_slots(
                 fel_records[record + 2],
                 fel_records[record + 3],
             ];
-            match owners.get(&flow) {
-                Some((owned, _)) if *owned <= key => {}
-                _ => {
-                    owners.insert(flow, (key, slot));
+            if let Some((owned, _)) = owners.get(&flow) {
+                // Both candidates match the same armed deadline.
+                fel_meta[base + 2] = fel_meta[base + 2].max(key[0]);
+                if *owned <= key {
+                    continue;
                 }
             }
+            owners.insert(flow, (key, slot));
         }
     }
     for (flow, (_, slot)) in owners {
@@ -4714,12 +4724,15 @@ impl MetalBuffers {
                     node: None,
                 })?,
         };
-        let mut resident = self
-            .orphan_packets
-            .iter()
-            .copied()
-            .map(|packet| (packet.id, packet))
-            .collect::<BTreeMap<_, _>>();
+        let mut resident = BTreeMap::new();
+        let mut ready = crate::scalar::TcpReadyTokens::default();
+        for &packet in &self.orphan_packets {
+            if matches!(packet.kind, PacketKind::TcpData(_)) {
+                ready.push(packet);
+            } else {
+                resident.insert(packet.id, packet);
+            }
+        }
         for node in &image.nodes {
             let lp = node.id.0 as usize;
             let base = lp * NODE_WORDS;
@@ -4936,7 +4949,11 @@ impl MetalBuffers {
                 let record = read_record(&fel_records, base + index);
                 let (event, packet) = decode_event(record)?;
                 if let Some(packet) = packet {
-                    resident.insert(packet.id, packet);
+                    if event.kind != EventKind::TxReady
+                        || !matches!(packet.kind, PacketKind::TcpData(_))
+                    {
+                        resident.insert(packet.id, packet);
+                    }
                 }
                 pending_events.push(event);
             }
@@ -5022,6 +5039,16 @@ impl MetalBuffers {
         }
         pending_events.sort_unstable_by_key(|event| event.key);
 
+        ready.set_heads(|flow| {
+            let row = flow.0 as usize;
+            (ledger_plan.count(row) != 0).then(|| {
+                let base = ledger_plan.destination(row) * TCP_LEDGER_RECORD_WORDS;
+                (ledger_records[base + 2], ledger_records[base + 1])
+            })
+        });
+        for token in ready.finish(image, &resident, |slot| host_states.get(slot)) {
+            resident.entry(token.id).or_insert(token);
+        }
         for flow in 0..flow_count {
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.

@@ -13,8 +13,8 @@ use crate::{
     ArrivalDisposition, DcqcnController, DropMarkPolicy, DrrSchedulerState, Event, EventKey,
     EventKind, ExecutionError, FlowGeneratorKind, FlowId, GeneratorFeedbackState, GeneratorStatus,
     GeneratorTermination, LinkId, NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind,
-    PayloadId, RunResult, SchedulerKind, SimulationImage, StageRole, WfqSchedulerState,
-    WrrSchedulerState,
+    PayloadId, RunResult, SchedulerKind, SimulationImage, StageRole, ValidationError,
+    WfqSchedulerState, WrrSchedulerState,
 };
 
 /// Which opt-in certificate planes to record during a Scalar capture run.
@@ -50,6 +50,8 @@ impl CaptureRequest {
 /// Failure while capturing or formatting a TailDrop or ECMP certificate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CertificateCaptureError {
+    /// The supplied image has an invalid node layout.
+    Validation(ValidationError),
     /// Underlying Scalar execution failed.
     Execution(ExecutionError),
     /// Resumed or checkpoint images are outside the from-zero capture contract.
@@ -63,6 +65,7 @@ pub enum CertificateCaptureError {
 impl fmt::Display for CertificateCaptureError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Validation(error) => write!(formatter, "invalid scalar capture image: {error}"),
             Self::Execution(error) => write!(formatter, "scalar capture execution error: {error}"),
             Self::ResumedImageUnsupported { reason } => {
                 write!(
@@ -83,6 +86,7 @@ impl fmt::Display for CertificateCaptureError {
 impl Error for CertificateCaptureError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Validation(error) => Some(error),
             Self::Execution(error) => Some(error),
             _ => None,
         }
@@ -224,9 +228,11 @@ pub struct ScalarCertificateCapture {
     pub total_departures: usize,
 }
 
-/// Verifies that `image` starts from zero with no checkpointed queues, counters, pauses,
+/// Checks node ownership and verifies `image` starts with no checkpointed queues, counters, pauses,
 /// progressed generators/stages/receivers/schedulers, or consumed/in-flight events.
 pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), CertificateCaptureError> {
+    crate::validate::validate_node_layout(image).map_err(CertificateCaptureError::Validation)?;
+
     let mut initial_seqs_by_node: BTreeMap<NodeId, Vec<u64>> = BTreeMap::new();
     for event in &image.initial_events {
         if !matches!(
@@ -1208,7 +1214,11 @@ pub fn taildrop_transitions_csv(
 
     let mut declared_switches = BTreeSet::new();
     for &(node, slot) in &switch_nodes {
-        let state = &image.switch_states[slot];
+        let state = image.switch_states.get(slot).ok_or_else(|| {
+            CertificateCaptureError::CaptureInvariant {
+                detail: format!("switch {node:?} has no image state at slot {slot}"),
+            }
+        })?;
         for (queue_slot, queue) in state.queues.iter().enumerate() {
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
             declared_switches.insert((node, slot));
@@ -1402,7 +1412,11 @@ pub fn taildrop_transitions_csv(
         .collect();
 
     for &(node, slot) in &declared_switches {
-        let state = &result.switch_states[slot];
+        let state = result.switch_states.get(slot).ok_or_else(|| {
+            CertificateCaptureError::CaptureInvariant {
+                detail: format!("switch {node:?} has no result state at slot {slot}"),
+            }
+        })?;
         for (queue_slot, queue) in state.queues.iter().enumerate() {
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
             let mut waiting_payloads: Vec<PayloadId> = queue.queue.iter().copied().collect();

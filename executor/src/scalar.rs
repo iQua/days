@@ -1595,6 +1595,32 @@ struct TcpSendPlan {
     timer: Option<TcpTimerState>,
 }
 
+/// Only packet placements seed TCP wire state. Scalar also accepts
+/// unvalidated inputs here, so walk the tables directly without indexing
+/// them by a potentially invalid node slot.
+fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
+    let arrivals = image
+        .initial_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::PacketArrival | EventKind::RemoteArrival
+            )
+        })
+        .map(|event| event.payload);
+    let hosts = image
+        .host_states
+        .iter()
+        .flat_map(|state| state.queue.iter().copied().chain(state.in_service));
+    let switches = image
+        .switch_states
+        .iter()
+        .flat_map(|state| &state.queues)
+        .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service));
+    arrivals.chain(hosts).chain(switches).collect()
+}
+
 impl<'image> TransitionState<'image> {
     pub(crate) fn new(
         image: &'image SimulationImage,
@@ -1603,7 +1629,7 @@ impl<'image> TransitionState<'image> {
         let mut packets = PacketStore::new();
         let tcp_sent_segments =
             crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+        let live_payloads = tcp_wire_payloads(image);
         for descriptor in image.initial_packets.iter().copied() {
             if matches!(descriptor.kind, PacketKind::TcpData(_))
                 && !live_payloads.contains(&descriptor.id)
@@ -1800,15 +1826,17 @@ impl<'image> TransitionState<'image> {
         sink.append(&mut self.superseded_timers);
     }
 
-    /// Returns whether `key` names an event supplied by the image rather than armed by this run.
-    ///
-    /// Only used by debug assertions guarding the retired lazy timer recognition.
+    /// An imported timeout can become the canonical owner on rearm. In that case
+    /// the later, newly emitted event inherits the import's residue status.
     #[cfg(debug_assertions)]
-    fn imported_event(&self, key: EventKey) -> bool {
-        self.image
-            .initial_events
-            .iter()
-            .any(|initial| initial.key == key)
+    fn imported_timeout(&self, event: Event) -> bool {
+        self.image.initial_events.iter().any(|initial| {
+            initial.kind == EventKind::RetransmissionTimeout
+                && initial.target == event.target
+                && initial.payload == event.payload
+                && initial.key.time_ns == event.key.time_ns
+                && initial.key <= event.key
+        })
     }
 
     pub(crate) fn install_packet(
@@ -1886,7 +1914,14 @@ impl<'image> TransitionState<'image> {
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
         debug_assert!(self.local_node.is_none());
-        let resident_packets = resumable_packets(self.packets, &self.tcp_sent_segments);
+        let host_states = self.hosts.into_states();
+        let resident_packets = resumable_packets(
+            self.image,
+            &host_states,
+            &pending_events,
+            self.packets,
+            &self.tcp_sent_segments,
+        );
         let observed_packets = self.observed_packets.into_values().collect();
         self.departures.sort_unstable_by_key(|(key, _)| *key);
         self.arrivals.sort_unstable_by_key(|(key, _)| *key);
@@ -1897,7 +1932,7 @@ impl<'image> TransitionState<'image> {
         self.mechanism_transitions
             .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
         RunResult {
-            host_states: self.hosts.into_states(),
+            host_states,
             switch_states: self.switch_states,
             summary: self.summary,
             resident_packets,
@@ -2467,7 +2502,11 @@ impl<'image> TransitionState<'image> {
             };
             let completion = CompletionSignal {
                 ack_number: 0,
-                origin_ns: event.key.time_ns - duration_ns,
+                origin_ns: event
+                    .key
+                    .time_ns
+                    .checked_sub(duration_ns)
+                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?,
                 delay_ns: duration_ns,
             };
             complete_local_successors(
@@ -4161,12 +4200,10 @@ impl<'image> TransitionState<'image> {
             return self.host_roce_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
-            // Live-state contract (T20g item 2): execution removes a superseded timer event at
-            // the transition that supersedes it, so this lazy recognition is unreachable for any
-            // event this run armed. Only legacy residue imported by the image can reach it.
+            // Eager removal leaves only imported timer identities eligible for lazy retirement.
             #[cfg(debug_assertions)]
             debug_assert!(
-                self.imported_event(event.key),
+                self.imported_timeout(event),
                 "superseded retransmission timeout {:?} survived its disarm transition",
                 event.key
             );
@@ -5203,7 +5240,7 @@ impl<'image> TransitionState<'image> {
                 // transition that supersedes it, so only imported residue reaches this.
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.imported_event(event.key),
+                    self.imported_timeout(event),
                     "superseded RoCE retransmission timeout {:?} survived its disarm transition",
                     event.key
                 );
@@ -5512,8 +5549,11 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let ready_packet = self.packet(event.payload)?;
-        let egress_link = self.packet_egress_at(ready_packet, node.id)?;
+        // A delayed imported wakeup may fire after delivery and ACK.
+        let egress_link = match self.packets.get(&event.payload) {
+            Some(packet) => self.packet_egress_at(packet.descriptor, node.id)?,
+            None => crate::validate::event_egress(self.image, &event),
+        };
         let Some(egress_link) = egress_link else {
             return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
@@ -7430,7 +7470,139 @@ fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -
     }
 }
 
+/// A wakeup retains its own descriptor, but only the live wire copy carries CE.
+pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
+    let packet = crate::validate::packet(image, id)?;
+    matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
+        ecn_marked: false,
+        ..*packet
+    })
+}
+
+#[derive(Default)]
+struct ReadyFlow {
+    head: Option<(u64, u64)>,
+    last_wire_start: Option<u64>,
+    lengths: BTreeMap<u64, ReadyLength>,
+}
+
+struct ReadyLength {
+    bytes: u64,
+    on_wire: bool,
+}
+
+/// Resolve all surviving TCP wakeups against the same sender ledger at
+/// the cut. Nothing is allocated for runs without a pending TCP wakeup.
+#[derive(Default)]
+pub(crate) struct TcpReadyTokens {
+    tokens: Vec<PacketDescriptor>,
+    flows: BTreeMap<FlowId, ReadyFlow>,
+}
+
+impl TcpReadyTokens {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, token: PacketDescriptor) {
+        let PacketKind::TcpData(header) = token.kind else {
+            unreachable!()
+        };
+        let flow = self.flows.entry(token.flow).or_default();
+        flow.lengths.entry(header.sequence).or_insert(ReadyLength {
+            bytes: token.size_bytes,
+            on_wire: false,
+        });
+        self.tokens.push(token);
+    }
+
+    pub(crate) fn set_heads(&mut self, head: impl Fn(FlowId) -> Option<(u64, u64)>) {
+        for (&id, flow) in &mut self.flows {
+            flow.head = head(id);
+        }
+    }
+
+    pub(crate) fn record_segment(&mut self, packet: &PacketDescriptor) {
+        let Some(flow) = self.flows.get_mut(&packet.flow) else {
+            return;
+        };
+        let PacketKind::TcpData(header) = packet.kind else {
+            unreachable!("only TCP data in the sender ledger")
+        };
+        if flow.head.is_none_or(|(seq, _)| header.sequence < seq) {
+            flow.head = Some((header.sequence, packet.size_bytes));
+        }
+    }
+
+    /// Each sender owns its ledger and the controls for that flow.
+    /// A real wire copy in any slice takes precedence at assembly.
+    pub(crate) fn finish<'a>(
+        mut self,
+        image: &SimulationImage,
+        resident: &BTreeMap<PayloadId, PacketDescriptor>,
+        host: impl Fn(usize) -> Option<&'a HostState>,
+    ) -> impl Iterator<Item = PacketDescriptor> {
+        if !self.tokens.is_empty() {
+            for packet in resident.values() {
+                let PacketKind::TcpData(h) = packet.kind else {
+                    continue;
+                };
+                let Some(flow) = self.flows.get_mut(&packet.flow) else {
+                    continue;
+                };
+                if let Some(length) = flow.lengths.get_mut(&h.sequence) {
+                    length.bytes = packet.size_bytes;
+                    length.on_wire = true;
+                }
+                if flow.head.is_some_and(|(ack, _)| h.sequence < ack) {
+                    flow.last_wire_start = flow.last_wire_start.max(Some(h.sequence));
+                }
+            }
+        }
+        self.flows.retain(|&id, flow| {
+            let Some(mss) = crate::validate::tcp_sender_mss(image, id, &host) else {
+                return false;
+            };
+            for (&start, length) in &mut flow.lengths {
+                if length.on_wire {
+                    continue;
+                }
+                if let Some((ack, size)) = flow.head {
+                    let prefix = ack.saturating_sub(start);
+                    if prefix == 0 || length.bytes.checked_sub(prefix) == Some(size) {
+                        continue;
+                    }
+                    // A later wire predecessor within this segment owns
+                    // the trim on reload. A subsequent MSS cannot extend
+                    // the lifetime of an already retired segment.
+                    if prefix < length.bytes.min(mss)
+                        && flow.last_wire_start.is_some_and(|seq| seq > start)
+                    {
+                        continue;
+                    }
+                }
+                // Only the identity is needed for dispatch. Keep the first
+                // acknowledged byte, the smallest legal TCP data descriptor.
+                // Saving the whole prefix instead would change the length
+                // again on the next ACK and make restarting observable.
+                length.bytes = 1;
+            }
+            true
+        });
+        self.tokens.into_iter().filter_map(move |mut token| {
+            let PacketKind::TcpData(h) = token.kind else {
+                unreachable!()
+            };
+            token.size_bytes = self.flows.get(&token.flow)?.lengths[&h.sequence].bytes;
+            Some(token)
+        })
+    }
+}
+
 fn resumable_packets(
+    image: &SimulationImage,
+    host_states: &[HostState],
+    pending: &[Event],
     packets: PacketStore<ResidentPacket>,
     tcp_sent_segments: &crate::tcp_ledger::TcpSegmentLedger,
 ) -> Vec<PacketDescriptor> {
@@ -7439,6 +7611,22 @@ fn resumable_packets(
         .into_iter()
         .map(|packet| (packet.descriptor.id, packet.descriptor))
         .collect::<BTreeMap<_, _>>();
+    let mut ready = TcpReadyTokens::default();
+    for event in pending
+        .iter()
+        .filter(|event| event.kind == EventKind::TxReady)
+    {
+        if let Some(token) = tcp_ready_token(image, event.payload) {
+            ready.push(token);
+        }
+    }
+    ready.set_heads(|flow| {
+        let (&ack, packet) = tcp_sent_segments.get(&flow)?.first_key_value()?;
+        Some((ack, packet.size_bytes))
+    });
+    for token in ready.finish(image, &descriptors, |slot| host_states.get(slot)) {
+        descriptors.entry(token.id).or_insert(token);
+    }
     for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
         descriptors.entry(packet.id).or_insert(*packet);
     }

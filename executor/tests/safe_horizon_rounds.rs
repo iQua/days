@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
@@ -995,6 +998,29 @@ fn blocked_feedback_image() -> SimulationImage {
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
     }
+}
+
+#[test]
+fn review_closure_blocked() {
+    let image = blocked_feedback_image();
+    let before = admission::checkpoint(image.clone(), 6);
+    assert_eq!(before.initial_packets.len(), 1);
+    let mut overclaim = before.clone();
+    overclaim.channels[1].min_delay_ns += 1;
+    admission::reject(&overclaim, "exceeding derived bound");
+
+    let resumed = admission::resume(&before, Some(7));
+    let direct = admission::resume(&image, Some(7));
+    assert!(resumed.resident_packets.is_empty());
+    assert!(resumed.pending_events.is_empty());
+    assert_eq!(resumed.host_states, direct.host_states);
+    assert_eq!(resumed.switch_states, direct.switch_states);
+    assert_eq!(resumed.resident_packets, direct.resident_packets);
+    assert_eq!(resumed.pending_events, direct.pending_events);
+
+    let mut wrong_target = admission::checkpoint(before, 7);
+    wrong_target.channels[1].target = NodeId(1);
+    admission::reject(&wrong_target, "no possible route-selected packet emission");
 }
 
 #[test]
@@ -3703,4 +3729,66 @@ fn p21_unowned_pacing_timer_cannot_change_residency_by_backend() {
         cpu.result.resident_packets, scalar.resident_packets,
         "an accepted timer without a generator must have identical cleanup"
     );
+}
+
+#[test]
+fn only_in_service_packets_can_also_be_in_flight() {
+    // At 1 ns host 1 is transmitting. At 12 ns the switch is transmitting.
+    let mut original = canonical_exchange_image();
+    original.switch_states[0].queues[0].queue_capacity_packets = 2;
+    for cut in [1, 12] {
+        let checkpoint = admission::checkpoint(original.clone(), cut);
+        let mut queued = checkpoint.clone();
+        let ready = queued
+            .initial_events
+            .iter_mut()
+            .find(|event| event.kind == EventKind::TxComplete)
+            .unwrap();
+        let node = queued.nodes[ready.target.0 as usize];
+        let slot = node.state_slot as usize;
+        match node.kind {
+            NodeKind::Host => {
+                let state = &mut queued.host_states[slot];
+                state.queue.push_back(state.in_service.take().unwrap());
+                state.tx_ready_pending = true;
+            }
+            NodeKind::Switch => {
+                let queue = &mut queued.switch_states[slot].queues[0];
+                queue.queue.push_back(queue.in_service.take().unwrap());
+                queue.tx_ready_pending = true;
+            }
+        }
+        ready.kind = EventKind::TxReady;
+        ready.key.phase = event_phase(ready.kind);
+        queued.initial_events.sort_by_key(|event| event.key);
+
+        admission::reject(&queued, "queued and in flight");
+        let drained = admission::resume(&checkpoint, None);
+        assert_eq!(drained.summary.received_packets, 2);
+    }
+}
+
+#[test]
+fn generic_completion_without_an_arrival_retains_its_descriptor() {
+    let mut orphan = in_flight_image(4);
+    orphan
+        .initial_events
+        .retain(|event| event.kind == EventKind::TxComplete);
+    let drained = admission::resume(&orphan, None);
+    assert_eq!(drained.resident_packets, orphan.initial_packets);
+    assert!(drained.pending_events.is_empty());
+}
+
+#[test]
+fn exhausted_packet_only_routes_keep_their_channels() {
+    // With one slot the switch drops one source's last packet at 11 ns.
+    // The other route disappears on delivery. Neither has a generator.
+    let after_drop = admission::checkpoint(canonical_exchange_image(), 12);
+    assert_eq!(after_drop.initial_packets.len(), 1);
+    let drained = admission::resume(&after_drop, None);
+    assert!(drained.resident_packets.is_empty());
+
+    let mut wrong_target = admission::checkpoint(after_drop, 100);
+    wrong_target.channels[0].target = NodeId(3);
+    admission::reject(&wrong_target, "no possible route-selected packet emission");
 }

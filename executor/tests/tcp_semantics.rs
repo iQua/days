@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
@@ -38,7 +41,6 @@ const ACK_BYTES: u64 = 40;
 /// Two flows are the smallest fixture that can distinguish first-offender growth from
 /// vector-informed growth: both flows overflow the same under-capped arena, so a policy that
 /// repairs only the flow named by the fault needs one retry per flow.
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn tcp_two_flow_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage {
     let mut image = tcp_image(control, total_bytes);
     let second_flow = FlowId(1);
@@ -4995,23 +4997,19 @@ fn p21_cpu_keeps_acknowledged_tcp_ready_token_in_checkpoint() {
         payload: FIRST,
     });
 
-    let config = CpuConfig {
-        workers: 2,
-        ..CpuConfig::default()
+    admission::reject(&image, "TCP data has only a TxReady reference");
+
+    // ACK 0 really has arrived, but its same-instant ready trigger was drained.
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), 3 * MSS);
+    let prefix = admission::checkpoint(fresh, 46);
+    let FlowGeneratorKind::Tcp(sender) = prefix.host_states[0].generators[0].kind else {
+        unreachable!()
     };
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Cpu { workers: 2 }).unwrap();
-    let scalar = days_executor::run_scalar(&image, Some(0)).unwrap();
-    let cpu = days_executor::run_cpu(&image, Some(0), config)
-        .unwrap()
-        .result;
-    validate(&checkpoint_image(&image, &scalar), Backend::Scalar).unwrap();
-    let resume = validate(&checkpoint_image(&image, &cpu), Backend::Scalar);
-    assert_eq!(
-        cpu.resident_packets, scalar.resident_packets,
-        "a zero-event checkpoint must keep the descriptor required to resume TxReady, got {resume:?}"
-    );
-    resume.unwrap();
+    assert_eq!(sender.highest_ack, MSS);
+    let zero = admission::resume(&prefix, Some(0));
+    assert_eq!(zero.resident_packets, prefix.initial_packets);
+    assert_eq!(zero.pending_events, prefix.initial_events);
+    admission::resume(&checkpoint_image(&prefix, &zero), None);
 }
 
 #[test]
@@ -5191,4 +5189,709 @@ fn tcp_ready_preserves_a_separately_referenced_marked_segment() {
             );
         }
     }
+}
+
+#[test]
+fn tcp_receive_intervals_are_canonical_and_bounded() {
+    use days_executor::TcpReceiveRange;
+    let mut valid = scheduled_tcp_checkpoint_image(4, 5);
+    valid
+        .initial_events
+        .retain(|e| e.kind == EventKind::PacketArrival || e.payload == FIRST);
+    let span = |start, end| TcpReceiveRange { start, end };
+    valid.host_states[1].tcp_receivers[0].out_of_order =
+        vec![span(MSS, 2 * MSS), span(3 * MSS, 4 * MSS)];
+    for invalid in [
+        span(0, 1),
+        span(MSS, MSS),
+        span(2 * MSS, 3 * MSS),
+        span(MSS + 1, 3 * MSS),
+        span(3 * MSS, 5 * MSS + 1),
+    ] {
+        let mut edited = valid.clone();
+        edited.host_states[1].tcp_receivers[0].out_of_order[1] = invalid;
+        admission::reject(&edited, "noncanonical TCP receive range");
+    }
+    let received = admission::resume(&valid, None);
+    assert_eq!(
+        received.host_states[1].tcp_receivers[0].next_expected_sequence,
+        2 * MSS
+    );
+}
+
+#[test]
+fn tcp_duplicate_must_fit_the_sequence_space_before_ledger_trimming() {
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    let finished = admission::checkpoint(fresh.clone(), 100);
+    let mut edited = finished.clone();
+    let mut data = fresh.initial_packets[0];
+    let PacketKind::TcpData(ref mut header) = data.kind else {
+        unreachable!()
+    };
+    header.sequence = 2 * MSS - 1;
+    edited.initial_packets.push(data);
+    admission::reject(&edited, "TCP data exceeds its byte sequence space");
+    admission::resume(&finished, None);
+}
+
+#[test]
+fn generic_data_cannot_replace_a_tcp_segment() {
+    let valid = scheduled_tcp_checkpoint_image(1, 2);
+    let mut wrong = valid.clone();
+    wrong.initial_packets[0].kind = PacketKind::Data;
+    admission::reject(&wrong, "generic Data on a TCP flow");
+    admission::resume(&valid, Some(0));
+}
+
+#[test]
+fn scheduled_tcp_segment_names_its_sender() {
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let mut edited = fresh.clone();
+    edited.initial_packets[0].flow = FlowId(1);
+    admission::reject(&edited, "belongs to flow");
+    admission::resume(&fresh, None);
+}
+
+#[test]
+fn unmarked_tcp_completion_requires_a_remote_arrival() {
+    // A missing wire copy would survive completion on the host even after
+    // the RTO replaces the unmarked ledger entry with another attempt.
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let mut orphan = admission::checkpoint(fresh, 1);
+    assert_eq!(orphan.host_states[0].in_service, Some(FIRST));
+    let drained = admission::resume(&orphan, None);
+    assert!(drained.resident_packets.is_empty());
+    orphan
+        .initial_events
+        .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
+    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn marked_tcp_completion_requires_a_remote_arrival() {
+    let mut orphan = data_descendant_chain_forward_ecn_checkpoint();
+    for (end, marked) in [(451, true), (452, false)] {
+        let output = admission::resume(&orphan, Some(end));
+        let packet = output
+            .resident_packets
+            .iter()
+            .find(|packet| packet.id == FIRST)
+            .unwrap();
+        assert_eq!(packet.ecn_marked, marked);
+    }
+    orphan
+        .initial_events
+        .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
+    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+}
+
+#[test]
+fn review_l7_ready_reject_resume() {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_200;
+    start.initial_events[1].key.time_ns = 1_000_000_100;
+    let first = days_executor::run_scalar(&start, Some(1)).unwrap();
+    let cut = checkpoint_image(&start, &first);
+    let next = days_executor::run_scalar(&cut, Some(1_000_000_001)).unwrap();
+    let output = checkpoint_image(&cut, &next);
+    for backend in READY_BACKENDS {
+        validate(&start, backend).unwrap();
+        validate(&cut, backend).unwrap();
+        validate(&output, backend).unwrap();
+    }
+}
+
+fn check_ready_lifetime(start: SimulationImage, cuts: &[(u64, Option<bool>)]) {
+    let mut checkpoint = start.clone();
+    for &(end, expected_mark) in cuts {
+        let resumed = admission::resume(&checkpoint, Some(end));
+        // Exercise the owned readback too, with service streams disabled.
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let image =
+                days_executor::ValidatedImage::new(checkpoint.clone(), Backend::Metal).unwrap();
+            let config = MetalConfig {
+                streams_enabled: false,
+                ..Default::default()
+            };
+            assert_eq!(
+                days_executor::run_metal(image, Some(end), config)
+                    .unwrap()
+                    .result,
+                resumed
+            );
+        }
+        #[cfg(feature = "cuda")]
+        {
+            let image =
+                days_executor::ValidatedImage::new(checkpoint.clone(), Backend::Cuda).unwrap();
+            let config = CudaConfig {
+                streams_enabled: false,
+                ..Default::default()
+            };
+            assert_eq!(
+                days_executor::run_cuda(image, Some(end), config)
+                    .unwrap()
+                    .result,
+                resumed
+            );
+        }
+        let continuous = admission::resume(&start, Some(end));
+        checkpoint = checkpoint_image(&checkpoint, &resumed);
+        assert_eq!(
+            checkpoint,
+            checkpoint_image(&start, &continuous),
+            "at {end}"
+        );
+        let first = checkpoint.initial_packets.iter().find(|p| p.id == FIRST);
+        assert_eq!(first.map(|p| p.ecn_marked), expected_mark, "at {end}");
+    }
+    let drained = admission::resume(&checkpoint, None);
+    assert!(drained.resident_packets.is_empty());
+    assert_eq!(
+        checkpoint_image(&checkpoint, &drained),
+        checkpoint_image(&start, &admission::resume(&start, None))
+    );
+}
+
+fn delayed_trim_checkpoint(size: u64) -> SimulationImage {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_200;
+    start.initial_events[1].key.time_ns = 1000;
+    let generator = &mut start.host_states[0].generators[0];
+    let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
+        unreachable!()
+    };
+    tcp.highest_ack = 256;
+    tcp.bytes_in_flight = 768;
+    generator.feedback.outstanding_bytes = 768;
+    generator.feedback.unacknowledged_bytes = 768;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = 256;
+
+    // The sender clips 128..512 at the ACK. The delayed token at 0
+    // must not compete with the resulting 256..512 segment on reload.
+    start.initial_packets[0].size_bytes = size;
+    let mut sender = start.initial_packets[0];
+    sender.id = PayloadId(6);
+    sender.size_bytes = 384;
+    let PacketKind::TcpData(header) = &mut sender.kind else {
+        unreachable!()
+    };
+    header.sequence = 128;
+    start.initial_packets.push(sender);
+    start.host_states[0].next_payload_seq = 4;
+
+    start
+}
+
+#[test]
+fn review_closure_delayed_trim() {
+    for size in [500, MSS, MSS + 12] {
+        let start = delayed_trim_checkpoint(size);
+        let saved = admission::checkpoint(start.clone(), 0);
+        let packets = &saved.initial_packets;
+        let suffix = packets.iter().find(|p| p.id == PayloadId(6)).unwrap();
+        assert_eq!(suffix.size_bytes, 256);
+        assert!(matches!(suffix.kind, PacketKind::TcpData(h) if h.sequence == 256));
+        if size == MSS {
+            assert_eq!(packets[0], start.initial_packets[0]);
+        }
+        check_ready_lifetime(
+            start,
+            &[
+                (0, Some(false)),
+                (1, Some(false)),
+                (1000, Some(false)),
+                (1001, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn delayed_trim_preserves_a_queued_copy_at_the_same_sequence() {
+    let mut start = delayed_trim_checkpoint(500);
+    let mut copy = start.initial_packets[0];
+    copy.id = PayloadId(8);
+    start.initial_packets.push(copy);
+    start.host_states[0].next_payload_seq = 5;
+    start.host_states[0].queue.extend([PayloadId(6), copy.id]);
+    for end in [0, 1, 1000] {
+        let saved = admission::resume(&start, Some(end));
+        assert_eq!(saved.resident_packets[0], start.initial_packets[0]);
+        assert!(saved.resident_packets.contains(&copy));
+    }
+}
+
+#[test]
+fn tcp_ready_fires_before_or_after_replacement() {
+    for delayed in [false, true] {
+        let mut start = tcp_ready_checkpoint(false);
+        start.stop_time_ns = 1_000_000_200;
+        if delayed {
+            // The last retransmission reaches the receiver at 1_000_000_223.
+            start.stop_time_ns = 1_000_000_300;
+            start.initial_events[1].key.time_ns = 1_000_000_100;
+        }
+        check_ready_lifetime(
+            start,
+            &[
+                (1, Some(false)),
+                (1_000_000_000, Some(false)),
+                (1_000_000_001, delayed.then_some(false)),
+                (1_000_000_101, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn tcp_ready_outlives_delivery_and_ack_without_retaining_ce() {
+    for marked in [false, true] {
+        let mut start = tcp_ready_checkpoint(marked);
+        start.stop_time_ns = 1_000_000_200;
+        start.initial_events[1].key.time_ns = 1000;
+        start.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SOURCE,
+                origin_seq: 2,
+            },
+            target: SINK,
+            kind: EventKind::RemoteArrival,
+            payload: FIRST,
+        });
+        start.initial_events.sort_by_key(|event| event.key);
+        check_ready_lifetime(
+            start,
+            &[
+                (1, Some(marked)),
+                (2, Some(false)),
+                (6, Some(false)),
+                (1000, Some(false)),
+                (1001, None),
+            ],
+        );
+    }
+}
+
+fn switch_ready_checkpoint() -> SimulationImage {
+    let mut fresh = switched_tcp_image(TcpCongestionControl::reno(MSS), SchedulerKind::Fifo, 64);
+    let FlowGeneratorKind::Tcp(ref mut tcp) = fresh.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.total_bytes = 2 * MSS;
+    let mut start = admission::checkpoint(fresh, 100);
+    let queue = &mut start.switch_states[0].queues[0];
+    assert_eq!(queue.in_service.take(), Some(FIRST));
+    assert_eq!(queue.queue.len(), 1);
+    queue.tx_ready_pending = true;
+    // Import an idle switch with the first segment already on its last
+    // link. The delayed wakeup names that segment, not the queue head.
+    let wake = start
+        .initial_events
+        .iter_mut()
+        .find(|event| event.kind == EventKind::TxComplete && event.payload == FIRST)
+        .unwrap();
+    wake.kind = EventKind::TxReady;
+    wake.key.phase = event_phase(wake.kind);
+    wake.key.time_ns = 500;
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+fn two_wakes_checkpoint(size: u64) -> SimulationImage {
+    let mut start = switch_ready_checkpoint();
+    start.initial_packets[0].size_bytes = size;
+    let mut sender = start.initial_packets[0];
+    sender.id = PayloadId(8);
+    sender.size_bytes = 384;
+    let PacketKind::TcpData(header) = &mut sender.kind else {
+        unreachable!()
+    };
+    header.sequence = 128;
+    let mut wake = start.initial_packets[0];
+    wake.id = PayloadId(12);
+    start.initial_packets.extend([sender, wake]);
+
+    let source = &mut start.host_states[0];
+    source.next_payload_seq = 4;
+    source.queue.push_back(sender.id);
+    source.tx_ready_pending = true;
+    let generator = &mut source.generators[0];
+    let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
+        unreachable!()
+    };
+    tcp.highest_ack = 256;
+    tcp.active_timer.as_mut().unwrap().sequence = 256;
+    tcp.bytes_in_flight = 768;
+    generator.feedback.outstanding_bytes = 768;
+    generator.feedback.unacknowledged_bytes = 768;
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1000,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: SOURCE,
+            origin_seq: source.next_origin_seq,
+        },
+        target: SOURCE,
+        kind: EventKind::TxReady,
+        payload: wake.id,
+    });
+    source.next_origin_seq += 1;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = 256;
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+fn retired_copy_checkpoint(size: u64) -> SimulationImage {
+    let mut start = delayed_trim_checkpoint(size);
+    start.host_states[0].queue.push_back(PayloadId(6));
+    let mut copy = start.initial_packets[0];
+    copy.id = PayloadId(8);
+    start.initial_packets.push(copy);
+    start.host_states[0].next_payload_seq = 5;
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: 2,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: copy.id,
+    });
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+#[test]
+fn review_r2_two_wakes() {
+    for size in [500, MSS + 12, MSS] {
+        let start = two_wakes_checkpoint(size);
+        let before = admission::checkpoint(start.clone(), 451);
+        assert_eq!(before.initial_packets[0], start.initial_packets[0]);
+        for end in [451, 452, 459, 460, 500, 501] {
+            let direct = admission::resume(&start, Some(end));
+            let resumed = admission::resume(&before, Some(end));
+            assert_eq!(
+                checkpoint_image(&before, &resumed),
+                checkpoint_image(&start, &direct),
+                "size {size} at {end}"
+            );
+            let packet = |id| resumed.resident_packets.iter().find(|p| p.id == id);
+            let host = packet(PayloadId(12)).unwrap();
+            let switch = packet(FIRST);
+            assert_eq!(switch.is_some(), end <= 500);
+            if let Some(switch) = switch {
+                assert_eq!(switch.size_bytes, host.size_bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn review_r2_retired_copy() {
+    for size in [500, MSS + 12, MSS] {
+        let start = retired_copy_checkpoint(size);
+        let live = admission::resume(&start, Some(1));
+        assert!(
+            live.resident_packets
+                .contains(start.initial_packets.last().unwrap())
+        );
+        let saved = admission::checkpoint(start.clone(), 2);
+        assert!(saved.initial_packets.iter().all(|p| p.id != PayloadId(8)));
+        assert_eq!(saved.initial_events[0].key.time_ns, 5);
+        // Saving twice before the next event must leave the token unchanged.
+        for end in [2, 1000, 1001] {
+            let direct = admission::resume(&start, Some(end));
+            let resumed = admission::resume(&saved, Some(end));
+            assert_eq!(
+                checkpoint_image(&saved, &resumed),
+                checkpoint_image(&start, &direct),
+                "size {size} at {end}"
+            );
+        }
+    }
+}
+
+#[test]
+fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
+    use days_executor::partition::{
+        PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
+    };
+
+    for queued_twin in [false, true] {
+        let mut start = two_wakes_checkpoint(500);
+        start.initial_packets[0].ecn_marked = true;
+        if queued_twin {
+            start.host_states[0].queue.push_back(PayloadId(12));
+        }
+        for end in [451, 452, 500, 501] {
+            let expected = admission::resume(&start, Some(end));
+            let wire = expected.resident_packets.iter().find(|p| p.id == FIRST);
+            if end == 451 {
+                assert_eq!(wire, Some(&start.initial_packets[0]));
+            } else {
+                assert!(wire.is_none_or(|p| !p.ecn_marked));
+            }
+            let host = expected
+                .resident_packets
+                .iter()
+                .find(|p| p.id == PayloadId(12))
+                .unwrap();
+            assert!(!host.ecn_marked);
+            if let Some(packet) = wire {
+                assert_eq!(host.size_bytes, packet.size_bytes);
+            }
+            let fingerprint = PartitionedResult::Whole(Box::new(expected.clone()))
+                .fingerprint(&start)
+                .unwrap();
+            for k in [2, 3, 4] {
+                let config = PartitionedConfig::cpu(
+                    k,
+                    PartitionPolicy::Lpt,
+                    CpuConfig {
+                        workers: 2,
+                        ..CpuConfig::default()
+                    },
+                );
+                let run =
+                    run_partitioned(&start, Some(end), &config, ObservationMode::Summary).unwrap();
+                assert_eq!(run.result.fingerprint(&start).unwrap(), fingerprint);
+                assert_eq!(run.result.into_run_result(&start).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn retired_wakeup_length_is_stable_as_the_ack_advances() {
+    for (size, acknowledgment) in [
+        (500, 300),
+        (500, 500),
+        (500, 512),
+        (524, 513),
+        (524, 768),
+        (524, 1024),
+    ] {
+        let mut start = delayed_trim_checkpoint(size);
+        let sink = &mut start.host_states[1];
+        sink.next_origin_seq = 1;
+        sink.next_payload_seq = 1;
+        sink.tcp_receivers[0].next_expected_sequence = acknowledgment;
+        let ack = PacketDescriptor {
+            id: PayloadId(1),
+            flow: FLOW,
+            size_bytes: ACK_BYTES,
+            ecn_marked: false,
+            kind: PacketKind::TcpAck(TcpAckHeader {
+                acknowledgment,
+                acknowledged_bytes: acknowledgment - 256,
+                echoed_sent_time_ns: 0,
+            }),
+        };
+        start.initial_packets.insert(1, ack);
+        start.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SINK,
+                origin_seq: 0,
+            },
+            target: SOURCE,
+            kind: EventKind::RemoteArrival,
+            payload: ack.id,
+        });
+        start.initial_events.sort_by_key(|event| event.key);
+        let before = admission::checkpoint(start.clone(), 1);
+        assert_eq!(before.initial_packets[0].size_bytes, 1);
+        let direct = admission::resume(&start, Some(2));
+        let resumed = admission::resume(&before, Some(2));
+        assert_eq!(
+            checkpoint_image(&start, &direct),
+            checkpoint_image(&before, &resumed),
+            "after ACK {acknowledgment}"
+        );
+    }
+}
+
+#[test]
+fn switch_tcp_ready_still_selects_its_egress_after_ack() {
+    check_ready_lifetime(
+        switch_ready_checkpoint(),
+        &[(452, Some(false)), (460, Some(false)), (501, None)],
+    );
+}
+
+#[test]
+fn tcp_rearm_cannot_claim_another_senders_packetless_attempt() {
+    let fresh = tcp_two_flow_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    let mut live = admission::checkpoint(fresh, 1);
+    let host = &mut live.host_states[0];
+    let token =
+        PayloadId::from_node_sequence(SOURCE, live.nodes.len() as u64, host.next_payload_seq)
+            .unwrap();
+    host.next_payload_seq += 1;
+    let FlowGeneratorKind::Tcp(ref mut tcp) = host.generators[1].kind else {
+        unreachable!()
+    };
+    let timer = tcp.active_timer.as_mut().unwrap();
+    let event = live
+        .initial_events
+        .iter_mut()
+        .find(|e| e.kind == EventKind::RetransmissionTimeout && e.payload == timer.attempt)
+        .unwrap();
+    timer.attempt = token;
+    timer.deadline_ns = 1_000_000_045;
+    event.payload = token;
+    event.key.time_ns = timer.deadline_ns;
+    live.initial_events.sort_by_key(|event| event.key);
+    assert!(live.initial_packets.iter().all(|p| p.id != token));
+    // Only flow 1 owns the packetless timer. The ACK at 45 ns would
+    // otherwise rearm flow 0 on the very same payload and deadline.
+    let mut shared = live.clone();
+    let FlowGeneratorKind::Tcp(ref mut tcp) = shared.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.last_attempt = token;
+    admission::reject(&shared, "TCP attempt is reserved by another flow");
+    admission::resume(&live, Some(46));
+}
+
+#[test]
+fn switch_tcp_ready_survives_partial_ack_on_another_partition() {
+    use days_executor::partition::{
+        PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
+    };
+    let mut start = admission::checkpoint(switch_ready_checkpoint(), 452);
+    let ack = start
+        .initial_packets
+        .iter_mut()
+        .find_map(|packet| match &mut packet.kind {
+            PacketKind::TcpAck(ack) => Some(ack),
+            _ => None,
+        })
+        .unwrap();
+    ack.acknowledgment = MSS / 2;
+    ack.acknowledged_bytes = MSS / 2;
+    for end in [453, 460, 502] {
+        let expected = admission::resume(&start, Some(end));
+        let fingerprint = PartitionedResult::Whole(Box::new(expected.clone()))
+            .fingerprint(&start)
+            .unwrap();
+        for k in [2, 3, 4] {
+            let config = PartitionedConfig::cpu(
+                k,
+                PartitionPolicy::Lpt,
+                CpuConfig {
+                    workers: 1,
+                    ..Default::default()
+                },
+            );
+            let run =
+                run_partitioned(&start, Some(end), &config, ObservationMode::Summary).unwrap();
+            assert_eq!(run.result.fingerprint(&start).unwrap(), fingerprint);
+            assert_eq!(run.result.into_run_result(&start).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn tcp_ready_keeps_its_token_across_partial_ack_and_replacement() {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_800;
+    start.initial_events[1].key.time_ns = 1_000_000_500;
+    start.host_states[1].next_origin_seq = 1;
+    start.host_states[1].next_payload_seq = 1;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = MSS / 2;
+    let ack = PacketDescriptor {
+        id: PayloadId(1),
+        flow: FLOW,
+        size_bytes: ACK_BYTES,
+        ecn_marked: false,
+        kind: PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment: MSS / 2,
+            acknowledged_bytes: MSS / 2,
+            echoed_sent_time_ns: 0,
+        }),
+    };
+    start.initial_packets.insert(1, ack);
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SINK,
+            origin_seq: 0,
+        },
+        target: SOURCE,
+        kind: EventKind::RemoteArrival,
+        payload: ack.id,
+    });
+    start.initial_events.sort_by_key(|event| event.key);
+    check_ready_lifetime(
+        start,
+        &[
+            (2, Some(false)),
+            (1_000_000_002, Some(false)),
+            (1_000_000_501, None),
+        ],
+    );
+}
+
+// Decision 550. These constructed checkpoints must remain resumable (L7b).
+#[test]
+fn p21_l7b_delayed_ack() {
+    let mut image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), 2 * MSS, &[0, 0]);
+    image.stop_time_ns = 200;
+    let sink = &mut image.host_states[1];
+    sink.queue.push_back(PayloadId(3));
+    sink.tx_ready_pending = true;
+    let ready = image
+        .initial_events
+        .iter_mut()
+        .find(|e| e.payload == PayloadId(3))
+        .unwrap();
+    ready.kind = EventKind::TxReady;
+    ready.key.time_ns = 100;
+    ready.key.phase = event_phase(ready.kind);
+    ready.target = SINK;
+    ready.payload = PayloadId(1);
+    image.initial_events.sort_by_key(|event| event.key);
+    admission::resume(&image, Some(1));
+}
+
+#[test]
+fn p21_l7b_foreign_rearm() {
+    let mut start = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    start.stop_time_ns = 1_000_000_100;
+    let mut image = admission::checkpoint(start, 1);
+    let sink = &mut image.host_states[1];
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1_000_000_045,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: SINK,
+            origin_seq: sink.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PayloadId(2),
+    });
+    sink.next_origin_seq += 1;
+    image.initial_events.sort_by_key(|event| event.key);
+    let before = admission::checkpoint(image, 45);
+    admission::resume(&before, Some(46));
+}
+
+#[test]
+fn p21_l7b_payload_reserve() {
+    let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    image.stop_time_ns = 45;
+    image.host_states[0].next_payload_seq = u64::MAX / 2 - 91;
+    let before = admission::checkpoint(image, 41);
+    admission::resume(&before, Some(42));
 }

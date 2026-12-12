@@ -2,10 +2,12 @@
 
 #![cfg(all(feature = "metal", target_vendor = "apple"))]
 
+#[path = "../executor/tests/support/l7_admission.rs"]
+mod admission;
+
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, EventKind, FlowGeneratorKind, GeneratorStatus, MetalConfig, PacketKind, PayloadId,
-    SimulationImage, run_metal, run_scalar, validate,
+    EventKind, FlowGeneratorKind, GeneratorStatus, PacketKind, PayloadId, SimulationImage,
 };
 
 fn blocked_pacer() -> SimulationImage {
@@ -21,21 +23,31 @@ fn blocked_pacer() -> SimulationImage {
     image
 }
 
-fn check_first_tick(image: SimulationImage) {
-    for backend in [Backend::Scalar, Backend::Metal, Backend::Cuda] {
-        validate(&image, backend).unwrap();
-    }
-    let expected = run_scalar(&image, Some(1)).unwrap();
-    assert_eq!(expected.summary.sourced_packets, 0);
-    assert_eq!(expected.pending_events[0].key.time_ns, 400);
-    assert_eq!(expected.resident_packets, image.initial_packets);
-    let actual = run_metal(&image, Some(1), MetalConfig::default())
-        .unwrap()
-        .result;
-    assert_eq!(actual.pending_events, expected.pending_events);
-    assert_eq!(
-        actual.resident_packets, expected.resident_packets,
-        "rearming a blocked token must preserve the packet's ECN mark"
+fn check_first_tick(mut image: SimulationImage) {
+    admission::reject(&image, "unissued pacing token is ECN-marked");
+
+    // The first emission at 400 ns produces a new, still-blocked token.
+    image.initial_packets[0].ecn_marked = false;
+    let prefix = admission::checkpoint(image, 401);
+    let generator = &prefix.host_states[0].generators[0];
+    assert_eq!(generator.next_emission.status, GeneratorStatus::Blocked);
+    let token = generator.next_emission.payload;
+    let packet = prefix
+        .initial_packets
+        .iter()
+        .find(|p| p.id == token)
+        .unwrap();
+    assert!(!packet.ecn_marked);
+    let result = admission::resume(&prefix, Some(801));
+    assert_eq!(result.summary.sourced_packets, 0);
+    assert!(result.resident_packets.contains(packet));
+    assert!(
+        result
+            .pending_events
+            .iter()
+            .any(|event| event.kind == EventKind::PacingTimer
+                && event.key.time_ns == 1200
+                && event.payload == token)
     );
 }
 
@@ -62,7 +74,7 @@ fn metal_blocked_rate_tick_preserves_ecn() {
 #[test]
 fn metal_notify_stage_ignores_an_unrelated_data_timer() {
     // A notify is a Constant generator, but it is not a compute stage. Only its
-    // StageNotify packet can fire it. An ordinary data timer must be ignored.
+    // StageNotify packet can fire it. A second Data timer has no owner.
     let mut image = compile_config("configs/p16/rail_mini_tcp_allgather.toml").unwrap();
     let mut packet = *image
         .initial_packets
@@ -90,14 +102,25 @@ fn metal_notify_stage_ignores_an_unrelated_data_timer() {
     image.initial_packets.push(packet);
     image.initial_packets.sort_by_key(|packet| packet.id);
     image.initial_events.insert(0, timer);
-    for backend in [Backend::Scalar, Backend::Metal, Backend::Cuda] {
-        validate(&image, backend).unwrap();
-    }
-    let expected = run_scalar(&image, Some(1)).unwrap();
-    assert_eq!(expected.pending_events, image.initial_events[1..]);
-    assert_eq!(expected.resident_packets, image.initial_packets);
-    let actual = run_metal(&image, Some(1), MetalConfig::default())
-        .unwrap()
-        .result;
-    assert_eq!(actual, expected);
+    admission::reject(&image, "PacingTimer has no matching generator");
+
+    let fresh = compile_config("configs/p16/rail_mini_tcp_allgather.toml").unwrap();
+    let prefix = admission::checkpoint(fresh, 5001);
+    let notify = prefix
+        .initial_events
+        .iter()
+        .find(|e| {
+            e.kind == EventKind::PacingTimer
+                && prefix
+                    .initial_packets
+                    .iter()
+                    .any(|p| p.id == e.payload && p.kind == PacketKind::StageNotify)
+        })
+        .unwrap();
+    let sent = admission::resume(&prefix, Some(notify.key.time_ns + 1));
+    assert!(
+        sent.pending_events
+            .iter()
+            .any(|e| e.kind == EventKind::RemoteArrival && e.payload == notify.payload)
+    );
 }
