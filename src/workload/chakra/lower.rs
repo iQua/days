@@ -138,10 +138,11 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
                 });
             }
             ("comm_size", Some(AttributeValue::Int64(value))) if size.is_none() => {
-                size = u64::try_from(*value).ok().filter(|&value| value > 0);
-                if size.is_none() {
-                    return Err(invalid(MISMATCH, "comm_size must be positive"));
-                }
+                // An explicit zero must match across ranks before ASTRA pads it.
+                size = Some(
+                    u64::try_from(*value)
+                        .map_err(|_| invalid(MISMATCH, "comm_size must be nonnegative"))?,
+                );
             }
             ("pg_name", Some(AttributeValue::String(value))) if pg.is_none() => {
                 pg = Some(if value.is_empty() {
@@ -195,6 +196,9 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
     let shape = shape.ok_or_else(|| invalid(MISMATCH, "collective is missing comm_type"))?;
     let mut bytes = size.ok_or_else(|| invalid(MISMATCH, "collective is missing comm_size"))?;
     if shape == CollectiveShape::AllGather {
+        if bytes == 0 {
+            return Err(invalid(MISMATCH, "AllGather comm_size must be positive"));
+        }
         bytes = bytes
             .checked_mul(group.ranks.len() as u64)
             .ok_or_else(|| invalid(MISMATCH, "AllGather payload overflows bytes"))?;

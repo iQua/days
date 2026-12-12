@@ -180,3 +180,69 @@ fn collective_checks_placement_and_packed_or_unpacked_dimensions() {
 fn dimension_lists_do_not_grow_unrelated_attributes() {
     assert!(size_of::<Attribute>() <= 48);
 }
+
+#[test]
+fn zero_byte_all_reduce_replays_two_one_byte_steps_on_each_rank() {
+    use std::fs;
+
+    // An empty header, COMP, AllReduce with an explicit int64 zero, then COMP.
+    let et = b"\x00\x02\x18\x04\
+               \x24\x08\x01\x18\x07\x28\x00\
+               \x52\x0d\x0a\x09comm_type\x48\x00\
+               \x52\x0d\x0a\x09comm_size\x48\x00\
+               \x06\x08\x02\x18\x04\x28\x01";
+    let dir = tempfile::tempdir().unwrap();
+    for rank in 0..2 {
+        fs::write(dir.path().join(format!("rank.{rank}.et")), et).unwrap();
+    }
+    let conf = include_bytes!("../../../tests/fixtures/aicb/SimAI.conf");
+    fs::write(dir.path().join("SimAI.conf"), conf).unwrap();
+    let (topology, _) = include_str!("../../../tests/fixtures/aicb/b4-simai.toml")
+        .split_once("[workload.aicb]")
+        .unwrap();
+    let topology = topology
+        .replace("gpus = 128", "gpus = 2")
+        .replace("gpus_per_server = 8", "gpus_per_server = 1")
+        .replace("nics_per_asw = 64", "nics_per_asw = 2")
+        .replace("psws = 64", "psws = 1");
+    let path = dir.path().join("case.toml");
+    let digest = crate::utils::sha256::sha256_hex(conf);
+    fs::write(
+        &path,
+        format!(
+            "{topology}[workload.chakra]\net_prefix = 'rank'\n\
+             simai_conf = 'SimAI.conf'\nsimai_conf_sha256 = '{digest}'\n"
+        ),
+    )
+    .unwrap();
+    let image = crate::scenario::compile_config(path).unwrap();
+    let run = days_executor::run_scalar(&image, None).unwrap();
+    assert_eq!(run.summary.received_bytes, 4);
+}
+
+#[test]
+fn zero_is_matched_before_padding_non_all_gather_collectives() {
+    let mismatch =
+        compile(|rank| vec![compute(), collective(0, 0, i64::from(rank % 2))]).unwrap_err();
+    assert_eq!(mismatch.kind, MISMATCH);
+    assert!(mismatch.message.contains("disagrees in kind or bytes"));
+
+    for kind in [0, 6, 7] {
+        let result = compile(|_| vec![compute(), collective(0, kind, 0)]).unwrap();
+        let OperationKind::Collective(c) = &result.operations[1].kind else {
+            panic!("expected a collective");
+        };
+        assert_eq!(c.bytes, 4);
+    }
+}
+
+#[test]
+fn missing_negative_and_zero_all_gather_sizes_are_rejected() {
+    let mut missing = collective(0, 0, 0);
+    missing.attributes.retain(|attr| attr.name != "comm_size");
+    for invalid in [missing, collective(0, 0, -1), collective(0, 2, 0)] {
+        let err = compile(|_| vec![compute(), invalid.clone()]).unwrap_err();
+        assert_eq!(err.kind, MISMATCH);
+        assert!(err.message.contains("comm_size"));
+    }
+}
