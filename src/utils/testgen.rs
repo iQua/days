@@ -82,7 +82,8 @@ pub struct CampaignPlannedCase {
     pub mutations: Vec<Mutation>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TargetProtocol {
     Dcqcn,
     Aqm,
@@ -171,7 +172,7 @@ struct SeedIndexEntry {
     protocol_tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Mutation {
     SetLogPath {
@@ -253,7 +254,7 @@ pub enum Mutation {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseMetadataV1 {
     version: u32,
     case_id: String,
@@ -266,14 +267,14 @@ struct CaseMetadataV1 {
     campaign: Option<CampaignMetadataV1>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseParent {
     kind: String,
     id: String,
     path: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CasePaths {
     case_dir: String,
     config: String,
@@ -281,7 +282,7 @@ struct CasePaths {
     run_summary: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseResult {
     accept: bool,
     days_status: String,
@@ -290,16 +291,16 @@ struct CaseResult {
     traces: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CoverageInfo {
     mode: String,
     observed: Vec<String>,
     novelty: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CampaignMetadataV1 {
-    protocol: String,
+    protocol: TargetProtocol,
     goal_coverpoints: Vec<String>,
     max_calibration_iters: usize,
     seed_filter: Vec<String>,
@@ -514,7 +515,7 @@ pub fn fuzz(
         let metadata = build_case_metadata(BuildCaseMetadataArgs {
             case_id: &case_id,
             parent,
-            case_dir: &final_dir,
+            case_dir: &canonical_case_dir(&final_dir)?,
             config_path: &final_config_path,
             log_dir: &final_log_dir,
             run_summary_path: &final_run_summary_path,
@@ -659,6 +660,14 @@ fn campaign_with_options(
         let mut parsed: Option<ParsedRunSummary>;
         let mut dcqcn_summary: Option<DcqcnTraceSummary>;
 
+        let campaign_metadata = CampaignMetadataV1 {
+            protocol: campaign_opts.protocol,
+            goal_coverpoints: campaign_opts.goal_coverpoints.clone(),
+            max_calibration_iters: campaign_opts.max_calibration_iters,
+            seed_filter: campaign_opts.seed_filter.clone(),
+            rng_seed: seed,
+            use_trace_signature: campaign_opts.use_trace_signature,
+        };
         let max_iters = campaign_opts.max_calibration_iters;
         let mut iter = 0;
         loop {
@@ -670,7 +679,7 @@ fn campaign_with_options(
             write_toml(&config_path, &config)?;
 
             (accept, run_summary, parsed) = generated_case(
-                run_leanguard(&leanguard_run, opts, &config_path, Some(&campaign_opts)),
+                run_leanguard(&leanguard_run, opts, &config_path, Some(&campaign_metadata)),
                 &mut errors,
             );
             dcqcn_summary = None;
@@ -776,18 +785,10 @@ fn campaign_with_options(
             id: entry.seed_id.clone(),
             path: entry.seed_path.clone(),
         };
-        let campaign_metadata = CampaignMetadataV1 {
-            protocol: campaign_opts.protocol.as_str().to_string(),
-            goal_coverpoints: campaign_opts.goal_coverpoints.clone(),
-            max_calibration_iters: campaign_opts.max_calibration_iters,
-            seed_filter: campaign_opts.seed_filter.clone(),
-            rng_seed: seed,
-            use_trace_signature: campaign_opts.use_trace_signature,
-        };
         let metadata = build_case_metadata(BuildCaseMetadataArgs {
             case_id: &case_id,
             parent,
-            case_dir: &final_dir,
+            case_dir: &canonical_case_dir(&final_dir)?,
             config_path: &final_config_path,
             log_dir: &final_log_dir,
             run_summary_path: &final_run_summary_path,
@@ -814,17 +815,91 @@ fn campaign_with_options(
     })
 }
 
+fn canonical_case_dir(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("Cannot resolve case directory {}: {e}", path.display()))
+}
+
+fn read_case_metadata(
+    path: &Path,
+    case_id: &str,
+    case_dir: &Path,
+    corpus: &CorpusPaths,
+) -> Result<Option<CaseMetadataV1>, String> {
+    // A generated case must use its own corpus, even if replay is invoked
+    // from inside the case with the default --corpus-root.
+    let owner = case_dir
+        .parent()
+        .filter(|dir| dir.ends_with("accepted") || dir.ends_with("rejected"))
+        .and_then(Path::parent)
+        .filter(|root| {
+            case_dir.join("mutations.json").is_file()
+                || root
+                    .join("metadata")
+                    .join(format!("{case_id}.json"))
+                    .is_file()
+        });
+    if let Some(root) = owner {
+        if corpus.root.canonicalize().as_deref().ok() != Some(root) {
+            return Err(format!(
+                "Use --corpus-root {} for this case",
+                root.display()
+            ));
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && owner.is_none() => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("Expected a file at {}", path.display()));
+        }
+        Ok(_) => {}
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let saved: CaseMetadataV1 = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid case metadata {}: {e}", path.display()))?;
+    // Older V1 generators recorded paths relative to their working directory.
+    let recorded = Path::new(&saved.paths.case_dir);
+    let relative_match = owner.is_some()
+        && recorded.is_relative()
+        && recorded.components().count() >= 2
+        && case_dir.ends_with(recorded);
+    if saved.version != 1
+        || saved.case_id != case_id
+        || (!relative_match && canonical_case_dir(recorded)? != case_dir)
+    {
+        return Err(format!("{} does not identify this case", path.display()));
+    }
+    Ok(Some(saved))
+}
+
 pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, String> {
     let corpus = CorpusPaths::new(&opts.corpus_root);
-    corpus.ensure()?;
 
+    // Resolve "." and aliases before choosing a record. Never write through
+    // a basename collision, even on the error path for an invalid config.
+    let case_dir = canonical_case_dir(case_dir)?;
+    let case_id = case_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid case name")?;
+    if case_id.eq_ignore_ascii_case("global_coverage")
+        || case_id.eq_ignore_ascii_case("seeds_index")
+    {
+        return Err(format!("Reserved corpus name: {case_id}"));
+    }
+    let metadata_path = corpus.metadata_dir.join(format!("{case_id}.json"));
+    let saved = read_case_metadata(&metadata_path, case_id, &case_dir, &corpus)?;
+    corpus.ensure()?;
+    let campaign = saved.as_ref().and_then(|m| m.campaign.as_ref());
+    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
     let config_path = case_dir.join("config.toml");
     let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
     let log_dir = case_dir.join("logs");
     let run = read_toml(&config_path).and_then(|mut config| {
         apply_log_path(&mut config, &log_dir);
         write_toml(&config_path, &config)?;
-        run_leanguard(&leanguard_run, opts, &config_path, None)
+        run_leanguard(&leanguard_run, opts, &config_path, campaign)
     });
     // Invalidate a previous success even if discovery or invocation fails.
     // Persist both records before returning the error to the CLI.
@@ -832,7 +907,7 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
         Ok((summary, parsed)) => (summary, parsed, None),
         Err(error) => {
             let summary = failed_summary(&error);
-            let parsed = parse_run_summary(&summary, false)?;
+            let parsed = parse_run_summary(&summary, use_trace_signature)?;
             (summary, parsed, Some(error))
         }
     };
@@ -840,29 +915,30 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     let run_summary_path = case_dir.join("run_summary.json");
     write_json(&run_summary_path, &summary)?;
 
-    let case_id = case_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let metadata_path = corpus.metadata_dir.join(format!("{case_id}.json"));
-    let coverage_info = build_coverage_info(Some(&parsed), &log_dir, accept, None, false);
-    let metadata = build_case_metadata(BuildCaseMetadataArgs {
-        case_id: &case_id,
-        parent: CaseParent {
-            kind: "case".to_string(),
-            id: case_id.clone(),
-            path: case_dir.display().to_string(),
-        },
-        case_dir,
-        config_path: &config_path,
-        log_dir: &log_dir,
-        run_summary_path: &run_summary_path,
-        mutations: Vec::new(),
-        parsed: Some(parsed),
-        coverage: Some(coverage_info),
-        campaign: None,
-    });
+    let coverage = build_coverage_info(Some(&parsed), &log_dir, accept, None, use_trace_signature);
+    let metadata = if let Some(mut saved) = saved {
+        // Retain the original campaign, parent and mutations across replays.
+        saved.result = case_result(Some(parsed));
+        saved.coverage = coverage;
+        saved
+    } else {
+        build_case_metadata(BuildCaseMetadataArgs {
+            case_id,
+            parent: CaseParent {
+                kind: "case".to_string(),
+                id: case_id.to_string(),
+                path: case_dir.display().to_string(),
+            },
+            case_dir: &case_dir,
+            config_path: &config_path,
+            log_dir: &log_dir,
+            run_summary_path: &run_summary_path,
+            mutations: Vec::new(),
+            parsed: Some(parsed),
+            coverage: Some(coverage),
+            campaign: None,
+        })
+    };
     write_json(&metadata_path, &metadata)?;
 
     if let Some(error) = error {
@@ -1200,9 +1276,8 @@ struct BuildCaseMetadataArgs<'a> {
     campaign: Option<CampaignMetadataV1>,
 }
 
-fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
-    let now = unix_seconds();
-    let result = args.parsed.map_or_else(
+fn case_result(parsed: Option<ParsedRunSummary>) -> CaseResult {
+    parsed.map_or_else(
         || CaseResult {
             accept: false,
             days_status: "unknown".to_string(),
@@ -1217,8 +1292,12 @@ fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
             trace_discovery_mode: parsed.trace_mode,
             traces: parsed.traces,
         },
-    );
+    )
+}
 
+fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
+    let now = unix_seconds();
+    let result = case_result(args.parsed);
     let coverage = args.coverage.unwrap_or(CoverageInfo {
         mode: "stub".to_string(),
         observed: Vec::new(),
@@ -2483,7 +2562,7 @@ fn run_leanguard(
     leanguard_run: &Path,
     opts: &TestGenOptions,
     config_path: &Path,
-    campaign: Option<&CampaignOptions>,
+    campaign: Option<&CampaignMetadataV1>,
 ) -> Result<(Value, ParsedRunSummary), String> {
     let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
     let (code, summary) = invoke_leanguard(leanguard_run, opts, config_path, use_trace_signature)?;

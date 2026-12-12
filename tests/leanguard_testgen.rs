@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
@@ -79,15 +79,14 @@ fn fuzz_and_campaign_record_checker_points_unless_signatures_are_selected() {
             continue;
         }
         assert_eq!(result["accepted"], 1, "{result}");
-        let case = fs::read_dir(dir.join("corpus/accepted"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let case = only_case(dir, "accepted");
         let summary = read_json(&case.join("run_summary.json"));
         let global = read_json(&dir.join("corpus/metadata/global_coverage.json"));
         if operation == "signature" {
+            assert_eq!(run(testgen(dir).arg("replay").arg(&case))["accept"], true);
+            let metadata = read_json(&case_metadata(dir, &case));
+            assert_eq!(metadata["coverage"]["mode"], "trace_signature");
+            assert_eq!(metadata["campaign"]["use_trace_signature"], true);
             assert!(
                 global["observed"][0]
                     .as_str()
@@ -335,4 +334,187 @@ fn an_empty_candidate_does_not_discard_an_earlier_matching_shrink() {
         toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
     assert_eq!(config["duration"].as_float(), Some(0.5));
     assert_eq!(config["flow_set"][0]["flow_count"].as_integer(), Some(4));
+}
+
+fn only_case(dir: &Path, bucket: &str) -> PathBuf {
+    let mut cases = fs::read_dir(dir.join("corpus").join(bucket)).unwrap();
+    let case = cases.next().unwrap().unwrap().path();
+    assert!(cases.next().is_none());
+    case
+}
+
+fn case_metadata(dir: &Path, case: &Path) -> PathBuf {
+    dir.join("corpus/metadata")
+        .join(case.file_name().unwrap())
+        .with_extension("json")
+}
+
+fn accepted_fuzz_case(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir.join("corpus/seeds")).unwrap();
+    fs::copy(
+        "configs/ci/leanguard_aqm.toml",
+        dir.join("corpus/seeds/aqm.toml"),
+    )
+    .unwrap();
+    script(&dir.join("emit"), EMIT);
+    script(
+        &dir.join("aqm_check"),
+        r#"echo '["taildrop_enqueue"]' > "$3""#,
+    );
+    let result = run(testgen(dir).args(["fuzz", "--budget", "1", "--rng-seed", "42"]));
+    assert_eq!(result["accepted"], 1, "{result}");
+    only_case(dir, "accepted")
+}
+
+#[test]
+fn failed_replay_from_inside_a_case_invalidates_its_own_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let case = accepted_fuzz_case(dir);
+    let metadata = case_metadata(dir, &case);
+    assert_eq!(read_json(&metadata)["result"]["accept"], true);
+
+    fs::write(case.join("config.toml"), "[bad\n").unwrap();
+    cargo_bin_cmd!("leanguard-testgen")
+        .current_dir(&case)
+        .arg("--corpus-root")
+        .arg(dir.join("corpus"))
+        .args(["replay", "."])
+        .assert()
+        .failure();
+    assert_eq!(read_json(&case.join("run_summary.json"))["accept"], false);
+    assert_eq!(read_json(&metadata)["result"]["accept"], false);
+    assert!(!dir.join("corpus/metadata/unknown.json").exists());
+}
+
+#[test]
+fn failed_replay_cannot_replace_corpus_indexes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    accepted_fuzz_case(dir);
+    let metadata = dir.join("corpus/metadata");
+    for id in ["global_coverage", "seeds_index"] {
+        fs::create_dir(dir.join(id)).unwrap();
+        let index = metadata.join(format!("{id}.json"));
+        let before = fs::read(&index).ok();
+        testgen(dir).args(["replay", id]).assert().failure();
+        assert_eq!(fs::read(&index).ok(), before, "{id}");
+        assert!(!dir.join(id).join("run_summary.json").exists());
+    }
+    let result = run(testgen(dir).args(["fuzz", "--budget", "1", "--rng-seed", "42"]));
+    assert_eq!(result["accepted"], 1);
+}
+
+#[test]
+fn replay_refuses_metadata_owned_by_a_different_case_with_the_same_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let case = accepted_fuzz_case(dir);
+    let id = case.file_name().unwrap();
+    let metadata = case_metadata(dir, &case);
+    let before = fs::read(&metadata).unwrap();
+    let other = dir.join(id);
+    fs::create_dir(&other).unwrap();
+    fs::copy(case.join("config.toml"), other.join("config.toml")).unwrap();
+    testgen(dir).arg("replay").arg(&other).assert().failure();
+    assert_eq!(fs::read(metadata).unwrap(), before);
+    assert!(!other.join("run_summary.json").exists());
+}
+
+#[test]
+fn campaign_replay_still_requires_the_target_checker() {
+    for (protocol, seed) in [
+        ("cubic", "configs/leanguard/tcp_reno.toml"),
+        ("dcqcn", "configs/ci/leanguard_dcqcn.toml"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("corpus/seeds")).unwrap();
+        fs::copy(seed, dir.join("corpus/seeds/seed.toml")).unwrap();
+        script(&dir.join("emit"), EMIT);
+        script(
+            &dir.join("aqm_check"),
+            r#"echo '["taildrop_enqueue"]' > "$3""#,
+        );
+        let result = run(testgen(dir).args([
+            "campaign",
+            "--protocol",
+            protocol,
+            "--budget",
+            "1",
+            "--rng-seed",
+            "42",
+        ]));
+        assert_eq!(result["rejected"], 1, "{result}");
+        let case = only_case(dir, "rejected");
+        let metadata = case_metadata(dir, &case);
+        let before = read_json(&metadata);
+        let error = format!("Missing campaign checker: {protocol}_check");
+        let report = case.join("run_summary.json");
+        assert_eq!(read_json(&report)["days_error"], error);
+        testgen(dir).arg("replay").arg(&case).assert().failure();
+        assert_eq!(read_json(&report)["days_error"], error);
+        assert_eq!(read_json(&metadata)["result"]["accept"], false);
+        assert_eq!(read_json(&metadata)["campaign"], before["campaign"]);
+
+        script(
+            &dir.join("emit"),
+            &format!(
+                r#"{EMIT}
+            cp "$out/aqm_events.csv" "$out/{protocol}_events.csv""#
+            ),
+        );
+        script(
+            &dir.join(format!("{protocol}_check")),
+            r#"echo '["target_point"]' > "$3""#,
+        );
+        script(
+            &dir.join("aqm_dcqcn_check"),
+            r#"echo '["join_point"]' > "$4""#,
+        );
+        assert_eq!(run(testgen(dir).arg("replay").arg(&case))["accept"], true);
+        let after = read_json(&metadata);
+        assert_eq!(after["result"]["accept"], true);
+        for field in ["campaign", "parent", "mutations"] {
+            assert_eq!(after[field], before[field]);
+        }
+    }
+}
+
+#[test]
+fn replay_refuses_to_update_another_corpus_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let case = accepted_fuzz_case(dir);
+    let summary = case.join("run_summary.json");
+    let original = fs::read(&summary).unwrap();
+    fs::write(case.join("config.toml"), "[bad\n").unwrap();
+    cargo_bin_cmd!("leanguard-testgen")
+        .current_dir(&case)
+        .args(["replay", "."])
+        .assert()
+        .failure();
+    assert_eq!(fs::read(summary).unwrap(), original);
+}
+
+#[test]
+fn replay_from_inside_a_case_recognizes_older_relative_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let case = accepted_fuzz_case(dir);
+    let metadata = case_metadata(dir, &case);
+    let mut old = read_json(&metadata);
+    old["paths"]["case_dir"] = json!(case.strip_prefix(dir).unwrap());
+    fs::write(&metadata, old.to_string()).unwrap();
+    let result = run(cargo_bin_cmd!("leanguard-testgen")
+        .current_dir(&case)
+        .arg("--corpus-root")
+        .arg(dir.join("corpus"))
+        .arg("--legacy-runner")
+        .arg(dir.join("emit"))
+        .arg("--checker-dir")
+        .arg(dir)
+        .args(["replay", "."]));
+    assert_eq!(result["accept"], true);
+    assert_eq!(read_json(&metadata)["parent"], old["parent"]);
 }
