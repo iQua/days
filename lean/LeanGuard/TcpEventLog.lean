@@ -158,19 +158,19 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines := content.splitOn "\n" |>.map stripCR |>.map (·.trim) |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (rows : List String) (acc : List Row) : Except String (List Row) := do
-        match rows with
-        | [] => pure acc.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line |>.toArray)
-            go (lineNo + 1) rest (row :: acc)
-      go 2 data []
+def parseCsv (content : String) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "kind", "node_id",
+     "flow_id", "algorithm", "mss_bytes", "acked_bytes", "rtt_ns", "flight_bytes",
+     "acknowledgment", "recovery_high_input", "before_phase", "before_cwnd_bytes",
+     "before_ssthresh_bytes", "before_dupacks", "before_recovery_high", "before_ca_credit",
+     "before_cwnd_scaled", "before_ssthresh_scaled", "before_w_max_scaled",
+     "before_w_last_max_scaled", "before_epoch_ns", "before_srtt_ns", "before_k_ns",
+     "after_phase", "after_cwnd_bytes", "after_ssthresh_bytes", "after_dupacks",
+     "after_recovery_high", "after_ca_credit", "after_cwnd_scaled", "after_ssthresh_scaled",
+     "after_w_max_scaled", "after_w_last_max_scaled", "after_epoch_ns", "after_srtt_ns",
+     "after_k_ns"]
+    parseRow
 
 def saturatingU64 (value : Nat) : Nat := min value maxU64
 def saturatingAdd (left right : Nat) : Nat := saturatingU64 (left + right)

@@ -53,7 +53,8 @@ def readPfc (path : Option String) :
   | none => pure (.ok none)
   | some path =>
       let content ← IO.FS.readFile path
-      pure (inRole "pfc" (some <$> LeanGuard.P10c.MechanismEventLog.PfcLog.parseCsv content))
+      let rows := LeanGuard.P10c.MechanismEventLog.PfcLog.parseCsv content (allowEmpty := true)
+      pure (inRole "pfc" (some <$> rows))
 
 def report (result : Except String Unit) : IO UInt32 :=
   match result with
@@ -84,7 +85,8 @@ def main (args : List String) : IO UInt32 := do
           let pfc ← readPfc options.pfc
           report do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
-            let dcqcnRows ← inRole "dcqcn" (LeanGuard.P10c.DcqcnEventLog.parseCsv dcqcn)
+            let dcqcnRows ← inRole "dcqcn"
+              (LeanGuard.P10c.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
             checkSenderRows options.stop options.horizon senderRows dcqcnRows (← pfc)
   | "trace" :: senderPath :: receiverPath :: dcqcnPath :: rest =>
       match parseOptions rest with
@@ -103,11 +105,13 @@ def main (args : List String) : IO UInt32 := do
           report do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
             let receiverRows ← inRole "receiver" (parseReceiverCsv receiver)
-            let dcqcnRows ← inRole "dcqcn" (LeanGuard.P10c.DcqcnEventLog.parseCsv dcqcn)
+            let dcqcnRows ← inRole "dcqcn"
+              (LeanGuard.P10c.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
             checkTrace options.stop options.horizon senderRows receiverRows dcqcnRows (← pfc)
             if let some content := collective then
               let collectiveRows ←
-                inRole "collective" (LeanGuard.P10c.CollectiveEventLog.parseCsv content)
+                inRole "collective"
+                  (LeanGuard.P10c.CollectiveEventLog.parseCsv content (allowEmpty := true))
               LeanGuard.P10c.RoceStages.checkStages options.horizon collectiveRows senderRows
   | _ =>
       IO.eprintln usage

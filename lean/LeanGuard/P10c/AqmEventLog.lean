@@ -93,20 +93,13 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List Row) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line).toArray
-            go (lineNo + 1) rest (row :: rows)
-      go 2 data []
+def parseCsv (content : String) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "queue_id", "payload_id", "packet_kind", "queued_bytes_before", "packet_size_bytes",
+     "ecn_before", "ecn_after", "seed", "capacity_bytes", "kmin_bytes", "kmax_bytes",
+     "pmax_numerator", "pmax_denominator", "action"]
+    parseRow
 
 def expectedEcnAfter (before : Bool) : Aqm.Action → Bool
   | .mark => true

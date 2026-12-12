@@ -155,13 +155,19 @@ inductive Record
   | fifo (row : Row)
   | boundary (row : Boundary)
 
-def parseCsv (content : String) : Except String (List Record) := do
-  parseRows content fun line idx fields => do
-    match ← getField idx fields "kind" with
-    | "external_depart" => .boundary <$> parseBoundary line idx fields .externalDepart
-    | "external_drop" => .boundary <$> parseBoundary line idx fields .externalDrop
-    | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields .checkpointArrival
-    | _ => .fifo <$> parseRow line idx fields
+def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Record) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "kind", "node_id",
+     "queue_id", "rate_bps", "pfc_monitor", "payload", "flow_id", "size_bytes",
+     "pfc_priority", "paused_priorities", "departure_time_ns", "egress_link",
+     "ready_time_ns", "ingress_link", "next_node", "propagation_ns",
+     "initial_packet_priority"]
+    (allowEmpty := allowEmpty) fun line idx fields => do
+      match ← getField idx fields "kind" with
+      | "external_depart" => .boundary <$> parseBoundary line idx fields .externalDepart
+      | "external_drop" => .boundary <$> parseBoundary line idx fields .externalDrop
+      | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields .checkpointArrival
+      | _ => .fifo <$> parseRow line idx fields
 
 structure Queue where
   rate : Nat

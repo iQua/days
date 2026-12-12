@@ -105,21 +105,13 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok r => pure r
   | .error e => throw s!"line {lineNo}: {e}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map (fun l => l.trim) |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (data : List String) (acc : List Row) : Except String (List Row) := do
-        match data with
-        | [] => pure acc.reverse
-        | line :: rest => do
-            let fields := splitCsvLine line |>.toArray
-            let row ← parseRow lineNo idx fields
-            go (lineNo + 1) rest (row :: acc)
-      go 2 data []
+def parseCsv (content : String) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_id", "kind", "endpoint_id", "flow_id", "acked_segs", "rtt_ns",
+     "mss_bytes", "beta_ppb", "c_ppb", "tcp_friendly", "fast_convergence", "init_cwnd_bytes",
+     "init_ssthresh_bytes", "cwnd_bytes", "ssthresh_bytes", "w_max_bytes",
+     "w_last_max_bytes", "epoch_start_ns"]
+    parseRow
 
 structure Global where
   flows : Std.HashMap Nat State := ∅
