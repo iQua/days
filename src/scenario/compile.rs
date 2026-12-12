@@ -7710,7 +7710,7 @@ xon = [0, 0, 0, 0, 0, 0, 0, 0]
 buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 "#;
 
-        fn check_host_pfc_restart(stop: &str, delay_ns: u64) {
+        fn host_pfc_pairs(stop: &str, delay_ns: u64) -> SimulationImage {
             let line = fast_line(stop);
             let mut qp = pair(1000, 0, 1, 1) + "ack_size_bytes = 64\n";
             if delay_ns != 0 {
@@ -7719,7 +7719,11 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                     &format!("[flow.traffic]\ninitial_delay = 0.{delay_ns:09}"),
                 );
             }
-            let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
+            lower(&format!("{line}{PFC}{qp}{qp}")).unwrap()
+        }
+
+        fn check_host_pfc_restart(stop: &str, delay_ns: u64) {
+            let image = host_pfc_pairs(stop, delay_ns);
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
@@ -7743,6 +7747,113 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         #[test]
         fn p21_l9_delayed_host_pfc_restart_near_the_origin_limit() {
             check_host_pfc_restart("9168361865.660810940", 1);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_every_cut_at_the_last_admitted_stop() {
+            for (stop, delay) in [("9168361865.660810939", 0), ("9168361865.660810940", 1)] {
+                let mut image = host_pfc_pairs(stop, delay);
+                let whole = run_scalar(&image, None).unwrap();
+                for cut in (0..=90).chain([999, 1000, 1001]) {
+                    let saved = checkpoint(image.clone(), cut + delay);
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
+                }
+                image.stop_time_ns += 1;
+                for backend in BACKENDS {
+                    let error = validate(&image, backend).unwrap_err();
+                    assert!(
+                        error.to_string().contains("origin sequence space"),
+                        "{error}"
+                    );
+                    assert_eq!(
+                        ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                        error
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_reserves_invalidated_resume_wakeups() {
+            use days_executor::{
+                Event, EventKey, EventKind, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
+                event_phase,
+            };
+
+            let line = fast_line("0.000000999");
+            let qp = pair(1000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
+            let mut saved = checkpoint(image, 1);
+            assert_eq!(saved.host_states[0].queue.len(), 1);
+            assert!(saved.host_states[0].in_service.is_some());
+            let flow = &saved.flows[0];
+            let controller = saved.links[flow.route[1].0 as usize].source;
+            let slot = saved.nodes[controller.0 as usize].state_slot;
+            let next = &mut saved.switch_states[slot as usize].next_origin_seq;
+            // Pause the queue before completion. Twice, a RESUME issues
+            // TxReady and a same-instant PAUSE prevents it starting service.
+            for (time_ns, pause) in [
+                (2, true),
+                (22, false),
+                (22, true),
+                (23, false),
+                (23, true),
+                (24, false),
+            ] {
+                let payload =
+                    PayloadId::from_node_sequence(controller, saved.nodes.len() as u64, *next)
+                        .unwrap();
+                saved.initial_packets.push(PacketDescriptor {
+                    id: payload,
+                    flow: flow.id,
+                    size_bytes: 64,
+                    ecn_marked: false,
+                    kind: PacketKind::Pfc(PfcHeader {
+                        controlled_link: flow.route[0],
+                        priority: flow.priority,
+                        pause,
+                    }),
+                });
+                saved.initial_events.push(Event {
+                    key: EventKey {
+                        time_ns,
+                        phase: event_phase(EventKind::RemoteArrival),
+                        origin_node: controller,
+                        origin_seq: *next,
+                    },
+                    target: flow.source,
+                    kind: EventKind::RemoteArrival,
+                    payload,
+                });
+                *next += 1;
+            }
+            saved.initial_events.sort_unstable_by_key(|event| event.key);
+            saved
+                .initial_packets
+                .sort_unstable_by_key(|packet| packet.id);
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(
+                result.host_states[0].next_origin_seq - saved.host_states[0].next_origin_seq,
+                5
+            );
+            saved.host_states[0].next_origin_seq = u64::MAX - 4;
+            for backend in BACKENDS {
+                let error = validate(&saved, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("origin sequence space"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(saved.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
         }
 
         fn reject_fabricated_reply(image: &SimulationImage) {

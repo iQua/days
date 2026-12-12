@@ -831,7 +831,7 @@ fn validate_passes(
     let future_work = validate_global_time_capacity(image, &flow_index, backend)?;
     validate_service_event_consistency(image)?;
     validate_counters(image, &future_work)?;
-    validate_origin_sequences(image, &flow_index, &future_work)?;
+    validate_origin_sequences(image, &flow_index, &future_work, &actions)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
     validate_preloaded_arrival_capacity(image)?;
     validate_initial_payload_positions(image, &pfc_ingresses)?;
@@ -8744,6 +8744,7 @@ fn validate_origin_sequences(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     work: &FutureWork,
+    actions: &PfcActions,
 ) -> Result<(), ValidationError> {
     let mut maximum = BTreeMap::<NodeId, u64>::new();
     for event in &image.initial_events {
@@ -8820,11 +8821,7 @@ fn validate_origin_sequences(
                     // tick already exists).
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
-                    // A PFC resume can generate a TxReady even if another pause
-                    // prevents service. Keep the full reservation on those hosts.
-                    if state.pfc.is_none() {
-                        resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
-                    }
+                    resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image,
@@ -8847,12 +8844,31 @@ fn validate_origin_sequences(
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
         }
-        // The route pass charges every resident packet at its source. Only
-        // queued or in-service RoCE data can still use that first hop. Counting
-        // the entire host queue is conservative when other traffic shares it.
+        // The route pass charges every resident packet at its source. Count the
+        // entire host queue conservatively when other traffic shares it.
         if resident_roce_data != 0 {
-            let local = state.queue.len() as u128 + u128::from(state.in_service.is_some());
-            transmissions_by_node[owner.id.0 as usize] -= resident_roce_data.saturating_sub(local);
+            let queued = state.queue.len() as u128;
+            let slot = owner.id.0 as usize;
+            if state.pfc.is_some() {
+                // TxReady emits both TxComplete and RemoteArrival when service
+                // starts. An in-service or forwarded packet has spent both.
+                // Keep every TxReady allowance: a PAUSE can prevent service
+                // after a RESUME has already scheduled a wakeup.
+                let started = resident_roce_data.saturating_sub(queued);
+                transmissions_by_node[slot] -= started;
+                emissions_by_node[slot] += started;
+            } else {
+                let local = queued + u128::from(state.in_service.is_some());
+                transmissions_by_node[slot] -= resident_roce_data.saturating_sub(local);
+            }
+        }
+    }
+    // Imported controls can repeatedly wake the same queued packet without
+    // starting service. Each RESUME can issue at most one extra TxReady.
+    for (&(lane, _), frames) in actions {
+        let target = image.channels[lane as usize].target.0 as usize;
+        if image.nodes[target].kind == NodeKind::Host && transmissions_by_node[target] != 0 {
+            emissions_by_node[target] += frames.iter().filter(|&&pause| !pause).count() as u128;
         }
     }
     for (node_index, pfc_frames) in work.pfc_by_node.iter().copied().enumerate() {
