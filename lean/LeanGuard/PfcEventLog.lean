@@ -32,8 +32,27 @@ structure Row where
   srcLine : Nat
 deriving DecidableEq, Repr
 
-def key (r : Row) : Nat × Nat :=
-  (r.timeNs, r.eventId)
+/-- handle_packet can assert PAUSE and immediately RESUME after draining.
+Both sends run at one simulator instant, as do their matching receives.
+Pair them in writer event order before sorting by simulator time. A later
+PAUSE with the same rounded frame time can be a separate callback. -/
+private def resolveClock (rows : List Row) (clock : Clock) : Clock := Id.run do
+  if clock.launches.isEmpty then return clock
+  let mut times := clock.launches.map fun _ launch => launch.cxNs
+  let mut preceding : Std.HashMap (Nat × Nat) (Nat × Nat) := ∅
+  for r in rows.toArray.qsort (fun a b => a.eventId < b.eventId) do
+    if r.kind != .pfcSent then continue
+    let k := (r.senderId, r.priority)
+    if let some launch := clock.launches.get? r.pfcFrameId then
+      preceding := preceding.insert k (r.timeNs, launch.cxNs)
+    else if let some (timeNs, cxNs) := preceding.get? k then
+      if r.pauseQuanta = 0 && r.timeNs = timeNs then
+        times := times.insert r.pfcFrameId cxNs
+      preceding := preceding.erase k
+  return { clock with frameClocks := times }
+
+def key (clock : Clock) (r : Row) : Nat × Nat :=
+  (clock.frameClocks.getD r.pfcFrameId r.timeNs, r.eventId)
 
 def parseKind (s : String) : Except String Kind :=
   match s with
@@ -126,9 +145,9 @@ def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
               -- A PAUSE below XOFF is unambiguously a refresh. Credit a
               -- threshold-level row only if a callback is still owed.
               s.active && r.pauseQuanta > 0 &&
-                match advanceTimers r.srcLine s r.timeNs with
-                | .ok timers =>
-                    let due := timers.getD r.timeNs {}
+                match advanceTimers r.srcLine s r.timeNs (g.clock.frameClocks.get? r.pfcFrameId) with
+                | .ok (now, timers) =>
+                    let due := timers.getD now {}
                     if r.queueOccupancyBytes.getD 0 < s.xoff then due.belowXoff < due.possible
                     else due.sends < due.required
                 | .error _ => false
@@ -198,10 +217,11 @@ def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
   let some last := rows.getLast? | return
   for (_, state) in g.priorities do
     if state.active && !state.timers.isEmpty then
-      discard <| advanceTimers last.srcLine state last.timeNs
+      discard <| advanceTimers last.srcLine state last.timeNs (g.clock.frameClocks.get? last.pfcFrameId)
 
-def checkRowsWithCoverage (rows : List Row) (clock : Clock := {}) : CheckOutcome :=
-  match canonicalizeRows rows key (fun r => r.srcLine) with
+def checkRowsWithCoverage (rows : List Row) (input : Clock := {}) : CheckOutcome :=
+  let clock := resolveClock rows input
+  match canonicalizeRows rows (key clock) (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
       match replayCanonicalRowsWithCoverage rowsSorted {} clock with
@@ -211,15 +231,17 @@ def checkRowsWithCoverage (rows : List Row) (clock : Clock := {}) : CheckOutcome
           | .error e => .error (e, cov)
           | .ok _ => .ok cov
 
-theorem checkRowsWithCoverage_sound {clock : Clock} {rows : List Row} {cov : CoverageState} :
-    checkRowsWithCoverage rows clock = .ok cov →
+theorem checkRowsWithCoverage_sound {input : Clock} {rows : List Row} {cov : CoverageState} :
+    checkRowsWithCoverage rows input = .ok cov →
+      let clock := resolveClock rows input
       ∃ rowsSorted g,
-        canonicalizeRows rows key (fun r => r.srcLine) = .ok rowsSorted ∧
+        canonicalizeRows rows (key clock) (fun r => r.srcLine) = .ok rowsSorted ∧
         TraceSpec.Replay traceSpec (initialState clock) rowsSorted g ∧
         checkLastTimers g rowsSorted = .ok () := by
   intro h
   unfold checkRowsWithCoverage at h
-  cases hcanon : canonicalizeRows rows key (fun r => r.srcLine) with
+  generalize resolveClock rows input = clock at h ⊢
+  cases hcanon : canonicalizeRows rows (key clock) (fun r => r.srcLine) with
   | error e =>
       simp [hcanon] at h
   | ok rowsSorted =>
@@ -232,7 +254,7 @@ theorem checkRowsWithCoverage_sound {clock : Clock} {rows : List Row} {cov : Cov
           cases htimers : checkLastTimers g rowsSorted with
           | error e => simp [hrun, htimers] at h
           | ok _ =>
-              exact ⟨rowsSorted, g, by simp, replayCanonicalRowsWithCoverage_sound hrun, htimers⟩
+              exact ⟨rowsSorted, g, hcanon, replayCanonicalRowsWithCoverage_sound hrun, htimers⟩
 
 def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
@@ -314,5 +336,57 @@ private def refreshTrace (interval occ : Nat) (times : List Nat) : List Row :=
 #guard
   let times := [0, 9, 19, 26, 35, 45].map (8_500_000_000_000_000 + ·)
   (checkRows (refreshTrace 10 0 times)).isOk
+
+-- Reproduce the two-hop WFQ/PFC traces. Each link receives the same frame
+-- timestamp as the send. A packet may assert and immediately resume in one
+-- invocation, before the two receives are logged.
+private def wire (id sender t interval occ : Nat) (resume := false) : List Row :=
+  let e := id * 2
+  let send : Row := ⟨t, e, .pfcSent, sender, sender - 2, 3, id, 8, 1000, some occ,
+    some 1000, some 500, some 20000, some interval, some 1000, e + 2⟩
+  let recv := fun (r : Row) (eid : Nat) => { r with
+    eventId := eid, srcLine := eid + 2, kind := .pfcRecv, queueOccupancyBytes := none,
+    xoffThresholdBytes := none, xonThresholdBytes := none, bufferCapacityBytes := none,
+    refreshIntervalNs := none, drainIntervalNs := none }
+  if resume then
+    let clear := { send with
+      eventId := e + 1, srcLine := e + 3, pfcFrameId := id + 1, pauseQuanta := 0,
+      queueOccupancyBytes := some 0 }
+    [send, clear, recv send (e + 2), recv clear (e + 3)]
+  else [send, recv send (e + 1)]
+
+private def launchClock (times : List Nat) : Clock :=
+  { launches := times.zipIdx.foldl (fun m (t, i) => m.insert (2 * i) ⟨t, none⟩) ∅ }
+
+-- At 21 Gb/s the old timer fires silently at 116857, one simulator ns
+-- before reactivation. The frame timestamps alone would tie the two.
+#guard
+  let c := launchClock [106858, 113716, 115858, 116858]
+  let rows := wire 0 17 106857 9999 9000 true ++ wire 2 8 113714 9999 9000 true ++
+    wire 4 14 115857 9999 9000 true ++ wire 6 17 116857 9999 9000
+  (checkRowsWithCoverage rows c).isOk &&
+    !(checkRowsWithCoverage (rows ++ wire 7 17 116857 9999 750) c).isOk &&
+    (checkRowsWithCoverage (rows ++ wire 7 17 126857 9999 750) c).isOk
+
+-- At 11 Gb/s the same rounded tie hides the opposite order. The stale
+-- callback fires one simulator ns AFTER reactivation, so it must send.
+#guard
+  let c := launchClock [113090, 126180, 132090, 133090, 145180]
+  let rows := wire 0 17 113091 20001 9000 true ++ wire 2 8 126182 20001 9000 true ++
+    wire 4 14 132091 20001 9000 true ++ wire 6 17 133091 20001 9000
+  let later := wire 8 8 145182 20001 9000 true
+  (checkRowsWithCoverage (rows ++ wire 7 17 133091 20001 9000 ++ later) c).isOk &&
+    !(checkRowsWithCoverage (rows ++ later) c).isOk
+
+-- Four independently rounded hops put the first callback's timestamp
+-- before its launch frame. The launch and its receive are both at 126180.
+#guard
+  let c := launchClock [113090, 125090, 126180]
+  let rows := wire 0 14 113091 1 9000 true ++ wire 2 20 125091 1 9000 true ++
+    wire 4 23 126182 1 9000
+  let callbacks := (List.range 20).flatMap fun i => wire (5+i) 23 (126181+i) 1 9000
+  (checkRowsWithCoverage rows c).isOk &&
+    (checkRowsWithCoverage (rows ++ callbacks).reverse c).isOk &&
+    !(checkRowsWithCoverage (rows ++ callbacks.drop 2) c).isOk
 
 end LeanGuard.PfcEventLog

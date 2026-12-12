@@ -59,7 +59,7 @@ deriving DecidableEq, Repr
 Only sends below XOFF must be callbacks. At other occupancies a packet
 arrival can produce the same frame. -/
 structure Refresh where
-  cxNs : Nat := 0
+  loggedNs : Nat := 0
   required : Nat := 0
   possible : Nat := 0
   sends : Nat := 0
@@ -92,6 +92,9 @@ structure Clock where
   quantumNs : Nat := 0
   refreshSeconds : Option Float := none
   launches : Std.HashMap Nat Launch := ∅
+  -- Resolved once before replay. Retain these after the launch is consumed
+  -- so a matching receive can still identify the same simulator instant.
+  frameClocks : Std.HashMap Nat Nat := ∅
 deriving Repr
 
 structure Global where
@@ -138,34 +141,36 @@ private def scheduleRefresh (lineNo quantumNs : Nat) (interval : Float) (launch 
   -- Nexosim rounds the integer event time up to its grid before refresh
   -- reads cx.time(). Keep that clock separate from its rounded CSV key.
   let cxNs := LegacyClock.quantize quantumNs (launch.cxNs + delay)
-  let t := LegacyClock.toNs (callbackSeconds quantumNs cxNs)
-  let due := timers.getD t { cxNs }
-  require lineNo (due.cxNs = cxNs) "distinct refresh clocks share a rounded timestamp"
-  pure (timers.insert t { due with
+  let loggedNs := LegacyClock.toNs (callbackSeconds quantumNs cxNs)
+  let due := timers.getD cxNs { loggedNs }
+  pure (timers.insert cxNs { due with
     required := due.required + required, possible := due.possible + possible })
 
-/-- Account for callbacks strictly before the next observation. The trace
-may end between sends at the same timestamp. -/
-def advanceTimers (lineNo : Nat) (s : PriorityState) (now : Nat) : Except String Timers := do
+/-- Account for callbacks strictly before the observation on the simulator
+clock. For an unpinned callback the CSV may round its integer deadline to a
+different timestamp. A supplied launch always has its own clock. -/
+def advanceTimers (lineNo : Nat) (s : PriorityState) (timeNs : Nat) (cxNs : Option Nat) :
+    Except String (Nat × Timers) := do
+  let now := cxNs.getD timeNs
   let mut timers := s.timers
   if let some interval := s.interval then
     -- Settle tied sends together. Only the last observed instant can add
     -- a successor here, so at most one extra deadline may need retiring.
     for _ in [:timers.size + 1] do
       let some (t, due) := timers.minEntry? | break
+      if cxNs.isNone && due.loggedNs = timeNs then return (t, timers)
       if t ≥ now then break
       timers := timers.erase t
       if s.active then
         require lineNo (due.required ≤ due.sends) s!"missing PAUSE refresh at {t} ns"
       if due.sends > 0 then
-        timers ← scheduleRefresh lineNo s.quantumNs interval ⟨due.cxNs, none⟩ timers
+        timers ← scheduleRefresh lineNo s.quantumNs interval ⟨t, none⟩ timers
           (max due.required due.belowXoff) (min due.possible due.sends)
-  pure timers
+  pure (now, timers)
 
 private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat)
-    (launch : Option Launch) :
+    (launch : Option Launch) (cxNs : Option Nat) :
     Except String PriorityState := do
-  let now := e.timeNs
   let pause := e.pauseQuanta != 0
   if pause then
     require lineNo (e.pauseQuanta = s.quanta) "pause_quanta changed"
@@ -173,7 +178,8 @@ private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat)
     require lineNo s.active "resume sent while not paused"
     require lineNo (occ ≤ s.xon) s!"resume requires occupancy ≤ xon: occ={occ} xon={s.xon}"
 
-  let mut timers ← advanceTimers lineNo s now
+  let (now, initial) ← advanceTimers lineNo s e.timeNs cxNs
+  let mut timers := initial
   if launch.isSome then
     require lineNo (!s.active && pause && s.interval.isSome)
       "launch clock must identify a new timed PAUSE"
@@ -181,14 +187,13 @@ private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat)
     -- A callback while idle is silent. A fresh assertion always starts
     -- another timer, but a repeated threshold send never postpones one.
     if !s.active && pause then
-      let src := launch.getD ⟨now, none⟩
-      require lineNo (LegacyClock.quantize s.quantumNs src.cxNs = src.cxNs)
+      require lineNo (LegacyClock.quantize s.quantumNs now = now)
         "PAUSE launch clock is off the configured grid"
-      let frame := src.frameSeconds.getD (callbackSeconds s.quantumNs now)
-      require lineNo (LegacyClock.toNs frame = now &&
-        (s.quantumNs = 0 || frame == LegacyClock.seconds now))
+      let frame := (launch.bind (·.frameSeconds)).getD (callbackSeconds s.quantumNs e.timeNs)
+      require lineNo (LegacyClock.toNs frame = e.timeNs &&
+        (s.quantumNs = 0 || frame == LegacyClock.seconds e.timeNs))
         "launch frame time does not match logged PAUSE"
-      timers ← scheduleRefresh lineNo s.quantumNs interval ⟨src.cxNs, some frame⟩ timers 1 1
+      timers ← scheduleRefresh lineNo s.quantumNs interval ⟨now, some frame⟩ timers 1 1
 
   let due := timers.getD now {}
   if !s.active || !pause then
@@ -243,7 +248,8 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
       require lineNo (s.xoff = xoff && s.xon = xon && s.capacity = cap)
         "PFC thresholds or capacity changed"
       let launch := g.clock.launches.get? e.pfcFrameId
-      let next ← stepSend lineNo s e occ launch
+      let cxNs := launch.map (·.cxNs) <|> g.clock.frameClocks.get? e.pfcFrameId
+      let next ← stepSend lineNo s e occ launch cxNs
       let clock := if launch.isNone then g.clock else
         { g.clock with launches := g.clock.launches.erase e.pfcFrameId }
 
