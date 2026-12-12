@@ -52,7 +52,8 @@ structure Event extends QueuePolicy where
 abbrev QueueKey := Nat × Nat
 
 structure Global where
-  policies : Std.HashMap QueueKey QueuePolicy := {}
+  -- The scheduler owns one drop policy. RED witness counts remain per class.
+  policies : Std.HashMap Nat QueuePolicy := {}
   redCounts : Std.HashMap QueueKey Nat := {}
   deriving Repr
 
@@ -162,21 +163,36 @@ def updateRedCount (g : Global) (key : QueueKey) (next : Option Nat) : Global :=
   | some count => { g with redCounts := g.redCounts.insert key count }
   | none => { g with redCounts := g.redCounts.erase key }
 
+private def fillRedSettings (p defaults : QueuePolicy) : QueuePolicy :=
+  { p with
+    redMinThresholdPpb := p.redMinThresholdPpb <|> defaults.redMinThresholdPpb
+    redMaxThresholdPpb := p.redMaxThresholdPpb <|> defaults.redMaxThresholdPpb
+    redMaxProbabilityPpb := p.redMaxProbabilityPpb <|> defaults.redMaxProbabilityPpb }
+
+private def bindPolicy (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
+  let p := e.toQueuePolicy
+  let some frozen := g.policies.get? e.schedulerId
+    | return { g with policies := g.policies.insert e.schedulerId p }
+  if frozen = p then return g
+  -- Abbreviated RED rows may omit settings. Filling blanks in both directions
+  -- agrees exactly when all supplied values match. Check the actual row's
+  -- required witnesses separately in redDecisionNextCount.
+  let merged := fillRedSettings frozen p
+  LeanGuard.Shared.require lineNo
+    ((e.strategy = .red || e.strategy = .redEcn) && merged = fillRedSettings p frozen)
+    "queue capacity, unit or drop policy changed"
+  return { g with policies := g.policies.insert e.schedulerId merged }
+
 def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
   let ecnError :=
     match e.action with
     | Action.markEcn => "invalid ECN mark"
     | _ => "invalid ECN transition"
   LeanGuard.Shared.require lineNo (validEcnTransition e.action e.ecnBefore e.ecnAfter) ecnError
-  let key := queueKey e
-  let g ← match g.policies.get? key with
-    | none => pure { g with policies := g.policies.insert key e.toQueuePolicy }
-    | some policy => do
-        LeanGuard.Shared.require lineNo (e.toQueuePolicy = policy)
-          "queue capacity, unit or drop policy changed"
-        pure g
+  let g ← bindPolicy lineNo g e
   match e.strategy with
   | Strategy.red | Strategy.redEcn =>
+      let key := queueKey e
       let next ←
         match redDecisionNextCount e (g.redCounts.get? key) with
         | some next => pure next

@@ -305,16 +305,41 @@ def checkRows (rows : List Row) : Except String Unit := do
   | .ok _ => pure ()
   | .error (e, _) => throw e
 
--- A second queue can have its own capacity. A single queue cannot change policy.
+-- The DRR scheduler uses a single drop policy across its two classes.
 #guard
-  let a : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 100, .enqueue, 2, .packets, 0, 0,
+  let a : Row := ⟨0, 0, .decision, 1, 0, 0, 0, 1000, .enqueue, 2, .packets, 0, 0,
     "not_ect", "not_ect", .tailDrop, none, none, none, none, none, none, none, 2⟩
-  let b := { a with timeNs := 1, eventId := 1, packetId := 1, queueLength := 1, byteLength := 100 }
-  let full := { b with action := .drop, capacity := 1 }
-  (checkRows [a, b]).isOk && (checkRows [a, { full with queueId := 1 }]).isOk &&
-    !(checkRows [a, full]).isOk &&
-    !(checkRows [a, { b with capacityUnit := .bytes, action := .drop }]).isOk &&
-    !(checkRows [a, { b with strategy := .ecnThreshold, ecnThresholdPpb := some ppbDenom }]).isOk
+  let b := { a with timeNs := 1000, eventId := 1, packetId := 1, srcLine := 3 }
+  let c := { a with
+    timeNs := 2000, eventId := 2, queueId := 1, flowId := 1,
+    queueLength := 1, byteLength := 1000, srcLine := 4 }
+  let full := { c with action := .drop, capacity := 1 }
+  (checkRows [a, b, c]).isOk && (checkRows [a, b, { full with schedulerId := 2 }]).isOk &&
+    !(checkRows [a, b, full]).isOk && !(checkRows [a, b, { full with queueId := 0 }]).isOk &&
+    !(checkRows [a, b, { c with capacityUnit := .bytes, action := .drop }]).isOk &&
+    !(checkRows [a, b, { c with strategy := .ecnThreshold, ecnThresholdPpb := some ppbDenom }]).isOk
+
+-- RED overflow witnesses can omit policy fields before or after they become
+-- known. Omissions cannot clear a previously supplied threshold or probability.
+#guard
+  [Strategy.red, Strategy.redEcn].all fun strategy =>
+    let overflow : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 1500, .drop, 1000, .bytes, 0, 0,
+      "not_ect", "not_ect", strategy, none, none, none, none, none, none, none, 2⟩
+    let admit := { overflow with
+      timeNs := 1, eventId := 1, packetId := 1, sizeBytes := 100, action := .enqueue,
+      redMinThresholdPpb := some 700000000, redMaxThresholdPpb := some 900000000,
+      redMaxProbabilityPpb := some 800000000, redAvgQueueLength := some 0 }
+    let later := { overflow with timeNs := 2, eventId := 2, packetId := 2 }
+    let final := { later with timeNs := 3, eventId := 3, packetId := 3, queueId := 1 }
+    let accepts := fun row => (checkRows [overflow, admit, later, row]).isOk
+    (checkRows [overflow, admit]).isOk && (checkRows [admit, later]).isOk &&
+      (checkRows [{ overflow with redMinThresholdPpb := some 700000000 }, admit, later]).isOk &&
+      !(checkRows [{ overflow with redMinThresholdPpb := some 600000000 }, admit]).isOk &&
+      accepts { final with redMaxProbabilityPpb := some 800000000 } &&
+      !accepts { admit with eventId := 3, timeNs := 3, redMinThresholdPpb := none } &&
+      !accepts { final with redMinThresholdPpb := some 600000000 } &&
+      !accepts { final with redMaxThresholdPpb := some 950000000 } &&
+      !accepts { final with redMaxProbabilityPpb := some 700000000 }
 
 -- An overflow resets the RED count, but neither it nor an under-minimum
 -- average resets the queue policy. Random draws and averages are observations.
