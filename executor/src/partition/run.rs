@@ -125,7 +125,9 @@ pub struct PartitionedConfig {
     pub kinds: Vec<PartitionKind>,
     pub policy: PartitionPolicy,
     pub hint: Option<PartitionHint>,
-    /// Keep one `PartitionedRound` per round (tests and probes); otherwise totals only.
+    /// Keep one `PartitionedRound` per round (tests and probes). At k = 1 on CPU this
+    /// requests the CPU's per-round metrics even when the pool defaults to totals.
+    /// On CUDA, recording uses the partitioned module and requires streams_enabled.
     pub round_records: bool,
     /// Measure the round loop and the host frame exchange when there is more than one partition.
     pub timing: bool,
@@ -178,9 +180,10 @@ pub struct PartitionedRound {
     pub events: u64,
     /// The round's frames, ascending by (source, target).
     pub frames: Vec<FrameRecord>,
-    /// Test hooks only: the least pending time over every partition's LPs after the preceding
+    /// The least pending time over every partition's LPs after the preceding
     /// round's frames were imported, before this round's drain. The root-cache audit (design
-    /// §2.5 step 2) requires it to equal `frontier_ns`.
+    /// §2.5 step 2) requires it to equal `frontier_ns`. Multi-partition CPU runs need
+    /// planner test hooks to retain these minima.
     pub post_import_minimum_ns: Option<u64>,
 }
 
@@ -281,8 +284,8 @@ impl PartitionedResult {
 /// Runs `image` to `exclusive_horizon_ns` on the partitions `config` names.
 ///
 /// The map is computed once from the image, the partition count, the policy and the hint. At
-/// `k = 1` this is today's run of the one kind, unchanged (`run_cpu_with_observations` or
-/// `run_cuda_with_observations`). At `k > 1` one runner per CPU partition drives its pool and one
+/// `k = 1` the backend runs directly, except when CUDA needs the partitioned module's
+/// per-round records. At `k > 1` one runner per CPU partition drives its pool and one
 /// runner per CUDA device drives every partition placed on it; a capacity fault in any partition
 /// restarts every partition from the window start with the fault's floor raised (ruling R4(a)).
 pub fn run_partitioned(
@@ -296,9 +299,32 @@ pub fn run_partitioned(
         // Zero cost when unused: the one partition owns every LP, so no policy runs.
         let map = PartitionMap::single(image.nodes.len());
         return match config.kinds[0] {
-            PartitionKind::Cpu { config: cpu } => {
+            PartitionKind::Cpu { config: mut cpu } => {
+                if config.round_records {
+                    cpu.round_records = crate::CpuRoundRecords::PerRound;
+                }
                 let run =
                     run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
+                let rounds = if config.round_records {
+                    run.rounds()
+                        .iter()
+                        .enumerate()
+                        .map(|(round, metrics)| {
+                            let semantic = &metrics.semantic;
+                            PartitionedRound {
+                                round: round as u64,
+                                frontier_ns: semantic.frontier_ns,
+                                exclusive_horizon_ns: semantic.exclusive_horizon_ns,
+                                events: semantic.events_processed,
+                                frames: Vec::new(),
+                                // With no peers, the CPU's own minimum starts the round.
+                                post_import_minimum_ns: Some(semantic.frontier_ns),
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 Ok(PartitionedRun {
                     map,
                     result: PartitionedResult::Whole(Box::new(run.result)),
@@ -311,7 +337,7 @@ pub fn run_partitioned(
                         relaunches: 0,
                         partition_clocks: Vec::new(),
                     },
-                    rounds: Vec::new(),
+                    rounds,
                     cpu_totals: Some(run.totals),
                     #[cfg(feature = "cuda")]
                     device_retry_trace: Vec::new(),
@@ -319,6 +345,20 @@ pub fn run_partitioned(
             }
             #[cfg(feature = "cuda")]
             PartitionKind::Cuda { config: cuda } => {
+                if config.round_records {
+                    // The direct device graph reports totals only. Drive the same device
+                    // one round at a time, with all LPs owned here and no peer frames.
+                    let mut run = run_with_exchange(
+                        image,
+                        exclusive_horizon_ns,
+                        config,
+                        observation_mode,
+                        map,
+                    )?;
+                    run.result =
+                        PartitionedResult::Whole(Box::new(run.result.into_run_result(image)?));
+                    return Ok(run);
+                }
                 let run = crate::cuda::run_cuda_with_observations(
                     image,
                     exclusive_horizon_ns,
@@ -345,6 +385,16 @@ pub fn run_partitioned(
         };
     }
     let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
+    run_with_exchange(image, exclusive_horizon_ns, config, observation_mode, map)
+}
+
+fn run_with_exchange(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: &PartitionedConfig,
+    observation_mode: ObservationMode,
+    map: PartitionMap,
+) -> Result<PartitionedRun, PartitionError> {
     // The device partitions share one retry state, as one device's attempts do.
     #[cfg(feature = "cuda")]
     let mut device_retry: Option<DeviceRetry> = None;
@@ -690,7 +740,7 @@ fn run_one(
                 run_end: shared.run_end,
                 minimum_lookahead_ns: shared.minimum_lookahead_ns,
                 round_records: shared.config.round_records,
-                timing: shared.config.timing,
+                timing: shared.config.timing && shared.map.partitions() > 1,
                 retry: shared
                     .device_retry
                     .expect("a device partition has a retry state")
@@ -830,6 +880,49 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_cpu_records_match_the_direct_run_and_scalar_rounds() {
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        for cut in [Some(0), Some(5), None] {
+            let scalar = crate::run_scalar_rounds(&image, cut).unwrap();
+            for workers in [1, 2] {
+                let cpu = CpuConfig {
+                    workers,
+                    ..CpuConfig::default()
+                };
+                let mut config = PartitionedConfig::cpu(1, PartitionPolicy::Lpt, cpu);
+                config.timing = true;
+                let run = |config: &PartitionedConfig| {
+                    run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+                };
+                let direct = run(&config);
+                assert_eq!(direct.rounds.capacity(), 0);
+                assert_eq!(
+                    direct.result.clone().into_run_result(&image).unwrap(),
+                    scalar.result
+                );
+
+                config.round_records = true;
+                let recorded = run(&config);
+                assert_eq!(recorded.result, direct.result);
+                assert_eq!(recorded.totals, direct.totals);
+                assert!(recorded.cpu_totals.is_some());
+                assert_eq!(recorded.rounds.len(), scalar.rounds.len());
+                assert_eq!(recorded.rounds.len() as u64, recorded.totals.rounds);
+                for (index, (actual, expected)) in
+                    recorded.rounds.iter().zip(&scalar.rounds).enumerate()
+                {
+                    assert_eq!(actual.round, index as u64);
+                    assert_eq!(actual.frontier_ns, expected.frontier_ns);
+                    assert_eq!(actual.exclusive_horizon_ns, expected.exclusive_horizon_ns);
+                    assert_eq!(actual.events, expected.events_processed);
+                    assert_eq!(actual.post_import_minimum_ns, Some(expected.frontier_ns));
+                    assert_eq!(actual.frames.capacity(), 0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn higher_device_runners_wait_for_the_lower_ordinals() {

@@ -84,7 +84,7 @@ const IMPORT_KERNEL_NAME: &str = "days_partition_import";
 const START_KERNEL_NAME: &str = "days_partition_start";
 const END_KERNEL_NAME: &str = "days_partition_end";
 
-/// The partitioned module, loaded by a run with more than one partition only.
+/// The partitioned module, loaded for multiple partitions or explicit round recording.
 struct PartitionedModule {
     round: RoundModule,
     import: CudaFunction,
@@ -721,6 +721,13 @@ pub(super) fn prepare_exchange(
     partition: usize,
     plan: &mut CudaPlan,
 ) -> Result<(Vec<u64>, PlaneLayout, usize), CudaError> {
+    if map.partitions() == 1 {
+        // The singleton planner emits whole-image rows. The recording graph uses
+        // module 2, which indexes even those rows through the flow directory.
+        let mut params = partition_params(image, PlanOwnership::new(map, partition));
+        params[..plan.params.len()].copy_from_slice(&plan.params);
+        plan.params = params;
+    }
     let (plane, layout) = partition_plane(image, map, partition, plan)?;
     plan.control
         .resize(C_PART_EXPORT_WORDS + layout.exports.len(), 0);
@@ -1524,6 +1531,64 @@ fn read_back_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_device_recording_has_identity_flow_rows_and_no_peers() {
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        let map = PartitionMap::single(image.nodes.len());
+        let mut plan = CudaPlan::new_partitioned(
+            &image,
+            None,
+            CudaConfig::default(),
+            ObservationMode::Summary,
+            &mut Default::default(),
+            &mut Default::default(),
+            PlanOwnership::new(&map, 0),
+        )
+        .unwrap();
+        let common = plan.params.clone();
+        let (_, layout, _) = prepare_exchange(&image, &map, 0, &mut plan).unwrap();
+        assert_eq!(plan.params[..common.len()], common);
+        assert_eq!(layout.slot_count, 0);
+        assert!(layout.exports.is_empty());
+        let rows = FlowRows::from_params(&plan.params);
+        assert!(rows.is_partitioned());
+        for flow in 0..image.flows.len() {
+            assert_eq!(rows.source(flow), Some(flow));
+            assert_eq!(rows.target(flow), Some(flow));
+        }
+    }
+
+    #[cfg(not(feature = "cuda-planner-test"))]
+    #[test]
+    fn requested_device_rounds_match_the_single_cpu_and_direct_device_runs() {
+        use crate::partition::{
+            PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
+        };
+
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        for cut in [Some(0), Some(5), None] {
+            let mut config =
+                PartitionedConfig::cpu(1, PartitionPolicy::Lpt, crate::CpuConfig::default());
+            let run = |config: &PartitionedConfig| {
+                run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+            };
+            config.round_records = true;
+            let cpu = run(&config);
+            config.kinds[0] = PartitionKind::Cuda {
+                config: CudaConfig::default(),
+            };
+            config.timing = true;
+            let recorded = run(&config);
+            config.round_records = false;
+            let direct = run(&config);
+            assert_eq!(recorded.rounds, cpu.rounds);
+            assert_eq!(recorded.result, cpu.result);
+            assert_eq!(recorded.result, direct.result);
+            assert_eq!(recorded.totals, direct.totals);
+            assert!(direct.rounds.is_empty());
+        }
+    }
 
     #[test]
     fn the_next_device_is_released_only_after_guard_acquisition() {
