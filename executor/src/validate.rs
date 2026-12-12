@@ -2436,6 +2436,7 @@ fn validate_generators(
 ) -> Result<(), ValidationError> {
     let mut arrival_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
     let mut pacing_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
+    let mut claimed_ticks = 0;
     for event in image
         .initial_events
         .iter()
@@ -2625,6 +2626,8 @@ fn validate_generators(
                 if is_compute_generator(generator) || is_notify_generator(generator) {
                     // `validate_compute_stage` and `validate_notify_timer` own every invariant of
                     // a timer-only stage.
+                    claimed_ticks +=
+                        usize::from(generator.next_emission.status == GeneratorStatus::Scheduled);
                     continue;
                 }
             }
@@ -2924,6 +2927,13 @@ fn validate_generators(
                                 flow.id, generator.next_emission.payload
                             ))
                         })?;
+                    claimed_ticks += 1;
+                    if packet.ecn_marked {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} unissued pacing token is ECN-marked",
+                            flow.id
+                        )));
+                    }
                     let expected_size = rate.packet_size_bytes.min(remaining_bytes);
                     if packet.flow != flow.id
                         || packet.kind != PacketKind::Data
@@ -3095,6 +3105,13 @@ fn validate_generators(
                             flow.id, generator.next_emission.payload
                         ))
                     })?;
+                    claimed_ticks += 1;
+                    if data.ecn_marked {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} unissued pacing token is ECN-marked",
+                            flow.id
+                        )));
+                    }
                     let expected_size = rate.packet_size_bytes.min(remaining_bytes);
                     if data.flow != flow.id
                         || data.kind != PacketKind::Data
@@ -3190,6 +3207,9 @@ fn validate_generators(
                     roce,
                     &pacing_counts,
                 )?;
+                // A finished QP can still have an armed tick. A parked one retains
+                // its descriptor even though no tick is pending.
+                claimed_ticks += usize::from(roce.pacer_armed);
                 continue;
             }
 
@@ -3378,20 +3398,61 @@ fn validate_generators(
             )));
         }
     }
+    // Each claim above verified exactly one (host, payload, deadline) and
+    // the token's flow and role. A packet has one flow and each flow one
+    // generator, so claims are distinct. Any remaining key is unowned.
+    if claimed_ticks != pacing_counts.len() {
+        return Err(ValidationError::new(
+            "PacingTimer has no matching generator",
+        ));
+    }
     validate_roce_packets(image)?;
-    for packet in image
-        .initial_packets
-        .iter()
-        .filter(|packet| matches!(packet.kind, PacketKind::TcpData(_) | PacketKind::TcpAck(_)))
-    {
-        if !owners
-            .get(&packet.flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Tcp)
-        {
-            return Err(ValidationError::new(format!(
-                "TCP packet {:?} for flow {:?} requires a TCP generator",
-                packet.id, packet.flow
-            )));
+    for packet in &image.initial_packets {
+        match packet.kind {
+            PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
+                if !owners
+                    .get(&packet.flow)
+                    .is_some_and(|(.., transport)| *transport == GeneratorTransport::Tcp)
+                {
+                    return Err(ValidationError::new(format!(
+                        "TCP packet {:?} for flow {:?} requires a TCP generator",
+                        packet.id, packet.flow
+                    )));
+                }
+            }
+            PacketKind::Data => {
+                let protocol = match owners.get(&packet.flow) {
+                    Some((.., GeneratorTransport::Tcp)) => "TCP",
+                    Some((.., GeneratorTransport::Roce)) => "RoCE",
+                    _ => continue,
+                };
+                return Err(ValidationError::new(format!(
+                    "packet {:?} is generic Data on a {protocol} flow {:?}",
+                    packet.id, packet.flow
+                )));
+            }
+            PacketKind::StageNotify => {
+                // Only the one emission checked by validate_notify_timer may
+                // credit this stage, either still scheduled or in flight.
+                if !flow_index.has_stage_generators()
+                    || !flow_index
+                        .generator_for_flow(image, packet.flow)
+                        .is_some_and(|g| {
+                            is_notify_generator(g)
+                                && g.next_emission.payload == packet.id
+                                && matches!(
+                                    g.next_emission.status,
+                                    GeneratorStatus::Scheduled | GeneratorStatus::Finished
+                                )
+                        })
+                {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} StageNotify has no matching emission for payload {:?}",
+                        packet.flow, packet.id
+                    )));
+                }
+            }
+            _ => {}
         }
     }
     for event in image
@@ -4483,13 +4544,23 @@ fn validate_notify_timer(
                 {
                     None => true,
                     Some(_) => {
-                        notify(emission.payload).is_some()
-                            && events(
-                                crate::EventKind::RemoteArrival,
+                        let arrival = emission
+                            .departure_time_ns
+                            .checked_add(constant.first_departure_ns);
+                        if !arrival.is_some_and(|time| {
+                            events(
+                                EventKind::RemoteArrival,
                                 flow.target,
                                 emission.payload,
-                                None,
+                                Some(time),
                             ) == 1
+                        }) {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} notify arrival does not match its lane delay",
+                                flow.id
+                            )));
+                        }
+                        notify(emission.payload).is_some()
                     }
                 }
         }
@@ -4583,6 +4654,12 @@ fn validate_compute_stage(
         }
         GeneratorStatus::Finished => stage.activated,
         GeneratorStatus::Scheduled => {
+            if emission.departure_time_ns < compute.duration_ns {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} compute deadline precedes its duration",
+                    flow.id
+                )));
+            }
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && packet(image, emission.payload).is_some_and(|token| {
@@ -7551,6 +7628,24 @@ fn validate_initial_payload_positions(
                     *other,
                 );
             }
+        }
+
+        // A QP's pacer and retransmission timeout share a permanent token.
+        // An unissued packet cannot simultaneously travel on a link.
+        if events.len() > 1
+            && events
+                .iter()
+                .any(|(_, event)| event.kind == EventKind::PacingTimer)
+            && events.iter().any(|(_, event)| {
+                !matches!(
+                    event.kind,
+                    EventKind::PacingTimer | EventKind::RetransmissionTimeout
+                )
+            })
+        {
+            return Err(ValidationError::new(format!(
+                "PacingTimer payload {payload:?} also has a live packet placement"
+            )));
         }
 
         let completions = events

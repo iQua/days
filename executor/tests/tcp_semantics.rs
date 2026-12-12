@@ -5236,6 +5236,15 @@ fn tcp_duplicate_must_fit_the_sequence_space_before_ledger_trimming() {
 }
 
 #[test]
+fn generic_data_cannot_replace_a_tcp_segment() {
+    let valid = scheduled_tcp_checkpoint_image(1, 2);
+    let mut wrong = valid.clone();
+    wrong.initial_packets[0].kind = PacketKind::Data;
+    admission::reject(&wrong, "generic Data on a TCP flow");
+    admission::resume(&valid, Some(0));
+}
+
+#[test]
 fn scheduled_tcp_segment_names_its_sender() {
     let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
     let mut edited = fresh.clone();

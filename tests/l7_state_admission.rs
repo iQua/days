@@ -5,7 +5,98 @@ mod admission;
 
 use admission::{checkpoint, reject, resume};
 use days::scenario::compile_config;
-use days_executor::{EventKind, FlowGeneratorKind, GeneratorStatus, PacketKind, SimulationImage};
+use days_executor::{
+    EventKind, FlowGeneratorKind, GeneratorStatus, PacketKind, PayloadId, SimulationImage,
+};
+
+#[test]
+fn compute_deadline_allows_a_nonnegative_release_time() {
+    let original = compile_config("configs/p15/roce_compute_dag.toml").unwrap();
+    let mut early = original.clone();
+    let event = &mut early.initial_events[0];
+    assert_eq!(event.key.time_ns, 5000);
+    event.key.time_ns -= 1;
+    let owner = &mut early.host_states[early.nodes[event.target.0 as usize].state_slot as usize];
+    owner
+        .generators
+        .iter_mut()
+        .find(|g| {
+            g.next_emission.status == GeneratorStatus::Scheduled
+                && g.next_emission.payload == event.payload
+        })
+        .unwrap()
+        .next_emission
+        .departure_time_ns -= 1;
+    reject(&early, "compute deadline precedes its duration");
+    assert!(days_executor::run_scalar(&early, Some(5000)).is_err());
+    resume(&original, Some(5001));
+}
+
+#[test]
+fn a_resident_notification_has_exactly_one_lane_delay() {
+    let fresh = compile_config("configs/p16/rail_mini_roce.toml").unwrap();
+    let sent = checkpoint(fresh.clone(), 100);
+    let packet = sent
+        .initial_packets
+        .iter()
+        .find(|p| p.kind == PacketKind::StageNotify)
+        .unwrap();
+    let arrival = sent
+        .initial_events
+        .iter()
+        .find(|e| e.payload == packet.id)
+        .unwrap();
+    assert_eq!(arrival.kind, EventKind::RemoteArrival);
+    let deadline = arrival.key.time_ns;
+    for time in [deadline - 1, deadline + 1] {
+        let mut mistimed = sent.clone();
+        mistimed
+            .initial_events
+            .iter_mut()
+            .find(|e| e.payload == packet.id)
+            .unwrap()
+            .key
+            .time_ns = time;
+        mistimed.initial_events.sort_by_key(|event| event.key);
+        reject(&mistimed, "notify arrival does not match its lane delay");
+    }
+    // Even with the original arrival intact, no second payload can deliver
+    // this stage's bytes before the lane delay elapses.
+    let mut extra = sent.clone();
+    let source = arrival.key.origin_node;
+    let host = &mut extra.host_states[extra.nodes[source.0 as usize].state_slot as usize];
+    let mut duplicate = *packet;
+    duplicate.id =
+        PayloadId::from_node_sequence(source, extra.nodes.len() as u64, host.next_payload_seq)
+            .unwrap();
+    host.next_payload_seq += 1;
+    let mut early = *arrival;
+    early.payload = duplicate.id;
+    early.key.time_ns = 100;
+    early.key.origin_seq = host.next_origin_seq;
+    host.next_origin_seq += 1;
+    extra.initial_packets.push(duplicate);
+    extra.initial_packets.sort_by_key(|p| p.id);
+    extra.initial_events.push(early);
+    extra.initial_events.sort_by_key(|e| e.key);
+    reject(&extra, "StageNotify has no matching emission");
+    let resumed = resume(&sent, Some(deadline + 1));
+    assert!(!resumed.resident_packets.iter().any(|p| p.id == packet.id));
+    resume(&checkpoint(fresh, deadline + 1), Some(deadline + 1));
+}
+
+#[test]
+fn unissued_tokens_are_pristine_even_when_scheduled() {
+    let fresh = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let mut marked = fresh.clone();
+    assert_eq!(
+        marked.host_states[0].generators[0].next_emission.status,
+        GeneratorStatus::Scheduled
+    );
+    marked.initial_packets[0].ecn_marked = true;
+    reject(&marked, "unissued pacing token is ECN-marked");
+    resume(&fresh, Some(1));
+}
 
 #[test]
 fn both_unreliable_endpoints_use_the_wire_cnp_size() {
@@ -21,6 +112,27 @@ fn both_unreliable_endpoints_use_the_wire_cnp_size() {
         reject(&edited, "64-byte CNP");
     }
     resume(&fresh, None);
+}
+
+#[test]
+fn extra_tick_cannot_share_an_armed_qp_pacing_token() {
+    let fresh = compile_config("configs/p18/roce_ack_first.toml").unwrap();
+    let mut edited = fresh.clone();
+    let mut tick = edited.initial_events[0];
+    let host = &mut edited.host_states[edited.nodes[tick.target.0 as usize].state_slot as usize];
+    tick.key.origin_seq = host.next_origin_seq;
+    host.next_origin_seq += 1;
+    tick.key.time_ns += 1;
+    edited.initial_events.push(tick);
+    edited.initial_events.sort_by_key(|event| event.key);
+    reject(&edited, "PacingTimer has no matching generator");
+    // The ACK-first producer also parks QPs without retiring their token.
+    let parked = checkpoint(fresh, 1_120_001);
+    let FlowGeneratorKind::Roce(qp) = parked.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    assert!(qp.window_parked && !qp.pacer_armed);
+    resume(&parked, Some(1_135_001));
 }
 
 #[test]

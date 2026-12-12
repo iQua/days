@@ -2469,7 +2469,11 @@ impl<'image> TransitionState<'image> {
             };
             let completion = CompletionSignal {
                 ack_number: 0,
-                origin_ns: event.key.time_ns - duration_ns,
+                origin_ns: event
+                    .key
+                    .time_ns
+                    .checked_sub(duration_ns)
+                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?,
                 delay_ns: duration_ns,
             };
             complete_local_successors(

@@ -1052,6 +1052,22 @@ fn unissued_pacing_token_cannot_also_wait_for_service() {
     queued.host_states[0].queue.push_back(token);
 
     admission::reject(&queued, "PacingTimer input and mutable state");
+    let mut in_flight = checkpoint.clone();
+    let host = &mut in_flight.host_states[0];
+    in_flight.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 2,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: host.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: token,
+    });
+    host.next_origin_seq += 1;
+    in_flight.initial_events.sort_by_key(|e| e.key);
+    admission::reject(&in_flight, "also has a live packet placement");
     let drained = admission::resume(&checkpoint, None);
     assert_eq!(drained.summary.received_packets, 2);
 }

@@ -6263,7 +6263,8 @@ inline bool dispatch_event(
         // P16 G1: a compute stage's timer (Scalar's `host_compute_timer`).
         if (DAYS_MECHANISMS && params[P_STAGE_OFFSET] != NONE && flow < params[P_FLOW_COUNT] &&
             generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
-            generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT) {
+            generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT &&
+            generators[generator + G_NOTIFY_BYTES] == 0) {
             return compute_timer(node, event, error, params, generators, tcp_state);
         }
         if (flow >= params[P_FLOW_COUNT] || generators[generator + G_VALID] == 0 ||
@@ -7516,13 +7517,15 @@ inline bool dispatch_event(
         }
         if (DAYS_MECHANISMS && packet_kind == DATA_PACKET &&
             event[PK_FLOW] < params[P_FLOW_COUNT] &&
-            flows[flow_base + 1] == node &&
-            tcp_state[params[P_TCP_RECEIVER_OFFSET] + event[PK_FLOW] * TCP_RECEIVER_WORDS] >=
-                DCQCN_RECEIVER_NO_CNP) {
-            return dcqcn_data_arrival(
-                node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
-                queue_records, remote_meta, remote_staging, stream_state, stream_records,
-                summary, observation_meta, observed, arrivals, tcp_state);
+            flows[flow_base + 1] == node) {
+            ulong receiver = tcp_state[params[P_TCP_RECEIVER_OFFSET] +
+                                       event[PK_FLOW] * TCP_RECEIVER_WORDS];
+            if (receiver == DCQCN_RECEIVER_NO_CNP || receiver == DCQCN_RECEIVER_LAST_CNP) {
+                return dcqcn_data_arrival(
+                    node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
+                    queue_records, remote_meta, remote_staging, stream_state, stream_records,
+                    summary, observation_meta, observed, arrivals, tcp_state);
+            }
         }
         ulong disposition = 2;
         if (
