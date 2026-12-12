@@ -492,7 +492,8 @@ theorem strongMachineReplay_implies_provenance
     congrArg List.flatten (List.map_congr_left fun n hn => congrArg (project n) (hreplay.1 n hn))
   unfold projectRunResult
   rw [flattenedStoreDescriptors_eq image left right hreplay.2.1,
-    hroles (fun _ state => state.marked), hroles image.tcpSegments,
+    hroles (fun _ state => state.wireCopies), hroles (fun _ state => state.marked),
+    hroles image.tcpSegments,
     hreplay.2.2.1,
     hreplay.2.2.2.1,
     hreplay.2.2.2.2.1,

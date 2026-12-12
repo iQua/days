@@ -1232,6 +1232,29 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hi
     exact ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl, by simp [hm]⟩
 
+/-- A delayed TCP wakeup is a logical hold on a token, separate from a
+wire placement. At gather, a live copy wins, followed by the imported token
+and finally the sender ledger (L7 `8884b553:executor/src/scalar.rs:7548–7570`,
+`cpu.rs:4308–4344`). Only the middle case can need a size adjustment. -/
+def residentIdentity (image : SimulationImage State) (pending : List Event)
+    (held : List PayloadId) (packet : PacketIdentity) : PacketIdentity :=
+  match image.tcpReadyImport packet.id with
+  | none => packet
+  | some imported =>
+    if packet.kind = .data ∧ packet.id ∉ held ∧
+        (∃ e ∈ pending, e.kind = .txReady ∧ e.payload = packet.id) ∧
+        ¬ (∃ e ∈ pending, e.carriesWire = true ∧ e.payload = packet.id) then
+      imported.token packet
+    else packet
+
+@[simp] theorem residentIdentity_id (image : SimulationImage State) (pending : List Event)
+    (held : List PayloadId) (packet : PacketIdentity) :
+    (residentIdentity image pending held packet).id = packet.id := by
+  unfold residentIdentity
+  split
+  · rfl
+  · split <;> simp
+
 /-- The six non-arena fields of the modeled result. Counts remain visible
 through per-LP store equality, and roles supply the normalized sender seeds. -/
 def projectRunResult
@@ -1240,8 +1263,10 @@ def projectRunResult
   { summary := machine.summary
     residentPackets :=
       let pins := image.nodes.flatMap fun node => image.pinnedPayloads node.id
+      let held := (image.nodes.flatMap fun node => (machine.localState node).wireCopies) ++ pins
       residentDescriptors
-        (((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor) ++
+        (((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor).map
+            (residentIdentity image machine.pending held) ++
           pins.map image.packetIdentity)
         (markedPayloads machine.pending
           ((image.nodes.flatMap fun node => (machine.localState node).marked) ++

@@ -146,6 +146,41 @@ theorem retransmission_keeps_identity :
         [data.markEcn, retry.toDescriptor false] := by
   decide
 
+private def snapshot (pending : List Event) : MachineState Ports :=
+  { localState := fun _ => empty
+    packetStore := fun n => installChildDescriptorsFor image n.id pending []
+    pending, summary := RunSummary.zero, observedPackets := [], departures := [], arrivals := []
+    nextOriginSeq := fun _ => 0, allocatedKeys := [], emissions := [] }
+
+/-- The original delayed wakeup beats a clipped sender seed. An obsolete
+token straddling the import ACK is shortened unless another wire attempt
+shares its sequence. A live copy takes priority (L7 scalar.rs:7490–7570). -/
+theorem delayed_ready_after_ack :
+    let token := { wakeup with payload := 50 }
+    let suffix := { packet 50 with sizeBytes := 600 }
+    let imported := { image with
+      tcpSegments := fun n _ => if n.id = 4 then [suffix] else []
+      tcpReadyImport := fun _ => some ⟨0, 400, some 600, false⟩ }
+    let obsolete := { image with tcpReadyImport := fun _ => some ⟨0, 400, none, false⟩ }
+    let shared := { image with tcpReadyImport := fun _ => some ⟨0, 400, none, true⟩ }
+    (projectRunResult imported (snapshot [token])).residentPackets = [data] ∧
+      (projectRunResult obsolete (snapshot [token])).residentPackets =
+        [{ data with sizeBytes := 400 }] ∧
+      (projectRunResult shared (snapshot [token])).residentPackets = [data] ∧
+      (projectRunResult obsolete (snapshot [token, forwarded])).residentPackets =
+        [data.markEcn] ∧
+      (projectRunResult imported (snapshot [])).residentPackets = [suffix.toDescriptor false] := by
+  decide
+
+/-- An imported orphan is still resident with its initial CE, even with
+no temporary packet holders (executor/src/cpu.rs:3927–3947). -/
+theorem marked_orphan :
+    let imported := { image with
+      pinnedPayloads := fun n => if n = 9 then [50] else []
+      initialCE := fun p => p == 50 }
+    (projectRunResult imported (snapshot [])).residentPackets = [data.markEcn] := by
+  decide
+
 end WireProbe
 
 end DaysExecutor
