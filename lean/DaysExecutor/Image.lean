@@ -29,6 +29,8 @@ inductive PacketKind where
   | data
   | feedback
   | pfc (header : PfcHeader)
+  /-- Permanent source-local, zero-byte token (executor/src/image.rs:1062–1063). -/
+  | rocePacingTimer
   | stageNotify
   deriving DecidableEq, Repr, Ord
 
@@ -44,10 +46,11 @@ inductive DeliveryLane where
   deriving DecidableEq, Repr
 
 /-- The descriptor determines the lane independently of the decision trace. -/
-def PacketKind.deliveryLane : PacketKind → DeliveryLane
-  | .data | .feedback => .service
-  | .pfc header => .pfc header.controlledLink
-  | .stageNotify => .stageNotify
+def PacketKind.deliveryLane : PacketKind → Option DeliveryLane
+  | .data | .feedback => some .service
+  | .pfc header => some (.pfc header.controlledLink)
+  | .stageNotify => some .stageNotify
+  | .rocePacingTimer => none
 
 /-- Per-attempt identity shared by all holders. Projecting the Rust descriptor
 (`executor/src/image.rs:956–963,1004–1044`) leaves the mutable CE bit on the wire.
@@ -252,6 +255,10 @@ structure SimulationImage (State : StateFamily) where
   /-- Initial packet-table CE, consulted only for imports and permanent pins
   (executor/src/scalar.rs:1607–1619, validate.rs:7469–7506). -/
   initialCE : PayloadId → Bool := fun _ => false
+  /-- Permanent LP holds from image preparation, separate from dispatch
+  reference counts. These include the RoCE pacer and imported orphan packets
+  (executor/src/cpu.rs:3896–3907,3927–3947). -/
+  pinnedPayloads : NodeId → List PayloadId := fun _ => []
   /--
   Per-LP initial descriptor owners derived from futures, queues, and in-service state by the CPU
   constructor at `executor/src/cpu.rs:3053-3166`; this is semantic prepared-image data, not an
@@ -301,7 +308,11 @@ def InitialMarksValid (image : SimulationImage State) : Prop :=
   (∀ e ∈ image.initialEvents, EventMarkValid image e ∧
     (e.carriesWire = true → e.ecnMarked = image.initialCE e.payload)) ∧
   (∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state ∧
-    ∀ p ∈ state.wireCopies, state.marked.contains p = image.initialCE p)
+    ∀ p ∈ state.wireCopies, state.marked.contains p = image.initialCE p) ∧
+  (∀ node ∈ image.nodes, ∀ p ∈ image.pinnedPayloads node.id,
+    (image.initialCE p = true → (image.packetIdentity p).kind = .data) ∧
+    ((image.packetIdentity p).kind = .rocePacingTimer →
+      node.kind = .host ∧ (image.packetIdentity p).sizeBytes = 0))
 
 theorem InitialMarksValid.siblings {image : SimulationImage State} (h : InitialMarksValid image)
     {first second : Event} (hf : first ∈ image.initialEvents) (hs : second ∈ image.initialEvents)

@@ -142,6 +142,16 @@ def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescripto
         image.armedTimer node before packet.flow = none ∧
         image.armedTimer node after packet.flow = some timer ∧ timer.carries node.id child)
 
+/-- TCP timeout identities need no live packet. The RoCE pacer token belongs
+to its flow and remains pinned between ticks (executor/src/cpu.rs:3898–3907,
+validate.rs:2104–2122). -/
+def timerTokenOwned (image : SimulationImage State) (host : NodeId) (flow : FlowId) :
+    Option ArmedTimer → Bool
+  | some ⟨.roce id, _⟩ =>
+    decide (id ∈ image.pinnedPayloads host ∧ (image.packetIdentity id).flow = flow ∧
+      (image.packetIdentity id).kind = .rocePacingTimer)
+  | _ => true
+
 /-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
 alone. A new ACK or fast retransmit (scalar.rs:3955–4010,4082–4105) or a non-stale
 RoCE ACK/NACK (4985–5016,5121–5133) retires the old arm, even when the new
@@ -156,6 +166,8 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
     if old = next ∧ emitted = [] then result.supersededTimer = none
     else result.supersededTimer = old ∧
+      timerTokenOwned image node.id packet.flow old = true ∧
+      timerTokenOwned image node.id packet.flow next = true ∧
       (if next = none then releasedTcpTimersMatch image node state result.nextState packet.flow emitted
        else timerScheduleMatches node.id old next emitted) = true
   else result.supersededTimer = none
@@ -315,7 +327,7 @@ def ChannelCarries (image : SimulationImage State) (source : NodeId)
     (child : Event) (channel : RemoteChannel) : Prop :=
   channel.source = source ∧ channel.target = child.target ∧
     channel.eventKind = child.kind ∧
-    channel.lane = (image.packetIdentity child.payload).kind.deliveryLane
+    some channel.lane = (image.packetIdentity child.payload).kind.deliveryLane
 
 /-- Every cross-LP child has a declared channel of the right type. -/
 def RemoteEmissionCoverage
@@ -396,7 +408,7 @@ packet, which may differ from the ready token (`executor/src/scalar.rs:2973–29
 -/
 def PfcTrigger (image : SimulationImage State) (controller : NodeId)
     (header : PfcHeader) (flow : FlowId) (trigger : PayloadId) : Prop :=
-  (image.packetIdentity trigger).kind.deliveryLane = .service ∧
+  (image.packetIdentity trigger).kind.deliveryLane = some .service ∧
     (image.packetIdentity trigger).flow = flow ∧
     image.pfcIngress controller trigger = some (header.controlledLink, header.priority)
 
@@ -430,7 +442,7 @@ def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
         node.kind = .host ∧ event.kind = .pacingTimer ∧ result.decisions = [] ∧
         child.payload = event.payload ∧ 0 < packet.sizeBytes ∧
         ⟨packet.flow, node.id, child.target, packet.sizeBytes⟩ ∈ image.notifyFlows
-    | .data | .feedback => False
+    | .data | .feedback | .rocePacingTimer => False
 
 instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
     (result : TransitionResult State node.kind) (child : Event) :
@@ -447,10 +459,10 @@ def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescripto
     (event : Event) (result : TransitionResult State node.kind) : Prop :=
   let controls := result.children.filter fun child =>
     child.kind = .remoteArrival ∧
-      (image.packetIdentity child.payload).kind.deliveryLane ≠ .service
+      (image.packetIdentity child.payload).kind.deliveryLane ≠ some .service
   controls.length ≤ 1 ∧
     (event.kind = .pacingTimer →
-      (image.packetIdentity event.payload).kind.deliveryLane = .stageNotify →
+      (image.packetIdentity event.payload).kind.deliveryLane = some .stageNotify →
       ∃ child ∈ controls, child.payload = event.payload) ∧
     ∀ child ∈ controls, OutOfBandChildValid image node event result child
 
@@ -468,7 +480,7 @@ def OutOfBandEmissionsMatch (image : SimulationImage State)
 /-- Service-only fixtures have no out-of-band obligations. -/
 theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
     (transition : TransitionRelation State)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = .service) :
+    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
     OutOfBandEmissionsMatch image transition := by
   intro node event state result _
   have hnone : (result.children.filter fun _ => false) = [] := by simp
@@ -583,7 +595,7 @@ def ServiceDecisionChildrenMatch
       result.decisions.map ServiceDecision.packet ∧
     (result.children.filter fun child =>
         child.kind = .remoteArrival ∧
-          (image.packetIdentity child.payload).kind.deliveryLane = .service).map Event.payload =
+          (image.packetIdentity child.payload).kind.deliveryLane = some .service).map Event.payload =
       result.decisions.map ServiceDecision.packet
 
 /-- Exact bidirectional decision/child coverage is executable for finite transition results. -/
@@ -597,7 +609,7 @@ instance
 /-- For ordinary data and feedback this is exactly the original two equalities. -/
 theorem ServiceDecisionChildrenMatch.serviceOnly
     (image : SimulationImage State) (result : TransitionResult State kind)
-    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = .service) :
+    (h : ∀ id, (image.packetIdentity id).kind.deliveryLane = some .service) :
     ServiceDecisionChildrenMatch image result ↔
       (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
         result.decisions.map ServiceDecision.packet ∧

@@ -166,7 +166,7 @@ private theorem queueCounterexample_static :
             rateBps := 8_000_000_000, propagationNs := 0 },
           by simp [queueCounterexampleImage], rfl, rfl, rfl⟩
   · unfold InitialMarksValid EventMarkValid LocalMarksValid
-    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
+    exact ⟨by decide, (fun kind => by cases kind <;> decide), by decide⟩
 
 private theorem queueCounterexample_initial_roles :
     InitialEventsRoleCorrect queueCounterexampleImage := by

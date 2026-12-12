@@ -333,7 +333,7 @@ private theorem orderedQueue_static :
   · intro channel hchannel
     simp [orderedQueueImage] at hchannel
   · unfold InitialMarksValid EventMarkValid LocalMarksValid
-    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
+    exact ⟨by decide, (fun kind => by cases kind <;> decide), by decide⟩
 
 private theorem orderedQueue_initial_roles :
     InitialEventsRoleCorrect orderedQueueImage := by

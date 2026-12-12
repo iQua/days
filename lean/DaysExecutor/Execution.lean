@@ -1239,10 +1239,13 @@ def projectRunResult
     (machine : MachineState State) : RunResultView :=
   { summary := machine.summary
     residentPackets :=
+      let pins := image.nodes.flatMap fun node => image.pinnedPayloads node.id
       residentDescriptors
-        ((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor)
+        (((image.nodes.flatMap machine.packetStore).map PacketStoreEntry.descriptor) ++
+          pins.map image.packetIdentity)
         (markedPayloads machine.pending
-          (image.nodes.flatMap fun node => (machine.localState node).marked))
+          ((image.nodes.flatMap fun node => (machine.localState node).marked) ++
+            pins.filter image.initialCE))
         (image.nodes.flatMap fun node => image.tcpSegments node (machine.localState node))
     observedPackets := canonicalizeDescriptors machine.observedPackets
     departures := machine.departures.map RecordedDeparture.departure

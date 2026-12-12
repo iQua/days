@@ -21,13 +21,15 @@ private def stale := timeout old.deadlineNs 1
 private def replacement := timeout newArm.deadlineNs 2
 private def state {kind : NodeKind} (arm : Option ArmedTimer) : RoleState Sender kind :=
   ⟨arm, [], [], []⟩
-private def packet (p : PayloadId) : PacketIdentity := ⟨p, 1, 64, .feedback⟩
+private def packet (p : PayloadId) : PacketIdentity :=
+  if p = 0 then ⟨p, 1, 0, .rocePacingTimer⟩ else ⟨p, 1, 64, .feedback⟩
 private def image : SimulationImage Sender :=
   { stopTimeNs := 1519999, nodes := [host, peer]
-    stateArena := fun _ => [state (some old), state none]
+    stateArena := fun | .host => [state (some old), state none] | .switch => []
     links := [], channels := [], initialEvents := [ack, stale]
     initialNextOriginSeq := fun id => if id = 2 then 2 else 3
-    packetIdentity := packet, payloadBytes := fun _ => 64
+    packetIdentity := packet, payloadBytes := fun p => (packet p).sizeBytes
+    pinnedPayloads := fun id => if id = host.id then [0] else []
     initialPacketStore := fun id =>
       if id = 2 then [⟨packet 1, [.pendingEvent ack.key]⟩] else []
     armedTimer := fun _ localState flow => if flow = 1 then localState.privateState else none }
@@ -158,13 +160,15 @@ private theorem round : SafeHorizonRound image transition bounds cut start [ack]
       rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, finish_valid.2.2, finish_valid.1⟩
 
 /-- The actual round and the least-key scalar execution both discharge the in-bound
-timeout without processing it. Only the replacement survives in the result. -/
+timeout without processing it. Only the replacement remains pending. Its
+token stays pinned independently of the packetless timeout. -/
 theorem roce_ack_rearms_timeout :
     SafeHorizonRound image transition bounds cut start [ack] finish ∧
       CanonicalSerialThroughStop image transition initial [ack] finalMachine ∧
       belowBound bounds stale ∧
       (projectRunResult image finalMachine).pendingEvents = [replacement] ∧
-      (projectRunResult image finalMachine).residentPackets = [] := by
+      finalMachine.packetStore host = [] ∧
+      (projectRunResult image finalMachine).residentPackets = [(packet 0).toDescriptor false] := by
   refine ⟨round, ⟨.step ⟨?_, ?_⟩ (.refl _), ?_⟩, by decide, by decide, by decide⟩
   · unfold IsLeastEligible
     decide
@@ -219,7 +223,8 @@ private def stageImage : SimulationImage Senders :=
     stateArena := fun | .host => [stages (some old) false, stages none false] | .switch => []
     links := [], channels := [], initialEvents := image.initialEvents
     initialNextOriginSeq := image.initialNextOriginSeq, initialPacketStore := image.initialPacketStore
-    packetIdentity := fun p => if p = 1 then packet p else ⟨p, p / 2, 64, .data⟩
+    pinnedPayloads := image.pinnedPayloads
+    packetIdentity := fun p => if p ≤ 1 then packet p else ⟨p, p / 2, 64, .data⟩
     payloadBytes := image.payloadBytes
     armedTimer := fun _ s flow => s.privateState flow }
 
@@ -266,6 +271,8 @@ theorem feedback_cases :
 
 theorem invalid_cancellation_rejected :
     ¬ TimerUpdateValid image host ack (state none) response [ack, stale] ∧
+    ¬ TimerUpdateValid { image with pinnedPayloads := fun _ => [] } host ack
+      (state (some old)) response [ack, stale] ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack] ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack, { stale with target := 9 }] ∧
     ¬ TimerUpdateValid image host ack (state (some old)) response [ack, { stale with payload := 4 }] ∧

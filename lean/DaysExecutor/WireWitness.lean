@@ -126,7 +126,7 @@ theorem initial_siblings :
         initialEvents := [forwarded, { complete with ecnMarked := false }] } := by
   constructor
   · unfold InitialMarksValid EventMarkValid LocalMarksValid
-    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
+    exact ⟨by decide, (fun kind => by cases kind <;> decide), by decide⟩
   · intro h
     exact (by decide : true ≠ false) (h.siblings (first := forwarded)
       (second := { complete with ecnMarked := false }) (by decide) (by decide)
