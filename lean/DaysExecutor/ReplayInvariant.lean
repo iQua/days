@@ -18,9 +18,46 @@ theorem canonicalPending_erase
     CanonicalPending (pending.erase event) := by
   exact hcanonical.erase event
 
+/-- A successful cancellation removes the least matching carrier, and no
+other pending entry except the dispatched event itself. -/
+theorem TimerUpdateValid.retirement
+    {image : SimulationImage State} {node : NodeDescriptor} {event : Event}
+    {state : RoleState State node.kind} {result : TransitionResult State node.kind}
+    {pending : List Event} {timer : ArmedTimer}
+    (h : TimerUpdateValid image node event state result pending)
+    (hp : CanonicalPending pending) (hr : result.supersededTimer = some timer) :
+    ∃ stale ∈ pending, timer.carries event.target stale ∧ event.key < stale.key ∧
+      (∀ other ∈ pending, timer.carries event.target other → stale.key ≤ other.key) ∧
+      ∀ e, e ∈ dispatchResidue event result.supersededTimer pending ↔
+        e ≠ event ∧ e ≠ stale ∧ e ∈ pending := by
+  have hs := h.2.1
+  have ha := h.2.2
+  rw [hr] at hs ha ⊢
+  cases hc : cancelledTimer event (some timer) pending with
+  | none => simp [hc] at hs
+  | some stale =>
+    obtain ⟨hm, _, heq, hmatch⟩ := cancelledTimer_spec hc
+    cases heq
+    refine ⟨stale, hm, hmatch, ha stale (by simp [hc]),
+      fun _ ho hto => cancelledTimer_least hp hc ho hto, ?_⟩
+    intro e
+    rw [mem_dispatchResidue_iff (canonicalPending_nodup hp), hc]
+    simp [ne_eq, eq_comm]
+
+theorem canonicalPending_dispatchResidue {event : Event} {request : Option ArmedTimer}
+    {pending : List Event} (h : CanonicalPending pending) :
+    CanonicalPending (dispatchResidue event request pending) :=
+  (h.erase event).sublist (dispatchResidue_sublist _ _ _)
+
+theorem freshEventKeys_dispatchResidue {event : Event} {request : Option ArmedTimer}
+    {children pending : List Event} (h : FreshEventKeys children (pending.erase event)) :
+    FreshEventKeys children (dispatchResidue event request pending) :=
+  fun child hc other ho => h child hc other (mem_erase_of_mem_dispatchResidue ho)
+
 private theorem mem_installDescriptor
     (candidate inserted : PacketDescriptor)
-    (store : List PacketDescriptor) :
+    (store : List PacketDescriptor)
+    (compatible : ∀ d ∈ store, inserted.id = d.id → inserted.identity = d.identity) :
     candidate ∈ installDescriptor inserted store →
       candidate = inserted ∨ candidate ∈ store := by
   induction store with
@@ -29,8 +66,20 @@ private theorem mem_installDescriptor
   | cons head tail ih =>
       simp only [installDescriptor]
       split
-      · intro hmem
-        exact Or.inr hmem
+      · rename_i hid
+        intro hmem
+        rcases List.mem_cons.mp hmem with rfl | htail
+        · cases ce : head.ecnMarked with
+          | false =>
+            left
+            change head.identity.toDescriptor inserted.ecnMarked = inserted
+            rw [← compatible head List.mem_cons_self hid, PacketDescriptor.toDescriptor_identity]
+          | true =>
+            right
+            change head.identity.toDescriptor true ∈ head :: tail
+            rw [← ce]
+            exact List.mem_cons_self
+        · exact Or.inr (List.mem_cons_of_mem head htail)
       · split
         · intro hmem
           rcases List.mem_cons.mp hmem with rfl | hmem
@@ -39,7 +88,7 @@ private theorem mem_installDescriptor
         · intro hmem
           rcases List.mem_cons.mp hmem with rfl | hmem
           · exact Or.inr List.mem_cons_self
-          · rcases ih hmem with heq | htail
+          · rcases ih (fun d hd => compatible d (List.mem_cons_of_mem head hd)) hmem with heq | htail
             · exact Or.inl heq
             · exact Or.inr (List.mem_cons_of_mem head htail)
 
@@ -49,12 +98,12 @@ private theorem descriptorListCoherent_install
     (store : List PacketDescriptor)
     (hstore : DescriptorListCoherent image store)
     (hdescriptor :
-      descriptor = image.packetDescriptor descriptor.id) :
+      descriptor.identity = image.packetIdentity descriptor.id) :
     DescriptorListCoherent image (installDescriptor descriptor store) := by
   induction store generalizing descriptor with
   | nil =>
       refine ⟨?_, ?_, ?_⟩
-      · simp [DescriptorStoreSorted, installDescriptor]
+      · simp [installDescriptor]
       · simp [installDescriptor]
       · intro candidate hcandidate
         simp [installDescriptor] at hcandidate
@@ -67,13 +116,17 @@ private theorem descriptorListCoherent_install
       have hheadOracle := horacle head List.mem_cons_self
       have htailOracle :
           ∀ candidate ∈ tail,
-            candidate = image.packetDescriptor candidate.id := by
+            candidate.identity = image.packetIdentity candidate.id := by
         intro candidate hcandidate
         exact horacle candidate (List.mem_cons_of_mem head hcandidate)
       simp only [installDescriptor]
       by_cases hid : descriptor.id = head.id
       · simp only [hid, ↓reduceIte]
-        exact ⟨hsorted, hnodup, horacle⟩
+        refine ⟨List.pairwise_cons.mpr ⟨hhead, htail⟩, hnodup, ?_⟩
+        intro candidate hcandidate
+        rcases List.mem_cons.mp hcandidate with rfl | hcandidate
+        · exact hheadOracle
+        · exact htailOracle candidate hcandidate
       · simp only [hid, ↓reduceIte]
         by_cases hle : descriptorLE descriptor head
         · simp only [hle, ↓reduceIte]
@@ -112,11 +165,14 @@ private theorem descriptorListCoherent_install
           have htailCoherent : DescriptorListCoherent image tail :=
             ⟨htail, (List.nodup_cons.mp hnodup).2, htailOracle⟩
           have hi := ih descriptor htailCoherent hdescriptor
+          have compatible : ∀ d ∈ tail, descriptor.id = d.id → descriptor.identity = d.identity := by
+            intro d hd heq
+            rw [hdescriptor, htailOracle d hd, heq]
           apply And.intro
           · apply List.pairwise_cons.mpr
             constructor
             · intro candidate hcandidate
-              rcases mem_installDescriptor candidate descriptor tail hcandidate with
+              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
                 rfl | hcandidate
               · exact hheadDescriptor
               · exact hhead candidate hcandidate
@@ -127,7 +183,7 @@ private theorem descriptorListCoherent_install
             · intro hmem
               rcases List.mem_map.mp hmem with
                 ⟨candidate, hcandidate, hcandidateId⟩
-              rcases mem_installDescriptor candidate descriptor tail hcandidate with
+              rcases mem_installDescriptor candidate descriptor tail compatible hcandidate with
                 heq | hcandidate
               · subst candidate
                 exact hid hcandidateId
@@ -146,7 +202,7 @@ theorem descriptorListCoherent_install_many
     (hstore : DescriptorListCoherent image store)
     (hdescriptors :
       ∀ descriptor ∈ descriptors,
-        descriptor = image.packetDescriptor descriptor.id) :
+        descriptor.identity = image.packetIdentity descriptor.id) :
     DescriptorListCoherent image
       (descriptors.foldl
         (fun current descriptor => installDescriptor descriptor current)
@@ -162,7 +218,27 @@ theorem descriptorListCoherent_install_many
       · intro descriptor hdescriptor
         exact hdescriptors descriptor (List.mem_cons_of_mem head hdescriptor)
 
-private theorem childrenOriginSequence_member
+/-- Every normalized observation has its attempt's original identity. -/
+theorem descriptorListCoherent_canonicalize (image : SimulationImage State)
+    (ds : List PacketDescriptor)
+    (h : ∀ d ∈ ds, d.identity = image.packetIdentity d.id) :
+    DescriptorListCoherent image (canonicalizeDescriptors ds) :=
+  descriptorListCoherent_install_many image ds [] (by simp [DescriptorListCoherent]) h
+
+/-- If the route never marks a particular attempt, its result is the original unmarked
+descriptor, even if other attempts were marked. -/
+theorem descriptorListCoherent_unmarked (image : SimulationImage State)
+    (ds : List PacketDescriptor)
+    (h : ∀ d ∈ ds, d.identity = image.packetIdentity d.id)
+    {packet : PacketDescriptor} (hp : packet ∈ canonicalizeDescriptors ds)
+    (hclear : ∀ d ∈ ds, d.id = packet.id → d.ecnMarked = false) :
+    packet = (image.packetIdentity packet.id).toDescriptor false := by
+  have clear := not_congr (canonicalizeDescriptors_marked_iff ds packet.id)
+  simp at clear
+  rw [← (descriptorListCoherent_canonicalize image ds h).2.2 packet hp,
+    ← clear.mpr hclear packet hp rfl, PacketDescriptor.toDescriptor_identity]
+
+theorem childrenOriginSequence_member
     (origin : NodeId)
     (next : Nat)
     (children : List Event)
@@ -237,6 +313,141 @@ theorem allocatedKeys_below_cursor_after
       exact hseq
     · exact ⟨node, hnode, horigin⟩
 
+/-- The first child uses the current origin cursor. Its payload decodes to
+that cursor, and allocation advances past it (executor/src/scalar.rs:6066–6088,
+6865–6894 and executor/src/event.rs:33–48). -/
+theorem AllocatesChildrenInOrder.pfc_cursor
+    {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
+    {result : TransitionResult State node.kind} {before after : MachineState State}
+    (halloc : AllocatesChildrenInOrder node result.children before after)
+    (hvalid : OutOfBandChildrenValid image node event result)
+    (hchild : child ∈ result.children) (hpfc : isPfcPayload image child.payload = true) :
+    node.kind = .switch ∧ child.key.originSeq = before.nextOriginSeq node.id ∧
+    child.payload = before.nextOriginSeq node.id * image.nodes.length + node.id ∧
+    child.payload % image.nodes.length = node.id ∧
+    child.payload / image.nodes.length = before.nextOriginSeq node.id ∧
+    before.nextOriginSeq node.id < after.nextOriginSeq node.id := by
+  have hremote := hvalid.2.2.2.1 child hchild hpfc
+  obtain ⟨header, hk⟩ : ∃ header, (image.packetIdentity child.payload).kind = .pfc header := by
+    cases hk : (image.packetIdentity child.payload).kind <;>
+      simp [isPfcPayload, hk, PacketKind.deliveryLane] at hpfc ⊢
+  have hc := hvalid.2.2.1 child (List.mem_filter.mpr
+    ⟨hchild, by simp [hremote, hk, PacketKind.deliveryLane]⟩)
+  simp only [OutOfBandChildValid, hk] at hc
+  obtain ⟨hh, _, _, _, hs, hlt, hid, _⟩ := hc
+  obtain ⟨tail, hlist⟩ := List.head?_eq_some_iff.mp hh
+  have hseq := halloc.1
+  rw [hlist] at hseq
+  have heq : child.key.originSeq = before.nextOriginSeq node.id := hseq.2.1
+  refine ⟨hs, heq, by rw [hid, heq], ?_, ?_, ?_⟩
+  · rw [hid, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hlt]
+  · rw [hid, Nat.add_comm, Nat.add_mul_div_right _ _ (Nat.zero_lt_of_lt hlt),
+      Nat.div_eq_of_lt hlt, Nat.zero_add, heq]
+  · rw [halloc.2.2.2.2.1, hlist, List.length_cons]
+    omega
+
+/-- All imports, plus PFC packet holders and every emitted frame, including
+frames already consumed. A timeout by itself is not a packet holder. -/
+def PfcReservedId (image : SimulationImage State) (machine : MachineState State)
+    (p : PayloadId) : Prop :=
+  p ∈ initialPayloadIds image ∨
+    (isPfcPayload image p = true ∧
+      ((∃ e ∈ machine.pending, e.kind ≠ .retransmissionTimeout ∧ e.payload = p) ∨
+       (∃ edge ∈ machine.emissions, edge.2.payload = p) ∨
+       (∃ owner ∈ image.nodes, p ∈ (machine.localState owner).wireCopies)))
+
+def PfcReservations (image : SimulationImage State) (machine : MachineState State) : Prop :=
+  ∀ node ∈ image.nodes, node.kind = .switch →
+    ∀ p, PfcReservedId image machine p → p % image.nodes.length = node.id →
+      p / image.nodes.length < machine.nextOriginSeq node.id
+
+theorem InitialMachine.pfcReservations
+    {image : SimulationImage State} {machine : MachineState State}
+    (h : InitialMachine image machine) (hr : InitialOriginSequencesReserved image) :
+    PfcReservations image machine := by
+  obtain ⟨hpend, _, _, _, _, hcursor, _, hem, hstate, _⟩ := h
+  intro node hn hs p hp hmod
+  rw [hcursor]
+  apply hr.2 node hn hs p _ hmod
+  rcases hp with hp | ⟨_, ⟨e, he, hk, rfl⟩ | ⟨edge, he, _⟩ | ⟨owner, ho, hw⟩⟩
+  · exact hp
+  · rw [hpend, canonicalizeEvents, mem_insertEvents_iff] at he
+    exact List.mem_append_left _ (List.mem_map.mpr ⟨e, List.mem_filter.mpr
+      ⟨he.resolve_right (by simp), by simp [hk]⟩, rfl⟩)
+  · simp [hem] at he
+  · apply List.mem_append_right
+    apply List.mem_flatMap.mpr
+    exact ⟨owner, ho, by simp [(hstate owner ho).1, hw]⟩
+
+/-- A live packet or a previously emitted frame cannot be assigned the new ID
+(executor/src/scalar.rs:6897–6904). No remote LP is read during allocation. -/
+theorem AllocatesChildrenInOrder.pfc_fresh
+    {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
+    {result : TransitionResult State node.kind} {before after : MachineState State}
+    (halloc : AllocatesChildrenInOrder node result.children before after)
+    (hvalid : OutOfBandChildrenValid image node event result)
+    (hnode : node ∈ image.nodes) (hr : PfcReservations image before)
+    (hchild : child ∈ result.children) (hpfc : isPfcPayload image child.payload = true) :
+    ¬ PfcReservedId image before child.payload := by
+  obtain ⟨hs, _, _, hmod, hdiv, _⟩ := halloc.pfc_cursor hvalid hchild hpfc
+  intro hused
+  exact Nat.ne_of_lt (hr node hnode hs _ hused hmod) hdiv
+
+theorem AvailableEventStep.preserves_pfcReservations
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {event : Event} {before after : MachineState State}
+    (h : AvailableEventStep image transition event before after)
+    (hu : UniqueNodeIds image) (hc : OutOfBandEmissionsMatch image transition)
+    (hr : PfcReservations image before) : PfcReservations image after := by
+  obtain ⟨_, node, hn, result, _, step, _, ha, happly, _, _, hpending, hem⟩ := h
+  have hv := hc node event _ result step
+  intro sw hsw hs p hp hmod
+  have keep (hprev : PfcReservedId image before p) :
+      p / image.nodes.length < after.nextOriginSeq sw.id := by
+    apply Nat.lt_of_lt_of_le (hr sw hsw hs p hprev hmod)
+    by_cases heq : sw.id = node.id
+    · rw [heq, ha.2.2.2.2.1]
+      exact Nat.le_add_right _ _
+    · rw [ha.2.2.2.2.2 sw.id heq]
+      exact Nat.le_refl _
+  have fresh (child : Event) (hchild : child ∈ result.children)
+      (hid : child.payload = p) (hframe : isPfcPayload image p = true) :
+      p / image.nodes.length < after.nextOriginSeq sw.id := by
+    subst p
+    obtain ⟨_, _, _, hm, hd, hl⟩ := ha.pfc_cursor hv hchild hframe
+    rw [hmod.symm.trans hm, hd]
+    exact hl
+  rcases hp with himp | ⟨hframe, ⟨e, he, hk, hid⟩ | ⟨edge, he, hid⟩ | ⟨owner, ho, hw⟩⟩
+  · exact keep (.inl himp)
+  · rw [hpending, mem_insertEvents_iff] at he
+    rcases he with he | he
+    · exact fresh e he hid hframe
+    · exact keep (.inr ⟨hframe, .inl ⟨e, mem_of_mem_dispatchResidue he, hk, hid⟩⟩)
+  · rw [hem, List.mem_append] at he
+    rcases he with he | he
+    · exact keep (.inr ⟨hframe, .inr (.inl ⟨edge, he, hid⟩)⟩)
+    obtain ⟨child, hm, rfl⟩ := List.mem_map.mp he
+    exact fresh child hm hid hframe
+  · by_cases heq : owner.id = node.id
+    · obtain rfl := node_eq_of_unique_ids hu ho hn heq
+      rw [happly.1] at hw
+      exact False.elim (Bool.noConfusion (hframe.symm.trans (hv.2.2.2.2 p hw)))
+    · rw [(happly.2.2.1 owner ho heq).1] at hw
+      exact keep (.inr ⟨hframe, .inr (.inr ⟨owner, ho, hw⟩)⟩)
+
+theorem ExecutionInOrder.pfcReservations
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {start finish : MachineState State} {events : List Event}
+    (run : ExecutionInOrder image transition start events finish)
+    (hu : UniqueNodeIds image) (hc : OutOfBandEmissionsMatch image transition)
+    (hi : InitialMachine image start) (hr : InitialOriginSequencesReserved image) :
+    PfcReservations image finish := by
+  have hs := hi.pfcReservations hr
+  clear hi
+  induction run with
+  | refl => exact hs
+  | step first _ ih => exact ih (first.preserves_pfcReservations hu hc hs)
+
 def storeOwnedReferences :
     List PacketStoreEntry → List OwnedPacketReference
   | [] => []
@@ -267,7 +478,7 @@ theorem mem_storeOwnedReferences
         · exact Or.inr ⟨entry, hentry, owner, howner, heq⟩
 
 private theorem count_ownedReference_map
-    (descriptor : PacketDescriptor)
+    (descriptor : PacketIdentity)
     (owners : List ReferenceOwner)
     (owner : ReferenceOwner) :
     (owners.map fun candidate =>
@@ -296,7 +507,7 @@ theorem storeOwnedReferences_count
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) :
+        image.packetIdentity reference.descriptor.id) :
     (storeOwnedReferences store).count reference =
       ownedReferenceCount reference store := by
   induction store with
@@ -310,7 +521,7 @@ theorem storeOwnedReferences_count
             entry.owners ≠ [] ∧
               entry.owners.Nodup ∧
               entry.descriptor =
-                image.packetDescriptor entry.descriptor.id := by
+                image.packetIdentity entry.descriptor.id := by
         intro entry hentry
         exact hentries entry (List.mem_cons_of_mem head hentry)
       have htailCoherent : DescriptorStoreCoherent image tail :=
@@ -402,7 +613,7 @@ theorem ownedReferencesMatchStore_iff_perm
     (hreferences :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id) :
+          image.packetIdentity reference.descriptor.id) :
     OwnedReferencesMatchStore references store ↔
       references.Perm (storeOwnedReferences store) := by
   constructor
@@ -644,7 +855,7 @@ theorem ownedStoresEquivalent_of_matching_references
     (hreferences :
       ∀ reference ∈ references,
         reference.descriptor =
-          image.packetDescriptor reference.descriptor.id)
+          image.packetIdentity reference.descriptor.id)
     (hleftMatch : OwnedReferencesMatchStore references left)
     (hrightMatch : OwnedReferencesMatchStore references right) :
     OwnedStoresEquivalent left right := by
@@ -663,7 +874,7 @@ theorem storeOwnedReferences_acquire
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id) :
+        image.packetIdentity reference.descriptor.id) :
     (storeOwnedReferences
         (acquireOwnedReference reference store)).Perm
       (reference :: storeOwnedReferences store) := by
@@ -693,7 +904,7 @@ theorem storeOwnedReferences_acquire
         rw [hreferenceEq]
         exact .refl _
       · simp only [hid, ↓reduceIte]
-        by_cases hle : descriptorLE reference.descriptor head.descriptor
+        by_cases hle : identityLE reference.descriptor head.descriptor
         · have hreferenceEq :
               OwnedPacketReference.mk
                   reference.descriptor reference.owner =
@@ -712,7 +923,7 @@ theorem storeOwnedReferences_acquire
               List.perm_middle
 
 private theorem map_ownedReference_erase
-    (descriptor : PacketDescriptor)
+    (descriptor : PacketIdentity)
     (owner : ReferenceOwner)
     (owners : List ReferenceOwner) :
     ((owners.erase owner).map fun candidate =>
@@ -743,7 +954,7 @@ theorem storeOwnedReferences_release
     (hcoherent : DescriptorStoreCoherent image store)
     (hreference :
       reference.descriptor =
-        image.packetDescriptor reference.descriptor.id)
+        image.packetIdentity reference.descriptor.id)
     (hheld : reference ∈ storeOwnedReferences store) :
     storeOwnedReferences (releaseOwnedReference reference store) =
       (storeOwnedReferences store).erase reference := by

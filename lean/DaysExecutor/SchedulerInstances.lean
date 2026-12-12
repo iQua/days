@@ -87,8 +87,8 @@ def orderedQueueReady : Event :=
     payload := 21 }
 
 /-- Immutable packet descriptors used by the concrete scheduler image. -/
-def orderedQueueDescriptor (payload : PayloadId) : PacketDescriptor :=
-  { id := payload, flow := payload, sizeBytes := 1, ecnMarked := false, kind := .data }
+def orderedQueueDescriptor (payload : PayloadId) : PacketIdentity :=
+  { id := payload, flow := payload, sizeBytes := 1, kind := .data }
 
 /-- One descriptor-store entry with explicit structural owners. -/
 def orderedQueueEntry
@@ -117,7 +117,7 @@ def orderedQueueImage : SimulationImage OrderedQueueStateFamily :=
     links := []
     channels := []
     initialEvents := [orderedQueueArrival, orderedQueueReady]
-    packetDescriptor := orderedQueueDescriptor
+    packetIdentity := orderedQueueDescriptor
     initialPacketStore := fun node =>
       if node = 0 then
         [ orderedQueueEntry 12
@@ -127,7 +127,8 @@ def orderedQueueImage : SimulationImage OrderedQueueStateFamily :=
               .pendingEvent orderedQueueReady.key] ]
       else
         []
-    initialNextOriginSeq := fun _ => 2
+    -- With one LP, this switch owns both imported payloads 12 and 21.
+    initialNextOriginSeq := fun _ => 22
     payloadBytes := fun _ => 1 }
 
 /-- Arrival admission and discipline ordering of the authoritative public queue. -/
@@ -176,7 +177,7 @@ def orderedQueueServiceChildren
             { timeNs := event.key.timeNs + 1
               phase := eventPhase .txComplete
               originNode := node.id
-              originSeq := 2 }
+              originSeq := 22 }
           target := node.id
           kind := .txComplete
           payload := packet },
@@ -184,7 +185,7 @@ def orderedQueueServiceChildren
             { timeNs := event.key.timeNs + 1
               phase := eventPhase .remoteArrival
               originNode := node.id
-              originSeq := 3 }
+              originSeq := 23 }
           target := node.id
           kind := .remoteArrival
           payload := packet } ]
@@ -223,7 +224,7 @@ def orderedQueueTransitionResult
     packetReferenceIncrements :=
       stateReferenceIncrements orderedQueueImage node state nextState
     packetReferenceConsumptions :=
-      ownedEventReference orderedQueueImage event ::
+      eventPacketReferences orderedQueueImage event ++
         stateReferenceConsumptions orderedQueueImage node state nextState
     summaryDelta := RunSummary.zero
     observedPackets := []
@@ -253,7 +254,7 @@ def wfqTransition : TransitionRelation OrderedQueueStateFamily :=
 private theorem orderedQueue_static :
     StaticImageWellFormed orderedQueueImage := by
   unfold StaticImageWellFormed
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [UniqueNodeIds, orderedQueueImage, orderedQueueNode]
   · constructor
     · intro node hnode
@@ -303,7 +304,7 @@ private theorem orderedQueue_static :
       unfold OwnedReferencesMatchStore
       constructor
       · intro reference hreference
-        simp [initialOwnedReferencesFor, ownedRoleStateReferences,
+        simp [initialOwnedReferencesFor, pendingOwnedReferencesFor, ownedRoleStateReferences,
           orderedQueueImage, orderedQueueInitialState, orderedQueueArrival,
           orderedQueueReady, ownedEventReference, ownedQueueReference,
           orderedQueueEntry, orderedQueueDescriptor] at hreference
@@ -315,13 +316,8 @@ private theorem orderedQueue_static :
           rcases howner with rfl | rfl <;> decide
         · simp at howner
           rcases howner with rfl | rfl <;> decide
-  · intro node hnode event hevent horigin
-    simp [orderedQueueImage, orderedQueueNode] at hnode
-    subst node
-    simp [orderedQueueImage] at hevent
-    rcases hevent with rfl | rfl <;>
-      simp [orderedQueueArrival, orderedQueueReady, orderedQueueImage] at horigin ⊢ <;>
-      omega
+  · unfold InitialOriginSequencesReserved
+    decide
   · unfold PositiveLinkRates
     simp [orderedQueueImage]
   · intro link hlink
@@ -332,6 +328,8 @@ private theorem orderedQueue_static :
     simp [orderedQueueImage] at hchannel
   · intro channel hchannel
     simp [orderedQueueImage] at hchannel
+  · unfold InitialMarksValid EventMarkValid LocalMarksValid
+    exact ⟨by decide, (fun kind => by cases kind <;> decide), by decide⟩
 
 private theorem orderedQueue_initial_roles :
     InitialEventsRoleCorrect orderedQueueImage := by
@@ -430,21 +428,6 @@ private theorem orderedQueueTransition_children_unique (before) :
   · simp [orderedQueueTransitionResult, hkind,
       orderedQueueServiceChildren]
 
-private theorem orderedQueueTransition_remote_coverage (before) :
-    RemoteEmissionCoverage orderedQueueImage
-      (orderedQueueTransition before) := by
-  intro node event state result htransition child hchild hremote
-  rcases htransition with ⟨_, _, _, _, rfl⟩
-  by_cases hkind : event.kind = .txReady
-  · simp only [orderedQueueTransitionResult, hkind, ↓reduceIte] at hchild
-    cases hselected : orderedQueueSelectedPacket state with
-    | none => simp [orderedQueueServiceChildren, hselected] at hchild
-    | some packet =>
-        simp [orderedQueueServiceChildren, hselected] at hchild
-        rcases hchild with rfl | rfl <;> exact False.elim (hremote rfl)
-  · simp [orderedQueueTransitionResult, hkind,
-      orderedQueueServiceChildren] at hchild
-
 private theorem orderedQueueTransition_bound_sound (before) :
     CertifiedBoundSoundness orderedQueueImage
       (orderedQueueTransition before) := by
@@ -479,7 +462,7 @@ private theorem orderedRoleStateReference_oracle
     (hreference :
       reference ∈ ownedRoleStateReferences orderedQueueImage node state) :
     reference.descriptor =
-      orderedQueueImage.packetDescriptor reference.descriptor.id := by
+      orderedQueueImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -501,8 +484,9 @@ private theorem orderedQueueTransition_descriptors (before) :
   constructor
   · intro reference hreference
     unfold orderedQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact orderedRoleStateReference_oracle node state reference
         (listBagDifference_member _ _ hreference)
   · intro descriptor hdescriptor
@@ -523,7 +507,7 @@ private theorem orderedQueueTransition_axioms (before) :
     orderedQueueTransition_children_origin before,
     orderedQueueTransition_children_phase before,
     orderedQueueTransition_children_unique before,
-    orderedQueueTransition_remote_coverage before,
+    outOfBandEmissionsMatch_of_service _ _ (fun _ => rfl),
     orderedQueueTransition_bound_sound before,
     orderedQueueTransition_descriptors before,
     orderedQueueTransition_observation_keys before⟩
@@ -540,10 +524,10 @@ private theorem orderedQueue_actual_service_start (before) :
   · simp [orderedQueueTransitionResult, hkind, orderedQueueDecisions]
 
 private theorem orderedQueue_decision_emissions (before) :
-    ServiceDecisionEmissionsMatch (orderedQueueTransition before) := by
+    ServiceDecisionEmissionsMatch orderedQueueImage (orderedQueueTransition before) := by
   intro node event state result htransition
   rcases htransition with ⟨_, _, _, _, rfl⟩
-  unfold ServiceDecisionChildrenMatch
+  rw [ServiceDecisionChildrenMatch.serviceOnly _ _ (fun _ => rfl)]
   by_cases hkind : event.kind = .txReady
   · simp only [orderedQueueTransitionResult, hkind, ↓reduceIte]
     cases hselected : orderedQueueSelectedPacket state with
@@ -656,9 +640,7 @@ private theorem orderedQueue_private_irrelevant (before) :
   intro node event state result htransition hkind privateState
   rcases htransition with ⟨hnode, htarget, hsupport, _, rfl⟩
   let alternateState : RoleState OrderedQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     orderedQueueTransitionResult before node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩
@@ -685,7 +667,7 @@ private theorem orderedQueue_private_irrelevant (before) :
           ownedRoleStateReferences]
 
 private theorem orderedQueue_complete_service_start (before) :
-    CompleteActualServiceStartDiscipline (orderedQueueTransition before) :=
+    CompleteActualServiceStartDiscipline orderedQueueImage (orderedQueueTransition before) :=
   ⟨orderedQueue_actual_service_start before,
     orderedQueue_decision_trace before,
     orderedQueue_private_irrelevant before,
@@ -708,7 +690,7 @@ def orderedQueueCompletion : Event :=
       { timeNs := 11
         phase := eventPhase .txComplete
         originNode := 0
-        originSeq := 2 }
+        originSeq := 22 }
     target := 0
     kind := .txComplete
     payload := 21 }
@@ -719,7 +701,7 @@ def orderedQueueRemote : Event :=
       { timeNs := 11
         phase := eventPhase .remoteArrival
         originNode := 0
-        originSeq := 3 }
+        originSeq := 23 }
     target := 0
     kind := .remoteArrival
     payload := 21 }
@@ -754,13 +736,13 @@ private inductive OrderedQueueReachableShape
   | initial
       (hpending : machine.pending = [orderedQueueArrival, orderedQueueReady])
       (hstate : machine.localState orderedQueueNode = orderedQueueInitialState)
-      (hcursor : machine.nextOriginSeq 0 = 2) :
+      (hcursor : machine.nextOriginSeq 0 = 22) :
       OrderedQueueReachableShape before machine
   | afterArrival
       (hpending : machine.pending = [orderedQueueReady])
       (hstate :
         machine.localState orderedQueueNode = orderedQueueAfterArrival before)
-      (hcursor : machine.nextOriginSeq 0 = 2) :
+      (hcursor : machine.nextOriginSeq 0 = 22) :
       OrderedQueueReachableShape before machine
   | afterReady
       (hpending : machine.pending = [orderedQueueRemote, orderedQueueCompletion])
@@ -963,6 +945,17 @@ private theorem orderedQueueReachable_wellFormed_shape
     (orderedQueueReachableShape_initial initial hinitial)
     hexecution
 
+private theorem orderedQueue_unmarked {before : PayloadId → PayloadId → Bool} {event : Event}
+    {state : RoleState OrderedQueueStateFamily orderedQueueNode.kind} (hm : state.marked = []) :
+    (orderedQueueTransitionResult before orderedQueueNode event state).nextState.marked = [] := by
+  simp only [orderedQueueTransitionResult]
+  split
+  · unfold orderedQueueArrivalState
+    split <;> simp [hm]
+  · unfold orderedQueueReadyState
+    split <;> simp [hm]
+  all_goals exact hm
+
 private theorem orderedQueue_materialized_available
     (before : PayloadId → PayloadId → Bool)
     (machine : MachineState OrderedQueueStateFamily)
@@ -971,6 +964,8 @@ private theorem orderedQueue_materialized_available
     (hevent : event ∈ machine.pending)
     (htarget : event.target = orderedQueueNode.id)
     (hsupport : roleSupports orderedQueueNode.kind event.kind)
+    (he : event.ecnMarked = false)
+    (hm : (machine.localState orderedQueueNode).marked = [])
     (hguard :
       event.kind = .txComplete →
         event.payload ∈
@@ -1011,7 +1006,7 @@ private theorem orderedQueue_materialized_available
         orderedQueueServiceChildren]
   have hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference orderedQueueImage event ::
+        (eventPacketReferences orderedQueueImage event ++
           stateReferenceConsumptions orderedQueueImage orderedQueueNode
             (machine.localState orderedQueueNode) result.nextState) := by
     rfl
@@ -1020,6 +1015,14 @@ private theorem orderedQueue_materialized_available
         (machine.localState orderedQueueNode) result := by
     unfold ReferenceIncrementsValid result
     rfl
+  have hwire : WireEffectsValid orderedQueueImage orderedQueueNode event
+      (machine.localState orderedQueueNode) result := by
+    apply WireEffectsValid.unmarked he hm
+    · exact orderedQueue_unmarked hm
+    · simp only [result, orderedQueueTransitionResult]
+      unfold orderedQueueServiceChildren
+      split <;> simp
+    · simp [result, orderedQueueTransitionResult]
   have havailable :=
     materializeScalarResult_available
       orderedQueueImage (orderedQueueTransition before)
@@ -1029,6 +1032,8 @@ private theorem orderedQueue_materialized_available
       orderedQueueNode orderedQueueNode_mem event result machine
       hwellFormed hevent htarget htransition horigin hchildKeys
       hchildrenFresh hconsumptions hincrements hnewStateNodup
+      (by simp [TimerUpdateValid, FeedbackTimerEffect, result, orderedQueueTransitionResult,
+        orderedQueueImage, orderedQueueDescriptor, cancelledTimer]) hwire
   exact ⟨materializeScalarResult orderedQueueImage orderedQueueNode event
       result machine, havailable.1⟩
 
@@ -1059,7 +1064,7 @@ private theorem orderedQueueTransition_enabledOnReachable
           exact (himpossible horder).elim
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueArrival hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueArrival hevent htarget hsupport rfl (by rw [hstate]; rfl) ?_ ?_ ?_ ?_
       · simp [orderedQueueArrival]
       · simp [ChildrenUseOriginSequence, orderedQueueTransitionResult,
           orderedQueueServiceChildren, orderedQueueArrival]
@@ -1075,10 +1080,10 @@ private theorem orderedQueueTransition_enabledOnReachable
         simpa [hpending] using hevent
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueReady hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueReady hevent htarget hsupport rfl (by rw [hstate]; rfl) ?_ ?_ ?_ ?_
       · simp [orderedQueueReady]
       · rw [hstate]
-        have hcursorAtNode : machine.nextOriginSeq orderedQueueNode.id = 2 := by
+        have hcursorAtNode : machine.nextOriginSeq orderedQueueNode.id = 22 := by
           simpa [orderedQueueNode] using hcursor
         rw [hcursorAtNode]
         simp [orderedQueueAfterArrival, orderedQueueTransitionResult,
@@ -1129,7 +1134,11 @@ private theorem orderedQueueTransition_enabledOnReachable
           exact (himpossible horder).elim
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueRemote hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueRemote hevent htarget hsupport rfl ?_ ?_ ?_ ?_ ?_
+      · rw [hstate]
+        unfold orderedQueueAfterReady orderedQueueAfterArrival
+        repeat apply orderedQueue_unmarked
+        rfl
       · simp [orderedQueueRemote]
       · simp [ChildrenUseOriginSequence, orderedQueueTransitionResult,
           orderedQueueServiceChildren, orderedQueueRemote]
@@ -1147,7 +1156,11 @@ private theorem orderedQueueTransition_enabledOnReachable
         simpa [hpending] using hevent
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueCompletion hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueCompletion hevent htarget hsupport rfl ?_ ?_ ?_ ?_ ?_
+      · rw [hstate]
+        unfold orderedQueueAfterRemote orderedQueueAfterReady orderedQueueAfterArrival
+        repeat apply orderedQueue_unmarked
+        rfl
       · intro _
         rw [hstate]
         simp [orderedQueueAfterRemote, orderedQueueAfterReady,
@@ -1184,12 +1197,12 @@ theorem wfq_transitionAxioms :
 
 /-- SP selects only at the current service start and commits exactly one public head. -/
 theorem sp_completeActualServiceStart :
-    CompleteActualServiceStartDiscipline spTransition := by
+    CompleteActualServiceStartDiscipline orderedQueueImage spTransition := by
   simpa [spTransition] using orderedQueue_complete_service_start spBefore
 
 /-- WFQ selects only at the current service start and commits exactly one public head. -/
 theorem wfq_completeActualServiceStart :
-    CompleteActualServiceStartDiscipline wfqTransition := by
+    CompleteActualServiceStartDiscipline orderedQueueImage wfqTransition := by
   simpa [wfqTransition] using orderedQueue_complete_service_start wfqBefore
 
 /-- Reachable least-event progress for the SP transition instance. -/

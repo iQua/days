@@ -48,7 +48,7 @@ theorem consecutive_canonical_steps_key_lt
   · exact hadvance node left (before.localState node)
       result htransition right hchild
   · exact EventKey.lt_of_le_of_ne
-      (hleft.1.2.2 right (List.mem_of_mem_erase hold) hright.1.2.1)
+      (hleft.1.2.2 right (mem_of_mem_dispatchResidue hold) hright.1.2.1)
       hkeyNe
 
 theorem canonicalSerialExecution_keyOrdered
@@ -454,7 +454,7 @@ theorem acceptedModel_independentStepsCommute
         (hindependent.1
           (Or.inl ⟨hpayload left right hedge,
             RecordedCausalBefore.direct hedge⟩))
-    · exact List.mem_of_mem_erase hremaining
+    · exact mem_of_mem_dispatchResidue hremaining
   · intro before left right afterLeft afterLeftRight
       hbefore _ hrightPending _ _ hindependent hleft hright
     have htarget :=

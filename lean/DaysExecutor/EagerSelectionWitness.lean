@@ -13,7 +13,7 @@ private theorem queueCounterexample_static :
     StaticImageWellFormed queueCounterexampleImage := by
   unfold StaticImageWellFormed
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [UniqueNodeIds, queueCounterexampleImage]
   · constructor
     · intro node hnode
@@ -70,7 +70,7 @@ private theorem queueCounterexample_static :
       rcases hnode with rfl | rfl | rfl
       · simp [queueCounterexampleImage, stateAt?, listGet?] at hstate
         subst state
-        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor,
+        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor, pendingOwnedReferencesFor,
           ownedRoleStateReferences, queueCounterexampleImage,
           queueCounterexampleStartPending, queueCounterexampleArrival,
           queueCounterexampleReady]
@@ -79,7 +79,7 @@ private theorem queueCounterexample_static :
         unfold OwnedReferencesMatchStore
         constructor
         · intro reference hreference
-          simp [initialOwnedReferencesFor, ownedRoleStateReferences,
+          simp [initialOwnedReferencesFor, pendingOwnedReferencesFor, ownedRoleStateReferences,
             queueCounterexampleImage, queueCounterexampleStartPending,
             queueCounterexampleArrival, queueCounterexampleReady,
             ownedEventReference, ownedQueueReference,
@@ -95,17 +95,12 @@ private theorem queueCounterexample_static :
             decide
       · simp [queueCounterexampleImage, stateAt?, listGet?] at hstate
         subst state
-        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor,
+        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor, pendingOwnedReferencesFor,
           ownedRoleStateReferences, queueCounterexampleImage,
           queueCounterexampleStartPending, queueCounterexampleArrival,
           queueCounterexampleReady]
-  · intro node hnode event hevent horigin
-    simp [queueCounterexampleImage] at hnode
-    simp [queueCounterexampleImage, queueCounterexampleStartPending] at hevent
-    rcases hnode with rfl | rfl | rfl <;>
-      rcases hevent with rfl | rfl <;>
-      simp [queueCounterexampleImage, queueCounterexampleArrival,
-        queueCounterexampleReady] at horigin ⊢
+  · unfold InitialOriginSequencesReserved
+    decide
   · unfold PositiveLinkRates
     decide
   · intro link hlink
@@ -165,6 +160,8 @@ private theorem queueCounterexample_static :
         ⟨{ id := 1, source := 1, physicalTarget := 2,
             rateBps := 8_000_000_000, propagationNs := 0 },
           by simp [queueCounterexampleImage], rfl, rfl, rfl⟩
+  · unfold InitialMarksValid EventMarkValid LocalMarksValid
+    exact ⟨by decide, (fun kind => by cases kind <;> decide), by decide⟩
 
 private theorem queueCounterexample_initial_roles :
     InitialEventsRoleCorrect queueCounterexampleImage := by
@@ -266,8 +263,8 @@ private theorem tinyQueueTransition_children_unique (eager : Bool) :
   · simp [tinyQueueTransitionResult, hkind,
       tinyQueueServiceChildren]
 
-private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
-    RemoteEmissionCoverage
+private theorem tinyQueueTransition_bound_sound (eager : Bool) :
+    CertifiedBoundSoundness
       queueCounterexampleImage (tinyQueueTransition eager) := by
   intro node event state result htransition child hchild hremote
   rcases htransition with ⟨hnode, _, _, _, rfl⟩
@@ -293,7 +290,14 @@ private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
           · exact
               ⟨{ source := 1, target := 2, link := 1,
                   eventKind := .remoteArrival, minDelayNs := 1 },
-                by simp [queueCounterexampleImage], rfl, rfl, rfl⟩
+                by simp [queueCounterexampleImage], ⟨rfl, rfl, rfl, rfl⟩,
+                { id := 1, source := 1, physicalTarget := 2,
+                  rateBps := 8_000_000_000, propagationNs := 0 },
+                by simp [queueCounterexampleImage], rfl, rfl,
+                by
+                  change 1 ≤ linkDelayNs _ 1
+                  decide,
+                Nat.le_refl _⟩
     · simp [tinyQueueTransitionResult, hkind,
         tinyQueueServiceChildren] at hchild
   · by_cases hkind : event.kind = .txReady
@@ -305,72 +309,6 @@ private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
           rcases hchild with rfl | rfl <;> simp at hremote
     · simp [tinyQueueTransitionResult, hkind,
         tinyQueueServiceChildren] at hchild
-
-set_option maxRecDepth 10000 in
-private theorem tinyQueueTransition_bound_sound (eager : Bool) :
-    CertifiedBoundSoundness
-      queueCounterexampleImage (tinyQueueTransition eager) := by
-  intro node event state result htransition child hchild hremote
-    channel hchannel hsource htarget hchannelKind
-  rcases htransition with ⟨hnode, _, _, _, rfl⟩
-  have hnode' :
-      node = { id := 0, kind := .host, stateSlot := 0 } ∨
-        node = { id := 1, kind := .switch, stateSlot := 0 } ∨
-          node = { id := 2, kind := .host, stateSlot := 1 } := by
-    simpa [queueCounterexampleImage] using hnode
-  rcases hnode' with rfl | rfl | rfl
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl <;> simp at hremote
-    · simp [tinyQueueTransitionResult, hkind,
-        tinyQueueServiceChildren] at hchild
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl
-          · simp at hremote
-          · simp [queueCounterexampleImage] at hchannel
-            rcases hchannel with rfl | rfl
-            · simp at hsource
-            · exact
-                ⟨{ id := 1, source := 1, physicalTarget := 2,
-                    rateBps := 8_000_000_000, propagationNs := 0 },
-                  by simp [queueCounterexampleImage], rfl, rfl,
-                  by
-                    rw [show
-                      queueCounterexampleImage.payloadBytes packet = 1 from rfl]
-                    decide,
-                  by
-                    change event.key.timeNs + 1 ≤ event.key.timeNs + 1
-                    exact Nat.le_refl _⟩
-    · change child ∈
-        tinyQueueServiceChildren
-          { id := 1, kind := .switch, stateSlot := 0 }
-          event
-          (if event.kind = .txReady then
-            tinyQueueSelectedPacket eager state else none) at hchild
-      simp [hkind, tinyQueueServiceChildren] at hchild
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl <;> simp at hremote
-    · change child ∈
-        tinyQueueServiceChildren
-          { id := 2, kind := .host, stateSlot := 1 }
-          event
-          (if event.kind = .txReady then
-            tinyQueueSelectedPacket eager state else none) at hchild
-      simp [hkind, tinyQueueServiceChildren] at hchild
 
 private theorem listBagDifference_mem
     [BEq α] [LawfulBEq α]
@@ -393,7 +331,7 @@ private theorem ownedRoleStateReference_oracle
       reference ∈
         ownedRoleStateReferences queueCounterexampleImage node state) :
     reference.descriptor =
-      queueCounterexampleImage.packetDescriptor reference.descriptor.id := by
+      queueCounterexampleImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -415,8 +353,9 @@ private theorem tinyQueueTransition_descriptors (eager : Bool) :
   constructor
   · intro reference hreference
     unfold tinyQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact ownedRoleStateReference_oracle node state reference
         (listBagDifference_mem _ _ hreference)
   · intro descriptor hdescriptor
@@ -439,7 +378,7 @@ private theorem tinyQueueTransition_axioms (eager : Bool) :
       tinyQueueTransition_children_origin eager,
       tinyQueueTransition_children_phase eager,
       tinyQueueTransition_children_unique eager,
-      tinyQueueTransition_remote_coverage eager,
+      outOfBandEmissionsMatch_of_service _ _ (fun _ => rfl),
       tinyQueueTransition_bound_sound eager,
       tinyQueueTransition_descriptors eager,
       tinyQueueTransition_observation_keys eager⟩
@@ -458,10 +397,10 @@ private theorem tinyQueue_actual_service_start (eager : Bool) :
   · simp [tinyQueueTransitionResult, hkind, tinyQueueDecisions]
 
 private theorem tinyQueue_decision_emissions (eager : Bool) :
-    ServiceDecisionEmissionsMatch (tinyQueueTransition eager) := by
+    ServiceDecisionEmissionsMatch queueCounterexampleImage (tinyQueueTransition eager) := by
   intro node event state result htransition
   rcases htransition with ⟨_, _, _, _, rfl⟩
-  unfold ServiceDecisionChildrenMatch
+  rw [ServiceDecisionChildrenMatch.serviceOnly _ _ (fun _ => rfl)]
   by_cases hkind : event.kind = .txReady
   · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte]
     cases hselected : tinyQueueSelectedPacket eager state with
@@ -611,9 +550,7 @@ private theorem tinyQueue_canonical_private_irrelevant :
   rcases htransition with
     ⟨hnode, htarget, hsupport, _, rfl⟩
   let alternateState : RoleState TinyQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     tinyQueueTransitionResult false node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩
@@ -683,7 +620,7 @@ theorem tinyQueue_eager_private_relevant :
   exact hnot hsame
 
 private theorem tinyQueue_complete_canonical :
-    CompleteActualServiceStartDiscipline (tinyQueueTransition false) :=
+    CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) :=
   ⟨tinyQueue_actual_service_start false,
     tinyQueue_decision_trace false,
     tinyQueue_canonical_private_irrelevant,
@@ -691,7 +628,7 @@ private theorem tinyQueue_complete_canonical :
     tinyQueue_committed_nonpreemptive false⟩
 
 private theorem tinyQueue_complete_eager_fails :
-    ¬ CompleteActualServiceStartDiscipline (tinyQueueTransition true) := by
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition true) := by
   intro hcomplete
   exact tinyQueue_eager_private_relevant hcomplete.2.2.1
 
@@ -724,7 +661,7 @@ theorem queueCounterexample_initial_machine :
         hkeyCanonical event hevent
       exact
         ⟨by
-          apply hreserved origin horigin event hevent
+          apply hreserved.1 origin horigin event hevent
           exact heq.symm,
         origin, horigin, heq.symm⟩
     · intro event hevent
@@ -815,6 +752,8 @@ private theorem queueCounterexample_arrival_step (eager : Bool) :
       queueCounterexampleArrival]
   · cases eager <;>
       decide
+  · cases eager <;> decide
+  · cases eager <;> decide
 
 private theorem queueCounterexample_ready_step (eager : Bool) :
     AvailableEventStep
@@ -860,6 +799,8 @@ private theorem queueCounterexample_ready_step (eager : Bool) :
       decide
   · rfl
   · exact List.Perm.refl _
+  · cases eager <;> decide
+  · cases eager <;> decide
   · cases eager <;> decide
 
 theorem queueCounterexample_execution (eager : Bool) :
@@ -915,7 +856,7 @@ def queueCounterexampleRoundTwoEmissions : List (Event × Event) :=
 def queueCounterexampleRemoteEnvelope : RemoteEnvelope :=
   { source := 1
     event := queueCounterexampleRemote
-    packet := queueCounterexampleDescriptor 12 }
+    packet := (queueCounterexampleDescriptor 12).toDescriptor false }
 
 private def queueCounterexampleRoundOneBounds : BoundFamily :=
   fun _ => 6
@@ -1151,6 +1092,8 @@ private theorem queueCounterexample_remote_step :
   · simp [ReferenceIncrementsValid, tinyQueueTransitionResult,
       queueCounterexampleRemote]
   · decide
+  · decide
+  · decide
 
 private theorem queueCounterexample_completion_step :
     AvailableEventStep
@@ -1186,6 +1129,8 @@ private theorem queueCounterexample_completion_step :
   · rfl
   · simp [ReferenceIncrementsValid, tinyQueueTransitionResult,
       queueCounterexampleCompletion]
+  · decide
+  · decide
   · decide
 
 private theorem queueCounterexample_arrival_localRoundStep :
@@ -1243,7 +1188,7 @@ private theorem queueCounterexample_arrival_localRoundStep :
         (queueCounterexampleRoundStart.machine.localState
           queueCounterexampleNode)),
       ?_, ?_, ?_, ?_,
-      hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundStart] using hevent
     · constructor
@@ -1282,9 +1227,7 @@ private theorem queueCounterexample_arrival_localRoundStep :
         queueCounterexampleArrival
         (queueCounterexampleMachine.localState
           queueCounterexampleNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundStart,
       queueCounterexampleRoundMiddle, hchildren] using hpending
   · simpa [queueCounterexampleRoundStart,
@@ -1396,7 +1339,7 @@ private theorem queueCounterexample_ready_localRoundStep :
           queueCounterexampleNode)),
       ?_, ?_, ?_, ?_, hsourceCoherent, ?_, ?_, ?_,
       hroundHeld, [queueCounterexampleRemoteEnvelope],
-      ?_, ?_, ?_⟩
+      ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundMiddle] using hevent
     · constructor
@@ -1453,12 +1396,7 @@ private theorem queueCounterexample_ready_localRoundStep :
     unfold ChildDescriptorsAvailable
     rw [hcpuStore]
     decide
-  · simp [queueCounterexampleRoundMiddle,
-      queueCounterexampleAfterReadyDrain,
-      queueCounterexampleAfterReadyDrainMachine,
-      queueCounterexample_ready_children,
-      localChildren, queueCounterexampleNode,
-      queueCounterexampleCompletion, queueCounterexampleRemote]
+  · rfl
   · simpa [queueCounterexampleRoundMiddle,
       queueCounterexampleAfterReadyDrain,
       queueCounterexampleAfterReadyDrainMachine] using hemissions
@@ -1542,7 +1480,7 @@ private theorem queueCounterexample_remote_localRoundStep :
         queueCounterexampleRemote
         (queueCounterexampleRoundFinish.machine.localState
           queueCounterexampleTerminalNode)),
-      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundFinish] using hevent
     · constructor
@@ -1578,9 +1516,7 @@ private theorem queueCounterexample_remote_localRoundStep :
         queueCounterexampleRemote
         ((queueCounterexampleFinish false).localState
           queueCounterexampleTerminalNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundFinish,
       queueCounterexampleAfterRemote, hchildren] using hpending
   · simpa [queueCounterexampleRoundFinish,
@@ -1659,7 +1595,7 @@ private theorem queueCounterexample_completion_localRoundStep :
         queueCounterexampleCompletion
         (queueCounterexampleAfterRemote.machine.localState
           queueCounterexampleNode)),
-      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleAfterRemote] using hevent
     · constructor
@@ -1692,9 +1628,7 @@ private theorem queueCounterexample_completion_localRoundStep :
         queueCounterexampleCompletion
         (queueCounterexampleAfterRemoteMachine.localState
           queueCounterexampleNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleAfterRemote,
       queueCounterexampleRoundFinal, hchildren] using hpending
   · simpa [queueCounterexampleAfterRemote,
@@ -2552,7 +2486,7 @@ inclusive stop.
 -/
 theorem tinyQueue_multiRound_heterogeneous_witness :
     AcceptedModel queueCounterexampleImage (tinyQueueTransition false) ∧
-      CompleteActualServiceStartDiscipline (tinyQueueTransition false) ∧
+      CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
       ∃ start middle afterReadyDrain afterExchange afterRemote finish :
           RoundState TinyQueueStateFamily,
         InitialMachine queueCounterexampleImage start.machine ∧

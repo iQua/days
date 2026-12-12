@@ -7,16 +7,17 @@ cd "$lean_dir"
 
 set +e
 matches="$(
-  rg --line-number --glob '*.lean' \
-    '(^|[^[:alnum:]_])(sorry|admit|native_decide)([^[:alnum:]_]|$)' \
-    DaysExecutor DaysExecutor.lean
+  rg --line-number --no-ignore --hidden --glob '*.lean' \
+    -e '(^|[^[:alnum:]_])(sorry|admit|native_decide)([^[:alnum:]_]|$)' \
+    -e '^[[:space:]]*((private|protected|public|unsafe)[[:space:]]+)*axiom\b' \
+    DaysExecutor DaysExecutor.lean DaysExecutorAxiomAudit.lean
 )"
 scan_result=$?
 set -e
 
 case "$scan_result" in
   0)
-    echo "Forbidden Lean placeholder or native decision found:" >&2
+    echo "Forbidden Lean placeholder, native decision or project axiom found:" >&2
     printf '%s\n' "$matches" >&2
     exit 1
     ;;
@@ -30,4 +31,6 @@ case "$scan_result" in
 esac
 
 lake build DaysExecutor
+# The audit checks every source module is imported and emits THEOREM_ROOT signatures,
+# their transitive kernel axioms and the PREDICATE bodies containing named assumptions.
 lake env lean DaysExecutorAxiomAudit.lean

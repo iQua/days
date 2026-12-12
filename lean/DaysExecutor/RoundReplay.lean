@@ -102,8 +102,8 @@ theorem acquireOwnedReference_congr
             reference.descriptor.id = rightHead.descriptor.id := by
         rw [hdescriptor]
       have hle :
-          descriptorLE reference.descriptor leftHead.descriptor ↔
-            descriptorLE reference.descriptor rightHead.descriptor := by
+          identityLE reference.descriptor leftHead.descriptor ↔
+            identityLE reference.descriptor rightHead.descriptor := by
         rw [hdescriptor]
       simp only [acquireOwnedReference]
       split
@@ -126,7 +126,7 @@ theorem acquireOwnedReference_congr
           exact .cons ⟨rfl, List.Perm.refl _⟩
             (.cons ⟨hdescriptor, howners⟩ tail)
         next hafter =>
-          have hafter' : ¬ descriptorLE reference.descriptor rightHead.descriptor := by
+          have hafter' : ¬ identityLE reference.descriptor rightHead.descriptor := by
             intro hright
             exact hafter (hle.mpr hright)
           simp only [hafter', ↓reduceIte]
@@ -253,14 +253,7 @@ theorem installChildDescriptorsFor_congr
     OwnedStoresEquivalent
       (installChildDescriptorsFor image target children left)
       (installChildDescriptorsFor image target children right) := by
-  induction children generalizing left right with
-  | nil =>
-      exact hequivalent
-  | cons child tail ih =>
-      simp only [installChildDescriptorsFor, List.foldl_cons]
-      split
-      · exact ih (acquireOwnedReference_congr _ hequivalent)
-      · exact ih hequivalent
+  exact acquireOwnedReferences_congr _ hequivalent
 
 /-- Source-side child holding respects owner-store replay equality. -/
 theorem holdEmittedChildReferences_congr
@@ -272,12 +265,7 @@ theorem holdEmittedChildReferences_congr
     OwnedStoresEquivalent
       (holdEmittedChildReferences image source children left)
       (holdEmittedChildReferences image source children right) := by
-  induction children generalizing left right with
-  | nil =>
-      exact hequivalent
-  | cons child tail ih =>
-      simp only [holdEmittedChildReferences, List.foldl_cons]
-      exact ih (acquireOwnedReference_congr _ hequivalent)
+  exact acquireOwnedReferences_congr _ hequivalent
 
 /-- Equivalent stores have the same descriptor spine. -/
 theorem ownedStoresEquivalent_map_descriptor
@@ -300,7 +288,7 @@ theorem descriptorStoreSorted_of_ownedStoresEquivalent
     DescriptorStoreSorted right := by
   have hdescriptorsRaw :=
     congrArg
-      (List.map PacketDescriptor.id)
+      (List.map PacketIdentity.id)
       (ownedStoresEquivalent_map_descriptor hequivalent)
   have hdescriptors :
       (left.map fun entry => entry.descriptor.id) =
@@ -345,7 +333,7 @@ theorem descriptorStoreCoherent_of_ownedStoresEquivalent
     ?_, ?_⟩
   · have hidsRaw :=
       congrArg
-        (List.map PacketDescriptor.id)
+        (List.map PacketIdentity.id)
         (ownedStoresEquivalent_map_descriptor hequivalent)
     have hids :
         (left.map fun entry => entry.descriptor.id) =
@@ -388,8 +376,8 @@ theorem childReferencesAvailable_of_perLPOwnedStoresEquivalent
     (hequivalent : PerLPOwnedStoresEquivalent image left right)
     (havailable : ChildReferencesAvailableAtTargets image left children) :
     ChildReferencesAvailableAtTargets image right children := by
-  intro child hchild
-  rcases havailable child hchild with ⟨target, htarget, hid, hcount⟩
+  intro child hchild hpacket
+  rcases havailable child hchild hpacket with ⟨target, htarget, hid, hcount⟩
   exact ⟨target, htarget, hid,
     by
       rw [← ownedReferenceCount_eq_of_ownedStoresEquivalent
@@ -497,8 +485,15 @@ theorem strongMachineReplay_implies_provenance
     (hreplay : StrongMachineReplay image left right) :
     SameMachineProvenance image left right := by
   refine ⟨hreplay.1, hreplay.2.1, ?_⟩
+  have hroles {α : Type}
+      (project : (n : NodeDescriptor) → RoleState State n.kind → List α) :
+      (image.nodes.flatMap fun n => project n (left.localState n)) =
+        (image.nodes.flatMap fun n => project n (right.localState n)) :=
+    congrArg List.flatten (List.map_congr_left fun n hn => congrArg (project n) (hreplay.1 n hn))
   unfold projectRunResult
   rw [flattenedStoreDescriptors_eq image left right hreplay.2.1,
+    hroles (fun _ state => state.wireCopies), hroles (fun _ state => state.marked),
+    hroles image.tcpSegments,
     hreplay.2.2.1,
     hreplay.2.2.2.1,
     hreplay.2.2.2.2.1,
@@ -571,7 +566,7 @@ theorem availableEventStep_of_strongMachineReplay
     ⟨horigin, hchildKeys, hchildrenFresh, hallocatedAfter,
       hcursorNode, hcursorOther⟩
   rcases happlies with
-    ⟨hstate, hstore, hotherStates, houtput, hconsumptions, hincrements⟩
+    ⟨hstate, hstore, hotherStates, houtput, hconsumptions, hincrements, htimers, hwire⟩
   let rightAfter : MachineState State :=
     { localState := leftAfter.localState
       packetStore := fun other =>
@@ -582,7 +577,7 @@ theorem availableEventStep_of_strongMachineReplay
           installChildDescriptorsFor image other.id result.children
             (rightBefore.packetStore other)
       pending :=
-        insertEvents result.children (rightBefore.pending.erase event)
+        insertEvents result.children (dispatchResidue event result.supersededTimer rightBefore.pending)
       summary := RunSummary.add rightBefore.summary result.summaryDelta
       observedPackets :=
         result.observedPackets.foldl
@@ -654,7 +649,9 @@ theorem availableEventStep_of_strongMachineReplay
   have hrightApplies :
       AppliesScalarTransitionResult image node event result
         rightBefore rightAfter := by
-    refine ⟨hstate, ?_, ?_, ?_, hrightConsumptions, hrightIncrements⟩
+    refine ⟨hstate, ?_, ?_, ?_, hrightConsumptions, hrightIncrements,
+      by rw [← hlocal node hnode, ← hpendingEq]; exact htimers,
+      by rw [← hlocal node hnode]; exact hwire⟩
     · simp [rightAfter]
     · intro other hother hid
       have heq : other ≠ node := by
