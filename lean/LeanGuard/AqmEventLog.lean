@@ -325,7 +325,10 @@ def checkRows (rows : List Row) : Except String Unit := do
   let overflow := { a with eventId := 1, action := .drop, queueLength := 1000 }
   let hit := { a with
     eventId := 2, action := .drop, redAvgQueueLength := some 500, redRandMinPpb := some 52000000 }
-  (checkRows [a, overflow, hit]).isOk && (checkRows [{ a with capacity := 0 }]).isOk &&
+  let unlimited := { a with capacity := 0 }
+  (checkRows [a, overflow, hit]).isOk && (checkRows [unlimited]).isOk &&
+    !(checkRows [{ unlimited with redAvgQueueLength := some 1 }]).isOk &&
+    !(checkRows [{ unlimited with redRandMinPpb := some 0 }]).isOk &&
     !(checkRows [a, { overflow with redMaxProbabilityPpb := some 200000000 }]).isOk
 
 end LeanGuard.AqmEventLog

@@ -122,7 +122,9 @@ def redSignalActionOk (e : Event) : Bool :=
 
 def redDecisionNextCount (e : Event) (prevCount : Option Nat) : Option (Option Nat) :=
   if e.capacity = 0 then
-    if e.action = Action.enqueue then some prevCount else none
+    -- The unlimited path returns before updating the average or drawing.
+    if e.action = Action.enqueue && e.redAvgQueueLength = some 0 &&
+        e.redRandMinPpb.isNone && e.redRandMaxPpb.isNone then some prevCount else none
   else if queueOverflow e then
     if e.action = Action.drop then some (some 0) else none
   else
