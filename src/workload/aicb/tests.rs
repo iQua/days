@@ -187,3 +187,17 @@ fn expert_matrix_reversals_require_ordered_membership_even_at_equal_width() {
         assert!(schedule(&crossed).is_err());
     }
 }
+
+#[test]
+fn uneven_mesh_counts_directed_pairs_but_cannot_supply_ring_channels() {
+    let header = HEADER
+        .replace("ep: 8", "ep: 6")
+        .replace("gpus: 32", "gpus: 48");
+    let schedule = |row| plan(&header, row, Fidelity::Simai, ExpertRouting::Uniform);
+    let mesh = schedule("r -1 1 ALLTOALL_EP 6144 1 NONE 0 1 NONE 0 100").unwrap();
+    let op = mesh.ops[0];
+    assert_eq!(op.network_messages_per_group(), 4 * 2 * 2);
+    assert_eq!(op.nvlink_messages_per_group(), 4 * 3 + 2);
+    let error = schedule("r -1 1 ALLTOALL_EP 6144 1 ALLGATHER_EP 6144 1 NONE 0 100").unwrap_err();
+    assert!(error.message.contains("not regular"));
+}

@@ -173,8 +173,10 @@ pub struct CollectiveOp {
     /// under the SimAI fidelity's 0 -> 1 B rule). For the imbalanced arm, the uniform value.
     pub message_bytes: u64,
     pub group_size: u32,
-    /// Servers each group spans.
+    /// Maximum servers spanned by a group (the same for all rings).
     pub servers: u32,
+    /// Maximum ordered same-server pairs in one mesh instance.
+    pub mesh_local_pairs: u64,
     /// Ring channels `c = n / servers` (1 for an all-to-all).
     pub channels: u32,
     /// Ring steps (AG, RS `n - 1`; AR `2(n - 1)`; all-to-all 1).
@@ -193,32 +195,30 @@ impl CollectiveOp {
         self.single_server() && !(self.group == GroupKind::Ep && self.matrix.is_some())
     }
 
-    /// Network messages of one group instance (one per server boundary per ring channel and
-    /// step; one per ordered cross-server pair of an all-to-all).
+    /// Network messages per group. For meshes with different splits across
+    /// instances, this is the minimum. Lowering uses each actual rank list.
     pub fn network_messages_per_group(&self) -> u64 {
         let (n, servers, steps) = (
             u64::from(self.group_size),
             u64::from(self.servers),
             u64::from(self.steps),
         );
-        let per_server = n / servers;
         match self.algorithm {
-            Algorithm::AllToAll => n * (n - per_server),
+            Algorithm::AllToAll => n * (n - 1) - self.mesh_local_pairs,
             _ if servers == 1 => 0,
             _ => u64::from(self.channels) * servers * steps,
         }
     }
 
-    /// NVLink messages of one group instance (same-server hops and pairs).
+    /// NVLink messages per group (maximum when mesh instances differ).
     pub fn nvlink_messages_per_group(&self) -> u64 {
         let (n, servers, steps) = (
             u64::from(self.group_size),
             u64::from(self.servers),
             u64::from(self.steps),
         );
-        let per_server = n / servers;
         match self.algorithm {
-            Algorithm::AllToAll => n * (per_server - 1),
+            Algorithm::AllToAll => self.mesh_local_pairs,
             _ if servers == 1 => u64::from(self.channels) * n * steps,
             _ => u64::from(self.channels) * (n - servers) * steps,
         }
@@ -362,39 +362,41 @@ pub fn in_hang_window(bytes: u64, mtu_bytes: u64) -> bool {
     !(SEND_CALLBACK_WIRE.0 < wire && wire < SEND_CALLBACK_WIRE.1)
 }
 
-/// The shape of one family's groups: servers spanned and ranks per server, equal in every group.
-fn family_shape(groups: &Groups, kind: GroupKind) -> Result<(u32, u32), AicbError> {
+#[derive(Clone, Copy)]
+struct FamilyShape {
+    servers: u32,
+    ring_channels: Option<u32>,
+    mesh_local_pairs: u64,
+}
+
+/// Families are in ascending rank order. Count each server run once per
+/// family. Only channel rings require equal occupancy across every run.
+/// Mixed meshes reach NotifyLowering with their actual pairs, so each
+/// sender shares its port with just its own same-server peers.
+fn family_shape(groups: &Groups, kind: GroupKind) -> FamilyShape {
     let family = groups.family(kind);
-    let mut shape = None;
+    let mut shape = FamilyShape {
+        servers: 0,
+        ring_channels: None,
+        mesh_local_pairs: 0,
+    };
+    let mut regular = true;
     for group in family.groups() {
         let mut servers = 0;
-        let mut per_server = 0;
-        let mut current = None;
-        let mut run = 0;
-        for &rank in group {
-            let server = groups.server_of(rank);
-            if current != Some(server) {
-                if current.is_some() {
-                    if per_server != 0 && run != per_server {
-                        return Err(irregular(kind));
-                    }
-                    per_server = run;
-                }
-                servers += 1;
-                current = Some(server);
-                run = 0;
-            }
-            run += 1;
+        let mut pairs = 0;
+        for run in group.chunk_by(|&a, &b| groups.server_of(a) == groups.server_of(b)) {
+            let n = run.len() as u32;
+            regular &= *shape.ring_channels.get_or_insert(n) == n;
+            servers += 1;
+            pairs += u64::from(n) * u64::from(n - 1);
         }
-        if per_server != 0 && run != per_server {
-            return Err(irregular(kind));
-        }
-        let this = (servers, run);
-        if *shape.get_or_insert(this) != this {
-            return Err(irregular(kind));
-        }
+        shape.servers = shape.servers.max(servers);
+        shape.mesh_local_pairs = shape.mesh_local_pairs.max(pairs);
     }
-    shape.ok_or_else(|| AicbError::new(format!("no {kind:?} group exists")))
+    if !regular {
+        shape.ring_channels = None;
+    }
+    shape
 }
 
 fn irregular(kind: GroupKind) -> AicbError {
@@ -480,7 +482,7 @@ pub fn plan_schedule(
         && env.is_some_and(|env| env.nvls_enable)
         && matches!(options.gpu_type.as_str(), "H100" | "H800");
     let mut counters = PlanCounters::default();
-    let mut shapes: [Option<(u32, u32)>; 4] = [None; 4];
+    let mut shapes = [None; 4];
     let mut ops = Vec::new();
     let mut expert_dispatches = 0;
     // ops[op_of[record][column]]
@@ -545,10 +547,14 @@ pub fn plan_schedule(
                     ),
                 ));
             }
-            let shape_slot = comm.group as usize;
-            let (servers, per_server) = match shapes[shape_slot] {
-                Some(shape) => shape,
-                None => *shapes[shape_slot].insert(family_shape(groups, comm.group)?),
+            let family_shape =
+                shapes[comm.group as usize].get_or_insert_with(|| family_shape(groups, comm.group));
+            let per_server = if comm.algorithm == Algorithm::AllToAll {
+                1
+            } else {
+                family_shape
+                    .ring_channels
+                    .ok_or_else(|| irregular(comm.group))?
             };
             let n = family.group_size();
             // A dispatch and its matching combine bracket the expert's forward and backward
@@ -657,7 +663,8 @@ pub fn plan_schedule(
                 total_bytes: size,
                 message_bytes,
                 group_size: n,
-                servers,
+                servers: family_shape.servers,
+                mesh_local_pairs: family_shape.mesh_local_pairs,
                 channels,
                 steps,
                 matrix: expert_matrix,
@@ -1134,7 +1141,7 @@ fn derive_data_queue(
 /// hop class the op uses.
 fn lower_bound_ns(op: &CollectiveOp, hops: &dyn HopBounds) -> u64 {
     let network = op.servers > 1;
-    let nvlink = op.group_size > op.servers; // more than one rank on some server
+    let nvlink = op.mesh_local_pairs > 0; // more than one rank on some server
     let per_step = match (network, nvlink) {
         (true, true) => hops
             .network_hop_ns(op.message_bytes)
