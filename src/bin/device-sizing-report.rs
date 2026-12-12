@@ -162,6 +162,28 @@ mod cuda_plan_tests {
         }
     }
 
+    #[test]
+    fn partition_admission_needs_a_local_owner_and_one_mapping_per_lp() {
+        let image = days::scenario::compile_config("configs/ci/executor_smoke.toml").unwrap();
+        let map = PartitionMap::compute(&image, 2, PartitionPolicy::Lpt, None).unwrap();
+        let short = PartitionMap::from_owners(vec![0, 1], 2).unwrap();
+        for partition in [(&map, map.partitions()), (&short, 0)] {
+            for max_device_bytes in [Some(1), None] {
+                let plan = cuda_partition_plan_report_for_testing(
+                    &image,
+                    None,
+                    CudaConfig {
+                        max_device_bytes,
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                    Some(partition),
+                );
+                assert!(matches!(plan, Err(CudaError::Validation(_))));
+            }
+        }
+    }
+
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn partition_exchange_overflow_is_a_validation_error() {

@@ -2367,9 +2367,7 @@ impl<'map> PlanOwnership<'map> {
         let control_prefix = control_prefix + 3; // partitioned::hooks::CONTROL_WORDS
         let overflow = || CudaError::Validation("partition plane size overflows usize".into());
         let peers = self.map.partitions() - 1;
-        let owned = (0..image.nodes.len())
-            .filter(|&slot| self.owns(slot))
-            .count();
+        let owned = self.map.owned_count(self.partition);
         let mut importing = BTreeSet::new();
         let mut exports = vec![0_usize; self.map.partitions()];
         let mut exchange = HEADER_WORDS + 2; // group count and terminal row
@@ -2764,6 +2762,14 @@ impl CudaPlan {
         tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
         ownership: PlanOwnership<'_>,
     ) -> Result<Self, CudaError> {
+        // Exchange sizing excludes exactly one local partition from the peer set.
+        if ownership.partition >= ownership.map.partitions()
+            || ownership.map.lp_count() != image.nodes.len()
+        {
+            return Err(CudaError::Validation(
+                "partition map must cover every LP and contain the local partition".into(),
+            ));
+        }
         // The legacy heap path stages remote events in a plane-wide outbox and merges them by
         // producer; it has no channel rings, so no shadow ring to export.
         if !config.streams_enabled {
