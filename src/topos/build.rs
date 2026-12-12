@@ -341,15 +341,8 @@ impl TopologyBuilder for FatTreeConfig {
             k, hosts_per_edge
         );
 
-        let (num_layer_switches, layer_switches_per_pod, core_switches_per_agg) =
-            calculate_fattree_params(k)?;
-
-        let edges = build_fattree_edges(
-            num_layer_switches,
-            layer_switches_per_pod,
-            core_switches_per_agg,
-        );
-
+        let (num_layer_switches, cores, edge_count) = calculate_fattree_params(k)?;
+        let edges = build_fattree_edges(num_layer_switches, k / 2, edge_count);
         let graph = UnGraph::<usize, ()>::from_edges(&edges);
         let hosts = create_fattree_host_list(num_layer_switches, hosts_per_edge)?;
 
@@ -359,7 +352,7 @@ impl TopologyBuilder for FatTreeConfig {
             TopologyProfile::FatTree {
                 edge_switches: u64::from(num_layer_switches),
                 aggregation_switches: u64::from(num_layer_switches),
-                core_switches: u64::from(k.pow(2) / 4),
+                core_switches: u64::from(cores),
             },
         ))
     }
@@ -464,20 +457,25 @@ impl TopologyBuilder for SpectrumXConfig {
 
 impl TopologyBuilder for TorusConfig {
     fn build(&self) -> Result<(UnGraph<usize, ()>, HostAttachments, TopologyProfile)> {
-        let dimension = self.dim as u32;
-        let nodes_per_dim = self.n as u32;
-
+        let dimension = u32::try_from(self.dim)
+            .map_err(|_| TopologyError::NumericOverflow("Torus dimension".into()))?;
+        let nodes_per_dim = u32::try_from(self.n)
+            .map_err(|_| TopologyError::NumericOverflow("Torus side length".into()))?;
         validate_torus_params(dimension, nodes_per_dim)?;
+        let (nodes, edges) = torus_counts(dimension, nodes_per_dim)?;
+        info!("Building {dimension}D Torus topology with {nodes} nodes.");
 
-        let total_nodes = calculate_total_nodes(dimension, nodes_per_dim)?;
-        info!(
-            "Building {}D Torus topology with {} nodes.",
-            dimension, total_nodes
-        );
-
-        let edges = build_torus_edges(dimension, nodes_per_dim)?;
-        let graph = UnGraph::<usize, ()>::from_edges(&edges);
-        let hosts = HostAttachments::identity((0..total_nodes).collect())?;
+        let mut graph = UnGraph::with_capacity(nodes, edges);
+        for _ in 0..nodes {
+            graph.add_node(0);
+        }
+        match dimension {
+            1 => build_1d_torus_edges(&mut graph, nodes_per_dim),
+            2 => build_2d_torus_edges(&mut graph, nodes_per_dim),
+            3 => build_3d_torus_edges(&mut graph, nodes_per_dim),
+            _ => unreachable!("validated torus dimension"),
+        }
+        let hosts = HostAttachments::identity((0..nodes).collect())?;
 
         Ok((graph, hosts, TopologyProfile::Torus))
     }
@@ -514,6 +512,11 @@ pub fn build_graph_with_profile_from_str(
         }
     };
 
+    if config.topology.is_some() && (config.edges.is_some() || config.hosts.is_some()) {
+        return Err(TopologyError::InvalidConfig(
+            "`edges` and `hosts` cannot be combined with `[topology]`".into(),
+        ));
+    }
     match config.topology {
         Some(topo_config) => match topo_config.category {
             TopoCategory::FatTree => {
@@ -555,6 +558,8 @@ pub fn build_graph_with_profile_from_str(
 #[derive(Deserialize)]
 struct TopologySource {
     topology: Option<TopoConfig>,
+    edges: Option<serde::de::IgnoredAny>,
+    hosts: Option<serde::de::IgnoredAny>,
 }
 
 fn build_custom_graph(
@@ -590,36 +595,35 @@ fn validate_hosts_per_edge(k: u32, hosts_per_edge: usize) -> Result<()> {
     Ok(())
 }
 
-fn calculate_fattree_params(k: u32) -> Result<(u32, u32, u32)> {
-    let num_layer_switches = k.pow(2) / 2;
-    let layer_switches_per_pod = k / 2;
-    let num_core_switches = k.pow(2) / 4;
-    let core_switches_per_agg = num_core_switches / layer_switches_per_pod;
-
-    Ok((
-        num_layer_switches,
-        layer_switches_per_pod,
-        core_switches_per_agg,
-    ))
+/// Switches per non-core layer, cores, and undirected edges. Both graph index
+/// domains are u32. Check the complete ranges before constructing any edges.
+fn calculate_fattree_params(k: u32) -> Result<(u32, u32, usize)> {
+    let square = k
+        .checked_pow(2)
+        .ok_or_else(|| TopologyError::NumericOverflow("FatTree layer size".into()))?;
+    let cores = square / 4;
+    square
+        .checked_add(cores)
+        .ok_or_else(|| TopologyError::NumericOverflow("FatTree switch count".into()))?;
+    let layer = square / 2;
+    let edges = layer
+        .checked_mul(k)
+        .ok_or_else(|| TopologyError::NumericOverflow("FatTree edge count".into()))?;
+    Ok((layer, cores, edges as usize))
 }
 
 fn build_fattree_edges(
     num_layer_switches: u32,
     layer_switches_per_pod: u32,
-    core_switches_per_agg: u32,
+    edge_count: usize,
 ) -> Vec<(u32, u32)> {
-    let mut edges = Vec::with_capacity((num_layer_switches * layer_switches_per_pod * 2) as usize);
+    let mut edges = Vec::with_capacity(edge_count);
 
     // Edge to aggregation layer connections
     build_edge_to_aggregation_connections(&mut edges, num_layer_switches, layer_switches_per_pod);
 
     // Aggregation to core layer connections
-    build_aggregation_to_core_connections(
-        &mut edges,
-        num_layer_switches,
-        layer_switches_per_pod,
-        core_switches_per_agg,
-    );
+    build_aggregation_to_core_connections(&mut edges, num_layer_switches, layer_switches_per_pod);
 
     edges
 }
@@ -642,8 +646,8 @@ fn build_aggregation_to_core_connections(
     edges: &mut Vec<(u32, u32)>,
     num_layer_switches: u32,
     layer_switches_per_pod: u32,
-    core_switches_per_agg: u32,
 ) {
+    let core_switches_per_agg = layer_switches_per_pod;
     for agg_id in num_layer_switches..2 * num_layer_switches {
         let core_group = agg_id % layer_switches_per_pod;
         let core_start = 2 * num_layer_switches + core_group * core_switches_per_agg;
@@ -665,9 +669,14 @@ fn validate_torus_params(dimension: u32, nodes_per_dim: u32) -> Result<()> {
     Ok(())
 }
 
-fn calculate_total_nodes(dimension: u32, nodes_per_dim: u32) -> Result<usize> {
-    usize::try_from(nodes_per_dim.pow(dimension))
-        .map_err(|_| TopologyError::NumericOverflow("Total node count overflow".into()))
+fn torus_counts(dimension: u32, nodes_per_dim: u32) -> Result<(usize, usize)> {
+    let nodes = nodes_per_dim
+        .checked_pow(dimension)
+        .ok_or_else(|| TopologyError::NumericOverflow("Torus node count".into()))?;
+    let edges = nodes
+        .checked_mul(dimension)
+        .ok_or_else(|| TopologyError::NumericOverflow("Torus edge count".into()))?;
+    Ok((nodes as usize, edges as usize))
 }
 
 fn create_fattree_host_list(
@@ -709,37 +718,7 @@ fn create_uniform_host_list(
     HostAttachments::new(hosts, hosts_per_switch > 1)
 }
 
-fn build_torus_edges(dimension: u32, nodes_per_dim: u32) -> Result<Vec<(u32, u32)>> {
-    // Create empty undirected graph
-    let mut graph = UnGraph::<(), ()>::default();
-
-    // Add all nodes first
-    let total_nodes = nodes_per_dim.pow(dimension);
-    for _ in 0..total_nodes {
-        graph.add_node(());
-    }
-
-    // Add edges based on dimension
-    match dimension {
-        1 => build_1d_torus_edges(&mut graph, nodes_per_dim),
-        2 => build_2d_torus_edges(&mut graph, nodes_per_dim),
-        3 => build_3d_torus_edges(&mut graph, nodes_per_dim),
-        _ => return Err(TopologyError::UnsupportedDimension(dimension)),
-    }
-
-    // Extract edges from graph
-    let edges: Vec<(u32, u32)> = graph
-        .edge_indices()
-        .map(|e| {
-            let (a, b) = graph.edge_endpoints(e).unwrap();
-            (a.index() as u32, b.index() as u32)
-        })
-        .collect();
-
-    Ok(edges)
-}
-
-fn build_1d_torus_edges(graph: &mut UnGraph<(), ()>, nodes_per_dim: u32) {
+fn build_1d_torus_edges(graph: &mut UnGraph<usize, ()>, nodes_per_dim: u32) {
     for i in 0..nodes_per_dim {
         let next = (i + 1) % nodes_per_dim;
         let i_idx = NodeIndex::new(i as usize);
@@ -750,7 +729,7 @@ fn build_1d_torus_edges(graph: &mut UnGraph<(), ()>, nodes_per_dim: u32) {
     }
 }
 
-fn build_2d_torus_edges(graph: &mut UnGraph<(), ()>, nodes_per_dim: u32) {
+fn build_2d_torus_edges(graph: &mut UnGraph<usize, ()>, nodes_per_dim: u32) {
     for i in 0..nodes_per_dim {
         for j in 0..nodes_per_dim {
             let current = i + j * nodes_per_dim;
@@ -769,7 +748,7 @@ fn build_2d_torus_edges(graph: &mut UnGraph<(), ()>, nodes_per_dim: u32) {
     }
 }
 
-fn build_3d_torus_edges(graph: &mut UnGraph<(), ()>, nodes_per_dim: u32) {
+fn build_3d_torus_edges(graph: &mut UnGraph<usize, ()>, nodes_per_dim: u32) {
     for i in 0..nodes_per_dim {
         for j in 0..nodes_per_dim {
             for k in 0..nodes_per_dim {
@@ -819,6 +798,33 @@ mod tests {
         let config = TorusConfig { dim, n };
         let (graph, hosts, _) = config.build().unwrap();
         (graph, hosts)
+    }
+
+    #[test]
+    fn generated_graph_rejects_either_custom_field_even_when_empty() {
+        let generated = "[topology]\ncategory = 'Torus'\n[topology.torus]\ndim = 1\nn = 3";
+        assert!(build_graph_with_profile_from_str(generated).is_ok());
+        for key in ["edges", "hosts"] {
+            assert!(matches!(
+                build_graph_with_profile_from_str(&format!("{key} = []\n{generated}")),
+                Err(TopologyError::InvalidConfig(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn graph_edge_counts_must_fit_even_when_vertices_fit() {
+        // Check the arithmetic alone, without building multi-billion-edge graphs.
+        assert!(calculate_fattree_params(2046).is_ok());
+        assert!(matches!(
+            calculate_fattree_params(2048),
+            Err(TopologyError::NumericOverflow(_))
+        ));
+        assert!(torus_counts(2, 46340).is_ok());
+        assert!(matches!(
+            torus_counts(2, 46341),
+            Err(TopologyError::NumericOverflow(_))
+        ));
     }
 
     // FatTree Tests

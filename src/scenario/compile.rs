@@ -4053,18 +4053,30 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             .map_err(|_| CompileError::Invalid("topology edge source exceeds u64".to_owned()))?;
         let right = u64::try_from(edge.target().index())
             .map_err(|_| CompileError::Invalid("topology edge target exceeds u64".to_owned()))?;
-        if left == right {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported self-loop at switch topology identity {left}"
-            )));
-        }
-        let undirected = (left.min(right), left.max(right));
-        if !undirected_edges.insert(undirected) {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported parallel physical links between switch topology identities {} and {}",
-                undirected.0, undirected.1
-            )));
-        }
+        // A two-site torus axis wraps onto the same neighbour. Keep its second
+        // cable as a distinct pair of ports. The low 32 bits are the graph's
+        // switch index, and shortest-path routing uses the untagged cable in
+        // both directions. A one-site axis has two ends at the same switch.
+        let pair = (left.min(right), left.max(right));
+        let (left, right) = if left == right {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported self-loop at switch topology identity {left}"
+                )));
+            }
+            let port = 2 * edge.id().index() as u64 + 1;
+            (left | (port << 32), right | ((port + 1) << 32))
+        } else if !undirected_edges.insert(pair) {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported parallel physical links between switch topology identities {} and {}",
+                    pair.0, pair.1
+                )));
+            }
+            (left | (1 << 32), right | (1 << 32))
+        } else {
+            (left, right)
+        };
         link_keys.insert(LinkKey {
             source: PhysicalNodeKey::Switch(left),
             target: PhysicalNodeKey::Switch(right),
@@ -4932,7 +4944,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                 unreachable!("switch-port key set contains only switch ports")
             };
             SwitchState {
-                physical_switch: switch,
+                // Discard the port tag on parallel torus links.
+                physical_switch: switch & u64::from(u32::MAX),
                 queues: vec![SwitchQueueState {
                     egress_link: Some(ids.link(egress)),
                     scheduler: model.scheduler.clone(),
@@ -5145,31 +5158,13 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             let upstream = nodes[controlled.source.0 as usize];
             let downstream_physical =
                 switch_states[nodes[downstream.0 as usize].state_slot as usize].physical_switch;
-            // The reverse physical link: downstream switch to the upstream switch, or to the host.
-            let reverse = links
-                .iter()
-                .copied()
-                .find(|candidate| {
-                    let source = nodes[candidate.source.0 as usize];
-                    let target = nodes[candidate.target.0 as usize];
-                    source.kind == NodeKind::Switch
-                        && switch_states[source.state_slot as usize].physical_switch
-                            == downstream_physical
-                        && match upstream.kind {
-                            NodeKind::Switch => {
-                                target.kind == NodeKind::Switch
-                                    && switch_states[target.state_slot as usize].physical_switch
-                                        == switch_states[upstream.state_slot as usize]
-                                            .physical_switch
-                            }
-                            NodeKind::Host => target.id == upstream.id,
-                        }
-                })
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "PFC controlled link {controlled_id:?} has no reverse physical link"
-                    ))
-                })?;
+            // The target LP is the switch port for the reverse direction of
+            // this very cable, even when the switches share two physical links.
+            let target_port = nodes[controlled.target.0 as usize].state_slot as usize;
+            let reverse_id = switch_states[target_port].queues[0]
+                .egress_link
+                .expect("each switch port owns its reverse egress");
+            let reverse = links[reverse_id.0 as usize];
             let control_channel_index = u32::try_from(channels.len()).map_err(|_| {
                 CompileError::Invalid("PFC control channel table exceeds u32".to_owned())
             })?;
@@ -7333,6 +7328,88 @@ mod tests {
         assert!(lower(template).is_ok());
         let both = template.replace("initial_delay = 0.0", "initial_delay = 0.0\nduration = 0.1");
         assert!(lower(&both).is_err());
+    }
+
+    #[test]
+    fn short_torus_axes_keep_both_ports_and_pair_each_reverse_link() {
+        let custom = "edges = [[0, 1], [0, 2]]\nhosts = [0, 1, 2]";
+        let torus = "[topology]\ncategory = 'Torus'\n[topology.torus]\ndim = 2\nn = 2";
+        let text = SMOKE
+            .replace(custom, "")
+            .replace("[switch]", &format!("{torus}\n[switch]"));
+        let image = lower(&text).unwrap();
+        assert_eq!(image.links.len(), 24);
+        assert_eq!(image.switch_states.len(), 20);
+        for switch in 0..4 {
+            assert_eq!(
+                image
+                    .switch_states
+                    .iter()
+                    .filter(|s| s.physical_switch == switch)
+                    .count(),
+                5
+            );
+        }
+        for link in &image.links {
+            let reverse = image
+                .links
+                .iter()
+                .filter(|r| r.source == link.target && r.target == link.source);
+            assert_eq!(reverse.count(), 1);
+        }
+        assert_eq!(image.flows[0].route, image.flows[1].reverse_route);
+        assert_eq!(image.flows[1].route, image.flows[0].reverse_route);
+        let pfc = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+xoff = [3000,0,0,0,0,0,0,0]
+xon = [1000,0,0,0,0,0,0,0]
+buffer_capacity = [100000,0,0,0,0,0,0,0]
+"#;
+        let image = lower(&format!("{text}{pfc}")).unwrap();
+        let mut monitors = 0;
+        for port in &image.switch_states {
+            if let Some(pfc) = &port.queues[0].pfc {
+                for ingress in &pfc.ingresses {
+                    let link = image.links[ingress.controlled_link.0 as usize];
+                    let control = image.channels[ingress.control_channel_index as usize];
+                    let reverse = image.links[control.link.0 as usize];
+                    assert_eq!((reverse.source, reverse.target), (link.target, link.source));
+                    monitors += 1;
+                }
+            }
+        }
+        assert_eq!(monitors, 2);
+        // Parallel edges are generated by the torus only.
+        assert!(lower(&SMOKE.replace("[0, 2]", "[1, 0], [0, 2]")).is_err());
+    }
+
+    #[test]
+    fn singleton_torus_has_two_distinct_ports_per_axis() {
+        let text = r#"
+seed = 7
+duration = 0.001
+[topology]
+category = "Torus"
+[topology.torus]
+dim = 3
+n = 1
+[switch]
+port_rate = 8000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+[[compute]]
+name = "local"
+duration_ns = 10
+hosts = [0]
+"#;
+        let image = lower(text).unwrap();
+        assert_eq!(image.host_states.len(), 1);
+        assert_eq!(image.switch_states.len(), 7);
+        assert_eq!(image.links.len(), 8);
+        assert!(image.links.iter().all(|link| link.source != link.target));
     }
 
     /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
