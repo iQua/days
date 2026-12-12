@@ -2627,4 +2627,17 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
         let source = CLEAN_SCALAR.replace("    fn host_retransmission_timeout(", constructor);
         assert_eq!(scalar_violations(&source), Vec::<String>::new());
     }
+
+    #[test]
+    fn p21_host_table_audit_rejects_scans_inside_assertions() {
+        let scan = "state.generators.iter().any(|g| g.flow == flow)";
+        for body in [format!("let _ = {scan};"), format!("assert!({scan});")] {
+            let source = format!("fn check(state: &HostState, flow: FlowId) {{ {body} }}");
+            let violations = table_scan_violations(&source, "scalar.rs", &[]).unwrap();
+            assert!(
+                !violations.is_empty(),
+                "the unlisted helper scanned generators without a violation: {body}"
+            );
+        }
+    }
 }
