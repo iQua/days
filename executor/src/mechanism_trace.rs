@@ -170,7 +170,7 @@ pub struct WfqQueuedPacket {
 }
 
 /// One exact WFQ transition of a switch egress queue (P16 L2; the `wfq` mode of LeanGuard's
-/// `p10c_mechanisms_check`), recorded after the event from the executor's state.
+/// `days_mechanisms_check`), recorded after the event from the executor's state.
 ///
 /// The record carries the state after the transition only: the scheduler changes only at these
 /// transitions, so [`wfq_transitions_csv`] writes each row's `before` state as the queue's state
@@ -237,7 +237,7 @@ pub enum SpTransitionKind {
     Depart,
 }
 
-/// One Static Priority transition of a switch egress queue (P16 L2; LeanGuard's `sp_check`).
+/// One Static Priority transition of a switch egress queue (P16 L2; LeanGuard's `days_sp_check`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpTransitionRecord {
     pub key: EventKey,
@@ -746,7 +746,7 @@ const fn collective_phase(phase: CollectivePhase) -> &'static str {
 }
 
 /// The CNP arrivals at DCQCN reaction points, one row per arrival in `(time, flow, payload)`
-/// order (P16 D1 fix round 1: the LeanGuard CNP join for unreliable flows, `p10c_dcqcn_check
+/// order (P16 D1 fix round 1: the LeanGuard CNP join for unreliable flows, `days_dcqcn_check
 /// trace`). Built from a full-observation result's arrival and packet planes: every arrival with
 /// disposition `Feedback` of a `DcqcnCnp` packet, which the source host consumes whether or not
 /// its controller is frozen. Columns: `time_ns,flow_id,payload`.
@@ -1967,8 +1967,8 @@ pub fn fifo_transitions_csv(
     Ok(csv)
 }
 
-/// The Static Priority certificate `sp_check` reads for a run of `image`: one row per enqueue,
-/// schedule and depart at an SP egress queue, in canonical event-key order. `sp_check` keys a
+/// The Static Priority certificate `days_sp_check` reads for a run of `image`: one row per enqueue,
+/// schedule and depart at an SP egress queue, in canonical event-key order. `days_sp_check` keys a
 /// scheduler by one natural, so `scheduler_id` is `node_id * 2^32 + queue_id`; the `node_id` and
 /// `queue_id` columns repeat it for readers. A packet is identified by `(flow_id, packet_id)`, its
 /// payload. A queue that starts non-empty (a run resumed from a checkpoint) opens with an

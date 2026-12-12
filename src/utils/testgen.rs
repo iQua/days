@@ -2576,7 +2576,7 @@ fn run_leanguard(
     }
     let parsed = parse_run_summary(&summary, use_trace_signature)?;
     if let Some(campaign) = campaign.filter(|_| parsed.accept) {
-        let expected = format!("{}_check", campaign.protocol.as_str());
+        let expected = format!("legacy_{}_check", campaign.protocol.as_str());
         if !summary["checker_results"]
             .as_array()
             .is_some_and(|results| results.iter().any(|result| result["checker"] == expected))

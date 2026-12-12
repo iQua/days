@@ -4,13 +4,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root/lean"
 
-lake build aqm_check
+lake build legacy_aqm_check
 
 status=0
 for expected in fixtures/legacy/aqm/*.coverage.expected; do
   csv="${expected%.coverage.expected}.csv"
   tmp="$(mktemp -p .)"
-  if .lake/build/bin/aqm_check --coverage-out "$tmp" "$csv" >/dev/null 2>&1; then
+  if .lake/build/bin/legacy_aqm_check --coverage-out "$tmp" "$csv" >/dev/null 2>&1; then
     actual_exit=0
   else
     actual_exit=$?

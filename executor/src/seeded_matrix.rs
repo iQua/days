@@ -3,7 +3,7 @@
 //! It is image semantics: the lowering sizes each pair's stage from it, the image keeps the
 //! parameters of every seeded collective ([`crate::SimulationImage::seeded_all_to_alls`]), and
 //! LeanGuard re-derives the same matrix from the progress certificate (pure `Nat` arithmetic in
-//! `lean/LeanGuard/P10c/Collective/SeededMatrix.lean`). Every draw is an integer.
+//! `lean/LeanGuard/Days/Collective/SeededMatrix.lean`). Every draw is an integer.
 
 use crate::splitmix::mix;
 

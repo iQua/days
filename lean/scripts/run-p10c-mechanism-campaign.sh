@@ -5,9 +5,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_mechanisms_check
+lake build days_mechanisms_check
 
-checker="$lean_dir/.lake/build/bin/p10c_mechanisms_check"
+checker="$lean_dir/.lake/build/bin/days_mechanisms_check"
 fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
@@ -42,5 +42,5 @@ for mechanism in rate pfc drr wrr wfq fifo; do
   done
 done
 
-echo "P10c executor stateful mechanism campaign checks: $checked"
+echo "Days executor stateful mechanism campaign checks: $checked"
 exit "$failures"

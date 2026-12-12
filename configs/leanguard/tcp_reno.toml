@@ -1,5 +1,5 @@
 # LeanGuard CI fixture (Days AGO TCP Reno): four TCP Reno flows from hosts 0-3 share switch 5's
-# egress to host 4. A 10-packet TailDrop queue forces losses, so the trace covers every tcp_check
+# egress to host 4. A 10-packet TailDrop queue forces losses, so the trace covers every days_tcp_check
 # Reno coverpoint: new ACK, duplicate ACK, fast-recovery entry, inflation, partial and full ACK,
 # and timeout. tests/leanguard_certificates.rs lowers it and writes the Scalar certificate
 # lean/fixtures/days/tcp/reno-compiled-tcp-events.csv.

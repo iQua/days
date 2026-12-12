@@ -6,9 +6,9 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
 
-lake build drr_check
+lake build legacy_drr_check
 
-checker="$lean_dir/.lake/build/bin/drr_check"
+checker="$lean_dir/.lake/build/bin/legacy_drr_check"
 fixture_dir="$lean_dir/fixtures/legacy/drr"
 
 failures=0

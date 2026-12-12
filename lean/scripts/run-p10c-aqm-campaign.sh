@@ -5,10 +5,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_aqm_check
+lake build days_aqm_check
 
 # P10C_AQM_CHECKER substitutes a drop-in checker (run-p10c-aqm-differential.sh).
-checker="${P10C_AQM_CHECKER:-$lean_dir/.lake/build/bin/p10c_aqm_check}"
+checker="${P10C_AQM_CHECKER:-$lean_dir/.lake/build/bin/days_aqm_check}"
 fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
@@ -36,5 +36,5 @@ for csv in "$fixture_dir"/aqm_*.csv; do
   fi
 done
 
-echo "P10c executor AQM campaign checks: $checked"
+echo "Days executor AQM campaign checks: $checked"
 exit "$failures"

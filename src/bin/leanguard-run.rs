@@ -342,13 +342,13 @@ fn emit_and_exit(summary: RunSummaryV1, exit_code: i32) -> ! {
 }
 
 const TRACES: [(&str, &str); 7] = [
-    ("pfc_events.csv", "pfc_check"),
-    ("aqm_events.csv", "aqm_check"),
-    ("dcqcn_events.csv", "dcqcn_check"),
-    ("wfq_events.csv", "wfq_check"),
-    ("drr_events.csv", "drr_check"),
-    ("cubic_events.csv", "cubic_check"),
-    ("tcp_events.csv", "tcp_check"),
+    ("pfc_events.csv", "legacy_pfc_check"),
+    ("aqm_events.csv", "legacy_aqm_check"),
+    ("dcqcn_events.csv", "legacy_dcqcn_check"),
+    ("wfq_events.csv", "legacy_wfq_check"),
+    ("drr_events.csv", "legacy_drr_check"),
+    ("cubic_events.csv", "legacy_cubic_check"),
+    ("tcp_events.csv", "days_tcp_check"),
 ];
 
 fn prepare_outputs(log_path: &Path, mode: Mode) -> io::Result<fs::File> {
@@ -460,7 +460,7 @@ fn discover_traces(
         });
         if name == "dcqcn_events.csv" && discovery.traces.iter().any(|t| t == "aqm_events.csv") {
             invocations.push(CheckerInvocation {
-                exe: "aqm_dcqcn_check",
+                exe: "legacy_aqm_dcqcn_check",
                 args: vec![log_path.join("aqm_events.csv"), log_path.join(name)],
             });
         }
@@ -685,12 +685,12 @@ mod tests {
         let path = directory.path().join("coverage.json");
         std::fs::write(
             &path,
-            r#"{"checker":"tcp_check","accept":true,"cover":["reno_timeout","reno_new_ack","reno_timeout"],"stats":{"rows":3,"processed_rows":3}}"#,
+            r#"{"checker":"days_tcp_check","accept":true,"cover":["reno_timeout","reno_new_ack","reno_timeout"],"stats":{"rows":3,"processed_rows":3}}"#,
         )
         .expect("write coverage report");
 
         assert_eq!(
-            read_coverage_points(&path, "tcp_check", true).map(|(points, _)| points),
+            read_coverage_points(&path, "days_tcp_check", true).map(|(points, _)| points),
             Some(vec!["reno_new_ack".to_string(), "reno_timeout".to_string()])
         );
     }

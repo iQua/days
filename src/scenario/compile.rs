@@ -1130,7 +1130,7 @@ pub fn compile_config_validated(
 }
 
 /// Lowers an ECMP scenario together with its INPUT-only [`super::ecmp_manifest::EcmpInputManifest`]
-/// for LeanGuard (`p10c_mechanisms_check ecmp`).
+/// for LeanGuard (`days_mechanisms_check ecmp`).
 ///
 /// The manifest is collected before routing runs and carries only scenario inputs and physical
 /// fabric LP ownership (never Rust-computed hashes, routes, or valid-next-hop lists). Ordinary

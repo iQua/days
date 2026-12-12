@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic cost budget of the P10c collective checker (P16 lane L1): the small allocations
+# Deterministic cost budget of the Days collective checker (P16 lane L1): the small allocations
 # (Lean heartbeats) made by the shipped checkRows alone, which grew quadratically in the trace before
 # the checker became linear (base 26dc1d1: 225 -> 1,073 RoCE rows cost 23x, 220 -> 1,027 TCP rows
 # 22x). Each pair is one scenario at two sizes; the larger trace's heartbeats may grow by at most
@@ -22,9 +22,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_collective_diff
+lake build days_collective_diff
 
-diff_checker="$lean_dir/.lake/build/bin/p10c_collective_diff"
+diff_checker="$lean_dir/.lake/build/bin/days_collective_diff"
 fixture_dir="$lean_dir/fixtures/days/p10c"
 max_ratio_percent=200
 max_per_row=200
@@ -35,8 +35,8 @@ status=0
 # canonical trace are walked only by `for` passes that build or read keyed state.
 echo "== no whole-trace list scan in the shipped checker"
 scan_pattern='\b(rows|previous|canonical)[[:space:]]*\.[[:space:]]*(find\?|filter|filterMap|any|all|count|contains|lookup|find)\b|for[[:space:]]+prior[[:space:]]+in'
-if grep -nE "$scan_pattern" "$lean_dir/LeanGuard/P10c/CollectiveEventLog.lean"; then
-  echo "SCAN AUDIT FAILED: a whole-trace list scan in LeanGuard/P10c/CollectiveEventLog.lean" >&2
+if grep -nE "$scan_pattern" "$lean_dir/LeanGuard/Days/CollectiveEventLog.lean"; then
+  echo "SCAN AUDIT FAILED: a whole-trace list scan in LeanGuard/Days/CollectiveEventLog.lean" >&2
   status=1
 fi
 echo "== RoCE lossy ring"

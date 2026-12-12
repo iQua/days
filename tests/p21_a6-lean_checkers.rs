@@ -6,8 +6,8 @@ use std::path::Path;
 
 use assert_cmd::Command;
 
-const MECH: &str = "p10c_mechanisms_check";
-const COLLECTIVE: &str = "p10c_collective_check";
+const MECH: &str = "days_mechanisms_check";
+const COLLECTIVE: &str = "days_collective_check";
 
 fn fixture(name: &str) -> String {
     fs::read_to_string(Path::new("lean/fixtures/days/p10c").join(name)).unwrap()
@@ -75,7 +75,7 @@ fn ecn_mark_cannot_disappear_on_the_next_hop() {
     // Payload 50 was marked at 47000 ns. Keep its kind, size and enqueue decision unchanged.
     let csv = fixture("aqm_roce_acks_compiled_executor_accept.csv")
         .replace("50,roce_data,0,1000,1,1,", "50,roce_data,0,1000,0,0,");
-    reject("p10c_aqm_check", &["/dev/stdin"], csv);
+    reject("days_aqm_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn sp_must_observe_a_departure_due_before_later_events() {
         "3500,1,6,16,depart,25769803776,2,61,1,1,2,500,3500,6,0\n",
         "",
     );
-    reject("sp_check", &["/dev/stdin"], csv);
+    reject("days_sp_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn tcp_new_ack_cannot_run_in_the_service_selection_phase() {
         "33280,2,5,2,new_ack",
         1,
     );
-    reject("tcp_check", &["/dev/stdin"], csv);
+    reject("days_tcp_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn dcqcn_flow_cannot_restart_after_freeze_on_another_node() {
         .replace("0,1,0,0,0,0,tick,1,", "20000,1,1,0,1,0,tick,20001,");
     csv.push_str(&restart);
     reject(
-        "p10c_dcqcn_check",
+        "days_dcqcn_check",
         &["trace", "/dev/stdin", "dcqcn_cnp_join_t26_accept.cnp.csv"],
         csv,
     );
@@ -181,7 +181,7 @@ fn dcqcn_flow_cannot_restart_after_freeze_on_another_node() {
 fn one_cnp_payload_must_not_arrive_twice() {
     let csv = fixture("dcqcn_cnp_join_t26_accept.cnp.csv").replace("10858,0,7", "10858,0,1");
     reject(
-        "p10c_dcqcn_check",
+        "days_dcqcn_check",
         &["trace", "dcqcn_cnp_join_t26_accept.dcqcn.csv", "/dev/stdin"],
         csv,
     );
@@ -196,7 +196,7 @@ fn unreliable_dcqcn_must_account_for_the_tick_between_two_grid_points() {
         .collect::<Vec<_>>()
         .join("\n");
     reject(
-        "p10c_dcqcn_check",
+        "days_dcqcn_check",
         &["trace", "/dev/stdin", "dcqcn_cnp_join_t26_accept.cnp.csv"],
         csv,
     );
@@ -204,7 +204,7 @@ fn unreliable_dcqcn_must_account_for_the_tick_between_two_grid_points() {
 
 fn reject_receiver(csv: String) {
     reject(
-        "p10c_roce_check",
+        "days_roce_check",
         &[
             "trace",
             "roce_pending_timeout_twin.sender.csv",
@@ -262,7 +262,7 @@ fn roce_stage_completion_requires_an_existing_sender_and_ack() {
         .collect::<Vec<_>>()
         .join("\n");
     reject(
-        "p10c_roce_check",
+        "days_roce_check",
         &[
             "trace",
             "roce_trace_roce_tcp_mixed_executor_accept.sender.csv",
@@ -344,7 +344,7 @@ fn sp_cannot_move_a_higher_priority_enqueue_to_a_second_id_for_the_same_queue() 
         .collect::<Vec<_>>()
         .join("\n")
         .replace("enqueue,47244640256,2,25,", "enqueue,47244640257,2,25,");
-    reject("sp_check", &["/dev/stdin"], csv);
+    reject("days_sp_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -362,12 +362,16 @@ fn duplicate_column_must_not_hide_an_invalid_ecn_mark() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    reject("p10c_aqm_check", &["/dev/stdin"], csv);
+    reject("days_aqm_check", &["/dev/stdin"], csv);
 }
 
 #[test]
 fn a_one_line_non_schema_is_not_a_tcp_certificate() {
-    reject("tcp_check", &["/dev/stdin"], "notacertificate\n".into());
+    reject(
+        "days_tcp_check",
+        &["/dev/stdin"],
+        "notacertificate\n".into(),
+    );
 }
 
 #[test]
@@ -375,7 +379,7 @@ fn legacy_drr_must_stop_at_the_first_eligible_head() {
     // One 1500-byte quantum pays for 1000 bytes. A second wrap is illegal.
     let csv = fixture("../../legacy/drr/drr_single_class_accept.csv")
         .replace("1500,500,8000000,0,1,", "1500,2000,8000000,0,2,");
-    reject("drr_check", &["/dev/stdin"], csv);
+    reject("legacy_drr_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -383,7 +387,7 @@ fn legacy_wfq_must_not_serialize_1000_bytes_in_zero_ns() {
     let csv = fixture("../../legacy/wfq/wfq_single_class_accept.csv")
         .replace(",1000000,1000000", ",1000000,0")
         .replace("1000000,2,depart", "0,2,depart");
-    reject("wfq_check", &["/dev/stdin"], csv);
+    reject("legacy_wfq_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -392,7 +396,7 @@ fn legacy_aqm_must_keep_the_capacity_of_one_queue_constant() {
     csv.push_str(
         "1,1,decision,0,0,1,0,100,drop,1,packets,1,100,not_ect,not_ect,tail_drop,,,,,,,\n",
     );
-    reject("aqm_check", &["/dev/stdin"], csv);
+    reject("legacy_aqm_check", &["/dev/stdin"], csv);
 }
 
 #[test]
@@ -403,7 +407,7 @@ fn legacy_pfc_cannot_refresh_below_xoff_before_the_first_timer() {
 2,2,pfc_sent,1,2,0,2,1,100,750,1000,500,5000,100,300
 3,3,pfc_recv,1,2,0,2,1,100,,,,,,
 ";
-    reject("pfc_check", &["/dev/stdin"], csv.into());
+    reject("legacy_pfc_check", &["/dev/stdin"], csv.into());
 }
 
 #[test]
@@ -411,5 +415,5 @@ fn legacy_dcqcn_must_respect_the_declared_integer_maximum_rate() {
     let csv = "time_ns,event_id,kind,endpoint_id,flow_id,pkt_id,pkt_flow_id,trigger_ecn,cnp_priority,cnp_size_b,cnp_ecn,cnp_cwr,cnp_last_packet,cnp_interval_ns,g_ppb,mi_ppb,init_rate_bps,min_rate_bps,max_rate_bps,ai_rate_bps,hai_rate_bps,alpha_ppb,rate_bps,cnp_seen,last_cnp_ns
 100,1,timer_tick,1,1,,,,,,,,,50,1000000,500000000,9007199254740995,9007199254740995,9007199254740995,1,2,0,9007199254740996,false,
 ";
-    reject("dcqcn_check", &["/dev/stdin"], csv.into());
+    reject("legacy_dcqcn_check", &["/dev/stdin"], csv.into());
 }

@@ -6,9 +6,9 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
 
-lake build aqm_check
+lake build legacy_aqm_check
 
-checker="$lean_dir/.lake/build/bin/aqm_check"
+checker="$lean_dir/.lake/build/bin/legacy_aqm_check"
 fixture_dir="$lean_dir/fixtures/legacy/aqm"
 
 failures=0

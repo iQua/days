@@ -294,7 +294,7 @@ fn compiled_wfq_certificate_under_pfc_serves_past_paused_smaller_tags() {
 fn compiled_sp_certificate_records_enqueue_schedule_and_depart() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/leanguard/sched_sp.toml");
     let image = compile_config(&path).unwrap();
-    // `sp_check` has no pause model: the SP certificate fixture runs without PFC.
+    // `days_sp_check` has no pause model: the SP certificate fixture runs without PFC.
     assert!(
         image
             .switch_states

@@ -49,7 +49,11 @@ fn checker_names(run: &Value) -> Vec<&str> {
 fn leanguard_run_subprocess_uses_manifest_and_runs_checkers() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    for exe in ["aqm_check", "dcqcn_check", "aqm_dcqcn_check"] {
+    for exe in [
+        "legacy_aqm_check",
+        "legacy_dcqcn_check",
+        "legacy_aqm_dcqcn_check",
+    ] {
         script(&dir.join(exe), RECORD_CALL);
     }
     script(
@@ -70,13 +74,17 @@ fn leanguard_run_subprocess_uses_manifest_and_runs_checkers() {
     );
     assert_eq!(
         checker_names(&run),
-        ["aqm_check", "dcqcn_check", "aqm_dcqcn_check"]
+        [
+            "legacy_aqm_check",
+            "legacy_dcqcn_check",
+            "legacy_aqm_dcqcn_check"
+        ]
     );
     assert_eq!(
         fs::read_to_string(dir.join("calls")).unwrap(),
-        "aqm_check logs/aqm_events.csv\n\
-         dcqcn_check logs/dcqcn_events.csv\n\
-         aqm_dcqcn_check logs/aqm_events.csv logs/dcqcn_events.csv\n"
+        "legacy_aqm_check logs/aqm_events.csv\n\
+         legacy_dcqcn_check logs/dcqcn_events.csv\n\
+         legacy_aqm_dcqcn_check logs/aqm_events.csv logs/dcqcn_events.csv\n"
     );
 }
 
@@ -88,16 +96,16 @@ fn leanguard_run_scan_fallback_discovers_executor_tcp_trace() {
     fs::write(dir.join("logs/tcp_events.csv"), "kind\nack\n").unwrap();
     // Unused legacy outputs may be empty and are not main certificates.
     fs::write(dir.join("logs/pfc_events.csv"), "").unwrap();
-    script(&dir.join("tcp_check"), RECORD_CALL);
+    script(&dir.join("days_tcp_check"), RECORD_CALL);
     let run = summary(runner(dir).args(["--mode", "check-only"]), 0);
     assert_eq!(
         run["trace_discovery"],
         json!({"mode":"scan_fallback","traces":["tcp_events.csv"]})
     );
-    assert_eq!(checker_names(&run), ["tcp_check"]);
+    assert_eq!(checker_names(&run), ["days_tcp_check"]);
     assert_eq!(
         fs::read_to_string(dir.join("calls")).unwrap(),
-        "tcp_check logs/tcp_events.csv\n"
+        "days_tcp_check logs/tcp_events.csv\n"
     );
 }
 
@@ -114,7 +122,7 @@ fn simulation_cannot_mix_fresh_rows_with_stale_traces_or_manifest() {
     .unwrap();
     fs::write(logs.join("tcp_events.csv"), "kind\nack\n").unwrap();
     fs::write(logs.join("other.txt"), "keep").unwrap();
-    script(&dir.join("aqm_check"), "echo ACCEPT");
+    script(&dir.join("legacy_aqm_check"), "echo ACCEPT");
     script(
         &dir.join("emit"),
         "printf 'kind\\nenqueue\\n' > logs/aqm_events.csv",
@@ -124,7 +132,7 @@ fn simulation_cannot_mix_fresh_rows_with_stale_traces_or_manifest() {
         run["trace_discovery"],
         json!({"mode":"scan_fallback","traces":["aqm_events.csv"]})
     );
-    assert_eq!(run["checker_results"][0]["checker"], "aqm_check");
+    assert_eq!(run["checker_results"][0]["checker"], "legacy_aqm_check");
     assert_eq!(fs::read_to_string(logs.join("other.txt")).unwrap(), "keep");
     let replay = summary(runner(dir).args(["--mode", "check-only"]), 0);
     assert_eq!(replay["trace_discovery"], run["trace_discovery"]);
@@ -143,7 +151,7 @@ fn check_during_replacement(emit: &str, coverage: bool) {
     script(&dir.join("emit"), emit);
     // Schedule the writer after discovery, before the checker opens the CSV.
     script(
-        &dir.join("aqm_check"),
+        &dir.join("legacy_aqm_check"),
         r#"
         "$RUNNER" --config case.toml --legacy-runner ./emit > writer.json || test "$?" = 2
         if grep -qx invalid "$1"; then
@@ -195,7 +203,7 @@ fn check_only_can_share_with_readers_but_refuses_an_active_writer() {
     let dir = tmp.path();
     fs::create_dir(dir.join("logs")).unwrap();
     fs::write(dir.join("logs/aqm_events.csv"), "kind\nenqueue\n").unwrap();
-    script(&dir.join("aqm_check"), "echo ACCEPT");
+    script(&dir.join("legacy_aqm_check"), "echo ACCEPT");
     let lock = fs::File::open(dir.join("logs")).unwrap();
     lock.try_lock_shared().unwrap();
     summary(runner(dir).args(["--mode", "check-only"]), 0);
@@ -218,8 +226,8 @@ fn unusable_manifest_cannot_fall_back_to_an_unlisted_trace() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        script(&dir.join("aqm_check"), "echo ACCEPT");
-        script(&dir.join("tcp_check"), "echo ACCEPT");
+        script(&dir.join("legacy_aqm_check"), "echo ACCEPT");
+        script(&dir.join("days_tcp_check"), "echo ACCEPT");
         script(
             &dir.join("emit"),
             &format!(
@@ -245,7 +253,7 @@ fn a_main_certificate_needs_a_data_row_even_when_the_checker_would_accept() {
     let dir = tmp.path();
     let logs = dir.join("logs");
     fs::create_dir(&logs).unwrap();
-    script(&dir.join("aqm_check"), "echo ACCEPT");
+    script(&dir.join("legacy_aqm_check"), "echo ACCEPT");
     for manifest in [false, true] {
         if manifest {
             fs::write(
@@ -268,20 +276,20 @@ fn coverage_requires_a_fresh_report_from_each_successful_checker() {
     let dir = tmp.path();
     fs::create_dir(dir.join("logs")).unwrap();
     fs::write(dir.join("logs/aqm_events.csv"), "kind\nenqueue\n").unwrap();
-    let checker = dir.join("aqm_check");
+    let checker = dir.join("legacy_aqm_check");
     let args = ["--mode", "check-only", "--coverage-dir", "reports"];
     script(
         &checker,
-        r#"echo '{"checker":"aqm_check","accept":true,"cover":["taildrop_enqueue"],"stats":{"rows":1,"processed_rows":1}}' > "$3""#,
+        r#"echo '{"checker":"legacy_aqm_check","accept":true,"cover":["taildrop_enqueue"],"stats":{"rows":1,"processed_rows":1}}' > "$3""#,
     );
     let positive = summary(runner(dir).args(args), 0);
     assert_eq!(positive["coverage"]["union"], json!(["taildrop_enqueue"]));
     for command in [
         "echo ACCEPT",
         r#"echo 'broken json' > "$3""#,
-        r#"echo '{"checker":"aqm_check","accept":true,"cover":["bad"],"stats":{"rows":1,"processed_rows":0}}' > "$3""#,
-        r#"echo '{"checker":"tcp_check","accept":true,"cover":["bad"]}' > "$3""#,
-        r#"echo '{"checker":"aqm_check","accept":false,"cover":["bad"]}' > "$3""#,
+        r#"echo '{"checker":"legacy_aqm_check","accept":true,"cover":["bad"],"stats":{"rows":1,"processed_rows":0}}' > "$3""#,
+        r#"echo '{"checker":"days_tcp_check","accept":true,"cover":["bad"]}' > "$3""#,
+        r#"echo '{"checker":"legacy_aqm_check","accept":false,"cover":["bad"]}' > "$3""#,
     ] {
         script(&checker, command);
         let run = summary(runner(dir).args(args), 1);

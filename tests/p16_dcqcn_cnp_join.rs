@@ -3,7 +3,7 @@
 //! controller is not frozen must apply as exactly one `feedback` row at the arrival's time; one
 //! that arrives after the freeze (the flow's finishing or stopping tick, ruling D11) is ignored and
 //! has none. `dcqcn_cnp_arrivals_csv` is the log LeanGuard's trace mode joins against
-//! (`p10c_dcqcn_check trace`).
+//! (`days_dcqcn_check trace`).
 
 use std::collections::BTreeMap;
 use std::path::Path;

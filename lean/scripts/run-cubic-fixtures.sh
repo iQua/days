@@ -6,9 +6,9 @@ lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
 
-lake build cubic_check
+lake build legacy_cubic_check
 
-checker="$lean_dir/.lake/build/bin/cubic_check"
+checker="$lean_dir/.lake/build/bin/legacy_cubic_check"
 fixture_dir="$lean_dir/fixtures/legacy/cubic"
 
 failures=0
