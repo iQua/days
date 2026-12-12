@@ -31,12 +31,13 @@ def shell(g, h, d, color):
     g.box('Indigo', (0, 1, 0), (438, d - 14, h - 5), 7, 1.8)
     g.box('Carbon', (0, y + 9, 0), (434, 9, h - 8), 4, 1.2, FRONT)
     g.box('Titanium', (0, 1, -z + 2), (437, d - 9, 4), 6, 1)
-    g.box('Titanium', (0, 1, z - 2.7), (438, d - 10, 4.4), 8, 1)
+    # Recess the lid 0.5 mm from each side and clear the underside of the trim.
+    g.box('Titanium', (0, 1, z - 2.5), (437, d - 10, 4), 8, 1)
     g.box(color, (0, y + 3.7, z - 2.8), (421, 5, 4.2), 1.6, .7)
     g.box('Activity', (0, y + 1, z - 2.85), (143, 1, 1.25))
     for s in (-1, 1):
         # Recessed ears and captive screws on the 19-inch rail centres.
-        g.box('Ceramic', (s * 224, y + 10, 0), (32, 14, h - 1), 5, 1.6, FRONT)
+        g.box('Ceramic', (s * 224, y + 10, 0), (32, 14, h - 2), 5, 1.6, FRONT)
         g.box(color, (s * 212, y + 2.8, 0), (5, 4, h * .68), 1.7, .65, FRONT)
         if g.lod == 0:
             for dz in (-z + 10, z - 10):

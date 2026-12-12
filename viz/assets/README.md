@@ -101,6 +101,14 @@ runs guard tests, decodes every model with the viewer loader, and compares
 the regenerated manifest to the committed file without rewriting it. The
 combined GLB budget is strictly below 20,000,000 bytes.
 
+Both commands check the decoded triangles on every model and LOD. They
+reject partial coplanar overlaps between different materials facing the
+same way. Shared edges and opposing faces at flush joints are valid.
+Triangle contact tests require one connected assembly of solid parts,
+allowing raised planar markings. The tolerance is 0.2 µm. At LOD0 and
+LOD1 a ray through each socket's lower lip also checks for backing at the
+rear of the cage. LOD2 omits the individual cages.
+
 ## Previews
 
 Choose an evidence directory outside this repository. The script imports

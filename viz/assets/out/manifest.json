@@ -106,8 +106,8 @@
               0.3701300024986267
             ]
           },
-          "bytes": 488536,
-          "sha256": "01eb22ea5bd3f352b2e5c166429172600b9e1573cad079db71d056d94d83f98f"
+          "bytes": 488632,
+          "sha256": "7e3fc8587f38d0df3610d341bae6b76a078229bd2f783cd15788044a71478db0"
         },
         {
           "file": "gpu-server-lod1.glb",
@@ -125,8 +125,8 @@
               0.37007999420166016
             ]
           },
-          "bytes": 51976,
-          "sha256": "745107617dd67b8f04bee173ad7a10749ba9e7e3388ac90ca2400620991db896"
+          "bytes": 51980,
+          "sha256": "77f8489d6030e9bdcfa05aac16e7334e0aa467f1f075ca4168dc9204122e16d1"
         },
         {
           "file": "gpu-server-lod2.glb",
@@ -180,8 +180,8 @@
               0.06313000619411469
             ]
           },
-          "bytes": 352764,
-          "sha256": "45e9849dea2aca84ae6b981306c82655557b783aa95e5f037ecf2903db92a0df"
+          "bytes": 352720,
+          "sha256": "63ef1e0860ab6169c65b4146ff093471c74c20657b6d64d4f383ba3b6089cfef"
         },
         {
           "file": "gpu-lod1.glb",
@@ -200,7 +200,7 @@
             ]
           },
           "bytes": 42984,
-          "sha256": "5548228b070b10277bc40a8881958f3b9d8695f5d961d6e77c8411a4f737125b"
+          "sha256": "d6fbceb164df7dee383e470c53e0973aa61cabaee4a1bdae6a64b5c48f23261d"
         },
         {
           "file": "gpu-lod2.glb",
@@ -339,7 +339,7 @@
             ]
           },
           "bytes": 112176,
-          "sha256": "6e4041c50bca1a9b45113a3e323e822743608e9b3ae912b34bd0fd2fec4e3c7c"
+          "sha256": "586e57a0ace2b79e810d8141f9ff48f5219d64690aa45bfad53f9087fe40e125"
         },
         {
           "file": "nic-lod1.glb",
@@ -722,8 +722,8 @@
               0.1776300072669983
             ]
           },
-          "bytes": 505044,
-          "sha256": "ef3972be658e9aba091127d1fde13455423ca4840c54b1a603a41c9951c55808"
+          "bytes": 505120,
+          "sha256": "dbecae87ec55298fb1475668c6605be733dbf510b16da8cfb5acc89a1415292d"
         },
         {
           "file": "leaf-lod1.glb",
@@ -742,7 +742,7 @@
             ]
           },
           "bytes": 37852,
-          "sha256": "efec2e210a05fb0a14f80769bcf6b33f335b9f280be028f16e1e228281c4a6d4"
+          "sha256": "0a4b6ee039a26fcca0512eccaa555a9a7fa97fccb00b886d6c013fa361234b34"
         },
         {
           "file": "leaf-lod2.glb",
@@ -1426,8 +1426,8 @@
               0.2501299977302551
             ]
           },
-          "bytes": 913632,
-          "sha256": "d952bc5527e0e646938e9a6e42e74c85903120b5f3e65af9d8c4cd1d68b2bc21"
+          "bytes": 913720,
+          "sha256": "2a70e0487cd480077e777fbde24f2a5021ab5f0c419e77b284477124ce2d3753"
         },
         {
           "file": "spine-lod1.glb",
@@ -1445,8 +1445,8 @@
               0.2500799894332886
             ]
           },
-          "bytes": 64136,
-          "sha256": "adcf47ed3b72beace3aa15325eec010c5b968d6037215cde3080885161f828e1"
+          "bytes": 64140,
+          "sha256": "74221c339cd8e36c48e1dff628906a7853b184590fb606605ddcaae349763928"
         },
         {
           "file": "spine-lod2.glb",
@@ -1610,8 +1610,8 @@
               0.15512999892234802
             ]
           },
-          "bytes": 299048,
-          "sha256": "7cb96e8a2e840f0ef454b6e31e085a71206ca66084502beb970643be5a537f79"
+          "bytes": 299044,
+          "sha256": "54f52efafe99f7a883d50ec13f264c79841affb651f86a3b9102c0b304f8a98d"
         },
         {
           "file": "wan-router-lod1.glb",
@@ -1629,8 +1629,8 @@
               0.15508002042770386
             ]
           },
-          "bytes": 40632,
-          "sha256": "695670cf1278e240b0b6d14a1fe88e62e3e105f5460a74eb10d41280e377789e"
+          "bytes": 40628,
+          "sha256": "7a632db26bbc0a8b4ff4ffe0787c86a04a1de48faa40d2969afb1749260f550d"
         },
         {
           "file": "wan-router-lod2.glb",
@@ -1694,8 +1694,8 @@
               0.3051300048828125
             ]
           },
-          "bytes": 189364,
-          "sha256": "dc642bcfd7695b7a41db99690d02bd8b2a6c5f17231054d33a419d0a37fefa5e"
+          "bytes": 189264,
+          "sha256": "66a31c099d6219e3e12a146262cbf2eac10f7149f6b843a85f5349736dcea6ec"
         },
         {
           "file": "host-lod1.glb",
@@ -1714,7 +1714,7 @@
             ]
           },
           "bytes": 39212,
-          "sha256": "c630d68e59f7273b3271d35f5476ec57f6d388ceb96c8e7240bf5c6eaa2507bc"
+          "sha256": "3e5c1366fb2eaa3a8249d42c68be01f8b842cd35472f673737f4f09d5c29466e"
         },
         {
           "file": "host-lod2.glb",

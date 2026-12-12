@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Box3, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { checkSurfaces } from './surfaces.mjs';
 
 const portsByModel = {
     'gpu-server': 8, gpu: 1, accelerator: 1, nic: 2,
@@ -32,22 +33,22 @@ function coordinates(v) {
     return xyz.map(x => x === 0 ? 0 : x); // Canonicalize -0 for JSON.
 }
 
-function countTriangles({ attributes: { position, normal }, index }) {
+function collectTriangles({ geometry, material }, faces) {
+    const { attributes: { position, normal }, index } = geometry;
     assert(position.itemSize === 3 && normal?.itemSize === 3 && normal.count === position.count,
         'missing or incomplete vertex normals');
-    const a = new Vector3(), b = new Vector3(), c = new Vector3();
+    const vertex = new Vector3();
     for (let i = 0; i < normal.count; i++) {
-        assert(Math.abs(a.fromBufferAttribute(normal, i).length() - 1) < 0.01, 'invalid normal');
+        assert(Math.abs(vertex.fromBufferAttribute(normal, i).length() - 1) < 0.01, 'invalid normal');
     }
     assert(index && index.count % 3 === 0, 'expected indexed triangles');
     for (const i of index.array) assert(i < position.count, 'index out of range');
+    const points = Array.from({ length: position.count }, (_, i) =>
+        new Vector3().fromBufferAttribute(position, i));
     for (let i = 0; i < index.count; i += 3) {
-        a.fromBufferAttribute(position, index.getX(i));
-        b.fromBufferAttribute(position, index.getX(i + 1));
-        c.fromBufferAttribute(position, index.getX(i + 2));
-        assert(b.sub(a).cross(c.sub(a)).lengthSq() > 0, `degenerate triangle ${i / 3}`);
+        const vertices = [points[index.getX(i)], points[index.getX(i + 1)], points[index.getX(i + 2)]];
+        faces.push({ vertices, material });
     }
-    return index.count / 3;
 }
 
 export async function inspect(glb, ports, lod) {
@@ -79,11 +80,12 @@ export async function inspect(glb, ports, lod) {
     const positions = new Set(Object.values(anchors).map(xyz => xyz.join(',')));
     assert.equal(positions.size, 2 * ports, 'overlapping anchors');
 
-    let triangles = 0, primitives = 0, activity = 0;
+    const faces = [];
+    let primitives = 0, activity = 0;
     scene.traverse(node => {
         if (!node.isMesh) return;
         primitives++;
-        triangles += countTriangles(node.geometry);
+        collectTriangles(node, faces);
         const mat = node.material;
         if (mat.name === activityMaterial && mat.emissive.getHex() && mat.emissiveIntensity > 0) {
             activity++;
@@ -91,7 +93,9 @@ export async function inspect(glb, ports, lod) {
     });
     assert.equal(activity, 1, 'expected one emissive Activity primitive');
     assert.equal(primitives, json.meshes[0].primitives.length, 'expected one instance of each primitive');
+    const triangles = faces.length;
     checkBudget(lod, triangles, primitives);
+    checkSurfaces(faces, lod < 2 ? anchors : undefined);
     return { anchors, triangles, primitives, bounds };
 }
 

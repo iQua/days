@@ -71,7 +71,8 @@ def gpu(g):
         return
     g.box('Titanium', (0, 0, -17), (278, 119, 6), 12, 1.2)
     g.box('Board', (0, 0, -13), (274, 114, 2), 9)
-    g.box('Carbon', (0, 0, -3), (275, 115, 18), 10, 1)
+    # Seat the cage 0.5 mm into the backing and step below the side fins.
+    g.box('Carbon', (0, 0, -3.2), (275, 117, 18.4), 10, 1)
     g.box('Ceramic', (0, 0, 7), (280, 124, 9), 14, 2)
     g.box('Indigo', (0, 0, 11), (260, 117, 3), 15, 1)
     for x in (-65, 65):
@@ -183,7 +184,7 @@ def nic(g):
             continue
         for x in (-34, 34):
             g.box('Copper', (x, y, -8.2), (4, 3, .45))
-            g.box('Carbon', (x, y, -7.7), (2, 3, .9))
+            g.box('Carbon', (x, y, -7.7), (2, 2.5, .9))
     for x in row(12, 1.4):
         g.decal('Contact', (x, 55, -8.2),
                 [(-.23, -17), (.23, -17), (.23, 16), (-.23, 16)])
