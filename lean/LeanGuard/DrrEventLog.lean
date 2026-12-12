@@ -231,4 +231,13 @@ def checkRows (rows : List Row) : Except String Unit := do
   | .ok _ => pure ()
   | .error (e, _) => throw e
 
+-- Class 1 needs two wraps. The first wrap already pays class 0.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 2, none, 0, 0, 0, 1000, 1500, 0, 8000000, 0, 0, none, 2⟩
+  let b := { a with eventId := 1, classId := 1, packetId := 1, sizeBytes := 3000 }
+  let serve := { b with
+    eventId := 2, kind := .schedule, batchId := some 1
+    currentQueue := 1, scanSteps := 5, departureTimeNs := some 3000000 }
+  (checkRows [b, serve]).isOk && !(checkRows [a, b, serve]).isOk
+
 end LeanGuard.DrrEventLog

@@ -304,4 +304,15 @@ def checkRows (rows : List Row) : Except String Unit := do
   | .ok _ => pure ()
   | .error (e, _) => throw e
 
+-- A second queue can have its own capacity. A single queue cannot change policy.
+#guard
+  let a : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 100, .enqueue, 2, .packets, 0, 0,
+    "not_ect", "not_ect", .tailDrop, none, none, none, none, none, none, none, 2⟩
+  let b := { a with timeNs := 1, eventId := 1, packetId := 1, queueLength := 1, byteLength := 100 }
+  let full := { b with action := .drop, capacity := 1 }
+  (checkRows [a, b]).isOk && (checkRows [a, { full with queueId := 1 }]).isOk &&
+    !(checkRows [a, full]).isOk &&
+    !(checkRows [a, { b with capacityUnit := .bytes, action := .drop }]).isOk &&
+    !(checkRows [a, { b with strategy := .ecnThreshold, ecnThresholdPpb := some ppbDenom }]).isOk
+
 end LeanGuard.AqmEventLog

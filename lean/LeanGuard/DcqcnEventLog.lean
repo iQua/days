@@ -465,4 +465,14 @@ def checkRows (rows : List Row) : Except String Unit := do
   | .ok _ => pure ()
   | .error (e, _) => throw e
 
+-- A Float cannot distinguish the neighboring rates on either side of these bounds.
+#guard
+  let tick := fun (bound rate : Nat) =>
+    (⟨100, 1, .timerTick, 1, 1, none, none, none, none, none, none, none, none,
+      50, 1000000, 500000000, bound, bound, bound, 1, 2, some 0, some rate,
+      some false, none, 2⟩ : Row)
+  (checkRows [tick 9007199254740996 9007199254740996]).isOk &&
+    !(checkRows [tick 9007199254740995 9007199254740996]).isOk &&
+    !(checkRows [tick 9007199254740993 9007199254740992]).isOk
+
 end LeanGuard.DcqcnEventLog

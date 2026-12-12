@@ -215,4 +215,17 @@ def checkRows (rows : List Row) : Except String Unit := do
   | .ok _ => pure ()
   | .error (e, _) => throw e
 
+-- Reasserting at XOFF does not postpone an existing timer. A drain can empty
+-- the queue without clearing the pause before that timer fires.
+#guard
+  let send := fun (t id occ : Nat) =>
+    (⟨t, id, .pfcSent, 1, 2, 0, id, 1, 100, some occ, some 1000, some 500, some 5000,
+      some 100, some 300, id + 2⟩ : Row)
+  let start := send 0 0 1000
+  let due := send 100 2 750
+  (checkRows [start, send 2 1 1000, due, send 200 3 0]).isOk &&
+    !(checkRows [start, send 99 1 750]).isOk &&
+    !(checkRows [start, due, send 101 3 750]).isOk &&
+    !(checkRows [start, { due with refreshIntervalNs := some 50 }]).isOk
+
 end LeanGuard.PfcEventLog

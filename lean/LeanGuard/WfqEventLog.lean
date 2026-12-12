@@ -233,4 +233,12 @@ def checkRows (rows : List Row) : Except String Unit := do
     | .ok _ => pure ()
     | .error (e, _) => throw e
 
+-- Independent rounding of start and departure can straddle a nanosecond boundary.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1, 1, 32000000000, 0, 0, none, 2⟩
+  let valid := fun (r : Row) (dep : Nat) =>
+    (checkRows [r, { r with kind := .schedule, eventId := 1, departureTimeNs := some dep }]).isOk
+  let half := { a with rateBps := 16000000000, finishTimeNs := 1 }
+  valid a 0 && valid a 1 && !(valid a 2) && valid half 1 && !(valid half 0)
+
 end LeanGuard.WfqEventLog
