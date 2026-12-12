@@ -130,3 +130,32 @@ fn simai_checks_the_rounded_tick_and_payload_bounds() {
     let record = "r -1 2147483520 NONE 18446744073709551615 0 NONE 0 0 NONE 0 0";
     assert!(plan(HEADER, record, Fidelity::Simai, ExpertRouting::Uniform).is_ok());
 }
+
+#[test]
+fn terminal_segment_stops_at_pass_completion() {
+    let row = "layer -1 1 ALLTOALL_EP 67108864 1 NONE 0 1 NONE 0 100";
+    for fidelity in [Fidelity::Simai, Fidelity::Megatron] {
+        let schedule = |row| plan(HEADER, row, fidelity, ExpertRouting::Uniform).unwrap();
+        let tail = schedule(row);
+        let stage = &tail.stages[0];
+        assert_eq!(stage.segments.len(), 2);
+        assert_eq!(stage.unfused_stages, 2);
+        let end = &stage.segments[1];
+        assert_eq!(end.end, SegmentEnd::Terminal);
+        assert_eq!(end.delay_ns, 104);
+        assert!(end.single_server_ops.is_empty());
+
+        let fork = schedule("layer -1 1 ALLTOALL_EP 67108864 1 NONE 0 1 REDUCESCATTER 65536 100");
+        let stage = &fork.stages[0];
+        assert_eq!(stage.segments.len(), 2);
+        assert_eq!(stage.segments[1].end, SegmentEnd::Fork(1));
+        assert_eq!(stage.segments[1].delay_ns, 104);
+        assert_eq!(stage.items.last(), Some(&ChainItem::Fork(1)));
+
+        let local = schedule("layer -1 0 NONE 0 0 ALLGATHER 4096 0 NONE 0 0");
+        let stage = &local.stages[0];
+        assert_eq!(stage.segments.len(), 1);
+        assert_eq!(stage.segments[0].single_server_ops, [0]);
+        assert_eq!(stage.segments[0].delay_ns, 2);
+    }
+}

@@ -82,7 +82,7 @@ pub fn lower_plan(
         // What the next segment follows at this stage's ranks.
         let mut previous: Vec<usize> = Vec::new();
         let mut segments = chain.segments.iter();
-        for item in &chain.items {
+        for (index, item) in chain.items.iter().enumerate() {
             let end = match *item {
                 ChainItem::Collective(op) if !plan.ops[op].fuses_into_segment() => {
                     SegmentEnd::Collective(op)
@@ -92,17 +92,24 @@ pub fn lower_plan(
                 ChainItem::Receive(transfer) => SegmentEnd::Receive(transfer),
                 _ => continue,
             };
-            let segment = segments
-                .next()
-                .ok_or_else(|| AicbError::new("a cross-host point has no preceding delay"))?;
-            if segment.end != end {
-                return Err(AicbError::new(format!(
-                    "the chain's segment ends at {:?}, its cross-host point is {end:?}",
-                    segment.end
-                )));
-            }
-            let compute =
-                builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?;
+            // Zero forward compute can make the first operation a root. It
+            // consumes no segment and has no synthetic timer predecessor.
+            let compute = if index == 0
+                && matches!(end, SegmentEnd::Collective(_) | SegmentEnd::Receive(_))
+            {
+                0..0
+            } else {
+                let segment = segments
+                    .next()
+                    .ok_or_else(|| AicbError::new("a cross-host point has no preceding delay"))?;
+                if segment.end != end {
+                    return Err(AicbError::new(format!(
+                        "the chain's segment ends at {:?}, its cross-host point is {end:?}",
+                        segment.end
+                    )));
+                }
+                builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?
+            };
             match end {
                 SegmentEnd::Terminal => unreachable!("a terminal segment has no network boundary"),
                 SegmentEnd::Collective(op) => {

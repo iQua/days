@@ -7,6 +7,7 @@
 //! forward, i = 0 .. N-1:   delay fp_compute; [fp collective (blocking); delay process_time]; delay 1
 //! backward, i = N-1 .. 0:  delay ig_compute; [ig collective (blocking); delay process_time]; delay 1;
 //!                          delay wg_compute; [fork the wg collective onto the data queue]; delay 1
+//!                          (omit this last tick at pass completion)
 //! ```
 //!
 //! This module turns a parsed trace and its groups into that chain, applies SimAI's size rules in
@@ -255,7 +256,7 @@ pub enum ChainItem {
 /// What ends a fused segment (a cross-host point of the chain).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentEnd {
-    /// A trailing imbalanced expert-TP delay with no further network boundary.
+    /// Real work remaining at pass completion, with no further network boundary.
     Terminal,
     Collective(OpId),
     Fork(OpId),
@@ -277,8 +278,7 @@ pub struct Segment {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StageChain {
     pub items: Vec<ChainItem>,
-    /// The fused segments, each ending at a cross-host point. Delays after the last one have no
-    /// successor and are not lowered.
+    /// Nonempty stretches ending at a cross-host point or at pass completion.
     pub segments: Vec<Segment>,
     /// Stages the same chain would need without fusion: one compute stage per positive delay
     /// stretch between two non-delay items, plus one delay stage per single-server collective.
@@ -1003,6 +1003,11 @@ fn build_chain(
             items.extend(transfers(true, m, false));
         }
     }
+    // Workload.cc at f5efb5a9:851-862 records pass completion before the
+    // final tick. A gap before a pipeline send still has a successor.
+    if matches!(items.last(), Some(ChainItem::Delay(1))) {
+        items.pop();
+    }
     Ok(items)
 }
 
@@ -1047,11 +1052,8 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
             });
         }
     }
-    if let Some((delay_ns, single_server_ops)) = pending.take().filter(|(_, ops_in_segment)| {
-        ops_in_segment
-            .iter()
-            .any(|&i| ops[i].group == GroupKind::Tp && ops[i].matrix.is_some())
-    }) {
+    if let Some((delay_ns, single_server_ops)) = pending.take() {
+        unfused += usize::from(run > 0);
         segments.push(Segment {
             end: SegmentEnd::Terminal,
             delay_ns,
