@@ -385,10 +385,14 @@ impl ServerLocality {
 
     fn port_and_switch_delay_ns(&self, port_bytes: u128, last_packet: u64) -> Option<u64> {
         let rate = u128::from(self.profile.nvlink_rate_bps);
-        let serialize = |bytes: u128| (bytes * 8 * NANOS_PER_SECOND).div_ceil(rate);
-        let total = 2 * u128::from(self.profile.nvlink_delay_ns)
-            + serialize(port_bytes)
-            + serialize(u128::from(last_packet));
+        let serialize = |bytes: u128| {
+            bytes
+                .checked_mul(8 * NANOS_PER_SECOND)
+                .map(|bits_ns| bits_ns.div_ceil(rate))
+        };
+        let total = (2 * u128::from(self.profile.nvlink_delay_ns))
+            .checked_add(serialize(port_bytes)?)?
+            .checked_add(serialize(u128::from(last_packet))?)?;
         u64::try_from(total).ok()
     }
 
@@ -429,7 +433,7 @@ impl ServerLocality {
     /// SimAI's window `maxBdp` (`HAS_WIN 1`, `GLOBAL_T 1`): the largest bandwidth-delay product
     /// over host pairs, `rtt · min_bw / 1e9 / 8` with `rtt = 2·Σ delay + Σ mtu·8·1e9 / bw` in
     /// SimAI's own integer steps. NVLink pairs are included, as SimAI includes them.
-    /// Returns `None` for a zero hop rate or a window outside the `u64` byte range.
+    /// Returns `None` without a distinct pair, for a zero hop rate or for an oversized window.
     pub fn max_bdp_bytes(&self, mtu: u64) -> Option<u64> {
         let profile = self.profile;
         let scale = NANOS_PER_SECOND * 8;
@@ -448,14 +452,20 @@ impl ServerLocality {
         let nic = (profile.nic_rate_bps, profile.link_delay_ns);
         let up = (profile.uplink_rate_bps, profile.link_delay_ns);
         let nvlink = (profile.nvlink_rate_bps, profile.nvlink_delay_ns);
-        let mut best = bdp(&[nvlink, nvlink])?;
-        let segment = u64::from(profile.gpus_per_server) * u64::from(profile.nics_per_asw);
+        if profile.gpus < 2 {
+            return None;
+        }
+        let multiple_servers = profile.gpus > profile.gpus_per_server;
+        let mut best = 0;
+        if profile.gpus_per_server > 1 {
+            best = bdp(&[nvlink, nvlink])?;
+        }
         // Same ASW: two GPUs of one rail in one segment (servers differ).
-        if u64::from(profile.gpus).min(segment) > u64::from(profile.gpus_per_server) {
+        if multiple_servers && profile.nics_per_asw > 1 {
             best = best.max(bdp(&[nic, nic])?);
         }
-        // Different ASWs: through a PSW.
-        if profile.asws > 1 {
+        // Different ASWs on a single server still communicate over NVLink.
+        if multiple_servers && profile.asws > 1 {
             best = best.max(bdp(&[nic, up, up, nic])?);
         }
         Some(best)
@@ -465,6 +475,29 @@ impl ServerLocality {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_gpu_has_no_pair_and_nvlink_checks_the_last_nanosecond() {
+        let locality = ServerLocality::new(RailProfile {
+            gpus: 1,
+            gpus_per_server: 1,
+            nics_per_asw: 1,
+            asws: 1,
+            psws: 1,
+            nic_rate_bps: 100_000_000_000,
+            uplink_rate_bps: 400_000_000_000,
+            nvlink_rate_bps: 8_000_000_000,
+            link_delay_ns: 500,
+            nvlink_delay_ns: 25,
+        });
+        assert_eq!(locality.max_bdp_bytes(9000), None);
+        // One byte/ns, two 25 ns hops and a one-byte final packet.
+        assert_eq!(
+            locality.nvlink_message_delay_ns(u64::MAX - 51, 1, 1),
+            Some(u64::MAX)
+        );
+        assert_eq!(locality.nvlink_message_delay_ns(u64::MAX - 50, 1, 1), None);
+    }
 
     #[test]
     fn ns3_strings_are_exact() {

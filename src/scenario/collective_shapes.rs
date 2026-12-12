@@ -42,20 +42,17 @@ impl CollectiveShape {
 /// shifted copy that is not the group).
 pub fn simai_ring_channels(ranks: &[u64], server_of: impl Fn(u64) -> u64) -> Option<Vec<Vec<u64>>> {
     let n = ranks.len();
-    if n == 0 {
-        return None;
-    }
     let mut servers = ranks
         .iter()
         .map(|&rank| server_of(rank))
         .collect::<Vec<_>>();
     servers.sort_unstable();
-    servers.dedup();
-    let nodes = servers.len();
-    if !n.is_multiple_of(nodes) {
+    let mut groups = servers.chunk_by(|a, b| a == b);
+    let nlocal = groups.next()?.len();
+    if groups.any(|group| group.len() != nlocal) {
         return None;
     }
-    let nlocal = n / nodes;
+    let nodes = n / nlocal;
     let mut sorted = ranks.to_vec();
     sorted.sort_unstable();
     let local = &sorted[..nlocal];
@@ -128,6 +125,11 @@ mod tests {
             vec![vec![6, 7], vec![7, 6]]
         );
         assert_eq!(simai_ring_channels(&[0, 1, 8], |rank| rank / 8), None);
+        assert_eq!(
+            simai_ring_channels(&[2, 3, 4, 5], |rank| rank / 4).unwrap(),
+            [vec![2, 3, 4, 5], vec![3, 2, 5, 4]]
+        );
+        assert_eq!(simai_ring_channels(&[3, 4, 5, 6], |rank| rank / 4), None);
     }
 
     #[test]
