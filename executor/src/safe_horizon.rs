@@ -450,12 +450,7 @@ impl<'image> RoundExecutor<'image> {
             let removed = self.pending_keys.remove(&event.key);
             debug_assert!(removed, "executing event must own a pending key");
 
-            self.transitions.dispatch(
-                event,
-                children,
-                #[cfg(feature = "viz")]
-                &mut (),
-            )?;
+            self.transitions.dispatch(event, children)?;
             // Live-state contract (T20g item 2): a source-owned retransmission timeout targets its
             // own host, so eager removal stays inside this LP's future map and its pending-key
             // index. `update_frontier` after the drain republishes the LP minimum.

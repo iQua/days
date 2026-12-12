@@ -548,7 +548,7 @@ impl RoundLpsGathered {
             bulk_workers: 0,
         }
     }
-
+    #[cfg_attr(feature = "viz", inline(always))]
     fn gather(&mut self, executed: ExecutedLps) -> Result<(), ExecutionError> {
         match executed {
             ExecutedLps::PerLp(records) => self.per_lp.extend(*records),
@@ -645,8 +645,8 @@ impl CpuMetricsCollector {
             },
         }
     }
-
     /// The run totals, and the per-round records under `PerRound`.
+    #[cfg_attr(feature = "viz", inline(always))]
     fn finish(mut self) -> (CpuRunTotals, Option<Vec<CpuRoundMetrics>>) {
         match self.records {
             CpuRoundRecords::PerRound => {
@@ -1151,8 +1151,10 @@ impl CpuLp<'_> {
             } else {
                 None
             };
-            #[rustfmt::skip]
-            self.transitions.dispatch(event, children, #[cfg(feature = "viz")] tap)?;
+            #[cfg(not(feature = "viz"))]
+            self.transitions.dispatch(event, children)?;
+            #[cfg(feature = "viz")]
+            tap.dispatch(&mut self.transitions, self.node, event, children)?;
             if let Some(packet) = preserved_packet {
                 self.transitions.install_packet(packet)?;
             }
@@ -1209,7 +1211,6 @@ impl CpuLp<'_> {
         }
         #[cfg(feature = "viz")]
         tap.close(self.node, &self.transitions);
-
         if let Some(key) = self.futures.peek_key() {
             if u128::from(key.time_ns) < exclusive_horizon_ns {
                 return Err(ExecutionError::EventBelowHorizonAfterDrain {
@@ -1282,7 +1283,6 @@ struct StaticOwnerIngress {
 
 /// What a static worker's owner inbox carries.
 enum OwnerMessage {
-    /// Remote events for LPs this worker owns.
     Batch(StaticOwnerBatch),
     /// An emptied batch handed back to the sender for reuse without a cross-thread free.
     Returned {
@@ -2433,7 +2433,7 @@ struct OwnedRoundDrain {
     physical_lp_probes: u64,
     minimum_ns: Option<u64>,
 }
-
+#[cfg_attr(feature = "viz", inline(always))]
 #[allow(clippy::too_many_arguments)]
 fn receive_owned_command_and_merge(
     shard: &mut WorkerShard<'_>,

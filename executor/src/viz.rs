@@ -101,6 +101,16 @@ impl Collect for () {
 }
 
 pub(crate) trait Drain {
+    #[inline(always)]
+    fn dispatch(
+        &mut self,
+        state: &mut TransitionState<'_>,
+        _node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        state.dispatch(event, children)
+    }
     fn root(&mut self, _local: Option<u64>) {}
     fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
     fn mark(&mut self) {}
@@ -196,6 +206,16 @@ fn mask(sets: &[std::collections::BTreeSet<crate::NodeId>]) -> u8 {
 }
 
 impl Drain for Worker {
+    #[inline(always)]
+    fn dispatch(
+        &mut self,
+        state: &mut TransitionState<'_>,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+    ) -> Result<(), ExecutionError> {
+        state.dispatch_observed(node, event, children, self)
+    }
     fn root(&mut self, local: Option<u64>) {
         self.batch.root = local;
     }

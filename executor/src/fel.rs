@@ -106,9 +106,9 @@ impl FutureEvents {
         }
     }
 
-    /// Removes and returns the minimum pending event. A pending event with the same key, which
-    /// is then the minimum, is a duplicate.
-    #[inline]
+    /// Pop the minimum and reject a duplicate if it now heads the queue.
+    #[cfg_attr(not(feature = "viz"), inline)]
+    #[cfg_attr(feature = "viz", inline(always))]
     pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
         self.pop_hot()
     }

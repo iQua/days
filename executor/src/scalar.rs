@@ -953,8 +953,7 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
             events.pop()
         }?
         .expect("peek_key established a pending event");
-        #[rustfmt::skip]
-        transitions.dispatch(event, &mut children, #[cfg(feature = "viz")] &mut ())?;
+        transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
@@ -965,7 +964,8 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
         }
     }
 
-    // Keep just the pending events in the result. The drain reuses the heap buffer.
+    // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
+    // largest event list as spare capacity.
     let mut pending_events = events.into_sorted_vec()?;
     pending_events.shrink_to_fit();
     Ok((transitions, pending_events))
@@ -2010,7 +2010,6 @@ impl<'image> TransitionState<'image> {
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
-        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let node = self.node(event.target)?;
         let handler = resolve_transition(node.kind, event.kind).ok_or(
@@ -2021,6 +2020,7 @@ impl<'image> TransitionState<'image> {
             },
         )?;
         self.stage_probe.note_dispatch();
+
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
             TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
@@ -2029,15 +2029,15 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
             #[rustfmt::skip]
-            TransitionHandler::SwitchRemoteArrival => {
-                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] tap)
-            },
+            TransitionHandler::SwitchRemoteArrival =>
+                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
                 self.host_retransmission_timeout(node, event, children)
             }
             TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
         }
     }
+
     fn host_packet_arrival(
         &mut self,
         node: NodeDescriptor,
@@ -2959,7 +2959,8 @@ impl<'image> TransitionState<'image> {
         Ok(Some((state.egress_link, payload)))
     }
 
-    /// After PFC service, claim TxReady if eligible work waits with no wake pending.
+    /// After a host with host-link PFC completes a transmission: claims the next `TxReady` when
+    /// an eligible packet waits and none is pending.
     #[inline(never)]
     fn host_pfc_claim_ready(&mut self, node: NodeDescriptor) -> Result<bool, ExecutionError> {
         let eligible = self.host_pfc_first_eligible(node)?.is_some();
@@ -2971,7 +2972,6 @@ impl<'image> TransitionState<'image> {
             Ok(false)
         }
     }
-
     fn switch_remote_arrival(
         &mut self,
         node: NodeDescriptor,
@@ -6510,7 +6510,7 @@ impl<'image> TransitionState<'image> {
         self.mechanism_transitions.push(record);
         Ok(())
     }
-
+    #[cfg_attr(feature = "viz", inline(always))]
     fn switch_sp_insertion_position(
         &self,
         node: NodeDescriptor,
@@ -6732,7 +6732,7 @@ impl<'image> TransitionState<'image> {
             .insert((state_slot, queue_slot), order);
         Ok(reads)
     }
-
+    #[cfg_attr(feature = "viz", inline(always))]
     fn link(&self, id: LinkId) -> Result<crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
             .copied()
@@ -8800,5 +8800,23 @@ impl TransitionState<'_> {
     }
     pub(crate) fn viz_wait(&self) -> u64 {
         self.switch_queue_bytes[0][0]
+    }
+
+    // Only the admission decision needs an observed transition. Share the
+    // ordinary dispatch for every other kind to preserve handler inlining.
+    #[inline(always)]
+    pub(crate) fn dispatch_observed(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        if node.kind == NodeKind::Switch && event.kind == EventKind::RemoteArrival {
+            self.stage_probe.note_dispatch();
+            self.switch_remote_arrival(node, event, children, tap)
+        } else {
+            self.dispatch(event, children)
+        }
     }
 }

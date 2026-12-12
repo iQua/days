@@ -15,6 +15,78 @@ const LEGACY_DEV_DEPENDENCIES: &[AllowedDevDependency] = &[AllowedDevDependency 
 const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "lib.rs",
+        predicate: r#"feature = "viz""#,
+        count: 1,
+        purpose: "Public channel and CPU tap entry points",
+    },
+    AllowedFeatureGate {
+        path: "cpu.rs",
+        predicate: r#"feature = "viz""#,
+        count: 47,
+        purpose: "CPU worker and merge specializations, private drain counters, observation entry point and tests. Keep ordinary merge and finish helpers inlined with two instantiations",
+    },
+    AllowedFeatureGate {
+        path: "cpu/partitioned.rs",
+        predicate: r#"feature = "viz""#,
+        count: 13,
+        purpose: "CPU partition worker counters, local and sent minima, message tally and rank-zero publication",
+    },
+    AllowedFeatureGate {
+        path: "cpu.rs",
+        predicate: r#"not(feature = "viz")"#,
+        count: 1,
+        purpose: "Use the original CPU dispatch call directly without visualization",
+    },
+    AllowedFeatureGate {
+        path: "scalar.rs",
+        predicate: r#"feature = "viz""#,
+        count: 6,
+        purpose: "Specialize switch admission with the ECN hook and keep its queue lookup inline. Expose read-only gauges for CPU workers",
+    },
+    AllowedFeatureGate {
+        path: "fel.rs",
+        predicate: r#"feature = "viz""#,
+        count: 1,
+        purpose: "Keep the event pop inlined in the specialized CPU drains",
+    },
+    AllowedFeatureGate {
+        path: "fel.rs",
+        predicate: r#"not(feature = "viz")"#,
+        count: 1,
+        purpose: "Keep the ordinary inline hint in builds without the CPU observer",
+    },
+    AllowedFeatureGate {
+        path: "partition/mod.rs",
+        predicate: r#"feature = "viz""#,
+        count: 1,
+        purpose: "Preserve the ordinary partition entry point in a visualization build",
+    },
+    AllowedFeatureGate {
+        path: "partition/mod.rs",
+        predicate: r#"not(feature = "viz")"#,
+        count: 1,
+        purpose: "Export the original partition driver directly without visualization",
+    },
+    AllowedFeatureGate {
+        path: "partition/run.rs",
+        predicate: r#"feature = "viz""#,
+        count: 15,
+        purpose: "CPU observer admission, rank collector handoff, attempt outcome and production tests",
+    },
+    AllowedFeatureGate {
+        path: "partition/run.rs",
+        predicate: r#"not(feature = "viz")"#,
+        count: 1,
+        purpose: "Use the original singleton CPU call without visualization",
+    },
+    AllowedFeatureGate {
+        path: "partition/run.rs",
+        predicate: r#"all(feature = "viz", feature = "cuda")"#,
+        count: 1,
+        purpose: "CPU tap setup excludes device ranks when a build also supports CUDA",
+    },
+    AllowedFeatureGate {
+        path: "lib.rs",
         predicate: r#"feature = "cuda""#,
         count: 2,
         purpose: "CUDA module and public API exist only when the CUDA toolchain backend is built",

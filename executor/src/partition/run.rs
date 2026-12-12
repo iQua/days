@@ -405,7 +405,7 @@ pub fn run_partitioned(
         if workers.try_reserve_exact(partitions).is_ok() {
             workers.extend(config.kinds.iter().map(|kind| match kind {
                 PartitionKind::Cpu { config } => config.workers,
-                #[cfg(feature = "cuda")]
+                #[cfg(all(feature = "viz", feature = "cuda"))]
                 PartitionKind::Cuda { .. } => {
                     unreachable!("device observation refused before setup")
                 }
