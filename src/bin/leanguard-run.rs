@@ -2,6 +2,7 @@ use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -186,6 +187,20 @@ fn main() {
         .unwrap_or("./output");
     summary.log_path = log_path.to_string();
     let log_path = PathBuf::from(log_path);
+    // Keep the configured path (also used for check-only replay), but start
+    // with a clean set of certificate outputs on every simulation.
+    let _run_lock = if matches!(cli.mode, Mode::SimulateAndCheck) {
+        match prepare_outputs(&log_path) {
+            Ok(lock) => Some(lock),
+            Err(e) => {
+                summary.days = DaysStatus::Error;
+                summary.days_error = Some(format!("Cannot prepare {}: {e}", log_path.display()));
+                emit_and_exit(summary, 2);
+            }
+        }
+    } else {
+        None
+    };
     let coverage_enabled = cli.coverage || cli.coverage_dir.is_some();
     let coverage_dir = if coverage_enabled {
         let dir = cli
@@ -256,16 +271,20 @@ fn main() {
         emit_and_exit(summary, 1);
     }
 
-    summary.trace_discovery = discover_traces(&log_path);
-    if matches!(cli.mode, Mode::CheckOnly) && summary.trace_discovery.traces.is_empty() {
-        summary.days = DaysStatus::Error;
-        summary.days_error = Some(format!("No trace CSVs found under {}", log_path.display()));
-        summary.checker_results = Vec::new();
-        summary.accept = false;
+    let invocations = match discover_traces(&log_path, &mut summary.trace_discovery) {
+        Ok(invocations) => invocations,
+        Err(error) => {
+            summary.days_error = Some(error);
+            emit_and_exit(summary, 2);
+        }
+    };
+    if invocations.is_empty() {
+        summary.days_error = Some(format!(
+            "No checkable trace CSVs under {}",
+            log_path.display()
+        ));
         emit_and_exit(summary, 2);
     }
-
-    let invocations = select_checkers(&log_path, &summary.trace_discovery.traces);
     for inv in invocations {
         summary
             .checker_results
@@ -274,13 +293,11 @@ fn main() {
 
     summary.coverage = aggregate_coverage(&summary.checker_results);
 
-    summary.accept = summary.days == DaysStatus::Ok || summary.days == DaysStatus::Skipped;
-    if summary.accept {
-        summary.accept = summary
+    summary.accept = !summary.checker_results.is_empty()
+        && summary
             .checker_results
             .iter()
             .all(|r| matches!(r.status, CheckerStatus::Accept));
-    }
 
     let exit_code = if summary.accept { 0 } else { 1 };
     emit_and_exit(summary, exit_code);
@@ -315,114 +332,140 @@ fn emit_and_exit(summary: RunSummaryV1, exit_code: i32) -> ! {
     std::process::exit(exit_code);
 }
 
-fn discover_traces(log_path: &Path) -> TraceDiscoverySummary {
-    let manifest_path = trace_manifest::manifest_path(log_path);
-    if let Ok(content) = fs::read_to_string(&manifest_path) {
-        if let Ok(manifest) = serde_json::from_str::<TraceManifestV1>(&content) {
-            if manifest.version == 1 {
-                return TraceDiscoverySummary {
-                    mode: TraceDiscoveryMode::Manifest,
-                    traces: manifest.traces,
-                };
+const TRACES: [(&str, &str); 7] = [
+    ("pfc_events.csv", "pfc_check"),
+    ("aqm_events.csv", "aqm_check"),
+    ("dcqcn_events.csv", "dcqcn_check"),
+    ("wfq_events.csv", "wfq_check"),
+    ("drr_events.csv", "drr_check"),
+    ("cubic_events.csv", "cubic_check"),
+    ("tcp_events.csv", "tcp_check"),
+];
+
+fn prepare_outputs(log_path: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(log_path)?;
+    let lock = fs::File::open(log_path)?;
+    lock.try_lock()?;
+
+    // log_path can be ".". Only move files this runner might discover.
+    // Preserve old evidence without trusting timestamps or deleting user data.
+    let mut previous = None;
+    for name in TRACES
+        .iter()
+        .map(|&(name, _)| name)
+        .chain([trace_manifest::TRACE_MANIFEST_FILENAME])
+    {
+        let path = log_path.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+            Ok(meta) if meta.is_dir() => {
+                return Err(io::Error::other(format!(
+                    "{} is a directory",
+                    path.display()
+                )));
             }
+            Ok(_) => {}
         }
+        if previous.is_none() {
+            let dir = log_path.join(format!(
+                ".leanguard-previous-{:016x}",
+                rand::random::<u64>()
+            ));
+            fs::create_dir(&dir)?;
+            previous = Some(dir);
+        }
+        fs::rename(&path, previous.as_ref().unwrap().join(name))?;
     }
-
-    TraceDiscoverySummary {
-        mode: TraceDiscoveryMode::ScanFallback,
-        traces: scan_for_traces(log_path),
-    }
+    Ok(lock)
 }
 
-fn scan_for_traces(log_path: &Path) -> Vec<String> {
-    let candidates = [
-        "pfc_events.csv",
-        "aqm_events.csv",
-        "dcqcn_events.csv",
-        "wfq_events.csv",
-        "drr_events.csv",
-        "cubic_events.csv",
-        "tcp_events.csv",
-    ];
+struct CheckerInvocation {
+    exe: &'static str,
+    args: Vec<PathBuf>,
+}
 
-    let mut traces = Vec::new();
-    for filename in candidates {
-        let path = log_path.join(filename);
-        if let Ok(meta) = fs::metadata(&path) {
-            if meta.len() > 0 {
-                traces.push(filename.to_string());
+fn discover_traces(
+    log_path: &Path,
+    discovery: &mut TraceDiscoverySummary,
+) -> Result<Vec<CheckerInvocation>, String> {
+    let path = trace_manifest::manifest_path(log_path);
+    let manifest = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+        Ok(meta) => {
+            discovery.mode = TraceDiscoveryMode::Manifest;
+            if !meta.is_file() {
+                return Err(format!("Expected a file at {}", path.display()));
             }
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            let manifest: TraceManifestV1 = serde_json::from_str(&content)
+                .map_err(|e| format!("Invalid trace manifest {}: {e}", path.display()))?;
+            if manifest.version != 1 {
+                return Err(format!(
+                    "Unsupported trace manifest version {}",
+                    manifest.version
+                ));
+            }
+            Some(manifest)
         }
-    }
-    traces
-}
-
-#[derive(Debug, Clone)]
-enum CheckerInvocation {
-    One {
-        exe: &'static str,
-        args: Vec<PathBuf>,
-    },
-}
-
-fn select_checkers(log_path: &Path, traces: &[String]) -> Vec<CheckerInvocation> {
-    let has = |name: &str| traces.iter().any(|t| t == name);
+    };
 
     let mut invocations = Vec::new();
+    for (name, exe) in TRACES {
+        if manifest
+            .as_ref()
+            .is_some_and(|m| !m.traces.iter().any(|t| t == name))
+        {
+            continue;
+        }
+        let path = log_path.join(name);
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e) if manifest.is_none() && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+            Ok(meta) => meta,
+        };
+        if !meta.is_file() {
+            return Err(format!("Expected a trace file at {}", path.display()));
+        }
+        // Legacy creates zero-byte files even for disabled protocols. Only
+        // explicitly listed traces and populated scan results are mains.
+        if manifest.is_none() && meta.len() == 0 {
+            continue;
+        }
+        match has_data_row(&path) {
+            Ok(true) => discovery.traces.push(name.to_string()),
+            Ok(false) => return Err(format!("No data rows in {}", path.display())),
+            Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+        }
+        invocations.push(CheckerInvocation {
+            exe,
+            args: vec![path],
+        });
+        if name == "dcqcn_events.csv" && discovery.traces.iter().any(|t| t == "aqm_events.csv") {
+            invocations.push(CheckerInvocation {
+                exe: "aqm_dcqcn_check",
+                args: vec![log_path.join("aqm_events.csv"), log_path.join(name)],
+            });
+        }
+    }
+    Ok(invocations)
+}
 
-    if has("pfc_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "pfc_check",
-            args: vec![log_path.join("pfc_events.csv")],
-        });
+// Like the Lean CSV readers, skip blank lines. Leave schema and row
+// validation to the checker, and stop as soon as the first row is present.
+fn has_data_row(path: &Path) -> io::Result<bool> {
+    let mut header = false;
+    for line in BufReader::with_capacity(512, fs::File::open(path)?).lines() {
+        if !line?.trim().is_empty() {
+            if header {
+                return Ok(true);
+            }
+            header = true;
+        }
     }
-    if has("aqm_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "aqm_check",
-            args: vec![log_path.join("aqm_events.csv")],
-        });
-    }
-    if has("dcqcn_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "dcqcn_check",
-            args: vec![log_path.join("dcqcn_events.csv")],
-        });
-    }
-    if has("aqm_events.csv") && has("dcqcn_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "aqm_dcqcn_check",
-            args: vec![
-                log_path.join("aqm_events.csv"),
-                log_path.join("dcqcn_events.csv"),
-            ],
-        });
-    }
-    if has("wfq_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "wfq_check",
-            args: vec![log_path.join("wfq_events.csv")],
-        });
-    }
-    if has("drr_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "drr_check",
-            args: vec![log_path.join("drr_events.csv")],
-        });
-    }
-    if has("cubic_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "cubic_check",
-            args: vec![log_path.join("cubic_events.csv")],
-        });
-    }
-    if has("tcp_events.csv") {
-        invocations.push(CheckerInvocation::One {
-            exe: "tcp_check",
-            args: vec![log_path.join("tcp_events.csv")],
-        });
-    }
-
-    invocations
+    Ok(false)
 }
 
 fn run_checker(
@@ -430,9 +473,7 @@ fn run_checker(
     inv: CheckerInvocation,
     coverage_dir: Option<&Path>,
 ) -> CheckerResult {
-    let (exe, args) = match inv {
-        CheckerInvocation::One { exe, args } => (exe, args),
-    };
+    let CheckerInvocation { exe, args } = inv;
 
     let exe_path = checker_dir.join(exe);
     let mut argv = std::iter::once(exe_path.display().to_string())
