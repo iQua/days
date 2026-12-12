@@ -240,6 +240,25 @@ fn feedback_image() -> SimulationImage {
     image
 }
 
+#[test]
+fn p21_l7b_future_payload() {
+    let mut image = generator_image(GeneratorTermination::Bytes(6));
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 10,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: GENERATOR_SOURCE,
+            origin_seq: 1,
+        },
+        target: GENERATOR_SOURCE,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PayloadId(2),
+    });
+    image.host_states[0].next_origin_seq = 2;
+    let before = admission::checkpoint(image, 0);
+    admission::resume(&before, Some(1));
+}
+
 fn converging_generators_image() -> SimulationImage {
     let mut image = generator_image(GeneratorTermination::Bytes(3));
     let second_flow = FlowId(1);

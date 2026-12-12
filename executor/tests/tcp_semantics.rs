@@ -5555,3 +5555,57 @@ fn tcp_ready_keeps_its_token_across_partial_ack_and_replacement() {
         ],
     );
 }
+
+// Decision 550. These constructed checkpoints must remain resumable (L7b).
+#[test]
+fn p21_l7b_delayed_ack() {
+    let mut image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), 2 * MSS, &[0, 0]);
+    image.stop_time_ns = 200;
+    let sink = &mut image.host_states[1];
+    sink.queue.push_back(PayloadId(3));
+    sink.tx_ready_pending = true;
+    let ready = image
+        .initial_events
+        .iter_mut()
+        .find(|e| e.payload == PayloadId(3))
+        .unwrap();
+    ready.kind = EventKind::TxReady;
+    ready.key.time_ns = 100;
+    ready.key.phase = event_phase(ready.kind);
+    ready.target = SINK;
+    ready.payload = PayloadId(1);
+    image.initial_events.sort_by_key(|event| event.key);
+    admission::resume(&image, Some(1));
+}
+
+#[test]
+fn p21_l7b_foreign_rearm() {
+    let mut start = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    start.stop_time_ns = 1_000_000_100;
+    let mut image = admission::checkpoint(start, 1);
+    let sink = &mut image.host_states[1];
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1_000_000_045,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: SINK,
+            origin_seq: sink.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PayloadId(2),
+    });
+    sink.next_origin_seq += 1;
+    image.initial_events.sort_by_key(|event| event.key);
+    let before = admission::checkpoint(image, 45);
+    admission::resume(&before, Some(46));
+}
+
+#[test]
+fn p21_l7b_payload_reserve() {
+    let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    image.stop_time_ns = 45;
+    image.host_states[0].next_payload_seq = u64::MAX / 2 - 91;
+    let before = admission::checkpoint(image, 41);
+    admission::resume(&before, Some(42));
+}
