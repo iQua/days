@@ -16,14 +16,6 @@ export function basis(p) {
 // the detailed port panel use this frame, including at the antimeridian.
 export function installSites(layer, d, plan, label) {
   const { sites } = plan
-  const shell = metal()
-  shell.color.set(0x132e53)
-  const locators = new T.InstancedMesh(new T.CylinderGeometry(0.45, 0.66, 0.41, 12), shell, sites.length)
-  const lenses = new T.InstancedMesh(
-    new T.CylinderGeometry(0.25, 0.28, 0.15, 12),
-    new T.MeshBasicMaterial({ color: 0xa9ffff, toneMapped: false }),
-    sites.length,
-  )
   const halos = new T.InstancedMesh(
     new T.PlaneGeometry(2, 2),
     new T.ShaderMaterial({
@@ -54,22 +46,14 @@ export function installSites(layer, d, plan, label) {
     sites.length,
   )
   const sitesLayer = new T.Group()
-  layer.add(sitesLayer, locators, lenses, halos)
+  layer.add(sitesLayer, halos)
   const compact = sites.length > 100 ? 0.56 : 1
   const near = sites.length > 100 ? 6 : 20
   const far = near + 8
   for (const site of sites) {
     site.point = new V(...site.position)
     site.frame = basis(site.position).setPosition(site.point)
-    const q = new T.Matrix4()
-    site.base = q
-      .copy(site.frame)
-      .multiply(new T.Matrix4().makeTranslation(0, 0.24, 0))
-      .clone()
-    site.lens = q
-      .copy(site.frame)
-      .multiply(new T.Matrix4().makeTranslation(0, 0.514, 0))
-      .clone()
+    site.lens = site.frame.clone().multiply(new T.Matrix4().makeTranslation(0, 0.655, 0))
   }
   const dark = 0x0b1b30,
     edge = 0x51728a
@@ -79,10 +63,13 @@ export function installSites(layer, d, plan, label) {
   // pool when touring a much larger network and reuse the geometry.
   const cube = new T.BoxGeometry(),
     rounded = new RoundedBoxGeometry(1, 1, 1, 1, 0.06)
-  const surface = metal(),
-    lights = new T.MeshBasicMaterial({ toneMapped: false })
+
   const models = new Map()
   function detail(site) {
+    const shell = metal(),
+      surface = metal(),
+      lights = new T.MeshBasicMaterial({ toneMapped: false })
+    shell.color.set(0x132e53)
     const g = new T.Group()
     g.matrixAutoUpdate = false
     g.matrix.copy(site.frame)
@@ -107,55 +94,55 @@ export function installSites(layer, d, plan, label) {
       g.add(mesh)
       return mesh
     }
-    const base = new T.Mesh(new T.CylinderGeometry(1.01, 1.1, 0.075, 32), surface)
+    const base = new T.Mesh(new T.CylinderGeometry(1.05, 1.13, 0.075, 48), shell)
     base.position.y = 0.042
     g.add(base)
     for (let i = 0; i < 90; i++) {
       const a = (i * Math.PI) / 45
       part(0.94 * Math.cos(a), 0.081, 0.94 * Math.sin(a), 0.014, 0.007, 0.014, i % 5 === 0 ? warm : ice, true)
     }
-    part(0, 0.126, 0, 1.59, 0.1, 0.812, dark)
-    part(0, 0.131, 0.408, 1.53, 0.012, 0.006, ice, true)
-    part(0, 0.34, 0, 1.55, 0.315, 0.749, dark)
-    part(0, 0.514, 0, 1.607, 0.047, 0.802, edge)
-    part(0, 0.541, 0, 1.51, 0.018, 0.718, 0x15273c)
-    for (const side of [-1, 1]) {
-      part(side * 0.755, 0.348, 0.08, 0.081, 0.32, 0.689, edge)
-      part(side * 0.76, 0.35, 0.425, 0.012, 0.237, 0.006, ice, true)
-      for (let j = 0; j < 10; j++) part(side * (0.69 - j * 0.019), 0.555, -0.08, 0.01, 0.014, 0.411, edge)
-    }
+    // The host and router are the actual Blender meshes. The illuminated
+    // console on the platform below them shows the outgoing links in
+    // physical socket order. Its labels are wire IDs.
     const title = d.placement.nodes[site.index].name
-    const name = label(g, [0, 0.558, 0.083], title, Math.min(0.104, 1.77 / Math.max(1, title.length)))
+    const name = label(
+      g,
+      [0, 0.624, 0.298],
+      title,
+      Math.min(0.078, 1.47 / Math.max(1, title.length)),
+      0,
+      0x071a30,
+    )
     name.rotation.x = -Math.PI / 2
-    label(g, [0, 0.518, 0.406], 'ROUTER    /    ' + d.hardware[site.index].id, 0.034)
     const n = site.ports.length
-    const pitch = 1.374 / Math.max(2, n)
-    const bays = site.ports.map((e, i) => {
-      const x = pitch * (i - (n - 1) * 0.5)
-      part(x, 0.351, 0.385, pitch * 0.95, 0.293, 0.032, edge)
-      part(x, 0.351, 0.405, pitch * 0.89, 0.271, 0.021, dark)
-      part(x, 0.276, 0.42, pitch * 0.66, 0.039, 0.012, 0x365572)
-      part(x, 0.275, 0.432, pitch * 0.45, 0.019, 0.018, 0x020913)
-      e.bay = new V(x, 0.353, 0.436).applyMatrix4(site.frame)
-      e.pitch = pitch
-      const caption = label(g, [x, 0.457, 0.421], 'L' + d.links[e.index].id, Math.min(0.044, pitch * 0.233))
-      caption.color = 0xcbf9ff
-      for (let j = 0; j < 7; j++)
-        part(x - pitch * 0.36 + j * pitch * 0.12, 0.23, 0.42, pitch * 0.056, 0.008, 0.003, ice, true)
-      return { e, x }
-    })
-    // The co-located host access shelf shares the router’s tangent frame.
-    if (site.members.some(i => !d.hardware[i].kind)) {
-      for (let j = 0; j < 16; j++) part((j - 7.5) * 0.083, 0.129, 0.417, 0.068, 0.037, 0.009, edge)
-      for (const s of [-1, 1]) part(0.721 * s, 0.129, 0.419, 0.065, 0.014, 0.009, ice, true)
-    }
+    const pitch = 1.36 / Math.max(2, n)
+    part(0, 0.195, 0.602, 1.49, 0.265, 0.188, dark)
+    part(0, 0.317, 0.605, 1.52, 0.029, 0.215, edge)
+    part(0, 0.331, 0.615, 1.48, 0.006, 0.022, ice, true)
+    const bays = site.ports
+      .toSorted((a, b) => a.tx - b.tx)
+      .map((e, i) => {
+        const x = pitch * (i - (n - 1) * 0.5)
+        part(x, 0.203, 0.699, pitch * 0.96, 0.217, 0.025, edge)
+        part(x, 0.203, 0.714, pitch * 0.9, 0.205, 0.013, dark)
+        e.bay = new V(x, 0.2, 0.721).applyMatrix4(site.frame)
+        e.pitch = pitch
+        const caption = label(g, [x, 0.271, 0.724], 'L' + d.links[e.index].id, Math.min(0.042, pitch * 0.25))
+        caption.color = e.neutral ? 0x8798b4 : 0xcbf9ff
+        return { e, x }
+      })
     batch(rounded, surface, parts)
     batch(cube, lights, fittings)
     const shelf = site.access.filter(e => !e.neutral)
     const bars = new T.InstancedMesh(cube, lights, n * 12 + shelf.length)
     bars.frustumCulled = false
     g.add(bars)
-    function update(rows, width) {
+    const labels = g.children.filter(o => o.isTroikaText)
+    const materials = [shell, surface, lights]
+    for (const mat of materials) mat.transparent = true
+    function update(rows, width, opacity) {
+      for (const mat of materials) mat.opacity = opacity
+      for (const t of labels) t.fillOpacity = opacity
       bars.count = 0
       for (const { e, x } of bays) {
         if (e.neutral || !rows) continue
@@ -168,7 +155,7 @@ export function installSites(layer, d, plan, label) {
           const queue = j >= 2
           const progress = queue ? level : u
           const fill = queue ? Math.max(0, Math.min(1, progress * 10 - j + 2)) : u
-          dummy.position.set(x, queue ? 0.316 + (j - 2) * 0.0115 : 0.281 - j * 0.012, 0.444)
+          dummy.position.set(x, queue ? 0.147 + (j - 2) * 0.0102 : 0.127 - j * 0.009, 0.725)
           dummy.scale.set(pitch * (queue ? 0.65 : 0.34 * fill), 0.0063 * (fill || 0.2), 0.005)
           dummy.updateMatrix()
           bars.setMatrixAt(bars.count, dummy.matrix)
@@ -185,7 +172,7 @@ export function installSites(layer, d, plan, label) {
               ? Number(value) / Number(link.limit)
               : Math.min(1, Math.log2(1 + Number(value)) / 24)
           const span = 1.3 / shelf.length
-          dummy.position.set(-0.65 + span * (i + level * 0.5), 0.129, 0.43)
+          dummy.position.set(-0.65 + span * (i + level * 0.5), 0.343, 0.683)
           dummy.scale.set(span * level, 0.019, 0.007)
           dummy.updateMatrix()
           bars.setMatrixAt(bars.count, dummy.matrix)
@@ -204,6 +191,7 @@ export function installSites(layer, d, plan, label) {
         }
       })
       base.geometry.dispose()
+      for (const mat of materials) mat.dispose()
     }
     return { g, update, release }
   }
@@ -213,6 +201,7 @@ export function installSites(layer, d, plan, label) {
     let count = 0
     for (const site of sites) {
       const distance = eye.distanceTo(site.point)
+      if (distance > far + 6 && eye.dot(site.point) < 10000 && !models.has(site)) continue
       const amount = T.MathUtils.smoothstep(distance, near, far)
       if (distance < far + 2 && !models.has(site)) models.set(site, detail(site))
       const m = models.get(site)
@@ -223,23 +212,17 @@ export function installSites(layer, d, plan, label) {
         } else {
           m.g.visible = amount < 1
           if (m.g.visible) {
-            m.g.matrix.copy(site.frame).scale(s.setScalar(1 - amount))
-            m.g.matrixWorldNeedsUpdate = true
-            m.update(rows, width)
+            m.update(rows, width, 1 - amount)
           }
         }
       }
       if (amount === 0) continue
       s.setScalar(compact * amount)
-      locators.setMatrixAt(count, matrix.copy(site.base).scale(s))
-      lenses.setMatrixAt(count, matrix.copy(site.lens).scale(s))
       halos.setMatrixAt(count++, matrix.copy(site.lens).scale(s))
     }
-    for (const m of [locators, lenses, halos]) {
-      m.count = count
-      m.instanceMatrix.needsUpdate = true
-      m.frustumCulled = false
-    }
+    halos.count = count
+    halos.instanceMatrix.needsUpdate = true
+    halos.frustumCulled = false
   }
 }
 

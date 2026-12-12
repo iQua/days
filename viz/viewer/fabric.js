@@ -28,22 +28,11 @@ export function focusFor(d, groups, focus) {
   return { nodes, links }
 }
 
-// Keep physical connectivity separate from an aggregate measurement. Mixed
-// groups get a detached meter. For a shared port the meter sits on its fan.
-function gauge(positions, sources, targets, row, globe) {
+// A fan can carry its own meter, distinct from the branches.
+function gauge(positions, sources, targets, row) {
   const average = ids => [0, 1, 2].map(k => ids.reduce((n, i) => n + positions[i][k], 0) / ids.length)
   const a = average(sources),
     b = average(targets)
-  if (globe) {
-    // The Euclidean mean lies inside the earth. Anchor a short tangent
-    // meter above the surface without assigning the peak to a member.
-    const mean = pointAt([a, b], 0.5)
-    const length = Math.hypot(...mean)
-    const [x, y, z] = length > 1e-9 ? mean.map(v => v / length) : [0, 0, 1]
-    const norm = Math.hypot(x, z)
-    const tangent = norm > 1e-9 ? [z / norm, 0, -x / norm] : [1, 0, 0]
-    return [-5, 5].map(t => [x, y, z].map((v, i) => v * 104 + t * tangent[i]))
-  }
   const delta = Math.hypot(...a.map((x, i) => b[i] - x))
   const side = row % 2 ? 1 : -1
   if (delta > 6 && (sources.every(i => i === sources[0]) || targets.every(i => i === targets[0]))) {
@@ -81,7 +70,7 @@ export function paths(d, groups, { kind, positions }) {
       const strips = geo
         ? arc(a, b, kind === 'map', {
             port: kind === 'globe',
-            maxSteps: neutral && kind === 'globe' ? 24 : Infinity,
+            maxSteps: neutral && kind === 'globe' ? 48 : Infinity,
           })
         : [[a, b]]
       // Degenerate positions stay selectable via a small loop at the port.
@@ -92,13 +81,17 @@ export function paths(d, groups, { kind, positions }) {
           return [a[0] + r * Math.sin(t), a[1] + r * (1 - Math.cos(t)), a[2]]
         })
       }
-      strips.forEach((points, part) => edges.push({ index, row, source, target, points, neutral, lane, part }))
+      strips.forEach((points, part) =>
+        edges.push({ index, row, source, target, points, neutral, lane, part }),
+      )
     }
-    if (neutral)
+    // A mixed geographic or overlay group has no physical location. Keep
+    // its peak in the inspector and its members neutral and selectable.
+    if (neutral && !geo && kind !== 'force')
       edges.push({
         row,
         peak: true,
-        points: gauge(positions, sources, targets, row, kind === 'globe'),
+        points: gauge(positions, sources, targets, row),
         lane: 0,
       })
   })

@@ -13,13 +13,12 @@ const aqua = 0x51fff4,
 
 // Map a world plan into reusable instanced parts. All local coordinates
 // follow the pod's +Z service aisle. Port anchors are shared with the links.
-export function installAssets(layer, plan, d) {
+export function installPlatforms(layer, plan) {
   const batches = new Map()
   const block = new T.BoxGeometry()
   const housing = new RoundedBoxGeometry(1, 1, 1, 1, 0.044)
   const body = metal(),
     lit = new T.MeshBasicMaterial({ toneMapped: false })
-  const tile = new T.CylinderGeometry(1, 1, 1, 8)
   const drum = new T.CylinderGeometry(1, 1, 1, 64)
   const v = new T.Object3D(),
     color = new T.Color()
@@ -63,7 +62,9 @@ export function installAssets(layer, plan, d) {
     for (let j = 0; j < 10; j++) part(p, 0, 0.057, 2.9 + j * 1.83, 3.7, 0.032, 1.78, 0x324457)
   }
   function gateway(p) {
-    part(p, 0, 3.13, 0, 8.98, 6.15, 3.64, dark)
+    part(p, 0, 3.13, -1.24, 8.98, 6.15, 1.15, dark)
+    part(p, 0, 4.43, 0.56, 8.98, 3.56, 2.54, dark)
+    part(p, 0, 0.77, 0.56, 8.98, 1.48, 2.58, dark)
     part(p, 0, 4.44, 1.86, 0.93, 3.48, 0.22, edge)
     for (let j = 0; j < 8; j++) {
       part(p, 0, 3.27 + 0.28 * j, 2, 0.53, 0.222, 0.11, dark)
@@ -112,48 +113,16 @@ export function installAssets(layer, plan, d) {
     part(p, 0, 6.48, 0, 7.9, 0.05, 3.4, edge)
     part(p, 0, 6.54, -0.91, 6, 0.09, 0.23, aqua, true)
     part(p, 0, 2.62, 1.97, 9, 0.15, 0.22, white)
-    for (let k = 0; k < 16; k++) {
-      const x = (k - 7.5) * 0.366
-      part(p, x, 1.52, 1.88, 0.31, 1.49, 0.12, edge)
-      for (let j = 0; j < 8; j++) {
-        part(p, x, 0.94 + j * 0.166, 1.96, 0.273, 0.125, 0.08, dark)
-        part(p, x + 0.084, 0.94 + j * 0.166, 2.012, 0.036, 0.036, 0.023, blue, true)
-      }
-    }
-  }
-  function cabinet(p, rack) {
-    const [x, , z] = plan.positions[rack[0]]
-    const c = Math.cos(p.angle),
-      s = Math.sin(p.angle)
-    const xx = c * x - s * z,
-      zz = s * x + c * z - p.radius
-    part(p, xx, 2.22, zz, 2.04, 4.28, 3.67, dark)
-    part(p, xx, 4.45, zz, 2.19, 0.19, 3.81, steel)
-    part(p, xx, 4.55, zz, 1.92, 0.04, 3.24, 0x26384b)
-    part(p, xx, 4.59, zz - 1.47, 1.47, 0.055, 0.08, aqua, true)
-    for (let i = -2; i <= 2; i++) part(p, xx + i * 0.28, 4.585, zz + 0.12, 0.088, 0.06, 2.3, dark)
-    for (const s of [-1, 1]) {
-      part(p, xx + s, 2.23, zz, 0.105, 4.19, 3.8, edge)
-      part(p, xx + s * 1.063, 2.23, zz - 1.54, 0.036, 3.67, 0.071, blue, true)
-      part(p, xx + s * 1.064, 2.3, zz + 0.12, 0.034, 3.64, 2.78, dark)
-      for (let i = 0; i < 8; i++) part(p, xx + s * 1.094, 0.74 + i * 0.449, zz + 0.12, 0.047, 0.355, 2.62, edge)
-      part(p, xx + s * 1.12, 2.27, zz + 0.92, 0.04, 3.84, 0.15, dark)
-      part(p, xx + s * 1.14, 3.87, zz + 0.92, 0.045, 0.36, 0.07, gold, true)
-      part(p, xx + s * 0.83, 4.59, zz + 0.28, 0.06, 0.07, 2.57, steel)
-    }
-    for (const hw of rack) {
-      const y = plan.positions[hw][1]
-      part(p, xx, y, zz + 1.87, 1.86, 0.463, 0.23, edge)
-      part(p, xx, y, zz + 2, 1.52, 0.31, 0.04, dark)
-      part(p, xx - 0.46, y, zz + 2.032, 0.47, 0.062, 0.035, aqua, true)
-      part(p, xx + 0.776, y, zz + 2.038, 0.11, 0.13, 0.04, blue, true)
-    }
+    // The switch occupies the opening below the two telemetry meters.
+    part(p, 0, 1.37, 1.985, 8.8, 0.21, 0.22, steel)
+    part(p, 0, 1.21, 2.09, 8.25, 0.048, 0.025, aqua, true)
+    part(p, 0, 0.77, 1.96, 8.8, 0.68, 0.26, dark)
+    for (let i = 0; i < 35; i++) part(p, (i - 17) * 0.233, 0.77, 2.115, 0.132, 0.39, 0.08, edge)
   }
   if (plan.pods.length) {
     for (const p of plan.pods) {
       deck(p)
       gateway(p)
-      for (const rack of p.racks) cabinet(p, rack)
     }
     for (const [r, y, h, c] of [
       [18, -2.5, 2, dark],
@@ -177,7 +146,7 @@ export function installAssets(layer, plan, d) {
     }
     for (const y of [7, 9, 12, 15, 17.8]) orbit(y < 13 ? 6.64 : 5.65, y, 0.085, blue)
     for (const p of plan.spines) {
-      part(p, 0, 11.45, 0, 6.32, 21.7, 5.64, dark)
+      part(p, 0, 10.4, 0, 6.32, 19.6, 5.64, dark)
       for (let j = 0; j < 8; j++) part(p, 0, 1.67 + 2.68 * j, -2.76, 4.5, 0.2, 0.2, blue, true)
       for (const s of [-1, 1]) {
         part(p, s * 2.85, 11.7, 0.42, 0.52, 21.98, 5.46, steel)
@@ -190,7 +159,7 @@ export function installAssets(layer, plan, d) {
         part(p, 0, 1.49 + j * 0.85, 3.02, 4.19, 0.52, 0.12, dark)
         part(p, -1.62, 1.49 + j * 0.85, 3.11, 0.64, 0.085, 0.06, aqua, true)
       }
-      part(p, 0, 21.1, 2.83, 4.79, 2.94, 0.5, edge)
+
       part(p, 0, 23.16, 0, 6.83, 1.56, 6.62, steel)
       part(p, 0, 24, 0, 6.13, 0.26, 5.93, dark)
       part(p, 0, 23.07, 3.34, 5.84, 0.25, 0.06, gold, true)
@@ -238,12 +207,6 @@ export function installAssets(layer, plan, d) {
       part(a, 0, -0.98, 0, i % 5 ? 0.07 : 0.14, 0.05, i % 5 ? 0.49 : 1.47, i % 5 ? edge : steel, true)
     }
     for (const r of [22, 38, 68.4, 71.4]) orbit(r, -1, 0.034, 0x438ca0)
-  } else {
-    plan.positions.forEach((p, i) => {
-      const size = d.n_hw > 200 ? 0.74 : 1.28
-      add(tile, body, p, 0, size, size * 1.6, size, d.hardware[i].kind ? steel : gold)
-      add(tile, lit, p, 0, size * 1.04, size * 0.43, size * 1.04, aqua)
-    })
   }
   for (const { geometry, material, parts } of batches.values()) {
     const mesh = new T.InstancedMesh(geometry, material, parts.length)

@@ -21,6 +21,33 @@ function fingerprint(b, offset, text) {
   put(b, offset + 8, fnv(bytes))
 }
 
+// Pick a shortest path from node zero, preserving the paired directions'
+// actual Link indices. A route describes connectivity, independent of which
+// links have singleton observations in a grouped stream.
+function routed(net, target = (net.gpus || net.hardware) - 1) {
+  const peers = Array.from({ length: net.hardware }, () => new Map())
+  net.links.forEach(({ from, to }, index) => peers[from].set(to, index))
+  const parent = [0]
+  const queue = [0]
+  for (const from of queue) {
+    if (from === target) break
+    for (const to of peers[from].keys()) {
+      if (parent[to] != null) continue
+      parent[to] = from
+      queue.push(to)
+    }
+  }
+  if (parent[target] == null) throw Error('Disconnected demo path')
+  const forward = [],
+    reverse = []
+  for (let i = target; i !== 0; i = parent[i]) {
+    forward.push(peers[parent[i]].get(i))
+    reverse.push(peers[i].get(parent[i]))
+  }
+  net.route = { forward: forward.reverse(), reverse }
+  return net
+}
+
 function fabric(gpus) {
   const grouped = gpus > 32
   const leaves = Math.min(gpus, grouped ? 16 : 2)
@@ -62,11 +89,6 @@ function closSlice() {
     }
   }
   net.rows.sort((a, b) => a[0] - b[0])
-  // Leaf 0 and leaf 8 share a detailed path through spine 0.
-  const path = [0, 2048, 2064, 2056, 1024]
-  const hops = nodes =>
-    nodes.slice(1).map((to, i) => net.links.findIndex(link => link.from === nodes[i] && link.to === to))
-  net.route = { forward: hops(path), reverse: hops(path.toReversed()) }
   return net
 }
 
@@ -76,6 +98,37 @@ function untiered(id, hardware, edges, gpus = 0) {
     { from: to, to: from, delay },
   ])
   return { id, hardware, gpus, links, grouped: false, rows: links.map((_, i) => [i]) }
+}
+
+function xyz() {
+  // An icosahedron: two poles and two interleaved pentagons.
+  const nodes = [{ name: 'Polaris', x: 0, y: Math.sqrt(5), z: 0 }]
+  const belt = ['Vega', 'Atria', 'Altair', 'Deneb', 'Rigel', 'Sirius', 'Alcor', 'Mira', 'Spica', 'Antares']
+  const edges = []
+  for (const [i, name] of belt.entries()) {
+    const angle = (Math.PI * i) / 5
+    nodes.push({ name, x: 2 * Math.cos(angle), y: i % 2 ? -1 : 1, z: 2 * Math.sin(angle) })
+    edges.push([i + 1, i % 2 ? 11 : 0], [i + 1, 1 + ((i + 1) % 10)], [i + 1, 1 + ((i + 2) % 10)])
+  }
+  nodes.push({ name: 'Canopus', x: 0, y: -Math.sqrt(5), z: 0 })
+  const net = untiered('xyz', nodes.length, edges)
+  net.placement = { system: 2, nodes }
+  net.lookahead = 2000
+  net.portSamples = true
+  return net
+}
+
+// A 4-ary folded Clos. Omit the tier hints and server mapping to exercise
+// the breadth-first layout directly from the host and switch adjacency.
+function fatTree() {
+  const edges = []
+  for (let i = 0; i < 16; i++) edges.push([i, 16 + Math.floor(i / 2)])
+  for (let i = 0; i < 8; i++)
+    for (let k = 0; k < 2; k++) {
+      edges.push([16 + i, 24 + 2 * Math.floor(i / 2) + k])
+      edges.push([24 + i, 32 + 2 * (i % 2) + k])
+    }
+  return routed(untiered('fat-tree', 36, edges, 16))
 }
 
 function torus() {
@@ -245,19 +298,25 @@ function network(topology, gpus, slice) {
     case undefined:
       return fabric(gpus)
     case 'clos':
-      return slice ? closSlice() : fabric(2048)
+      // Leaf 0 and leaf 8 share a detailed path through spine 0.
+      return routed(slice ? closSlice() : fabric(2048), 1024)
+    case 'fat-tree':
+      return fatTree()
     case 'torus':
-      return torus()
+      return routed(torus(), 62)
     case 'dragonfly':
-      return dragonfly()
+      return routed(dragonfly())
     case 'overlay':
-      return overlay()
+      return routed(overlay())
+    case 'xyz':
+      return routed(xyz())
     case 'wan':
       return wan()
     case 'abilene':
+      return geographic(topology)
     case 'globe':
     case 'globe2000':
-      return geographic(topology)
+      return routed(geographic(topology))
     default:
       throw RangeError('Unknown topology ' + topology)
   }

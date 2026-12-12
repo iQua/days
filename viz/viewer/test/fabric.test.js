@@ -14,16 +14,12 @@ function fixture(options) {
   return { d, groups, edges: paths(d, groups, layout(d)) }
 }
 
-test('one peak gauge per aggregate, neutral branches and a linear geometry budget', () => {
-  for (const opts of [{ gpus: 2048 }, { topology: 'overlay' }]) {
-    const { d, groups, edges } = fixture(opts)
-    assert.equal(edges.filter(e => e.peak).length, groups.filter(g => g.length > 1).length)
-    assert.equal(edges.filter(e => !e.peak).length, d.n_links)
-    assert.ok(edges.every(e => e.peak || e.neutral === groups[e.row].length > 1))
-    assert.ok(edges.reduce((n, e) => n + e.points.length, 0) <= 4 * (d.n_links + groups.length))
-    const selected = focusFor(d, groups, { type: 'row', index: 0 })
-    assert.deepEqual([...selected.links], groups[0])
-  }
+test('Clos keeps one peak gauge per fan and neutral physical branches', () => {
+  const { d, groups, edges } = fixture({ gpus: 2048 })
+  assert.equal(edges.filter(e => e.peak).length, groups.filter(g => g.length > 1).length)
+  assert.equal(edges.filter(e => !e.peak).length, d.n_links)
+  assert.ok(edges.every(e => e.peak || e.neutral === groups[e.row].length > 1))
+  assert.ok(edges.reduce((n, e) => n + e.points.length, 0) <= 4 * (d.n_links + groups.length))
 })
 
 test('individual route isolation follows wire ordinals and never bridges the dateline', () => {
@@ -48,9 +44,16 @@ test('node selection keeps only incident links, including a co-located peer', ()
   }
 })
 
-test('a mixed geographic peak gauge stays above the globe, including its middle', () => {
-  const { d } = fixture({ topology: 'wan' })
-  const g = [d.links.map((l, i) => i)]
-  const meter = paths(d, g, layout(d)).find(e => e.peak)
-  assert.ok([0, 0.5, 1].every(t => Math.hypot(...pointAt(meter.points, t)) > 100))
-})
+for (const topology of ['overlay', 'globe', 'globe2000']) {
+  test(topology + ' keeps mixed groups selectable with no detached strips or inferred activity', () => {
+    const { d, groups, edges } = fixture({ topology, rounds: 1 })
+    assert.equal(edges.length, d.n_links)
+    assert.equal(new Set(edges.map(e => e.index)).size, d.n_links)
+    assert.ok(edges.every(e => !e.peak && e.neutral === groups[e.row].length > 1))
+    assert.equal(edges.filter(e => !e.neutral).length, groups.filter(g => g.length === 1).length)
+    const index = groups.findIndex(g => g.length > 1)
+    const selected = focusFor(d, groups, { type: 'row', index })
+    assert.deepEqual([...selected.links], groups[index])
+    if (topology === 'overlay') assert.ok(edges.every(e => e.points.length === 2))
+  })
+}

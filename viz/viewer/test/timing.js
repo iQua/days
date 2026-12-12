@@ -13,11 +13,17 @@ export function presentations(events) {
   for (const { pid, tid, ts, name, ph, args } of events.sort((a, b) => a.ts - b.ts)) {
     const thread = pid + ':' + tid
     if (name === 'AnimationFrame') {
-      if (ph === 'b') current.set(thread, pid + ':' + args.id)
+      if (ph === 'b') current.set(thread, { id: pid + ':' + args.id })
       if (ph === 'e') current.delete(thread)
+    } else if (name === 'FunctionCall' && current.has(thread)) {
+      const call = args.data
+      if (call?.functionName === 'draw' && call.url?.endsWith('/main.js')) current.get(thread).draw = ts
     } else if (name.startsWith('dviz-') && current.has(thread)) {
       const tag = name.slice(5)
-      marks.set(current.get(thread), { seq: Number(tag.split(':')[0]), tag, ts, start: args.data.startTime })
+      const { id, draw } = current.get(thread)
+      const start = args.data.startTime
+      const drawStart = draw == null ? null : start - (ts - draw) / 1000
+      marks.set(id, { seq: Number(tag.split(':')[0]), tag, ts, start, drawStart })
     } else if (name === 'AnimationFrame::Presentation' && displayed.has(ts)) {
       const mark = marks.get(pid + ':' + args.id)
       // Several submissions can share a single display refresh. Credit only
@@ -112,31 +118,108 @@ export function budget({
   return missed
 }
 
-export function summarize(records, { frames = [], renderer, bits } = {}) {
-  const end = records.at(-1)
-  assert(end.type === 'end' && end.present != null, 'Missing END presentation feedback')
-  const all = records.filter(r => r.type === 'round')
-  const rounds = all.filter(r => r.attempt === end.attempt)
+// A trace timestamp is calibrated against a rounded page mark and then
+// compared to a second rounded performance.now() reading. Keep both raw
+// stamps, allowing at most two 0.1 ms ticks of uncertainty in the split.
+function drawStages(s) {
+  if (s.drawStart == null || s.submitStart == null || s.submitEnd == null) return null
+  assert(s.drawStart >= s.decoded - 0.2 && s.drawStart <= s.submitStart + 0.2, 'Inconsistent frame clock')
+  const start = Math.max(s.decoded, Math.min(s.drawStart, s.submitStart))
+  return {
+    waitForDrawMs: start - s.decoded,
+    prepareMs: s.submitStart - start,
+    submitMs: s.submitEnd - s.submitStart,
+    afterSubmitMs: s.draw - s.submitEnd,
+    drawToPresentMs: s.present - s.draw,
+  }
+}
+
+function distribution(rounds, frames) {
   const draws = rounds.filter(r => r.draw != null)
   const shown = draws.filter(r => r.present != null)
-  assert(shown.length >= 2, 'Missing round presentation feedback')
   const intervals = shown.slice(1).map((r, i) => (r.display - shown[i].display) / 1000)
-  const timed = frames.map(f => f.ms).filter(Number.isFinite)
   const fresh = shown.map(r => frames[r.gpuFrame]?.ms).filter(Number.isFinite)
-  const disjoint = frames.filter(f => f.disjoint).length
-  const invalid = frames.filter(f => f.invalid).length
+  const stages = shown.map(drawStages).filter(Boolean)
   const bounded = field => ({
     lower: stats(shown.map(r => r[field][0])),
     upper: stats(shown.map(r => r[field][1])),
   })
   return {
-    discardedRounds: all.length - rounds.length,
     decoded: rounds.length,
     shown: shown.length,
     coalesced: rounds.length - draws.length,
     unconfirmedDraws: draws.length - shown.length,
-    fps: (1_000_000 * intervals.length) / (shown.at(-1).display - shown[0].display),
+    fps: intervals.length ? (1_000_000 * intervals.length) / (shown.at(-1).display - shown[0].display) : null,
     frameMs: stats(intervals),
+    drawStages: {
+      samples: stages.length,
+      waitForDrawMs: stats(stages.map(s => s.waitForDrawMs)),
+      prepareMs: stats(stages.map(s => s.prepareMs)),
+      submitMs: stats(stages.map(s => s.submitMs)),
+      afterSubmitMs: stats(stages.map(s => s.afterSubmitMs)),
+      drawToPresentMs: stats(stages.map(s => s.drawToPresentMs)),
+    },
+    gpuSamples: fresh.length,
+    gpuMs: stats(fresh),
+    transportMs: bounded('transport'),
+    publishToPresentMs: bounded('publishToPresent'),
+    decodeMs: stats(shown.map(r => r.decoded - r.rx)),
+    renderMs: stats(shown.map(r => r.present - r.decoded)),
+    latencyMs: stats(shown.map(r => r.present - r.rx)),
+  }
+}
+
+// The cold window starts on the writer clock before the first round is
+// received. Keep unshown startup rounds and all outliers in the full gates.
+function startup(dict, rounds, frames) {
+  const shown = rounds.filter(r => r.present != null)
+  const worst = shown.reduce((a, b) => (a.present - a.rx >= b.present - b.rx ? a : b))
+  function describe(s) {
+    if (!s) return null
+    return {
+      seq: s.seq,
+      round: s.round,
+      dictRxToPresentMs: s.present - dict.rx,
+      firstPubToPresentMs: s.publishToPresent.map(t => t + (s.pub - rounds[0].pub)),
+      latencyMs: s.present - s.rx,
+      decodeMs: s.decoded - s.rx,
+      ...drawStages(s),
+      // GPU execution overlaps the above CPU and compositor intervals.
+      gpuMs: frames[s.gpuFrame]?.ms ?? null,
+    }
+  }
+  return {
+    dictDecodeMs: dict.decoded - dict.rx,
+    first: describe(shown[0]),
+    firstSettled: describe(shown.find(s => s.settled)),
+    worst: describe(worst),
+  }
+}
+
+export function summarize(records, { frames = [], renderer, bits } = {}) {
+  const end = records.at(-1)
+  assert(end.type === 'end' && end.present != null, 'Missing END presentation feedback')
+  const all = records.filter(r => r.type === 'round')
+  const rounds = all.filter(r => r.attempt === end.attempt)
+  const full = distribution(rounds, frames)
+  assert(full.shown >= 2, 'Missing round presentation feedback')
+  const dict = records.find(r => r.type === 'dict' && r.attempt === end.attempt)
+  const split = rounds[0].pub + 1000
+  const timed = frames.map(f => f.ms).filter(Number.isFinite)
+  const disjoint = frames.filter(f => f.disjoint).length
+  const invalid = frames.filter(f => f.invalid).length
+  return {
+    discardedRounds: all.length - rounds.length,
+    ...full,
+    startup: startup(dict, rounds, frames),
+    cold: distribution(
+      rounds.filter(r => r.pub < split),
+      frames,
+    ),
+    steady: distribution(
+      rounds.filter(r => r.pub >= split),
+      frames,
+    ),
     gpu: {
       renderer,
       bits,
@@ -145,14 +228,9 @@ export function summarize(records, { frames = [], renderer, bits } = {}) {
       invalid,
       pending: frames.length - disjoint - invalid - timed.length,
       ms: stats(timed),
-      fresh: fresh.length,
-      freshMs: stats(fresh),
+      fresh: full.gpuSamples,
+      freshMs: full.gpuMs,
     },
-    transportMs: bounded('transport'),
-    publishToPresentMs: bounded('publishToPresent'),
-    decodeMs: stats(shown.map(r => r.decoded - r.rx)),
-    renderMs: stats(shown.map(r => r.present - r.decoded)),
-    latencyMs: stats(shown.map(r => r.present - r.rx)),
     endMs: end.present - end.rx,
     endTransportMs: end.transport,
     endPaintMs: end.present - end.decoded,

@@ -1,6 +1,6 @@
 # Days network flight
 
-Explore a network at full screen in Chrome. The viewer reads binary DVIZ v1 WebSocket feeds and recordings. This slice opens on a live synthetic 2,048-GPU Clos. It also includes a tour of the Abilene backbone, a geographic overlay and six wire examples. The simulator and its build have no viewer dependency.
+Explore a network at full screen in Chrome. The viewer reads binary DVIZ v1 WebSocket feeds and recordings. Start on the synthetic 2,048-GPU Clos, fly across the real Abilene recording, or choose a different topology from **Days**. The simulator and its build have no viewer dependency.
 
 ## Start
 
@@ -12,7 +12,34 @@ npm ci
 npm start
 ```
 
-Open [the Clos](http://127.0.0.1:8079/) or [Abilene](http://127.0.0.1:8079/?demo=abilene). Set `PORT` to change the port. The **Days** button opens the source, site search, routes, playback and link measurements. Every built-in live connection starts a fresh five-minute, 50 Hz synthetic run. Reload to restart. The URL fragment saves the camera position, target and mode. Reopening a local file still requires selecting it.
+Open [the Clos](http://127.0.0.1:8079/) or [Abilene](http://127.0.0.1:8079/?demo=abilene). Set `PORT` to change the port. The **Days** button opens the source, site search, routes, playback and link measurements. Each synthetic feed starts a fresh five-minute run at 50 Hz. Reload to restart. The URL fragment saves the camera position, target and mode. Reopening a local file still requires selecting it.
+
+The viewer uses the reviewed [Blender package](assets/README.md). It finds `viz/assets/out` in the merged tree or the sibling `viz-orch` worktree. Set `DAYS_VIZ_ASSETS` to the absolute path of another reviewed `out` directory if needed. The Abilene shortcut reads `plans/briefs/viz/reports/real/abilene-scalar.dvz` from the adjacent `days-gpu` evidence repository. Set `DAYS_VIZ_ABILENE` to select another path before starting the server. If that file is absent the shortcut reports an error. The file picker and URL input work independently.
+
+### Worlds
+
+| Query | Network | Placement |
+|---|---|---|
+| `?demo=clos` | 2,048 GPUs across 16 pods | Leaf and spine tiers, server membership |
+| `?demo=fat-tree` | 4-ary fat tree | Four levels inferred from adjacency |
+| `?demo=torus` | 5 × 5 × 5 torus | Cycle product |
+| `?demo=dragonfly` | Nine groups of four switches and 36 endpoints | Clique and bridge structure |
+| `?demo=xyz` | Twelve named routers | XYZ coordinates |
+| `?demo=overlay` | 2,000 routers | Seeded force layout in a worker |
+| `?demo=wan` | 40-site synthetic WAN | Globe |
+| `?demo=abilene` | Recorded Scalar run, 11 sites | Globe |
+| `?demo=globe` | 512 sites, each with a host and router | Globe |
+| `?demo=globe2000` | 2,000 routers | Globe |
+
+The HUD reads the backend from the dictionary. **Synthetic** applies to all built-in worlds above except Abilene. The Abilene shortcut opens at round 62. Use the playback controls to seek. File and URL sources open at the beginning. To stream an existing recording, run the recorder from a build that includes `days-viz`.
+
+```sh
+target/release/days-viz serve /path/to/abilene-scalar.dvz --port 8080 --pace 6
+```
+
+Choose **days-viz serve** or open [the recorder socket](http://127.0.0.1:8079/?demo=recorder). Any other address works through **URL** or `?source=`. The player shows **Buffered** during paced replay and confirms the endpoint at END. A live provisional producer uses that same input.
+
+### Controls
 
 | Control | Action |
 |---|---|
@@ -32,10 +59,10 @@ Open [the Clos](http://127.0.0.1:8079/) or [Abilene](http://127.0.0.1:8079/?demo
 - The HUD gives the exact safe interval `[F, H)` and lookahead in nanoseconds. Pausing a live feed separates the buffered cursor from its head. **Follow** returns to the latest entry. A gap has unknown measurements. A snapshot restores the digest anchor and cumulative counters without filling the hole.
 - Moving light represents utilisation, the fraction of the safe interval spent serializing. It carries no packet identity. Amber bars indicate waiting bytes at the egress, excluding in-service traffic. On the Clos close-up, the receiving meter shows busy percentage. The outgoing meter shows bytes relative to the known byte capacity. At a router, select a labeled link to read its values.
 - ECN marks belong to the outgoing queue. XOFF and XON count emissions at the controlled ingress. The mask shows paused priorities at the transmitter. A command pair can leave a zero mask.
-- Gray branches convey connectivity. A separate group strip shows peak utilisation. Group wait is an independent maximum, masks combine with bitwise OR and counts sum. A group cannot reveal which member was busy. Only singletons support individual measurements. When the stream supplies full directions, **Tier groups** provides an optional local reduction.
+- Gray branches convey connectivity. A Clos group strip shows peak utilisation. Mixed geographic and force-layout groups have no single location, so their peaks stay in the link measurements panel. Select the row to highlight the members. Group wait is an independent maximum, masks combine with bitwise OR and counts sum. A group cannot reveal which member was busy. Only singletons support individual measurements. When the stream supplies full directions, **Tier groups** provides an optional local reduction.
 - **End state** gives the supplied image and Summary lengths and FNV-1a fingerprints, display digest and cut E. Fingerprints alone cannot establish byte equality.
 
-The scene uses a camera-relative perspective view, logarithmic depth, instanced procedural equipment, screen-space lines, path tubes, analytic light and bloom, and SDF lettering. The models are enlarged for legibility. Geographic sites retain their latitudes and longitudes. The globe uses a geographic sun direction independent of the camera. The terrain and hardware are schematic. Local IBM Plex Sans covers Latin and Latin Extended. SDF panels spell unsupported glyphs as Unicode code points. Search and site callouts retain the supplied names.
+The scene uses a camera-relative perspective view, logarithmic depth, instanced geometry-only glTF equipment, screen-space lines, path tubes, analytic light and bloom, and SDF lettering. The models are enlarged for legibility. Each LOD shares the same pivot and directional port anchors. Complementary coverage masks transition between fleet, nearby and inspection meshes. The cyan activity emission follows the highest individually measured outgoing utilisation at that device. Grouped ports contribute no inferred activity. Logical fan-out is shown on selection where multiple links share a socket. A leaf breakout serves up to eight GPUs from one server. The network supplies logical identities. Chassis geometry, adapter choices and rack fittings are schematic. Geographic sites retain their latitudes and longitudes. The globe uses a geographic sun direction independent of the camera. Long-haul arcs rise at most 14% of Earth’s radius above their attachment height. Behind the horizon the lines fade, and arcs with both endpoints hidden are culled. Local IBM Plex Sans covers Latin and Latin Extended. SDF panels spell unsupported glyphs as Unicode code points. Search and site callouts retain the supplied names.
 
 ## Checks and evidence
 
@@ -47,19 +74,21 @@ npm run check -- /tmp/days-check
 npm run generate -- /tmp/clos.bin --topology clos --slice --rounds 120
 node node_modules/playwright-core/cli.js install ffmpeg
 npm run record -- /tmp/days-flight
+npm run zoom -- /tmp/days-flight
+npm run real -- /tmp/days-flight /path/to/abilene-scalar.dvz /path/to/days-viz
 mkdir -p /tmp/days-bench
 npm run bench -- /tmp/days-bench
 ```
 
-The unit suite compares every golden against its JSON and exercises placement mutations, recovery, attempts, sources, timing and navigation. Chrome checks cover rendered measurements, invalidation, search, route following, camera bookmarks and the 512-site reference. The recorder captures both public tours over live WebSockets. Supply `clos` or `abilene` after the output directory for a single flight. Screenshots use 3456 × 2234 at DPR 2. Videos use 1920 × 1200 at 30 fps.
+The unit suite compares every golden against its JSON and exercises placement mutations, recovery, attempts, sources, timing and navigation. Chrome checks compare the actual browser layouts against an independent Node solve, check every position, cable vertex and hardware transform for finite numbers, and save a full-screen capture per class. **record** captures a live synthetic Clos flight. **real** uses the exact reviewed 721,656-byte Scalar recording, checks its SHA-256, captures file playback, starts the supplied recorder binary on a temporary loopback port, records the 11-site tour and compares the WebSocket bytes and END with the file. **zoom** holds the same optical socket at screen centre while reducing camera distance in four powers of ten. Screenshots use 3456 × 2234 at DPR 2. The two WebM recordings use 30 fps.
 
-The benchmark sends 6,000 rounds at 1 kHz for each workload in headless and foreground Chrome. Keep the foreground window focused. `FOREGROUND_ONLY=1` selects the on-screen trials. `WORKLOAD=globe2000` or `WORKLOAD=clos` selects one network. Each JSON includes the writer log, clock probes, browser receipts, draws, confirmed compositor presentations and asynchronous WebGL GPU timings. A refresh receives credit only for its latest fresh winner. Coalesced rounds, unconfirmed draws and END are separate. The viewer reports receipt-to-presentation on the browser clock. Writer intervals include the measured clock uncertainty. Executor completion, productive coverage, launch overhead and contention need a same-trial simulator log.
+The benchmark paces each synthetic workload at 1 kHz for 6,000 rounds in headless and foreground Chrome. With the Scalar file present the Abilene trial paces its 421 original rounds once through the same instrumented writer. Keep the foreground window focused. `FOREGROUND_ONLY=1` or `HEADLESS_ONLY=1` selects one mode. `WORKLOAD=clos,globe2000` selects a subset. Each JSON includes the writer log, clock probes, browser receipts, draws, confirmed compositor presentations and asynchronous WebGL GPU timings. A refresh receives credit only for its latest fresh winner. Coalesced rounds, unconfirmed draws and END are separate. The viewer reports receipt-to-presentation on the browser clock. Writer intervals include the measured clock uncertainty. Startup records navigation to connection and DICT to first presentation. The first second and remaining rounds are also reported separately. All budget checks use the full run. Executor completion, productive coverage, launch overhead and contention need a same-trial simulator log.
 
 ## Data credits
 
 The Earth uses public-domain [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) v4.1.0 coastlines and country boundaries from [world-atlas 2.0.2](https://github.com/topojson/world-atlas/tree/v2.0.2) at 1:110m and 1:10m. A worker triangulates the land, with detail fading in as the camera approaches.
 
-The February 2005 [Abilene network](https://github.com/mroughan/InternetTopologyZoo/blob/51118849b99534f01010d885d66321433a7eef9e/graphml/Abilene.graphml) comes from [S. Knight, H. X. Nguyen, N. Falkner, R. Bowden and M. Roughan, Internet Topology Zoo](https://doi.org/10.1109/JSAC.2011.111002), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Days OV converted GraphML to TOML. The viewer packs that topology and the seeded globe scenario into [a compact fixture](viewer/test/geo-ov.json.gz). [The importer](viewer/test/geo-import.py) checks names and coordinates against the OV site table and rebuilds the scale extension. It requires Python 3.11+ only for regeneration. Rates, propagation and topology come from OV. The displayed queue dynamics and traffic are synthetic.
+The February 2005 [Abilene network](https://github.com/mroughan/InternetTopologyZoo/blob/51118849b99534f01010d885d66321433a7eef9e/graphml/Abilene.graphml) comes from [S. Knight, H. X. Nguyen, N. Falkner, R. Bowden and M. Roughan, Internet Topology Zoo](https://doi.org/10.1109/JSAC.2011.111002), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Days OV converted GraphML to TOML. The viewer packs that topology and the seeded globe scenario into [a compact fixture](viewer/test/geo-ov.json.gz). [The importer](viewer/test/geo-import.py) checks names and coordinates against the OV site table and rebuilds the scale extension. It requires Python 3.11+ only for regeneration. Rates, propagation and topology come from OV. The generator retains a synthetic Abilene fixture for protocol tests. The Abilene shortcut uses the separate Scalar recording for all counters and routes. The 512-site globe and the 2,000-router scale extension use synthetic traffic and share the first 512 positions.
 
 ## Reader boundaries
 

@@ -64,7 +64,7 @@ test('Abilene guided flight visits all 11 switches and settles on one router', (
 test('site camera is above and south of a router and remains finite at either pole', () => {
   const p = sitePose([0, 0, 100])
   assert.deepEqual(p.target, new V(0, 0, 100.28))
-  assert.ok(p.eye.distanceTo(new V(0.43, -1.4, 101.13)) < 1e-8)
+  assert.ok(p.eye.distanceTo(new V(0.5, -2.18, 101.31)) < 1e-8)
   for (const y of [-100, 100]) assert.ok(sitePose([0, y, 0]).eye.length() > 101)
 })
 
@@ -175,4 +175,19 @@ test('a route crossing the poles and dateline stays above the surface without ab
     assert.ok(camera.eye.length() > 100)
     heading = v
   }
+})
+
+test('route camera crosses the actual access cable between two offset sockets', () => {
+  const d = sample('abilene')
+  const { camera, positions } = setup(d)
+  const index = d.routes[0].forward[0],
+    to = d.links[index].to
+  const p = new V(...positions[to]).setLength(100.3)
+  const a = p.clone().add(new V(-0.25, 0, 0)),
+    b = p.clone().add(new V(0.25, 0, 0))
+  const middle = p.clone().add(new V(0, 0.23, 0))
+  const tour = new Tour(camera, d, positions, [{ index, points: [a, middle, b].map(v => v.toArray()) }])
+  tour.follow([index])
+  tour.update(4 + 1.1)
+  assert.ok(camera.target.distanceTo(middle) < 1e-6)
 })

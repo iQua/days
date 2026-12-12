@@ -114,7 +114,7 @@ export function worldPlan(d, groups, job) {
     p.racks.forEach((rack, i) =>
       rack.forEach((hw, level) => {
         const x = (i % 2 === 0 ? -1 : 1) * (4.15 + 2.5 * (Math.floor(i / 2) % 2))
-        positions[hw] = place(p, x, 0.57 + level * 0.51, 5 + Math.floor(i / 4) * 4.5)
+        positions[hw] = place(p, x, 1.19 + level * 0.431, 5 + Math.floor(i / 4) * 4.5)
         units[hw] = p
       }),
     )
@@ -152,7 +152,7 @@ export function worldPlan(d, groups, job) {
       const line = bend(start, end, neutral ? 2 : 6, neutral ? 24 : 48)
       edge.points = down ? line.reverse() : line
       if (!neutral) edge.port = place(leaf, down ? -1.42 : 1.42, 6.22, 2.22)
-      if (edge.port) down ? edge.points.push(edge.port) : edge.points.unshift(edge.port)
+      // The dial is a hit target. Cabling runs behind the display.
       edge.pod = leaf
     } else {
       const gpu = d.hardware[a].kind ? b : a

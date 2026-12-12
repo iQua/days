@@ -28,6 +28,115 @@ test('join marks by renderer frame ID, require display feedback and keep the new
   assert.equal(result.get(4).present, 18.8)
 })
 
+test('calibrate the draw callback to the same renderer frame and the page clock', () => {
+  const base = { pid: 12, tid: 7, args: { id: 5 } }
+  const draw = {
+    name: 'FunctionCall',
+    args: { data: { functionName: 'draw', url: 'http://localhost/main.js' } },
+  }
+  const frames = presentations([
+    { ...base, name: 'AnimationFrame', ph: 'b', ts: 100000 },
+    { ...base, ...draw, ts: 101000 },
+    { ...base, ...draw, tid: 9, ts: 102000 },
+    { ...base, name: 'dviz-42', ts: 132000, args: { data: { startTime: 500 } } },
+    { ...base, name: 'AnimationFrame', ph: 'e', ts: 136000 },
+    { ...base, name: 'AnimationFrame::Presentation', ts: 157000 },
+    { name: 'Display::FrameDisplayed', ts: 157000 },
+  ])
+  assert.equal(frames.get(42).drawStart, 469)
+  assert.equal(frames.get(42).present, 525)
+})
+
+test('startup includes leading unshown rounds and worker refinement, and cold outliers still count', () => {
+  const published = [0, 8, 300, 999, 1000, 1200]
+  const rounds = published.map((pub, i) => ({
+    type: 'round',
+    seq: i + 1,
+    round: i,
+    attempt: 0,
+    pub: pub + 200,
+    rx: pub + 5,
+    decoded: pub + 6,
+    transport: [4, 6],
+    publishToPresent: [24, 26],
+  }))
+  function show(i, delay) {
+    const s = rounds[i]
+    const present = s.rx + delay
+    Object.assign(s, {
+      drawStart: s.decoded + 2,
+      submitStart: s.decoded + 5,
+      submitEnd: present - 11,
+      draw: present - 10,
+      present,
+      display: present * 1000,
+      gpuFrame: i,
+      settled: i >= 4,
+      publishToPresent: [delay + 4, delay + 6],
+    })
+  }
+  show(2, 161)
+  for (const i of [3, 4, 5]) show(i, 20)
+  rounds[4].drawStart = rounds[4].decoded - 0.06 // Chrome clock rounding at the boundary.
+  const data = [
+    { type: 'dict', attempt: 0, rx: 2, decoded: 4 },
+    ...rounds,
+    { type: 'end', attempt: 0, rx: 1300, decoded: 1301, draw: 1302, present: 1330 },
+  ]
+  const result = summarize(data, { frames: published.map((_, i) => ({ ms: i + 1 })) })
+  assert.equal(result.startup.dictDecodeMs, 2)
+  assert.equal(result.startup.first.seq, 3)
+  assert.equal(result.startup.first.dictRxToPresentMs, 464)
+  assert.deepEqual(result.startup.first.firstPubToPresentMs, [465, 467])
+  assert.equal(result.startup.firstSettled.seq, 5)
+  assert.equal(result.startup.firstSettled.dictRxToPresentMs, 1023)
+  assert.equal(result.startup.worst.seq, 3)
+  assert.equal(result.startup.worst.decodeMs, 1)
+  assert.equal(result.startup.worst.waitForDrawMs, 2)
+  assert.equal(result.startup.worst.prepareMs, 3)
+  assert.equal(result.startup.worst.submitMs, 144)
+  assert.equal(result.startup.worst.afterSubmitMs, 1)
+  assert.equal(result.startup.worst.drawToPresentMs, 10)
+  assert.equal(result.startup.worst.gpuMs, 3)
+  assert.equal(result.cold.decoded, 4)
+  assert.equal(result.cold.shown, 2)
+  assert.equal(result.cold.latencyMs.max, 161)
+  assert.equal(result.steady.decoded, 2)
+  assert.equal(result.steady.shown, 2)
+  assert.equal(result.steady.latencyMs.p95, 20)
+  assert.equal(result.steady.gpuMs.p50, 5)
+  assert.equal(result.steady.frameMs.p5, 200)
+  assert.equal(result.steady.drawStages.samples, 2)
+  assert.equal(result.steady.drawStages.waitForDrawMs.p50, 0)
+  assert.equal(result.steady.drawStages.prepareMs.p95, 5)
+  assert.equal(result.steady.drawStages.submitMs.p95, 3)
+  assert.equal(result.steady.drawStages.drawToPresentMs.p95, 10)
+  assert.equal(result.cold.drawStages.submitMs.p95, 144)
+  assert.equal(result.decoded, 6)
+  assert.equal(result.shown, 4)
+  assert.equal(result.latencyMs.p95, 161)
+  assert.equal(result.frameMs.p5, 1)
+  rounds[4].drawStart = rounds[4].decoded - 4
+  assert.throws(() => summarize(data), /frame clock/)
+})
+
+test('a blank first second stays visible even when only settled rounds were drawn', () => {
+  const data = [
+    { type: 'dict', rx: 1, decoded: 4 },
+    { type: 'round', pub: 0, rx: 2, decoded: 4 },
+    { type: 'round', pub: 1100, rx: 1102, decoded: 1103, draw: 1105, present: 1125, display: 1125000 },
+    { type: 'round', pub: 1110, rx: 1112, decoded: 1113, draw: 1115, present: 1135, display: 1135000 },
+    { type: 'end', rx: 1200, decoded: 1201, draw: 1203, present: 1220 },
+  ].map(r => ({ ...r, attempt: 0, transport: [1, 3], publishToPresent: [24, 26] }))
+  const result = summarize(data)
+  assert.equal(result.cold.decoded, 1)
+  assert.equal(result.cold.shown, 0)
+  assert.equal(result.cold.fps, null)
+  assert.equal(result.cold.latencyMs, null)
+  assert.equal(result.startup.firstSettled, null)
+  assert.deepEqual(result.startup.first.firstPubToPresentMs, [1124, 1126])
+})
+
 test('measure fresh round intervals and matched latencies, with END confirmed separately', () => {
   const data = [
     { type: 'round', attempt: 0, rx: 0, decoded: 1, draw: 2, present: 400, display: 400000 },

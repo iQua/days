@@ -34,14 +34,20 @@ test('tangent frames are orthonormal including the poles and date line', () => {
   }
 })
 
-test('port arcs start at the roof and rise in proportion to great-circle distance', async () => {
+test('port arcs rise in proportion to distance up to 14 percent of the globe radius', async () => {
   const { arc } = await import('../layout.js')
   const a = project(0, 0)
-  for (const degrees of [10, 40, 90]) {
-    const [line] = arc(a, project(0, degrees), false, { port: true, maxSteps: 24 })
+  for (const degrees of [10, 25, 40, 90, 179, 180]) {
+    const b = project(0, degrees)
+    const [line] = arc(a, b, false, { port: true, maxSteps: 24 })
     assert.ok(line.length <= 25)
     assert.equal(Math.hypot(...line[0]), 100.6)
+    assert.ok(new Vector3(...line.at(-1)).distanceTo(new Vector3(...b).setLength(100.6)) < 1e-10)
     const rise = Math.max(...line.map(p => Math.hypot(...p))) - 100.6
-    assert.ok(Math.abs(rise / ((degrees * Math.PI) / 180) - 22) < 0.1)
+    assert.ok(Math.abs(rise - Math.min(14, (22 * degrees * Math.PI) / 180)) < 0.04)
+    for (let i = 1; i < line.length; i++) {
+      const mid = new Vector3(...line[i]).lerp(new Vector3(...line[i - 1]), 0.5)
+      assert.ok(mid.length() > 100)
+    }
   }
 })

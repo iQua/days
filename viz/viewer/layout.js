@@ -27,7 +27,9 @@ export function arc(a, b, map = false, { port = false, maxSteps = Infinity } = {
   }
   const steps = Math.min(maxSteps, Math.max(12, Math.ceil(angle * 90)))
   const radius = port ? 100.6 : 100
-  const height = port ? 22 * angle : 2 + 22 * Math.sin(angle / 2)
+  // Keep regional rise proportional to route length. Long-haul links stay
+  // in the same 14%-of-radius shell as the rest of the network.
+  const height = Math.min(14, port ? 22 * angle : 2 + 22 * Math.sin(angle / 2))
   const strips = []
   let path = [port ? u.map(x => x * radius) : a]
   for (let i = 1; i <= steps; i++) {
@@ -169,7 +171,10 @@ function dragonfly(graph, routers, degree) {
     const clusters = []
     for (const i of routers) {
       if (group[i] != null) continue
-      const members = [i, ...graph[i].filter(j => graph[i].filter(k => graph[j].includes(k)).length === a - 2)]
+      const members = [
+        i,
+        ...graph[i].filter(j => graph[i].filter(k => graph[j].includes(k)).length === a - 2),
+      ]
       if (members.length !== a || members.some(j => group[j] != null)) break
       for (const j of members) group[j] = clusters.length
       clusters.push(members)

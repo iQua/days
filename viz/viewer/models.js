@@ -1,0 +1,193 @@
+import * as T from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
+import { activity, detailLevels } from './hardware.js'
+
+// Opaque, complementary screen-door fades avoid transparent back faces and
+// sorting artifacts. instanceColor carries two coverage bounds and load.
+// The shared materials keep the original Blender PBR factors.
+function instrument(shader) {
+  shader.vertexShader = shader.vertexShader.replace(
+    '#include <color_vertex>',
+    'vColor=vec4(instanceColor,1.);',
+  )
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <color_fragment>',
+      `
+    if(vColor.x>0.||vColor.y<1.){
+      float h=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      if(h<vColor.x||h>=vColor.y) discard;
+    }
+    totalEmissiveRadiance *= vColor.z * 2.;
+  `,
+    )
+    .replace(
+      '#include <opaque_fragment>',
+      `
+    vec3 R=reflect(normalize(-vViewPosition),normal);
+    float key=pow(max(0.,dot(R,normalize(vec3(-.65,.7,.45)))),6.);
+    float strip=pow(max(0.,1.-abs(R.y-.18)),11.);
+    outgoingLight+=material.specularColor*(vec3(.24,.52,.92)*strip+vec3(.64,.91,1.)*key);
+    outgoingLight+=diffuseColor.rgb*(.22+.76*max(normal.z,0.));
+    #include <opaque_fragment>
+  `,
+    )
+}
+
+export async function library() {
+  const res = await fetch('/models/manifest.json')
+  if (!res.ok)
+    throw Error('Missing Blender models. Set DAYS_VIZ_ASSETS to viz/assets/out and restart the server.')
+  const { models, version, activityMaterial } = await res.json()
+  if (version !== 1) throw Error('Unsupported hardware manifest')
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  // No per-node requests or glTF clones. Keep the decoded primitives alive
+  // across dictionary swaps, retry invalidations and worker refinements.
+  await Promise.all(
+    Object.values(models).flatMap(model =>
+      model.lods.map(async lod => {
+        const { scene } = await loader.loadAsync('/models/' + lod.file)
+        lod.parts = []
+        scene.traverse(obj => {
+          if (!obj.isMesh) return
+          const { geometry, material } = obj
+          if (material.name !== activityMaterial) material.emissive.set(0)
+          material.onBeforeCompile = instrument
+          lod.parts.push({ geometry, material })
+        })
+      }),
+    ),
+  )
+  return models
+}
+
+function batch(group, parts, capacity) {
+  const state = new T.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
+  const meshes = parts.map(({ geometry, material }) => {
+    const mesh = new T.InstancedMesh(geometry, material, capacity)
+    mesh.instanceColor = state
+    mesh.frustumCulled = false
+    mesh.userData.shared = true
+    group.add(mesh)
+    return mesh
+  })
+  // Each primitive in the LOD sees the same compacted instances.
+  const transform = meshes[0].instanceMatrix
+  for (const mesh of meshes) mesh.instanceMatrix = transform
+  return { meshes, state, transform, count: 0 }
+}
+
+export function mount(group, models, fleet) {
+  const batches = new Map()
+  const counts = new Map()
+  for (const f of fleet) counts.set(f.id, (counts.get(f.id) || 0) + 1)
+  for (const [id, n] of counts) {
+    batches.set(
+      id,
+      models[id].lods.map(lod => batch(group, lod.parts, n)),
+    )
+  }
+  const clip = new T.Frustum(),
+    projection = new T.Matrix4(),
+    sphere = new T.Sphere()
+  for (const f of fleet) {
+    const { min, max } = models[f.id].lods[0].bounds
+    const size = new T.Vector3(...max).sub(new T.Vector3(...min))
+    size.multiply(new T.Vector3().setFromMatrixScale(f.matrix))
+    f.diameter = Math.max(size.x, size.y, size.z)
+    f.radius = 0.53 * size.length()
+    f.levels = batches.get(f.id)
+  }
+  const levels = [...batches.values()].flat()
+  return (camera, eye, height, rows, span) => {
+    clip.setFromProjectionMatrix(
+      projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+    )
+    const focal = 0.5 * height * camera.projectionMatrix.elements[5]
+    for (const b of levels) b.count = 0
+    for (const f of fleet) {
+      sphere.center.subVectors(f.point, eye)
+      sphere.radius = f.radius
+      if (!clip.intersectsSphere(sphere)) continue
+      const pixels = (f.diameter * focal) / Math.max(0.0001, sphere.center.length())
+      const load = activity(f, rows, span)
+      for (const { level, low, high } of detailLevels(pixels)) {
+        const b = f.levels[level]
+        f.matrix.toArray(b.transform.array, b.count * 16)
+        b.state.setXYZ(b.count++, low, high, load)
+      }
+    }
+    for (const b of levels) {
+      for (const mesh of b.meshes) {
+        mesh.visible = b.count > 0
+        mesh.count = b.count
+      }
+      if (b.count) b.transform.needsUpdate = b.state.needsUpdate = true
+    }
+  }
+}
+
+// Link the shared PBR programs before opening a stream. compileAsync does
+// not submit the model geometry, render a sample or consume a network frame.
+export async function prepare(renderer, camera, world, models) {
+  const group = new T.Group()
+  for (const model of Object.values(models)) for (const { parts } of model.lods) batch(group, parts, 1)
+  await renderer.compileAsync(group, camera, world)
+  for (const mesh of group.children) mesh.dispose()
+}
+
+// Standalone routers need a legible silhouette when the case is only a
+// handful of pixels wide. Each reticle follows a physical chassis centre.
+// The line recedes as the real sockets and lamps come into view.
+export function locators(layer, plan, d) {
+  const dense = d.n_hw > 400
+  const size = dense ? 2.5 : plan.kind === 'torus' ? 5.5 : 8
+  const geo = new T.PlaneGeometry(2, 2)
+  const mesh = new T.InstancedMesh(
+    geo,
+    new T.ShaderMaterial({
+      uniforms: { radius: { value: size }, fade: { value: dense ? 45 : 108 } },
+      vertexShader: `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      uniform float radius,fade;
+      varying vec2 xy;
+      varying vec4 ink;
+      void main(){
+        vec4 p=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
+        float t=smoothstep(fade*.65,fade,-p.z);
+        p.xyz*=max(.001,1.-5./max(.001,-p.z));
+        p.xy+=position.xy*radius*(-p.z)/1120.;
+        xy=position.xy;
+        ink=vec4(instanceColor,t);
+        gl_Position=projectionMatrix*p;
+        #include <logdepthbuf_vertex>
+      }`,
+      fragmentShader: `
+      #include <logdepthbuf_pars_fragment>
+      varying vec2 xy;
+      varying vec4 ink;
+      void main(){
+        #include <logdepthbuf_fragment>
+        float d=length(xy);
+        float band=1.-smoothstep(.04,.04+fwidth(d),abs(d-.56));
+        float core=1.-smoothstep(.12,.26,d);
+        vec3 rgb=mix(vec3(.012,.049,.11),ink.rgb,band+core);
+        float alpha=1.-smoothstep(.54,.9,d);
+        gl_FragColor=vec4(rgb,ink.a*alpha);
+      }`,
+      transparent: true,
+      depthWrite: false,
+    }),
+    d.n_hw,
+  )
+  const matrix = new T.Matrix4(),
+    color = new T.Color()
+  plan.positions.forEach((p, i) => {
+    mesh.setMatrixAt(i, matrix.makeTranslation(...p))
+    mesh.setColorAt(i, color.set(d.hardware[i].kind ? 0x88faff : 0xffbd62))
+  })
+  mesh.renderOrder = 4
+  layer.add(mesh)
+}

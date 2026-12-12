@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
-import { serve } from '../server.js'
+import { serve, recording } from '../server.js'
+import { Decoder } from '../decoder.js'
 import { generate } from './generate.js'
 import { installGpu } from './gpu.js'
 import { budget, clockBounds, correlate, panel, presentations, summarize } from './timing.js'
@@ -43,6 +44,19 @@ async function calibrate(page) {
 
 function instrument() {
   window.samples = []
+  let submitStart, submitEnd
+  // Wrap the existing timer hooks only in the benchmark page. Submission
+  // measures the main thread inside renderer.render(), distinct from GPU time.
+  const begin = window.onVizGpuBegin
+  const end = window.onVizGpuEnd
+  window.onVizGpuBegin = gl => {
+    begin(gl)
+    submitStart = performance.now()
+  }
+  window.onVizGpuEnd = () => {
+    submitEnd = performance.now()
+    end()
+  }
   window.onVizRecord = ({ type, seq, round, run_id, attempt }, rx, decoded) => {
     samples[seq] = {
       type,
@@ -58,12 +72,16 @@ function instrument() {
     const sample = samples[seq]
     if (sample.draw != null) return
     sample.draw = draw
+    sample.submitStart = submitStart
+    sample.submitEnd = submitEnd
+    const diagram = document.getElementById('diagram')
+    sample.settled = diagram.dataset.settled === 'true'
     window.tagGpu(sample)
     sample.foreground =
       document.visibilityState === 'visible' &&
       document.hasFocus() &&
       !!document.fullscreenElement &&
-      document.getElementById('diagram').dataset.effects === 'true' &&
+      diagram.dataset.effects === 'true' &&
       document.getElementById('flow').getAttribute('aria-pressed') === 'true'
     if (!sample.foreground)
       sample.inactive = [document.visibilityState, document.hasFocus(), !!document.fullscreenElement]
@@ -100,6 +118,7 @@ function dimensions() {
     screen: [screen.width, screen.height],
     fullscreen: !!document.fullscreenElement,
     layout: document.getElementById('diagram').dataset.layout,
+    settled: document.getElementById('diagram').dataset.settled === 'true',
     flow: document.getElementById('flow').getAttribute('aria-pressed') === 'true',
     effects: document.getElementById('diagram').dataset.effects === 'true',
     canvas: [canvas.width, canvas.height],
@@ -110,7 +129,23 @@ function dimensions() {
 async function measure(headless, topology, directory) {
   const mode = headless ? 'headless' : 'foreground'
   const workload = { topology, slice: topology === 'clos', rounds: 6000, provisional: true }
-  const records = generate(workload)
+  let records
+  if (topology === 'abilene') {
+    // Pace the original bytes without expanding, repeating or rebadging
+    // a committed Scalar recording as a 6,000-round live attempt.
+    const bytes = await readFile(recording)
+    records = []
+    let offset = 0
+    const decoder = new Decoder(r => {
+      records.push(bytes.subarray(offset, offset + r.length))
+      offset += r.length
+      if (r.type === 'end') workload.rounds = Number(r.rounds)
+    })
+    decoder.push(bytes)
+    decoder.finish()
+    assert.equal(offset, bytes.length)
+    workload.provisional = false
+  } else records = generate(workload)
   const browser = await chromium.launch({ channel: 'chrome', headless })
   const server = await serve()
   const sockets = new WebSocketServer({ server })
@@ -118,23 +153,29 @@ async function measure(headless, topology, directory) {
     const page = await browser.newPage(
       headless ? { viewport: panel, screen: panel, deviceScaleFactor: 2 } : { viewport: null },
     )
-    await page.addInitScript(instrument)
-    await page.addInitScript(installGpu)
+    // One script guarantees the GPU timer hooks exist before wrapping them.
+    await page.addInitScript({ content: `(${installGpu})(); (${instrument})();` })
     const client = await page.context().newCDPSession(page)
     const events = []
     client.on('Tracing.dataCollected', ({ value }) => {
       for (const e of value) {
         if (
           ['AnimationFrame', 'AnimationFrame::Presentation', 'Display::FrameDisplayed'].includes(e.name) ||
+          (e.name === 'FunctionCall' && e.args.data?.functionName === 'draw') ||
           e.name.startsWith('dviz-')
         )
           events.push(e)
       }
     })
     const host = '127.0.0.1:' + server.address().port
-    const connected = once(sockets, 'connection', { signal: AbortSignal.timeout(15000) })
+    // Keep model loading and shader preparation before WebSocket connect
+    // visible, separate from the fullscreen and calibration delays below.
+    const start = performance.now()
+    const connected = once(sockets, 'connection', { signal: AbortSignal.timeout(15000) }).then(
+      ([socket]) => ({ socket, navigateToConnectionMs: performance.now() - start }),
+    )
     await page.goto('http://' + host + '/?source=ws://' + host)
-    const [socket] = await connected
+    const { socket, navigateToConnectionMs } = await connected
     await enterFullscreen(page, client, headless)
     const before = await calibrate(page)
     await client.send('Tracing.start', {
@@ -174,6 +215,7 @@ async function measure(headless, topology, directory) {
       chrome: browser.version(),
       viewport,
       workload,
+      navigateToConnectionMs,
       hz,
       clock,
       ...summarize(samples, gpu),
@@ -195,7 +237,25 @@ async function measure(headless, topology, directory) {
   }
 }
 
-const workloads = process.env.WORKLOAD ? [process.env.WORKLOAD] : ['clos', 'globe2000']
-for (const headless of process.env.FOREGROUND_ONLY ? [false] : [true, false]) {
+const matrix = [
+  'clos',
+  'fat-tree',
+  'torus',
+  'dragonfly',
+  'wan',
+  'xyz',
+  'overlay',
+  'abilene',
+  'globe',
+  'globe2000',
+]
+const workloads = process.env.WORKLOAD
+  ? process.env.WORKLOAD.split(',').map(s => s.trim())
+  : matrix.filter(name => name !== 'abilene' || recording)
+for (const topology of workloads) assert(matrix.includes(topology), 'Unknown workload ' + topology)
+const { FOREGROUND_ONLY, HEADLESS_ONLY } = process.env
+assert(!(FOREGROUND_ONLY && HEADLESS_ONLY), 'Select only one browser mode')
+if (process.argv[2]) await mkdir(process.argv[2], { recursive: true })
+for (const headless of FOREGROUND_ONLY ? [false] : HEADLESS_ONLY ? [true] : [true, false]) {
   for (const topology of workloads) await measure(headless, topology, process.argv[2])
 }

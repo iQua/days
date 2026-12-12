@@ -8,7 +8,9 @@ import { layout } from './layout.js'
 import { worldPlan, place } from './world.js'
 import { earth } from './earth.js'
 import { atmosphere } from './atmosphere.js'
-import { installAssets } from './assets.js'
+import { installPlatforms } from './assets.js'
+import { library, mount, prepare, locators } from './models.js'
+import { equipment } from './hardware.js'
 import { network } from './geometry.js'
 import { focusFor, pointAt } from './fabric.js'
 import { localFonts } from './fonts.js'
@@ -49,7 +51,10 @@ function label(parent, position, value, size, yaw = 0, color = 0xe3ffff) {
 function signage(layer, plan, d, nameOf) {
   const moving = []
   const near = []
-  for (const [i, p] of plan.pods.entries()) {
+  // Delay text shaping and atlas work until a pod can be read. The
+  // threshold precedes the fade so glyphs are ready on approach.
+  const stations = plan.pods.map(p => vector(plan.positions[p.index]))
+  function markPod(p, i) {
     const id = String(i + 1).padStart(2, '0')
     label(layer, place(p, 0, -0.79, 20.86), 'P O D    ' + id, 1.04, p.angle)
     label(layer, place(p, 0, 6.32, 2.14), 'L E A F    /    ' + d.hardware[p.index].id, 0.195, p.angle)
@@ -76,23 +81,33 @@ function signage(layer, plan, d, nameOf) {
       )
     }
   }
-  for (const [i, p] of plan.spines.entries()) {
-    label(layer, place(p, 0, 21.12, 3.13), 'S   ' + String(i + 1).padStart(2, '0'), 1.27, p.angle)
-  }
-  if (!plan.pods.length && !plan.sites && d.n_hw <= 48) {
+  const cores = plan.spines.map(p => vector(plan.positions[p.index]))
+  if (!plan.pods.length && !plan.sites && d.n_hw <= 24) {
     const names = new Set()
     plan.positions.forEach((point, i) => {
       if (names.has(nameOf(i))) return
       names.add(nameOf(i))
-      const t = label(layer, [...point], nameOf(i), 1.1)
+      const t = label(layer, [...point], nameOf(i), 1.17)
+      t.material.fog = false
       if (plan.kind === 'globe') t.position.multiplyScalar(1.05)
-      t.position.y += 2.6
+      t.position.y += 5.1
       t.outlineWidth = '12%'
       t.outlineColor = 0x021424
       moving.push(t)
     })
   }
   return (camera, eye) => {
+    stations.forEach((point, i) => {
+      if (!point || point.distanceTo(eye) > 77) return
+      markPod(plan.pods[i], i)
+      stations[i] = null
+    })
+    cores.forEach((point, i) => {
+      if (!point || point.distanceTo(eye) > 70) return
+      const p = plan.spines[i]
+      label(layer, place(p, 0, 19.15, 3.19), 'S   ' + String(i + 1).padStart(2, '0'), 0.56, p.angle)
+      cores[i] = null
+    })
     for (const t of moving) {
       const distance = t.position.distanceTo(eye)
       t.quaternion.copy(camera.quaternion)
@@ -111,6 +126,10 @@ function signage(layer, plan, d, nameOf) {
 
 function dispose(group) {
   group.traverse(m => {
+    if (m.userData.shared) {
+      m.dispose()
+      return
+    }
     m.geometry?.dispose()
     for (const mat of [m.material].flat()) mat?.dispose()
     if (m instanceof Text || m.isInstancedMesh) m.dispose()
@@ -118,7 +137,8 @@ function dispose(group) {
   group.clear()
 }
 
-export function createScene(root, { tick, choose, nameOf }) {
+export async function createScene(root, { tick, choose, nameOf }) {
+  const models = await library()
   const renderer = new T.WebGLRenderer({
     powerPreference: 'high-performance',
     antialias: true,
@@ -127,10 +147,10 @@ export function createScene(root, { tick, choose, nameOf }) {
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.14
   const canvas = renderer.domElement
-  root.append(canvas)
+
   const world = new T.Scene(),
     camera = new T.PerspectiveCamera(44, 1, 0.00001, 1e11)
-  let tour, lastStep, sites, planet, region, portItem, tags
+  let tour, lastStep, sites, planet, region, portItem, tags, hardware, settled
   function stopTour() {
     tour?.stop()
     $('travel').hidden = true
@@ -143,7 +163,7 @@ export function createScene(root, { tick, choose, nameOf }) {
   const layer = new T.Group()
   world.add(layer)
   const uniforms = { viewport: { value: new T.Vector2() }, animate: { value: 1 } }
-  let width, height, dict, groups, plan, job, graphic, signs
+  let width, height, dict, groups, plan, job, graphic, signs, updated
   let rows,
     span,
     active,
@@ -165,16 +185,22 @@ export function createScene(root, { tick, choose, nameOf }) {
     uniforms.viewport.value.set(width, height)
     tick()
   }
+  await prepare(renderer, camera, world, models)
+  root.append(canvas)
   window.addEventListener('resize', resize)
   resize()
 
   function install() {
     dispose(layer)
     plan = worldPlan(dict, groups, job)
+    const fleet = equipment(plan, dict, models)
+    hardware = mount(layer, models, fleet)
+    window.onVizLayout?.(plan)
     if (plan.sites) {
       sites = installSites(layer, dict, plan, label)
       tags = callouts($('sites'), plan.sites, dict, choose)
-    } else installAssets(layer, plan, dict)
+    } else if (plan.pods.length) installPlatforms(layer, plan)
+    else locators(layer, plan, dict)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
     if (active) graphic.highlight(active)
@@ -202,10 +228,11 @@ export function createScene(root, { tick, choose, nameOf }) {
     $('sites').replaceChildren()
     portItem = sites = planet = region = tour = tags = null
     job?.stop?.()
+    updated = settled = false
     ready = false
-    root.dataset.ready = 'false'
+    root.dataset.settled = root.dataset.ready = 'false'
     root.dataset.effects = 'true'
-    focus = active = hover = pointer = rows = plan = graphic = signs = null
+    hardware = focus = active = hover = pointer = rows = plan = graphic = signs = null
     $('tooltip').hidden = true
     dict = d
     groups = projection
@@ -214,7 +241,15 @@ export function createScene(root, { tick, choose, nameOf }) {
       root.dataset.layout = ''
       return
     }
-    job = layout(d, { onUpdate: () => install() })
+    job = layout(d, {
+      onUpdate: (_, final) => {
+        // Coalesce intermediate worker updates to at most one build per paint.
+        updated = true
+        settled = final
+      },
+    })
+    updated = false
+    settled = !job.stop
     root.dataset.layout = job.kind
     install()
     const scale = Math.max(1, 1.47 / camera.aspect)
@@ -232,9 +267,19 @@ export function createScene(root, { tick, choose, nameOf }) {
       flight.home(axis.clone().multiplyScalar(314 * scale), new V())
       if (plan.sites.length) {
         region = { point: axis.clone().multiplyScalar(96), direction: axis.clone(), distance: 76 * scale }
-        tour = new Tour(flight, dict, plan.positions)
+        tour = new Tour(flight, dict, plan.positions, plan.edges)
       }
-    } else flight.home(new V(85, 103, 275).multiplyScalar(scale), new V())
+    } else {
+      const aim =
+        plan.kind === 'tiered'
+          ? new V(52, 74, 230)
+          : plan.kind === 'torus'
+            ? new V(78, 74, 287)
+            : plan.kind === 'dragonfly'
+              ? new V(44, 75, 313)
+              : new V(98, 109, 307)
+      flight.home(aim.multiplyScalar(scale), new V())
+    }
   }
   function hitFor(item) {
     if (!plan || !item) return
@@ -243,6 +288,7 @@ export function createScene(root, { tick, choose, nameOf }) {
       const p = vector(plan.positions[index])
       if (plan.sites) {
         const { eye, target } = sitePose(plan.positions[index])
+        if (plan.owners[index].index !== index) target.copy(plan.devices[index].point)
         const offset = eye.sub(target)
         return { item, point: target, distance: offset.length(), direction: offset.normalize() }
       }
@@ -259,7 +305,11 @@ export function createScene(root, { tick, choose, nameOf }) {
       const edge = plan.edges.find(e =>
         type === 'link' ? e.index === index : e.row === index && (!e.neutral || e.peak),
       )
-      if (!edge) return
+      if (!edge) {
+        // Mixed peaks have no physical centre. Keep the view, isolate the
+        // contributing directions, and show the row's exact values on HUD.
+        return
+      }
       if (item.bay && edge.bay) {
         const pose = sitePose(plan.positions[edge.source])
         return {
@@ -327,7 +377,28 @@ export function createScene(root, { tick, choose, nameOf }) {
         test(a.fromArray(place(edge.pod, 1.42, 4.6, 2.18)), 1.18, 'link', edge.index, edge.row)
     if (hit && nearest < 40) return hitFor(hit)
     if (plan.sites) {
-      for (const site of plan.sites) test(site.point, 0.8, 'node', site.index)
+      const localRay = new T.Ray(),
+        box = new T.Box3(),
+        inverse = new T.Matrix4()
+      for (const site of plan.sites) {
+        if (r.origin.distanceToSquared(site.point) > 100) {
+          test(site.point, 0.8, 'node', site.index)
+          continue
+        }
+        for (const hw of site.members) {
+          const f = plan.devices[hw],
+            { min, max } = models[f.id].lods[0].bounds
+          box.min.fromArray(min)
+          box.max.fromArray(max)
+          localRay.copy(r).applyMatrix4(inverse.copy(f.matrix).invert())
+          if (!localRay.intersectBox(box, point)) continue
+          const distance = point.applyMatrix4(f.matrix).distanceTo(r.origin)
+          if (distance < nearest) {
+            nearest = distance
+            hit = { type: 'node', index: hw }
+          }
+        }
+      }
     } else
       for (let i = 0; i < plan.positions.length; i++)
         test(
@@ -338,6 +409,7 @@ export function createScene(root, { tick, choose, nameOf }) {
         )
     if (hit) return hitFor(hit)
     for (const edge of plan.edges) {
+      if (edge.visible === false) continue
       const { points } = edge
       a.fromArray(points[0])
       if (edge.gpu && a.distanceTo(r.origin) > 65) continue
@@ -346,7 +418,7 @@ export function createScene(root, { tick, choose, nameOf }) {
         const dist = r.distanceSqToSegment(a, b, null, point)
         const range = point.distanceTo(r.origin)
         if (range < nearest && dist < (pixel * range * 4) ** 2) {
-          if (plan.kind !== 'globe' || r.origin.dot(point) >= 9960) {
+          if (plan.kind !== 'globe' || r.origin.dot(point) >= 100 * point.length()) {
             nearest = range
             hit = edge.peak
               ? { type: 'row', index: edge.row }
@@ -390,6 +462,10 @@ export function createScene(root, { tick, choose, nameOf }) {
     if ($('tooltip').textContent !== title) $('tooltip').textContent = title
   }
   function render(now) {
+    if (updated) {
+      updated = false
+      install()
+    }
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
     last = now
     if (tour?.running) {
@@ -424,6 +500,7 @@ export function createScene(root, { tick, choose, nameOf }) {
     const globe = plan?.kind === 'globe'
     sky(flight.eye, globe)
     planet?.update(flight.eye, camera)
+    hardware?.(camera, flight.eye, height, rows, span)
     sites?.(flight.eye, rows, span)
     tags?.(flight.eye, camera, focus)
     signs?.(camera, flight.eye)
@@ -445,6 +522,7 @@ export function createScene(root, { tick, choose, nameOf }) {
     window.onVizGpuBegin?.(renderer.getContext())
     renderer.render(world, camera)
     window.onVizGpuEnd?.()
+    if (settled && ready && root.dataset.settled !== 'true') root.dataset.settled = 'true'
     if (ready && root.dataset.ready !== 'true') root.dataset.ready = 'true'
     tick()
     return ready
@@ -494,6 +572,9 @@ export function createScene(root, { tick, choose, nameOf }) {
         stopTour()
         flight.flyTo(region.point, region.distance, 1.85, region.direction)
       }
+    },
+    device(i) {
+      return plan?.devices[i]
     },
     get sites() {
       return plan?.sites

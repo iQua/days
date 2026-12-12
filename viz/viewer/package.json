@@ -8,7 +8,9 @@
     "check": "node test/check.js",
     "generate": "node test/generate.js",
     "bench": "node test/bench.js",
-    "record": "node test/record.js"
+    "record": "node test/record.js",
+    "zoom": "node test/zoom.js",
+    "real": "node test/real.js"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "5.3.1",

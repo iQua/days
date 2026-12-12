@@ -3,6 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
+import { gallery } from './gallery.js'
 import { serve } from '../server.js'
 import { generate, encodePlacement } from './generate.js'
 
@@ -321,6 +322,8 @@ try {
   assert.deepEqual(external, [])
   assert.deepEqual(errors, [])
   console.log('Globe tour, takeover, route hops, search, reload and 512-site fixture passed')
+  await page.close()
+  await gallery(browser, base, ws, out)
 } finally {
   await browser.close()
   for (const client of ws.clients) client.terminate()

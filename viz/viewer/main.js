@@ -31,9 +31,7 @@ function layout(d) {
     detail.value = d?.mode ? 'wire' : d?.n_links > 1200 ? 'groups' : 'links'
     dict = d
     $('node').length = $('route').length = 1
-    d?.hardware.forEach((h, i) =>
-      $('node').add(new Option(nameOf(i) + ' · ' + (h.kind ? 'Switch ' : 'Host ') + h.id, i)),
-    )
+
     for (const [i, r] of (d?.routes || []).entries()) {
       if (r.forward.length) $('route').add(new Option('Flow ' + r.flow + ' →', 'route:' + i))
       if (r.reverse.length) $('route').add(new Option('Flow ' + r.flow + ' ←', 'reverse:' + i))
@@ -75,10 +73,22 @@ function layout(d) {
   $('search').hidden = !sites?.length
   $('siteList').replaceChildren()
   for (const s of sites || []) $('siteList').append(new Option(nameOf(s.index), nameOf(s.index)))
+  if (d && !$('tools').hidden) fillHardware()
   $('dive').hidden = !scene.port() && !sites?.length
   $('diveLabel').textContent = sites ? 'Dive to site' : 'Dive to port'
   $('tour').hidden = !scene.tour
   $('sourceName').textContent = d ? backends[d.backend] + '  /  Attempt ' + d.attempt : ''
+}
+
+// Building thousands of hidden options would block the first live frame.
+function fillHardware() {
+  if (!dict || $('node').length > 1) return
+  const list = document.createDocumentFragment()
+  dict.hardware.forEach((h, i) =>
+    list.append(new Option(nameOf(i) + ' · ' + (h.kind ? 'Switch ' : 'Host ') + h.id, i)),
+  )
+  $('node').append(list)
+  if (focus?.type === 'node') $('node').value = focus.index
 }
 
 function selectPage(start) {
@@ -321,7 +331,13 @@ function draw(now) {
           : 'Geographic network'
         : scene.port()
           ? 'Clos fabric'
-          : 'Network'
+          : {
+              torus: 'Torus',
+              dragonfly: 'Dragonfly',
+              force: 'Force-directed',
+              xyz: 'XYZ placement',
+              tiered: 'Tiered network',
+            }[$('diagram').dataset.layout] || 'Network'
   text($('context'), where)
   if (detail)
     text(
@@ -387,7 +403,10 @@ function load(source, provisional, initial = 0) {
     error(reason) {
       failed = true
       playing = false
-      $('error').textContent = reason.message
+      $('error').textContent =
+        source === '/recordings/abilene.dvz' && reason.message.includes('404')
+          ? 'Abilene recording unavailable. Open a .dvz file or set DAYS_VIZ_ABILENE.'
+          : reason.message
       $('error').hidden = false
       redraw()
     },
@@ -432,9 +451,13 @@ $('home').onclick = () => {
   redraw()
 }
 function example(name, initial = 0) {
+  if (name === 'live') name = 'clos'
   $('example').value = name
-  if (name === 'live') load('ws://' + location.host + '/live', true)
-  else if (['abilene', 'globe', 'globe2000'].includes(name))
+  if (name === 'abilene') load('/recordings/abilene.dvz', false, 62)
+  else if (name === 'recorder') load('ws://127.0.0.1:8080', true)
+  else if (
+    ['clos', 'fat-tree', 'torus', 'dragonfly', 'overlay', 'xyz', 'wan', 'globe', 'globe2000'].includes(name)
+  )
     load('ws://' + location.host + '/live/' + name, true)
   else load('/golden/' + name + '.bin', false, initial)
 }
@@ -482,7 +505,8 @@ function choose(item, fly = false) {
               ' → ' +
               nameOf(dict.links[i].to)
             : $('route').selectedOptions[0].textContent
-    $('selection').textContent = label
+    const fanout = type === 'node' && scene.device(i)?.fanout
+    $('selection').textContent = label + (fanout > 1 ? '  ·  Up to ' + fanout + '× fan-out' : '')
     if (fly) scene.go(item)
   }
   redraw()
@@ -502,6 +526,7 @@ $('tableToggle').onclick = () => {
 $('closeTable').onclick = () => $('tableToggle').click()
 $('menu').onclick = () => {
   $('tools').hidden = !$('tools').hidden
+  if (!$('tools').hidden) fillHardware()
   $('menu').ariaExpanded = String(!$('tools').hidden)
   redraw()
 }
@@ -641,7 +666,7 @@ window.onkeydown = event => {
   if (event.code === 'ArrowRight') $('next').click()
 }
 try {
-  scene = createScene($('diagram'), { tick, choose, nameOf })
+  scene = await createScene($('diagram'), { tick, choose, nameOf })
   const params = new URLSearchParams(location.search)
   if (params.has('source')) {
     $('example').value = 'custom'

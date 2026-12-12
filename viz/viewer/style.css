@@ -153,9 +153,9 @@ header {
 }
 #sourceName {
   flex-basis: 100%;
-  color: var(--ice);
-  margin-top: -5px;
-  font-size: 11px;
+  color: #bfecff;
+  margin-top: -4px;
+  font-size: 12px;
 }
 .compass {
   top: 25px;

@@ -19,7 +19,7 @@ function view(site, height, south, east, pan = 0) {
 }
 
 export function sitePose(xyz) {
-  return view(vector(xyz), 0.85, 1.4, 0.43)
+  return view(vector(xyz), 1.03, 2.18, 0.5)
 }
 
 // Choose the router when the site includes both a host and a switch.
@@ -66,9 +66,22 @@ function path(a, b, port = false) {
   }
 }
 
-function crossing(a, b, follow, fromRouter) {
+function crossing(a, b, follow, fromRouter, cable) {
   const local = follow && a.distanceToSquared(b) < 1e-12
   const sample = local ? () => a.clone() : path(a, b, follow)
+  const points = cable?.map(vector)
+  let total = 0
+  const distances = points?.map((p, i) => (total += i ? p.distanceTo(points[i - 1]) : 0))
+  function track(t) {
+    // Follow the rendered polyline by distance, including both socket
+    // leads. Ease into the site centre at a handoff between two ports.
+    const at = t * total
+    let i = 1
+    while (i < points.length - 1 && distances[i] < at) i++
+    const f = (at - distances[i - 1]) / (distances[i] - distances[i - 1] || 1)
+    const aim = new V().lerpVectors(points[i - 1], points[i], f)
+    return aim.setLength(aim.length() - 0.28)
+  }
   const [start, end] = accessRadii(fromRouter)
   const yaw = wrap(bearing(b) - bearing(a))
   const rise = Math.min(47, a.distanceTo(b) * 0.24)
@@ -80,7 +93,8 @@ function crossing(a, b, follow, fromRouter) {
       // each junction while tracking the directed fibre between sites.
       const radius = local ? MathUtils.lerp(start, end, t) : p.length()
       const blend = ease(10 * Math.min(t, 1 - t))
-      p.setLength(100 + (radius - 100.28) * blend)
+      if (points) p.setLength(100).lerp(track(t), blend)
+      else p.setLength(100 + (radius - 100.28) * blend)
     }
     // Longitude becomes singular at the poles. Ease into a continuously
     // interpolated heading there, retaining local north on the rest of Earth.
@@ -111,7 +125,8 @@ export class Tour {
   index = 0
   duration = 0
 
-  constructor(flight, dict, positions) {
+  constructor(flight, dict, positions, edges = []) {
+    this.edges = edges
     this.flight = flight
     this.dict = dict
     this.positions = positions.map(vector)
@@ -167,6 +182,7 @@ export class Tour {
       this.positions[to],
       link != null,
       this.dict.hardware?.[from]?.kind,
+      link == null ? null : this.edges.find(e => e.index === link)?.points,
     )
     this.entry = approach(initial, this.frame(0))
     this.update(0)
@@ -204,6 +220,7 @@ export class Tour {
         site,
         leg.link != null,
         this.dict.hardware?.[leg.from]?.kind,
+        leg.link == null ? null : this.edges.find(e => e.index === leg.link)?.points,
       )
       const t = this.time - intro
       let pose
