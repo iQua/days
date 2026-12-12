@@ -54,15 +54,17 @@ fn window(record: &RoceSenderRecord, rate_bps: u64) -> u64 {
     u64::try_from(scaled).unwrap().max(1)
 }
 
-#[test]
-fn window_keys_lower_with_their_defaults() {
-    let image = lower(WINDOW);
-    let windows = queue_pairs(&image)
+fn lowered_windows(image: &SimulationImage) -> Vec<(u64, bool, bool)> {
+    queue_pairs(image)
         .into_iter()
         .map(|(_, roce)| (roce.window_bytes, roce.variable_window, roce.window_parked))
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+#[test]
+fn window_keys_lower_with_their_defaults() {
     assert_eq!(
-        windows,
+        lowered_windows(&lower(WINDOW)),
         [
             (200_000, false, false),
             (4_000, false, false),
@@ -70,12 +72,16 @@ fn window_keys_lower_with_their_defaults() {
             (8_000, true, false)
         ]
     );
-    for (_, roce) in queue_pairs(&lower("configs/p15/roce_gbn_lossy.toml")) {
-        assert_eq!(
-            (roce.window_bytes, roce.variable_window, roce.window_parked),
-            (0, false, false),
-            "no window by default"
-        );
+    let defaults = "configs/p15/roce_gbn_lossy.toml";
+    assert_eq!(lowered_windows(&lower(defaults)), [(0, false, false); 2]);
+    let text = fs::read_to_string(repo_path(defaults)).unwrap();
+    let config = text.parse::<toml::Table>().unwrap();
+    let flows = config["flow"].as_array().unwrap();
+    assert_eq!(flows.len(), 2);
+    for flow in flows {
+        let roce = flow["traffic"]["roce"].as_table().unwrap();
+        assert!(!roce.contains_key("window_bytes"));
+        assert!(!roce.contains_key("variable_window"));
     }
 }
 
@@ -108,9 +114,8 @@ fn a_variable_window_needs_a_window() {
             .replace("variable_window = true\n", "variable_window = false\n"),
     )
     .unwrap();
-    for (_, roce) in queue_pairs(&compile_config(&path).expect("an explicit zero window lowers")) {
-        assert_eq!((roce.window_bytes, roce.variable_window), (0, false));
-    }
+    let image = compile_config(&path).expect("an explicit zero window lowers");
+    assert_eq!(lowered_windows(&image), [(0, false, false); 4]);
 }
 
 fn run_full(image: &SimulationImage) -> RunResult {
