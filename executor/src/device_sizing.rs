@@ -1371,7 +1371,7 @@ pub(crate) const STAGE_ROW_WORDS: usize = 5;
 
 /// Words of the stage region before the RoCE region (`device_stage::encode_stage_region`): a row
 /// per flow, then one successor entry per local and per inbound predecessor, and one credit word
-/// per inbound predecessor of an inbound join; zero without stages.
+/// per distinct inbound predecessor of a join; zero without stages.
 pub(crate) fn stage_region_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
     if image
         .host_states
@@ -1380,34 +1380,41 @@ pub(crate) fn stage_region_words(image: &SimulationImage) -> Result<usize, Devic
     {
         return Ok(0);
     }
-    let successors = image
-        .host_states
-        .iter()
-        .flat_map(|state| state.stages.iter().flatten())
-        .map(|stage| {
-            stage.dependencies.local.count() as usize + stage.dependencies.inbound.count() as usize
-        })
-        .fold(0_usize, usize::saturating_add);
-    // Without an inbound join no flow carries a credit word, and nothing is collected.
-    let mut credited = Vec::new();
+    let mut successors = 0_usize;
+    // Many stages can share a join. Count every edge, but keep only one bit
+    // per flow for credit words, allocated on the first inbound join.
+    let mut credited = Vec::<u64>::new();
     for stage in image
         .host_states
         .iter()
         .flat_map(|state| state.stages.iter().flatten())
     {
-        if let crate::StagePredecessors::Join { .. } = stage.dependencies.inbound {
-            credited.extend(stage.dependencies.inbound.iter(&image.stage_joins));
+        let deps = &stage.dependencies;
+        successors = successors
+            .saturating_add(deps.local.count() as usize)
+            .saturating_add(deps.inbound.count() as usize);
+        let join = deps.inbound.join_run(&image.stage_joins);
+        if join.is_empty() {
+            continue;
+        }
+        if credited.is_empty() {
+            credited.resize(image.flows.len().div_ceil(64), 0);
+        }
+        for &crate::FlowId(flow) in join {
+            if flow >= image.flows.len() as u64 {
+                return Err(sizing_error("inbound join references an unknown flow"));
+            }
+            credited[flow as usize / 64] |= 1 << (flow % 64);
         }
     }
-    credited.sort_unstable();
-    credited.dedup();
+    let credits = credited.iter().map(|word| word.count_ones() as usize).sum();
     checked_product(
         image.flows.len().max(1),
         STAGE_ROW_WORDS,
         "stage region rows",
     )?
     .checked_add(successors)
-    .and_then(|words| words.checked_add(credited.len()))
+    .and_then(|words| words.checked_add(credits))
     .ok_or_else(|| sizing_error("stage region overflows usize"))
 }
 
@@ -2786,6 +2793,40 @@ mod tests {
             seeded_all_to_alls: Vec::new(),
             stage_streams: Vec::new(),
         }
+    }
+
+    #[test]
+    fn shared_and_overlapping_inbound_joins_charge_one_credit_per_flow() {
+        use crate::{
+            CollectiveStage, ComputeStage, FlowId, StageDependencies, StagePredecessors, StageRole,
+        };
+
+        let mut image = periodic_generator_image();
+        image.flows.resize(65, image.flows[0].clone());
+        image.stage_joins = vec![FlowId(62), FlowId(63), FlowId(64)];
+        for first in [0, 0, 1] {
+            image.host_states[1].stages.push(Some(CollectiveStage {
+                role: StageRole::Compute(ComputeStage {
+                    compute_id: 0,
+                    group_size: 1,
+                    rank: 0,
+                    duration_ns: 1,
+                }),
+                dependencies: StageDependencies {
+                    local: StagePredecessors::None,
+                    inbound: StagePredecessors::Join { first, count: 2 },
+                    inbound_predecessor_bytes: 2,
+                    inbound_bytes_received: 0,
+                    local_completed: 0,
+                },
+                activated: false,
+            }));
+        }
+        // Six successor entries share three credit words across the 64-flow boundary.
+        let rows = 65 * super::STAGE_ROW_WORDS;
+        assert_eq!(super::stage_region_words(&image).unwrap(), rows + 6 + 3);
+        image.stage_joins[2] = FlowId(65);
+        assert!(super::stage_region_words(&image).is_err());
     }
 
     #[test]

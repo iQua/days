@@ -395,3 +395,163 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "test",
+    any(
+        feature = "cuda",
+        feature = "cuda-planner-test",
+        all(feature = "metal", target_vendor = "apple")
+    )
+))]
+mod shared_join_tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use days_executor::{ObservationMode, SimulationImage};
+
+    #[global_allocator]
+    static ALLOCATOR: PeakAllocation = PeakAllocation;
+    struct PeakAllocation;
+
+    thread_local! {
+        static PEAK: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    fn record(bytes: usize) {
+        let _ = PEAK.try_with(|peak| {
+            if let Some(old) = peak.get() {
+                peak.set(Some(old.max(bytes)));
+            }
+        });
+    }
+
+    // SAFETY: all operations forward the original arguments to System unchanged.
+    unsafe impl GlobalAlloc for PeakAllocation {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            record(layout.size());
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            record(size);
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    fn peak_allocation<T>(plan: impl FnOnce() -> T) -> (T, usize) {
+        PEAK.set(Some(0));
+        let result = plan();
+        (result, PEAK.take().unwrap())
+    }
+
+    // k sends to host 1 and k compute stages sharing one k-entry inbound join.
+    fn shared_join(k: usize) -> SimulationImage {
+        let mut text = String::from(
+            r#"seed = 26
+edges = [[0, 2], [1, 2]]
+hosts = [0, 1]
+duration = 0.05
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+"#,
+        );
+        let sends = (0..k).map(|i| format!("send{i}")).collect::<Vec<_>>();
+        for name in &sends {
+            text.push_str(&format!(
+                r#"[[collective]]
+name = "{name}"
+collective_type = "SendRecv"
+flow_type = "RoCE"
+flow_count = 2
+sources = [0, 1]
+[collective.traffic]
+initial_delay = 0.0
+size = 1000
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 500, high = 500 }}
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+"#
+            ));
+        }
+        for i in 0..k {
+            let after = if i == 0 { &sends[..] } else { &sends[..1] };
+            text.push_str(&format!(
+                "\n[[compute]]\nname = \"c{i}\"\nhosts = [1]\nduration_ns = 1000\nafter = {after:?}\n"
+            ));
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), text).unwrap();
+        let mut image = days::scenario::compile_config(file.path()).unwrap();
+        assert_eq!(image.stage_joins.len(), k);
+        let stages = &mut image.host_states[1].stages;
+        assert_eq!(stages.len(), k);
+        let dependencies = stages[0].unwrap().dependencies;
+        assert_eq!(dependencies.inbound.count() as usize, k);
+        for stage in stages {
+            stage.as_mut().unwrap().dependencies = dependencies;
+        }
+        image
+    }
+
+    #[test]
+    fn preflight_scratch_is_bounded_by_flows_for_a_shared_inbound_join() {
+        for k in [128, 256, 512, 1024] {
+            let image = shared_join(k);
+            assert_eq!(image.flows.len(), 2 * k);
+            // Largest observed scratch allocation is 96 B/flow. Collecting
+            // k² flow IDs before deduplication would cost 512–4096 B/flow.
+            let budget = 128 * image.flows.len();
+            let mode = ObservationMode::Summary;
+            #[cfg(all(feature = "metal", target_vendor = "apple"))]
+            {
+                use days_executor::{MetalConfig, MetalError, size_metal_plan_for_testing};
+                let config = MetalConfig {
+                    max_device_bytes: Some(1),
+                    ..Default::default()
+                };
+                let (result, peak) =
+                    peak_allocation(|| size_metal_plan_for_testing(&image, None, config, mode));
+                eprintln!("metal k={k} peak={peak} result={result:?}");
+                assert!(matches!(
+                    result,
+                    Err(MetalError::DeviceMemoryExceeded { limit_bytes: 1, .. })
+                ));
+                assert!((1..=budget).contains(&peak), "{peak} bytes for k={k}");
+            }
+            #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+            {
+                use days_executor::{CudaConfig, CudaError, size_cuda_plan_for_testing};
+                let config = CudaConfig {
+                    max_device_bytes: Some(1),
+                    ..Default::default()
+                };
+                let (result, peak) =
+                    peak_allocation(|| size_cuda_plan_for_testing(&image, None, config, mode));
+                eprintln!("cuda k={k} peak={peak} result={result:?}");
+                assert!(matches!(
+                    result,
+                    Err(CudaError::DeviceMemoryExceeded { limit_bytes: 1, .. })
+                ));
+                assert!((1..=budget).contains(&peak), "{peak} bytes for k={k}");
+            }
+        }
+    }
+}
