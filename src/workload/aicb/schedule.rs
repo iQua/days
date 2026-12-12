@@ -24,6 +24,21 @@ use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
 
 /// SimAI narrows ticks to `int` when it schedules them (`Sys.cc:1973`, `:2110-2115`).
 const SIMAI_TICK_MAX: u64 = i32::MAX as u64;
+
+/// SimAI adapter conversion, not simulation arithmetic. Workload.cc:1515-1530
+/// (f5efb5a9) multiplies active compute and payload fields by binary32 scales
+/// even at scale one. The first unrepresentable integer result is 2^64.
+fn simai_unit_scale(value: u64, line: usize) -> Result<u64, AicbError> {
+    let scaled = value as f32;
+    if scaled >= u64::MAX as f32 {
+        return Err(AicbError::at(
+            line,
+            "SimAI unit-scale conversion exceeds u64",
+        ));
+    }
+    Ok(scaled as u64)
+}
+
 /// SimAI's forward-column clamp (`Workload.cc:811-813`): sizes in (0, 4096) become 4096.
 pub(in crate::workload) const FP_CLAMP_BYTES: u64 = 4096;
 
@@ -397,6 +412,9 @@ pub fn plan_schedule(
     hops: &dyn HopBounds,
 ) -> Result<Plan, AicbError> {
     let simai = options.fidelity == Fidelity::Simai;
+    if simai && trace.records.is_empty() {
+        return Err(AicbError::at(2, "SimAI needs at least one record"));
+    }
     if options.mtu_bytes == 0 {
         return Err(AicbError::new("the packet payload size must be positive"));
     }
@@ -496,17 +514,11 @@ pub fn plan_schedule(
         .enumerate()
         {
             let entry = record.column(column);
-            if simai && entry.compute_ns > SIMAI_TICK_MAX {
-                return Err(AicbError::at(
-                    record.line,
-                    format!(
-                        "compute of {} ns is above {SIMAI_TICK_MAX} (SimAI narrows ticks to int)",
-                        entry.compute_ns
-                    ),
-                ));
-            }
             let Some(comm) = entry.comm else { continue };
             let mut size = entry.size_bytes;
+            if simai {
+                size = simai_unit_scale(size, record.line)?;
+            }
             if column == Column::Forward && 0 < size && size < FP_CLAMP_BYTES {
                 size = FP_CLAMP_BYTES;
                 counters.fp_clamps += 1;
@@ -676,10 +688,9 @@ pub fn plan_schedule(
     } else {
         None
     };
-    let generic = build_chain(trace, &op_of, blocks.as_ref(), None, groups.stages);
     let stages = (0..groups.stages)
         .map(|stage| {
-            let items = build_chain(trace, &op_of, blocks.as_ref(), Some(stage), groups.stages);
+            let items = build_chain(trace, &op_of, blocks.as_ref(), Some(stage), groups)?;
             let (segments, unfused_stages) = segment(&items, &ops)?;
             Ok(StageChain {
                 items,
@@ -688,8 +699,16 @@ pub fn plan_schedule(
             })
         })
         .collect::<Result<Vec<_>, AicbError>>()?;
-    let data_queue = derive_data_queue(&generic, &ops, hops)?;
-    let (start_order, ecmp_ordinals_exact) = start_order(&generic, &ops, &data_queue);
+    // Only pipeline runs need a separate chain spanning all transfers.
+    let pipeline;
+    let generic = if groups.stages > 1 {
+        pipeline = build_chain(trace, &op_of, blocks.as_ref(), None, groups)?;
+        &pipeline
+    } else {
+        &stages[0].items
+    };
+    let data_queue = derive_data_queue(generic, &ops, hops)?;
+    let (start_order, ecmp_ordinals_exact) = start_order(generic, &ops, &data_queue);
     Ok(Plan {
         fidelity: options.fidelity,
         ops,
@@ -870,8 +889,24 @@ fn build_chain(
     op_of: &[[Option<OpId>; 3]],
     blocks: Option<&Vec<(usize, usize)>>,
     stage: Option<u32>,
-    stages: u32,
-) -> Vec<ChainItem> {
+    groups: &Groups,
+) -> Result<Vec<ChainItem>, AicbError> {
+    let stages = groups.stages;
+    let compute = |ns, line| {
+        if groups.fidelity != Fidelity::Simai {
+            return Ok(ns);
+        }
+        let scaled = simai_unit_scale(ns, line)?;
+        if scaled > SIMAI_TICK_MAX {
+            return Err(AicbError::at(
+                line,
+                format!(
+                    "compute of {scaled} ns is above {SIMAI_TICK_MAX} (SimAI narrows ticks to int)"
+                ),
+            ));
+        }
+        Ok(scaled)
+    };
     let records = &trace.records;
     let mut items = Vec::with_capacity(records.len() * 8);
     let push_delay = |items: &mut Vec<ChainItem>, ns: u64| {
@@ -931,7 +966,7 @@ fn build_chain(
         if let Some((m, true, _)) = block {
             items.extend(transfers(false, m, true));
         }
-        push_delay(&mut items, record.forward.compute_ns);
+        push_delay(&mut items, compute(record.forward.compute_ns, record.line)?);
         if let Some(op) = op_of[index][0] {
             items.push(ChainItem::Collective(op));
             push_delay(&mut items, record.process_time_ns);
@@ -947,13 +982,19 @@ fn build_chain(
         if let Some((m, _, true)) = block {
             items.extend(transfers(true, m, true));
         }
-        push_delay(&mut items, record.input_gradient.compute_ns);
+        push_delay(
+            &mut items,
+            compute(record.input_gradient.compute_ns, record.line)?,
+        );
         if let Some(op) = op_of[index][1] {
             items.push(ChainItem::Collective(op));
             push_delay(&mut items, record.process_time_ns);
         }
         push_delay(&mut items, 1);
-        push_delay(&mut items, record.weight_gradient.compute_ns);
+        push_delay(
+            &mut items,
+            compute(record.weight_gradient.compute_ns, record.line)?,
+        );
         if let Some(op) = op_of[index][2] {
             items.push(ChainItem::Fork(op));
         }
@@ -962,7 +1003,7 @@ fn build_chain(
             items.extend(transfers(true, m, false));
         }
     }
-    items
+    Ok(items)
 }
 
 /// Fuses a chain into segments (A1) and counts the unfused stages.

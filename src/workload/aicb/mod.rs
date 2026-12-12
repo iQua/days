@@ -5,7 +5,8 @@
 //! module reads them exactly as SimAI's `Workload::initialize_workload` does, refuses what SimAI
 //! would not run (or would run differently from what the file says), forms SimAI's communication
 //! groups, and plans the per-rank schedule that Days lowers. Design: days-gpu
-//! `evidence/P16/aicb-design.md`. All arithmetic is exact integer arithmetic.
+//! `evidence/P16/aicb-design.md`. SimAI fidelity converts active input fields through binary32
+//! at unit scale. All subsequent scheduling and lowering use integer arithmetic.
 
 mod error;
 mod groups;

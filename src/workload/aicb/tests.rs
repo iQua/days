@@ -63,3 +63,70 @@ fn adapter_preserves_the_duration_lexeme_for_native_validation() {
         assert_eq!(&prepared.text[doc.get_ref()["duration"].span()], literal);
     }
 }
+
+const HEADER: &str = "HYBRID_TRANSFORMER_FWD_IN_BCKWD model_parallel_NPU_group: 2 ep: 8 \
+    pp: 1 vpp: 1 ga: 1 all_gpus: 32 checkpoints: 0 checkpoint_initiates: 0 pp_comm: 0";
+
+fn plan(
+    header: &str,
+    records: &str,
+    fidelity: Fidelity,
+    routing: ExpertRouting,
+) -> Result<Plan, AicbError> {
+    let trace = parse_trace(&format!("{header}\n{}\n{records}", records.lines().count()))?;
+    let groups = form_groups(&trace.header, fidelity, 8)?;
+    plan_schedule(
+        &trace,
+        &groups,
+        &PlanOptions {
+            fidelity,
+            expert_routing: routing,
+            mtu_bytes: 9000,
+            gpu_type: "A100".into(),
+            simai_env: Some(SimaiEnv {
+                send_lat_us: 3,
+                nvls_enable: false,
+                pxn_enable: false,
+            }),
+        },
+        &PropagationBounds {
+            link_delay_ns: 500,
+            nic_rate_bps: 100_000_000_000,
+            nvlink_delay_ns: 25,
+        },
+    )
+}
+
+#[test]
+fn only_simai_requires_a_first_record_and_scales_active_columns() {
+    let schedule = |fidelity, records| plan(HEADER, records, fidelity, ExpertRouting::Uniform);
+    assert_eq!(schedule(Fidelity::Simai, "").unwrap_err().line, Some(2));
+    assert!(schedule(Fidelity::Megatron, "").unwrap().ops.is_empty());
+    let record = "r -1 16777217 ALLTOALL_EP 16777223 16777219 ALLTOALL_EP 16777223 16777217 REDUCESCATTER 16777223 16777217";
+    for (mode, first, second, bytes) in [
+        (Fidelity::Simai, 16777216, 16777220, 16777224),
+        (Fidelity::Megatron, 16777217, 16777219, 16777223),
+    ] {
+        let result = schedule(mode, record).unwrap();
+        assert_eq!(result.ops.len(), 3);
+        assert!(result.ops.iter().all(|op| op.total_bytes == bytes));
+        let segments = &result.stages[0].segments;
+        assert_eq!(segments[0].delay_ns, first);
+        // process_time is passed directly to Layer, without compute_scale.
+        assert_eq!(segments[1].delay_ns, 16777217 + 1 + second);
+        assert_eq!(segments[2].delay_ns, 16777217 + 1 + first);
+    }
+}
+
+#[test]
+fn simai_checks_the_rounded_tick_and_payload_bounds() {
+    for record in [
+        "r -1 2147483647 NONE 0 0 NONE 0 0 NONE 0 0",
+        "r -1 1 ALLTOALL_EP 18446744073709551615 0 NONE 0 0 NONE 0 0",
+    ] {
+        assert!(plan(HEADER, record, Fidelity::Simai, ExpertRouting::Uniform).is_err());
+        assert!(plan(HEADER, record, Fidelity::Megatron, ExpertRouting::Uniform).is_ok());
+    }
+    let record = "r -1 2147483520 NONE 18446744073709551615 0 NONE 0 0 NONE 0 0";
+    assert!(plan(HEADER, record, Fidelity::Simai, ExpertRouting::Uniform).is_ok());
+}
