@@ -2106,12 +2106,9 @@ impl<'image> TransitionState<'image> {
                             .first_departure_ns
                             .checked_add(duration_ns)
                             .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        let candidate = event
-                            .key
-                            .time_ns
-                            .checked_add(constant.interval_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        (candidate < end_time_ns).then_some(candidate)
+                        let now = event.key.time_ns;
+                        (constant.interval_ns < end_time_ns.saturating_sub(now))
+                            .then(|| now + constant.interval_ns)
                     }
                 };
                 let next_status = match next_departure_ns {
