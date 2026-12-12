@@ -954,7 +954,7 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
 // Match the first failed stage, including the exact checker diagnostic.
 // Missing executables, invalid inputs and simulator failures are not
 // reproductions of a checker rejection.
-fn first_rejection(summary: &Value) -> Option<(&str, &str)> {
+fn first_rejection(summary: &Value) -> Option<(&str, &str, &str)> {
     let checked_existing = summary["mode"] == "check-only" && summary["days"] == "skipped";
     if summary["accept"] != false || (summary["days"] != "ok" && !checked_existing) {
         return None;
@@ -967,12 +967,14 @@ fn first_rejection(summary: &Value) -> Option<(&str, &str)> {
         return None;
     }
     let checker = first["checker"].as_str()?.trim();
-    let reason = ["stderr", "stdout"]
-        .into_iter()
-        .filter_map(|key| first[key].as_str())
-        .map(str::trim)
-        .find(|s| !s.is_empty())?;
-    (!checker.is_empty()).then_some((checker, reason))
+    // A wrapper may print a fixed banner on one stream and the actual
+    // rejection on the other. Preserve both without depending on whitespace.
+    let stdout = first["stdout"].as_str().unwrap_or_default().trim();
+    let stderr = first["stderr"].as_str().unwrap_or_default().trim();
+    if checker.is_empty() || (stdout.is_empty() && stderr.is_empty()) {
+        return None;
+    }
+    Some((checker, stdout, stderr))
 }
 
 pub fn minimize(

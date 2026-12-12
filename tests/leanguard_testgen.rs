@@ -518,3 +518,45 @@ fn replay_from_inside_a_case_recognizes_older_relative_metadata() {
     assert_eq!(result["accept"], true);
     assert_eq!(read_json(&metadata)["parent"], old["parent"]);
 }
+
+#[test]
+fn minimize_cannot_hide_a_changed_rejection_behind_a_fixed_stderr_banner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let case = dir.join("case");
+    fs::create_dir(&case).unwrap();
+    fs::write(case.join("config.toml"), "duration = 1.0\n").unwrap();
+    script(
+        &dir.join("emit"),
+        &format!(
+            r#"{EMIT}
+            if grep -q 'duration = 0.5' "$1"; then
+                echo red >> "$out/aqm_events.csv"
+            fi"#
+        ),
+    );
+    script(
+        &dir.join("aqm_check"),
+        r#"echo "starting checker" >&2
+        if grep -qx red "$1"; then
+            echo 'REJECT: line 2: missing RED witness'
+        else
+            echo 'REJECT: line 2: invalid TailDrop decision'
+        fi
+        exit 1"#,
+    );
+    let replay = || {
+        assert_eq!(run(testgen(dir).args(["replay", "case"]))["accept"], false);
+        read_json(&case.join("run_summary.json"))["checker_results"][0].clone()
+    };
+    let original = replay();
+    assert_eq!(original["stderr"], "starting checker\n");
+    assert_eq!(
+        original["stdout"],
+        "REJECT: line 2: invalid TailDrop decision\n"
+    );
+    let result = run(testgen(dir).args(["minimize", "case", "--max-iters", "1"]));
+    assert_eq!(result["iterations"], 1);
+    assert_eq!(result["kept_changes"], 0, "{result}");
+    assert_eq!(replay()["stdout"], original["stdout"]);
+}
