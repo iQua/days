@@ -600,13 +600,12 @@ pub fn plan_schedule(
             let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
             // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
             let steps = steps as u32;
-            // assign_matrices sizes each routed EP pair after matching dispatch and
+            // assign_matrices sizes each routed pair after matching dispatch and
             // combine. A zero uniform share says nothing about those pairs.
-            let seeded_ep = imbalance.is_some()
+            let seeded_mesh = imbalance.is_some()
                 && comm.algorithm == Algorithm::AllToAll
-                && comm.group == GroupKind::Ep
                 && column != Column::WeightGradient;
-            if message_bytes == 0 && expert_matrix.is_none() && !seeded_ep {
+            if message_bytes == 0 && expert_matrix.is_none() && !seeded_mesh {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
                         message_bytes = 1;
@@ -747,6 +746,7 @@ fn assign_matrices(
         .checked_mul(u64::from(params.topk))
         .ok_or_else(|| AicbError::new("tokens_per_rank x topk overflows u64"))?;
     let mut forward_seen = 0_u32;
+    let mut dispatch_group = None;
     for (index, slots) in op_of.iter().enumerate() {
         let line = trace.records[index].line;
         let forward = slots[0].filter(|&op| ops[op].algorithm == Algorithm::AllToAll);
@@ -799,6 +799,16 @@ fn assign_matrices(
                     bytes_per_copy: collective.total_bytes / copies,
                 }
             };
+            // A family fixes the ordered rank list at every instance index.
+            // Both the combine and the two IG reversals must use that domain.
+            if slot == 0 && !reference.transpose {
+                dispatch_group = Some(collective.group);
+            } else if dispatch_group != Some(collective.group) {
+                return Err(AicbError::at(
+                    line,
+                    "an expert exchange must use the dispatch's ordered group",
+                ));
+            }
             ops[op].matrix = Some(reference);
         }
         if slots[2].is_some_and(|op| ops[op].algorithm == Algorithm::AllToAll) {

@@ -159,3 +159,31 @@ fn terminal_segment_stops_at_pass_completion() {
         assert_eq!(stage.segments[0].delay_ns, 2);
     }
 }
+
+#[test]
+fn expert_matrix_reversals_require_ordered_membership_even_at_equal_width() {
+    let header = HEADER.replace("ep: 8", "ep: 4");
+    // EP and DP_EP both have four ranks, but different members and instance IDs.
+    let routing = ExpertRouting::Imbalanced(ImbalanceParams {
+        seed: 7,
+        experts: 16,
+        topk: 2,
+        tokens_per_rank: 64,
+        zipf: 1,
+    });
+    let schedule = |records: &str| plan(&header, records, Fidelity::Megatron, routing);
+    let pair = "dispatch -1 1 ALLTOALL_EP 32768 1 ALLTOALL_EP 16384 1 NONE 0 100\n\
+                combine -1 1 ALLTOALL_EP 16384 1 ALLTOALL_EP 32768 1 NONE 0 100";
+    let valid = schedule(pair).unwrap();
+    let transposes = valid
+        .ops
+        .iter()
+        .map(|op| op.matrix.unwrap().transpose)
+        .collect::<Vec<_>>();
+    assert_eq!(transposes, [false, true, true, false]);
+    for (index, _) in pair.match_indices("ALLTOALL_EP") {
+        let mut crossed = pair.to_owned();
+        crossed.insert_str(index + "ALLTOALL_".len(), "DP_");
+        assert!(schedule(&crossed).is_err());
+    }
+}
