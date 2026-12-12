@@ -322,17 +322,30 @@ pub(crate) fn device_bytes(
     words: &[usize; 28],
     tcp_words: usize,
 ) -> Result<usize, DeviceSizingError> {
+    upload_bytes(words, tcp_words, None)
+}
+
+pub(crate) fn upload_bytes(
+    words: &[usize; 28],
+    tcp_words: usize,
+    exchange_words: Option<usize>,
+) -> Result<usize, DeviceSizingError> {
     words
         .iter()
         .copied()
         .chain([tcp_words])
+        .chain(exchange_words)
         .enumerate()
         .try_fold(0_usize, |total, (index, len)| {
             let bytes = std::alloc::Layout::array::<u64>(len.max(1))
                 .map_err(|_| {
                     sizing_error(format!(
                         "{} plane exceeds the host byte layout",
-                        PLANE_NAMES.get(index).unwrap_or(&"tcp_state")
+                        match index {
+                            28 => "tcp_state",
+                            29 => "partition exchange",
+                            _ => PLANE_NAMES[index],
+                        }
                     ))
                 })?
                 .size();

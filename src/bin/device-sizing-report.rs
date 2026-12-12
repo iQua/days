@@ -91,6 +91,128 @@ fn backend_totals(projected: usize, empty: bool) -> (usize, usize) {
 
 #[cfg(all(
     test,
+    any(feature = "cuda-planner-test", all(feature = "cuda", feature = "test"))
+))]
+mod partition_tests {
+    use days_executor::partition::{PartitionMap, PartitionPolicy};
+    use days_executor::{
+        CpuConfig, CudaConfig, CudaError, ObservationMode, cuda_partition_plan_report_for_testing,
+        run_cpu_with_observations,
+    };
+
+    #[test]
+    fn partition_caps_include_the_exchange_and_both_metadata_extensions() {
+        let image = days::scenario::compile_config("configs/ci/executor_smoke.toml").unwrap();
+        for count in [2, 3] {
+            let map = PartitionMap::compute(&image, count, PartitionPolicy::Lpt, None).unwrap();
+            for owner in 0..count {
+                let plan = |limit| {
+                    cuda_partition_plan_report_for_testing(
+                        &image,
+                        None,
+                        CudaConfig {
+                            max_device_bytes: limit,
+                            ..Default::default()
+                        },
+                        ObservationMode::Summary,
+                        Some((&map, owner)),
+                    )
+                };
+                let full = plan(None).unwrap();
+                let bytes = full.planned_bytes;
+                assert!(bytes > full.device_bytes);
+                for cap in [1, full.device_bytes, bytes - 8] {
+                    assert_eq!(
+                        plan(Some(cap)).unwrap_err(),
+                        CudaError::DeviceMemoryExceeded {
+                            planned_bytes: bytes,
+                            limit_bytes: cap
+                        }
+                    );
+                }
+                assert_eq!(plan(Some(bytes)).unwrap().planned_bytes, bytes);
+            }
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn partition_exchange_overflow_is_a_validation_error() {
+        let image = days::scenario::compile_config("configs/ci/executor_smoke.toml").unwrap();
+        let map = PartitionMap::compute(&image, 2, PartitionPolicy::Lpt, None).unwrap();
+        let mut config = CudaConfig {
+            max_observations: Some(14_411_518_807_585_565),
+            ..Default::default()
+        };
+        // The 122-word base fits with seven bytes to spare. A shorter worklist
+        // also leaves room for the metadata, but not for the exchange plane.
+        for entries in [122, 100] {
+            config.capacity_floors.worklist_entries_total = entries;
+            let plan = cuda_partition_plan_report_for_testing(
+                &image,
+                None,
+                config,
+                ObservationMode::Full,
+                Some((&map, 0)),
+            );
+            assert!(matches!(plan, Err(CudaError::Validation(_))));
+        }
+    }
+
+    #[test]
+    #[ignore = "release check of both B4 policies at the 25 ms CPU checkpoint"]
+    fn partition_b4_refusals_match_the_materialized_plans() {
+        let mut image =
+            days::scenario::compile_config("tests/fixtures/aicb/b4-simai.toml").unwrap();
+        let mode = ObservationMode::Summary;
+        let checkpoint = run_cpu_with_observations(
+            &image,
+            Some(25_000_000),
+            CpuConfig {
+                workers: 2,
+                ..Default::default()
+            },
+            mode,
+        )
+        .unwrap()
+        .result;
+        image.host_states = checkpoint.host_states;
+        image.switch_states = checkpoint.switch_states;
+        image.initial_packets = checkpoint.resident_packets;
+        image.initial_events = checkpoint.pending_events;
+        for policy in [PartitionPolicy::RailAligned, PartitionPolicy::Lpt] {
+            let map = PartitionMap::compute(&image, 2, policy, None).unwrap();
+            for owner in 0..2 {
+                let plan = |limit| {
+                    cuda_partition_plan_report_for_testing(
+                        &image,
+                        Some(29_000_000),
+                        CudaConfig {
+                            max_device_bytes: limit,
+                            capacity_caps: days::STOCK_CAPACITY_CAPS,
+                            ..Default::default()
+                        },
+                        mode,
+                        Some((&map, owner)),
+                    )
+                };
+                let bytes = plan(None).unwrap().planned_bytes;
+                eprintln!("{policy:?} owner={owner} planned_bytes={bytes}");
+                assert_eq!(
+                    plan(Some(1)).unwrap_err(),
+                    CudaError::DeviceMemoryExceeded {
+                        planned_bytes: bytes,
+                        limit_bytes: 1,
+                    }
+                );
+                assert_eq!(plan(Some(bytes)).unwrap().planned_bytes, bytes);
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    test,
     feature = "test",
     any(
         feature = "cuda",

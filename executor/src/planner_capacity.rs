@@ -776,6 +776,13 @@ pub(crate) fn pack_inbound(
     (meta, producers)
 }
 
+/// Final lengths for the two extended planes and the separate exchange plane.
+pub(crate) struct ExchangeLayout {
+    pub control_words: usize,
+    pub remote_meta_words: usize,
+    pub exchange_words: usize,
+}
+
 /// Bound the routes by their unshared lengths on the common path. Count
 /// distinct routes only if sharing could decide admission. In particular,
 /// a refusal always reports the exact physical plan, even with a tight cap.
@@ -783,11 +790,17 @@ pub(crate) fn plan_budget(
     image: &SimulationImage,
     dimensions: &crate::device_sizing::PlanDimensions,
     tcp_words: usize,
+    exchange: Option<ExchangeLayout>,
     limit: impl Fn(usize) -> usize,
 ) -> Result<(usize, usize), crate::DeviceSizingError> {
     let mut words = dimensions.plane_words(image)?;
+    let exchange_words = exchange.map(|layout| {
+        words[0] = layout.control_words;
+        words[19] = layout.remote_meta_words;
+        layout.exchange_words
+    });
     let budget = |words: &[usize; 28]| {
-        let bytes = crate::device_sizing::device_bytes(words, tcp_words)?;
+        let bytes = crate::device_sizing::upload_bytes(words, tcp_words, exchange_words)?;
         Ok((bytes, limit(host_plane_bytes(words, bytes))))
     };
     if let Ok((bytes, cap)) = budget(&words) {

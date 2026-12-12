@@ -2309,11 +2309,14 @@ impl MetalPlan {
             scheduler: crate::device_scheduler::device_scheduler_word_count(image, &queue_caps)
                 .map_err(MetalError::Validation)?,
         };
-        let (planned_bytes, limit_bytes) =
-            crate::planner_capacity::plan_budget(image, &dimensions, storage.total_words, |_| {
-                config.max_device_bytes.unwrap_or(usize::MAX)
-            })
-            .map_err(|error| MetalError::Validation(error.to_string()))?;
+        let (planned_bytes, limit_bytes) = crate::planner_capacity::plan_budget(
+            image,
+            &dimensions,
+            storage.total_words,
+            None,
+            |_| config.max_device_bytes.unwrap_or(usize::MAX),
+        )
+        .map_err(|error| MetalError::Validation(error.to_string()))?;
         if planned_bytes > limit_bytes {
             return Err(MetalError::DeviceMemoryExceeded {
                 planned_bytes,

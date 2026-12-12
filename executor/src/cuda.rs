@@ -10,17 +10,18 @@
 //! Integrated devices provision the same bytes in managed allocations; discrete devices retain
 //! explicit device allocations and uploads. No result-affecting atomics are used.
 
-#[cfg(feature = "cuda-test-hooks")]
-use std::cell::Cell;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::ops::{Bound, RangeBounds};
-#[cfg(feature = "cuda-test-hooks")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+#[cfg(feature = "cuda-test-hooks")]
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use cudarc::driver::{
     CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, DevicePtr,
@@ -2349,6 +2350,78 @@ impl<'map> PlanOwnership<'map> {
         Self { map, partition }
     }
 
+    /// The dimensions that partitioned::prepare_exchange will materialize.
+    /// Account for every peer's directory and frame even if it has no exports.
+    fn exchange_layout(
+        self,
+        image: &SimulationImage,
+        channel_caps: &[usize],
+    ) -> Result<crate::planner_capacity::ExchangeLayout, CudaError> {
+        use crate::partition::{CHANNEL_RECORD_WORDS, FRAME_HEADER_WORDS, SEGMENT_HEADER_WORDS};
+        // Mirror partitioned::partition_plane and C_PART_EXPORT_WORDS.
+        const HEADER_WORDS: usize = 6;
+        const IMPORT_ROW_WORDS: usize = 3;
+        const DESTINATION_WORDS: usize = 5;
+        let control_prefix = 26;
+        #[cfg(feature = "cuda-test-hooks")]
+        let control_prefix = control_prefix + 3; // partitioned::hooks::CONTROL_WORDS
+        let overflow = || CudaError::Validation("partition plane size overflows usize".into());
+        let peers = self.map.partitions() - 1;
+        let owned = (0..image.nodes.len())
+            .filter(|&slot| self.owns(slot))
+            .count();
+        let mut importing = BTreeSet::new();
+        let mut exports = vec![0_usize; self.map.partitions()];
+        let mut exchange = HEADER_WORDS + 2; // group count and terminal row
+        for (channel, &capacity) in image.channels.iter().zip(channel_caps) {
+            let source = self.map.owner(channel.source.0 as usize);
+            let target = self.map.owner(channel.target.0 as usize);
+            let metadata = if target == self.partition && source != self.partition {
+                importing.insert(channel.target);
+                IMPORT_ROW_WORDS
+            } else if source == self.partition && target != self.partition {
+                exports[target] += 1;
+                1 + SEGMENT_HEADER_WORDS // channel list entry and segment header
+            } else {
+                continue;
+            };
+            exchange = capacity
+                .checked_mul(CHANNEL_RECORD_WORDS)
+                .and_then(|words| words.checked_add(metadata))
+                .and_then(|words| exchange.checked_add(words))
+                .ok_or_else(overflow)?;
+        }
+        let exchange_words = checked_sum_usize(
+            &[
+                exchange,
+                owned,
+                importing.len().checked_mul(2).ok_or_else(overflow)?,
+                peers
+                    .checked_mul(DESTINATION_WORDS + FRAME_HEADER_WORDS)
+                    .ok_or_else(overflow)?,
+            ],
+            "partition exchange words",
+        )?;
+        let bitmaps = exports.into_iter().map(|n| n.div_ceil(64)).sum::<usize>();
+        let remote_meta_words = checked_sum_usize(
+            &[
+                image
+                    .nodes
+                    .len()
+                    .checked_mul(ARENA_META_WORDS)
+                    .ok_or_else(overflow)?,
+                image.channels.len(),
+                bitmaps,
+            ],
+            "partition remote metadata words",
+        )?;
+        Ok(crate::planner_capacity::ExchangeLayout {
+            control_words: peers.checked_add(control_prefix).ok_or_else(overflow)?,
+            remote_meta_words,
+            exchange_words,
+        })
+    }
+
     fn owns(self, slot: usize) -> bool {
         self.map.owner(slot) == self.partition
     }
@@ -3240,14 +3313,22 @@ impl CudaPlan {
             scheduler: crate::device_scheduler::device_scheduler_word_count(image, &queue_caps)
                 .map_err(CudaError::Validation)?,
         };
-        let (planned_bytes, limit_bytes) =
-            crate::planner_capacity::plan_budget(image, &dimensions, storage.total_words, |host| {
+        let exchange = partition
+            .map(|owner| owner.exchange_layout(image, &streams.state.channel_caps))
+            .transpose()?;
+        let (planned_bytes, limit_bytes) = crate::planner_capacity::plan_budget(
+            image,
+            &dimensions,
+            storage.total_words,
+            exchange,
+            |host| {
                 let cap = config.max_device_bytes.unwrap_or(usize::MAX);
                 managed.map_or(cap, |(available, borrowed)| {
                     cap.min(available.saturating_sub(run_host_bytes(image, host, borrowed)))
                 })
-            })
-            .map_err(|error| CudaError::Validation(error.to_string()))?;
+            },
+        )
+        .map_err(|error| CudaError::Validation(error.to_string()))?;
         if planned_bytes > limit_bytes {
             return Err(CudaError::DeviceMemoryExceeded {
                 planned_bytes,
