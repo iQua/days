@@ -192,11 +192,12 @@ impl CollectiveOp {
         self.servers == 1
     }
 
-    /// Seeded EP and TP meshes need individual pair timings. The local DP_EP
-    /// profile retains its pinned fused timing (p19_local_all_to_all).
+    /// Keep the pinned local DP_EP timing for a positive uniform share.
+    /// A zero share can still route whole copies and needs per-pair timing.
     pub(super) fn fuses_into_segment(&self) -> bool {
         let seeded_mesh = self.algorithm == Algorithm::AllToAll && self.matrix.is_some();
-        self.single_server() && (!seeded_mesh || self.group == GroupKind::DpEp)
+        self.single_server()
+            && (!seeded_mesh || (self.group == GroupKind::DpEp && self.message_bytes > 0))
     }
 
     /// Network messages per group. For meshes with different splits across

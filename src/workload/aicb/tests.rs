@@ -322,3 +322,28 @@ fn standalone_ep1_before_dispatch_does_not_seed_the_receipt_cache() {
     assert_eq!(expected, [292, 299, 286, 305, 283, 308, 287, 305]);
     assert_eq!(rank_delays(&ir, 1), expected);
 }
+
+#[test]
+fn sparse_local_dp_ep_reversals_keep_nonempty_seeded_pairs() {
+    for bytes in [1, 3, 4] {
+        let records = format!(
+            "{DP_FORK}\n\
+            dispatch -1 1 ALLTOALL_DP_EP 32768 1 ALLTOALL_DP_EP {bytes} 1 NONE 0 100\n\
+            combine -1 1 ALLTOALL_DP_EP 32768 1 ALLTOALL_DP_EP {bytes} 1 NONE 0 100"
+        );
+        let (_, image) = ep1(&records, 1, 1);
+        if bytes < 4 {
+            assert_eq!(image.flows.len(), 46);
+            assert_eq!(image.seeded_all_to_alls.len(), 4);
+            for entry in &image.seeded_all_to_alls {
+                assert_eq!(entry.matrix.bytes_per_copy, bytes);
+            }
+        } else {
+            // A positive uniform share retains the existing local fused timing.
+            assert_eq!(image.flows.len(), 16);
+            assert!(image.seeded_all_to_alls.is_empty());
+        }
+        let run = days_executor::run_scalar(&image, None).unwrap();
+        assert!(run.pending_events.is_empty());
+    }
+}
