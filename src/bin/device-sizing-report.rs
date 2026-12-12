@@ -91,14 +91,41 @@ fn backend_totals(projected: usize, empty: bool) -> (usize, usize) {
 
 #[cfg(all(
     test,
-    any(feature = "cuda-planner-test", all(feature = "cuda", feature = "test"))
+    any(
+        feature = "cuda-planner-test",
+        feature = "cuda-test-hooks",
+        all(feature = "cuda", feature = "test")
+    )
 ))]
-mod partition_tests {
+mod cuda_plan_tests {
     use days_executor::partition::{PartitionMap, PartitionPolicy};
     use days_executor::{
         CpuConfig, CudaConfig, CudaError, ObservationMode, cuda_partition_plan_report_for_testing,
         run_cpu_with_observations,
     };
+
+    #[test]
+    fn pfc_preflight_does_not_rescan_the_fabric_for_controllers() {
+        let image =
+            days::scenario::compile_config("configs/p15/hpcc_incast64_dragonfly.toml").unwrap();
+        assert!(
+            image
+                .switch_states
+                .iter()
+                .any(|s| s.queues.iter().any(|q| q.pfc.is_some()))
+        );
+        let scans = days_executor::pfc_state_scans_cuda_plan_for_testing(
+            &image,
+            CudaConfig {
+                capacity_caps: days::STOCK_CAPACITY_CAPS,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Transition bound, inbound control lanes and packing. The debug
+        // codec additionally compares its packed length to the independent size.
+        assert_eq!(scans, 3 + usize::from(cfg!(debug_assertions)));
+    }
 
     #[test]
     fn partition_caps_include_the_exchange_and_both_metadata_extensions() {
@@ -260,7 +287,11 @@ mod tests {
         for fixture in [
             "configs/ci/executor_smoke.toml",
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
+            "configs/leanguard/wfq_pfc.toml",
             "configs/p14/dcqcn_simple_zero_xoff.toml",
+            "configs/p15/hpcc_incast64_dragonfly.toml",
+            "configs/p15/hostpfc_bidir_drr.toml",
+            "configs/p15/hostpfc_bidir_wrr.toml",
             "configs/p15/roce_lossless_pfc.toml",
             "configs/p15/roce_gbn_lossy.toml",
             "configs/p15/hostpfc_multi_qp_tcp.toml",

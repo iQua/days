@@ -3268,7 +3268,8 @@ impl CudaPlan {
         }
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
-        let inbound = crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+        let (inbound, max_controllers) =
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -3310,8 +3311,12 @@ impl CudaPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::device_scheduler::device_scheduler_word_count(image, &queue_caps)
-                .map_err(CudaError::Validation)?,
+            scheduler: crate::planner_capacity::scheduler_words(
+                image,
+                &queue_caps,
+                max_controllers,
+            )
+            .map_err(CudaError::Validation)?,
         };
         let exchange = partition
             .map(|owner| owner.exchange_layout(image, &streams.state.channel_caps))
@@ -3511,8 +3516,10 @@ impl CudaPlan {
             prepare_device_schedulers(image, &queue_meta).map_err(CudaError::Validation)?;
         let pfc_offset = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
-            crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
-                .map_err(CudaError::Validation)?
+            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            offset
         } else {
             None
         };

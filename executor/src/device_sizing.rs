@@ -832,10 +832,9 @@ pub fn size_default_device_plan(
     )
     .ok_or_else(|| sizing_error("stream record words overflow usize"))?;
     let stream_state_words = stream_state_words(image)?.max(1);
-    let inbound_producer_words = inbound_producers(image, notify.as_ref(), true)
-        .iter()
-        .map(BTreeSet::len)
-        .sum();
+    let (inbound, _) = inbound_producers(image, notify.as_ref(), true);
+    let inbound_producer_words = inbound.iter().map(BTreeSet::len).sum();
+    drop(inbound);
 
     let words = PlanDimensions {
         control: CONTROL_WORDS,
@@ -2263,8 +2262,18 @@ pub(crate) fn inbound_producers(
     image: &SimulationImage,
     notify: Option<&NotifyCapacities>,
     include_pfc: bool,
-) -> Vec<BTreeSet<u64>> {
+) -> (Vec<BTreeSet<u64>>, Option<usize>) {
     let mut inbound = vec![BTreeSet::new(); image.nodes.len()];
+    // Index control lanes before adding data and notify lanes. Each validated
+    // target owns one egress, so its reverse producers are its controllers.
+    let max_controllers = include_pfc.then(|| {
+        let mut max = 0;
+        for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
+            inbound[target].insert(producer);
+            max = max.max(inbound[target].len());
+        }
+        max
+    });
     for flow in &image.flows {
         for (route, terminal) in [
             (flow.route.as_slice(), flow.target),
@@ -2280,16 +2289,11 @@ pub(crate) fn inbound_producers(
             }
         }
     }
-    if include_pfc {
-        for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
-            inbound[target].insert(producer);
-        }
-    }
     // P16 H2: a stage notify's lane delivers from its source host to its target host.
     for (producer, target) in notify_lane_producers(image, notify) {
         inbound[target].insert(producer);
     }
-    inbound
+    (inbound, max_controllers)
 }
 
 fn event_arena_bytes(record_slots: usize, node_count: usize) -> Result<usize, DeviceSizingError> {

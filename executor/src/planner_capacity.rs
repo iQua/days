@@ -776,6 +776,83 @@ pub(crate) fn pack_inbound(
     (meta, producers)
 }
 
+/// Size the scheduler without discovering each row's controllers before
+/// packing. The inbound control lanes already give the widest controller set.
+/// Validation requires a unique monitor per (egress, controller) and permits
+/// only those controllers as pause holders. Thus each ingress contributes one
+/// controller word on its upstream row, irrespective of where that row lives.
+pub(crate) fn scheduler_words(
+    image: &SimulationImage,
+    queue_caps: &[usize],
+    max_controllers: Option<usize>,
+) -> Result<usize, String> {
+    use crate::device_pfc::{PFC_INGRESS_WORDS, PFC_ROW_HEADER_WORDS, parked_bitset_words};
+    use crate::device_scheduler::{
+        AQM_RECORD_WORDS, RATIONAL_WORDS, SCHEDULER_CLASS_WORDS, SCHEDULER_NODE_WORDS,
+        device_scheduler_word_count,
+    };
+    use crate::{DropMarkPolicy, SchedulerKind};
+
+    let Some(max_controllers) = max_controllers else {
+        return device_scheduler_word_count(image, queue_caps);
+    };
+    // PFC adds a row directory and a class word per flow after the scheduler.
+    let mut words = image
+        .nodes
+        .len()
+        .saturating_mul(SCHEDULER_NODE_WORDS + 1)
+        .saturating_add(image.flows.len());
+    let row_words = PFC_ROW_HEADER_WORDS + 8 * max_controllers.div_ceil(64).max(1);
+    for node in &image.nodes {
+        let slot = node.state_slot as usize;
+        match node.kind {
+            NodeKind::Host => {
+                let host = &image.host_states[slot];
+                if host.pfc.is_some() {
+                    let pairs = host
+                        .generators
+                        .iter()
+                        .filter(|g| matches!(g.kind, FlowGeneratorKind::Roce(_)))
+                        .count();
+                    words = words
+                        .saturating_add(row_words + 1 + 8 * parked_bitset_words(pairs))
+                        .saturating_add(pairs);
+                }
+            }
+            NodeKind::Switch => {
+                let Some(queue) = image.switch_states[slot].queues.first() else {
+                    continue;
+                };
+                if let Some(pfc) = &queue.pfc {
+                    words = words
+                        .saturating_add(row_words)
+                        .saturating_add(pfc.ingresses.len().saturating_mul(PFC_INGRESS_WORDS + 1));
+                }
+                if matches!(queue.drop_mark, DropMarkPolicy::EcnRamp(_)) {
+                    words = words.saturating_add(AQM_RECORD_WORDS);
+                }
+                let classes = match &queue.scheduler {
+                    SchedulerKind::Fifo => 0,
+                    SchedulerKind::StaticPriority { priorities } => priorities.len(),
+                    SchedulerKind::WeightedFairQueue(state) => {
+                        words = words.saturating_add(
+                            queue_caps[node.id.0 as usize].saturating_mul(RATIONAL_WORDS),
+                        );
+                        state.weights.len()
+                    }
+                    SchedulerKind::DeficitRoundRobin(state) => state.quanta_bytes.len(),
+                    SchedulerKind::WeightedRoundRobin(state) => state.weights.len(),
+                };
+                words = words.saturating_add(classes.saturating_mul(SCHEDULER_CLASS_WORDS));
+            }
+        }
+    }
+    if words == usize::MAX {
+        return Err("device scheduler and PFC region size overflows usize".into());
+    }
+    Ok(words)
+}
+
 /// Final lengths for the two extended planes and the separate exchange plane.
 pub(crate) struct ExchangeLayout {
     pub control_words: usize,
