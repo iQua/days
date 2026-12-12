@@ -59,6 +59,7 @@ deriving DecidableEq, Repr
 Only sends below XOFF must be callbacks. At other occupancies a packet
 arrival can produce the same frame. -/
 structure Refresh where
+  cxNs : Nat := 0
   required : Nat := 0
   possible : Nat := 0
   sends : Nat := 0
@@ -67,36 +68,87 @@ deriving Repr
 
 abbrev Timers := Std.TreeMap Nat Refresh
 
-private def schedule (timers : Timers) (t required possible : Nat) : Timers :=
-  let due := timers.getD t {}
-  timers.insert t { due with
-    required := due.required + required, possible := due.possible + possible }
-
 structure PriorityState where
   xoff : Nat
   xon : Nat
   capacity : Nat
   quanta : Nat
-  interval : Option Nat
+  interval : Option Float
+  quantumNs : Nat
   active : Bool := false
   -- RESUME clears the scheduling marker, but does not cancel callbacks
   -- already in the event queue. A quick reassertion can leave several due.
   timers : Timers := ∅
 deriving Repr
 
-structure Global where
+/-- The PFC CSV logs frame time, not cx.time(). Independent evidence can
+supply the launch clock and the exact f64 values lost in the CSV. -/
+structure Launch where
+  cxNs : Nat
+  frameSeconds : Option Float
+deriving Repr
+
+structure Clock where
   quantumNs : Nat := 0
+  refreshSeconds : Option Float := none
+  launches : Std.HashMap Nat Launch := ∅
+deriving Repr
+
+structure Global where
+  clock : Clock := {}
   pending : Std.HashMap (Nat × Nat) PendingInfo := ∅
   ports : Std.HashMap Nat PortConfig := ∅
   priorities : Std.HashMap (Nat × Nat) PriorityState := ∅
 deriving Repr
+
+/-- Rust Duration::from_secs_f64 rounds the binary value to the nearest
+nanosecond, ties to even. Multiplying in f64 first could erase a half-tick
+residue. For normal numbers the exponent bias plus fraction width is 1075. -/
+private def durationNs (delay : Float) : Nat :=
+  let bits := delay.toBits.toNat
+  let exp := bits >>> 52
+  if exp < 1023 - 31 then 0 else
+    let mantissa := (bits % 2^52) + 2^52
+    let n := (mantissa * 1_000_000_000) <<< (exp - 1075)
+    let d := 1 <<< (1075 - exp)
+    let whole := n / d
+    let twiceRem := 2 * (n % d)
+    if twiceRem > d || (twiceRem = d && whole % 2 = 1) then whole + 1 else whole
+
+-- Half-nanosecond ties in Duration go to even, unlike the CSV writer.
+#guard durationNs (1.0 / 1024.0) == 976562 && durationNs (3.0 / 1024.0) == 2929688
+
+/-- refresh uses cx.time().duration_since(EPOCH).as_secs_f64(), then
+quantize_time. The initial assertion takes its time from the frame. -/
+private def callbackSeconds (quantumNs ns : Nat) : Float :=
+  let t := Float.ofNat (ns / 1_000_000_000) + Float.ofNat (ns % 1_000_000_000) / 1.0e9
+  LegacyClock.quantizeAfter quantumNs t 0.0
+
+/-- schedule_refresh computes a relative delay from the frame timestamp,
+but cx.schedule_event applies it to the simulator clock. Subsequent
+callbacks start from their own clock, with no repeated frame offset. -/
+private def scheduleRefresh (lineNo quantumNs : Nat) (interval : Float) (launch : Launch)
+    (timers : Timers) (required possible : Nat) : Except String Timers := do
+  let now := launch.frameSeconds.getD (callbackSeconds quantumNs launch.cxNs)
+  let refreshAt := LegacyClock.quantizeAfter quantumNs now interval
+  let delta := max 0.0 (refreshAt - now)
+  require lineNo (delta < Float.ofNat UInt64.size) "refresh delay exceeds Rust Duration"
+  let delay := durationNs delta
+  require lineNo (delay > 0) "refresh_interval_ns must be positive"
+  -- Nexosim rounds the integer event time up to its grid before refresh
+  -- reads cx.time(). Keep that clock separate from its rounded CSV key.
+  let cxNs := LegacyClock.quantize quantumNs (launch.cxNs + delay)
+  let t := LegacyClock.toNs (callbackSeconds quantumNs cxNs)
+  let due := timers.getD t { cxNs }
+  require lineNo (due.cxNs = cxNs) "distinct refresh clocks share a rounded timestamp"
+  pure (timers.insert t { due with
+    required := due.required + required, possible := due.possible + possible })
 
 /-- Account for callbacks strictly before the next observation. The trace
 may end between sends at the same timestamp. -/
 def advanceTimers (lineNo : Nat) (s : PriorityState) (now : Nat) : Except String Timers := do
   let mut timers := s.timers
   if let some interval := s.interval then
-    require lineNo (interval > 0) "refresh_interval_ns must be positive"
     -- Settle tied sends together. Only the last observed instant can add
     -- a successor here, so at most one extra deadline may need retiring.
     for _ in [:timers.size + 1] do
@@ -106,11 +158,12 @@ def advanceTimers (lineNo : Nat) (s : PriorityState) (now : Nat) : Except String
       if s.active then
         require lineNo (due.required ≤ due.sends) s!"missing PAUSE refresh at {t} ns"
       if due.sends > 0 then
-        timers := schedule timers (t + interval)
+        timers ← scheduleRefresh lineNo s.quantumNs interval ⟨due.cxNs, none⟩ timers
           (max due.required due.belowXoff) (min due.possible due.sends)
   pure timers
 
-private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat) :
+private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat)
+    (launch : Option Launch) :
     Except String PriorityState := do
   let now := e.timeNs
   let pause := e.pauseQuanta != 0
@@ -121,11 +174,21 @@ private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat) 
     require lineNo (occ ≤ s.xon) s!"resume requires occupancy ≤ xon: occ={occ} xon={s.xon}"
 
   let mut timers ← advanceTimers lineNo s now
+  if launch.isSome then
+    require lineNo (!s.active && pause && s.interval.isSome)
+      "launch clock must identify a new timed PAUSE"
   if let some interval := s.interval then
     -- A callback while idle is silent. A fresh assertion always starts
     -- another timer, but a repeated threshold send never postpones one.
     if !s.active && pause then
-      timers := schedule timers (now + interval) 1 1
+      let src := launch.getD ⟨now, none⟩
+      require lineNo (LegacyClock.quantize s.quantumNs src.cxNs = src.cxNs)
+        "PAUSE launch clock is off the configured grid"
+      let frame := src.frameSeconds.getD (callbackSeconds s.quantumNs now)
+      require lineNo (LegacyClock.toNs frame = now &&
+        (s.quantumNs = 0 || frame == LegacyClock.seconds now))
+        "launch frame time does not match logged PAUSE"
+      timers ← scheduleRefresh lineNo s.quantumNs interval ⟨src.cxNs, some frame⟩ timers 1 1
 
   let due := timers.getD now {}
   if !s.active || !pause then
@@ -168,17 +231,25 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
             require lineNo (prev = port) "PFC peer or timer intervals changed"
             pure g.ports
       let k := (e.senderId, e.priority)
-      require lineNo (LegacyClock.quantize g.quantumNs e.timeNs = e.timeNs)
+      require lineNo (LegacyClock.quantize g.clock.quantumNs e.timeNs = e.timeNs)
         "PFC send is off the configured clock grid"
+      if let some interval := g.clock.refreshSeconds then
+        require lineNo (e.refreshIntervalNs = some (LegacyClock.toNs interval))
+          "configured refresh interval does not match refresh_interval_ns"
       let s := g.priorities.getD k {
         xoff, xon, capacity := cap, quanta := e.pauseQuanta
-        interval := e.refreshIntervalNs.map (LegacyClock.quantize g.quantumNs) }
+        quantumNs := g.clock.quantumNs
+        interval := g.clock.refreshSeconds <|> e.refreshIntervalNs.map (Float.ofNat · / 1.0e9) }
       require lineNo (s.xoff = xoff && s.xon = xon && s.capacity = cap)
         "PFC thresholds or capacity changed"
-      let next ← stepSend lineNo s e occ
+      let launch := g.clock.launches.get? e.pfcFrameId
+      let next ← stepSend lineNo s e occ launch
+      let clock := if launch.isNone then g.clock else
+        { g.clock with launches := g.clock.launches.erase e.pfcFrameId }
 
       pure
         { g with
+          clock
           ports
           priorities := g.priorities.insert k next
           pending :=

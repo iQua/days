@@ -171,50 +171,51 @@ def traceSpec : TraceSpec :=
 def observeCoverage (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
   recordCover (covTick cov) g r
 
-def initialState (quantumNs : Nat) : Global := { quantumNs }
+def initialState (clock : Clock) : Global := { clock }
 
-def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) (quantumNs : Nat := 0) :
+def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) (clock : Clock := {}) :
     Except (String × CoverageState) (Global × CoverageState) :=
-  TraceSpec.replayWithObserverM traceSpec observeCoverage (initialState quantumNs) rows cov
+  TraceSpec.replayWithObserverM traceSpec observeCoverage (initialState clock) rows cov
 
-theorem replayCanonicalRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState}
+theorem replayCanonicalRowsWithCoverage_sound {clock : Clock} {rows : List Row} {cov : CoverageState}
     {g : Global} {cov' : CoverageState} :
-    replayCanonicalRowsWithCoverage rows cov quantumNs = .ok (g, cov') →
-      TraceSpec.Replay traceSpec (initialState quantumNs) rows g := by
+    replayCanonicalRowsWithCoverage rows cov clock = .ok (g, cov') →
+      TraceSpec.Replay traceSpec (initialState clock) rows g := by
   intro h
   exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
 
-theorem replayCanonicalRows_preserves {quantumNs : Nat}
+theorem replayCanonicalRows_preserves {clock : Clock}
     {Inv : Global → Prop}
     (hstep : ∀ {g r g'}, Inv g → traceSpec.step g r = .ok g' → Inv g')
     {rows : List Row} {g : Global} :
-    TraceSpec.replayM traceSpec (initialState quantumNs) rows = .ok g →
-      Inv (initialState quantumNs) → Inv g := by
+    TraceSpec.replayM traceSpec (initialState clock) rows = .ok g →
+      Inv (initialState clock) → Inv g := by
   intro h hs
   exact TraceSpec.replayM_preserves traceSpec hstep h hs
 
 def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
+  if !g.clock.launches.isEmpty then throw "unused PFC launch clock"
   let some last := rows.getLast? | return
   for (_, state) in g.priorities do
     if state.active && !state.timers.isEmpty then
       discard <| advanceTimers last.srcLine state last.timeNs
 
-def checkRowsWithCoverage (rows : List Row) (quantumNs : Nat := 0) : CheckOutcome :=
+def checkRowsWithCoverage (rows : List Row) (clock : Clock := {}) : CheckOutcome :=
   match canonicalizeRows rows key (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
-      match replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
+      match replayCanonicalRowsWithCoverage rowsSorted {} clock with
       | .error err => .error err
       | .ok (g, cov) =>
           match checkLastTimers g rowsSorted with
           | .error e => .error (e, cov)
           | .ok _ => .ok cov
 
-theorem checkRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState} :
-    checkRowsWithCoverage rows quantumNs = .ok cov →
+theorem checkRowsWithCoverage_sound {clock : Clock} {rows : List Row} {cov : CoverageState} :
+    checkRowsWithCoverage rows clock = .ok cov →
       ∃ rowsSorted g,
         canonicalizeRows rows key (fun r => r.srcLine) = .ok rowsSorted ∧
-        TraceSpec.Replay traceSpec (initialState quantumNs) rowsSorted g ∧
+        TraceSpec.Replay traceSpec (initialState clock) rowsSorted g ∧
         checkLastTimers g rowsSorted = .ok () := by
   intro h
   unfold checkRowsWithCoverage at h
@@ -223,7 +224,7 @@ theorem checkRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : C
       simp [hcanon] at h
   | ok rowsSorted =>
       simp [hcanon] at h
-      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
+      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} clock with
       | error err =>
           simp [hrun] at h
       | ok pair =>
@@ -275,8 +276,43 @@ def checkRows (rows : List Row) : Except String Unit := do
     some 500, some 5000, some 100, none, 2⟩
   let refresh := fun t => { a with
     timeNs := t, eventId := 1, pfcFrameId := 1, queueOccupancyBytes := some 750 }
-  (checkRowsWithCoverage [a, refresh 128] 64).isOk &&
-    !(checkRowsWithCoverage [a, refresh 64] 64).isOk &&
+  (checkRowsWithCoverage [a, refresh 128] { quantumNs := 64 }).isOk &&
+    !(checkRowsWithCoverage [a, refresh 64] { quantumNs := 64 }).isOk &&
     !(checkRows [a, refresh 128]).isOk
+
+-- From the two-flow legacy WFQ/PFC run. Flow 1 starts at 101000 ns.
+-- Two 9000-byte hops at 11 Gb/s schedule 6545 ns each on the simulator
+-- clock. The frame carries their unrounded sum and logs as 114091 ns.
+private def refreshTrace (interval occ : Nat) (times : List Nat) : List Row :=
+  times.zipIdx.map fun (t, i) =>
+    ⟨t, 4 + 2*i, .pfcSent, 14, 12, 3, 2 + i, 8, 1000, some (if i = 0 then 9000 else occ),
+     some 1000, some 500, some 20000, some interval, some 1000, 6 + 2*i⟩
+
+#guard
+  let clock : Clock := { launches := (∅ : Std.HashMap Nat Launch).insert 2 ⟨114090, none⟩ }
+  let valid := fun interval occ times =>
+    (checkRowsWithCoverage (refreshTrace interval occ (114091 :: times)) clock).isOk
+  valid 100 9000 [114190, 114290, 114390, 114490] &&
+    !(valid 100 9000 [114191, 114291, 114391, 114491]) &&
+    valid 10000 0 [124090, 134090, 144090] &&
+    !(valid 10000 0 [124089]) && !(valid 10000 0 [124091]) &&
+    !(checkRowsWithCoverage [] clock).isOk
+
+-- 128.5 ns logs as 129 ns. Each absolute f64 sum must be rounded anew.
+#guard
+  let clock : Clock := { quantumNs := 64, refreshSeconds := some 1.285e-7 }
+  let valid := fun times => (checkRowsWithCoverage (refreshTrace 129 9000 times) clock).isOk
+  let offGrid := { clock with launches := clock.launches.insert 2 ⟨122241, none⟩ }
+  valid [122240, 122368, 122560, 122752, 122944, 123136, 123328, 123456, 123648,
+         123840, 124032, 124160, 124352, 124544, 124736, 124928] &&
+    !(valid [122240, 122432]) && !(valid [122240, 122368, 122496, 122688]) &&
+    !(checkRowsWithCoverage (refreshTrace 128 9000 [122240]) clock).isOk &&
+    !(checkRowsWithCoverage (refreshTrace 129 9000 [122240]) offGrid).isOk
+
+-- At 8,500,000 s the integer callback at +18 ns logs as +19 ns. The next
+-- timer still starts at +18 ns. Values from Rust Duration::as_secs_f64.
+#guard
+  let times := [0, 9, 19, 26, 35, 45].map (8_500_000_000_000_000 + ·)
+  (checkRows (refreshTrace 10 0 times)).isOk
 
 end LeanGuard.PfcEventLog
