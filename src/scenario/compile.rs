@@ -7503,6 +7503,26 @@ retransmit_timeout_ns = {timeout}
         }
 
         #[test]
+        fn a_shorter_final_group_does_not_have_to_fit_the_initial_cadence() {
+            let config = variable(5000, 3000, 0, "max_rate_gbps = 8\nmin_rate_gbps = 4.1")
+                .replace("ack_every_packets = 2", "ack_every_packets = 3");
+            let image = lower(&config).unwrap();
+            let saved = checkpoint(image, 6121);
+            let sender = &saved.host_states[0].generators[0];
+            let FlowGeneratorKind::Roce(roce) = sender.kind else {
+                unreachable!()
+            };
+            assert_eq!(sender.feedback.arrivals, 1);
+            assert_eq!(roce.controller.current_rate_bps, 4_100_000_000);
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(
+                result.host_states[0].generators[0].next_emission.status,
+                GeneratorStatus::Finished
+            );
+        }
+
+        #[test]
         fn a_rate_cut_after_the_first_ack_keeps_the_checkpoint_valid() {
             // With a timeout the sender can still park and recover after a rate cut.
             let config = variable(12000, 2000, 10000, "max_rate_gbps = 8");
@@ -7638,6 +7658,29 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             image.host_states[0].generators[0].feedback.arrivals = u64::MAX;
             let err = validate(&image, Backend::Scalar).unwrap_err();
             assert!(err.to_string().contains("feedback arrivals"), "{err}");
+        }
+
+        #[test]
+        fn an_ack_can_restart_a_parked_window_off_grid_at_the_stop() {
+            let qp = pair(2000, 1000, 1, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut saved = checkpoint(image, 3120);
+            assert_eq!(saved.initial_events[0].key.time_ns, 3120);
+            // The ACK is resident either way. Only the later stop permits its
+            // same-instant restart and a second data packet with its own reply.
+            saved.host_states[0].generators[0].feedback.arrivals = u64::MAX - 1;
+            saved.stop_time_ns = 3119;
+            admits(&saved);
+            saved.stop_time_ns = 3120;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("2 pending feedback arrivals"),
+                "{error}"
+            );
+            saved.host_states[0].generators[0].feedback.arrivals = u64::MAX - 2;
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(result.host_states[0].generators[0].bytes_emitted, 2000);
         }
 
         #[test]
