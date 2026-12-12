@@ -245,7 +245,7 @@ impl Builder<'_> {
             };
             Some((op.steps, op.message_bytes, port_concurrency))
         });
-        let duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
+        let mut duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
             .map_err(|err| match err {
                 DelayOverflow::LocalCollective => {
                     AicbError::new("a single-server collective's delay overflows")
@@ -255,18 +255,40 @@ impl Builder<'_> {
         if let ExpertRouting::Imbalanced(p) = self.routing {
             for &id in &segment.single_server_ops {
                 let op = &plan.ops[id];
-                if let (GroupKind::Tp, Some(m)) = (op.group, op.matrix) {
-                    self.experts
-                        .charge(
-                            (p, u64::from(m.matrix)),
-                            self.groups.family(m.dispatch_group).groups(),
-                            hosts.clone(),
-                            (m.bytes_per_copy, op.steps, op.channels),
-                            locality,
-                            mtu,
-                        )
-                        .map_err(AicbError::new)?;
-                }
+                let (GroupKind::Tp, Some(m)) = (op.group, op.matrix) else {
+                    continue;
+                };
+                let Some(group) = m.dispatch_group else {
+                    // Standalone EP1 retains every copy. Its common delay must
+                    // neither read nor populate a later dispatch's matrix.
+                    let delay = p
+                        .tokens_per_rank
+                        .checked_mul(u64::from(p.topk))
+                        .and_then(|copies| copies.checked_mul(m.bytes_per_copy))
+                        .and_then(|bytes| {
+                            locality.local_expert_tp_delay_ns(
+                                bytes,
+                                u64::from(op.channels),
+                                u64::from(op.steps),
+                                mtu,
+                            )
+                        })
+                        .ok_or_else(|| AicbError::new("local expert TP delay overflows"))?;
+                    duration_ns = duration_ns
+                        .checked_add(delay)
+                        .ok_or_else(|| AicbError::new("a fused segment's delay overflows"))?;
+                    continue;
+                };
+                self.experts
+                    .charge(
+                        (p, u64::from(m.matrix)),
+                        self.groups.family(group).groups(),
+                        hosts.clone(),
+                        (m.bytes_per_copy, op.steps, op.channels),
+                        locality,
+                        mtu,
+                    )
+                    .map_err(AicbError::new)?;
             }
             if self.experts.pending() {
                 return self

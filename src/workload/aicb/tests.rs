@@ -1,4 +1,5 @@
 use super::*;
+use crate::scenario::workload::{OperationKind, Workload};
 
 #[test]
 fn positive_integral_data_parallelism_is_required() {
@@ -216,7 +217,7 @@ fn seeded_tp_mesh_is_distinct_from_the_experts_local_tp_ring() {
                    combine -1 1 ALLTOALL 32768 1 NONE 0 1 NONE 0 100";
     let schedule = plan(HEADER, records, Fidelity::Megatron, routing).unwrap();
     for op in &schedule.ops {
-        assert_eq!(op.matrix.unwrap().dispatch_group, GroupKind::Tp);
+        assert_eq!(op.matrix.unwrap().dispatch_group, Some(GroupKind::Tp));
     }
     let segments = &schedule.stages[0].segments;
     assert_eq!(segments[0].end, SegmentEnd::Collective(0));
@@ -232,4 +233,92 @@ fn schedule_storage_is_bounded_per_trace_entry() {
     assert!(size_of::<CollectiveOp>() <= 72);
     assert!(size_of::<Segment>() <= 48);
     assert!(size_of::<StageChain>() <= 56);
+}
+
+const DP_FORK: &str = "dp_fork -1 1 NONE 0 1 NONE 0 1 REDUCESCATTER 262144 100";
+const STANDALONE: &str = "mlp_moelayer -1 1 ALLGATHER 16384 1 REDUCESCATTER 16384 1 NONE 0 100";
+
+fn ep1(records: &str, topk: i64, tokens: i64) -> (Workload, days_executor::SimulationImage) {
+    let header = HEADER
+        .replace("ep: 8", "ep: 1")
+        .replace("all_gpus: 32", "all_gpus: 8");
+    let trace = format!("{header}\n{}\n{records}\n", records.lines().count());
+    let mut scenario: toml::Table = toml::from_str(include_str!(
+        "../../../tests/fixtures/aicb/reduced-moe-imbalanced.toml"
+    ))
+    .unwrap();
+    scenario["topology"]["spectrum_x"]["gpus"] = 8.into();
+    let input = &mut scenario["workload"]["aicb"];
+    input["imbalanced"]["topk"] = topk.into();
+    input["imbalanced"]["tokens_per_rank"] = tokens.into();
+    compile_trace(scenario, &trace)
+}
+
+pub(super) fn compile_trace(
+    mut scenario: toml::Table,
+    trace: &str,
+) -> (Workload, days_executor::SimulationImage) {
+    let input = &mut scenario["workload"]["aicb"];
+    input["trace_sha256"] = crate::utils::sha256::sha256_hex(trace.as_bytes()).into();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(input["trace"].as_str().unwrap()), trace).unwrap();
+    std::fs::write(
+        dir.path().join("SimAI.conf"),
+        include_bytes!("../../../tests/fixtures/aicb/SimAI.conf"),
+    )
+    .unwrap();
+    let path = dir.path().join("scenario.toml");
+    let text = toml::to_string(&scenario).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    let workload = prepare(&path, &text).unwrap().workload;
+    (workload, crate::scenario::compile_config(path).unwrap())
+}
+
+fn rank_delays(ir: &Workload, segment: usize) -> Vec<u64> {
+    (0..8)
+        .map(|rank| {
+            ir.operations
+                .iter()
+                .filter(|op| ir.groups[op.group].contains(&rank))
+                .filter_map(|op| match op.kind {
+                    OperationKind::Compute { duration_ns } => Some(duration_ns),
+                    _ => None,
+                })
+                .nth(segment)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn standalone_ep1_after_combine_retains_every_copy() {
+    let records = format!(
+        "{DP_FORK}\n\
+        dispatch -1 1 ALLTOALL_DP_EP 32768 1 NONE 0 1 NONE 0 100\n\
+        combine -1 1 ALLTOALL_DP_EP 32768 1 NONE 0 1 NONE 0 100\n\
+        {STANDALONE}"
+    );
+    let (ir, _) = ep1(&records, 2, 64);
+    // The 429 ns DP_EP control plus 206 ns of fixed work and two TP operations.
+    // Each sends 128 × 64 B at 300 B/ns over two channels with two 25 ns hops.
+    let tp = 50 + 8192_u64.div_ceil(300) + 4096_u64.div_ceil(300);
+    assert_eq!(429 + 206 + 2 * tp, 819);
+    assert_eq!(rank_delays(&ir, 0), [819; 8]);
+}
+
+#[test]
+fn standalone_ep1_before_dispatch_does_not_seed_the_receipt_cache() {
+    let records = format!(
+        "{STANDALONE}\n\
+        dispatch -1 1 ALLTOALL 32768 1 NONE 0 1 NONE 0 100\n\
+        expert -1 1 ALLGATHER 16384 1 REDUCESCATTER 16384 1 NONE 0 100\n\
+        combine -1 1 ALLTOALL 32768 1 NONE 0 1 NONE 0 100"
+    );
+    let (ir, _) = ep1(&records, 2, 64);
+    assert_eq!(rank_delays(&ir, 0), [195; 8]);
+    // Seed 11, TP pairs, 16 experts. Count receipts independently of the adapter.
+    let receipts = [116_u64, 140, 98, 158, 88, 168, 99, 157];
+    let expected = receipts.map(|n| 204 + 50 + (n * 64).div_ceil(300) + (n * 32).div_ceil(300));
+    assert_eq!(expected, [292, 299, 286, 305, 283, 308, 287, 305]);
+    assert_eq!(rank_delays(&ir, 1), expected);
 }

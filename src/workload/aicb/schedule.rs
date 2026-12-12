@@ -153,8 +153,8 @@ pub type OpId = usize;
 pub struct MatrixRef {
     /// The (dispatch, combine) pair this all-to-all belongs to, in trace order.
     pub matrix: u32,
-    /// Family whose ordered instances generated the dispatch receipt counts.
-    pub dispatch_group: GroupKind,
+    /// The dispatch family, or None for standalone EP1 work that retains all copies.
+    pub dispatch_group: Option<GroupKind>,
     /// Dispatch uses `M`, combine `Mᵀ`; a record's ig all-to-all reverses its fp one.
     pub transpose: bool,
     /// `S / (tokens_per_rank * topk)`, exact.
@@ -488,9 +488,8 @@ pub fn plan_schedule(
     let mut counters = PlanCounters::default();
     let mut shapes = [None; 4];
     let mut ops = Vec::new();
-    let mut expert_dispatches = 0;
-    // Without a dispatch marker (EP1), every rank retains its own copies.
-    let mut dispatch_group = GroupKind::Ep;
+    let mut matrix_index = 0;
+    let mut dispatch_group = None;
     // ops[op_of[record][column]]
     let mut op_of = vec![[None::<OpId>; 3]; trace.records.len()];
     for (index, record) in trace.records.iter().enumerate() {
@@ -508,11 +507,9 @@ pub fn plan_schedule(
                     c.group == GroupKind::Tp
                         && matches!(c.algorithm, Algorithm::AllGather | Algorithm::ReduceScatter)
                 });
-            singleton_expert || (!ep_exchange && expert_dispatches % 2 == 1)
+            singleton_expert || (!ep_exchange && dispatch_group.is_some())
         });
-        if ep_exchange {
-            expert_dispatches += 1;
-        }
+        let combine = ep_exchange && dispatch_group.is_some();
         for (slot, column) in [
             Column::Forward,
             Column::InputGradient,
@@ -529,9 +526,9 @@ pub fn plan_schedule(
             if seeded_mesh {
                 // A family fixes the ordered rank list at every instance index.
                 // The combine and both IG reversals must use the same domain.
-                if column == Column::Forward && expert_dispatches % 2 == 1 {
-                    dispatch_group = comm.group;
-                } else if comm.group != dispatch_group {
+                if column == Column::Forward && !combine {
+                    dispatch_group = Some(comm.group);
+                } else if Some(comm.group) != dispatch_group {
                     return Err(AicbError::at(
                         record.line,
                         "an expert exchange must use the dispatch's ordered group",
@@ -600,7 +597,7 @@ pub fn plan_schedule(
                     ));
                 }
                 Some(MatrixRef {
-                    matrix: expert_dispatches / 2,
+                    matrix: matrix_index,
                     dispatch_group,
                     transpose: false,
                     bytes_per_copy: entry.size_bytes / copies,
@@ -688,6 +685,11 @@ pub fn plan_schedule(
                 steps,
                 matrix: expert_matrix,
             });
+        }
+        // The combine's IG reversal still uses the dispatch family.
+        if combine {
+            dispatch_group = None;
+            matrix_index += 1;
         }
         if simai && record.process_time_ns > SIMAI_TICK_MAX {
             return Err(AicbError::at(
@@ -804,7 +806,7 @@ fn assign_matrices(
             let reference = if slot == 0 {
                 let reference = MatrixRef {
                     matrix: forward_seen / 2,
-                    dispatch_group: collective.group,
+                    dispatch_group: Some(collective.group),
                     transpose: forward_seen % 2 == 1,
                     bytes_per_copy: collective.total_bytes / copies,
                 };
