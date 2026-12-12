@@ -8717,7 +8717,11 @@ fn validate_origin_sequences(
                     // tick already exists).
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce);
                     let slot = generator.flow.0 as usize;
-                    resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    // A PFC resume can generate a TxReady even if another pause
+                    // prevents service. Keep the full reservation on those hosts.
+                    if state.pfc.is_none() {
+                        resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    }
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image,
