@@ -5057,7 +5057,21 @@ fn p21_a2_gpu_tcp_checkpoint_preserves_ecn_on_a_ledger_only_segment() {
     let end = Some(452);
     let mode = ObservationMode::Summary;
     let scalar = run_scalar_with_observations(&image, end, mode).unwrap();
-    assert!(scalar.resident_packets.contains(marked));
+    // RC-34 (reports/fix-l4.md, continuous vs. restarted table): delivery at 451 ns
+    // leaves payload 0 unmarked in the sender ledger until the ACK at 459 ns.
+    let mut fresh = switched_tcp_image(TcpCongestionControl::cubic(MSS), SchedulerKind::Fifo, 64);
+    let FlowGeneratorKind::Tcp(ref mut tcp) = fresh.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.total_bytes = 2 * MSS;
+    fresh.stop_time_ns = image.stop_time_ns;
+    fresh.switch_states[0].queues[0].drop_mark = image.switch_states[0].queues[0].drop_mark;
+    let continuous = run_scalar_with_observations(&fresh, end, mode).unwrap();
+    assert!(continuous.resident_packets.contains(&PacketDescriptor {
+        ecn_marked: false,
+        ..*marked
+    }));
+    assert_eq!(scalar.resident_packets, continuous.resident_packets);
     let metal = run_metal_with_observations(&image, end, MetalConfig::default(), mode).unwrap();
     assert_eq!(metal.result.resident_packets, scalar.resident_packets);
     assert_eq!(metal.result, scalar);
