@@ -1538,6 +1538,8 @@ struct WorkerShard<'image> {
 }
 
 struct StaticPlacement {
+    // Only for a wakeup owned outside its TCP sender's partition.
+    remote_tcp_ready: Vec<(usize, usize, u64, PacketDescriptor)>,
     workers: usize,
     owner_workers: Vec<usize>,
     owner_slots: Vec<usize>,
@@ -2384,13 +2386,21 @@ fn owned_worker_loop<'image>(
                 expected_inbound_batches: _,
             } => {
                 let worker = shard.worker;
-                let lps = match shard.into_lps() {
+                let mut lps = match shard.into_lps() {
                     Ok(lps) => lps,
                     Err(error) => {
                         let _ = replies.send(OwnedWorkerReply::Failed { error });
                         return;
                     }
                 };
+                // Imported wakeups cannot be cancelled. Every worker passed
+                // the same final horizon, including those with no local event.
+                let horizon = completed_round.map_or(0, |(_, end)| end);
+                for &(owner, slot, time, token) in &placement.remote_tcp_ready {
+                    if owner == worker && u128::from(time) >= horizon {
+                        lps[slot].transitions.restore_ready_segment(token);
+                    }
+                }
                 let _ = replies.send(OwnedWorkerReply::Finished {
                     worker,
                     lps,
@@ -4085,6 +4095,23 @@ fn place_static_ownership<'image>(
     if owner_workers.contains(&usize::MAX) || owner_slots.contains(&usize::MAX) {
         return Err(ExecutionError::UnknownNode(NodeId(0)));
     }
+    let mut remote_tcp_ready = Vec::new();
+    if foreign_owner {
+        for event in &image.initial_events {
+            if event.kind != crate::EventKind::TxReady
+                || owner_workers[event.target.0 as usize] != workers
+            {
+                continue;
+            }
+            if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+                let source = image.flows[token.flow.0 as usize].source.0 as usize;
+                let worker = owner_workers[source];
+                if worker != workers {
+                    remote_tcp_ready.push((worker, owner_slots[source], event.key.time_ns, token));
+                }
+            }
+        }
+    }
     let shards = owned
         .into_iter()
         .enumerate()
@@ -4093,6 +4120,7 @@ fn place_static_ownership<'image>(
     Ok((
         shards,
         StaticPlacement {
+            remote_tcp_ready,
             workers: workers + usize::from(foreign_owner),
             owner_workers,
             owner_slots,
@@ -4307,7 +4335,11 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         )?;
     }
     pending_events.sort_unstable_by_key(|event| event.key);
-    crate::scalar::retain_tcp_ready(image, ready_tokens, &mut tcp_segment_ledger);
+    for id in ready_tokens {
+        if let Some(token) = crate::scalar::tcp_ready_token(image, id) {
+            tcp_segment_ledger.insert(id, token);
+        }
+    }
     departures.sort_unstable_by_key(|(key, _)| *key);
     arrivals.sort_unstable_by_key(|(key, _)| *key);
     tcp_transitions.sort_unstable_by_key(|record| record.key);

@@ -5408,8 +5408,7 @@ fn tcp_ready_outlives_delivery_and_ack_without_retaining_ce() {
     }
 }
 
-#[test]
-fn switch_tcp_ready_still_selects_its_egress_after_ack() {
+fn switch_ready_checkpoint() -> SimulationImage {
     let mut fresh = switched_tcp_image(TcpCongestionControl::reno(MSS), SchedulerKind::Fifo, 64);
     let FlowGeneratorKind::Tcp(ref mut tcp) = fresh.host_states[0].generators[0].kind else {
         unreachable!()
@@ -5431,8 +5430,13 @@ fn switch_tcp_ready_still_selects_its_egress_after_ack() {
     wake.key.phase = event_phase(wake.kind);
     wake.key.time_ns = 500;
     start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+#[test]
+fn switch_tcp_ready_still_selects_its_egress_after_ack() {
     check_ready_lifetime(
-        start,
+        switch_ready_checkpoint(),
         &[(452, Some(false)), (460, Some(false)), (501, None)],
     );
 }
@@ -5470,4 +5474,84 @@ fn tcp_rearm_cannot_claim_another_senders_packetless_attempt() {
     tcp.last_attempt = token;
     admission::reject(&shared, "TCP attempt is reserved by another flow");
     admission::resume(&live, Some(46));
+}
+
+#[test]
+fn switch_tcp_ready_survives_partial_ack_on_another_partition() {
+    use days_executor::partition::{
+        PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
+    };
+    let mut start = admission::checkpoint(switch_ready_checkpoint(), 452);
+    let ack = start
+        .initial_packets
+        .iter_mut()
+        .find_map(|packet| match &mut packet.kind {
+            PacketKind::TcpAck(ack) => Some(ack),
+            _ => None,
+        })
+        .unwrap();
+    ack.acknowledgment = MSS / 2;
+    ack.acknowledged_bytes = MSS / 2;
+    for end in [453, 460, 502] {
+        let expected = admission::resume(&start, Some(end));
+        let fingerprint = PartitionedResult::Whole(Box::new(expected.clone()))
+            .fingerprint(&start)
+            .unwrap();
+        for k in [2, 3, 4] {
+            let config = PartitionedConfig::cpu(
+                k,
+                PartitionPolicy::Lpt,
+                CpuConfig {
+                    workers: 1,
+                    ..Default::default()
+                },
+            );
+            let run =
+                run_partitioned(&start, Some(end), &config, ObservationMode::Summary).unwrap();
+            assert_eq!(run.result.fingerprint(&start).unwrap(), fingerprint);
+            assert_eq!(run.result.into_run_result(&start).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn tcp_ready_keeps_its_token_across_partial_ack_and_replacement() {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_800;
+    start.initial_events[1].key.time_ns = 1_000_000_500;
+    start.host_states[1].next_origin_seq = 1;
+    start.host_states[1].next_payload_seq = 1;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = MSS / 2;
+    let ack = PacketDescriptor {
+        id: PayloadId(1),
+        flow: FLOW,
+        size_bytes: ACK_BYTES,
+        ecn_marked: false,
+        kind: PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment: MSS / 2,
+            acknowledged_bytes: MSS / 2,
+            echoed_sent_time_ns: 0,
+        }),
+    };
+    start.initial_packets.insert(1, ack);
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SINK,
+            origin_seq: 0,
+        },
+        target: SOURCE,
+        kind: EventKind::RemoteArrival,
+        payload: ack.id,
+    });
+    start.initial_events.sort_by_key(|event| event.key);
+    check_ready_lifetime(
+        start,
+        &[
+            (2, Some(false)),
+            (1_000_000_002, Some(false)),
+            (1_000_000_501, None),
+        ],
+    );
 }

@@ -1956,6 +1956,25 @@ impl<'image> TransitionState<'image> {
         }
     }
 
+    /// At final readback a remote ready token must agree with this
+    /// source's seed. Only the leading segment can have been trimmed.
+    pub(crate) fn restore_ready_segment(&mut self, token: PacketDescriptor) {
+        let PacketKind::TcpData(header) = token.kind else {
+            return;
+        };
+        if let Some(segments) = self.tcp_sent_segments.get_mut(&token.flow) {
+            if segments
+                .first_key_value()
+                .is_some_and(|(&sequence, segment)| {
+                    segment.id == token.id && sequence > header.sequence
+                })
+            {
+                segments.pop_first();
+                segments.insert(header.sequence, token);
+            }
+        }
+    }
+
     pub(crate) fn finish_local(mut self) -> LocalTransitionResult {
         let node = self
             .local_node
@@ -7468,24 +7487,14 @@ fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -
     }
 }
 
-/// A pending imported wakeup needs its token even after delivery, ACK or
-/// replacement. A wire copy or a current ledger entry takes precedence.
-/// Same-instant wakeups created during execution drain before a cut.
-pub(crate) fn retain_tcp_ready(
-    image: &SimulationImage,
-    tokens: impl IntoIterator<Item = PayloadId>,
-    descriptors: &mut BTreeMap<PayloadId, PacketDescriptor>,
-) {
-    for id in tokens {
-        if let Some(&packet) =
-            crate::validate::packet(image, id).filter(|p| matches!(p.kind, PacketKind::TcpData(_)))
-        {
-            descriptors.entry(packet.id).or_insert(PacketDescriptor {
-                ecn_marked: false,
-                ..packet
-            });
-        }
-    }
+/// A pending wakeup needs the entire original token, even across a
+/// partial ACK and replacement. Only a separate wire copy can supply CE.
+pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
+    let packet = crate::validate::packet(image, id)?;
+    matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
+        ecn_marked: false,
+        ..*packet
+    })
 }
 
 fn resumable_packets(
@@ -7499,14 +7508,16 @@ fn resumable_packets(
         .into_iter()
         .map(|packet| (packet.descriptor.id, packet.descriptor))
         .collect::<BTreeMap<_, _>>();
+    for token in pending
+        .iter()
+        .filter(|event| event.kind == EventKind::TxReady)
+        .filter_map(|event| tcp_ready_token(image, event.payload))
+    {
+        descriptors.entry(token.id).or_insert(token);
+    }
     for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
         descriptors.entry(packet.id).or_insert(*packet);
     }
-    let ready_tokens = pending
-        .iter()
-        .filter(|event| event.kind == EventKind::TxReady)
-        .map(|event| event.payload);
-    retain_tcp_ready(image, ready_tokens, &mut descriptors);
     descriptors.into_values().collect()
 }
 

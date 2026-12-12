@@ -2880,11 +2880,27 @@ impl CudaPlan {
         let mut initial_fel_counts = vec![0_usize; node_count];
         let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
         let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
+        let run_end = exclusive_horizon_ns
+            .map(u128::from)
+            .unwrap_or(1_u128 << 64)
+            .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
+            // An imported ready cannot be cancelled. Retain its unmarked
+            // descriptor on the source through exactly the cuts it survives.
+            if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
+                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+                    if plan_owns(
+                        ownership,
+                        image.flows[token.flow.0 as usize].source.0 as usize,
+                    ) {
+                        orphan_packets.push(token);
+                    }
+                }
+            }
             earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
         let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
@@ -3633,10 +3649,6 @@ impl CudaPlan {
         let dispatch_capacity = round_capacity.saturating_add(
             execution_event_bound.div_ceil(config.max_transitions_per_lp_per_round),
         );
-        let run_end = exclusive_horizon_ns
-            .map(u128::from)
-            .unwrap_or(1_u128 << 64)
-            .min(u128::from(image.stop_time_ns) + 1);
         let mut control = vec![0_u64; CONTROL_WORDS];
         control[CONTROL_RUN_END_LO] = run_end as u64;
         control[CONTROL_RUN_END_HI] = (run_end >> 64) as u64;
@@ -5812,12 +5824,16 @@ impl CudaBuffers {
                     node: None,
                 })?,
         };
-        let mut resident = self
-            .orphan_packets
-            .iter()
-            .copied()
-            .map(|packet| (packet.id, packet))
-            .collect::<BTreeMap<_, _>>();
+        let mut resident = BTreeMap::new();
+        let mut ledger = BTreeMap::new();
+        for &packet in &self.orphan_packets {
+            // Put TCP tokens below wire packets even across partition slices.
+            if matches!(packet.kind, PacketKind::TcpData(_)) {
+                ledger.insert(packet.id, packet);
+            } else {
+                resident.insert(packet.id, packet);
+            }
+        }
         for node in &image.nodes {
             let lp = node.id.0 as usize;
             if !owned(lp) {
@@ -6030,23 +6046,17 @@ impl CudaBuffers {
             })?;
         }
 
-        // Imported events start on the fallback heap. Keep a pending
-        // TCP wakeup separate from wire packets until ledger readback.
-        let mut ready_tokens = Vec::new();
         let mut pending_events = Vec::new();
         for lp in 0..node_count {
             let base = fel_plan.destination(lp);
             for index in 0..fel_plan.count(lp) {
                 let record = read_record(&fel_records, base + index);
                 let (event, packet) = decode_event(record)?;
-                if event.kind != EventKind::RetransmissionTimeout {
-                    if event.kind == EventKind::TxReady
-                        && matches!(packet.kind, PacketKind::TcpData(_))
-                    {
-                        ready_tokens.push(event.payload);
-                    } else {
-                        resident.insert(packet.id, packet);
-                    }
+                if event.kind != EventKind::RetransmissionTimeout
+                    && (event.kind != EventKind::TxReady
+                        || !matches!(packet.kind, PacketKind::TcpData(_)))
+                {
+                    resident.insert(packet.id, packet);
                 }
                 pending_events.push(event);
             }
@@ -6130,7 +6140,6 @@ impl CudaBuffers {
             }
         }
         pending_events.sort_unstable_by_key(|event| event.key);
-        let mut ledger = BTreeMap::new();
         for flow in 0..flow_count {
             let Some(local) = flow_rows.source(flow) else {
                 continue;
@@ -6155,7 +6164,6 @@ impl CudaBuffers {
             }
         }
 
-        crate::scalar::retain_tcp_ready(image, ready_tokens, &mut ledger);
         let summary = decode_summary_rows(&summary_words, node_count);
         let mut observed_packets = BTreeMap::new();
         let mut departures = Vec::new();
