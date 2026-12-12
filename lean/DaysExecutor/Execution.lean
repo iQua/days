@@ -8,7 +8,7 @@ state and pending-event result assembled at `executor/src/scalar.rs:575-602` and
 `executor/src/cpu.rs:3372-3433`.
 
 `nextOriginSeq`, `allocatedKeys`, and `emissions` are proof-only ghosts. The remaining fields
-project every Rust `RunResult` component, including descriptor data that crosses LPs.
+model the role arenas, packet stores and `RunResultView`, excluding diagnostic planes.
 -/
 structure MachineState (State : StateFamily) where
   localState : (node : NodeDescriptor) → RoleState State node.kind
@@ -1120,8 +1120,8 @@ def AcceptedModel
     TransitionEnabledOnReachable image transition
 
 /--
-Non-arena semantic projection of the `RunResult` fields at `executor/src/scalar.rs:64-78`.
-`SameMachineResult` separately compares every node's local arena state.
+Six fields of `executor/src/scalar.rs::RunResult`. The optional `DiagnosticPlanes` lie
+outside this projection. `SameMachineResult` separately compares role state and counted stores.
 -/
 structure RunResultView where
   summary : RunSummary

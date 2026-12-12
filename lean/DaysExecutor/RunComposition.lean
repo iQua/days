@@ -156,7 +156,7 @@ theorem f3RunComposition_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
     F3RunComposition image transition := by
-  intro haccepted _ start bounds finish hinitial hstart hrounds hstopped
+  intro haccepted start bounds finish hinitial hstart hrounds hstopped
   have hacceptedCopy := haccepted
   rcases haccepted with
     ⟨⟨hunique, _, _, _, _, _, _, _, _, horacle, _, _, _, _, _, _, _⟩,

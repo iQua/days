@@ -39,9 +39,8 @@ def F1RemoteLowerBound
 
 /--
 Post-exchange boundary reached by zero or more actual safe-horizon rounds from an initial machine.
-This is plan §4.2's execution-boundary scope. The T12 halt countermodel showed that
-`PostExchangeStart` alone also admits arbitrary well-formed but unreachable machines on which
-round serializability is false.
+Unlike `PostExchangeStart`, this predicate supplies an execution prefix. F3 constructs one
+from its initial machine, while F2 only needs the successful round being replayed.
 -/
 def ReachablePostExchangeStart
     (image : SimulationImage State)
@@ -67,19 +66,15 @@ def ReachablePostExchangeStartAfterRound
     ReachablePostExchangeStart image transition finish
 
 /--
-General cut-form serializability obligation behind F2: per-LP sequential half-open drains plus one
-complete exchange equal least-key serial execution restricted to the same drained consistent cut,
-mirroring `executor/src/scalar.rs:335-359` against `executor/src/safe_horizon.rs:241-365`.
-Following plan §4.2, its start is a post-exchange boundary of an actual execution rather than an
-arbitrary well-formed state admitted by the T12 halt countermodel.
+F2 replays an actual successful drain and exchange at any post-exchange start. The round
+itself supplies the steps. Neither reachability of that start nor a choice of scheduler is
+needed to serialize them. This says nothing about progress from arbitrary machine states.
 -/
 def RoundSerializabilityOverCut
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   AcceptedModel image transition →
-    CompleteActualServiceStartDiscipline transition →
     ∀ bounds cut start drainedEvents finish,
-      ReachablePostExchangeStart image transition start →
       SafeHorizonRound image transition bounds cut start drainedEvents finish →
       ∃ serialOrder serialFinish,
         CanonicalSerialRestricted image transition cut
@@ -115,18 +110,16 @@ def F2RoundSerializability
     F2GlobalTimePrefixCorollary
 
 /--
-F3 theorem statement from plan §8: repeated valid progressive rounds compose to the canonical
-least-key serial run through the image's inclusive stop, preserving every normalized `RunResult`
-field from `executor/src/scalar.rs:64-78,322-360` and
-`executor/src/safe_horizon.rs:231-365`.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+F3 composes successful rounds through the inclusive stop. `SameMachineResult` compares
+each LP's modeled role state, counted descriptor store and the six `RunResultView` fields
+(summary, resident packets, observed packets, departures, arrivals and pending events).
+The projection of `executor/src/scalar.rs::RunResult` excludes `DiagnosticPlanes` (Full TCP,
+AQM and mechanism records). It does not specify a byte encoding or checkpoint reconstruction.
 -/
 def F3RunComposition
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   AcceptedModel image transition →
-    CompleteActualServiceStartDiscipline transition →
     ∀ start bounds finish,
       InitialMachine image start.machine →
       PostExchangeStart image start →
@@ -256,8 +249,8 @@ actual emission trace.
 
 The scope is necessary. Without well-formed co-pendingness, arbitrary machines permit equal-key,
 different-payload arrivals that no concrete executor can contain, and a proposed reversal may put
-a child before the step that creates it. This is the F5 analogue of F2's reachable-start premise:
-the theorem covers executor states and actual emissions rather than malformed countermodels.
+a child before the step that creates it. The theorem covers well-formed states and the actual
+emissions of the steps being swapped.
 -/
 def IndependentStepsCommute
     (image : SimulationImage State)

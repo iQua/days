@@ -75,7 +75,7 @@ theorem roundSerializabilityOverCut_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
     RoundSerializabilityOverCut image transition := by
-  intro haccepted _ bounds cut start drainedEvents finish _ hround
+  intro haccepted bounds cut start drainedEvents finish hround
   obtain ⟨serialOrder, serialFinish, hserial, hmembership, hreplay⟩ :=
     roundSerializabilityOverCut_strong image transition haccepted
       bounds cut start drainedEvents finish hround
