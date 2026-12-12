@@ -103,6 +103,82 @@ fn simulation_cannot_mix_fresh_rows_with_stale_traces_or_manifest() {
     assert_eq!(replay["trace_discovery"], run["trace_discovery"]);
 }
 
+fn check_during_replacement(emit: &str, coverage: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("logs")).unwrap();
+    fs::write(
+        dir.join("logs/traces.json"),
+        r#"{"version":1,"traces":["aqm_events.csv"]}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("logs/aqm_events.csv"), "kind\ninvalid\n").unwrap();
+    script(&dir.join("emit"), emit);
+    // Schedule the writer after discovery, before the checker opens the CSV.
+    script(
+        &dir.join("aqm_check"),
+        r#"
+        "$RUNNER" --config case.toml --legacy-runner ./emit > writer.json || test "$?" = 2
+        if grep -qx invalid "$1"; then
+            echo 'REJECT: invalid TailDrop decision'
+            exit 1
+        fi
+        if [ "$#" = 3 ]; then
+            echo '{"cover":["taildrop_enqueue"],"stats":{"rows":1,"processed_rows":1}}' > "$3"
+        fi
+        "#,
+    );
+    let mut reader = runner(dir);
+    reader
+        .env("RUNNER", env!("CARGO_BIN_EXE_leanguard-run"))
+        .args(["--mode", "check-only"]);
+    if coverage {
+        reader.arg("--coverage");
+    }
+    let run = summary(&mut reader, 1);
+    assert_eq!(
+        run["checker_results"][0]["stdout"],
+        "REJECT: invalid TailDrop decision\n"
+    );
+    let writer: Value =
+        serde_json::from_slice(&fs::read(dir.join("writer.json")).unwrap()).unwrap();
+    assert_eq!(writer["days"], "error");
+    assert_eq!(writer["accept"], false);
+}
+
+#[test]
+fn check_only_prevents_a_header_only_replacement() {
+    check_during_replacement("echo kind > logs/aqm_events.csv", false);
+}
+
+#[test]
+fn check_only_prevents_mixing_a_manifest_with_another_runs_rows() {
+    check_during_replacement(
+        r#"
+        printf 'kind\nenqueue\n' > logs/aqm_events.csv
+        echo '{"version":1,"traces":[]}' > logs/traces.json
+        "#,
+        true,
+    );
+}
+
+#[test]
+fn check_only_can_share_with_readers_but_refuses_an_active_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("logs")).unwrap();
+    fs::write(dir.join("logs/aqm_events.csv"), "kind\nenqueue\n").unwrap();
+    script(&dir.join("aqm_check"), "echo ACCEPT");
+    let lock = fs::File::open(dir.join("logs")).unwrap();
+    lock.try_lock_shared().unwrap();
+    summary(runner(dir).args(["--mode", "check-only"]), 0);
+    lock.unlock().unwrap();
+    lock.try_lock().unwrap();
+    let run = summary(runner(dir).args(["--mode", "check-only"]), 2);
+    assert_eq!(run["checker_results"], json!([]));
+    assert!(run["days_error"].is_string());
+}
+
 #[test]
 fn unusable_manifest_cannot_fall_back_to_an_unlisted_trace() {
     for manifest in [

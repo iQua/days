@@ -195,19 +195,17 @@ fn main() {
         .unwrap_or("./output");
     summary.log_path = log_path.to_string();
     let log_path = PathBuf::from(log_path);
-    // Keep the configured path (also used for check-only replay), but start
-    // with a clean set of certificate outputs on every simulation.
-    let _run_lock = if matches!(cli.mode, Mode::SimulateAndCheck) {
-        match prepare_outputs(&log_path) {
-            Ok(lock) => Some(lock),
-            Err(e) => {
+    // Checkers reopen CSVs by name. Hold the directory lock from before
+    // discovery until every checker has finished reading the selected files.
+    let _run_lock = match prepare_outputs(&log_path, cli.mode) {
+        Ok(lock) => lock,
+        Err(e) => {
+            if matches!(cli.mode, Mode::SimulateAndCheck) {
                 summary.days = DaysStatus::Error;
-                summary.days_error = Some(format!("Cannot prepare {}: {e}", log_path.display()));
-                emit_and_exit(summary, 2);
             }
+            summary.days_error = Some(format!("Cannot prepare {}: {e}", log_path.display()));
+            emit_and_exit(summary, 2);
         }
-    } else {
-        None
     };
     let coverage_enabled = cli.coverage || cli.coverage_dir.is_some();
     let coverage_dir = if coverage_enabled {
@@ -353,7 +351,13 @@ const TRACES: [(&str, &str); 7] = [
     ("tcp_events.csv", "tcp_check"),
 ];
 
-fn prepare_outputs(log_path: &Path) -> io::Result<fs::File> {
+fn prepare_outputs(log_path: &Path, mode: Mode) -> io::Result<fs::File> {
+    if matches!(mode, Mode::CheckOnly) {
+        let lock = fs::File::open(log_path)?;
+        lock.try_lock_shared()?;
+        return Ok(lock);
+    }
+
     fs::create_dir_all(log_path)?;
     let lock = fs::File::open(log_path)?;
     lock.try_lock()?;
