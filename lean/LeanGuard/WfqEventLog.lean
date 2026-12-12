@@ -266,13 +266,21 @@ private def service (r : Row) (dep : Nat) : List Row :=
       { r with kind := .depart, eventId := r.eventId + 2, timeNs := dep, departureTimeNs := some dep }]
 
 -- The writer's f64 service time is just below 7.5 ns. A positive start
--- that also logs as 0 can produce 8 ns, but whole-ns service cannot slip.
+-- that also logs as 0 can produce 8 ns.
 #guard
   let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 375, 2, 400000000000, 0, 4, none, 2⟩
-  let b := { a with sizeBytes := 1000, weight := 1, rateBps := 8000000, finishTimeNs := 1000000 }
-  let valid := fun r dep => (checkRows (service r dep)).isOk
-  valid a 7 && valid a 8 && !(valid a 6) && !(valid a 9) &&
-    valid b 1000000 && !(valid b 999999) && !(valid b 1000001)
+  let valid := fun dep => (checkRows (service a dep)).isOk
+  valid 7 && valid 8 && !(valid 6) && !(valid 9)
+
+-- A 1 ns grid fixes the origin at zero. Without it the last f64 before
+-- 0.5 ns logs as 0 but adding 1 ms rounds the sum to 1,000,001 ns.
+#guard
+  let b : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1000, 1, 8000000, 0, 1000000, none, 2⟩
+  let valid := fun q dep => (checkRowsWithCoverage (service b dep) q).isOk
+  let x := Float.ofBits ((0.5e-9 : Float).toBits - 1)
+  LegacyClock.toNs x == 0 && LegacyClock.toNs (x + 1000.0 * 8.0 / 8000000.0) == 1000001 &&
+    valid 0 1000000 && valid 0 1000001 && !(valid 0 999999) && !(valid 0 1000002) &&
+    valid 1 1000000 && !(valid 1 999999) && !(valid 1 1000001)
 
 -- On a grid the start is known. Rounding the absolute f64 sum gives
 -- 768 ns, whereas rounding the duration first would yield 832 ns.
@@ -288,5 +296,33 @@ private def service (r : Row) (dep : Nat) : List Row :=
   let valid := fun start dep =>
     (checkRows (service a 125 ++ service { a with timeNs := start, eventId := 3, packetId := 1 } dep)).isOk
   valid 125 251 && !(valid 125 250) && !(valid 125 249) && valid 200 325
+
+-- Frozen traces with a half-ns first finish followed by a whole-ns
+-- serialization. Rust adds the latter to the unrounded first departure.
+private def backloggedPair (a b : Row) (first last : Nat) : Bool :=
+  let valid := fun dep =>
+    (checkRows [a, { a with eventId := 1, kind := .schedule, departureTimeNs := some first }, b,
+      { a with eventId := 3, timeNs := first, kind := .depart,
+               vtimeNs := a.finishTimeNs, departureTimeNs := some first },
+      { b with eventId := 4, timeNs := first, kind := .schedule,
+               vtimeNs := a.finishTimeNs, departureTimeNs := some dep },
+      { b with eventId := 5, timeNs := dep, kind := .depart,
+               vtimeNs := 0, departureTimeNs := some dep }]).isOk
+  valid last && valid (last + 1) && !(valid (last - 1)) && !(valid (last + 2))
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1001, 3, 16000000000, 0, 167, none, 2⟩
+  let b : Row := ⟨3, 2, .enqueue, 1, 0, 1, 0, 1008, 3, 16000000000, 1, 335, none, 4⟩
+  backloggedPair a b 501 1004
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1006, 2, 32000000000, 0, 126, none, 2⟩
+  let b : Row := ⟨2, 2, .enqueue, 1, 0, 1, 0, 1008, 2, 32000000000, 1, 252, none, 4⟩
+  backloggedPair a b 252 503
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1125, 4, 400000000000, 0, 6, none, 2⟩
+  let b : Row := ⟨4, 2, .enqueue, 1, 0, 1, 0, 1100, 4, 400000000000, 1, 11, none, 4⟩
+  backloggedPair a b 23 44
 
 end LeanGuard.WfqEventLog

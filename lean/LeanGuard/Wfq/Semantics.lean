@@ -257,10 +257,8 @@ private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep
         require lineNo (LegacyClock.toNs deadline = dep) mismatch
         return (deadline, deadline)
 
-    -- Do not let floating-point edge effects loosen exact whole-ns service.
-    let numerator := size * 8_000_000_000
-    if numerator % rate = 0 then
-        require lineNo (dep = start + numerator / rate) mismatch
+    -- Even an integral number of ns must be added before rounding. A
+    -- fractional start can put the binary64 sum just below a half tick.
     let (depLo, depHi) := loggedWindow dep
     let earliest := max (lo + duration) depLo
     let latest := min (hi + duration) depHi
