@@ -2174,8 +2174,8 @@ fn collective_key(
     collective_type: &str,
     flow_type: Option<&str>,
     flow_count: u64,
-    sources: Vec<u64>,
-    sinks: Vec<u64>,
+    sources: Option<Vec<u64>>,
+    sinks: Option<Vec<u64>>,
     priority: Option<u8>,
     first_flow_id: Option<u64>,
     routing: Option<&toml::Value>,
@@ -2225,6 +2225,15 @@ fn collective_key(
             other => format!("{other:?} flow_count must be at least 1"),
         }));
     }
+    // Only omission selects every host. An explicitly empty list is not a
+    // permutation of a positive number of ranks.
+    if sources.as_ref().is_some_and(Vec::is_empty) || sinks.as_ref().is_some_and(Vec::is_empty) {
+        return Err(CompileError::Invalid(
+            "collective endpoint lists must be nonempty".into(),
+        ));
+    }
+    let sources = sources.unwrap_or_default();
+    let sinks = sinks.unwrap_or_default();
     if !is_ring_algorithm(algorithm) {
         if !sinks.is_empty() {
             return Err(CompileError::Invalid(format!(
@@ -2481,8 +2490,8 @@ fn validate_collective(
         &source.collective_type,
         source.flow_type.as_deref(),
         source.flow_count,
-        source.sources.unwrap_or_default(),
-        source.sinks.unwrap_or_default(),
+        source.sources,
+        source.sinks,
         source.priority,
         source.first_flow_id,
         source.routing.as_ref(),
@@ -2613,7 +2622,7 @@ fn workload_keys(
                         collective.algorithm,
                         super::workload::Algorithm::AllToAll | super::workload::Algorithm::SendRecv
                     );
-                let sinks = if ring {
+                let sinks = ring.then(|| {
                     hosts
                         .iter()
                         .cycle()
@@ -2621,14 +2630,12 @@ fn workload_keys(
                         .take(hosts.len())
                         .copied()
                         .collect()
-                } else {
-                    Vec::new()
-                };
+                });
                 let mut key = collective_key(
                     collective.algorithm.collective_type(),
                     Some(transport.flow_type.as_str()),
                     hosts.len() as u64,
-                    hosts.clone(),
+                    Some(hosts.clone()),
                     sinks,
                     Some(transport.priority),
                     None,
@@ -2671,7 +2678,7 @@ fn expand_collective_set(
     collectives: &mut Vec<CollectiveKey>,
 ) -> Result<(), CompileError> {
     collective_algorithm(&source.collective_type)?;
-    validate_collective_transport(source.flow_type.as_deref())?;
+    let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
     })?;
@@ -2685,6 +2692,17 @@ fn expand_collective_set(
             source.collective_count
         )));
     }
+    if count == 0 {
+        // No member will check the traffic. Do not intern a key for absent work.
+        validate_traffic(
+            source.traffic,
+            flow_kind,
+            source.priority.unwrap_or(0),
+            scenario_text,
+            &mut Vec::new(),
+        )?;
+        return Ok(());
+    }
     // Reserve the actual output before expansion. Omitted endpoint rows cost no storage.
     collectives.try_reserve(count).map_err(|error| {
         CompileError::Invalid(format!("collective_set expansion is too large: {error}"))
@@ -2696,8 +2714,8 @@ fn expand_collective_set(
             &source.collective_type,
             source.flow_type.as_deref(),
             source.flow_count,
-            sources.next().unwrap_or_default(),
-            sinks.next().unwrap_or_default(),
+            sources.next(),
+            sinks.next(),
             source.priority,
             source.first_flow_id,
             source.routing.as_ref(),
@@ -7274,6 +7292,28 @@ mod tests {
             assert_eq!(implicit.initial_events.len(), 16);
             assert_eq!(implicit, explicit);
         }
+    }
+
+    #[test]
+    fn only_omitted_ring_endpoints_default_to_all_hosts() {
+        for ranks in ["sources = []", "sinks = []", "sources = []\nsinks = []"] {
+            assert!(lower(&RAIL.replace(ENDPOINTS, ranks)).is_err());
+        }
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 1")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "sources = [[]]\nsinks = [[]]");
+        assert!(lower(&set).is_err());
+    }
+
+    #[test]
+    fn empty_sets_still_validate_traffic_bounds() {
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 0")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "");
+        assert!(lower(&set).unwrap().flows.is_empty());
+        assert!(lower(&set.replace("size = 4008003", "size = 100\nduration = 1")).is_err());
     }
 
     #[test]

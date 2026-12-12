@@ -433,7 +433,8 @@ impl ServerLocality {
     /// SimAI's window `maxBdp` (`HAS_WIN 1`, `GLOBAL_T 1`): the largest bandwidth-delay product
     /// over host pairs, `rtt · min_bw / 1e9 / 8` with `rtt = 2·Σ delay + Σ mtu·8·1e9 / bw` in
     /// SimAI's own integer steps. NVLink pairs are included, as SimAI includes them.
-    /// Returns `None` without a distinct pair, for a zero hop rate or for an oversized window.
+    /// SimAI initializes the maximum to zero, which a single GPU keeps. Return
+    /// `None` for a zero hop rate or for an oversized window.
     pub fn max_bdp_bytes(&self, mtu: u64) -> Option<u64> {
         let profile = self.profile;
         let scale = NANOS_PER_SECOND * 8;
@@ -452,9 +453,6 @@ impl ServerLocality {
         let nic = (profile.nic_rate_bps, profile.link_delay_ns);
         let up = (profile.uplink_rate_bps, profile.link_delay_ns);
         let nvlink = (profile.nvlink_rate_bps, profile.nvlink_delay_ns);
-        if profile.gpus < 2 {
-            return None;
-        }
         let multiple_servers = profile.gpus > profile.gpus_per_server;
         let mut best = 0;
         if profile.gpus_per_server > 1 {
@@ -490,7 +488,7 @@ mod tests {
             link_delay_ns: 500,
             nvlink_delay_ns: 25,
         });
-        assert_eq!(locality.max_bdp_bytes(9000), None);
+        assert_eq!(locality.max_bdp_bytes(9000), Some(0));
         // One byte/ns, two 25 ns hops and a one-byte final packet.
         assert_eq!(
             locality.nvlink_message_delay_ns(u64::MAX - 51, 1, 1),
