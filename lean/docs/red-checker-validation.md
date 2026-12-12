@@ -9,7 +9,7 @@ This note records the end-to-end validation run for the corrected RED checker.
 Commands run from `/Users/bli/Playground/days`:
 
 ```bash
-cd lean && lake build aqm_check
+(cd lean && lake build legacy_aqm_check)
 bash lean/scripts/run-aqm-fixtures.sh
 bash lean/scripts/run-aqm-coverage-fixtures.sh
 cargo test --features test -- --show-output
@@ -17,7 +17,7 @@ cargo test --features test -- --show-output
 
 Results:
 
-- `lake build aqm_check`: passed.
+- `lake build legacy_aqm_check`: passed.
 - AQM semantic fixture suite: passed.
 - AQM coverage fixture suite: passed.
 - Rust test suite: passed, including `157` library tests and all integration
@@ -26,7 +26,7 @@ Results:
 ## Representative Days traces
 
 Checked existing AQM logs with
-`/Users/bli/Playground/days/lean/.lake/build/bin/aqm_check`.
+`/Users/bli/Playground/days/lean/.lake/build/bin/legacy_aqm_check`.
 
 - `leanguard_corpus/accepted/*/logs/aqm_events.csv`: all accepted. These traces
   use `ecn_threshold`.
@@ -63,7 +63,7 @@ was copied into ns-3.47 `scratch/` and run:
 cd /Users/bli/Playground/ns-3.47
 ./ns3 build leanguard-red-existing-bug
 ./ns3 run 'leanguard-red-existing-bug --out=/tmp/ns3-347-leanguard-red-existing-bug.csv' --no-build
-/Users/bli/Playground/days/lean/.lake/build/bin/aqm_check /tmp/ns3-347-leanguard-red-existing-bug.csv
+/Users/bli/Playground/days/lean/.lake/build/bin/legacy_aqm_check /tmp/ns3-347-leanguard-red-existing-bug.csv
 ```
 
 Result:
@@ -94,7 +94,7 @@ Commands:
 cd /Users/bli/Playground/ns-3.47
 ./ns3 build leanguard-red-retuned-bug
 ./ns3 run 'leanguard-red-retuned-bug --out=/tmp/ns3-347-leanguard-red-retuned-bug.csv' --no-build
-/Users/bli/Playground/days/lean/.lake/build/bin/aqm_check /tmp/ns3-347-leanguard-red-retuned-bug.csv
+/Users/bli/Playground/days/lean/.lake/build/bin/legacy_aqm_check /tmp/ns3-347-leanguard-red-retuned-bug.csv
 ```
 
 Generated decision rows:
@@ -121,7 +121,7 @@ Isolation check:
 ```bash
 awk 'NR!=4' /tmp/ns3-347-leanguard-red-retuned-bug.csv \
   > /tmp/ns3-347-leanguard-red-retuned-no-mark.csv
-/Users/bli/Playground/days/lean/.lake/build/bin/aqm_check /tmp/ns3-347-leanguard-red-retuned-no-mark.csv
+/Users/bli/Playground/days/lean/.lake/build/bin/legacy_aqm_check /tmp/ns3-347-leanguard-red-retuned-no-mark.csv
 ```
 
 Result:

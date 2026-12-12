@@ -90,7 +90,7 @@ The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix
 
 `pmax` is an exact decimal in `(0, 1]`, lowered to a fraction in lowest terms (`0.2` is `1/5`). The step is the special case `kmin_bytes = kmax_bytes` with `pmax = 1`: it marks every ECN-capable data packet at or above the threshold. Lowering refuses `kmin_bytes` of zero, `kmin_bytes > kmax_bytes`, `kmax_bytes > ecn_capacity_bytes`, a step with `pmax` below one, and a span beyond 64 bits.
 
-The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `p10c_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
+The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `days_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
 
 The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets). Days AGO decides at enqueue, where SimAI marks at dequeue; both decision points exist in switch hardware.
 

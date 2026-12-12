@@ -28,7 +28,7 @@ projections use the complete canonical key:
 (time_ns, event_phase, event_origin_node, event_origin_sequence)
 ```
 
-The TCP serializer sorts by this key and rejects duplicates. Some `p10c_*`
+The TCP serializer sorts by this key and rejects duplicates. Some `days_*_check`
 checkers instead require the input to be in strict canonical order and
 reject an out-of-order row. Days AGO families cover TCP Reno/CUBIC, SP,
 rate/PFC/DRR/WRR mechanisms, AQM, DCQCN, RoCE queue pairs, and collectives.

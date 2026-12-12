@@ -9,12 +9,12 @@ prints one `RunSummaryV1` JSON document.
 
 ## Build and run
 
-A bare `lake build` builds only the default targets (`DaysExecutor` and `dcqcn_check`), so name
+A bare `lake build` builds only the default targets (`DaysExecutor` and `legacy_dcqcn_check`), so name
 the checkers the runner may select:
 
 ```bash
-cd lean && lake build dcqcn_check pfc_check cubic_check tcp_check drr_check wfq_check \
-  aqm_check aqm_dcqcn_check && cd ..
+cd lean && lake build legacy_dcqcn_check legacy_pfc_check legacy_cubic_check \
+  legacy_drr_check legacy_wfq_check legacy_aqm_check legacy_aqm_dcqcn_check days_tcp_check && cd ..
 cargo build -p days-legacy --features dcqcn,l2_pfc,lean --bin days-legacy
 cargo run --bin leanguard-run -- \
   --config configs/dcqcn_simple.toml \
@@ -50,9 +50,10 @@ cargo run --bin leanguard-run -- \
 ## Discovery and checker selection
 
 The runner prefers `<log_path>/traces.json`, then scans for nonempty PFC, AQM,
-DCQCN, WFQ, DRR, CUBIC, and TCP event files. It selects `pfc_check`,
-`aqm_check`, `dcqcn_check`, `wfq_check`, `drr_check`, `cubic_check`, or
-`tcp_check`; when both AQM and DCQCN exist it also runs `aqm_dcqcn_check`.
+DCQCN, WFQ, DRR, CUBIC, and TCP event files. It selects `legacy_pfc_check`,
+`legacy_aqm_check`, `legacy_dcqcn_check`, `legacy_wfq_check`, `legacy_drr_check`,
+`legacy_cubic_check`, or `days_tcp_check`. When both AQM and DCQCN exist it also
+runs `legacy_aqm_dcqcn_check`.
 
 ## Output and exit codes
 
