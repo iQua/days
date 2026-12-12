@@ -5355,38 +5355,43 @@ fn check_ready_lifetime(start: SimulationImage, cuts: &[(u64, Option<bool>)]) {
     );
 }
 
+fn delayed_trim_checkpoint(size: u64) -> SimulationImage {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_200;
+    start.initial_events[1].key.time_ns = 1000;
+    let generator = &mut start.host_states[0].generators[0];
+    let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
+        unreachable!()
+    };
+    tcp.highest_ack = 256;
+    tcp.bytes_in_flight = 768;
+    generator.feedback.outstanding_bytes = 768;
+    generator.feedback.unacknowledged_bytes = 768;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = 256;
+
+    // The sender clips 128..512 at the ACK. The delayed token at 0
+    // must not compete with the resulting 256..512 segment on reload.
+    start.initial_packets[0].size_bytes = size;
+    let mut sender = start.initial_packets[0];
+    sender.id = PayloadId(6);
+    sender.size_bytes = 384;
+    let PacketKind::TcpData(header) = &mut sender.kind else {
+        unreachable!()
+    };
+    header.sequence = 128;
+    start.initial_packets.push(sender);
+    start.host_states[0].next_payload_seq = 4;
+
+    start
+}
+
 #[test]
 fn review_closure_delayed_trim() {
     for size in [500, MSS, MSS + 12] {
-        let mut start = tcp_ready_checkpoint(false);
-        start.stop_time_ns = 1_000_000_200;
-        start.initial_events[1].key.time_ns = 1000;
-        let generator = &mut start.host_states[0].generators[0];
-        let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
-            unreachable!()
-        };
-        tcp.highest_ack = 256;
-        tcp.bytes_in_flight = 768;
-        generator.feedback.outstanding_bytes = 768;
-        generator.feedback.unacknowledged_bytes = 768;
-        start.host_states[1].tcp_receivers[0].next_expected_sequence = 256;
-
-        // The sender clips 128..512 at the ACK. The delayed token at 0
-        // must not compete with the resulting 256..512 segment on reload.
-        start.initial_packets[0].size_bytes = size;
-        let mut sender = start.initial_packets[0];
-        sender.id = PayloadId(6);
-        sender.size_bytes = 384;
-        let PacketKind::TcpData(header) = &mut sender.kind else {
-            unreachable!()
-        };
-        header.sequence = 128;
-        start.initial_packets.push(sender);
-        start.host_states[0].next_payload_seq = 4;
-
+        let start = delayed_trim_checkpoint(size);
         let saved = admission::checkpoint(start.clone(), 0);
         let packets = &saved.initial_packets;
-        let suffix = packets.iter().find(|p| p.id == sender.id).unwrap();
+        let suffix = packets.iter().find(|p| p.id == PayloadId(6)).unwrap();
         assert_eq!(suffix.size_bytes, 256);
         assert!(matches!(suffix.kind, PacketKind::TcpData(h) if h.sequence == 256));
         if size == MSS {
@@ -5401,6 +5406,21 @@ fn review_closure_delayed_trim() {
                 (1001, None),
             ],
         );
+    }
+}
+
+#[test]
+fn delayed_trim_preserves_a_queued_copy_at_the_same_sequence() {
+    let mut start = delayed_trim_checkpoint(500);
+    let mut copy = start.initial_packets[0];
+    copy.id = PayloadId(8);
+    start.initial_packets.push(copy);
+    start.host_states[0].next_payload_seq = 5;
+    start.host_states[0].queue.extend([PayloadId(6), copy.id]);
+    for end in [0, 1, 1000] {
+        let saved = admission::resume(&start, Some(end));
+        assert_eq!(saved.resident_packets[0], start.initial_packets[0]);
+        assert!(saved.resident_packets.contains(&copy));
     }
 }
 

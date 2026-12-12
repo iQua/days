@@ -1598,7 +1598,7 @@ struct TcpSendPlan {
 /// Only packet placements seed TCP wire state. Scalar also accepts
 /// unvalidated inputs here, so walk the tables directly without indexing
 /// them by a potentially invalid node slot.
-fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
+fn tcp_wire_payloads(image: &SimulationImage) -> impl Iterator<Item = PayloadId> + '_ {
     let arrivals = image
         .initial_events
         .iter()
@@ -1618,7 +1618,7 @@ fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
         .iter()
         .flat_map(|state| &state.queues)
         .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service));
-    arrivals.chain(hosts).chain(switches).collect()
+    arrivals.chain(hosts).chain(switches)
 }
 
 impl<'image> TransitionState<'image> {
@@ -1629,7 +1629,7 @@ impl<'image> TransitionState<'image> {
         let mut packets = PacketStore::new();
         let tcp_sent_segments =
             crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = tcp_wire_payloads(image);
+        let live_payloads = tcp_wire_payloads(image).collect::<BTreeSet<_>>();
         for descriptor in image.initial_packets.iter().copied() {
             if matches!(descriptor.kind, PacketKind::TcpData(_))
                 && !live_payloads.contains(&descriptor.id)
@@ -7494,6 +7494,7 @@ pub(crate) fn tcp_ready_tokens(
     image: &SimulationImage,
 ) -> impl FnMut(PayloadId) -> Option<PacketDescriptor> + '_ {
     let mut ledger = None;
+    let mut wire = None;
     move |id| {
         let mut token = *crate::validate::packet(image, id)?;
         let PacketKind::TcpData(header) = token.kind else {
@@ -7502,20 +7503,43 @@ pub(crate) fn tcp_ready_tokens(
         token.ecn_marked = false;
         let ack = crate::validate::tcp_highest_ack(image, token.flow)?;
         let prefix = ack.saturating_sub(header.sequence);
-        if prefix > 0 && prefix < token.size_bytes {
-            // Import clips only the last segment starting below ACK. If it
-            // superseded this token, saving its suffix at ACK would expose
-            // the older token as a competing segment on the next import.
-            // Keep just the acknowledged bytes of that obsolete copy.
-            let segments = ledger.get_or_insert_with(|| crate::tcp_ledger::seed_image(image));
-            let suffix = segments
-                .as_ref()
-                .ok()?
-                .get(&token.flow)
-                .and_then(|flow| flow.get(&ack));
-            if suffix.is_none_or(|p| p.size_bytes != token.size_bytes - prefix) {
-                token.size_bytes = prefix;
-            }
+        if prefix == 0 || prefix >= token.size_bytes {
+            return Some(token);
+        }
+
+        // Import clips only the last segment starting below ACK. If it
+        // superseded this token, saving its suffix at ACK would expose
+        // the older token as a competing segment on the next import.
+        let segments = ledger.get_or_insert_with(|| crate::tcp_ledger::seed_image(image));
+        let suffix = segments
+            .as_ref()
+            .ok()?
+            .get(&token.flow)
+            .and_then(|flow| flow.get(&ack));
+        if suffix.is_some_and(|p| p.size_bytes == token.size_bytes - prefix) {
+            return Some(token);
+        }
+
+        // Keep only the acknowledged prefix of an obsolete token, unless a
+        // second wire copy still owns that sequence. Import checks lengths
+        // of same-sequence copies before it applies the ACK.
+        let copies = wire.get_or_insert_with(|| {
+            tcp_wire_payloads(image)
+                .filter_map(|payload| {
+                    let p = crate::validate::packet(image, payload)?;
+                    let PacketKind::TcpData(h) = p.kind else {
+                        return None;
+                    };
+                    Some((p.flow, h.sequence, payload))
+                })
+                .collect::<BTreeSet<_>>()
+        });
+        let key = |payload| (token.flow, header.sequence, PayloadId(payload));
+        if !copies
+            .range(key(0)..=key(u64::MAX))
+            .any(|&(_, _, other)| other != id)
+        {
+            token.size_bytes = prefix;
         }
         Some(token)
     }
