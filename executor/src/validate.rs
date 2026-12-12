@@ -7715,43 +7715,97 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                 let packet =
                     packet(image, event.payload).expect("event validation established the payload");
                 if let PacketKind::TcpData(header) = packet.kind {
-                    // A delayed wakeup can outlive an ACK or retransmission.
-                    // No earlier instant can retire the ledger before time zero.
-                    // CE always requires a separate wire placement.
-                    if event.key.time_ns == 0 || packet.ecn_marked {
-                        tcp_ready.insert(event.payload, (packet, header.sequence));
-                    }
+                    // A later wakeup cannot relax the time-zero check.
+                    tcp_ready.entry(event.payload).or_insert((
+                        packet,
+                        header.sequence,
+                        event.key.time_ns,
+                    ));
                 }
             }
             _ => {}
         }
     }
-    if !tcp_ready.is_empty() {
-        for event in &image.initial_events {
-            if event.kind == EventKind::RemoteArrival {
-                tcp_ready.remove(&event.payload);
+    if tcp_ready.is_empty() {
+        return Ok(());
+    }
+    // Only imported, delayed controls can outlive an ACK. Index wire
+    // copies by segment start, recording which are visible at the sender
+    // even when the next hop runs in a separate partition.
+    let delayed = tcp_ready.values().any(|(_, _, time_ns)| *time_ns != 0);
+    let mut visible = BTreeMap::<_, bool>::new();
+    let mut record = |id, at_sender: bool| {
+        if let Some(crate::PacketDescriptor {
+            flow,
+            kind: PacketKind::TcpData(header),
+            ..
+        }) = packet(image, id)
+        {
+            *visible.entry((*flow, header.sequence)).or_default() |= at_sender;
+        }
+    };
+    if delayed {
+        for (&id, location) in &owners {
+            record(id, location.queue.is_none() && location.waiting);
+        }
+    }
+    for event in &image.initial_events {
+        if event.kind == EventKind::RemoteArrival {
+            tcp_ready.remove(&event.payload);
+            if delayed {
+                record(event.payload, false);
             }
         }
     }
     if tcp_ready.is_empty() {
         return Ok(());
     }
-    // Check the wire mark before reconstructing the time-zero ledger.
-    for (&payload, (packet, _)) in &tcp_ready {
+    let ledger = crate::tcp_ledger::seed_image(image).expect("TCP ledger already validated");
+    for (payload, (packet, sequence, time_ns)) in tcp_ready {
+        // CE always requires a separate wire placement.
         if packet.ecn_marked {
             return Err(ValidationError::new(format!(
                 "payload {payload:?} marked TCP data has only a TxReady reference"
             )));
         }
-    }
-    let ledger = crate::tcp_ledger::seed_image(image).expect("TCP ledger already validated");
-    for (payload, (packet, sequence)) in tcp_ready {
-        let entry = ledger
-            .get(&packet.flow)
-            .and_then(|segments| segments.get(&sequence));
-        if entry != Some(packet) {
+        // No earlier instant can retire the ledger before time zero.
+        let segments = ledger.get(&packet.flow);
+        if time_ns == 0 && segments.and_then(|s| s.get(&sequence)) != Some(packet) {
             return Err(ValidationError::new(format!(
                 "payload {payload:?} TCP data has only a TxReady reference and no matching ledger entry"
+            )));
+        }
+        let Some(segments) = segments else { continue };
+        let Some((&ack, head)) = segments.first_key_value() else {
+            continue;
+        };
+        if sequence >= ack {
+            continue;
+        }
+        let suffix = packet.size_bytes.saturating_sub(ack - sequence);
+        if suffix == 0 || suffix == head.size_bytes {
+            continue;
+        }
+        // The original suffix disagrees with the trimmed sender head. It
+        // cannot depend on another partition's copy to choose its length.
+        if visible
+            .range((packet.flow, sequence)..(packet.flow, ack))
+            .next_back()
+            .is_some_and(|(_, &at_sender)| !at_sender)
+        {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TCP wakeup depends on a remote overlapping segment"
+            )));
+        }
+        // A later ACK must not turn a retired control into a matching
+        // suffix of a subsequent segment and restore its original length.
+        if segments
+            .values()
+            .nth(1)
+            .is_some_and(|next| suffix.saturating_sub(head.size_bytes) >= next.size_bytes)
+        {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TCP wakeup spans multiple sender segments"
             )));
         }
     }
@@ -7833,6 +7887,21 @@ fn validate_initial_payload_positions(
                 *remote_arrivals[0],
                 *remote_arrivals[1],
             );
+        }
+
+        // Only TCP data has a reconstructible wakeup descriptor after
+        // delivery or drop. A timeout naming the packet does not retain it.
+        if events.len() > 1 + completions.len()
+            && remote_arrivals.first().is_some_and(|(_, arrival)| {
+                events.iter().any(|(_, event)| {
+                    event.kind == EventKind::TxReady && event.key.time_ns > arrival.key.time_ns
+                })
+            })
+            && packet(image, payload).is_some_and(|p| !matches!(p.kind, PacketKind::TcpData(_)))
+        {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TxReady outlives its in-flight packet"
+            )));
         }
 
         // TCP sends always emit both siblings. Without the arrival there

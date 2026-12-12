@@ -5649,6 +5649,14 @@ fn review_r3_remote_copy() {
 }
 
 #[test]
+fn review_r3_ledger_only_predecessor() {
+    let mut start = retired_copy_checkpoint(500);
+    assert_eq!(start.host_states[0].queue.pop_back(), Some(PayloadId(6)));
+    // The sender's ledger trims 6, but the only live copy is remote 8.
+    admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+}
+
+#[test]
 fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
     use days_executor::partition::{
         PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
