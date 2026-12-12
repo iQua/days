@@ -5948,6 +5948,18 @@ fn validate_scheduler_state(
                 )));
             }
 
+            let service = queue.in_service.map(|payload| {
+                let class = scheduler_class(image, payload, state.weights.len())
+                    .expect("packet and flow validation precede scheduler-state validation");
+                (payload, class, &state.packet_finish_times[&payload])
+            });
+            let priority = |id| {
+                let packet = packet(image, id).expect("validated queue payload");
+                flow(image, packet.flow)
+                    .expect("validated flow")
+                    .packet_priority(packet.kind)
+            };
+            let mut check_order = service;
             let mut previous = None;
             // PFC queues close their history against the enabled priorities in validate_pfc.
             let mut maximum_waiting_finish =
@@ -5971,20 +5983,35 @@ fn validate_scheduler_state(
                         "switch node {owner:?} queue {queue_index} WFQ waiting queue is not ordered by nondecreasing exact finish tag at packet {payload:?}"
                     )));
                 }
+                // A later tag may already have departed at a different priority.
+                // Within one class and eligibility group, the first waiter must
+                // still follow the packet in service. The rest are ordered above.
+                if let Some((serving, _, tag)) = check_order.filter(|&(id, c, _)| {
+                    c == class && (queue.pfc.is_none() || priority(id) == priority(*payload))
+                }) {
+                    if tag >= finish {
+                        let reason = if queue.pfc.is_some() {
+                            "cannot bypass its own PFC priority"
+                        } else {
+                            "must precede its first waiting packet"
+                        };
+                        return Err(ValidationError::new(format!(
+                            "switch node {owner:?} queue {queue_index} WFQ in-service packet {serving:?} {reason} in class {class}"
+                        )));
+                    }
+                    check_order = None;
+                }
                 if let Some(maxima) = &mut maximum_waiting_finish {
                     maxima[class] = Some(finish);
                 }
                 previous = Some(finish);
             }
-            if let Some(payload) = queue.in_service {
-                let in_service_finish = &state.packet_finish_times[&payload];
+            if let Some((payload, class, in_service_finish)) = service {
                 if in_service_finish.numer() == &BigUint::from(0_u8) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for in-service packet {payload:?} must be positive"
                     )));
                 }
-                let class = scheduler_class(image, payload, state.weights.len())
-                    .expect("packet and flow validation precede scheduler-state validation");
                 if in_service_finish > &state.finish_times[class] {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ in-service packet {payload:?} finish tag exceeds class {class} finish state"
@@ -6127,7 +6154,7 @@ fn wfq_bypassed_priorities(
         if wfq.packet_finish_times[&id] < wfq.finish_times[class] {
             skipped[class] |= 1 << priority;
         } else if queue.in_service == Some(id) {
-            latest_in_service = Some((class, priority));
+            latest_in_service = Some(class);
         } else {
             // Waiting tags are ordered. The last tag is still waiting, so no bypass
             // is needed to explain the class history.
@@ -6146,12 +6173,7 @@ fn wfq_bypassed_priorities(
                 "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
             )));
         }
-        if let Some((_, priority)) = latest_in_service.filter(|&(c, _)| c == class) {
-            if *mask & (1 << priority) != 0 {
-                return Err(ValidationError::new(format!(
-                    "link {link:?} WFQ class {class} cannot bypass its own PFC priority"
-                )));
-            }
+        if latest_in_service == Some(class) {
             *mask = 0;
         } else {
             departed += 1;
