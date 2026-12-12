@@ -2114,6 +2114,16 @@ fn validate_roce_generator(
         .and_then(|tick| tick.checked_mul(u128::from(ticks)))
         .and_then(|credit| credit.checked_add(pacer.credit_quanta))
         .ok_or_else(|| invalid("pacing credit can exceed u128 before stop"))?;
+    // A tick or restart computes its successor before comparing it with the stop.
+    // Even a parked sender with no ticks left may attempt to restart beyond it.
+    if pacer.pacing_interval_ns > u64::MAX - image.stop_time_ns
+        && !complete
+        && (ticks != 0 || !roce.pacer_armed)
+        && flow_index.first_admissible_event_time_ns.is_some()
+        && !roce_restart_fits(image, flow_index, generator, roce)
+    {
+        return Err(invalid("pacing restart can exceed u64"));
+    }
     // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
     // pending timeout event carries the pacing token, at the deadline.
     let timer_events =
@@ -7042,6 +7052,58 @@ fn dcqcn_payload_allocations(
     };
     let fastest = with_rate_numerator(generator, dcqcn.controller.config.maximum_rate_bps);
     rate_payload_allocations(image, generator.with_generator(&fastest))
+}
+
+/// Only needed when the stop leaves less than one interval of headroom. On a fixed
+/// grid the first point strictly after stop bounds every tick and restart. A window
+/// that can close may re-anchor that grid at a feedback time we cannot predict.
+fn roce_restart_fits(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    mut roce: crate::RoceGenerator,
+) -> bool {
+    if roce.window_parked
+        || roce.variable_window
+        || (roce.window_bytes != 0 && roce.window_bytes < roce.pacer.total_bytes)
+    {
+        return false;
+    }
+    if let Some(stage) = generator.stage.filter(|stage| !stage.activated) {
+        let Some(release) = compute_release_time(image, flow_index, stage) else {
+            return false;
+        };
+        roce.pacer.first_pacing_time_ns = release;
+    }
+    crate::roce::restart_time_ns(&roce, image.stop_time_ns).is_some()
+}
+
+/// A gated pair's zero anchor is a placeholder. A chain of local compute timers
+/// gives an exact release time. Joins and in-flight transfers do not.
+fn compute_release_time<'a>(
+    image: &'a SimulationImage,
+    flow_index: &FlowIndex,
+    mut stage: &'a crate::CollectiveStage,
+) -> Option<u64> {
+    let mut delay = 0_u64;
+    for _ in 0..image.flows.len() {
+        if !stage.dependencies.inbound_complete() {
+            return None;
+        }
+        let predecessor = flow_index.generator_for_flow(image, stage.dependencies.local.one()?)?;
+        stage = predecessor.stage?;
+        let crate::StageRole::Compute(compute) = stage.role else {
+            return None;
+        };
+        if stage.activated {
+            return predecessor
+                .next_emission
+                .departure_time_ns
+                .checked_add(delay);
+        }
+        delay = delay.checked_add(compute.duration_ns)?;
+    }
+    None // A cycle has no known release time.
 }
 
 /// The device planner has no event index. Allow the entire grid for parked senders
