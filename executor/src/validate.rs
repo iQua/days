@@ -7130,14 +7130,19 @@ pub(crate) fn roce_restart_ticks(roce: crate::RoceGenerator, grid_ticks: u64) ->
 /// the stop time). With the timeout off there are none.
 fn roce_timer_installations(
     image: &SimulationImage,
-    roce: crate::RoceGenerator,
+    flow_index: &FlowIndex,
+    rto_ns: u64,
     pacing_ticks: u64,
     feedback_packets: u64,
 ) -> Result<u64, ValidationError> {
-    if roce.rto_ns == 0 {
+    if rto_ns == 0 {
         return Ok(0);
     }
-    let timeouts = image.stop_time_ns / roce.rto_ns + 1;
+    // The first pending event may itself be a timeout, even at the stop.
+    // Each subsequent firing needs at least one full RTO after the preceding one.
+    let timeouts = flow_index
+        .first_admissible_event_time_ns
+        .map_or(0, |first| ticks_from(first, image.stop_time_ns, rto_ns));
     pacing_ticks
         .checked_add(feedback_packets)
         .and_then(|total| total.checked_add(timeouts))
@@ -8649,8 +8654,13 @@ fn validate_origin_sequences(
                     // tick already exists).
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce);
                     let feedback_packets = work.feedback_by_flow[generator.flow.0 as usize];
-                    let timers =
-                        roce_timer_installations(image, roce, pacing_ticks, feedback_packets)?;
+                    let timers = roce_timer_installations(
+                        image,
+                        flow_index,
+                        roce.rto_ns,
+                        pacing_ticks,
+                        feedback_packets,
+                    )?;
                     let restarts = roce_restart_ticks(roce, pacing_ticks);
                     pacing_ticks
                         .checked_add(timers)
