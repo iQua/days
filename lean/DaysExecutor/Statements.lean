@@ -131,21 +131,24 @@ def F3RunComposition
         SameMachineResult image serialFinish finish.machine
 
 /--
-F4 theorem statement from plan §8: F2/F3 are scoped to state-dependent choices made only at the
-actual `TxReady` service start, whose committed packet has exactly one completion and one arrival
-child and cannot be duplicated, partially erased, or replaced before matching completion. The
-concrete eager-selection, private-payload, erasure, and multiplicity witnesses isolate why each
-clause is required. The Rust decision and completion handlers are
-`executor/src/scalar.rs:863-940,1091-1200`.
-
-The executable witness data is already constructed in T11; its Lean proof is deferred to T12.
+The service contract ties an actual commitment to the unique decision made at `TxReady`
+and its completion and service arrival (executor/src/scalar.rs:2757–2824,5851–5891).
+F2 and F3 compare two schedules of the same transition relation. The eager witness
+distinguishes *different* policies. The remaining witnesses refute incomplete service
+contracts. None establishes that this contract is necessary for serialization.
 -/
 def F4DecisionPointScope
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   (CompleteActualServiceStartDiscipline image transition →
       F2RoundSerializability image transition ∧
-      F3RunComposition image transition) ∧
+      F3RunComposition image transition ∧
+      ∀ node event state result,
+        transition node event state result →
+        ∀ packet, SelectionIntroduced state result.nextState packet →
+          event.kind = .txReady ∧
+          result.decisions.map ServiceDecision.packet = [packet] ∧
+          ServiceDecisionChildrenMatch image result) ∧
     ReachableEagerSelectionCountermodel ∧
     PrivatePayloadSmugglerCountermodel ∧
     CommittedServiceErasurePreemptorCountermodel ∧
