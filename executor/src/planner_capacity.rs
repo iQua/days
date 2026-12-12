@@ -7,6 +7,8 @@ use crate::{
     TcpGenerator, device_sizing::paced_single_source_queue_bound,
 };
 
+use crate::device_sizing::{materialize_minimum_packet_sizes, update_minimum_packet_size};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TcpMinimumPacketSize {
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
@@ -707,23 +709,6 @@ fn is_compute_timer_token(packet: &crate::PacketDescriptor) -> bool {
 /// admits, a timer that sources no packet.
 fn is_compute_timer_generator(kind: FlowGeneratorKind) -> bool {
     matches!(kind, FlowGeneratorKind::Constant(constant) if constant.packet_size_bytes == 0)
-}
-
-fn update_minimum_packet_size(minimum: &mut u64, size: u64) {
-    debug_assert_ne!(size, 0, "device validation rejects zero packet sizes");
-    if *minimum == 0 || size < *minimum {
-        *minimum = size;
-    }
-}
-
-fn materialize_minimum_packet_sizes(minimums: &mut [[u64; 2]]) {
-    for minimum in minimums {
-        for size in minimum {
-            if *size == 0 {
-                *size = 1;
-            }
-        }
-    }
 }
 
 #[cfg(debug_assertions)]

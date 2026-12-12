@@ -893,13 +893,31 @@ pub(crate) fn distinct_route_words(image: &SimulationImage) -> Result<usize, Dev
         })
 }
 
+// Zero denotes an absent size until all packets and generators have been
+// visited. A packet of exactly u64::MAX bytes is a real minimum.
+pub(crate) fn update_minimum_packet_size(minimum: &mut u64, size: u64) {
+    debug_assert_ne!(size, 0, "device validation rejects zero packet sizes");
+    if *minimum == 0 || size < *minimum {
+        *minimum = size;
+    }
+}
+
+pub(crate) fn materialize_minimum_packet_sizes(minimums: &mut [[u64; 2]]) {
+    for minimum in minimums {
+        for size in minimum {
+            if *size == 0 {
+                *size = 1;
+            }
+        }
+    }
+}
+
 struct CapacityContext<'a> {
     data_counts: &'a [usize],
     feedback_counts: &'a [usize],
     source_queue_bounds: Vec<usize>,
     generator_round_bursts: Vec<usize>,
-    minimum_data_sizes: Vec<u64>,
-    minimum_feedback_sizes: Vec<u64>,
+    minimum_packet_sizes: Vec<[u64; 2]>,
     generators: Vec<Option<&'a FlowGeneratorKind>>,
     lookahead: Option<u64>,
 }
@@ -920,8 +938,7 @@ impl<'a> CapacityContext<'a> {
     ) -> Result<Self, DeviceSizingError> {
         let flow_count = image.flows.len();
         let mut generator_round_bursts = vec![0_usize; flow_count];
-        let mut minimum_data_sizes = vec![u64::MAX; flow_count];
-        let mut minimum_feedback_sizes = vec![u64::MAX; flow_count];
+        let mut minimum_packet_sizes = vec![[0; 2]; flow_count];
         let mut generators = vec![None; flow_count];
         for state in &image.host_states {
             for generator in &state.generators {
@@ -935,82 +952,69 @@ impl<'a> CapacityContext<'a> {
                     generator_round_bursts[index] = generator_round_bursts[index]
                         .saturating_add(generator_round_burst(&generator.kind, packets, lookahead));
                 }
+                let [data, feedback] = &mut minimum_packet_sizes[index];
                 match generator.kind {
-                    FlowGeneratorKind::Constant(constant) if constant.packet_size_bytes == 0 => {
-                        continue;
-                    }
                     FlowGeneratorKind::Constant(constant) => {
-                        minimum_data_sizes[index] =
-                            minimum_data_sizes[index].min(constant.packet_size_bytes);
+                        if constant.packet_size_bytes != 0 {
+                            update_minimum_packet_size(data, constant.packet_size_bytes);
+                        }
                     }
                     FlowGeneratorKind::Tcp(tcp) => {
-                        // A finite TCP flow may end in a one-byte tail segment. Match the
-                        // production planners so byte-policy queue composition cannot divide by
-                        // MSS and undercount the maximum admitted packet population.
-                        minimum_data_sizes[index] = 1;
-                        minimum_feedback_sizes[index] =
-                            minimum_feedback_sizes[index].min(tcp.ack_size_bytes);
+                        // A finite flow can end with a one-byte tail.
+                        *data = 1;
+                        update_minimum_packet_size(feedback, tcp.ack_size_bytes);
                     }
                     FlowGeneratorKind::Rate(rate) => {
-                        minimum_data_sizes[index] =
-                            minimum_data_sizes[index].min(finite_generator_minimum_packet_size(
+                        update_minimum_packet_size(
+                            data,
+                            finite_generator_minimum_packet_size(
                                 rate.total_bytes,
                                 generator.bytes_emitted,
                                 rate.packet_size_bytes,
-                            ));
+                            ),
+                        );
                     }
                     FlowGeneratorKind::Dcqcn(dcqcn) => {
-                        minimum_data_sizes[index] =
-                            minimum_data_sizes[index].min(finite_generator_minimum_packet_size(
+                        update_minimum_packet_size(
+                            data,
+                            finite_generator_minimum_packet_size(
                                 dcqcn.rate.total_bytes,
                                 generator.bytes_emitted,
                                 dcqcn.rate.packet_size_bytes,
-                            ));
-                        minimum_feedback_sizes[index] =
-                            minimum_feedback_sizes[index].min(dcqcn.cnp_size_bytes);
+                            ),
+                        );
+                        update_minimum_packet_size(feedback, dcqcn.cnp_size_bytes);
                     }
                     FlowGeneratorKind::Roce(_) => {
-                        minimum_data_sizes[index] = ROCE_MIN_PACKET_BYTES;
-                        minimum_feedback_sizes[index] = ROCE_MIN_PACKET_BYTES;
+                        *data = ROCE_MIN_PACKET_BYTES;
+                        *feedback = ROCE_MIN_PACKET_BYTES;
                     }
                 }
             }
         }
         for packet in &image.initial_packets {
-            if packet.kind == PacketKind::Data && packet.size_bytes == 0 {
+            if matches!(
+                packet.kind,
+                PacketKind::RocePacingTimer | PacketKind::StageNotify
+            ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0)
+            {
                 continue;
             }
-            let minimum = match packet.kind {
-                PacketKind::Data | PacketKind::TcpData(_) | PacketKind::RoceData(_) => {
-                    &mut minimum_data_sizes[packet.flow.0 as usize]
-                }
-                PacketKind::Feedback
-                | PacketKind::TcpAck(_)
-                | PacketKind::Pfc(_)
-                | PacketKind::DcqcnCnp(_)
-                | PacketKind::RoceAck(_)
-                | PacketKind::RoceNack(_) => &mut minimum_feedback_sizes[packet.flow.0 as usize],
-                PacketKind::RocePacingTimer | PacketKind::StageNotify => continue,
-            };
-            *minimum = (*minimum).min(packet.size_bytes);
+            let class = usize::from(!packet.kind.is_data());
+            update_minimum_packet_size(
+                &mut minimum_packet_sizes[packet.flow.0 as usize][class],
+                packet.size_bytes,
+            );
         }
-        for minimum in minimum_data_sizes
-            .iter_mut()
-            .chain(&mut minimum_feedback_sizes)
-        {
-            if *minimum == u64::MAX {
-                *minimum = 1;
-            }
-        }
+        materialize_minimum_packet_sizes(&mut minimum_packet_sizes);
         let source_queue_bounds =
-            source_queue_bounds(image, data_counts, &minimum_data_sizes, lookahead)?;
+            source_queue_bounds(image, data_counts, &minimum_packet_sizes, lookahead)?;
         Ok(Self {
             data_counts,
             feedback_counts,
             source_queue_bounds,
             generator_round_bursts,
-            minimum_data_sizes,
-            minimum_feedback_sizes,
+            minimum_packet_sizes,
             generators,
             lookahead,
         })
@@ -1730,7 +1734,7 @@ pub(crate) fn ecn_queue_packet_bound(
 fn source_queue_bounds(
     image: &SimulationImage,
     packet_counts: &[usize],
-    minimum_data_sizes: &[u64],
+    minimum_packet_sizes: &[[u64; 2]],
     lookahead: Option<u64>,
 ) -> Result<Vec<usize>, DeviceSizingError> {
     let flow_count = image.flows.len();
@@ -1789,7 +1793,7 @@ fn source_queue_bounds(
             };
             let link = image.links[first_link.0 as usize];
             let serialization =
-                serialization_time_ns(minimum_data_sizes[flow_index], link.rate_bps).map_err(
+                serialization_time_ns(minimum_packet_sizes[flow_index][0], link.rate_bps).map_err(
                     |error| sizing_error(format!("source serialization failed: {error}")),
                 )?;
             let horizon_bound = horizon_queue_packet_bound(
@@ -1903,19 +1907,10 @@ fn add_flow_route_capacities(
         if image.nodes[target_slot].kind == NodeKind::Switch {
             capacities.aggregate_queue_packets[target_slot] =
                 capacities.aggregate_queue_packets[target_slot].saturating_add(packet_count);
-            capacities.minimum_queue_packet_bytes[target_slot] =
-                capacities.minimum_queue_packet_bytes[target_slot].min(match packet_kind {
-                    PacketKind::Data | PacketKind::TcpData(_) | PacketKind::RoceData(_) => {
-                        context.minimum_data_sizes[flow_index]
-                    }
-                    PacketKind::Feedback
-                    | PacketKind::TcpAck(_)
-                    | PacketKind::Pfc(_)
-                    | PacketKind::DcqcnCnp(_)
-                    | PacketKind::RoceAck(_)
-                    | PacketKind::RoceNack(_) => context.minimum_feedback_sizes[flow_index],
-                    PacketKind::RocePacingTimer | PacketKind::StageNotify => unreachable!(),
-                });
+            let class = usize::from(!packet_kind.is_data());
+            capacities.minimum_queue_packet_bytes[target_slot] = capacities
+                .minimum_queue_packet_bytes[target_slot]
+                .min(context.minimum_packet_sizes[flow_index][class]);
             let queue = image.switch_states[image.nodes[target_slot].state_slot as usize]
                 .queues
                 .first();
@@ -1951,18 +1946,14 @@ fn flow_link_serialization_ns(
     packet_kind: PacketKind,
     link_id: LinkId,
 ) -> u64 {
-    let minimum_size = match packet_kind {
-        PacketKind::Data | PacketKind::TcpData(_) | PacketKind::RoceData(_) => {
-            context.minimum_data_sizes[flow_index]
-        }
-        PacketKind::Feedback
-        | PacketKind::TcpAck(_)
-        | PacketKind::Pfc(_)
-        | PacketKind::DcqcnCnp(_)
-        | PacketKind::RoceAck(_)
-        | PacketKind::RoceNack(_) => context.minimum_feedback_sizes[flow_index],
-        PacketKind::RocePacingTimer | PacketKind::StageNotify => return 0,
-    };
+    if matches!(
+        packet_kind,
+        PacketKind::RocePacingTimer | PacketKind::StageNotify
+    ) {
+        return 0;
+    }
+    let minimum_size =
+        context.minimum_packet_sizes[flow_index][usize::from(!packet_kind.is_data())];
     serialization_time_ns(minimum_size, image.links[link_id.0 as usize].rate_bps)
         .expect("lowered GPU image has positive finite serialization intervals")
 }
@@ -2625,8 +2616,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn periodic_generator_stop_count_handles_u64_max_without_overflow() {
+    fn periodic_generator_image() -> crate::SimulationImage {
         use std::collections::VecDeque;
 
         use crate::{
@@ -2651,7 +2641,7 @@ mod tests {
             ecn_marked: false,
             kind: PacketKind::Data,
         };
-        let mut image = SimulationImage {
+        SimulationImage {
             stop_time_ns: u64::MAX,
             nodes: vec![
                 NodeDescriptor {
@@ -2761,8 +2751,21 @@ mod tests {
             stage_joins: Vec::new(),
             seeded_all_to_alls: Vec::new(),
             stage_streams: Vec::new(),
-        };
+        }
+    }
 
+    #[test]
+    fn maximum_packet_size_is_distinct_from_an_absent_feedback_packet() {
+        let mut image = periodic_generator_image();
+        image.host_states[0].generators.clear();
+        image.initial_packets[0].size_bytes = u64::MAX;
+        let context = super::CapacityContext::new(&image, &[1], &[0], None).unwrap();
+        assert_eq!(context.minimum_packet_sizes, [[u64::MAX, 1]]);
+    }
+
+    #[test]
+    fn periodic_generator_stop_count_handles_u64_max_without_overflow() {
+        let mut image = periodic_generator_image();
         let full_stop = super::size_default_device_plan(&image).unwrap();
         image.stop_time_ns = 1_000;
         let finite_stop = super::size_default_device_plan(&image).unwrap();
