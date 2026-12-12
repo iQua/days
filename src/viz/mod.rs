@@ -7,6 +7,7 @@ mod witness;
 mod conformance;
 
 use std::fmt::{self, Write};
+use std::io::Write as _;
 use std::path::Path;
 
 use days::scenario::compile_config_validated;
@@ -155,8 +156,9 @@ impl Source {
             Backend::Metal => days_executor::Backend::Metal,
             _ => days_executor::Backend::Scalar,
         };
-        let config = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let (image, _) = compile_config_validated(path, RouteWorkers::available(), validation)
+        let config = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let image = lower_snapshot(path, &config, validation)
             .map_err(|e| format!("cannot lower {}: {e}", path.display()))?;
         let end = (u128::from(image.stop_time_ns) + 1).min(cut.map_or(1u128 << 64, u128::from));
         let fp = fingerprint(&*image)?;
@@ -166,6 +168,7 @@ impl Source {
             1
         };
         let d = dictionary::dictionary(&config, &image, windows, end, fp.bytes, fp.hash, focus)?;
+        let full_event_limit = witness::full_event_limit(&image)?;
         let (run, attempt) = backend.run(&image, cut)?;
         let mut header = Header {
             flags: 0,
@@ -182,7 +185,7 @@ impl Source {
         let Body::Dict(d) = &dict.body else {
             unreachable!()
         };
-        let samples = witness::samples(&image, d, &run.rounds, &run.result)?;
+        let samples = witness::samples(&image, d, &run.rounds, &run.result, full_event_limit)?;
         for (metrics, links) in run.rounds.iter().zip(samples) {
             let mut row = Round {
                 round: enc.prefix().resume,
@@ -223,5 +226,43 @@ impl Source {
         );
         enc.finish().map_err(|e| e.to_string())?;
         Ok(bytes)
+    }
+}
+
+// The public compiler accepts only a path. Give it a private copy of the
+// dictionary's exact input, even if the original is replaced during the read.
+fn lower_snapshot(
+    path: &Path,
+    config: &str,
+    backend: days_executor::Backend,
+) -> Result<days_executor::ValidatedImage, Box<dyn std::error::Error>> {
+    use days::scenario::compile_config_with_workload;
+    use days::workload::{aicb, chakra};
+
+    // Resolve sidecars against the original source path. Keep the snapshot
+    // in the system temp directory so read-only scenario trees also work.
+    let doc = toml::de::DeTable::parse(config)?;
+    let workload = doc
+        .get_ref()
+        .get("workload")
+        .and_then(|v| v.get_ref().as_table());
+    let prepared = if workload.is_some_and(|w| w.contains_key("aicb")) {
+        let p = aicb::prepare(path, config)?;
+        Some((p.text, p.workload))
+    } else if workload.is_some_and(|w| w.contains_key("chakra")) {
+        let p = chakra::prepare(path, config)?;
+        Some((p.text, p.workload))
+    } else {
+        None
+    };
+    let mut snapshot = tempfile::NamedTempFile::new()?;
+    let workers = RouteWorkers::available();
+    if let Some((text, workload)) = prepared {
+        snapshot.write_all(text.as_bytes())?;
+        let image = compile_config_with_workload(snapshot.path(), &workload, workers)?;
+        Ok(days_executor::ValidatedImage::new(image, backend)?)
+    } else {
+        snapshot.write_all(config.as_bytes())?;
+        Ok(compile_config_validated(snapshot.path(), workers, backend)?.0)
     }
 }

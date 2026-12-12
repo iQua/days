@@ -2,12 +2,14 @@
 //! host enqueue timestamp. Read gauges from exact Scalar prefixes of the same
 //! starting image. Never insert checkpoints into the run supplying the windows.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem::size_of;
 
 use days_executor::{
-    AqmTransitionAction, CaptureRequest, DiagnosticPlanes, EcmpTxStartRecord, LinkId,
-    MechanismTransitionRecord, NodeId, PayloadId, PfcControlAction, RoundMetrics, RunResult,
-    SimulationImage, run_scalar, run_scalar_with_certificate_capture,
+    AqmTransitionAction, CaptureRequest, DiagnosticPlanes, DropMarkPolicy, EcmpTxStartRecord,
+    LinkId, MechanismTransitionRecord, NodeId, PayloadId, PfcControlAction, RoundMetrics,
+    RunResult, SchedulerKind, SchedulerPacket, SimulationImage, run_scalar,
+    run_scalar_with_certificate_capture,
 };
 
 use super::wire::{Dict, Sample};
@@ -18,8 +20,9 @@ pub fn samples(
     dict: &Dict,
     rounds: &[RoundMetrics],
     summary: &RunResult,
+    full_event_limit: u128,
 ) -> Result<Vec<Vec<Sample>>, String> {
-    budget(rounds, dict.links.len())?;
+    budget(rounds, dict.links.len(), full_event_limit)?;
     let (starts, diagnostics) = capture(image, dict.end, summary)?;
     let mut rows = vec![vec![Sample::default(); dict.links.len()]; rounds.len()];
     let mut last_end = vec![0; dict.links.len()];
@@ -81,7 +84,82 @@ pub fn samples(
     Ok(rows)
 }
 
-fn budget(rounds: &[RoundMetrics], links: usize) -> Result<(), String> {
+// Even ecmp_only records Full scheduler decisions. Bound the variable payload
+// per dispatch before running the backend, then charge its actual event count
+// before capture. The cap covers additional diagnostic payload.
+pub(super) fn full_event_limit(image: &SimulationImage) -> Result<u128, String> {
+    const VARIABLE_BYTES: u128 = 128 << 20;
+    let mut controllers = BTreeMap::new();
+    let mut width = 8; // FIFO paused priorities
+    for q in image.switch_states.iter().flat_map(|s| &s.queues) {
+        // Both the old and new PFC sets can contain every downstream controller.
+        if let Some(pfc) = &q.pfc {
+            for ingress in &pfc.ingresses {
+                let count = controllers.entry(ingress.controlled_link).or_insert(0u128);
+                *count += 1;
+                width = width.max(2 * *count * size_of::<NodeId>() as u128);
+            }
+        }
+        let classes = match &q.scheduler {
+            SchedulerKind::Fifo | SchedulerKind::StaticPriority { .. } => continue,
+            SchedulerKind::WeightedFairQueue(w) => w.weights.len(),
+            SchedulerKind::DeficitRoundRobin(d) => d.quanta_bytes.len(),
+            SchedulerKind::WeightedRoundRobin(w) => w.weights.len(),
+        } as u128;
+        let depth = u128::from(q.queue_capacity_packets);
+        let unsupported = || {
+            format!(
+                "unsupported offline export: {} Full diagnostics require a bounded packet queue within the capture budget",
+                q.scheduler.label()
+            )
+        };
+        // ECN uses a byte limit and ignores queue_capacity_packets.
+        if q.drop_mark != DropMarkPolicy::TailDrop || depth == 0 {
+            return Err(unsupported());
+        }
+        let bytes = if matches!(q.scheduler, SchedulerKind::WeightedFairQueue(_)) {
+            // A tag's denominator divides the product of 10^9 * sum(weights)
+            // over the nonempty active sets. Four classes give <= 15 factors
+            // of <= 96 bits. Allow 1 KiB per tag including limbs and metadata.
+            if classes > 4 {
+                return Err(
+                    "unsupported offline export: WFQ Full diagnostics exceed four classes".into(),
+                );
+            }
+            (depth + classes + 4) * 1024
+        } else {
+            // DRR and WRR copy the eligible packets and three class arrays.
+            depth * size_of::<SchedulerPacket>() as u128 + 3 * classes * size_of::<u64>() as u128
+        };
+        if bytes > VARIABLE_BYTES {
+            return Err(unsupported());
+        }
+        width = width.max(bytes);
+    }
+    // One delivery can advance every dependent stage of that flow. Local
+    // completions can only consume each dependency edge once.
+    let mut successors = BTreeMap::new();
+    let mut local_bytes = 0;
+    let row = size_of::<MechanismTransitionRecord>() as u128;
+    for stage in image
+        .host_states
+        .iter()
+        .flat_map(|h| h.stages.iter().flatten())
+    {
+        local_bytes += u128::from(stage.dependencies.local.count()) * row;
+        for flow in stage.dependencies.inbound.iter(&image.stage_joins) {
+            let bytes = successors.entry(flow).or_insert(0u128);
+            *bytes += row;
+            width = width.max(*bytes);
+        }
+    }
+    let remaining = VARIABLE_BYTES.checked_sub(local_bytes).ok_or(
+        "unsupported offline export: Full collective diagnostics exceed the storage budget",
+    )?;
+    Ok(remaining / width)
+}
+
+fn budget(rounds: &[RoundMetrics], links: usize, full_event_limit: u128) -> Result<(), String> {
     if rounds.len() > 4096 || (links as u128) * (rounds.len() as u128) > 1_048_576 {
         return Err(
             "unsupported offline export: exceeds 4096 rounds or 1048576 link samples".into(),
@@ -96,6 +174,12 @@ fn budget(rounds: &[RoundMetrics], links: usize) -> Result<(), String> {
     if events > 1_000_000 || work > 100_000_000 {
         return Err(
             "unsupported offline export: exceeds 1000000 events or 100000000 prefix events".into(),
+        );
+    }
+    if events > full_event_limit {
+        return Err(
+            "unsupported offline export: Full diagnostics exceed the variable storage budget"
+                .into(),
         );
     }
     Ok(())
@@ -242,7 +326,10 @@ mod tests {
 
     #[test]
     fn bound_full_capture_storage_and_prefix_work_before_replay() {
-        let run = run_scalar_rounds(&smoke(), None).unwrap();
+        let image = smoke();
+        let limit = full_event_limit(&image).unwrap();
+        let budget = |rounds: &[RoundMetrics], links| budget(rounds, links, limit);
+        let run = run_scalar_rounds(&image, None).unwrap();
         assert!(budget(&run.rounds, 8).is_ok());
         assert!(budget(&run.rounds, usize::MAX).is_err());
         let mut first = run.rounds[0].clone();
@@ -255,6 +342,68 @@ mod tests {
         assert!(budget(&vec![first.clone(); 4097], 1).is_err());
         first.events_processed = u64::MAX;
         assert!(budget(&[first], 1).is_err());
+    }
+
+    #[test]
+    fn full_admission_accounts_for_class_arrays_queue_copies_and_rational_growth() {
+        let mut image = smoke();
+        let mut round = run_scalar_rounds(&image, None).unwrap().rounds.remove(0);
+        for scheduler in [
+            SchedulerKind::deficit_round_robin(vec![1, 2]),
+            SchedulerKind::weighted_round_robin(vec![1, 2]),
+            SchedulerKind::weighted_fair_queue(vec![1, 2]),
+        ] {
+            let q = &mut image.switch_states[0].queues[0];
+            q.scheduler = scheduler;
+            q.queue_capacity_packets = 0;
+            assert!(full_event_limit(&image).is_err());
+            image.switch_states[0].queues[0].queue_capacity_packets = 100;
+            let limit = full_event_limit(&image).unwrap();
+            round.events_processed = limit.try_into().unwrap();
+            assert!(budget(std::slice::from_ref(&round), 1, limit).is_ok());
+            round.events_processed += 1;
+            assert!(budget(std::slice::from_ref(&round), 1, limit).is_err());
+        }
+        image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1; 5]);
+        assert!(full_event_limit(&image).is_err());
+    }
+
+    #[test]
+    fn full_admission_charges_both_pfc_controller_lists_and_checks_the_queue_unit() {
+        let mut image = days::scenario::compile_config("viz/recorder/pulse.toml").unwrap();
+        let mut controller = image
+            .switch_states
+            .iter()
+            .flat_map(|s| &s.queues)
+            .find(|q| q.pfc.as_ref().is_some_and(|p| !p.ingresses.is_empty()))
+            .unwrap()
+            .clone();
+        controller.pfc.as_mut().unwrap().ingresses.truncate(1);
+        image.switch_states.truncate(1);
+        image.switch_states[0].queues = vec![controller; 3];
+        assert_eq!(
+            full_event_limit(&image).unwrap(),
+            (128 << 20) / (2 * 3 * size_of::<NodeId>()) as u128
+        );
+
+        // ECN byte capacity takes precedence over the nominal packet capacity.
+        image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
+        assert!(full_event_limit(&image).is_err());
+    }
+
+    #[test]
+    fn full_admission_charges_each_collective_successor_of_one_arrival() {
+        let mut image = days::scenario::compile_config("configs/p16/rail_mini_roce.toml").unwrap();
+        let ordinary = full_event_limit(&image).unwrap();
+        for stage in image
+            .host_states
+            .iter_mut()
+            .flat_map(|h| h.stages.iter_mut().flatten())
+        {
+            stage.dependencies.inbound =
+                days_executor::StagePredecessors::One(days_executor::FlowId(0));
+        }
+        assert!(full_event_limit(&image).unwrap() < ordinary);
     }
 
     #[test]

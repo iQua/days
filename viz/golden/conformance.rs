@@ -556,3 +556,150 @@ fn scenario_placement_joins_original_keys_and_omits_partial_coordinates() {
     assert_eq!(named.nodes[0].name, "A");
     assert_eq!(named.nodes[2].name, "B");
 }
+
+fn wfq_star(packets: u64) -> String {
+    let mut config = String::from(
+        r#"seed = 1000
+edges = [[0,1],[0,2],[0,3],[0,4],[0,5],[0,6],[0,7],[0,8]]
+hosts = [0,1,2,3,4,5,6,7,8]
+duration = 1.0
+[switch]
+port_rate = 8000000000
+capacity = 10000000
+weights = [1]
+discipline = "WFQ"
+drop = "TailDrop"
+[link]
+propagation_ns = 100000000
+"#,
+    );
+    for src in 1..=8 {
+        config.push_str(&format!(
+            r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[{src},0]]
+priority = 0
+[flow.traffic]
+initial_delay = 0.0
+size = {}
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+"#,
+            packets * 1000
+        ));
+    }
+    config
+}
+
+#[test]
+fn wfq_star_refuses_unbounded_full_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wfq.toml");
+    // Keep the regression safe even if admission is accidentally removed.
+    std::fs::write(&path, wfq_star(32)).unwrap();
+    let result = super::Source::Offline(super::Backend::Scalar).record(&path, None, None, 1);
+    let Err(error) = result else {
+        panic!("the WFQ star bypassed Full admission")
+    };
+    assert!(
+        error.contains("unsupported offline") && error.contains("WFQ"),
+        "{error}"
+    );
+
+    // A single snapshot now fits, but the sum over four rounds is too large.
+    std::fs::write(
+        &path,
+        wfq_star(32).replace("capacity = 10000000", "capacity = 256"),
+    )
+    .unwrap();
+    let result = super::Source::Offline(super::Backend::Scalar).record(&path, None, None, 1);
+    assert!(matches!(result, Err(e) if e.contains("variable storage budget")));
+
+    // Test the 140 GiB case at admission only, without ever dispatching it.
+    std::fs::write(&path, wfq_star(8192)).unwrap();
+    let image = days::scenario::compile_config(&path).unwrap();
+    assert!(
+        super::witness::full_event_limit(&image)
+            .unwrap_err()
+            .contains("WFQ")
+    );
+}
+
+#[test]
+fn small_wfq_capture_remains_exact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("single.toml");
+    let config = include_str!("../../configs/ci/leanguard_wfq.toml").replace("flow_id = 0\n", "");
+    std::fs::write(&path, config).unwrap();
+    let bytes = super::Source::Offline(super::Backend::Scalar)
+        .record(&path, None, None, 1)
+        .unwrap();
+    let Body::End(end) = read(&bytes).unwrap().pop().unwrap().body else {
+        panic!()
+    };
+    assert_eq!(end.digest, 0x00643e47f6f11c85);
+}
+
+#[test]
+fn recording_resolves_trace_inputs_relative_to_the_source_path() {
+    let path = std::path::Path::new("tests/fixtures/aicb/reduced-dense-simai.toml");
+    let expected = super::fingerprint(&days::scenario::compile_config(path).unwrap()).unwrap();
+    let bytes = super::Source::Offline(super::Backend::Scalar)
+        .record(path, Some(0), None, 1)
+        .unwrap();
+    let records = read(&bytes).unwrap();
+    let Body::Dict(d) = &records[0].body else {
+        panic!()
+    };
+    assert_eq!(
+        (d.image_bytes, d.image_fnv),
+        (expected.bytes, expected.hash)
+    );
+    assert_eq!(records.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_rail_during_read_keeps_the_first_image_and_dictionary() {
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.toml");
+    let replacement = dir.path().join("next.toml");
+    let first = include_str!("../../configs/p16/rail_mini_roce.toml")
+        .replace("nics_per_asw = 2", "nics_per_asw = 1");
+    let second = first.replace("gpus_per_server = 2", "gpus_per_server = 4");
+    let record = |path: &std::path::Path| {
+        super::Source::Offline(super::Backend::Scalar)
+            .record(path, Some(5000), None, 1)
+            .unwrap()
+    };
+    fs::write(&path, &first).unwrap();
+    fs::write(&replacement, &second).unwrap();
+    let original = record(&path);
+    assert_ne!(original, record(&replacement));
+    fs::remove_file(&path).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let raced = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| record(&path));
+        // Opening the writer waits for the reader. Replace its path before EOF.
+        let mut pipe = File::create(&path).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        pipe.write_all(first.as_bytes()).unwrap();
+        drop(pipe);
+        reader.join().unwrap()
+    });
+    assert!(
+        raced == original,
+        "the recorded image came from a second read"
+    );
+}
