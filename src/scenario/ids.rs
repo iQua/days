@@ -9,7 +9,7 @@ use days_executor::{LinkId, NodeId};
 /// A host attachment and its adjacent switch may share a topology number, but they are distinct
 /// physical entities.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum PhysicalNodeKey {
+pub enum PhysicalNodeKey {
     Host(u64),
     Switch(u64),
 }
