@@ -108,11 +108,6 @@ def toEvent (r : Row) : Event :=
     scanSteps := r.scanSteps
     departureTimeNs := r.departureTimeNs }
 
-def listAny (xs : List Nat) (p : Nat → Bool) : Bool :=
-  match xs with
-  | [] => false
-  | x :: rest => if p x then true else listAny rest p
-
 def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
   let cov :=
     if r.classCount >= 2 then
@@ -138,8 +133,7 @@ def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
       let cov :=
         if r.scanSteps > 0 && classCount > 0 &&
             (st.currentQueue + r.scanSteps >= classCount) then
-          let needsReset := listAny (classIds classCount)
-            (fun cid => queueEmpty st cid && getDeficit st cid > 0)
+          let needsReset := st.deficit.any fun cid d => d > 0 && queueEmpty st cid
           if needsReset then
             covHit cov "deficit_reset_on_empty"
           else
@@ -230,5 +224,14 @@ def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
   | .ok _ => pure ()
   | .error (e, _) => throw e
+
+-- Class 1 needs two wraps. The first wrap already pays class 0.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 2, none, 0, 0, 0, 1000, 1500, 0, 8000000, 0, 0, none, 2⟩
+  let b := { a with eventId := 1, classId := 1, packetId := 1, sizeBytes := 3000 }
+  let serve := { b with
+    eventId := 2, kind := .schedule, batchId := some 1
+    currentQueue := 1, scanSteps := 5, departureTimeNs := some 3000000 }
+  (checkRows [b, serve]).isOk && !(checkRows [a, b, serve]).isOk
 
 end LeanGuard.DrrEventLog

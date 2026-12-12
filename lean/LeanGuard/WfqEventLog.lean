@@ -176,39 +176,41 @@ def traceSpec : TraceSpec :=
 def observeCoverage (cov : CoverageState) (s : ReplayState) (r : Row) : CoverageState :=
   recordCover (covTick cov) s.g r
 
-def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) :
-    Except (String × CoverageState) (ReplayState × CoverageState) :=
-  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows cov
+def initialState (quantumNs : Nat) : ReplayState := { g := { quantumNs } }
 
-theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {cov : CoverageState}
+def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) (quantumNs : Nat := 0) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage (initialState quantumNs) rows cov
+
+theorem replayCanonicalRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState}
     {s : ReplayState} {cov' : CoverageState} :
-    replayCanonicalRowsWithCoverage rows cov = .ok (s, cov') →
-      TraceSpec.Replay traceSpec traceSpec.init rows s := by
+    replayCanonicalRowsWithCoverage rows cov quantumNs = .ok (s, cov') →
+      TraceSpec.Replay traceSpec (initialState quantumNs) rows s := by
   intro h
   exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
 
-theorem replayCanonicalRows_preserves
+theorem replayCanonicalRows_preserves {quantumNs : Nat}
     {Inv : ReplayState → Prop}
     (hstep : ∀ {s r s'}, Inv s → traceSpec.step s r = .ok s' → Inv s')
     {rows : List Row} {s : ReplayState} :
-    TraceSpec.replayM traceSpec traceSpec.init rows = .ok s →
-      Inv traceSpec.init → Inv s := by
+    TraceSpec.replayM traceSpec (initialState quantumNs) rows = .ok s →
+      Inv (initialState quantumNs) → Inv s := by
   intro h hs
   exact TraceSpec.replayM_preserves traceSpec hstep h hs
 
-def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+def checkRowsWithCoverage (rows : List Row) (quantumNs : Nat := 0) : CheckOutcome :=
   match canonicalizeRows rows key (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
-      match replayCanonicalRowsWithCoverage rowsSorted {} with
+      match replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | .error err => .error err
       | .ok (_, cov) => .ok cov
 
-theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
-    checkRowsWithCoverage rows = .ok cov →
+theorem checkRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState} :
+    checkRowsWithCoverage rows quantumNs = .ok cov →
       ∃ rowsSorted s,
         canonicalizeRows rows key (fun r => r.srcLine) = .ok rowsSorted ∧
-        TraceSpec.Replay traceSpec traceSpec.init rowsSorted s := by
+        TraceSpec.Replay traceSpec (initialState quantumNs) rowsSorted s := by
   intro h
   unfold checkRowsWithCoverage at h
   cases hcanon : canonicalizeRows rows key (fun r => r.srcLine) with
@@ -216,7 +218,7 @@ theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
       simp [hcanon] at h
   | ok rowsSorted =>
       simp [hcanon] at h
-      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} with
+      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | error err =>
           simp [hrun] at h
       | ok pair =>
@@ -232,5 +234,95 @@ def checkRows (rows : List Row) : Except String Unit := do
     match checkRowsWithCoverage rows with
     | .ok _ => pure ()
     | .error (e, _) => throw e
+
+-- Independent rounding of start and departure can straddle a nanosecond boundary.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1, 1, 32000000000, 0, 0, none, 2⟩
+  let valid := fun (r : Row) (dep : Nat) =>
+    (checkRows [r, { r with kind := .schedule, eventId := 1, departureTimeNs := some dep }]).isOk
+  let half := { a with rateBps := 16000000000, finishTimeNs := 1 }
+  valid a 0 && valid a 1 && !(valid a 2) && valid half 1 && !(valid half 0)
+
+-- Two consecutive quarter-nanosecond services cannot both finish at 0.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1, 1, 32000000000, 0, 0, none, 2⟩
+  let b := { a with eventId := 2, packetId := 1, finishTimeNs := 1 }
+  let chain := fun dep =>
+    (checkRows [a, { a with eventId := 1, kind := .schedule, departureTimeNs := some 0 }, b,
+      { a with eventId := 3, kind := .depart, departureTimeNs := some 0 },
+      { b with eventId := 4, kind := .schedule, departureTimeNs := some dep }]).isOk
+  chain 1 && !(chain 0)
+
+-- The legacy writer rounds to ns before rounding up to the configured grid.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1024, 1, 100000000, 0, 81920, none, 2⟩
+  let schedule := fun t => { a with eventId := 1, kind := .schedule, departureTimeNs := some t }
+  (checkRowsWithCoverage [a, schedule 100000] 100000).isOk &&
+    !(checkRowsWithCoverage [a, schedule 81920] 100000).isOk &&
+    !(checkRows [a, schedule 100000]).isOk
+
+private def service (r : Row) (dep : Nat) : List Row :=
+  [r, { r with kind := .schedule, eventId := r.eventId + 1, departureTimeNs := some dep },
+      { r with kind := .depart, eventId := r.eventId + 2, timeNs := dep, departureTimeNs := some dep }]
+
+-- The writer's f64 service time is just below 7.5 ns. A positive start
+-- that also logs as 0 can produce 8 ns.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 375, 2, 400000000000, 0, 4, none, 2⟩
+  let valid := fun dep => (checkRows (service a dep)).isOk
+  valid 7 && valid 8 && !(valid 6) && !(valid 9)
+
+-- A 1 ns grid fixes the origin at zero. Without it the last f64 before
+-- 0.5 ns logs as 0 but adding 1 ms rounds the sum to 1,000,001 ns.
+#guard
+  let b : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1000, 1, 8000000, 0, 1000000, none, 2⟩
+  let valid := fun q dep => (checkRowsWithCoverage (service b dep) q).isOk
+  let x := Float.ofBits ((0.5e-9 : Float).toBits - 1)
+  LegacyClock.toNs x == 0 && LegacyClock.toNs (x + 1000.0 * 8.0 / 8000000.0) == 1000001 &&
+    valid 0 1000000 && valid 0 1000001 && !(valid 0 999999) && !(valid 0 1000002) &&
+    valid 1 1000000 && !(valid 1 999999) && !(valid 1 1000001)
+
+-- On a grid the start is known. Rounding the absolute f64 sum gives
+-- 768 ns, whereas rounding the duration first would yield 832 ns.
+#guard
+  let a : Row := ⟨256, 0, .enqueue, 1, 0, 0, 0, 1025, 1, 16000000000, 0, 513, none, 2⟩
+  let valid := fun dep => (checkRowsWithCoverage (service a dep) 64).isOk
+  valid 768 && !(valid 832)
+
+-- Draining the queue allows an idle gap but cannot erase busy_until.
+-- Two 125.375 ns services finish no earlier than 250.75 ns.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1003, 1, 64000000000, 0, 125, none, 2⟩
+  let valid := fun start dep =>
+    (checkRows (service a 125 ++ service { a with timeNs := start, eventId := 3, packetId := 1 } dep)).isOk
+  valid 125 251 && !(valid 125 250) && !(valid 125 249) && valid 200 325
+
+-- Frozen traces with a half-ns first finish followed by a whole-ns
+-- serialization. Rust adds the latter to the unrounded first departure.
+private def backloggedPair (a b : Row) (first last : Nat) : Bool :=
+  let valid := fun dep =>
+    (checkRows [a, { a with eventId := 1, kind := .schedule, departureTimeNs := some first }, b,
+      { a with eventId := 3, timeNs := first, kind := .depart,
+               vtimeNs := a.finishTimeNs, departureTimeNs := some first },
+      { b with eventId := 4, timeNs := first, kind := .schedule,
+               vtimeNs := a.finishTimeNs, departureTimeNs := some dep },
+      { b with eventId := 5, timeNs := dep, kind := .depart,
+               vtimeNs := 0, departureTimeNs := some dep }]).isOk
+  valid last && valid (last + 1) && !(valid (last - 1)) && !(valid (last + 2))
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1001, 3, 16000000000, 0, 167, none, 2⟩
+  let b : Row := ⟨3, 2, .enqueue, 1, 0, 1, 0, 1008, 3, 16000000000, 1, 335, none, 4⟩
+  backloggedPair a b 501 1004
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1006, 2, 32000000000, 0, 126, none, 2⟩
+  let b : Row := ⟨2, 2, .enqueue, 1, 0, 1, 0, 1008, 2, 32000000000, 1, 252, none, 4⟩
+  backloggedPair a b 252 503
+
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1125, 4, 400000000000, 0, 6, none, 2⟩
+  let b : Row := ⟨4, 2, .enqueue, 1, 0, 1, 0, 1100, 4, 400000000000, 1, 11, none, 4⟩
+  backloggedPair a b 23 44
 
 end LeanGuard.WfqEventLog

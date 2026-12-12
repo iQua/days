@@ -1,6 +1,7 @@
 import Std
 
 import LeanGuard.Shared.Check
+import LeanGuard.Wfq.LegacyClock
 
 namespace LeanGuard.Wfq.Semantics
 
@@ -60,10 +61,13 @@ structure SchedulerState where
     lastUpdatedNs : Nat := 0
     queue : Std.HashMap (Nat × Nat) QueuedPacket := ∅
     pending : Option PendingPacket := none
+    busyUntil : Float := 0
+    latestStart : Option Float := none
     lastTimeNs : Option Nat := none
 deriving Repr
 
 structure Global where
+    quantumNs : Nat := 0
     schedulers : Std.HashMap Nat SchedulerState := ∅
 deriving Repr
 
@@ -212,7 +216,56 @@ def stepEnqueue (lineNo : Nat) (st : SchedulerState) (e : Event) :
           vtime := vtimeBase
           lastUpdatedNs := e.timeNs }
 
-def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
+/-- First nonnegative f64 whose logged timestamp is at least ns. The bit
+patterns are ordered for nonnegative values. Usually the crossing is within
+one representable step of the half-ns boundary, but check the bracket before
+bisecting so this also works where f64 can no longer represent half ticks. -/
+private def firstInstant (ns : Nat) : UInt64 := Id.run do
+    if ns = 0 then return 0
+    if ns ≥ UInt64.size then return 0x7ff0000000000000 -- positive infinity
+    let guess := ((Float.ofNat ns - 0.5) / 1.0e9).toBits
+    let before := fun bits => LegacyClock.toNs (Float.ofBits bits) < ns
+    let mut lo := if before (guess - 2) then guess - 1 else 0
+    let mut hi := if before (guess + 1) then 0x7fefffffffffffff else guess + 1
+    for _ in [:63] do
+        if lo ≥ hi then break
+        let mid := lo + (hi - lo) / 2
+        if before mid then lo := mid + 1 else hi := mid
+    return lo
+
+private def loggedWindow (ns : Nat) : Float × Float :=
+    (Float.ofBits (firstInstant ns), Float.ofBits (firstInstant (ns + 1) - 1))
+
+/-- Rust sums the start and unweighted serialization delay in f64 seconds.
+On an explicit grid the start is known. Otherwise the two CSV timestamps
+are rounded independently, so retain the possible unrounded departures. -/
+private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep quantumNs : Nat) :
+    Except String (Float × Float) := do
+    let rate := st.rateBps
+    let duration := Float.ofNat size * 8.0 / Float.ofNat rate
+    let mismatch :=
+        s!"departure_time_ns mismatch: {size} bytes at {rate} bps cannot depart at {dep} from {start}"
+    require lineNo (LegacyClock.quantize quantumNs start = start)
+        "WFQ service start is off the configured clock grid"
+    let (startLo, startHi) := if quantumNs = 0 then loggedWindow start
+        else (LegacyClock.seconds start, LegacyClock.seconds start)
+    let lo := max startLo st.busyUntil
+    let hi := min startHi (st.latestStart.getD startHi)
+    require lineNo (lo ≤ hi) "WFQ schedule outside the available service window"
+    if quantumNs > 0 then
+        let deadline := LegacyClock.quantizeAfter quantumNs lo duration
+        require lineNo (LegacyClock.toNs deadline = dep) mismatch
+        return (deadline, deadline)
+
+    -- Even an integral number of ns must be added before rounding. A
+    -- fractional start can put the binary64 sum just below a half tick.
+    let (depLo, depHi) := loggedWindow dep
+    let earliest := max (lo + duration) depLo
+    let latest := min (hi + duration) depHi
+    require lineNo (earliest ≤ latest) mismatch
+    pure (earliest, latest)
+
+def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) (quantumNs : Nat) :
     Except String SchedulerState := do
     let dep ← requireSome lineNo "departure_time_ns" e.departureTimeNs
     require lineNo (dep >= e.timeNs) "departure_time_ns precedes schedule time"
@@ -238,6 +291,7 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
     require lineNo (minQ.key = key)
         s!"scheduled packet is not the exact minimum finish tag: got flow {e.flowId}/packet {e.packetId}, expected flow {minQ.key.1}/packet {minQ.key.2}"
 
+    let (earliest, latest) ← departureWindow lineNo st e.timeNs queued.sizeBytes dep quantumNs
     let queue := st.queue.erase key
     let pending :=
         { key := key
@@ -247,7 +301,12 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
           departureTimeNs := dep
           scheduleLine := lineNo }
 
-    pure { st with queue := queue, pending := some pending }
+    pure
+        { st with
+          queue := queue
+          pending := some pending
+          busyUntil := earliest
+          latestStart := some latest }
 
 def stepDepart (lineNo : Nat) (st : SchedulerState) (e : Event) :
     Except String SchedulerState := do
@@ -293,7 +352,10 @@ def stepDepart (lineNo : Nat) (st : SchedulerState) (e : Event) :
           finishTimes := finishTimesFinal
           vtime := vtimeFinal
           lastUpdatedNs := dep
-          pending := none }
+          pending := none
+          -- With backlog the next service starts at this exact departure.
+          -- Idle time removes the upper bound only. Rust retains busy_until.
+          latestStart := if st.queue.isEmpty then none else st.latestStart }
 
 def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     let st0 := g.schedulers.getD e.schedulerId {}
@@ -303,7 +365,7 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     let st' ←
         match e.kind with
         | Kind.enqueue => stepEnqueue lineNo st3 e
-        | Kind.schedule => stepSchedule lineNo st3 e
+        | Kind.schedule => stepSchedule lineNo st3 e g.quantumNs
         | Kind.depart => stepDepart lineNo st3 e
     pure { g with schedulers := g.schedulers.insert e.schedulerId st' }
 

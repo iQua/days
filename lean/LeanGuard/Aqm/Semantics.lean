@@ -21,7 +21,17 @@ inductive Strategy where
   | ecnThreshold
   deriving DecidableEq, Repr
 
-structure Event where
+structure QueuePolicy where
+  capacity : Nat
+  capacityUnit : CapacityUnit
+  strategy : Strategy
+  ecnThresholdPpb : Option Nat
+  redMinThresholdPpb : Option Nat
+  redMaxThresholdPpb : Option Nat
+  redMaxProbabilityPpb : Option Nat
+  deriving DecidableEq, Repr
+
+structure Event extends QueuePolicy where
   timeNs : Nat
   eventId : Nat
   schedulerId : Nat
@@ -30,26 +40,21 @@ structure Event where
   flowId : Nat
   sizeBytes : Nat
   action : Action
-  capacity : Nat
-  capacityUnit : CapacityUnit
   queueLength : Nat
   byteLength : Nat
   ecnBefore : String
   ecnAfter : String
-  strategy : Strategy
-  ecnThresholdPpb : Option Nat
-  redMinThresholdPpb : Option Nat
-  redMaxThresholdPpb : Option Nat
-  redMaxProbabilityPpb : Option Nat
   redAvgQueueLength : Option Nat
   redRandMaxPpb : Option Nat
   redRandMinPpb : Option Nat
   deriving Repr
 
-abbrev RedKey := Nat × Nat
+abbrev QueueKey := Nat × Nat
 
 structure Global where
-  redCounts : Std.HashMap RedKey Nat := {}
+  -- The scheduler owns one drop policy. RED witness counts remain per class.
+  policies : Std.HashMap Nat QueuePolicy := {}
+  redCounts : Std.HashMap QueueKey Nat := {}
   deriving Repr
 
 def isEcnCapable (ecn : String) : Bool :=
@@ -117,8 +122,12 @@ def redSignalActionOk (e : Event) : Bool :=
   | _ => false
 
 def redDecisionNextCount (e : Event) (prevCount : Option Nat) : Option (Option Nat) :=
-  if queueOverflow e then
-    if e.action = Action.drop then some prevCount else none
+  if e.capacity = 0 then
+    -- The unlimited path returns before updating the average or drawing.
+    if e.action = Action.enqueue && e.redAvgQueueLength = some 0 &&
+        e.redRandMinPpb.isNone && e.redRandMaxPpb.isNone then some prevCount else none
+  else if queueOverflow e then
+    if e.action = Action.drop then some (some 0) else none
   else
     match e.redMinThresholdPpb, e.redMaxThresholdPpb, e.redAvgQueueLength with
     | some minPpb, some maxPpb, some avg =>
@@ -146,13 +155,33 @@ def redDecisionNextCount (e : Event) (prevCount : Option Nat) : Option (Option N
           | _, _ => none
     | _, _, _ => none
 
-def redKey (e : Event) : RedKey :=
+def queueKey (e : Event) : QueueKey :=
   (e.schedulerId, e.queueId)
 
-def updateRedCount (g : Global) (key : RedKey) (next : Option Nat) : Global :=
+def updateRedCount (g : Global) (key : QueueKey) (next : Option Nat) : Global :=
   match next with
   | some count => { g with redCounts := g.redCounts.insert key count }
   | none => { g with redCounts := g.redCounts.erase key }
+
+private def fillRedSettings (p defaults : QueuePolicy) : QueuePolicy :=
+  { p with
+    redMinThresholdPpb := p.redMinThresholdPpb <|> defaults.redMinThresholdPpb
+    redMaxThresholdPpb := p.redMaxThresholdPpb <|> defaults.redMaxThresholdPpb
+    redMaxProbabilityPpb := p.redMaxProbabilityPpb <|> defaults.redMaxProbabilityPpb }
+
+private def bindPolicy (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
+  let p := e.toQueuePolicy
+  let some frozen := g.policies.get? e.schedulerId
+    | return { g with policies := g.policies.insert e.schedulerId p }
+  if frozen = p then return g
+  -- Abbreviated RED rows may omit settings. Filling blanks in both directions
+  -- agrees exactly when all supplied values match. Check the actual row's
+  -- required witnesses separately in redDecisionNextCount.
+  let merged := fillRedSettings frozen p
+  LeanGuard.Shared.require lineNo
+    ((e.strategy = .red || e.strategy = .redEcn) && merged = fillRedSettings p frozen)
+    "queue capacity, unit or drop policy changed"
+  return { g with policies := g.policies.insert e.schedulerId merged }
 
 def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
   let ecnError :=
@@ -160,9 +189,10 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     | Action.markEcn => "invalid ECN mark"
     | _ => "invalid ECN transition"
   LeanGuard.Shared.require lineNo (validEcnTransition e.action e.ecnBefore e.ecnAfter) ecnError
+  let g ← bindPolicy lineNo g e
   match e.strategy with
   | Strategy.red | Strategy.redEcn =>
-      let key := redKey e
+      let key := queueKey e
       let next ←
         match redDecisionNextCount e (g.redCounts.get? key) with
         | some next => pure next

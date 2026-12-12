@@ -273,6 +273,31 @@ def checkCnpPacket (lineNo : Nat) (r : Row) : Except String (Nat × Nat) := do
 
   pure (pktFlowId, pktId)
 
+private def stepSource (lineNo : Nat) (g : Global) (r : Row)
+    (advance : SrcState → Nat → SrcState) : Except String SrcState := do
+  let p := rowSrcParams r
+  require lineNo (okParams p) "invalid source parameters"
+  let α ← requireSome lineNo "alpha_ppb" r.alphaPpb
+  let rb ← requireSome lineNo "rate_bps" r.rateBps
+  let seen ← requireSome lineNo "cnp_seen" r.cnpSeen
+  -- Adjacent integer rates above 2^53 can map to the same Float.
+  require lineNo (α ≤ PPB) "alpha_ppb exceeds 1000000000"
+  require lineNo (p.minRateBps ≤ rb && rb ≤ p.maxRateBps) "rate_bps outside declared bounds"
+
+  let srcSt := getSrcState g r
+  require lineNo (srcSt.p = p) "source parameters changed for endpoint"
+  if let some prev := srcSt.lastTimeNs then
+    require lineNo (prev ≤ r.timeNs) s!"time went backwards: {prev} > {r.timeNs}"
+
+  let next := advance srcSt r.timeNs
+  let expAlpha := toPpb next.alpha
+  let expRate := toBps next.rateBps
+  require lineNo (α = expAlpha) s!"alpha_ppb mismatch: got {α}, expected {expAlpha}"
+  require lineNo (rb = expRate) s!"rate_bps mismatch: got {rb}, expected {expRate}"
+  require lineNo (seen = next.cnpSeen) s!"cnp_seen mismatch: got {seen}, expected {next.cnpSeen}"
+  require lineNo (r.lastCnpNs = next.lastCnpNs) "last_cnp_ns mismatch"
+  pure next
+
 def step (lineNo : Nat) (g : Global) (r : Row) : Except String Global := do
   match r.kind with
   | Kind.cnpSent => do
@@ -325,66 +350,14 @@ def step (lineNo : Nat) (g : Global) (r : Row) : Except String Global := do
       require lineNo (keyLt (pinfo.sentTimeNs, pinfo.sentEventId) (r.timeNs, r.eventId))
         s!"cnp_recv precedes cnp_sent (sent at line {pinfo.sentLine})"
 
-      let p := rowSrcParams r
-      require lineNo (okParams p) "invalid source parameters"
-
-      let srcSt :=
-        match g.src.get? r.endpointId with
-        | some s => s
-        | none =>
-            initialSrcState p
-
-      require lineNo (srcSt.p = p) "source parameters changed for endpoint"
-
-      match srcSt.lastTimeNs with
-      | none => pure ()
-      | some prev => require lineNo (prev ≤ r.timeNs) s!"time went backwards: {prev} > {r.timeNs}"
-
-      let srcSt' := srcAfterCnp srcSt r.timeNs
-
-      let α ← requireSome lineNo "alpha_ppb" r.alphaPpb
-      let rb ← requireSome lineNo "rate_bps" r.rateBps
-      let seen ← requireSome lineNo "cnp_seen" r.cnpSeen
-      let expAlpha := toPpb srcSt'.alpha
-      let expRate := toBps srcSt'.rateBps
-      require lineNo (α = expAlpha) s!"alpha_ppb mismatch: got {α}, expected {expAlpha}"
-      require lineNo (rb = expRate) s!"rate_bps mismatch: got {rb}, expected {expRate}"
-      require lineNo (seen = srcSt'.cnpSeen) s!"cnp_seen mismatch: got {seen}, expected {srcSt'.cnpSeen}"
-      require lineNo (r.lastCnpNs = srcSt'.lastCnpNs) "last_cnp_ns mismatch"
-
+      let srcSt' ← stepSource lineNo g r srcAfterCnp
       pure
         { g with
           src := g.src.insert r.endpointId srcSt'
           pending := g.pending.erase pendingKey }
 
   | Kind.timerTick => do
-      let p := rowSrcParams r
-      require lineNo (okParams p) "invalid source parameters"
-
-      let srcSt :=
-        match g.src.get? r.endpointId with
-        | some s => s
-        | none =>
-            initialSrcState p
-
-      require lineNo (srcSt.p = p) "source parameters changed for endpoint"
-
-      match srcSt.lastTimeNs with
-      | none => pure ()
-      | some prev => require lineNo (prev ≤ r.timeNs) s!"time went backwards: {prev} > {r.timeNs}"
-
-      let srcSt' := srcAfterTimer srcSt r.timeNs
-
-      let α ← requireSome lineNo "alpha_ppb" r.alphaPpb
-      let rb ← requireSome lineNo "rate_bps" r.rateBps
-      let seen ← requireSome lineNo "cnp_seen" r.cnpSeen
-      let expAlpha := toPpb srcSt'.alpha
-      let expRate := toBps srcSt'.rateBps
-      require lineNo (α = expAlpha) s!"alpha_ppb mismatch: got {α}, expected {expAlpha}"
-      require lineNo (rb = expRate) s!"rate_bps mismatch: got {rb}, expected {expRate}"
-      require lineNo (seen = srcSt'.cnpSeen) s!"cnp_seen mismatch: got {seen}, expected {srcSt'.cnpSeen}"
-      require lineNo (r.lastCnpNs = srcSt'.lastCnpNs) "last_cnp_ns mismatch"
-
+      let srcSt' ← stepSource lineNo g r srcAfterTimer
       pure { g with src := g.src.insert r.endpointId srcSt' }
 
 structure ReplayState where
@@ -464,5 +437,15 @@ def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
   | .ok _ => pure ()
   | .error (e, _) => throw e
+
+-- A Float cannot distinguish the neighboring rates on either side of these bounds.
+#guard
+  let tick := fun (bound rate : Nat) =>
+    (⟨100, 1, .timerTick, 1, 1, none, none, none, none, none, none, none, none,
+      50, 1000000, 500000000, bound, bound, bound, 1, 2, some 0, some rate,
+      some false, none, 2⟩ : Row)
+  (checkRows [tick 9007199254740996 9007199254740996]).isOk &&
+    !(checkRows [tick 9007199254740995 9007199254740996]).isOk &&
+    !(checkRows [tick 9007199254740993 9007199254740992]).isOk
 
 end LeanGuard.DcqcnEventLog

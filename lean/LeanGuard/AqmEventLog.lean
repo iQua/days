@@ -178,7 +178,8 @@ def recordRedSignalCover (cov : CoverageState) (e : Event) : CoverageState :=
   | _ => cov
 
 def recordRedCover (cov : CoverageState) (g : Global) (e : Event) : CoverageState :=
-  if queueOverflow e then
+  if e.capacity = 0 then cov
+  else if queueOverflow e then
     if e.action = Action.drop then
       covHit cov "red_overflow_drop"
     else
@@ -198,7 +199,7 @@ def recordRedCover (cov : CoverageState) (g : Global) (e : Event) : CoverageStat
           let cov := covHit cov "red_avg_between"
           match e.redMaxProbabilityPpb, e.redRandMinPpb with
           | some maxProbPpb, some r =>
-              let prevCount := g.redCounts.get? (redKey e)
+              let prevCount := g.redCounts.get? (queueKey e)
               let count := match prevCount with | some c => c + 1 | none => 0
               let pbPpb := redProbPpb e minPpb maxPpb maxProbPpb avg
               let paPpb := redPaPpb pbPpb count
@@ -303,5 +304,56 @@ def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
   | .ok _ => pure ()
   | .error (e, _) => throw e
+
+-- The DRR scheduler uses a single drop policy across its two classes.
+#guard
+  let a : Row := ⟨0, 0, .decision, 1, 0, 0, 0, 1000, .enqueue, 2, .packets, 0, 0,
+    "not_ect", "not_ect", .tailDrop, none, none, none, none, none, none, none, 2⟩
+  let b := { a with timeNs := 1000, eventId := 1, packetId := 1, srcLine := 3 }
+  let c := { a with
+    timeNs := 2000, eventId := 2, queueId := 1, flowId := 1,
+    queueLength := 1, byteLength := 1000, srcLine := 4 }
+  let full := { c with action := .drop, capacity := 1 }
+  (checkRows [a, b, c]).isOk && (checkRows [a, b, { full with schedulerId := 2 }]).isOk &&
+    !(checkRows [a, b, full]).isOk && !(checkRows [a, b, { full with queueId := 0 }]).isOk &&
+    !(checkRows [a, b, { c with capacityUnit := .bytes, action := .drop }]).isOk &&
+    !(checkRows [a, b, { c with strategy := .ecnThreshold, ecnThresholdPpb := some ppbDenom }]).isOk
+
+-- RED overflow witnesses can omit policy fields before or after they become
+-- known. Omissions cannot clear a previously supplied threshold or probability.
+#guard
+  [Strategy.red, Strategy.redEcn].all fun strategy =>
+    let overflow : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 1500, .drop, 1000, .bytes, 0, 0,
+      "not_ect", "not_ect", strategy, none, none, none, none, none, none, none, 2⟩
+    let admit := { overflow with
+      timeNs := 1, eventId := 1, packetId := 1, sizeBytes := 100, action := .enqueue,
+      redMinThresholdPpb := some 700000000, redMaxThresholdPpb := some 900000000,
+      redMaxProbabilityPpb := some 800000000, redAvgQueueLength := some 0 }
+    let later := { overflow with timeNs := 2, eventId := 2, packetId := 2 }
+    let final := { later with timeNs := 3, eventId := 3, packetId := 3, queueId := 1 }
+    let accepts := fun row => (checkRows [overflow, admit, later, row]).isOk
+    (checkRows [overflow, admit]).isOk && (checkRows [admit, later]).isOk &&
+      (checkRows [{ overflow with redMinThresholdPpb := some 700000000 }, admit, later]).isOk &&
+      !(checkRows [{ overflow with redMinThresholdPpb := some 600000000 }, admit]).isOk &&
+      accepts { final with redMaxProbabilityPpb := some 800000000 } &&
+      !accepts { admit with eventId := 3, timeNs := 3, redMinThresholdPpb := none } &&
+      !accepts { final with redMinThresholdPpb := some 600000000 } &&
+      !accepts { final with redMaxThresholdPpb := some 950000000 } &&
+      !accepts { final with redMaxProbabilityPpb := some 700000000 }
+
+-- An overflow resets the RED count, but neither it nor an under-minimum
+-- average resets the queue policy. Random draws and averages are observations.
+#guard
+  let a : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 100, .enqueue, 1000, .packets, 0, 0,
+    "not_ect", "not_ect", .red, none, some 200000000, some 800000000, some 100000000,
+    some 0, none, none, 2⟩
+  let overflow := { a with eventId := 1, action := .drop, queueLength := 1000 }
+  let hit := { a with
+    eventId := 2, action := .drop, redAvgQueueLength := some 500, redRandMinPpb := some 52000000 }
+  let unlimited := { a with capacity := 0 }
+  (checkRows [a, overflow, hit]).isOk && (checkRows [unlimited]).isOk &&
+    !(checkRows [{ unlimited with redAvgQueueLength := some 1 }]).isOk &&
+    !(checkRows [{ unlimited with redRandMinPpb := some 0 }]).isOk &&
+    !(checkRows [a, { overflow with redMaxProbabilityPpb := some 200000000 }]).isOk
 
 end LeanGuard.AqmEventLog

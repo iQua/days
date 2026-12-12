@@ -113,51 +113,29 @@ def setDeficit (st : SchedulerState) (classId deficit : Nat) : SchedulerState :=
 def queueEmpty (st : SchedulerState) (classId : Nat) : Bool :=
   (getQueue st classId).isEmpty
 
-def classIds (n : Nat) : List Nat :=
-  let rec go (i : Nat) (acc : List Nat) : List Nat :=
-    if h : i = 0 then
-      acc
-    else
-      go (i - 1) ((i - 1) :: acc)
-  go n []
-
-def updateDeficits (lineNo : Nat) (st : SchedulerState) : Except String SchedulerState := do
-  let rec go (ids : List Nat) (st : SchedulerState) : Except String SchedulerState := do
-    match ids with
-    | [] => pure st
-    | cid :: rest => do
-        let st' :=
-          if queueEmpty st cid then
-            setDeficit st cid 0
-          else
-            match st.quantum.get? cid with
-            | none => st
-            | some q => setDeficit st cid (getDeficit st cid + q)
-        if queueEmpty st cid then
-          pure ()
-        else
-          require lineNo (st.quantum.get? cid).isSome
-            s!"missing quantum_bytes for class {cid}"
-        go rest st'
-  go (classIds st.classCount) st
-
-def nextQueue (lineNo : Nat) (st : SchedulerState) : Except String SchedulerState := do
-  let next := st.currentQueue + 1
-  if next < st.classCount then
-    pure { st with currentQueue := next }
-  else
-    let st' := { st with currentQueue := 0 }
-    updateDeficits lineNo st'
-
-def advanceQueue (lineNo : Nat) (st : SchedulerState) (steps : Nat) :
-    Except String SchedulerState := do
-  let rec go (n : Nat) (st : SchedulerState) : Except String SchedulerState := do
-    match n with
-    | 0 => pure st
-    | n + 1 => do
-        let st' ← nextQueue lineNo st
-        go n st'
-  go steps st
+/-- Each wrap credits every nonempty class once. The first visit that can pay
+each head is determined by its shortfall and whether the scan already passed it.
+Use the earliest such visit, independent of the claimed scan length. -/
+def scanToPayable (lineNo : Nat) (st : SchedulerState) :
+    Except String (Nat × SchedulerState) := do
+  if let head :: _ := getQueue st st.currentQueue then
+    if head.sizeBytes ≤ getDeficit st st.currentQueue then
+      return (0, st)
+  let mut first : Option Nat := none
+  for (cid, queue) in st.queues do
+    if let head :: _ := queue then
+      let q ← requireSome lineNo "quantum_bytes" (st.quantum.get? cid)
+      let shortfall := head.sizeBytes - getDeficit st cid
+      let wraps := max (if cid < st.currentQueue then 1 else 0) ((shortfall + q - 1) / q)
+      let visit := wraps * st.classCount + cid
+      first := some (min visit (first.getD visit))
+  let some visit := first | throw s!"line {lineNo}: schedule with empty queues"
+  let wraps := visit / st.classCount
+  let deficit :=
+    if wraps = 0 then st.deficit
+    else st.queues.map fun cid queue =>
+      if queue.isEmpty then 0 else getDeficit st cid + wraps * st.quantum.getD cid 0
+  pure (visit - st.currentQueue, { st with currentQueue := visit % st.classCount, deficit })
 
 def applyBatch (lineNo : Nat) (st : SchedulerState) (batchId : Nat) (timeNs : Nat) :
     Except String SchedulerState := do
@@ -214,7 +192,9 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
   require lineNo (st.packetsWaiting > 0) "schedule with empty queues"
 
   let st' ← applyBatch lineNo st batchId e.timeNs
-  let st'' ← advanceQueue lineNo st' e.scanSteps
+  let (steps, st'') ← scanToPayable lineNo st'
+  require lineNo (e.scanSteps = steps)
+    s!"scan_steps mismatch: got {e.scanSteps}, expected {steps}"
   require lineNo (st''.currentQueue = e.classId)
     s!"current_queue mismatch: got {st''.currentQueue}, expected {e.classId}"
 
