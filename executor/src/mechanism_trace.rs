@@ -385,7 +385,8 @@ impl MechanismTransitionRecord {
             Self::PfcControl(_) => (2, 0),
             Self::Drr(_) => (3, 0),
             Self::Wrr(_) => (4, 0),
-            Self::Dcqcn(_) => (5, 0),
+            // A single host RESUME can advance several queue-pair controllers.
+            Self::Dcqcn(record) => (5, record.flow.0),
             Self::Collective(record) => (6, record.ordinal),
             // A host RESUME yields one `resume` row per restarted queue pair at one key.
             Self::Roce(record) => (7, record.flow().0),

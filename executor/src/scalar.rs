@@ -890,14 +890,25 @@ pub fn run_scalar_with_observations(
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let (transitions, pending_events) = run_scalar_events_with_pop(
+    let (transitions, pending_events) =
+        run_scalar_event_loop::<true>(image, exclusive_horizon_ns, observation_mode, |_, _, _| {})?;
+    Ok(transitions.finish(pending_events))
+}
+
+/// Runs the Summary oracle and counts dispatched events. Superseded timers leave the
+/// future-event list without dispatching, so they never contribute to this count.
+pub fn run_scalar_with_event_count(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+) -> Result<(RunResult, u128), ExecutionError> {
+    let mut count = 0;
+    let (transitions, pending_events) = run_scalar_event_loop::<true>(
         image,
         exclusive_horizon_ns,
-        observation_mode,
-        FutureEvents::pop_hot,
-        |_, _, _| {},
+        ObservationMode::Summary,
+        |_, _, _| count += 1,
     )?;
-    Ok(transitions.finish(pending_events))
+    Ok((transitions.finish(pending_events), count))
 }
 
 /// Runs the Scalar event loop with a callback after each dispatch.
@@ -907,22 +918,24 @@ pub(crate) fn run_scalar_events<'image>(
     observation_mode: ObservationMode,
     after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    run_scalar_events_with_pop(
+    run_scalar_event_loop::<false>(
         image,
         exclusive_horizon_ns,
         observation_mode,
-        FutureEvents::pop,
         after_dispatch,
     )
 }
 
 /// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
 /// the child events emitted by that dispatch before the loop drains them into the event queue.
-fn run_scalar_events_with_pop<'image>(
+///
+/// Select the pop at compile time. Passing the hot method as a function item to both
+/// ordinary loops leaves an out-of-line Fn shim on each dispatch. Capture keeps its
+/// original pop, shared with the round executors.
+fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
@@ -934,7 +947,12 @@ fn run_scalar_events_with_pop<'image>(
         key.time_ns <= image.stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
     }) {
-        let event = pop(&mut events)?.expect("peek_key established a pending event");
+        let event = if HOT_POP {
+            events.pop_hot()
+        } else {
+            events.pop()
+        }?
+        .expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
@@ -3707,7 +3725,7 @@ impl<'image> TransitionState<'image> {
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
             // A feedback (P16 ruling D4): the controller instants before `now` apply, then the
             // feedback. A complete flow's controller is frozen and ignores it (ruling D11). A
-            // queue pair's rate change also moves its pacer's next-tick prediction.
+            // rate change also updates the prediction for an armed tick.
             let now = event.key.time_ns;
             let applied = match generator.kind {
                 FlowGeneratorKind::Dcqcn(mut dcqcn) => {
@@ -3719,8 +3737,14 @@ impl<'image> TransitionState<'image> {
                     } else {
                         let before = dcqcn.controller;
                         let advance = dcqcn.controller.on_feedback(now);
-                        dcqcn.rate.rate_numerator_bits_per_second =
-                            dcqcn.controller.current_rate_bps;
+                        if dcqcn.controller.current_rate_bps != before.current_rate_bps {
+                            let rate = &mut dcqcn.rate;
+                            rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
+                            let size = rate
+                                .packet_size_bytes
+                                .min(rate.total_bytes - generator.bytes_emitted);
+                            generator.next_emission.status = dcqcn_tick_status(rate, size);
+                        }
                         generator.kind = FlowGeneratorKind::Dcqcn(dcqcn);
                         Some((before, advance, dcqcn.controller))
                     }
@@ -4502,24 +4526,8 @@ impl<'image> TransitionState<'image> {
                 } else {
                     (packet.id, packet.size_bytes)
                 };
-                let next_tick_credit = pacing_tick_credit(
-                    dcqcn.controller.current_rate_bps,
-                    dcqcn.rate.pacing_interval_ns,
-                )
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                let next_cost = paced_packet_cost(size_bytes, scale)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
                 generator.next_emission = crate::ScheduledEmission {
-                    status: if dcqcn
-                        .rate
-                        .credit_quanta
-                        .checked_add(next_tick_credit)
-                        .is_some_and(|credit| credit >= next_cost)
-                    {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    },
+                    status: dcqcn_tick_status(&dcqcn.rate, size_bytes),
                     departure_time_ns: next_time,
                     payload,
                 };
@@ -7437,6 +7445,23 @@ fn resumable_packets(
     descriptors.into_values().collect()
 }
 
+/// Predict one tick without accruing its credit. DCQCN validation requires denominator one,
+/// so both products fit in u128, including for a short final packet.
+fn dcqcn_tick_status(rate: &crate::RateGenerator, size_bytes: u64) -> GeneratorStatus {
+    let tick =
+        u128::from(rate.rate_numerator_bits_per_second) * u128::from(rate.pacing_interval_ns);
+    let cost = u128::from(size_bytes) * 8 * 1_000_000_000;
+    if rate
+        .credit_quanta
+        .checked_add(tick)
+        .is_some_and(|credit| credit >= cost)
+    {
+        GeneratorStatus::Scheduled
+    } else {
+        GeneratorStatus::Blocked
+    }
+}
+
 /// Credit quanta per bit of a paced packet: `rate_denominator * 10^9`.
 ///
 /// The rate and DCQCN pacers, and the RoCE queue-pair pacer, share this arithmetic: one tick adds
@@ -8221,6 +8246,16 @@ mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
 
+    #[test]
+    fn scalar_run_and_dispatch_count_use_the_inlined_pop() {
+        let source = include_str!("scalar.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        assert_eq!(source.matches("run_scalar_event_loop::<true>(").count(), 2);
+        assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
+    }
+
     /// The CPU executor builds one `TransitionState` per LP and stores it inline in every LP, so
     /// each byte here is a per-LP cost of every CPU run: on E1's 9,472 LPs the LP arrays grow by
     /// 9,472 bytes per byte, and the serial worker walks them. At `main` (948a0e9) it is 512 B.
@@ -8554,9 +8589,12 @@ mod tests {
     #[test]
     fn transition_state_keeps_main_size() {
         const MAIN_TRANSITION_STATE_BYTES: usize = 512;
+        // The probes are zero-sized in production. Include their trailing padding
+        // when instrumentation is enabled, leaving the production budget unchanged.
+        let probes =
+            std::mem::size_of::<StageScanProbe>() + std::mem::size_of::<super::PfcServiceProbe>();
         let bound = MAIN_TRANSITION_STATE_BYTES
-            + std::mem::size_of::<StageScanProbe>()
-            + std::mem::size_of::<super::PfcServiceProbe>();
+            + probes.next_multiple_of(std::mem::align_of::<TransitionState<'static>>());
         let size = std::mem::size_of::<TransitionState<'static>>();
         assert!(
             size <= bound,

@@ -94,12 +94,7 @@ pub(crate) fn initial_non_tcp_orphan_packets(image: &SimulationImage) -> Vec<Pac
 }
 
 pub(crate) fn seed_image(image: &SimulationImage) -> Result<TcpSegmentLedger, TcpSegmentConflict> {
-    let mut segments = TcpSegmentLedger::new();
-    for packet in image.initial_packets.iter().copied() {
-        seed_segment(&mut segments, packet)?;
-    }
-    normalize_image(&mut segments, image)?;
-    Ok(segments)
+    seed_packets(image, image.initial_packets.iter().copied())
 }
 
 pub(crate) fn seed_packets(
@@ -134,11 +129,14 @@ fn normalize_image(
 
 pub(crate) fn seed_segment(
     segments: &mut TcpSegmentLedger,
-    packet: PacketDescriptor,
+    mut packet: PacketDescriptor,
 ) -> Result<(), TcpSegmentConflict> {
     let PacketKind::TcpData(header) = packet.kind else {
         return Ok(());
     };
+    // A checkpoint prefers the live wire descriptor. CE belongs to that copy alone,
+    // including when an imported initial send records the same segment again.
+    packet.ecn_marked = false;
     let flow_segments = segments.entry(packet.flow).or_default();
     if let Some(original) = flow_segments.insert(header.sequence, packet) {
         if original.size_bytes != packet.size_bytes {

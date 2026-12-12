@@ -1538,6 +1538,37 @@ fn wfq_checkpoint_in_service_tag_closes_class_history() {
 }
 
 #[test]
+fn wfq_service_precedes_its_first_waiter_even_with_a_later_maximum() {
+    let mut image = wfq_in_service_image();
+    let switch = &mut image.switch_states[0];
+    let queue = &mut switch.queues[0];
+    let SchedulerKind::WeightedFairQueue(state) = &mut queue.scheduler else {
+        unreachable!()
+    };
+    let tag = |n: u8| Ratio::from_integer(BigUint::from(n));
+    for (payload, finish) in [(PayloadId(3), 32), (PayloadId(6), 48)] {
+        image.initial_packets.push(PacketDescriptor {
+            id: payload,
+            ..image.initial_packets[0]
+        });
+        queue.queue.push_back(payload);
+        switch.arrived_packets += 1;
+        state.active_packets[0] += 1;
+        state.packet_finish_times.insert(payload, tag(finish));
+    }
+    state.finish_times[0] = tag(48);
+    validate(&image, Backend::Scalar).unwrap();
+
+    let SchedulerKind::WeightedFairQueue(state) = &mut image.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    state.packet_finish_times.insert(PACKET, tag(32));
+    state.packet_finish_times.insert(PayloadId(3), tag(16));
+    assert!(rejection(&image, Backend::Scalar).contains("in-service packet"));
+}
+
+#[test]
 fn initial_event_keys_must_be_strictly_ascending() {
     let mut image = valid_image();
     image.initial_packets.push(PacketDescriptor {

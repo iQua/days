@@ -26,7 +26,8 @@ use days::topos::route::RouteWorkers;
 use days_executor::CapacityRetryRecord;
 use days_executor::{
     Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, RunResult,
-    SimulationImage, StaticPartitionPolicy, ValidatedImage, run_cpu, run_scalar,
+    SimulationImage, StaticPartitionPolicy, ValidatedImage, run_cpu,
+    scalar::run_scalar_with_event_count,
 };
 
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
@@ -675,7 +676,7 @@ fn run(cli: &Cli) -> Result<(), String> {
 
 fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
     let timer = Instant::now();
-    let result = run_scalar(image, cli.exclusive_horizon_ns)
+    let (result, events) = run_scalar_with_event_count(image, cli.exclusive_horizon_ns)
         .map_err(|error| format!("scalar run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
 
@@ -695,7 +696,7 @@ fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> R
             .iter()
             .map(|channel| channel.min_delay_ns)
             .min(),
-        processed_event_count(image, &result),
+        events,
         summary.sourced_packets,
         summary.sourced_bytes,
         summary.received_packets,
@@ -706,47 +707,6 @@ fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> R
     );
     print_result("scalar", &result, lowering_ns, elapsed.as_nanos());
     Ok(())
-}
-
-fn processed_event_count(image: &SimulationImage, result: &RunResult) -> u64 {
-    let initial_origin_seq = image
-        .host_states
-        .iter()
-        .map(|state| state.next_origin_seq)
-        .chain(
-            image
-                .switch_states
-                .iter()
-                .map(|state| state.next_origin_seq),
-        )
-        .sum();
-    let final_origin_seq = result
-        .host_states
-        .iter()
-        .map(|state| state.next_origin_seq)
-        .chain(
-            result
-                .switch_states
-                .iter()
-                .map(|state| state.next_origin_seq),
-        )
-        .sum();
-    processed_event_count_from_parts(
-        image.initial_events.len() as u64,
-        initial_origin_seq,
-        final_origin_seq,
-        result.pending_events.len() as u64,
-    )
-}
-
-fn processed_event_count_from_parts(
-    initial_events: u64,
-    initial_origin_seq: u64,
-    final_origin_seq: u64,
-    pending_events: u64,
-) -> u64 {
-    let generated_events = final_origin_seq - initial_origin_seq;
-    initial_events + generated_events - pending_events
 }
 
 fn run_cpu_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
@@ -1149,7 +1109,7 @@ mod tests {
 
     use super::{
         CAPACITY_CAPS, Cli, capacity_retry_counts, effective_caps, effective_round_threads,
-        fingerprint, processed_event_count_from_parts, protocol_record, warm_start,
+        fingerprint, protocol_record, run_scalar_with_event_count, warm_start,
     };
 
     fn parse(arguments: &[&str]) -> Cli {
@@ -1172,13 +1132,24 @@ mod tests {
     }
 
     #[test]
-    fn subtracts_pending_events_from_all_created_events() {
-        assert_eq!(processed_event_count_from_parts(12, 12, 147, 0), 147);
-    }
-
-    #[test]
-    fn counts_processed_boundary_events_while_children_remain_pending() {
-        assert_eq!(processed_event_count_from_parts(8, 8, 32, 16), 16);
+    fn scalar_dispatch_count_respects_the_exclusive_cut() {
+        let image = days::scenario::compile_config("configs/leanguard/tcp_reno.toml").unwrap();
+        let (untouched, count) = run_scalar_with_event_count(&image, Some(0)).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(untouched.pending_events, image.initial_events);
+        for end in [Some(1), Some(100_000), None] {
+            let (result, count) = run_scalar_with_event_count(&image, end).unwrap();
+            let rounds = days_executor::run_scalar_rounds(&image, end).unwrap();
+            assert_eq!(result, rounds.result);
+            assert_eq!(
+                count,
+                rounds
+                    .rounds
+                    .iter()
+                    .map(|r| u128::from(r.events_processed))
+                    .sum::<u128>()
+            );
+        }
     }
 
     #[test]
@@ -1516,5 +1487,349 @@ mod tests {
 
         assert_eq!(capacity_retry_counts(&trace), (4, 2));
         assert_eq!(capacity_retry_counts::<&str>(&[]), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod producer_checkpoints {
+    use days::scenario::compile_config;
+    use days_executor::{
+        Backend, CpuConfig, GeneratorStatus, MechanismTransitionRecord, ObservationMode::Full,
+        RunImage, RunResult, SchedulerKind, SimulationImage, ValidatedImage,
+        run_cpu_with_observations, run_scalar_with_observations, validate,
+    };
+    use std::collections::BTreeMap;
+
+    fn compile(text: &str) -> SimulationImage {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), text).unwrap();
+        compile_config(file.path()).unwrap()
+    }
+
+    fn marked_flow(kind: &str, size: u64, packet: u64, options: &str) -> SimulationImage {
+        compile(&format!(
+            r#"
+seed = 7
+duration = 0.01
+edges = [[0, 1]]
+hosts = [0, 1]
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100000
+ecn = {{ kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }}
+[[flow]]
+flow_type = "{kind}"
+graph = [[0, 1]]
+[flow.traffic]
+size = {size}
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
+{options}
+"#
+        ))
+    }
+
+    const BACKENDS: [Backend; 5] = [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ];
+
+    fn reject(image: &SimulationImage, reason: &str) {
+        for backend in BACKENDS {
+            let error = validate(image, backend).unwrap_err();
+            assert!(error.to_string().contains(reason), "{backend:?}: {error}");
+            assert_eq!(
+                ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                error
+            );
+        }
+    }
+
+    fn checkpoint(image: &SimulationImage, result: &RunResult) -> SimulationImage {
+        let mut next = image.clone();
+        next.host_states.clone_from(&result.host_states);
+        next.switch_states.clone_from(&result.switch_states);
+        next.initial_packets.clone_from(&result.resident_packets);
+        next.initial_events.clone_from(&result.pending_events);
+        for backend in BACKENDS {
+            validate(&next, backend).unwrap();
+            let cached = RunImage::from(ValidatedImage::new(next.clone(), backend).unwrap());
+            cached.validate_for(backend).unwrap();
+        }
+        next
+    }
+
+    // All backends must return the same complete state, pending events and packet observations.
+    // Host-only diagnostic planes are checked independently.
+    fn full(image: &SimulationImage, end: Option<u64>) -> RunResult {
+        let mut expected = run_scalar_with_observations(image, end, Full).unwrap();
+        let diagnostics = expected.diagnostics.take().unwrap();
+        for workers in [1, 2] {
+            let config = CpuConfig {
+                workers,
+                ..CpuConfig::default()
+            };
+            let mut actual = run_cpu_with_observations(image, end, config, Full)
+                .unwrap()
+                .result;
+            assert_eq!(actual.diagnostics.take().as_ref(), Some(&diagnostics));
+            assert_eq!(actual, expected);
+        }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        assert_eq!(
+            days_executor::run_metal_with_observations(image, end, Default::default(), Full)
+                .unwrap()
+                .result,
+            expected
+        );
+        #[cfg(feature = "cuda")]
+        assert_eq!(
+            days_executor::run_cuda_with_observations(image, end, Default::default(), Full)
+                .unwrap()
+                .result,
+            expected
+        );
+        expected.diagnostics = Some(diagnostics);
+        expected
+    }
+
+    // Restore the prefix's counters and observations. A later observation of a descriptor
+    // supersedes the earlier one, including a CE mark acquired on the wire.
+    fn stitch(prefix: &RunResult, mut suffix: RunResult) -> RunResult {
+        let summary = &mut suffix.summary;
+        summary.sourced_packets += prefix.summary.sourced_packets;
+        summary.sourced_bytes += prefix.summary.sourced_bytes;
+        summary.departed_packets += prefix.summary.departed_packets;
+        summary.departed_bytes += prefix.summary.departed_bytes;
+        summary.admitted_packets += prefix.summary.admitted_packets;
+        summary.admitted_bytes += prefix.summary.admitted_bytes;
+        summary.received_packets += prefix.summary.received_packets;
+        summary.received_bytes += prefix.summary.received_bytes;
+        summary.dropped_packets += prefix.summary.dropped_packets;
+        summary.dropped_bytes += prefix.summary.dropped_bytes;
+        summary.feedback_packets += prefix.summary.feedback_packets;
+        summary.feedback_bytes += prefix.summary.feedback_bytes;
+        suffix.observed_packets = prefix
+            .observed_packets
+            .iter()
+            .chain(&suffix.observed_packets)
+            .map(|packet| (packet.id, *packet))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect();
+        suffix
+            .departures
+            .splice(..0, prefix.departures.iter().copied());
+        suffix.arrivals.splice(..0, prefix.arrivals.iter().copied());
+        let first = prefix.diagnostics.as_ref().unwrap();
+        let last = suffix.diagnostics.as_mut().unwrap();
+        last.tcp_transitions
+            .splice(..0, first.tcp_transitions.iter().copied());
+        last.aqm_transitions
+            .splice(..0, first.aqm_transitions.iter().copied());
+        last.mechanism_transitions
+            .splice(..0, first.mechanism_transitions.iter().cloned());
+        suffix
+    }
+
+    fn split(image: &SimulationImage, cut: u64, ends: &[Option<u64>]) -> SimulationImage {
+        let prefix = full(image, Some(cut));
+        let next = checkpoint(image, &prefix);
+        for &end in ends {
+            let whole = full(image, end);
+            let suffix = full(&next, end);
+            assert_eq!(
+                stitch(&prefix, suffix),
+                whole,
+                "split at {cut}, end {end:?}"
+            );
+            checkpoint(image, &whole);
+            if end.is_none() {
+                assert!(whole.pending_events.is_empty());
+            }
+        }
+        next
+    }
+
+    #[test]
+    fn marked_tcp_in_flight_matches_continuous_execution_through_ack() {
+        let image = marked_flow(
+            "TCP",
+            512,
+            512,
+            "[flow.traffic.tcp]\ncc_algorithm = \"Reno\"",
+        );
+        let next = split(
+            &image,
+            1025,
+            &[Some(1025), Some(1530), Some(1550), Some(1657), None],
+        );
+        split(&image, 1550, &[None]);
+        let wire = next.initial_packets.iter().find(|p| p.ecn_marked).unwrap();
+        let delivered = full(&next, Some(1550));
+        assert!(delivered.observed_packets.contains(wire));
+        assert!(
+            delivered
+                .resident_packets
+                .contains(&days_executor::PacketDescriptor {
+                    ecn_marked: false,
+                    ..*wire
+                })
+        );
+
+        // An imported PacketArrival may itself be marked. Dispatch must not
+        // overwrite the canonical sender seed with the marked descriptor.
+        let mut marked = image;
+        marked.initial_packets[0].ecn_marked = true;
+        for backend in BACKENDS {
+            validate(&marked, backend).unwrap();
+        }
+        split(&marked, 1025, &[Some(1550)]);
+    }
+
+    #[test]
+    fn cnp_refreshes_the_pending_tick_without_moving_it() {
+        for (size, status) in [
+            (10_000, GeneratorStatus::Blocked),
+            (5500, GeneratorStatus::Scheduled),
+            (5501, GeneratorStatus::Blocked),
+        ] {
+            let image = marked_flow(
+                "DCQCN",
+                size,
+                1000,
+                "[flow.traffic.dcqcn]\nmax_rate_gbps = 8\npacing_interval_ns = 1000\nrate_decrease_interval_ns = 900\ng = 0",
+            );
+            let before = full(&image, Some(4192));
+            checkpoint(&image, &before);
+            let mut tick = before.host_states[0].generators[0].next_emission;
+            assert_eq!(tick.status, GeneratorStatus::Scheduled);
+            let pending = before
+                .pending_events
+                .iter()
+                .find(|event| {
+                    event.payload == tick.payload && event.key.time_ns == tick.departure_time_ns
+                })
+                .unwrap();
+            tick.status = status;
+            let mut next = split(&image, 4200, &[Some(5000), Some(5001), None]);
+            assert!(next.initial_events.contains(pending));
+            let actual = &mut next.host_states[0].generators[0].next_emission;
+            assert_eq!(*actual, tick);
+            actual.status = if status == GeneratorStatus::Blocked {
+                GeneratorStatus::Scheduled
+            } else {
+                GeneratorStatus::Blocked
+            };
+            reject(&next, "next-tick credit");
+        }
+    }
+
+    #[test]
+    fn wfq_history_survives_bypass_and_bounds_in_service_tags() {
+        let image = compile(
+            &std::fs::read_to_string("configs/leanguard/fifo_pfc.toml")
+                .unwrap()
+                .replace(
+                    "discipline = \"FIFO\"",
+                    "discipline = \"WFQ\"\nweights = [1]",
+                )
+                .replace("size = 16000", "size = 6000"),
+        );
+        // The bypasser is in service at 12001 and gone at 13001. At 15001
+        // the older packet has resumed with its original, smaller tag.
+        let mut next = split(
+            &image,
+            12001,
+            &[Some(12001), Some(13001), Some(15001), None],
+        );
+        let departed = split(&image, 13001, &[Some(15001), None]);
+        split(&image, 15001, &[None]);
+        // Move the bypasser to the paused priority too. Account for all five
+        // waiting frames downstream so the WFQ check decides admission.
+        for (mut invalid, reason) in [
+            (next.clone(), "cannot bypass its own PFC priority"),
+            (departed.clone(), "no route at a bypassing priority"),
+        ] {
+            invalid.flows[1].priority = 3;
+            invalid.flows[1].feedback_priority = 3;
+            let queue = &mut invalid.switch_states[invalid.nodes[15].state_slot as usize].queues[0];
+            let ingress = queue
+                .pfc
+                .as_mut()
+                .unwrap()
+                .ingresses
+                .iter_mut()
+                .find(|ingress| ingress.controlled_link.0 == 14)
+                .unwrap();
+            ingress.occupancy_bytes[3] = 5000;
+            ingress.pause_asserted[3] = true;
+            reject(&invalid, reason);
+        }
+        let mut invalid = departed;
+        invalid.switch_states[invalid.nodes[14].state_slot as usize].departed_packets = 0;
+        reject(&invalid, "prior departures");
+
+        let queue = &mut next.switch_states[next.nodes[14].state_slot as usize].queues[0];
+        let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler else {
+            unreachable!()
+        };
+        let tag = wfq
+            .packet_finish_times
+            .get_mut(&queue.in_service.unwrap())
+            .unwrap();
+        *tag = &wfq.finish_times[0] + &wfq.finish_times[0];
+        reject(&next, "in-service packet");
+
+        // Before the bypass, priority zero cannot be skipped by any controller.
+        let mut early = checkpoint(&image, &full(&image, Some(9001)));
+        let queue = &mut early.switch_states[early.nodes[14].state_slot as usize].queues[0];
+        let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler else {
+            unreachable!()
+        };
+        wfq.finish_times[0] = &wfq.finish_times[0] + &wfq.finish_times[0];
+        reject(&early, "uncontrolled priority");
+    }
+
+    #[test]
+    fn same_resume_controller_diagnostics_are_ordered_by_flow() {
+        let image = compile(
+            &std::fs::read_to_string("configs/p15/hostpfc_multi_qp_tcp.toml")
+                .unwrap()
+                .replace(
+                    "kmin_bytes = 300_000, kmax_bytes = 300_000",
+                    "kmin_bytes = 1, kmax_bytes = 1",
+                )
+                .replace(
+                    "rp_timer_ns = 50000",
+                    "rp_timer_ns = 50000\nrate_decrease_interval_ns = 10000",
+                ),
+        );
+        split(&image, 479512, &[Some(479513)]);
+        let result = full(&image, Some(4_000_000));
+        checkpoint(&image, &result);
+        let rows: Vec<_> = result
+            .diagnostics
+            .unwrap()
+            .mechanism_transitions
+            .into_iter()
+            .filter_map(|row| match row {
+                MechanismTransitionRecord::Dcqcn(row) if row.key.time_ns == 479512 => {
+                    Some((row.key, row.flow))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.windows(2)
+                .all(|pair| pair[0].0 == pair[1].0 && pair[0].1 < pair[1].1)
+        );
     }
 }

@@ -4643,6 +4643,18 @@ __device__ __forceinline__ void dcqcn_materialize_if_due(ulong *row, bool frozen
     }
 }
 
+// Predict the pending tick without accruing credit. DCQCN uses a unit denominator.
+__device__ __forceinline__ ulong dcqcn_tick_status(const ulong *row, ulong size) {
+    ulong tick_low, tick_high, cost_low, cost_high, credit_low, credit_high;
+    u128_from_mul_u64(row[G_RATE_NUMERATOR], row[G_RATE_INTERVAL], tick_low, tick_high);
+    u128_from_mul_u64(size, 8ul * DCQCN_SCALE, cost_low, cost_high);
+    bool scheduled = u128_add(
+            row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
+            credit_low, credit_high) &&
+        u128_at_least(credit_low, credit_high, cost_low, cost_high);
+    return scheduled ? 0 : 1;
+}
+
 // `host_dcqcn_pacing_timer`: the T25 rate tick paced at the controller's current rate. The
 // controller's due instants at or before the tick apply first (bound now + 1), and the tick that
 // finishes or stops the flow freezes the controller (P16 rulings D2 and D11).
@@ -4728,24 +4740,7 @@ __device__ __forceinline__ bool dcqcn_pacing_timer(
             }
             size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
         }
-        ulong next_tick_low;
-        ulong next_tick_high;
-        u128_from_mul_u64(
-            row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], next_tick_low, next_tick_high);
-        ulong next_cost_low;
-        ulong next_cost_high;
-        if (!u128_mul(size << 3, size >> 61, scale_low, scale_high,
-                next_cost_low, next_cost_high)) {
-            set_semantic_error(error, 62, node);
-            return false;
-        }
-        ulong next_credit_low;
-        ulong next_credit_high;
-        bool next_scheduled = u128_add(
-                credit_low, credit_high, next_tick_low, next_tick_high,
-                next_credit_low, next_credit_high) &&
-            u128_at_least(next_credit_low, next_credit_high, next_cost_low, next_cost_high);
-        row[G_STATUS] = next_scheduled ? 0 : 1;
+        row[G_STATUS] = dcqcn_tick_status(row, size);
         row[G_DEPARTURE] = candidate;
         row[G_PAYLOAD] = payload;
         ulong next_packet[EVENT_WORDS];
@@ -4818,7 +4813,11 @@ __device__ __forceinline__ bool dcqcn_cnp_arrival(
     }
     if (row[G_STATUS] == 0 || row[G_STATUS] == 1) {
         dcqcn_on_feedback(row, event[E_TIME]);
-        row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
+        if (row[G_RATE_NUMERATOR] != row[G_DCQCN_CURRENT_RATE]) {
+            row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
+            ulong size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
+            row[G_STATUS] = dcqcn_tick_status(row, size);
+        }
     }
     return record_arrival(
         node, event, 3, error, params, summary, observation_meta, observed, arrivals);
