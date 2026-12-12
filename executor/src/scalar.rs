@@ -8557,6 +8557,9 @@ mod tests {
         let bound = MAIN_TRANSITION_STATE_BYTES
             + std::mem::size_of::<StageScanProbe>()
             + std::mem::size_of::<super::PfcServiceProbe>();
+        // The two test probes add 40 bytes before the enclosing state's tail padding.
+        #[cfg(feature = "planner-test-hooks")]
+        let bound = bound.next_multiple_of(std::mem::align_of::<TransitionState<'static>>());
         let size = std::mem::size_of::<TransitionState<'static>>();
         assert!(
             size <= bound,
