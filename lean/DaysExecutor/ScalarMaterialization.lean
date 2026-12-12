@@ -99,7 +99,8 @@ theorem materializeScalarResult_available
         (before.localState node) result)
     (hnewStateNodup :
       (ownedRoleStateReferences image node result.nextState).Nodup)
-    (htimers : TimerUpdateValid image node event (before.localState node) result before.pending) :
+    (htimers : TimerUpdateValid image node event (before.localState node) result before.pending)
+    (hwire : WireEffectsValid image node event (before.localState node) result) :
     let after :=
       materializeScalarResult image node event result before
     AvailableEventStep image transition event before after ∧
@@ -150,7 +151,7 @@ theorem materializeScalarResult_available
       AppliesScalarTransitionResult image node event result
         before after := by
     refine ⟨?_, ?_, ?_, ⟨rfl, rfl, rfl, rfl⟩,
-      hvalidConsumptions, hincrements, htimers⟩
+      hvalidConsumptions, hincrements, htimers, hwire⟩
     · simp [after, materializeScalarResult]
     · unfold after materializeScalarResult
       simp only

@@ -272,6 +272,27 @@ structure SimulationImage (State : StateFamily) where
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
     List PacketIdentity := fun _ _ => []
 
+/-- A wakeup, timer or control token never carries CE. Imported data packets
+may already be marked (executor/src/validate.rs:4820–4824, scalar.rs:2718–2741).
+The CE echo carried in a RoCE feedback header is a separate field. -/
+def EventMarkValid (image : SimulationImage State) (e : Event) : Prop :=
+  e.ecnMarked = true →
+    (image.packetIdentity e.payload).kind = .data ∧
+      (e.kind = .packetArrival ∨ e.kind = .remoteArrival ∨ e.kind = .txComplete)
+
+def RoleState.wireCopies (state : RoleState State kind) : List PayloadId :=
+  state.serviceQueue ++ state.committedService
+
+/-- Marks belong to data actually queued or committed here. They cannot be
+read from another LP, a sender seed or a previous observation. -/
+def LocalMarksValid (image : SimulationImage State) (state : RoleState State kind) : Prop :=
+  state.marked.Nodup ∧ ∀ p ∈ state.marked,
+    p ∈ state.wireCopies ∧ (image.packetIdentity p).kind = .data
+
+def InitialMarksValid (image : SimulationImage State) : Prop :=
+  (∀ e ∈ image.initialEvents, EventMarkValid image e) ∧
+    ∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state
+
 /--
 Small total list lookup used for Rust's checked state-slot indexing at
 `executor/src/scalar.rs:1321-1362`.
@@ -686,6 +707,7 @@ def StaticImageWellFormed (image : SimulationImage State) : Prop :=
     DeclaredLinkEndpoints image ∧
     PositiveChannelBounds image ∧
     DeclaredChannelEndpoints image ∧
-    ChannelsReferenceDirectedLinks image
+    ChannelsReferenceDirectedLinks image ∧
+    InitialMarksValid image
 
 end DaysExecutor

@@ -93,7 +93,7 @@ private theorem dispatch : LocalRoundStep image transition bounds host start ack
   · refine ⟨⟨rfl, rfl, trivial⟩, by decide, by decide, rfl, rfl, ?_⟩
     intro origin hne
     simp [finish, finalMachine, materializeScalarResult, hne, start]
-  · refine ⟨rfl, rfl, ?_, ⟨rfl, rfl, rfl, rfl⟩, by decide, by decide, by decide⟩
+  · refine ⟨rfl, rfl, ?_, ⟨rfl, rfl, rfl, rfl⟩, by decide, by decide, by decide, by decide⟩
     intro other ho hne
     rcases List.mem_cons.mp ho with h | ht
     · exact False.elim (hne (congrArg NodeDescriptor.id h))

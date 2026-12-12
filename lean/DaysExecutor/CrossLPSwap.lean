@@ -85,10 +85,10 @@ theorem cross_lp_co_pending_steps_replay
       hrightCursor, hrightOtherCursor⟩
   rcases hleftApplies with
     ⟨hleftState, _, hleftOther, _, hleftConsumptions,
-      hleftIncrements, hleftTimers⟩
+      hleftIncrements, hleftTimers, hleftWire⟩
   rcases hrightApplies with
     ⟨hrightState, _, hrightOther, _, hrightConsumptions,
-      hrightIncrements, hrightTimers⟩
+      hrightIncrements, hrightTimers, hrightWire⟩
   have hnodeIds : leftNode.id ≠ rightNode.id := by
     intro heq
     apply htarget
@@ -144,6 +144,7 @@ theorem cross_lp_co_pending_steps_replay
         rw [← hrightStateBefore]
         exact hrightTimers.transfer (cancelledTimer_eq_of_other_step
           hbefore.1 hafterLeft.1 (Ne.symm htarget) hleftSaved _).symm)
+      (by rw [← hrightStateBefore]; exact hrightWire)
   have hrightStep :
       AvailableEventStep image transition right before afterRight :=
     hrightMaterialized.1
@@ -154,13 +155,13 @@ theorem cross_lp_co_pending_steps_replay
     rw [mem_insertEvents_iff]
     exact Or.inr ((mem_dispatchResidue_of_other_target
       (canonicalPending_nodup hbefore.1) htarget).mpr hleftMem)
+  have hleftStateAfterRight : afterRight.localState leftNode = before.localState leftNode := by
+    have hne : leftNode ≠ rightNode := fun h => hnodeIds (congrArg NodeDescriptor.id h)
+    simp [afterRight, materializeScalarResult, hne]
   have hleftTransitionAfterRight :
       transition leftNode left (afterRight.localState leftNode)
         leftResult := by
-    have hnodeNe : leftNode ≠ rightNode := by
-      intro heq
-      exact hnodeIds (congrArg NodeDescriptor.id heq)
-    simpa [afterRight, materializeScalarResult, hnodeNe] using
+    simpa [hleftStateAfterRight] using
       hleftTransition
   have hleftOriginAfterRight :
       ChildrenUseOriginSequence leftNode.id
@@ -186,18 +187,12 @@ theorem cross_lp_co_pending_steps_replay
         (eventPacketReferences image left ++
           stateReferenceConsumptions image leftNode
             (afterRight.localState leftNode) leftResult.nextState) := by
-    have hnodeNe : leftNode ≠ rightNode := by
-      intro heq
-      exact hnodeIds (congrArg NodeDescriptor.id heq)
-    simpa [afterRight, materializeScalarResult, hnodeNe] using
+    simpa [hleftStateAfterRight] using
       hleftConsumptions.1
   have hleftIncrementsAfterRight :
       ReferenceIncrementsValid image leftNode
         (afterRight.localState leftNode) leftResult := by
-    have hnodeNe : leftNode ≠ rightNode := by
-      intro heq
-      exact hnodeIds (congrArg NodeDescriptor.id heq)
-    simpa [afterRight, materializeScalarResult, hnodeNe] using
+    simpa [hleftStateAfterRight] using
       hleftIncrements
   have hleftNewStateNodup :
       (ownedRoleStateReferences image leftNode
@@ -214,12 +209,10 @@ theorem cross_lp_co_pending_steps_replay
       hleftTransitionAfterRight hleftOriginAfterRight hleftKeys
       hleftFreshAfterRight hleftConsumptionsAfterRight
       hleftIncrementsAfterRight hleftNewStateNodup (by
-        have hne : leftNode ≠ rightNode := fun h => hnodeIds (congrArg NodeDescriptor.id h)
-        have hstate : afterRight.localState leftNode = before.localState leftNode := by
-          simp [afterRight, materializeScalarResult, hne]
-        rw [hstate]
+        rw [hleftStateAfterRight]
         exact hleftTimers.transfer (cancelledTimer_eq_of_other_step
           hbefore.1 hafterRight.1 htarget hrightStep _))
+      (by rw [hleftStateAfterRight]; exact hleftWire)
   exact ⟨afterRight, afterRightLeft, hrightStep,
     hleftMaterialized.1, hleftMaterialized.2⟩
 

@@ -13,7 +13,7 @@ private theorem queueCounterexample_static :
     StaticImageWellFormed queueCounterexampleImage := by
   unfold StaticImageWellFormed
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [UniqueNodeIds, queueCounterexampleImage]
   · constructor
     · intro node hnode
@@ -165,6 +165,8 @@ private theorem queueCounterexample_static :
         ⟨{ id := 1, source := 1, physicalTarget := 2,
             rateBps := 8_000_000_000, propagationNs := 0 },
           by simp [queueCounterexampleImage], rfl, rfl, rfl⟩
+  · unfold InitialMarksValid EventMarkValid LocalMarksValid
+    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
 
 private theorem queueCounterexample_initial_roles :
     InitialEventsRoleCorrect queueCounterexampleImage := by
@@ -756,6 +758,7 @@ private theorem queueCounterexample_arrival_step (eager : Bool) :
   · cases eager <;>
       decide
   · cases eager <;> decide
+  · cases eager <;> decide
 
 private theorem queueCounterexample_ready_step (eager : Bool) :
     AvailableEventStep
@@ -801,6 +804,7 @@ private theorem queueCounterexample_ready_step (eager : Bool) :
       decide
   · rfl
   · exact List.Perm.refl _
+  · cases eager <;> decide
   · cases eager <;> decide
   · cases eager <;> decide
 
@@ -1094,6 +1098,7 @@ private theorem queueCounterexample_remote_step :
       queueCounterexampleRemote]
   · decide
   · decide
+  · decide
 
 private theorem queueCounterexample_completion_step :
     AvailableEventStep
@@ -1129,6 +1134,7 @@ private theorem queueCounterexample_completion_step :
   · rfl
   · simp [ReferenceIncrementsValid, tinyQueueTransitionResult,
       queueCounterexampleCompletion]
+  · decide
   · decide
   · decide
 

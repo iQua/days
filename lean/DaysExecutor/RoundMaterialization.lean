@@ -462,7 +462,7 @@ theorem roundScalarProgress_step
     ⟨_, _, _, hscalarAllocatedAfter, hscalarCursorNode,
       hscalarCursorOther⟩
   rcases hcpuApplies with
-    ⟨hcpuState, _, hcpuOtherStates, hcpuOutput, _, _, htimers⟩
+    ⟨hcpuState, _, hcpuOtherStates, hcpuOutput, _, _, htimers, _⟩
   rcases hscalarApplies with
     ⟨hscalarState, _, hscalarOtherStates, hscalarOutput, _, _⟩
   have hflattened :

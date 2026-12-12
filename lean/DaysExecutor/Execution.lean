@@ -1,4 +1,4 @@
-import DaysExecutor.Transition
+import DaysExecutor.WireEffects
 
 namespace DaysExecutor
 
@@ -936,7 +936,8 @@ def AppliesTransitionResult
     ReferenceConsumptionsValid image node event
       (before.localState node) result (before.packetStore node) ∧
     ReferenceIncrementsValid image node (before.localState node) result ∧
-    TimerUpdateValid image node event (before.localState node) result before.pending
+    TimerUpdateValid image node event (before.localState node) result before.pending ∧
+    WireEffectsValid image node event (before.localState node) result
 
 /--
 Scalar transition application in the owned per-LP projection. A processed event releases its exact
@@ -965,7 +966,8 @@ def AppliesScalarTransitionResult
     ReferenceConsumptionsValid image node event
       (before.localState node) result (before.packetStore node) ∧
     ReferenceIncrementsValid image node (before.localState node) result ∧
-    TimerUpdateValid image node event (before.localState node) result before.pending
+    TimerUpdateValid image node event (before.localState node) result before.pending ∧
+    WireEffectsValid image node event (before.localState node) result
 
 /--
 One arbitrary available-event step used to define an explicit candidate reordering; unlike the
@@ -1208,6 +1210,27 @@ def residentDescriptors (live : List PacketIdentity) (marked : List PayloadId)
   canonicalizeDescriptors
     (live.map (fun packet => packet.toDescriptor (marked.contains packet.id)) ++
       seeds.map (fun packet => packet.toDescriptor false))
+
+/-- An unmarked sender seed cannot create or erase a wire mark, even with the
+same ID and a shorter acknowledged suffix. -/
+theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
+    (marked : List PayloadId) (id : PayloadId) :
+    (∃ d ∈ residentDescriptors live marked seeds, d.id = id ∧ d.ecnMarked = true) ↔
+      id ∈ live.map PacketIdentity.id ∧ id ∈ marked := by
+  unfold residentDescriptors
+  rw [canonicalizeDescriptors_marked_iff]
+  constructor
+  · rintro ⟨d, hm, hid, hce⟩
+    rcases List.mem_append.mp hm with ha | hb
+    · obtain ⟨p, hp, rfl⟩ := List.mem_map.mp ha
+      exact ⟨List.mem_map.mpr ⟨p, hp, hid⟩, by
+        change p.id = id at hid
+        simpa [hid] using hce⟩
+    · obtain ⟨p, _, rfl⟩ := List.mem_map.mp hb
+      contradiction
+  · rintro ⟨hi, hm⟩
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hi
+    exact ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl, by simp [hm]⟩
 
 /-- The six non-arena fields of the modeled result. Counts remain visible
 through per-LP store equality, and roles supply the normalized sender seeds. -/

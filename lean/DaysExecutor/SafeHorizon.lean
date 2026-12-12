@@ -547,7 +547,7 @@ private theorem LocalRoundStep.cancellationHistory
   refine ⟨_, hlog, ?_⟩
   intro stale hmem
   obtain ⟨_, timer, hrequest, hcarrier⟩ := cancelledTimer_spec (Option.mem_toList.mp hmem)
-  have hvalid := happly.2.2.2.2.2.2
+  have hvalid := happly.2.2.2.2.2.2.1
   have heffect := hvalid.1
   simp only [FeedbackTimerEffect, hrequest] at heffect
   split at heffect

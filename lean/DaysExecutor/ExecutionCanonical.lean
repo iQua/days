@@ -143,7 +143,7 @@ theorem pending_or_cancelled_of_not_mem_execution
       obtain ⟨_, node, _, result, _, _, _, _, happlies, _, _, hpending, _⟩ := first
       by_cases hc : cancelledTimer event result.supersededTimer before.pending = some candidate
       · obtain ⟨_, _, _, hmatch⟩ := cancelledTimer_spec hc
-        have htimers := happlies.2.2.2.2.2.2
+        have htimers := happlies.2.2.2.2.2.2.1
         exact .inr ⟨hmatch.2.2.1, event, List.mem_cons_self, hmatch.1.symm,
           htimers.2.2 candidate (by simp [hc])⟩
       have hm : candidate ∈ middle.pending := by

@@ -253,7 +253,7 @@ def wfqTransition : TransitionRelation OrderedQueueStateFamily :=
 private theorem orderedQueue_static :
     StaticImageWellFormed orderedQueueImage := by
   unfold StaticImageWellFormed
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp [UniqueNodeIds, orderedQueueImage, orderedQueueNode]
   · constructor
     · intro node hnode
@@ -332,6 +332,8 @@ private theorem orderedQueue_static :
     simp [orderedQueueImage] at hchannel
   · intro channel hchannel
     simp [orderedQueueImage] at hchannel
+  · unfold InitialMarksValid EventMarkValid LocalMarksValid
+    exact ⟨by decide, fun kind => by cases kind <;> decide⟩
 
 private theorem orderedQueue_initial_roles :
     InitialEventsRoleCorrect orderedQueueImage := by
@@ -947,6 +949,17 @@ private theorem orderedQueueReachable_wellFormed_shape
     (orderedQueueReachableShape_initial initial hinitial)
     hexecution
 
+private theorem orderedQueue_unmarked {before : PayloadId → PayloadId → Bool} {event : Event}
+    {state : RoleState OrderedQueueStateFamily orderedQueueNode.kind} (hm : state.marked = []) :
+    (orderedQueueTransitionResult before orderedQueueNode event state).nextState.marked = [] := by
+  simp only [orderedQueueTransitionResult]
+  split
+  · unfold orderedQueueArrivalState
+    split <;> simp [hm]
+  · unfold orderedQueueReadyState
+    split <;> simp [hm]
+  all_goals exact hm
+
 private theorem orderedQueue_materialized_available
     (before : PayloadId → PayloadId → Bool)
     (machine : MachineState OrderedQueueStateFamily)
@@ -955,6 +968,8 @@ private theorem orderedQueue_materialized_available
     (hevent : event ∈ machine.pending)
     (htarget : event.target = orderedQueueNode.id)
     (hsupport : roleSupports orderedQueueNode.kind event.kind)
+    (he : event.ecnMarked = false)
+    (hm : (machine.localState orderedQueueNode).marked = [])
     (hguard :
       event.kind = .txComplete →
         event.payload ∈
@@ -1004,6 +1019,14 @@ private theorem orderedQueue_materialized_available
         (machine.localState orderedQueueNode) result := by
     unfold ReferenceIncrementsValid result
     rfl
+  have hwire : WireEffectsValid orderedQueueImage orderedQueueNode event
+      (machine.localState orderedQueueNode) result := by
+    apply WireEffectsValid.unmarked he hm
+    · exact orderedQueue_unmarked hm
+    · simp only [result, orderedQueueTransitionResult]
+      unfold orderedQueueServiceChildren
+      split <;> simp
+    · simp [result, orderedQueueTransitionResult]
   have havailable :=
     materializeScalarResult_available
       orderedQueueImage (orderedQueueTransition before)
@@ -1014,7 +1037,7 @@ private theorem orderedQueue_materialized_available
       hwellFormed hevent htarget htransition horigin hchildKeys
       hchildrenFresh hconsumptions hincrements hnewStateNodup
       (by simp [TimerUpdateValid, FeedbackTimerEffect, result, orderedQueueTransitionResult,
-        orderedQueueImage, orderedQueueDescriptor, cancelledTimer])
+        orderedQueueImage, orderedQueueDescriptor, cancelledTimer]) hwire
   exact ⟨materializeScalarResult orderedQueueImage orderedQueueNode event
       result machine, havailable.1⟩
 
@@ -1045,7 +1068,7 @@ private theorem orderedQueueTransition_enabledOnReachable
           exact (himpossible horder).elim
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueArrival hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueArrival hevent htarget hsupport rfl (by rw [hstate]; rfl) ?_ ?_ ?_ ?_
       · simp [orderedQueueArrival]
       · simp [ChildrenUseOriginSequence, orderedQueueTransitionResult,
           orderedQueueServiceChildren, orderedQueueArrival]
@@ -1061,7 +1084,7 @@ private theorem orderedQueueTransition_enabledOnReachable
         simpa [hpending] using hevent
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueReady hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueReady hevent htarget hsupport rfl (by rw [hstate]; rfl) ?_ ?_ ?_ ?_
       · simp [orderedQueueReady]
       · rw [hstate]
         have hcursorAtNode : machine.nextOriginSeq orderedQueueNode.id = 2 := by
@@ -1115,7 +1138,11 @@ private theorem orderedQueueTransition_enabledOnReachable
           exact (himpossible horder).elim
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueRemote hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueRemote hevent htarget hsupport rfl ?_ ?_ ?_ ?_ ?_
+      · rw [hstate]
+        unfold orderedQueueAfterReady orderedQueueAfterArrival
+        repeat apply orderedQueue_unmarked
+        rfl
       · simp [orderedQueueRemote]
       · simp [ChildrenUseOriginSequence, orderedQueueTransitionResult,
           orderedQueueServiceChildren, orderedQueueRemote]
@@ -1133,7 +1160,11 @@ private theorem orderedQueueTransition_enabledOnReachable
         simpa [hpending] using hevent
       subst event
       refine orderedQueue_materialized_available before machine hwellFormed
-        orderedQueueCompletion hevent htarget hsupport ?_ ?_ ?_ ?_
+        orderedQueueCompletion hevent htarget hsupport rfl ?_ ?_ ?_ ?_ ?_
+      · rw [hstate]
+        unfold orderedQueueAfterRemote orderedQueueAfterReady orderedQueueAfterArrival
+        repeat apply orderedQueue_unmarked
+        rfl
       · intro _
         rw [hstate]
         simp [orderedQueueAfterRemote, orderedQueueAfterReady,

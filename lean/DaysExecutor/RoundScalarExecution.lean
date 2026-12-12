@@ -88,7 +88,7 @@ theorem localRoundStep_materializes_scalar
       hcursorNode, hcursorOther⟩
   rcases hcpuApplies with
     ⟨hcpuState, hcpuStore, hcpuOther, hcpuOutput,
-      hcpuConsumptions, hcpuIncrements, hcpuTimers⟩
+      hcpuConsumptions, hcpuIncrements, hcpuTimers, hcpuWire⟩
   let scalarAfter :=
     materializeLocalScalarStep image node event result
       scalarBefore cpuAfter
@@ -171,7 +171,7 @@ theorem localRoundStep_materializes_scalar
       AppliesScalarTransitionResult image node event result
         scalarBefore scalarAfter := by
     refine ⟨?_, ?_, ?_, ?_, hscalarConsumptions,
-      hscalarIncrements, ?_⟩
+      hscalarIncrements, ?_, ?_⟩
     · unfold scalarAfter materializeLocalScalarStep
       simp only
       exact hcpuState
@@ -203,6 +203,8 @@ theorem localRoundStep_materializes_scalar
         rw [hcpuArrivals, harrivals]
     · rw [← hlocal node hnode]
       exact hcpuTimers.transfer (hprogressSaved.cancelledTimer_eq event _)
+    · rw [← hlocal node hnode]
+      exact hcpuWire
   have hscalarEmissions :
       scalarAfter.emissions =
         scalarBefore.emissions ++
