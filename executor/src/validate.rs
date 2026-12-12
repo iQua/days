@@ -8671,6 +8671,7 @@ fn validate_origin_sequences(
         .filter(|node| node.kind == NodeKind::Host)
     {
         let state = &image.host_states[owner.state_slot as usize];
+        let mut resident_roce_data = 0_u128;
         for generator in staged_generators(state) {
             let emissions = match generator.kind {
                 FlowGeneratorKind::Constant(_) if is_compute_generator(generator) => {
@@ -8715,7 +8716,9 @@ fn validate_origin_sequences(
                     // timeout installation is one emitted event (a conservative count: the pending
                     // tick already exists).
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce);
-                    let feedback_packets = work.feedback_by_flow[generator.flow.0 as usize];
+                    let slot = generator.flow.0 as usize;
+                    resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image,
                         flow_index,
@@ -8736,6 +8739,13 @@ fn validate_origin_sequences(
                 }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
+        }
+        // The route pass charges every resident packet at its source. Only
+        // queued or in-service RoCE data can still use that first hop. Counting
+        // the entire host queue is conservative when other traffic shares it.
+        if resident_roce_data != 0 {
+            let local = state.queue.len() as u128 + u128::from(state.in_service.is_some());
+            transmissions_by_node[owner.id.0 as usize] -= resident_roce_data.saturating_sub(local);
         }
     }
     for (node_index, pfc_frames) in work.pfc_by_node.iter().copied().enumerate() {

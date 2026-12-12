@@ -7416,14 +7416,18 @@ initial_delay = 0.0
             }
         }
 
-        #[test]
-        fn review_r1_timed_ack() {
-            let line = fast_line("9168361865.660810867");
+        fn timed_pairs(stop: &str) -> SimulationImage {
+            let line = fast_line(stop);
             let qp = pair(1000, 0, 1, 1);
-            let image = lower(&format!(
+            lower(&format!(
                 "{line}{qp}ack_size_bytes = 40\n{qp}ack_size_bytes = 60"
             ))
-            .unwrap();
+            .unwrap()
+        }
+
+        #[test]
+        fn review_r1_timed_ack() {
+            let image = timed_pairs("9168361865.660810867");
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert_eq!(whole.host_states[0].next_origin_seq, 159);
@@ -7435,6 +7439,25 @@ initial_delay = 0.0
             let resumed = run_scalar(&saved, None).unwrap();
             assert_eq!(resumed.host_states, whole.host_states);
             assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn a_forwarded_packet_does_not_need_another_source_transmission() {
+            // At this stop, 72 ns later than review_r1_timed_ack, the sender
+            // has exactly enough sequence space after its first transmission.
+            let image = timed_pairs("9168361865.660810939");
+            let mut saved = checkpoint(image, 21);
+            let source = &saved.host_states[0];
+            assert!(source.queue.is_empty());
+            assert!(source.in_service.is_some());
+            assert_eq!(source.next_origin_seq, 52);
+            admits(&saved);
+            saved.host_states[0].next_origin_seq += 1;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("origin sequence space"),
+                "{error}"
+            );
         }
 
         #[test]
