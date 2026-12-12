@@ -5706,7 +5706,7 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
     positions
 }
 
-fn visit_queue_placements(
+fn visit_packet_placements(
     image: &SimulationImage,
     mut record: impl FnMut(PayloadId, NodeId, Placement),
 ) {
@@ -5731,33 +5731,6 @@ fn visit_queue_placements(
             }
         }
     }
-}
-
-/// Only actual packet placements seed TCP wire state. A ready event
-/// names an egress and carries no independent copy of the segment.
-pub(crate) fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
-    let mut ids = image
-        .initial_events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                EventKind::PacketArrival | EventKind::RemoteArrival
-            )
-        })
-        .map(|event| event.payload)
-        .collect::<BTreeSet<_>>();
-    visit_queue_placements(image, |id, _, _| {
-        ids.insert(id);
-    });
-    ids
-}
-
-fn visit_packet_placements(
-    image: &SimulationImage,
-    mut record: impl FnMut(PayloadId, NodeId, Placement),
-) {
-    visit_queue_placements(image, &mut record);
     for &event in &image.initial_events {
         let placement = match event.kind {
             EventKind::PacketArrival | EventKind::TxReady => Placement::Waiting,

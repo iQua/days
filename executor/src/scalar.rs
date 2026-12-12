@@ -1595,6 +1595,32 @@ struct TcpSendPlan {
     timer: Option<TcpTimerState>,
 }
 
+/// Only packet placements seed TCP wire state. Scalar also accepts
+/// unvalidated inputs here, so walk the tables directly without indexing
+/// them by a potentially invalid node slot.
+fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
+    let arrivals = image
+        .initial_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::PacketArrival | EventKind::RemoteArrival
+            )
+        })
+        .map(|event| event.payload);
+    let hosts = image
+        .host_states
+        .iter()
+        .flat_map(|state| state.queue.iter().copied().chain(state.in_service));
+    let switches = image
+        .switch_states
+        .iter()
+        .flat_map(|state| &state.queues)
+        .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service));
+    arrivals.chain(hosts).chain(switches).collect()
+}
+
 impl<'image> TransitionState<'image> {
     pub(crate) fn new(
         image: &'image SimulationImage,
@@ -1603,7 +1629,7 @@ impl<'image> TransitionState<'image> {
         let mut packets = PacketStore::new();
         let tcp_sent_segments =
             crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = crate::validate::tcp_wire_payloads(image);
+        let live_payloads = tcp_wire_payloads(image);
         for descriptor in image.initial_packets.iter().copied() {
             if matches!(descriptor.kind, PacketKind::TcpData(_))
                 && !live_payloads.contains(&descriptor.id)
