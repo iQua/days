@@ -41,7 +41,6 @@ const ACK_BYTES: u64 = 40;
 /// Two flows are the smallest fixture that can distinguish first-offender growth from
 /// vector-informed growth: both flows overflow the same under-capped arena, so a policy that
 /// repairs only the flow named by the fault needs one retry per flow.
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn tcp_two_flow_image(control: TcpCongestionControl, total_bytes: u64) -> SimulationImage {
     let mut image = tcp_image(control, total_bytes);
     let second_flow = FlowId(1);
@@ -5436,4 +5435,39 @@ fn switch_tcp_ready_still_selects_its_egress_after_ack() {
         start,
         &[(452, Some(false)), (460, Some(false)), (501, None)],
     );
+}
+
+#[test]
+fn tcp_rearm_cannot_claim_another_senders_packetless_attempt() {
+    let fresh = tcp_two_flow_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    let mut live = admission::checkpoint(fresh, 1);
+    let host = &mut live.host_states[0];
+    let token =
+        PayloadId::from_node_sequence(SOURCE, live.nodes.len() as u64, host.next_payload_seq)
+            .unwrap();
+    host.next_payload_seq += 1;
+    let FlowGeneratorKind::Tcp(ref mut tcp) = host.generators[1].kind else {
+        unreachable!()
+    };
+    let timer = tcp.active_timer.as_mut().unwrap();
+    let event = live
+        .initial_events
+        .iter_mut()
+        .find(|e| e.kind == EventKind::RetransmissionTimeout && e.payload == timer.attempt)
+        .unwrap();
+    timer.attempt = token;
+    timer.deadline_ns = 1_000_000_045;
+    event.payload = token;
+    event.key.time_ns = timer.deadline_ns;
+    live.initial_events.sort_by_key(|event| event.key);
+    assert!(live.initial_packets.iter().all(|p| p.id != token));
+    // Only flow 1 owns the packetless timer. The ACK at 45 ns would
+    // otherwise rearm flow 0 on the very same payload and deadline.
+    let mut shared = live.clone();
+    let FlowGeneratorKind::Tcp(ref mut tcp) = shared.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.last_attempt = token;
+    admission::reject(&shared, "TCP attempt is reserved by another flow");
+    admission::resume(&live, Some(46));
 }

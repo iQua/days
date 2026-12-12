@@ -2468,7 +2468,7 @@ fn validate_generators(
     let mut tcp_receivers = BTreeMap::new();
     let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
-    let mut claimed_tcp_timers = BTreeMap::<(NodeId, PayloadId, u64), crate::FlowId>::new();
+    let mut tcp_attempt_owners = BTreeMap::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
     for owner in image
         .nodes
@@ -2735,8 +2735,30 @@ fn validate_generators(
                                 flow.id, token.flow, owner.id, timer.attempt, timer.deadline_ns
                             )));
                         }
-                        // An ACK can rearm from last_attempt without sending. Its
-                        // packet may be gone, but a resident token must belong to this flow.
+                        // Both IDs were allocated by this source. An ACK can
+                        // rearm from last_attempt without sending, even if the
+                        // packet is gone. Reserve each ID across deadlines.
+                        let mut claim = |attempt: PayloadId, deadline: Option<u64>| {
+                            if let Some((first_flow, first_deadline)) =
+                                tcp_attempt_owners.insert(attempt, (flow.id, deadline))
+                            {
+                                if deadline.is_some() && deadline == first_deadline {
+                                    return Err(ValidationError::new(format!(
+                                        "flows {first_flow:?} and {:?} TCP active retransmission timers share event identity at node {:?}, payload {:?}, deadline {}",
+                                        flow.id, owner.id, timer.attempt, timer.deadline_ns
+                                    )));
+                                }
+                                return Err(ValidationError::new(format!(
+                                    "flow {:?} TCP attempt is reserved by another flow {first_flow:?}, payload {attempt:?}",
+                                    flow.id
+                                )));
+                            }
+                            Ok(())
+                        };
+                        claim(timer.attempt, Some(timer.deadline_ns))?;
+                        if tcp.last_attempt != timer.attempt {
+                            claim(tcp.last_attempt, None)?;
+                        }
                         let last_packet = if tcp.last_attempt == timer.attempt {
                             active_packet
                         } else {
@@ -2748,12 +2770,10 @@ fn validate_generators(
                                 flow.id, other.flow, other.id
                             )));
                         }
-                        if let Some(first_flow) = claimed_tcp_timers
-                            .insert((owner.id, timer.attempt, timer.deadline_ns), flow.id)
-                        {
+                        if let Some(other) = active_packet.filter(|p| p.flow != flow.id) {
                             return Err(ValidationError::new(format!(
-                                "flows {first_flow:?} and {:?} TCP active retransmission timers share event identity at node {:?}, payload {:?}, deadline {}",
-                                flow.id, owner.id, timer.attempt, timer.deadline_ns
+                                "flow {:?} TCP active attempt belongs to another flow {:?}, payload {:?}",
+                                flow.id, other.flow, other.id
                             )));
                         }
                     }
