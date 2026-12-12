@@ -128,10 +128,15 @@ fn p21_metal_rejects_roce_timeout_reserved_as_none() {
         event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == u64::MAX
     });
     assert_eq!(timeouts.count(), 2);
-    // Until roce_emit_timers can distinguish this deadline from NONE,
-    // Metal must refuse the image at validation.
-    validate(&image, Backend::Metal)
-        .expect_err("Metal reserves this pending timeout deadline for no timer");
+    validate(&image, Backend::Metal).unwrap();
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let metal = days_executor::run_metal(&image, None, Default::default())
+            .unwrap()
+            .result;
+        assert_eq!(metal.pending_events, scalar.pending_events);
+        assert_eq!(metal, scalar);
+    }
 }
 
 #[test]
