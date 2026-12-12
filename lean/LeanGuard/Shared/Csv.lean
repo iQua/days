@@ -14,6 +14,10 @@ def splitCsvLine (s : String) : List String :=
 
 /-- A name must identify exactly one column, including any extension columns. -/
 private def mkIndex (header : String) : Except String (Std.HashMap String Nat) := do
+  -- Rust decodes quotes and a leading BOM, then trims Unicode whitespace.
+  -- Restrict headers to the syntax our simple splitter and trim interpret identically.
+  unless header.all (fun c => c == '\t' || (' ' ≤ c && c ≤ '~' && c != '"')) do
+    throw "line 1: unsupported CSV header: use unquoted printable ASCII or tabs"
   let mut idx : Std.HashMap String Nat := ∅
   for column in splitCsvLine header do
     let name := column.trim
@@ -33,18 +37,24 @@ private def mkIndex (header : String) : Except String (Std.HashMap String Nat) :
       let row ← parseRow lineNo idx (splitCsvLine line).toArray
       parseDataRows parseRow idx (lineNo + 1) rest (row :: rows)
 
+-- Skip empty records without trimming away invalid header characters.
+private def skipEmptyLines : List String → List String
+  | "" :: rest => skipEmptyLines rest
+  | lines => lines
+
 /-- Check the entire header before projecting any fields, even for a companion with no rows.
 Required columns may have blank values when the family parser permits them. -/
 @[inline] def parseCsvRows (content : String) (required : List String)
     (parseRow : Nat → Std.HashMap String Nat → Array String → Except String α)
     (allowEmpty : Bool := false) (missingMessage : String := "missing required column") :
     Except String (List α) := do
-  let lines := content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  let header :: data := lines | throw "empty CSV"
+  let lines := content.splitOn "\n" |>.map stripCR
+  let header :: data := skipEmptyLines lines | throw "empty CSV"
   let idx ← mkIndex header
   let missing := required.filter (fun name => !idx.contains name)
   unless missing.isEmpty do
     throw s!"line 1: {missingMessage}: {", ".intercalate missing}"
+  let data := data.map String.trim |>.filter (· != "")
   if data.isEmpty && !allowEmpty then throw "line 1: expected at least one data row"
   parseDataRows parseRow idx 2 data []
 
