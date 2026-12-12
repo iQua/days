@@ -7336,6 +7336,125 @@ retransmit_timeout_ns = {timeout}
             }
         }
 
+        fn fast_line(stop: &str) -> String {
+            LINE.replace("0.001", stop)
+                .replace("port_rate = 8000000000", "port_rate = 400000000000")
+        }
+
+        fn staged_pair(stop: &str, phase2_ns: u64) -> String {
+            let line = fast_line(stop);
+            let qp = pair(2000, 0, 1, 20);
+            let traffic = qp
+                .split_once("[flow.traffic]")
+                .unwrap()
+                .1
+                .replace("[flow.", "[collective.")
+                .replace(
+                    "pacing_interval_ns = 1000",
+                    "pacing_interval_ns = 9223372036854775807",
+                );
+            format!(
+                r#"{line}
+[[compute]]
+name = "phase1"
+hosts = [0, 1]
+duration_ns = 9223372036854775807
+[[compute]]
+name = "phase2"
+hosts = [0, 1]
+duration_ns = {phase2_ns}
+after = "phase1"
+[[collective]]
+name = "grad"
+after = "phase2"
+collective_type = "AllGather"
+flow_type = "RoCE"
+flow_count = 2
+sources = [0, 1]
+sinks = [1, 0]
+[collective.traffic]
+initial_delay = 0.0
+{traffic}ack_size_bytes = 40
+"#
+            )
+        }
+
+        #[test]
+        fn review_r1_stage() {
+            const STOP: &str = "18446744073.709551435";
+            let error = lower(&staged_pair(STOP, 2)).unwrap_err();
+            assert!(error.to_string().contains("pacing restart"), "{error}");
+
+            // Obtain the same descriptors through lowering with an earlier stop.
+            let mut invalid = lower(&staged_pair("9223372036.854775808", 2)).unwrap();
+            invalid.stop_time_ns = u64::MAX - 180;
+            for backend in BACKENDS {
+                let error = validate(&invalid, backend).unwrap_err();
+                assert!(error.to_string().contains("pacing restart"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(invalid.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        #[test]
+        fn a_stage_can_restart_at_the_last_representable_grid_point() {
+            // The phase-2 release at 2^63 plus the interval 2^63 - 1 is exactly MAX.
+            let image = lower(&staged_pair("18446744073.709551435", 1)).unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            assert_eq!(whole.summary.dropped_packets, 0);
+            let release = 1_u64 << 63;
+            for cut in [release, release + 20, release + 21] {
+                let saved = checkpoint(image.clone(), cut);
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_r1_timed_ack() {
+            let line = fast_line("9168361865.660810867");
+            let qp = pair(1000, 0, 1, 1);
+            let image = lower(&format!(
+                "{line}{qp}ack_size_bytes = 40\n{qp}ack_size_bytes = 60"
+            ))
+            .unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert_eq!(whole.host_states[0].next_origin_seq, 159);
+            assert_eq!(whole.summary.dropped_packets, 0);
+            assert!(whole.pending_events.is_empty());
+            let saved = checkpoint(image, 86);
+            assert_eq!(saved.host_states[0].next_origin_seq, 159);
+            admits(&saved);
+            let resumed = run_scalar(&saved, None).unwrap();
+            assert_eq!(resumed.host_states, whole.host_states);
+            assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn the_first_pending_timeout_can_fire_at_the_stop() {
+            let mut image = lower(&format!("{LINE}{}", pair(1000, 0, 1, 1))).unwrap();
+            image.stop_time_ns = 1;
+            let mut saved = checkpoint(image, 1);
+            assert_eq!(saved.initial_events[0].key.time_ns, 1);
+            // Three transmission events, one possible reply re-arm and the
+            // timeout re-arm at the stop. No pacing tick remains.
+            saved.host_states[0].next_origin_seq = u64::MAX - 5;
+            admits(&saved);
+            saved.host_states[0].next_origin_seq += 1;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("reserving 5 generated events"),
+                "{error}"
+            );
+        }
+
         #[test]
         fn review_saved_ack() {
             let line = LINE.replace("duration = 0.001", "duration = 307.429743090");
