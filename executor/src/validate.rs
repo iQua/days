@@ -2216,8 +2216,16 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
             }
         }
         if let Some(ack) = ack {
-            let frontier = roce_receiver(image, flow).ok_or_else(invalid)?.expected_psn;
-            if !roce_boundary(ack, pacer.mtu_bytes, pacer.total_bytes) || ack > frontier {
+            let receiver = roce_receiver(image, flow).ok_or_else(invalid)?;
+            if packet.size_bytes != receiver.ack_size_bytes {
+                return Err(ValidationError::new(format!(
+                    "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                    packet.id, packet.flow, packet.size_bytes, receiver.ack_size_bytes
+                )));
+            }
+            if !roce_boundary(ack, pacer.mtu_bytes, pacer.total_bytes)
+                || ack > receiver.expected_psn
+            {
                 return Err(invalid());
             }
         }
