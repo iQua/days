@@ -3724,7 +3724,7 @@ impl<'image> TransitionState<'image> {
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
             // A feedback (P16 ruling D4): the controller instants before `now` apply, then the
             // feedback. A complete flow's controller is frozen and ignores it (ruling D11). A
-            // queue pair's rate change also moves its pacer's next-tick prediction.
+            // rate change also updates the prediction for an armed tick.
             let now = event.key.time_ns;
             let applied = match generator.kind {
                 FlowGeneratorKind::Dcqcn(mut dcqcn) => {
@@ -3736,8 +3736,14 @@ impl<'image> TransitionState<'image> {
                     } else {
                         let before = dcqcn.controller;
                         let advance = dcqcn.controller.on_feedback(now);
-                        dcqcn.rate.rate_numerator_bits_per_second =
-                            dcqcn.controller.current_rate_bps;
+                        if dcqcn.controller.current_rate_bps != before.current_rate_bps {
+                            let rate = &mut dcqcn.rate;
+                            rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
+                            let size = rate
+                                .packet_size_bytes
+                                .min(rate.total_bytes - generator.bytes_emitted);
+                            generator.next_emission.status = dcqcn_tick_status(rate, size);
+                        }
                         generator.kind = FlowGeneratorKind::Dcqcn(dcqcn);
                         Some((before, advance, dcqcn.controller))
                     }
@@ -4519,24 +4525,8 @@ impl<'image> TransitionState<'image> {
                 } else {
                     (packet.id, packet.size_bytes)
                 };
-                let next_tick_credit = pacing_tick_credit(
-                    dcqcn.controller.current_rate_bps,
-                    dcqcn.rate.pacing_interval_ns,
-                )
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                let next_cost = paced_packet_cost(size_bytes, scale)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
                 generator.next_emission = crate::ScheduledEmission {
-                    status: if dcqcn
-                        .rate
-                        .credit_quanta
-                        .checked_add(next_tick_credit)
-                        .is_some_and(|credit| credit >= next_cost)
-                    {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    },
+                    status: dcqcn_tick_status(&dcqcn.rate, size_bytes),
                     departure_time_ns: next_time,
                     payload,
                 };
@@ -7452,6 +7442,23 @@ fn resumable_packets(
         descriptors.entry(packet.id).or_insert(*packet);
     }
     descriptors.into_values().collect()
+}
+
+/// Predict one tick without accruing its credit. DCQCN validation requires denominator one,
+/// so both products fit in u128, including for a short final packet.
+fn dcqcn_tick_status(rate: &crate::RateGenerator, size_bytes: u64) -> GeneratorStatus {
+    let tick =
+        u128::from(rate.rate_numerator_bits_per_second) * u128::from(rate.pacing_interval_ns);
+    let cost = u128::from(size_bytes) * 8 * 1_000_000_000;
+    if rate
+        .credit_quanta
+        .checked_add(tick)
+        .is_some_and(|credit| credit >= cost)
+    {
+        GeneratorStatus::Scheduled
+    } else {
+        GeneratorStatus::Blocked
+    }
 }
 
 /// Credit quanta per bit of a paced packet: `rate_denominator * 10^9`.
