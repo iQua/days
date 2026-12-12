@@ -4857,3 +4857,26 @@ fn p21_tcp_scheduled_payload_belongs_to_its_flow() {
         );
     }
 }
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn p21_a2_gpu_tcp_checkpoint_preserves_ecn_on_a_ledger_only_segment() {
+    // Scalar stopped after the switch marked the first segment, before delivery at 451 ns.
+    let image = data_descendant_chain_forward_ecn_checkpoint();
+    let marked = image
+        .initial_packets
+        .iter()
+        .find(|p| p.id == FIRST)
+        .unwrap();
+    assert!(marked.ecn_marked);
+    validate(&image, Backend::Metal).unwrap();
+
+    // After delivery and before its ACK (459 ns), only the sender ledger holds this segment.
+    let end = Some(452);
+    let mode = ObservationMode::Summary;
+    let scalar = run_scalar_with_observations(&image, end, mode).unwrap();
+    assert!(scalar.resident_packets.contains(marked));
+    let metal = run_metal_with_observations(&image, end, MetalConfig::default(), mode).unwrap();
+    assert_eq!(metal.result.resident_packets, scalar.resident_packets);
+    assert_eq!(metal.result, scalar);
+}

@@ -2297,3 +2297,21 @@ fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor()
 
     assert_full_parity(&image, None);
 }
+
+#[test]
+fn p21_a2_gpu_ignored_pacing_timer_preserves_its_resident_packet() {
+    let mut image = generator_image(GeneratorTermination::Bytes(2));
+    image.host_states[0].generators.clear();
+    let event = &mut image.initial_events[0];
+    event.kind = EventKind::PacingTimer;
+    event.key.phase = event_phase(event.kind);
+    validate(&image, Backend::Metal).unwrap();
+
+    // A timer with no generator is a no-op. Its data packet remains in the snapshot.
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();
+    assert_eq!(scalar.resident_packets, image.initial_packets);
+    assert!(scalar.pending_events.is_empty());
+    let metal = run_metal(&image, None, MetalConfig::default()).unwrap();
+    assert_eq!(metal.result.resident_packets, scalar.resident_packets);
+    assert_eq!(metal.result, scalar);
+}
