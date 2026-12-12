@@ -117,8 +117,7 @@ structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   (executor/src/scalar.rs:1198–1219,4082–4105,5121–5127). -/
   supersededTimer : Option ArmedTimer := none
 
-/-- A discharged sender emits no timeout. Otherwise a re-arm emits exactly one
-carrier of the next identity, possibly alongside non-timer children. -/
+/-- The feedback flow's own re-arm emits exactly one carrier of the next identity. -/
 def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
     (timers : List Event) : Bool :=
   match next, timers with
@@ -127,6 +126,21 @@ def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
       old.all (fun previous => previous.token.canRearm timer.token) &&
         decide (timer.carries host child)
   | _, _ => false
+
+/-- A completing ACK may release several gated TCP stages (executor/src/scalar.rs:
+4029–4032,4106–4108,5105–5110,5133–5161,2176–2203). Each newly armed flow has
+one timeout for a new data attempt enqueued in the same dispatch (2281–2283,
+7143–7163,7193–7222). Only these new emissions need a packet identity. -/
+def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescriptor)
+    (before after : RoleState State node.kind) (parentFlow : FlowId) (timers : List Event) : Bool :=
+  decide (timers.map (fun child => (image.packetIdentity child.payload).flow)).Nodup &&
+    timers.all fun child =>
+      let packet := image.packetIdentity child.payload
+      let timer : ArmedTimer := ⟨.tcp child.payload, child.key.timeNs⟩
+      decide (packet.kind = .data ∧ packet.flow ≠ parentFlow ∧
+        child.payload ∉ before.wireCopies ∧ child.payload ∈ after.serviceQueue ∧
+        image.armedTimer node before packet.flow = none ∧
+        image.armedTimer node after packet.flow = some timer ∧ timer.carries node.id child)
 
 /-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
 alone. A new ACK or fast retransmit (scalar.rs:3955–4010,4082–4105) or a non-stale
@@ -141,7 +155,9 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let next := image.armedTimer node result.nextState packet.flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
     if old = next ∧ emitted = [] then result.supersededTimer = none
-    else result.supersededTimer = old ∧ timerScheduleMatches node.id old next emitted = true
+    else result.supersededTimer = old ∧
+      (if next = none then releasedTcpTimersMatch image node state result.nextState packet.flow emitted
+       else timerScheduleMatches node.id old next emitted) = true
   else result.supersededTimer = none
 
 /-- Successful queue-owner side of dispatch. Missing requests fail, just as in

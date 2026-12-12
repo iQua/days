@@ -184,17 +184,69 @@ theorem roce_ack_rearms_timeout :
   · unfold NoEligibleEvent
     decide
 
-/-- The earliest matching carrier alone is retired. Same-identity duplicates,
-other deadlines, foreign timeouts and a pacing tick with the same token survive. -/
+/-- TCP permits several carriers of the same executable identity. The earliest
+alone is retired (executor/src/validate.rs:4708–4718, scalar.rs:1245–1268). -/
 theorem imported_residue :
+    let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let duplicate := timeout old.deadlineNs 3
-    let foreign := { stale with target := 9, key := ⟨1507000, 1, 9, 4⟩ }
-    let tick := { timeout 545000 0 with kind := .pacingTimer }
+    let foreign := { stale with target := 9, key := ⟨1507000, 1, 9, 4⟩, payload := 9 }
     let orphan := timeout 1600000 5
-    let pending := [ack, tick, stale, duplicate, foreign, orphan]
-    cancelledTimer ack (some old) pending = some stale ∧
-      dispatchResidue ack (some old) pending = [tick, duplicate, foreign, orphan] ∧
-      dispatchResidue ack none pending = [tick, stale, duplicate, foreign, orphan] := by
+    let pending := [ack, stale, duplicate, foreign, orphan]
+    cancelledTimer ack (some tcp) pending = some stale ∧
+      dispatchResidue ack (some tcp) pending = [duplicate, foreign, orphan] ∧
+      dispatchResidue ack none pending = [stale, duplicate, foreign, orphan] := by
+  decide
+
+/-- A RoCE pacing tick can share the token and deadline with its unique timeout
+(executor/src/validate.rs:2104–2122, scalar.rs:5268–5296). -/
+theorem pacing_tick_survives :
+    let tick := { timeout old.deadlineNs 0 with kind := .pacingTimer }
+    dispatchResidue ack (some old) [ack, tick, stale] = [tick] := by
+  decide
+
+private abbrev Senders : StateFamily := fun _ => FlowId → Option ArmedTimer
+
+private def stages (parent : Option ArmedTimer) (released : Bool) : RoleState Senders .host :=
+  { privateState := fun flow =>
+      if flow = 1 then parent
+      else if released ∧ flow ∈ [2, 3] then some ⟨.tcp (2 * flow), newArm.deadlineNs⟩
+      else none
+    serviceQueue := if released then [4, 6] else []
+    committedService := [] }
+
+private def stageImage : SimulationImage Senders :=
+  { stopTimeNs := image.stopTimeNs, nodes := image.nodes
+    stateArena := fun | .host => [stages (some old) false, stages none false] | .switch => []
+    links := [], channels := [], initialEvents := image.initialEvents
+    initialNextOriginSeq := image.initialNextOriginSeq, initialPacketStore := image.initialPacketStore
+    packetIdentity := fun p => if p = 1 then packet p else ⟨p, p / 2, 64, .data⟩
+    payloadBytes := image.payloadBytes
+    armedTimer := fun _ s flow => s.privateState flow }
+
+/-- The final ACK releases two gated TCP stages. Each arms its first timeout.
+Only the first claims the idle egress (executor/src/scalar.rs:2176–2203,
+2281–2283,5133–5161,7193–7234). Neither timer can replace the parent's own arm. -/
+theorem completing_ack_releases_tcp_stages :
+    let first := timeout newArm.deadlineNs 2 4
+    let ready : Event := ⟨⟨ack.key.timeNs, 2, host.id, 3⟩, host.id, .txReady, 4, false⟩
+    let second := timeout newArm.deadlineNs 4 6
+    let release : TransitionResult Senders .host :=
+      { nextState := stages none true, children := [first, ready, second], supersededTimer := some old
+        packetReferenceIncrements := [4, 6].map (ownedQueueReference stageImage host.id)
+        packetReferenceConsumptions := eventPacketReferences stageImage ack
+        summaryDelta := { RunSummary.zero with
+          sourcedPackets := 2, sourcedBytes := 128, feedbackPackets := 1, feedbackBytes := 64 }
+        observedPackets := [], arrivals := [], departures := []
+        decisions := [] }
+    let valid := fun r => TimerUpdateValid stageImage host ack (stages (some old) false) r [ack, stale]
+    valid release ∧
+      WireEffectsValid stageImage host ack (stages (some old) false) release ∧
+      insertEvents release.children (dispatchResidue ack release.supersededTimer [ack, stale]) =
+        [ready, first, second] ∧
+      ¬ valid { release with nextState := stages (some newArm) true } ∧
+      ¬ valid { release with children := [first, ready, timeout newArm.deadlineNs 4 4] } ∧
+      ¬ valid { release with children := [first, ready, timeout old.deadlineNs 4 6] } ∧
+      ¬ valid { release with nextState := { stages none true with serviceQueue := [4] } } := by
   decide
 
 /-- A TCP arm can move to a fresh attempt or be discharged entirely. A RoCE
