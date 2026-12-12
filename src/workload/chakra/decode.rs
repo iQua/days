@@ -36,6 +36,7 @@ pub struct Attribute {
 pub enum AttributeValue {
     Int64(i64),
     Bool(bool),
+    BoolList(Box<[bool]>),
     String(String),
 }
 
@@ -134,14 +135,14 @@ impl<'a> Wire<'a> {
             .map_err(|_| "invalid UTF-8 in protobuf string")
     }
 
-    fn dependencies(&mut self, kind: u8, deps: &mut Vec<u64>) -> WireResult<()> {
+    fn repeated_varints(&mut self, kind: u8, mut push: impl FnMut(u64)) -> WireResult<()> {
         if kind == BYTES {
             let mut packed = Wire(self.bytes()?);
             while !packed.0.is_empty() {
-                deps.push(packed.varint()?);
+                push(packed.varint()?);
             }
         } else {
-            deps.push(self.scalar(kind)?);
+            push(self.scalar(kind)?);
         }
         Ok(())
     }
@@ -196,8 +197,8 @@ fn decode_node(bytes: &[u8]) -> WireResult<Node> {
             1 => node.id = wire.scalar(kind)?,
             2 => node.name = wire.string(kind)?,
             3 => node.node_type = wire.scalar(kind)?,
-            4 => wire.dependencies(kind, &mut node.ctrl_deps)?,
-            5 => wire.dependencies(kind, &mut node.data_deps)?,
+            4 => wire.repeated_varints(kind, |id| node.ctrl_deps.push(id))?,
+            5 => wire.repeated_varints(kind, |id| node.data_deps.push(id))?,
             6 => node.start_time_micros = wire.scalar(kind)?,
             7 => node.duration_micros = wire.scalar(kind)?,
             10 => node.attributes.push(decode_attribute(wire.message(kind)?)?),
@@ -210,23 +211,47 @@ fn decode_node(bytes: &[u8]) -> WireResult<Node> {
 fn decode_attribute(bytes: &[u8]) -> WireResult<Attribute> {
     let mut wire = Wire(bytes);
     let mut attribute = Attribute::default();
+    // Repeated messages in the same oneof member merge. Accumulate their values
+    // until another member is selected, then box once to keep Attribute compact.
+    let mut bool_list = None;
     while let Some((field, kind)) = wire.tag()? {
-        match (field, kind) {
-            (1, _) => attribute.name = wire.string(kind)?,
-            (9, VARINT) => attribute.value = Some(AttributeValue::Int64(wire.varint()? as i64)),
-            (27, VARINT) => attribute.value = Some(AttributeValue::Bool(wire.varint()? != 0)),
-            (29, BYTES) => attribute.value = Some(AttributeValue::String(wire.string(kind)?)),
+        attribute.value = match (field, kind) {
+            (1, _) => {
+                attribute.name = wire.string(kind)?;
+                continue;
+            }
+            (9, VARINT) => Some(AttributeValue::Int64(wire.varint()? as i64)),
+            (27, VARINT) => Some(AttributeValue::Bool(wire.varint()? != 0)),
+            (28, BYTES) => {
+                let values = bool_list.get_or_insert_with(Vec::new);
+                let mut list = Wire(wire.bytes()?);
+                while let Some((field, kind)) = list.tag()? {
+                    if field == 1 {
+                        list.repeated_varints(kind, |value| values.push(value != 0))?;
+                    } else {
+                        list.skip(kind)?;
+                    }
+                }
+                continue;
+            }
+            (29, BYTES) => Some(AttributeValue::String(wire.string(kind)?)),
             (3 | 21 | 25, FIXED64)
             | (5 | 19 | 23, FIXED32)
             | (7 | 11 | 13 | 15 | 17, VARINT)
-            | (4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 31 | 32, BYTES) =>
-            {
+            | (4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 30 | 31 | 32, BYTES) => {
                 // An unmodeled member selects the oneof only with its schema wire type.
                 wire.skip(kind)?;
-                attribute.value = None;
+                None
             }
-            _ => wire.skip(kind)?,
-        }
+            _ => {
+                wire.skip(kind)?;
+                continue;
+            }
+        };
+        bool_list = None;
+    }
+    if let Some(values) = bool_list {
+        attribute.value = Some(AttributeValue::BoolList(values.into_boxed_slice()));
     }
     Ok(attribute)
 }
