@@ -1,311 +1,516 @@
 import * as T from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { tier } from './store.js'
+import { Text, configureTextBuilder } from 'troika-three-text'
+import { Tour, sitePose } from './tour.js'
+import { installSites, callouts } from './sites.js'
+import { Descent } from './descent.js'
+import { Flight } from './flight.js'
+import { layout } from './layout.js'
+import { worldPlan, place } from './world.js'
+import { earth } from './earth.js'
+import { atmosphere } from './atmosphere.js'
+import { installAssets } from './assets.js'
+import { network } from './geometry.js'
+import { focusFor, pointAt } from './fabric.js'
+import { localFonts } from './fonts.js'
 
+const { reader, fonts: subsets, localLabel } = await localFonts()
+const font = '/node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-'
+configureTextBuilder({ sdfGlyphSize: 128 })
 const V = T.Vector3
-const spread = (i, n, span) => ((i + 0.5) / n - 0.5) * span
-const gradient = [0x435e78, 0x51a4ed, 0x52edd6, 0xffcb62].map(c => new T.Color(c))
-const up = new V(0, 1, 0)
+const vector = p => new V(...p)
+const $ = id => document.getElementById(id)
+const smooth = T.MathUtils.smoothstep
 
-export function createScene(root, labelRoot, redraw) {
-  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
-  root.append(renderer.domElement)
-  const scene = new T.Scene()
-  const camera = new T.OrthographicCamera(-8, 8, 5, -5, 0.1, 100)
-  const controls = new OrbitControls(camera, renderer.domElement)
-  controls.minZoom = 0.5
-  controls.maxZoom = 8
-  controls.addEventListener('change', redraw)
-  function home() {
-    camera.position.set(4, 8, 27)
-    camera.zoom = 1
-    camera.updateProjectionMatrix()
-    controls.target.set(0, 0, 0)
-    controls.update()
-  }
-  const light = new T.DirectionalLight(0xf4faff, 2.3)
-  light.position.set(-4, 10, 6)
-  const grid = new T.GridHelper(44, 44, 0x4c718c, 0x426078)
-  grid.material.transparent = true
-  grid.material.opacity = 0.19
-  grid.position.y = -3
-  scene.add(grid, new T.HemisphereLight(0xb6dfff, 0x607792, 1.65), light)
+function label(parent, position, value, size, yaw = 0, color = 0xe3ffff) {
+  const t = new Text()
+  t.font = font + 'latin-500-normal.woff'
+  t.text = localLabel(value)
+  const styles = {}
+  for (let k = 0; k < t.text.length; k++)
+    if (!reader.U.codeToGlyph(subsets[0], t.text.codePointAt(k))) {
+      styles[k] = { font: font + 'latin-ext-500-normal.woff' }
+      styles[k + 1] = null
+    }
+  if (Object.keys(styles).length) t.styleRanges = styles
+  t.anchorX = 'center'
+  t.anchorY = 'middle'
+  t.color = color
+  t.fontSize = size
+  t.position.fromArray(position)
+  t.rotation.y = yaw
+  t.gpuAccelerateSDF = false
+  t.material = new T.MeshBasicMaterial({ depthWrite: false, toneMapped: false })
+  t.renderOrder = 6
+  parent.add(t)
+  t.sync()
+  return t
+}
 
-  const fabric = new T.Group()
-  scene.add(fabric)
-  const labels = []
-  const obj = new T.Object3D()
-  const color = new T.Color()
-
-  function instances(geometry, material, count) {
-    const mesh = new T.InstancedMesh(geometry, material, count)
-    mesh.frustumCulled = false
-    fabric.add(mesh)
-    return mesh
-  }
-  function boxBatch(boxes, geometry, material) {
-    const mesh = instances(geometry, material, boxes.length)
-    boxes.forEach(([pos, w, h, d, tint], i) => {
-      obj.position.copy(pos)
-      obj.scale.set(w, h, d)
-      obj.quaternion.identity()
-      obj.updateMatrix()
-      mesh.setMatrixAt(i, obj.matrix)
-      mesh.setColorAt(i, color.setHex(tint))
-    })
-  }
-  function label(text, pos) {
-    const el = document.createElement('div')
-    el.className = 'label'
-    el.textContent = text
-    labelRoot.append(el)
-    labels.push({ el, pos })
-  }
-
-  function hardware(d) {
-    const levels = new Map()
-    d.hardware.forEach((device, index) => {
-      const level = device.kind ? (device.tier === 2 ? 2 : 1) : 0
-      if (!levels.has(level)) levels.set(level, [])
-      levels.get(level).push(index)
-    })
-    const nodes = []
-    const shells = [],
-      faces = [],
-      ports = []
-    for (const [levelIndex, level] of [...levels.keys()].sort().entries()) {
-      const list = levels.get(level)
-      const n = list.length
-      const host = !level
-      const dense = n > 32
-      const sparse = n <= 4
-      const cols = Math.min(n, dense ? 64 : 16)
-      const rows = Math.ceil(n / cols)
-      const span = Math.min(15, cols * (sparse ? 6.4 : 2.2))
-      const w = Math.min(host ? 2.55 : 3, (span / cols) * (dense ? 0.85 : 0.76))
-      const h = dense ? 0.065 : sparse ? 0.45 : 0.25
-      const depth = dense ? 3.5 / rows : sparse ? 1.24 : 0.8
-      const y = (levelIndex - (levels.size - 1) / 2) * (levels.size === 2 ? 2.8 : 2.05)
-      const z = -y * 0.83
-      const tint = host ? 0x71ecdb : level === 1 ? 0x65dafa : 0xadaeff
-      list.forEach((index, i) => {
-        // At scale fill columns first, keeping neighboring GPU IDs in one bank.
-        const col = dense ? Math.floor(i / rows) : i % cols
-        const row = dense ? i % rows : Math.floor(i / cols)
-        const pos = new V(spread(col, cols, span), y, z + spread(row, rows, dense ? 4.4 : 1.8))
-        nodes[index] = pos
-        const offset = (x, y, z) => pos.clone().add(new V(x, y, z))
-        shells.push([pos, w, h, depth, host ? 0x496582 : level === 1 ? 0x487390 : 0x62749c])
-        if (dense) {
-          ports.push([offset(0, h / 2, 0), w * 0.62, 0.01, depth * 0.58, 0x529f9f])
-          return
-        }
-        faces.push([offset(0, 0, depth / 2), w * 0.94, h * 0.74, 0.04, 0x0b2134])
-        const count = host ? 1 : sparse ? 12 : 5
-        for (let j = 0; j < count; j++)
-          ports.push([
-            offset(spread(j, count, w * 0.83), 0, depth / 2 + 0.026),
-            (w * 0.55) / count,
-            h * 0.22,
-            0.02,
-            tint,
-          ])
-        if (host) {
-          faces.push([offset(0, h / 2, 0), 0.86 * w, 0.04, depth * 0.75, 0x132c44])
-          for (let j = 0; j < 8; j++)
-            ports.push([offset(spread(j, 8, w * 0.72), h / 2 + 0.03, 0), 0.035, 0.025, 0.55, 0x799cb3])
-        }
-        const device = d.hardware[index]
-        if (sparse) label(tier(device) + ' ' + device.id, offset(0, host ? -0.68 : 0.69, host ? 0.65 : -0.42))
-      })
-      if (!sparse) {
-        const name = ['GPUs', list.every(i => d.hardware[i].tier === 1) ? 'leaves' : 'switches', 'spines'][
-          level
-        ]
+function signage(layer, plan, d, nameOf) {
+  const moving = []
+  const near = []
+  for (const [i, p] of plan.pods.entries()) {
+    const id = String(i + 1).padStart(2, '0')
+    label(layer, place(p, 0, -0.79, 20.86), 'P O D    ' + id, 1.04, p.angle)
+    label(layer, place(p, 0, 6.32, 2.14), 'L E A F    /    ' + d.hardware[p.index].id, 0.195, p.angle)
+    const t = label(layer, place(p, 0, 8.15, 0), 'POD  ' + id, 0.96)
+    t.outlineWidth = '12%'
+    t.outlineColor = 0x021424
+    moving.push(t)
+    for (const side of [-1, 1]) {
+      const edge = plan.edges.find(e => e.pod === p && e.port && (e.source === p.index) === side > 0)
+      if (!edge) continue
+      const id = d.links[edge.index].id
+      const val = side > 0 ? 'TX   /   L' + id : 'RX   /   L' + id
+      near.push(
+        label(layer, place(p, side * 1.42, 5.946, 2.22), val, 0.21, p.angle, side > 0 ? 0xffcf78 : 0x73ffff),
+      )
+      near.push(
         label(
-          n.toLocaleString('en-US') + ' ' + name,
-          new V(0, y + (host ? -0.55 : 0.55), z + (dense ? 2.1 : 0)),
-        )
-      }
-    }
-    boxBatch(
-      shells,
-      d.n_hw > 256 ? new T.BoxGeometry() : new RoundedBoxGeometry(1, 1, 1, 1, 0.09),
-      new T.MeshStandardMaterial({ roughness: 0.6, metalness: 0.15 }),
-    )
-    boxBatch(faces, new T.BoxGeometry(), new T.MeshStandardMaterial())
-    boxBatch(ports, new T.BoxGeometry(), new T.MeshBasicMaterial())
-    return nodes
-  }
-
-  let edges, cables, arrows, marks, commands, pauses, radius
-  function build(d, groups) {
-    for (const mesh of fabric.children) {
-      mesh.dispose?.()
-      mesh.geometry.dispose()
-      mesh.material.dispose()
-    }
-    fabric.clear()
-    labelRoot.replaceChildren()
-    labels.length = 0
-    home()
-    if (!d) return
-    const nodes = hardware(d)
-    const branches = []
-    const wide = groups.length <= 16
-    radius = wide ? 0.038 : groups.length <= 128 ? 0.022 : 0.009
-    const center = set => [...set].reduce((sum, i) => sum.add(nodes[i]), new V()).divideScalar(set.size)
-    const lanes = new Map()
-    edges = groups.map((group, i) => {
-      const sources = new Set(),
-        targets = new Set()
-      for (const j of group) {
-        const link = d.links[j]
-        sources.add(d.lps[link.sender].hw)
-        targets.add(link.to)
-      }
-      let a = center(sources),
-        b = center(targets)
-      // A mixed group has no single owner or path. Keep connectivity neutral
-      // and show a freestanding peak meter identified by the group's first ID.
-      const meter = (sources.size > 1 && targets.size > 1) || a.equals(b)
-      if (meter) {
-        for (const j of group) {
-          const link = d.links[j]
-          branches.push(nodes[d.lps[link.sender].hw], nodes[link.to])
-        }
-        const cols = Math.min(groups.length, wide ? 4 : 10)
-        const rows = Math.ceil(groups.length / cols)
-        const x = spread(i % cols, cols, Math.min(14, cols * 5))
-        const y = -0.14 - spread(Math.floor(i / cols), rows, Math.min(5, rows * (wide ? 1.2 : 0.6)))
-        const half = Math.min(1.5, 6 / cols)
-        a = new V(x - half, y, 2)
-        b = new V(x + half, y, 2)
-        if (wide)
-          label((group.length === 1 ? 'L' : 'G') + d.links[group[0]].id + ' · peak', new V(x, y + 0.48, 2))
-      } else {
-        // Keep parallel links in dictionary order on one side of the
-        // centerline. The reverse direction's normal points the other way.
-        const key = a.toArray().join() + '/' + b.toArray().join()
-        const lane = lanes.get(key) || 0
-        lanes.set(key, lane + 1)
-        const offset = b
-          .clone()
-          .sub(a)
-          .cross(new V(0, 0, 1))
-          .normalize()
-        offset.multiplyScalar((wide ? 0.21 : 0.085) + lane * radius * 7)
-        a.add(offset)
-        b.add(offset)
-        // Only the shared trunk carries the group color. Gray branches
-        // identify potential members and never imply a particular winner.
-        for (const [set, near, far] of [
-          [sources, a, b],
-          [targets, b, a],
-        ]) {
-          if (set.size < 2) continue
-          near.lerp(far, 0.55)
-          for (const index of set) branches.push(nodes[index], near)
-        }
-      }
-      return { a, b, meter }
-    })
-    if (branches.length)
-      fabric.add(
-        new T.LineSegments(
-          new T.BufferGeometry().setFromPoints(branches),
-          new T.LineBasicMaterial({
-            color: 0x658499,
-            transparent: true,
-            opacity: d.n_links > 256 ? 0.15 : 0.54,
-          }),
+          layer,
+          place(p, side * 1.42, 3.139, 2.22),
+          side > 0 ? 'EGRESS    /    B' : 'BUSY    /    %',
+          0.143,
+          p.angle,
         ),
       )
-    const batch = (shape, n = groups.length) => instances(shape, new T.MeshBasicMaterial(), n)
-    cables = batch(new T.CylinderGeometry(1, 1, 1, 8, 1, true))
-    arrows = batch(new T.ConeGeometry(1, 1, 10))
-    marks = batch(new T.OctahedronGeometry())
-    commands = batch(new T.IcosahedronGeometry(1, 1), groups.length * 2)
-    pauses = batch(new T.BoxGeometry(), groups.length * 2)
-    edges.forEach(({ a, b, meter }, i) => {
-      const delta = b.clone().sub(a)
-      obj.position.lerpVectors(a, b, 0.5)
-      obj.scale.set(radius, delta.length(), radius)
-      obj.quaternion.setFromUnitVectors(up, delta.normalize())
-      obj.updateMatrix()
-      cables.setMatrixAt(i, obj.matrix)
-      obj.position.lerpVectors(a, b, 0.53)
-      obj.scale.setScalar(meter ? 0 : radius * 3)
-      obj.scale.y *= 2.6
-      obj.updateMatrix()
-      arrows.setMatrixAt(i, obj.matrix)
-    })
-  }
-
-  function update(samples, width, focus) {
-    const size = radius * 3.3
-    obj.quaternion.identity()
-    marks.count = commands.count = pauses.count = 0
-    function signal(mesh, edge, u, tint, dx = 0) {
-      obj.position.lerpVectors(edge.a, edge.b, u)
-      obj.position.x += size * dx
-      obj.position.z += size * 0.75
-      if (mesh === pauses) obj.scale.set(0.55 * size, 2 * size, 0.7 * size)
-      else obj.scale.setScalar(mesh === marks ? size * 1.34 : size)
-      obj.updateMatrix()
-      mesh.setMatrixAt(mesh.count, obj.matrix)
-      mesh.setColorAt(mesh.count++, color.setHex(tint))
-    }
-    edges.forEach((edge, i) => {
-      const r = samples?.[i]
-      const heat = r ? (3 * Number(r.busy)) / Number(width) : 0
-      const k = Math.min(2, Math.floor(heat))
-      color.copy(gradient[k]).lerp(gradient[k + 1], heat - k)
-      if (focus != null && i !== focus) color.multiplyScalar(0.25)
-      cables.setColorAt(i, color)
-      arrows.setColorAt(i, color)
-      if (!r || (focus != null && i !== focus)) return
-      if (r.marks) signal(marks, edge, 0.35, 0xc291ff)
-      if (r.xoff) signal(commands, edge, 0.73, 0xff884d)
-      if (r.xon) signal(commands, edge, 0.63, 0x9cff8c)
-      if (r.paused) {
-        signal(pauses, edge, 0.21, 0xff72b1, -0.54)
-        signal(pauses, edge, 0.21, 0xff72b1, 0.54)
-      }
-    })
-    for (const mesh of [cables, arrows, marks, commands, pauses]) {
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-      if (mesh !== cables && mesh !== arrows) mesh.instanceMatrix.needsUpdate = true
     }
   }
-
-  new ResizeObserver(() => {
-    const w = root.clientWidth,
-      h = root.clientHeight
-    const aspect = w / h
-    const height = Math.max(9.3, 16.8 / aspect)
-    Object.assign(camera, {
-      top: height / 2,
-      bottom: -height / 2,
-      left: (-height * aspect) / 2,
-      right: (height * aspect) / 2,
+  for (const [i, p] of plan.spines.entries()) {
+    label(layer, place(p, 0, 21.12, 3.13), 'S   ' + String(i + 1).padStart(2, '0'), 1.27, p.angle)
+  }
+  if (!plan.pods.length && !plan.sites && d.n_hw <= 48) {
+    const names = new Set()
+    plan.positions.forEach((point, i) => {
+      if (names.has(nameOf(i))) return
+      names.add(nameOf(i))
+      const t = label(layer, [...point], nameOf(i), 1.1)
+      if (plan.kind === 'globe') t.position.multiplyScalar(1.05)
+      t.position.y += 2.6
+      t.outlineWidth = '12%'
+      t.outlineColor = 0x021424
+      moving.push(t)
     })
+  }
+  return (camera, eye) => {
+    for (const t of moving) {
+      const distance = t.position.distanceTo(eye)
+      t.quaternion.copy(camera.quaternion)
+      t.scale.setScalar(Math.max(1, distance * (plan.pods.length ? 0.009 : 0.013)))
+      t.fillOpacity = t.outlineOpacity = plan.pods.length
+        ? smooth(distance, 17, 28) * (1 - smooth(distance, 40, 64))
+        : 1
+      t.visible = t.fillOpacity > 0
+    }
+    for (const t of near) {
+      t.fillOpacity = 1 - smooth(t.position.distanceTo(eye), 28, 50)
+      t.visible = t.fillOpacity > 0
+    }
+  }
+}
+
+function dispose(group) {
+  group.traverse(m => {
+    m.geometry?.dispose()
+    for (const mat of [m.material].flat()) mat?.dispose()
+    if (m instanceof Text || m.isInstancedMesh) m.dispose()
+  })
+  group.clear()
+}
+
+export function createScene(root, { tick, choose, nameOf }) {
+  const renderer = new T.WebGLRenderer({
+    powerPreference: 'high-performance',
+    antialias: true,
+    logarithmicDepthBuffer: true,
+  })
+  renderer.toneMapping = T.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.14
+  const canvas = renderer.domElement
+  root.append(canvas)
+  const world = new T.Scene(),
+    camera = new T.PerspectiveCamera(44, 1, 0.00001, 1e11)
+  let tour, lastStep, sites, planet, region, portItem, tags
+  function stopTour() {
+    tour?.stop()
+    $('travel').hidden = true
+    root.dataset.touring = 'false'
+  }
+  canvas.addEventListener('pointerdown', stopTour)
+  canvas.addEventListener('wheel', stopTour)
+  const flight = new Flight(camera, canvas, { pick, change: hit => choose(hit?.item) })
+  const sky = atmosphere(world, camera)
+  const layer = new T.Group()
+  world.add(layer)
+  const uniforms = { viewport: { value: new T.Vector2() }, animate: { value: 1 } }
+  let width, height, dict, groups, plan, job, graphic, signs
+  let rows,
+    span,
+    active,
+    focus,
+    hover,
+    pointer,
+    animate = true,
+    last = 0,
+    ready = false
+  const ray = new T.Raycaster(),
+    ndc = new T.Vector2()
+  function resize() {
+    width = root.clientWidth
+    height = root.clientHeight
+    camera.aspect = width / height
     camera.updateProjectionMatrix()
-    renderer.setSize(w, h, false)
-    redraw()
-  }).observe(root)
+    renderer.setPixelRatio(devicePixelRatio)
+    renderer.setSize(width, height, false)
+    uniforms.viewport.value.set(width, height)
+    tick()
+  }
+  window.addEventListener('resize', resize)
+  resize()
 
-  const projected = new V()
-  function render() {
-    renderer.render(scene, camera)
-    for (const { el, pos } of labels) {
-      projected.copy(pos).project(camera)
-      el.style.left = (projected.x + 1) * 50 + '%'
-      el.style.top = (1 - projected.y) * 50 + '%'
+  function install() {
+    dispose(layer)
+    plan = worldPlan(dict, groups, job)
+    if (plan.sites) {
+      sites = installSites(layer, dict, plan, label)
+      tags = callouts($('sites'), plan.sites, dict, choose)
+    } else installAssets(layer, plan, dict)
+    graphic = network(layer, dict, plan, uniforms)
+    signs = signage(layer, plan, dict, nameOf)
+    if (active) graphic.highlight(active)
+    ready = plan.kind !== 'globe'
+    if (!ready) {
+      const now = plan
+      earth()
+        .then(result => {
+          if (now === plan) {
+            planet = result
+            layer.add(result.group)
+            ready = true
+          } else dispose(result.group)
+        })
+        .catch(error => {
+          if (now === plan) {
+            $('error').hidden = false
+            $('error').textContent = error.message
+          }
+        })
     }
   }
-  home()
-  return { build, update, render, home }
+  function build(d, projection) {
+    stopTour()
+    $('sites').replaceChildren()
+    portItem = sites = planet = region = tour = tags = null
+    job?.stop?.()
+    ready = false
+    root.dataset.ready = 'false'
+    root.dataset.effects = 'true'
+    focus = active = hover = pointer = rows = plan = graphic = signs = null
+    $('tooltip').hidden = true
+    dict = d
+    groups = projection
+    dispose(layer)
+    if (!dict) {
+      root.dataset.layout = ''
+      return
+    }
+    job = layout(d, { onUpdate: () => install() })
+    root.dataset.layout = job.kind
+    install()
+    const scale = Math.max(1, 1.47 / camera.aspect)
+    if (plan.pods.length) {
+      const size = (scale * plan.pods[0].radius) / 45
+      flight.home(new V(40, 98, 119).multiplyScalar(size), new V(0, -10, 0))
+      const e = plan.edges.find(e => e.port && e.source === e.pod.index)
+      if (e) {
+        portItem = { type: 'link', index: e.index, row: e.row }
+        tour = new Descent(flight)
+      }
+    } else if (plan.kind === 'globe') {
+      const mean = plan.positions.reduce((v, p) => v.add(vector(p)), new V())
+      const axis = mean.lengthSq() ? mean.normalize() : new V(0, 0, 1)
+      flight.home(axis.clone().multiplyScalar(314 * scale), new V())
+      if (plan.sites.length) {
+        region = { point: axis.clone().multiplyScalar(96), direction: axis.clone(), distance: 76 * scale }
+        tour = new Tour(flight, dict, plan.positions)
+      }
+    } else flight.home(new V(85, 103, 275).multiplyScalar(scale), new V())
+  }
+  function hitFor(item) {
+    if (!plan || !item) return
+    let { type, index } = item
+    if (type === 'node') {
+      const p = vector(plan.positions[index])
+      if (plan.sites) {
+        const { eye, target } = sitePose(plan.positions[index])
+        const offset = eye.sub(target)
+        return { item, point: target, distance: offset.length(), direction: offset.normalize() }
+      }
+      const pod = plan.units?.[index]
+      const dir = pod
+        ? vector(place({ ...pod, radius: 0 }, 0.28, 0.499, 1))
+        : plan.kind === 'globe'
+          ? p.clone().normalize()
+          : undefined
+      const size = plan.spines.includes(pod) ? 25 : pod?.index === index ? 25 : pod ? 4 : 14
+      return { item, point: p, distance: size, direction: dir }
+    }
+    if (type === 'link' || type === 'row') {
+      const edge = plan.edges.find(e =>
+        type === 'link' ? e.index === index : e.row === index && (!e.neutral || e.peak),
+      )
+      if (!edge) return
+      if (item.bay && edge.bay) {
+        const pose = sitePose(plan.positions[edge.source])
+        return {
+          item,
+          point: edge.bay,
+          distance: Math.max(0.76, edge.pitch * 1.45),
+          direction: pose.eye.sub(pose.target).normalize(),
+        }
+      }
+      if (edge.port && edge.source === edge.pod.index) {
+        const p = vector(place(edge.pod, 1.42, 4.41, 2.16))
+        const dir = vector(place({ ...edge.pod, radius: 0 }, 0.227, 0.14, 1))
+        return { item, point: p, distance: 6.65, direction: dir }
+      }
+      const point = vector(pointAt(edge.points, 0.5))
+      if (plan.sites)
+        return {
+          item,
+          point,
+          direction: point.clone().normalize(),
+          distance: edge.local
+            ? 3
+            : Math.max(8, vector(edge.points[0]).distanceTo(vector(edge.points.at(-1))) * 1.42),
+        }
+      return { item, point, distance: edge.gpu ? 11 : 27 }
+    }
+    const selection = focusFor(dict, groups, item)
+    const bounds = new T.Box3()
+    for (const i of selection.nodes) bounds.expandByPoint(vector(plan.positions[i]))
+    return {
+      item,
+      point: bounds.getCenter(new V()),
+      distance: Math.max(10, bounds.getSize(new V()).length() * 1.33),
+    }
+  }
+  function pick(x, y) {
+    if (!plan) return
+    ndc.set((x / width) * 2 - 1, 1 - (y / height) * 2)
+    ray.setFromCamera(ndc, camera)
+    const r = ray.ray
+    r.origin.copy(flight.eye)
+    let nearest = Infinity,
+      hit
+    const a = new V(),
+      b = new V(),
+      point = new V()
+    const pixel = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height
+    const test = (pos, size, type, index, row) => {
+      const distance = pos.distanceTo(r.origin)
+      if (distance > nearest || r.distanceToPoint(pos) > size + pixel * distance * 5) return
+      if (plan.kind === 'globe' && r.origin.dot(pos) < 9960) return
+      nearest = distance
+      hit = { type, index, row }
+    }
+    if (plan.sites) {
+      for (const site of plan.sites) {
+        if (r.origin.distanceTo(site.point) > 6) continue
+        for (const e of site.ports)
+          if (e.bay && !e.neutral) test(e.bay, Math.min(0.163, e.pitch * 0.48), 'link', e.index, e.row)
+      }
+      if (hit) return hitFor({ ...hit, bay: true })
+    }
+    for (const edge of plan.edges)
+      if (edge.port && edge.source === edge.pod.index)
+        test(a.fromArray(place(edge.pod, 1.42, 4.6, 2.18)), 1.18, 'link', edge.index, edge.row)
+    if (hit && nearest < 40) return hitFor(hit)
+    if (plan.sites) {
+      for (const site of plan.sites) test(site.point, 0.8, 'node', site.index)
+    } else
+      for (let i = 0; i < plan.positions.length; i++)
+        test(
+          a.fromArray(plan.positions[i]),
+          plan.units?.[i]?.index === i ? 3 : plan.pods.length ? 0.52 : 1.52,
+          'node',
+          i,
+        )
+    if (hit) return hitFor(hit)
+    for (const edge of plan.edges) {
+      const { points } = edge
+      a.fromArray(points[0])
+      if (edge.gpu && a.distanceTo(r.origin) > 65) continue
+      for (let i = 1; i < points.length; i++) {
+        b.fromArray(points[i])
+        const dist = r.distanceSqToSegment(a, b, null, point)
+        const range = point.distanceTo(r.origin)
+        if (range < nearest && dist < (pixel * range * 4) ** 2) {
+          if (plan.kind !== 'globe' || r.origin.dot(point) >= 9960) {
+            nearest = range
+            hit = edge.peak
+              ? { type: 'row', index: edge.row }
+              : { type: 'link', index: edge.index, row: edge.row }
+          }
+        }
+        a.copy(b)
+      }
+    }
+    return hitFor(hit)
+  }
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse' && !e.buttons) pointer = [e.clientX, e.clientY]
+    else pointer = null
+  })
+  canvas.addEventListener('pointerleave', () => {
+    pointer = hover = null
+    $('tooltip').hidden = true
+  })
+  function tooltip() {
+    if (pointer) {
+      hover = pick(...pointer)?.item
+      $('tooltip').style.left = Math.min(width - 260, pointer[0] + 17) + 'px'
+      $('tooltip').style.top = Math.min(height - 66, pointer[1] + 15) + 'px'
+      pointer = null
+    }
+    $('tooltip').hidden = !hover
+    if (!hover) return
+    const { type, index, row } = hover
+    let title =
+      type === 'node'
+        ? nameOf(index)
+        : type === 'row'
+          ? 'Peak · ' + groups[row].length + ' links'
+          : 'Link ' + dict.links[index].id
+    if (row != null && rows) {
+      if (type === 'link' && groups[row].length > 1) title += ' · Group peak'
+      title +=
+        '  /  ' + Math.round((100 * Number(rows[row].busy)) / Number(span)) + '%  ·  ' + rows[row].wait + ' B'
+    }
+    if ($('tooltip').textContent !== title) $('tooltip').textContent = title
+  }
+  function render(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
+    last = now
+    if (tour?.running) {
+      tour.update(dt)
+      if (tour instanceof Descent) {
+        const step = tour.time < 9 ? 0 : tour.time < 15 ? 1 : tour.time < 26 ? 2 : tour.time < 31 ? 1 : 0
+        if (step !== lastStep) {
+          lastStep = step
+          const item = port()
+          choose(
+            step === 2
+              ? item
+              : step === 1
+                ? { type: 'node', index: dict.lps[dict.links[item.index].sender].hw }
+                : null,
+          )
+        }
+      }
+      if (tour instanceof Tour && tour.step !== lastStep) {
+        lastStep = tour.step
+        const link = tour.link
+        const item = link == null ? { type: 'node', index: tour.current } : { type: 'link', index: link }
+        choose(item)
+        $('tourStatus').textContent = (link == null ? 'Site ' : 'Hop ') + tour.step + ' / ' + tour.count
+        root.dataset.visiting = String(tour.current)
+      }
+      if (!tour.running) stopTour()
+    }
+    flight.update(dt)
+    camera.updateMatrixWorld()
+    layer.position.copy(flight.eye).negate()
+    const globe = plan?.kind === 'globe'
+    sky(flight.eye, globe)
+    planet?.update(flight.eye, camera)
+    sites?.(flight.eye, rows, span)
+    tags?.(flight.eye, camera, focus)
+    signs?.(camera, flight.eye)
+    graphic?.update(rows, span, active, dt, animate)
+    tooltip()
+    const dir = camera.getWorldDirection(new V())
+    if (globe) {
+      const axis = flight.eye.clone().normalize()
+      const east = new V(axis.z, 0, -axis.x).normalize()
+      const north = axis.cross(east)
+      const up = new V(0, 1, 0).applyQuaternion(camera.quaternion)
+      dir.set(up.dot(east), 0, -up.dot(north))
+    }
+    const heading = Math.round((Math.atan2(dir.x, -dir.z) * 180) / Math.PI + 360) % 360
+    const angle = String(heading).padStart(3, '0') + '°'
+    if ($('heading').textContent !== angle) $('heading').textContent = angle
+    $('needle').style.transform = 'rotate(' + -heading + 'deg)'
+    if ($('pilot').textContent !== flight.mode) $('pilot').textContent = flight.mode
+    window.onVizGpuBegin?.(renderer.getContext())
+    renderer.render(world, camera)
+    window.onVizGpuEnd?.()
+    if (ready && root.dataset.ready !== 'true') root.dataset.ready = 'true'
+    tick()
+    return ready
+  }
+  function go(item, duration) {
+    stopTour()
+    if (tour instanceof Tour && (item?.type === 'route' || item?.type === 'reverse')) {
+      playTour(dict.routes[item.index][item.type === 'route' ? 'forward' : 'reverse'])
+      return
+    }
+    const hit = hitFor(item)
+    if (hit) flight.flyTo(hit.point, hit.distance, duration, hit.direction)
+  }
+  function port() {
+    return portItem
+  }
+  function playTour(links) {
+    if (!tour) return
+    choose(null)
+    lastStep = null
+    if (links) tour.follow(links)
+    else tour.start()
+    $('travel').hidden = false
+    $('tourStatus').textContent = 'Port approach'
+    $('tourPause').textContent = 'Pause tour'
+    $('skip').hidden = tour instanceof Descent
+    root.dataset.touring = 'true'
+    root.dataset.duration = tour.duration
+  }
+  return {
+    build,
+    render,
+    flight,
+    go,
+    port,
+    playTour,
+    stopTour,
+    get tour() {
+      return tour
+    },
+    home() {
+      stopTour()
+      flight.reset()
+    },
+    region() {
+      if (region) {
+        stopTour()
+        flight.flyTo(region.point, region.distance, 1.85, region.direction)
+      }
+    },
+    get sites() {
+      return plan?.sites
+    },
+    animate(flag) {
+      animate = flag
+      uniforms.animate.value = Number(flag)
+    },
+
+    update(samples, width, item) {
+      rows = samples
+      span = width
+      if (focus !== item) {
+        focus = item
+        active = focusFor(dict, groups, item)
+        graphic?.highlight(active)
+      }
+    },
+  }
 }

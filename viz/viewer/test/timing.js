@@ -71,12 +71,48 @@ export function correlate(sent, samples, frames, offset) {
 }
 
 function stats(samples) {
+  if (!samples.length) return null
   samples.sort((a, b) => a - b)
   const nearest = p => samples[Math.ceil(p * samples.length) - 1]
   return { p5: nearest(0.05), p50: nearest(0.5), p95: nearest(0.95), p99: nearest(0.99), max: samples.at(-1) }
 }
 
-export function summarize(records) {
+// The measured Mac's physical panel. A scaled desktop may request more pixels.
+export const panel = { width: 1728, height: 1117 }
+
+export function budget({
+  viewport,
+  workload,
+  decoded,
+  shown,
+  fps,
+  frameMs,
+  latencyMs,
+  renderMs,
+  decodeMs,
+  gpu,
+}) {
+  const { width, height, dpr, canvas, buffer, fullscreen, flow, effects } = viewport
+  const missed = []
+  if (!fullscreen || !flow || !effects) missed.push('fullscreen with flow and effects')
+  if (
+    [width, height].some((n, i) => n * dpr !== canvas[i] || buffer[i] !== canvas[i]) ||
+    buffer[0] < 2 * panel.width ||
+    buffer[1] < 2 * panel.height
+  )
+    missed.push('native resolution')
+  if (decoded !== workload.rounds) missed.push('all rounds decoded')
+  // Also count fresh frames across the full 1 kHz feed, so a short burst cannot pass.
+  if (fps < 60 || shown < (60 * workload.rounds) / 1000) missed.push('60 fresh FPS')
+  if (frameMs.p5 > 16.7) missed.push('16.7 ms frame p5')
+  if (latencyMs.p95 > 50) missed.push('50 ms latency p95')
+  if (decodeMs.p95 > 10) missed.push('10 ms decode')
+  if (renderMs.p95 > 40) missed.push('40 ms render')
+  if (!gpu.fresh) missed.push('GPU timing')
+  return missed
+}
+
+export function summarize(records, { frames = [], renderer, bits } = {}) {
   const end = records.at(-1)
   assert(end.type === 'end' && end.present != null, 'Missing END presentation feedback')
   const all = records.filter(r => r.type === 'round')
@@ -85,6 +121,10 @@ export function summarize(records) {
   const shown = draws.filter(r => r.present != null)
   assert(shown.length >= 2, 'Missing round presentation feedback')
   const intervals = shown.slice(1).map((r, i) => (r.display - shown[i].display) / 1000)
+  const timed = frames.map(f => f.ms).filter(Number.isFinite)
+  const fresh = shown.map(r => frames[r.gpuFrame]?.ms).filter(Number.isFinite)
+  const disjoint = frames.filter(f => f.disjoint).length
+  const invalid = frames.filter(f => f.invalid).length
   const bounded = field => ({
     lower: stats(shown.map(r => r[field][0])),
     upper: stats(shown.map(r => r[field][1])),
@@ -97,6 +137,17 @@ export function summarize(records) {
     unconfirmedDraws: draws.length - shown.length,
     fps: (1_000_000 * intervals.length) / (shown.at(-1).display - shown[0].display),
     frameMs: stats(intervals),
+    gpu: {
+      renderer,
+      bits,
+      total: frames.length,
+      disjoint,
+      invalid,
+      pending: frames.length - disjoint - invalid - timed.length,
+      ms: stats(timed),
+      fresh: fresh.length,
+      freshMs: stats(fresh),
+    },
     transportMs: bounded('transport'),
     publishToPresentMs: bounded('publishToPresent'),
     decodeMs: stats(shown.map(r => r.decoded - r.rx)),

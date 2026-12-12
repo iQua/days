@@ -7,10 +7,8 @@ import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
 import { serve } from '../server.js'
 import { generate } from './generate.js'
-import { clockBounds, correlate, presentations, summarize } from './timing.js'
-
-const workload = { gpus: 2048, rounds: 6000, provisional: true }
-const viewport = { width: 1280, height: 800 }
+import { installGpu } from './gpu.js'
+import { budget, clockBounds, correlate, panel, presentations, summarize } from './timing.js'
 
 async function send(socket, records) {
   // Independently key the writer log from the actual bytes, outside the timed loop.
@@ -60,20 +58,68 @@ function instrument() {
     const sample = samples[seq]
     if (sample.draw != null) return
     sample.draw = draw
-    sample.foreground = document.visibilityState === 'visible' && document.hasFocus()
+    window.tagGpu(sample)
+    sample.foreground =
+      document.visibilityState === 'visible' &&
+      document.hasFocus() &&
+      !!document.fullscreenElement &&
+      document.getElementById('diagram').dataset.effects === 'true' &&
+      document.getElementById('flow').getAttribute('aria-pressed') === 'true'
+    if (!sample.foreground)
+      sample.inactive = [document.visibilityState, document.hasFocus(), !!document.fullscreenElement]
     performance.mark('dviz-' + [seq, run_id, attempt, type, round].join(':'))
   }
 }
 
-async function measure(headless, directory) {
+async function enterFullscreen(page, client, headless) {
+  if (!headless) {
+    // Chrome automation can grant a fullscreen element without expanding the OS window.
+    const { windowId } = await client.send('Browser.getWindowForTarget')
+    await client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } })
+    await page.waitForFunction(() => innerWidth === screen.width)
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+    await wait(1400)
+  }
+  await page.bringToFront()
+  await page.keyboard.press('f')
+  await page.waitForFunction(() => document.fullscreenElement && document.hasFocus())
+  await wait(1000) // Let macOS complete the space transition before tracing.
+  await page.bringToFront()
+  await page.waitForFunction(
+    () => document.fullscreenElement && document.hasFocus() && document.visibilityState === 'visible',
+  )
+}
+
+function dimensions() {
+  const canvas = document.querySelector('#diagram canvas')
+  const gl = canvas.getContext('webgl2')
+  return {
+    width: innerWidth,
+    height: innerHeight,
+    dpr: devicePixelRatio,
+    screen: [screen.width, screen.height],
+    fullscreen: !!document.fullscreenElement,
+    layout: document.getElementById('diagram').dataset.layout,
+    flow: document.getElementById('flow').getAttribute('aria-pressed') === 'true',
+    effects: document.getElementById('diagram').dataset.effects === 'true',
+    canvas: [canvas.width, canvas.height],
+    buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+  }
+}
+
+async function measure(headless, topology, directory) {
   const mode = headless ? 'headless' : 'foreground'
+  const workload = { topology, slice: topology === 'clos', rounds: 6000, provisional: true }
   const records = generate(workload)
   const browser = await chromium.launch({ channel: 'chrome', headless })
   const server = await serve()
   const sockets = new WebSocketServer({ server })
   try {
-    const page = await browser.newPage({ viewport })
+    const page = await browser.newPage(
+      headless ? { viewport: panel, screen: panel, deviceScaleFactor: 2 } : { viewport: null },
+    )
     await page.addInitScript(instrument)
+    await page.addInitScript(installGpu)
     const client = await page.context().newCDPSession(page)
     const events = []
     client.on('Tracing.dataCollected', ({ value }) => {
@@ -89,7 +135,7 @@ async function measure(headless, directory) {
     const connected = once(sockets, 'connection', { signal: AbortSignal.timeout(15000) })
     await page.goto('http://' + host + '/?source=ws://' + host)
     const [socket] = await connected
-    await page.bringToFront()
+    await enterFullscreen(page, client, headless)
     const before = await calibrate(page)
     await client.send('Tracing.start', {
       categories: 'blink.user_timing,devtools.timeline,disabled-by-default-display.framedisplayed',
@@ -104,20 +150,52 @@ async function measure(headless, directory) {
 
     const probes = { before, after: await calibrate(page) }
     const clock = clockBounds(probes)
+    await page.waitForFunction(() => document.getElementById('diagram').dataset.ready === 'true')
+    const viewport = await page.evaluate(dimensions)
+    const gpu = await page.evaluate(() => window.collectGpu())
     const received = await page.evaluate(() => window.samples)
     const samples = correlate(sent, received, presentations(events), clock.offset)
-    assert(!samples.some(r => r.foreground === false), 'Viewer lost focus during measurement')
+    const lost = samples.filter(r => r.foreground === false)
+    if (lost.length)
+      console.error(
+        mode,
+        topology,
+        viewport,
+        lost.length,
+        'inactive draws',
+        lost[0].inactive,
+        lost[0].seq,
+        lost.at(-1).seq,
+      )
+    assert(!lost.length, 'Viewer lost focus, fullscreen, effects or animation')
     const hz = (1000 * (workload.rounds - 1)) / (sent.at(-2).pub - sent[1].pub)
-    const summary = { mode, chrome: browser.version(), viewport, workload, hz, clock, ...summarize(samples) }
+    const summary = {
+      mode,
+      chrome: browser.version(),
+      viewport,
+      workload,
+      hz,
+      clock,
+      ...summarize(samples, gpu),
+    }
+    summary.missed = budget(summary)
+    if (!headless && summary.missed.length) process.exitCode = 1
     if (directory) {
-      await writeFile(join(directory, mode + '.json'), JSON.stringify({ summary, probes, sent, samples }))
+      await writeFile(
+        join(directory, topology + '-' + mode + '.json'),
+        JSON.stringify({ summary, probes, sent, samples, gpu }),
+      )
     }
     console.log(JSON.stringify(summary))
   } finally {
     await browser.close()
+    if (!headless) await wait(2100) // Let the fullscreen space close before launching a fresh browser.
     sockets.close()
     server.close()
   }
 }
 
-for (const headless of [true, false]) await measure(headless, process.argv[2])
+const workloads = process.env.WORKLOAD ? [process.env.WORKLOAD] : ['clos', 'globe2000']
+for (const headless of process.env.FOREGROUND_ONLY ? [false] : [true, false]) {
+  for (const topology of workloads) await measure(headless, topology, process.argv[2])
+}

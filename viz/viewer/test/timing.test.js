@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clockBounds, correlate, presentations, summarize } from './timing.js'
+import { installGpu } from './gpu.js'
+import { budget, clockBounds, correlate, presentations, summarize } from './timing.js'
 
 test('join marks by renderer frame ID, require display feedback and keep the newest tag per present', () => {
   const events = []
@@ -39,7 +40,18 @@ test('measure fresh round intervals and matched latencies, with END confirmed se
     { type: 'round', rx: 30, decoded: 32, draw: 35, present: 35, display: 35000 },
     { type: 'end', rx: 50, decoded: 55, draw: 56, present: 175 },
   ].map(r => ({ attempt: 1, transport: [0, 2], publishToPresent: [2, 4], ...r }))
-  const result = summarize(data)
+  data.forEach((s, i) => {
+    if (s.draw != null) s.gpuFrame = i
+  })
+  const frames = [95, 50, 6, 3, 4, 100, 2, 1, 98].map(ms => ({ ms }))
+  frames.push({ disjoint: true }, { invalid: true }, {})
+  const result = summarize(data, { frames })
+  assert.equal(result.gpu.ms.p95, 100)
+  assert.equal(result.gpu.disjoint, 1)
+  assert.equal(result.gpu.invalid, 1)
+  assert.equal(result.gpu.pending, 1)
+  assert.equal(result.gpu.fresh, 3)
+  assert.equal(result.gpu.freshMs.p95, 3)
   assert.equal(result.shown, 3)
   assert.equal(result.coalesced, 1)
   assert.equal(result.unconfirmedDraws, 1)
@@ -100,4 +112,117 @@ test('publisher, receipt and displayed identity must agree, including END and fu
   assert.throws(() => correlate(sent.slice(1), samples, frames, [9, 11]))
   frames.get(0).tag = '0:' + run + ':0:round:0'
   assert.throws(() => correlate(sent, samples, frames, [9, 11]))
+})
+
+test('native benchmark requires fresh updates over the feed and full-size flow rendering', () => {
+  const viewport = {
+    fullscreen: true,
+    flow: true,
+    effects: true,
+    width: 1728,
+    height: 1117,
+    dpr: 2,
+    buffer: [3456, 2234],
+    canvas: [3456, 2234],
+  }
+  const summary = {
+    viewport,
+    workload: { rounds: 6000 },
+    fps: 60,
+    shown: 360,
+    decoded: 6000,
+    gpu: { fresh: 360 },
+    frameMs: { p5: 16.7 },
+    latencyMs: { p95: 50 },
+    decodeMs: { p95: 10 },
+    renderMs: { p95: 40 },
+  }
+  assert.deepEqual(budget(summary), [])
+  for (const change of [
+    { shown: 359 },
+    { fps: 59 },
+    { decoded: 5999 },
+    { gpu: { fresh: 0 } },
+    { frameMs: { p5: 16.701 } },
+    { latencyMs: { p95: 50.001 } },
+    { decodeMs: { p95: 11 } },
+    { renderMs: { p95: 41 } },
+  ])
+    assert.equal(budget({ ...summary, ...change }).length, 1)
+  for (const change of [
+    { fullscreen: false },
+    { flow: false },
+    { effects: false },
+    { dpr: 1 },
+    { canvas: [1728, 1117] },
+    { buffer: [3000, 2234] },
+  ])
+    assert.ok(budget({ ...summary, viewport: { ...viewport, ...change } }).length)
+})
+
+test('GPU timers never read unfinished queries, discard disjoint samples and stop at END', () => {
+  const target = { samples: [] }
+  const ext = { TIME_ELAPSED_EXT: 1, GPU_DISJOINT_EXT: 2, QUERY_COUNTER_BITS_EXT: 3 }
+  let disjoint = false
+  let ready = false
+  let deleted = 0
+  let elapsed = 2_500_000
+  const gl = {
+    getExtension: name => (name === 'EXT_disjoint_timer_query_webgl2' ? ext : null),
+    getParameter: param => param === ext.GPU_DISJOINT_EXT && disjoint,
+    getQuery: () => 64,
+    createQuery: () => ({}),
+    beginQuery: type => assert.equal(type, ext.TIME_ELAPSED_EXT),
+    endQuery: type => assert.equal(type, ext.TIME_ELAPSED_EXT),
+    deleteQuery: () => deleted++,
+    QUERY_RESULT_AVAILABLE: 4,
+    QUERY_RESULT: 5,
+    getQueryParameter(_, param) {
+      if (param === this.QUERY_RESULT_AVAILABLE) return ready
+      assert.equal(param, this.QUERY_RESULT)
+      assert.ok(ready && !disjoint)
+      return elapsed
+    },
+  }
+  installGpu(target)
+  function frame() {
+    target.onVizGpuBegin(gl)
+    target.onVizGpuEnd()
+  }
+  frame() // No feed yet.
+  target.samples.push({})
+  frame()
+  const sample = { type: 'round' }
+  target.tagGpu(sample)
+  assert.equal(sample.gpuFrame, 0)
+  assert.deepEqual(target.collectGpu().frames, [{}])
+  ready = true
+  frame()
+  ready = false
+  frame()
+  disjoint = true
+  frame()
+  disjoint = false
+  ready = true
+  elapsed = null
+  frame()
+  elapsed = 2_500_000
+  target.tagGpu({ type: 'end' })
+  frame()
+  assert.deepEqual(target.collectGpu().frames, [
+    { ms: 2.5 },
+    { disjoint: true },
+    { disjoint: true },
+    { invalid: true },
+    { ms: 2.5 },
+  ])
+  assert.equal(deleted, 5)
+})
+
+test('unavailable GPU timer leaves an empty log', () => {
+  const target = { samples: [{}] }
+  installGpu(target)
+  target.onVizGpuBegin({ getExtension: () => null, getParameter: () => 'renderer' })
+  target.onVizGpuEnd()
+  assert.deepEqual(target.collectGpu(), { frames: [], renderer: 'renderer', bits: 0 })
 })

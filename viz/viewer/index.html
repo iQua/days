@@ -1,120 +1,284 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Days · Round explorer</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css">
-  <script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
-</head>
-<body>
-  <header>
-    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 6 16 0 30 6 16 12Z M2 11 16 17 30 11V16L16 22 2 16Z M2 21 16 27 30 21V26L16 32 2 26Z"/></svg>
-    <strong>Days</strong>
-    <h1>Round explorer</h1>
-    <select id="example" aria-label="Example recording">
-      <option value="pulse">ECN &amp; PFC pulse</option>
-      <option value="single">Single packet</option>
-      <option value="recovery">Missing history</option>
-      <option value="retry">Capacity retry</option>
-      <option value="sentinel">Last tick</option>
-      <option value="custom" hidden>External source</option>
-    </select>
-    <input type="file" id="file" hidden>
-    <button id="open"><svg viewBox="0 0 24 24"><path d="M3 19V5h7l3 3h7v3M3 19l3-8h16l-3 8Z"/></svg>File</button>
-    <button id="connect"><svg viewBox="0 0 24 24"><path d="M9 15l6-6M11 7l3-3a5 5 0 0 1 7 7l-3 3M13 17l-3 3a5 5 0 0 1-7-7l3-3"/></svg>URL</button>
-    <span id="mode"></span><span id="status"></span>
-  </header>
-
-  <dialog id="source">
-    <form>
-      <h2>Open a recording or live feed</h2>
-      <label for="address">HTTP or WebSocket URL</label>
-      <input type="url" required id="address" placeholder="ws://127.0.0.1:8080" pattern="(https?|wss?)://.+" autofocus>
-      <label><input type="checkbox" id="provisional" checked> Show tentative rounds on live feeds</label>
-      <p>A retry clears the entire attempt. File and HTTP replays show only committed rounds.</p>
-      <div class="line"><button id="cancel" type="button">Cancel</button><button class="primary">Open source</button></div>
-    </form>
-  </dialog>
-  <div id="error" role="alert" hidden></div>
-  <div id="notice" role="status" hidden></div>
-  <section id="boundary">
-    <div class="position">
-      <h2>Round <span id="round">—</span></h2>
-      <div><span id="headLabel">Latest round</span> <b id="head">—</b></div>
-    </div>
-    <div class="interval">
-      <div class="line clock"><span>F · Frontier <b id="f">—</b> ns</span><span>H · Exclusive <b id="h">—</b> ns</span></div>
-      <div class="ruler"><span id="break"></span><div id="band"></div><div id="clipped" hidden>Cut at E</div></div>
-      <div class="line time"><span>Width <b id="width">—</b> ns</span><span>Lookahead <b id="lookahead">—</b></span></div>
-    </div>
-    <div id="counts">
-      <div><b id="events">—</b> <span id="eventUnit">events</span></div>
-      <div><b id="messages">—</b> <span id="messageUnit">messages</span></div>
-      <div class="ecn"><b id="marks">—</b> ECN marks</div>
-      <div class="pfc"><b id="commands">—</b> XOFF / XON</div>
-    </div>
-  </section>
-
-  <main>
-    <section id="viewport" aria-label="Three-dimensional network fabric">
-      <div id="diagram"></div>
-      <div id="labels"></div>
-      <div class="topline">
-        <div><h2 id="shape"></h2><div id="metadata"></div></div>
-        <select id="detail" aria-label="Level of detail">
-          <option value="links">Directions</option>
-          <option value="groups">Tier groups</option>
-          <option value="wire" hidden>Wire groups</option>
-        </select>
-        <button id="home" title="Reset camera" aria-label="Reset camera"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Days / Network flight</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/",
+          "troika-three-text": "./node_modules/troika-three-text/dist/troika-three-text.esm.js",
+          "troika-worker-utils": "./node_modules/troika-worker-utils/dist/troika-worker-utils.esm.js",
+          "troika-three-utils": "./node_modules/troika-three-utils/dist/troika-three-utils.esm.js",
+          "webgl-sdf-generator": "./node_modules/webgl-sdf-generator/dist/webgl-sdf-generator.mjs",
+          "bidi-js": "./node_modules/bidi-js/dist/bidi.mjs"
+        }
+      }
+    </script>
+    <script src="node_modules/topojson-client/dist/topojson-client.min.js"></script>
+  </head>
+  <body>
+    <main id="diagram" aria-label="Interactive three-dimensional network"></main>
+    <div id="hud">
+      <svg id="sites" aria-label="Geographic sites"></svg>
+      <div class="edge top"></div>
+      <div class="edge bottom"></div>
+      <header>
+        <button id="menu" title="Sources and playback (Tab)" aria-expanded="false">
+          <svg viewBox="0 0 36 32" aria-hidden="true">
+            <path d="M3 3h16c16 0 16 26 0 26H3l4-7h12c7 0 7-12 0-12H0Z" />
+            <path d="M9 13h10l-3 6H6Z" />
+          </svg>
+          <b>DAYS</b><span>⌄</span>
+        </button>
+        <span class="live"><i></i><span id="mode"></span></span><span id="status"></span>
+        <div id="sourceName"></div>
+      </header>
+      <div class="compass">
+        <div class="rose">
+          <svg viewBox="0 0 48 48">
+            <circle cx="24" cy="24" r="22" stroke-dasharray="1 3.32" fill="none" stroke="currentColor" />
+            <g id="needle">
+              <path d="M24 6 31 36 24 30 17 36Z" fill="#a6fbff" />
+              <path d="M24 6 31 36 24 30Z" fill="#23c8d7" />
+            </g>
+          </svg>
+        </div>
+        <span id="heading"></span>
       </div>
+      <div id="clock">
+        <div class="now">Round <b id="round">—</b></div>
+        <div class="safe"><span>Safe window</span> [<b id="f">—</b>, <b id="h">—</b>) ns</div>
+        <div class="safe"><span>Lookahead</span> <b id="lookahead">—</b></div>
+        <div id="break"></div>
+        <span id="clipped" hidden>Cut at E</span>
+      </div>
+      <div id="error" role="alert" hidden></div>
+      <div id="notice" role="status" hidden></div>
       <div id="empty"></div>
-      <div class="legend">
-        <span id="metric">Busy</span> 0% <i></i> 100%
-        <span class="keys"><span class="mark">◆</span> ECN <span class="off">●</span> XOFF <span class="on">●</span> XON <span class="pause">Ⅱ</span> Paused</span>
+      <div id="tooltip" role="tooltip" hidden></div>
+      <section id="readout">
+        <div class="eyebrow">
+          <span class="cross">⌖</span> <span id="pilot">Orbit</span> <span class="sep">/</span>
+          <span id="context">Fabric</span>
+        </div>
+        <div id="focus" hidden>
+          <span id="selection"></span><button id="clear" title="Clear selection (Esc)">×</button>
+        </div>
+        <div id="shape"></div>
+        <div id="telemetry" hidden></div>
+      </section>
+      <nav>
+        <button id="pilotToggle"><kbd>V</kbd> Switch mode</button>
+        <button id="home"><kbd>R</kbd> Recenter</button>
+        <button id="fullscreen"><kbd>F</kbd> Full screen</button>
+        <button id="guide"><kbd>?</kbd> Controls</button>
+      </nav>
+      <div class="travelButtons">
+        <button id="tour" hidden><kbd>T</kbd> Guided tour</button>
+        <button id="dive" hidden>
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="7" />
+            <path d="M12 1v7m0 8v7M1 12h7m8 0h7" />
+          </svg>
+          <span id="diveLabel">Dive to port</span> <kbd>1</kbd>
+        </button>
       </div>
-    </section>
-
-    <aside>
-      <div class="line"><h2 id="title">Directed links</h2><div class="line">
-        <button id="less" aria-label="Previous rows" hidden>‹</button><span id="rowCount"></span>
-        <button id="more" aria-label="Next rows" hidden>›</button>
-      </div></div>
-      <p id="description"></p>
-      <div class="scroll">
-        <table>
-          <thead><tr><th id="owner">Link</th><th>Busy</th><th>Wait · B</th><th class="ecn">ECN</th><th class="pfc">XOFF</th><th class="xon">XON</th><th title="Received pause mask by priority">Mask</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <p id="noRows"></p>
+      <div id="travel" hidden>
+        <span id="tourStatus"></span><button id="tourPause">Pause tour</button><button id="skip">Next</button
+        ><button id="stopTour" title="Exit tour">×</button>
       </div>
-      <div id="inspect"></div>
-    </aside>
-  </main>
-
-  <section id="endpoint" hidden>
-    <div><h2 id="resultTitle">Final state</h2><span id="total"></span></div>
-    <div>Image <small id="imageBytes"></small><code id="image"></code></div>
-    <div>Summary <small id="resultBytes"></small><code id="result"></code></div>
-    <div>Display digest<code id="digest"></code></div>
-    <div>Endpoint E<b id="cut"></b></div>
-  </section>
-
-  <footer>
-    <div class="controls">
-      <button id="prev" aria-label="Previous round"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 9 12l10 7Z"/></svg></button>
-      <button id="play" class="primary" aria-label="Play"><svg viewBox="0 0 24 24"><path id="icon" d="M6 4 19 12 6 20Z"/></svg></button>
-      <button id="next" aria-label="Next round"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7L5 19Z"/></svg></button>
-      <select id="speed" aria-label="Playback speed"><option value="0.25">¼×</option><option value="1" selected>1×</option><option value="4">4×</option><option value="16">16×</option></select>
-      <button id="follow" hidden>Follow</button>
+      <section id="legend">
+        <button id="flow" aria-pressed="true" title="Animate utilisation">
+          <svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9-12 6 6-6 6" /></svg>Utilisation
+        </button>
+        <div class="scale">0% <i></i> 100%</div>
+        <div class="keys">
+          <span class="ecn">◆ ECN</span><span class="pfc">◆ XOFF</span><span class="xon">◆ XON</span
+          ><span class="paused">Ⅱ Pause</span><span class="wait">▮ Wait</span>
+        </div>
+      </section>
+      <aside id="tools" hidden>
+        <div class="line">
+          <h2>Source</h2>
+          <button id="closeTools" aria-label="Close controls">×</button>
+        </div>
+        <div class="line">
+          <select id="example" aria-label="Source">
+            <option value="live">2,048-GPU Clos · Live</option>
+            <option value="abilene">Abilene · Live</option>
+            <option value="globe">512 sites · Live</option>
+            <option value="globe2000">2,000 routers · Live</option>
+            <option value="geo">Pacific WAN · Globe</option>
+            <option value="pulse">ECN &amp; PFC pulse</option>
+            <option value="single">Single packet</option>
+            <option value="recovery">Missing history</option>
+            <option value="retry">Capacity retry</option>
+            <option value="sentinel">Last tick</option>
+            <option value="custom" hidden>External source</option>
+          </select>
+          <input type="file" id="file" hidden />
+          <button id="open" aria-label="Open file">File</button>
+          <button id="connect" aria-label="Connect to URL">URL</button>
+        </div>
+        <div id="metadata"></div>
+        <form id="search" class="line" hidden>
+          <input
+            type="search"
+            id="query"
+            placeholder="Find a site by name"
+            list="siteList"
+            required
+            autocomplete="off"
+          />
+          <datalist id="siteList"></datalist><button>Fly to site</button>
+        </form>
+        <div class="find line">
+          <select id="node" aria-label="Focus on hardware">
+            <option value="">Find hardware</option>
+          </select>
+          <select id="route" aria-label="Focus on path">
+            <option value="">Trace route</option>
+          </select>
+        </div>
+        <div class="line">
+          <h2><span id="headLabel"></span> <b id="head"></b></h2>
+          <span id="extent"></span>
+        </div>
+        <div id="dock">
+          <div class="track">
+            <svg id="hist" viewBox="0 0 1000 28" preserveAspectRatio="none" aria-label="Events per round">
+              <path />
+              <path />
+              <path />
+              <path />
+            </svg>
+            <input type="range" min="0" max="0" value="0" step="1" id="seek" aria-label="Display cursor" />
+          </div>
+          <div class="line controls">
+            <button id="prev" aria-label="Previous round">◀</button>
+            <button id="play" aria-label="Play">
+              <svg viewBox="0 0 24 24"><path id="icon" /></svg>
+            </button>
+            <button id="next" aria-label="Next round">▶</button>
+            <select id="speed" aria-label="Playback speed">
+              <option value="0.25">¼×</option>
+              <option value="1" selected>1×</option>
+              <option value="4">4×</option>
+              <option value="16">16×</option>
+            </select>
+            <button id="follow" hidden>Follow</button>
+          </div>
+          <div id="band">Width <b id="width"></b> ns</div>
+          <div>
+            <b id="events"></b> <span id="eventUnit"></span> · <b id="messages"></b>
+            <span id="messageUnit"></span>
+          </div>
+          <div><b id="marks"></b> ECN · <b id="commands"></b> XOFF / XON</div>
+        </div>
+        <details id="endpoint" hidden>
+          <summary>End state</summary>
+          <h2 id="resultTitle"></h2>
+          <div id="total"></div>
+          <div>Image <small id="imageBytes"></small> <code id="image"></code></div>
+          <div>Summary <small id="resultBytes"></small> <code id="result"></code></div>
+          <div>Display digest <code id="digest"></code></div>
+          <div>Endpoint E <b id="cut"></b></div>
+        </details>
+        <button id="tableToggle" aria-expanded="false" aria-controls="panel">Link measurements</button>
+        <aside class="glass" id="panel" hidden>
+          <div class="line head">
+            <select id="detail" aria-label="Level of detail">
+              <option value="links">Directions</option>
+              <option value="groups">Tier groups</option>
+              <option value="wire" hidden>Wire groups</option>
+            </select>
+            <button id="closeTable" aria-label="Close measures">×</button>
+          </div>
+          <div class="line">
+            <h2 id="title">Directed links</h2>
+            <div class="line">
+              <button id="less" aria-label="Previous rows" hidden>‹</button><span id="rowCount"></span>
+              <button id="more" aria-label="Next rows" hidden>›</button>
+            </div>
+          </div>
+          <p id="description"></p>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th id="owner">Link</th>
+                  <th>Busy</th>
+                  <th>Wait · B</th>
+                  <th class="ecn">ECN</th>
+                  <th class="pfc">XOFF</th>
+                  <th class="xon">XON</th>
+                  <th title="Received pause mask by priority">Mask</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+            <p id="noRows"></p>
+          </div>
+          <div id="inspect"></div>
+        </aside>
+      </aside>
     </div>
-    <div class="track">
-      <div class="line"><b>Events per round</b><span id="extent"></span></div>
-      <div class="scrub"><canvas id="hist"></canvas><input type="range" min="0" max="0" value="0" step="1" id="seek" aria-label="Display cursor"></div>
-    </div>
-  </footer>
-  <script type="module" src="main.js"></script>
-</body>
+    <dialog id="help">
+      <form method="dialog">
+        <div class="line">
+          <h2>Flight controls</h2>
+          <button>×</button>
+        </div>
+        <dl>
+          <dt>V</dt>
+          <dd>Switch between orbit and free flight</dd>
+          <dt>Drag</dt>
+          <dd>Orbit or look around · right drag to pan</dd>
+          <dt>Scroll / pinch</dt>
+          <dd>Zoom toward the pointer</dd>
+          <dt>WASD / arrows</dt>
+          <dd>Fly · Q and E change altitude · Shift boosts</dd>
+          <dt>Click / tap</dt>
+          <dd>Fly to hardware or a link · Esc deselects</dd>
+          <dt>T / Space / N</dt>
+          <dd>Tour · pause or resume · skip site</dd>
+          <dt>1 / 2 / 3</dt>
+          <dd>Port or site · pod or region · follow route</dd>
+          <dt>R / F / H</dt>
+          <dd>Recenter · full screen · hide HUD</dd>
+          <dt>Space / Tab</dt>
+          <dd>Pause or play · sources, routes and replay</dd>
+        </dl>
+        <p>
+          Light flows with utilisation. Each gold bar shows bytes waiting at an egress. Gray paths show
+          connectivity. A group strip shows peak utilisation across its members.
+        </p>
+      </form>
+    </dialog>
+    <dialog id="source">
+      <form>
+        <h2>Open a recording or live feed</h2>
+        <label for="address">HTTP or WebSocket URL</label>
+        <input
+          type="url"
+          required
+          id="address"
+          placeholder="ws://127.0.0.1:8080"
+          pattern="(https?|wss?)://.+"
+          autofocus
+        />
+        <label><input type="checkbox" id="provisional" checked /> Show tentative rounds on live feeds</label>
+        <p>A retry clears the entire attempt. File and HTTP replays show only committed rounds.</p>
+        <div class="line">
+          <button id="cancel" type="button">Cancel</button><button class="primary">Open source</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="main.js"></script>
+  </body>
 </html>

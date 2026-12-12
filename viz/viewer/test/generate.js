@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
+import { geographic } from './geo-network.js'
 
 function fnv(bytes, h = 0xcbf29ce484222325n) {
   for (const byte of bytes) h = BigInt.asUintN(64, (h ^ BigInt(byte)) * 0x100000001b3n)
@@ -46,6 +47,27 @@ function fabric(gpus) {
   }
   const rows = grouped ? bundles : links.map((_, i) => [i])
   return { gpus, leaves, hardware: gpus + leaves + spines, links, rows, grouped, id: gpus }
+}
+
+function closSlice() {
+  const net = fabric(2048)
+  net.id = 'clos-slice'
+  net.slice = true
+  net.lookahead = 2000
+  // Preserve all Link IDs. Pull each leaf's uplink and return direction
+  // to spine (leaf % 8) out of their two original eight-member groups.
+  for (let leaf = 0; leaf < net.leaves; leaf++) {
+    for (const i of [4 * leaf + 2, 4 * leaf + 3]) {
+      net.rows.push(net.rows[i].splice(leaf % 8, 1))
+    }
+  }
+  net.rows.sort((a, b) => a[0] - b[0])
+  // Leaf 0 and leaf 8 share a detailed path through spine 0.
+  const path = [0, 2048, 2064, 2056, 1024]
+  const hops = nodes =>
+    nodes.slice(1).map((to, i) => net.links.findIndex(link => link.from === nodes[i] && link.to === to))
+  net.route = { forward: hops(path), reverse: hops(path.toReversed()) }
+  return net
 }
 
 function untiered(id, hardware, edges, gpus = 0) {
@@ -217,12 +239,13 @@ export function encodePlacement({ system, nodes }) {
   return Buffer.concat([Buffer.of(1, system), ...entries])
 }
 
-function network(topology, gpus) {
+function network(topology, gpus, slice) {
+  if (slice && topology !== 'clos') throw RangeError('The port slice requires the Clos topology')
   switch (topology) {
     case undefined:
       return fabric(gpus)
     case 'clos':
-      return fabric(2048)
+      return slice ? closSlice() : fabric(2048)
     case 'torus':
       return torus()
     case 'dragonfly':
@@ -231,6 +254,10 @@ function network(topology, gpus) {
       return overlay()
     case 'wan':
       return wan()
+    case 'abilene':
+    case 'globe':
+    case 'globe2000':
+      return geographic(topology)
     default:
       throw RangeError('Unknown topology ' + topology)
   }
@@ -255,7 +282,7 @@ function dictionary(record, net, end) {
 
   let p = 116
   for (let i = 0; i < hardware; i++, p += 24) {
-    put(b, p, i)
+    put(b, p, net.ids?.[i] ?? i)
     if (i >= gpus) {
       b[p + 8] = 1
       if (leaves) b[p + 9] = i < gpus + leaves ? 1 : 2
@@ -273,8 +300,8 @@ function dictionary(record, net, end) {
     put(b, p, i)
     b.writeUInt32LE(i, p + 8)
     b.writeUInt32LE(link.to, p + 12)
-    put(b, p + 16, 8_000_000_000)
-    put(b, p + 24, (link.delay ?? 1) * net.lookahead - 64)
+    put(b, p + 16, link.rate ?? 8_000_000_000)
+    put(b, p + 24, link.propagation ?? (link.delay ?? 1) * net.lookahead - 64)
     if (link.from >= gpus) {
       put(b, p + 32, 100_000)
       b[p + 40] = 2
@@ -315,9 +342,39 @@ function seed({ rows, grouped, links, lookahead }, end) {
   return fnv(b)
 }
 
+// A 6.4 s cycle at 50 Hz. Stagger each region and its member directions.
+const cycle = Array.from({ length: 320 }, (_, phase) => (1 - Math.cos((Math.PI * phase) / 160)) / 2)
+function portSample(net, i, r) {
+  const members = net.rows[i]
+  let peak = 0,
+    marks = 0,
+    xoff = 0,
+    xon = 0,
+    paused = 0
+  for (let j = 0; j < members.length; j++) {
+    const { from, to, delay = 1 } = net.links[members[j]]
+    const phase = (r + 47 * i + (j % 32)) % 320
+    peak = Math.max(peak, cycle[phase])
+    if (from >= net.gpus && phase >= 130 && phase < 146) marks++
+    if (to >= net.gpus) {
+      if (phase === 156) xoff++
+      if (phase === 188) xon++
+      // Received pause state follows the controlled direction's link delay.
+      const received = (phase + 320 - delay) % 320
+      if (received >= 156 && received < 188) paused |= 8
+    }
+  }
+  const load = net.slice ? 0.72 + 0.26 * peak : 0.12 + 0.86 * peak
+  const busy = Math.round(net.lookahead * load)
+  const wait = 2000 + Math.round(58000 * peak)
+  return { busy, wait, marks, xoff, xon, paused, payloads: members.length }
+}
+
 // Stagger traffic bursts across directions. Switches mark on egress and send
 // commands on controlled ingress. Apply each command only after its link delay.
 function sample(net, i, r) {
+  const row = net.rows[i]
+  if (net.portSamples || (net.slice && row.length === 1)) return portSample(net, i, r)
   let busy = 0,
     wait = 0,
     marks = 0,
@@ -325,7 +382,6 @@ function sample(net, i, r) {
     xon = 0,
     paused = 0
   let payloads = 0
-  const row = net.rows[i]
   for (let j = 0; j < row.length; j++) {
     const { from, to, delay = 1 } = net.links[row[j]]
     const phase = (r + 13 * i + (j % 8)) % 128
@@ -398,8 +454,14 @@ function snapshot(record, next, prefix, lookahead) {
   return b
 }
 
-export function generate({
+export function generate(options) {
+  return Array.from(recordStream(options))
+}
+
+// A live client only needs one record at a time, even on long feeds.
+export function* recordStream({
   topology,
+  slice = false,
   gpus = 8,
   rounds = 20,
   provisional = false,
@@ -409,13 +471,18 @@ export function generate({
   if (!Number.isInteger(gpus) || gpus < 1 || gpus > 2048) throw RangeError('Expected 1–2048 GPUs')
   if (!Number.isInteger(rounds) || rounds < (retry || gap ? 1 : 0) || rounds > 20_000)
     throw RangeError('Expected up to 20,000 rounds and at least one for retry or loss')
-  const net = network(topology, gpus)
+  const net = network(topology, gpus, slice)
   net.lookahead ??= 100 // 64 B at 8 Gb/s plus 36 ns propagation
   const end = rounds * net.lookahead
   const first = Math.floor(rounds / 3)
   const next = Math.ceil((2 * rounds) / 3)
   const run = randomBytes(8)
-  const records = []
+  let seq = 0
+  // Only emitted records consume sequence numbers, including GAP and SNAPSHOT.
+  function emit(b) {
+    put(b, 24, seq++)
+    return b
+  }
   for (let attempt = 0; attempt <= Number(retry); attempt++) {
     const failed = retry && attempt === 0
     function record(tag, size) {
@@ -427,10 +494,9 @@ export function generate({
       b.writeUInt32LE(size, 8)
       b.writeUInt32LE(attempt, 12)
       b.set(run, 16)
-      put(b, 24, records.length)
       return b
     }
-    records.push(dictionary(record, net, end))
+    yield emit(dictionary(record, net, end))
     const prefix = {
       digest: seed(net, end),
       events: 0,
@@ -440,20 +506,20 @@ export function generate({
     for (let r = 0; r < (failed ? 1 : rounds); r++) {
       // Advance the digest and totals even when shedding this observation.
       const b = round(record, net, r, prefix)
-      if (failed || !gap || r < first || r >= next) records.push(b)
+      if (failed || !gap || r < first || r >= next) yield emit(b)
       else if (r + 1 === next) {
         const hole = record(3, 52)
         put(hole, 32, first)
         put(hole, 40, next)
         hole.writeUInt32LE(1, 48)
-        records.push(hole)
-        records.push(snapshot(record, next, prefix, net.lookahead))
+        yield emit(hole)
+        yield emit(snapshot(record, next, prefix, net.lookahead))
       }
     }
     if (failed) {
       const invalidate = record(6, 36)
       invalidate.writeUInt32LE(1, 32)
-      records.push(invalidate)
+      yield emit(invalidate)
     } else {
       const result = record(5, 96)
       put(result, 32, rounds)
@@ -461,10 +527,9 @@ export function generate({
       put(result, 56, prefix.messages)
       put(result, 72, prefix.digest)
       fingerprint(result, 80, `mock-state-${net.id}-${end}`)
-      records.push(result)
+      yield emit(result)
     }
   }
-  return records
 }
 
 if (import.meta.main) {
@@ -472,6 +537,7 @@ if (import.meta.main) {
     allowPositionals: true,
     options: {
       topology: { type: 'string' },
+      slice: { type: 'boolean' },
       gpus: { type: 'string', default: '8' },
       rounds: { type: 'string', default: '20' },
       provisional: { type: 'boolean' },

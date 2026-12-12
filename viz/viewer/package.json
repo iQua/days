@@ -7,7 +7,8 @@
     "test": "node --test test/*.test.js",
     "check": "node test/check.js",
     "generate": "node test/generate.js",
-    "bench": "node test/bench.js"
+    "bench": "node test/bench.js",
+    "record": "node test/record.js"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "5.3.1",

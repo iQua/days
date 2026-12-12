@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
 import { serve } from '../server.js'
-import { generate } from './generate.js'
+import { generate, encodePlacement } from './generate.js'
 
 const out = resolve(process.argv[2] || 'screenshots')
 await mkdir(out, { recursive: true })
@@ -15,7 +15,20 @@ const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-gpu'
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5 })
   const errors = []
-  page.on('pageerror', e => errors.push(e.message))
+  const external = []
+  await page.route(/^https?:\/\//, route => {
+    const url = new URL(route.request().url())
+    if (url.host === base) return route.continue()
+    external.push(url.href)
+    return route.abort()
+  })
+  page.on('pageerror', e => {
+    console.error(e)
+    errors.push(e.message)
+  })
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(msg.text())
+  })
   page.setDefaultTimeout(5000)
   const el = id => page.locator('#' + id)
   const shot = name => page.screenshot({ path: resolve(out, name + '.png'), fullPage: true })
@@ -26,9 +39,40 @@ try {
     )
   }
   const value = async id => (await el(id).textContent()).replaceAll(',', '')
-  await page.goto('http://' + base)
+  await page.goto('http://' + base + '/?demo=single')
   assert.deepEqual(errors, [])
-  for (const [name, capture] of Object.entries({ single: 1, pulse: 3, recovery: 4, retry: 0, sentinel: 0 })) {
+  const canvas = page.locator('#diagram canvas')
+  await canvas.waitFor()
+  assert.deepEqual(await canvas.boundingBox(), { x: 0, y: 0, width: 1440, height: 900 })
+  await page.keyboard.press('f')
+  await page.waitForFunction(() => !!document.fullscreenElement)
+  await page.keyboard.press('h')
+  assert.equal(await el('play').isVisible(), false)
+  assert.equal(await canvas.isVisible(), true)
+  await page.keyboard.press('h')
+  await page.keyboard.press('f')
+  await page.waitForFunction(() => !document.fullscreenElement)
+  await page.keyboard.press('?')
+  await el('help').waitFor()
+  await page.keyboard.press('Escape')
+  await el('help').waitFor({ state: 'hidden' })
+  await page.keyboard.press('v')
+  await wait('pilot', 'Fly')
+  await page.keyboard.down('w')
+  await page.waitForTimeout(150)
+  await page.keyboard.up('w')
+  await page.keyboard.press('v')
+  await wait('pilot', 'Orbit')
+  await el('menu').click()
+  await el('tableToggle').click()
+  for (const [name, capture] of Object.entries({
+    single: 1,
+    pulse: 3,
+    recovery: 4,
+    retry: 0,
+    sentinel: 0,
+    geo: 1,
+  })) {
     const records = JSON.parse(await readFile(new URL('../../golden/' + name + '.json', import.meta.url)))
     const end = records.at(-1)
     const dict = records.findLast(r => r.type === 'dict')
@@ -82,6 +126,25 @@ try {
     console.log(name, 'verified in Chrome', browser.version())
   }
 
+  // Co-located peers, non-Latin labels and an extremely large coordinate
+  // range must all survive projection without a remote font request.
+  const original = await readFile(new URL('../../golden/geo.bin', import.meta.url))
+  const nodes = ['東京', 'Vela', '東京', 'Vela', 'Motu', 'Luna'].map((name, i) => ({
+    name,
+    x: (i % 2 ? 1 : -1) * Number.MAX_VALUE,
+    y: i === 4 ? Number.MAX_VALUE : 0,
+    z: 0,
+  }))
+  const block = encodePlacement({ system: 2, nodes })
+  const xyz = Buffer.concat([original.subarray(0, 1208), block, original.subarray(1342)])
+  xyz.writeUInt32LE(1208 + block.length, 8)
+  await el('file').setInputFiles({ name: 'xyz.bin', mimeType: 'application/octet-stream', buffer: xyz })
+  await page.locator('#diagram[data-layout="xyz"][data-ready="true"]').waitFor()
+  await el('node').selectOption('0')
+  await wait('selection', '東京')
+  await page.keyboard.press('r')
+  await shot('xyz')
+  assert.deepEqual(external, [])
   await el('example').selectOption('pulse')
   await el('endpoint').waitFor()
   await el('detail').selectOption('groups')
@@ -126,6 +189,8 @@ try {
     const connection = new Promise(resolve => ws.once('connection', resolve))
     await page.goto('http://' + base + '/?source=ws://' + base + (provisional ? '' : '&provisional=0'))
     const client = await connection
+    await el('menu').click()
+    await el('tableToggle').click()
     client.send(Buffer.concat([dict, round]))
     await wait('round', provisional ? '0' : '—')
     await page.getByText(provisional ? 'Tentative' : 'Awaiting commitment', { exact: true }).waitFor()
@@ -141,6 +206,7 @@ try {
     }
     client.send(invalidate)
     await page.getByText(/Attempt 0 invalidated/).waitFor()
+    assert.equal(await el('diagram').getAttribute('data-ready'), 'false')
     await wait('round', '—')
     assert.equal(await page.locator('#rows tr').count(), 0)
     await wait('head', '—')
@@ -150,6 +216,13 @@ try {
     client.send(Buffer.concat(rest.slice(0, 4)))
     if (provisional) {
       await wait('round', 3)
+      await page.keyboard.press('v')
+      await wait('pilot', 'Fly')
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForTimeout(100)
+      assert.equal(await value('round'), '3')
+      assert.equal(await value('mode'), 'Live')
+      await page.keyboard.press('v')
       await wait('status', 'Tentative')
       assert.match(await value('metadata'), /Attempt 1/)
       await el('prev').click()
@@ -182,6 +255,8 @@ try {
   playback.close()
 
   const disconnected = new Promise(resolve => ws.once('connection', resolve))
+  await el('menu').click()
+  await el('tableToggle').click()
   await el('connect').click()
   await el('address').fill('ws://' + base)
   assert.ok(await el('provisional').isChecked())
@@ -204,6 +279,48 @@ try {
   assert.equal(await el('endpoint').isVisible(), false)
   assert.deepEqual(errors, [])
   console.log('Playback, live publication, invalidation and failure checks passed')
+
+  // The same steering surfaces work on placed, co-located hardware.
+  await page.goto('http://' + base + '/?source=/examples/abilene.bin')
+  await page.locator('#diagram[data-layout="globe"][data-ready="true"]').waitFor()
+  await page.locator('#sites text').filter({ hasText: 'Seattle' }).waitFor()
+  await page.keyboard.press('t')
+  const diagram = el('diagram')
+  await wait('tourStatus', 'Site 1 / 11')
+  await page.keyboard.press('Space')
+  await wait('tourPause', 'Resume tour')
+  await page.keyboard.press('n')
+  await wait('tourStatus', 'Site 2 / 11')
+  await page.mouse.move(500, 440)
+  await page.mouse.wheel(0, 200)
+  assert.equal(await diagram.getAttribute('data-touring'), 'false')
+  await page.keyboard.press('3')
+  await wait('tourStatus', 'Hop 1 / 7')
+  await page.keyboard.press('n')
+  await wait('tourStatus', 'Hop 2 / 7')
+  assert.match(await value('selection'), /Seattle.*Denver/)
+  await page.keyboard.press('Escape')
+  await el('menu').click()
+  await el('query').fill('Kansas City')
+  await el('query').press('Enter')
+  await wait('selection', 'Kansas City')
+  await page.waitForTimeout(1900)
+  await shot('searched-site')
+  assert.ok((await page.url()).includes('#camera='))
+  const mark = await page.evaluate(() => location.hash)
+  await page.reload()
+  await page.locator('#diagram[data-ready="true"]').waitFor()
+  await page.waitForTimeout(650)
+  assert.equal(await page.evaluate(() => location.hash), mark)
+  await page.keyboard.press('r')
+  await page.waitForTimeout(1700)
+  assert.notEqual(await page.evaluate(() => location.hash), mark)
+  await page.goto('http://' + base + '/?source=/examples/globe.bin')
+  await page.locator('#diagram[data-layout="globe"][data-ready="true"]').waitFor()
+  assert.equal(await page.locator('#siteList option').count(), 512)
+  assert.deepEqual(external, [])
+  assert.deepEqual(errors, [])
+  console.log('Globe tour, takeover, route hops, search, reload and 512-site fixture passed')
 } finally {
   await browser.close()
   for (const client of ws.clients) client.terminate()

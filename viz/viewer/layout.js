@@ -11,7 +11,7 @@ export function project(lat, lon, map = false) {
 
 // Endpoints are scene positions from project(). The map uses the same
 // spherical route as the globe, split into separate strips at ±180°.
-export function arc(a, b, map = false) {
+export function arc(a, b, map = false, { port = false, maxSteps = Infinity } = {}) {
   const unit = p => (map ? project(p[1] * 1.8, p[0] * 1.8) : p).map(v => v / 100)
   const u = unit(a),
     v = unit(b)
@@ -25,26 +25,30 @@ export function arc(a, b, map = false) {
     tangent = u.map((x, i) => Number(i === axis) - x * u[axis])
     norm = Math.hypot(...tangent)
   }
-  const steps = Math.max(12, Math.ceil(angle * 90))
+  const steps = Math.min(maxSteps, Math.max(12, Math.ceil(angle * 90)))
+  const radius = port ? 100.6 : 100
+  const height = port ? 22 * angle : 2 + 22 * Math.sin(angle / 2)
   const strips = []
-  let path = [a]
+  let path = [port ? u.map(x => x * radius) : a]
   for (let i = 1; i <= steps; i++) {
     const t = i / steps
-    const lift = (2 + 22 * Math.sin(angle / 2)) * Math.sin(Math.PI * t)
+    const lift = height * Math.sin(Math.PI * t)
     const c = Math.cos(t * angle),
       s = Math.sin(t * angle) / norm
     const p = u.map((x, j) => x * c + tangent[j] * s)
     const prev = path.at(-1)
     const point =
       i === steps
-        ? b
+        ? port
+          ? v.map(x => x * radius)
+          : b
         : map
           ? [
               (Math.atan2(p[0], p[2]) * 100) / Math.PI,
               (Math.atan2(p[1], Math.hypot(p[0], p[2])) * 100) / Math.PI,
               lift,
             ]
-          : p.map(v => v * (100 + lift))
+          : p.map(v => v * (radius + lift))
     if (map && Math.abs(prev[0] - point[0]) > 100) {
       const edge = Math.sign(prev[0]) * 100
       const span = point[0] + 2 * edge - prev[0]

@@ -14,9 +14,13 @@ function text(el, value) {
 
 let session, store, playing, nextAt, queued, failed
 let dict, groups, local, grouped, focus, lastFrame
-let scene, rowStart
+let scene, rowStart, dirty
 const pageSize = 64
 function redraw() {
+  dirty = true
+  tick()
+}
+function tick() {
   if (!queued) requestAnimationFrame(draw)
   queued = true
 }
@@ -24,8 +28,18 @@ function redraw() {
 function layout(d) {
   const detail = $('detail')
   if (d !== dict) {
-    detail.value = d?.mode ? 'wire' : d?.n_links > 128 ? 'groups' : 'links'
+    detail.value = d?.mode ? 'wire' : d?.n_links > 1200 ? 'groups' : 'links'
     dict = d
+    $('node').length = $('route').length = 1
+    d?.hardware.forEach((h, i) =>
+      $('node').add(new Option(nameOf(i) + ' · ' + (h.kind ? 'Switch ' : 'Host ') + h.id, i)),
+    )
+    for (const [i, r] of (d?.routes || []).entries()) {
+      if (r.forward.length) $('route').add(new Option('Flow ' + r.flow + ' →', 'route:' + i))
+      if (r.reverse.length) $('route').add(new Option('Flow ' + r.flow + ' ←', 'reverse:' + i))
+    }
+    $('route').hidden = $('route').length === 1
+    document.querySelector('.find').hidden = !d?.n_hw
   }
   local = detail.value === 'groups'
   grouped = local || !!d?.mode
@@ -33,10 +47,17 @@ function layout(d) {
   detail.disabled = !!d?.mode || !d?.n_links
   const counts = new Map()
   for (const device of d?.hardware || []) {
-    const name = tier(device)
+    const name = unit(device)
     counts.set(name, (counts.get(name) || 0) + 1)
   }
-  const plurals = { Leaf: 'Leaves', Switch: 'Switches', Spine: 'Spines', GPU: 'GPUs' }
+  const plurals = {
+    Host: 'Hosts',
+    Router: 'Routers',
+    Leaf: 'Leaves',
+    Switch: 'Switches',
+    Spine: 'Spines',
+    GPU: 'GPUs',
+  }
   $('shape').textContent = [...counts]
     .map(([name, n]) => fmt(n) + ' ' + (n === 1 ? name : plurals[name]))
     .join(' · ')
@@ -45,17 +66,25 @@ function layout(d) {
     : ''
   $('title').textContent = grouped ? 'Group peaks' : 'Directed links'
   $('owner').textContent = grouped ? 'Group' : 'Link'
-  $('metric').textContent = grouped ? 'Peak busy' : 'Busy'
   $('description').textContent = grouped
     ? 'Busy time and wait use separate maxima. Counts sum across members. Masks combine paused priorities.'
     : 'ECN marks belong to the outgoing queue. XOFF and XON count commands on the controlled link. Mask shows paused priorities at the sender.'
   selectPage(0)
   scene.build(d, groups)
+  const sites = scene.sites
+  $('search').hidden = !sites?.length
+  $('siteList').replaceChildren()
+  for (const s of sites || []) $('siteList').append(new Option(nameOf(s.index), nameOf(s.index)))
+  $('dive').hidden = !scene.port() && !sites?.length
+  $('diveLabel').textContent = sites ? 'Dive to site' : 'Dive to port'
+  $('tour').hidden = !scene.tour
+  $('sourceName').textContent = d ? backends[d.backend] + '  /  Attempt ' + d.attempt : ''
 }
 
 function selectPage(start) {
   rowStart = start
   focus = null
+  $('node').value = $('route').value = ''
   const n = groups.length
   const end = Math.min(n, start + pageSize)
   $('less').hidden = $('more').hidden = n <= pageSize
@@ -68,9 +97,13 @@ function selectPage(start) {
   redraw()
 }
 
+function unit(hw) {
+  if (dict.placement) return hw.kind ? 'Router' : 'Host'
+  return tier(hw)
+}
 function nameOf(index) {
   const hw = dict.hardware[index]
-  return tier(hw) + ' ' + hw.id
+  return dict.placement?.nodes[index].name ?? unit(hw) + ' ' + hw.id
 }
 
 function buildRows() {
@@ -92,8 +125,7 @@ function buildRows() {
     tr.tabIndex = 0
     tr.title = info.textContent + ' · Select to isolate'
     tr.onclick = () => {
-      focus = focus === i ? null : i
-      redraw()
+      choose({ type: 'row', index: i }, true)
     }
     tr.onkeydown = event => {
       if (event.key === 'Enter') tr.click()
@@ -102,6 +134,7 @@ function buildRows() {
 }
 
 function showRows(rows, width) {
+  if ($('tools').hidden || $('panel').hidden) return
   const body = $('rows')
   if (!rows?.length) {
     body.replaceChildren()
@@ -111,11 +144,12 @@ function showRows(rows, width) {
   }
   $('noRows').textContent = ''
   if (!body.rows.length) buildRows()
+  const selected = focus?.type === 'row' ? focus.index : focus?.row
   for (let index = 0; index < body.rows.length; index++) {
     const i = index + rowStart
     const row = rows[i]
     const tr = body.rows[index]
-    tr.classList.toggle('selected', i === focus)
+    tr.classList.toggle('selected', i === selected)
     const cells = tr.cells
     const percent = Math.round((100 * Number(row.busy)) / Number(width))
     const load =
@@ -133,11 +167,11 @@ function showRows(rows, width) {
     })
   }
   let note = grouped ? 'Gray branches show possible connections. ' : ''
-  if (focus == null) note += 'Select a row to isolate it. Drag the fabric to orbit or scroll to zoom.'
+  if (selected == null) note += 'Select a row to isolate it. Drag the fabric to orbit or scroll to zoom.'
   else {
-    const r = rows[focus]
+    const r = rows[selected]
     const priorities = Array.from({ length: 8 }, (_, p) => p).filter(p => r.paused & (1 << p))
-    const members = groups[focus]
+    const members = groups[selected]
     const ids = members
       .slice(0, 8)
       .map(i => dict.links[i].id)
@@ -150,38 +184,31 @@ function showRows(rows, width) {
   text($('inspect'), note)
 }
 
-function history() {
+function histogram() {
+  if ($('tools').hidden) return
   const { length, cursor } = store
-  const canvas = $('hist')
-  const w = Math.round(canvas.clientWidth * devicePixelRatio)
-  const h = Math.round(canvas.clientHeight * devicePixelRatio)
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w
-    canvas.height = h
-  }
-  const ctx = canvas.getContext('2d')
-  ctx.clearRect(0, 0, w, h)
-  if (!length) return
-  let max = 1
-  const count = Math.min(w, length)
+  const count = Math.min(240, length)
   const bins = new Float64Array(count)
+  let max = 1
   for (let i = 0; i < length; i++) {
-    const r = store.at(i)
     const bin = Math.floor((i * count) / length)
+    const r = store.at(i)
     if (r.type === 'gap') bins[bin] = -1
     else if (bins[bin] >= 0) {
       bins[bin] = Math.max(bins[bin], Number(r.events))
       max = Math.max(max, bins[bin])
     }
   }
-  const step = w / count
+  const paths = ['', '', '', '']
+  const step = 1000 / count
+  const pos = Math.floor((cursor * count) / length)
   for (let i = 0; i < count; i++) {
-    const gap = bins[i] < 0
-    ctx.fillStyle = gap ? '#ffc486' : i <= (cursor * count) / length ? '#13877c' : '#94b1c2'
-    ctx.fillRect(i * step, h, Math.max(1, step * 0.92), gap ? -h : -Math.max(2, (bins[i] / max) * h))
+    const h = bins[i] < 0 ? 28 : Math.max(2, Math.round((bins[i] * 27) / max))
+    paths[bins[i] < 0 ? 2 : i <= pos ? 0 : 1] +=
+      'M' + Math.round(i * step) + ' 28v-' + h + 'h' + Math.max(1, Math.floor(step - 1)) + 'v' + h + 'Z'
   }
-  ctx.fillStyle = '#ac4108'
-  ctx.fillRect(((cursor + 0.5) * w) / length - devicePixelRatio, 0, 2 * devicePixelRatio, h)
+  if (length) paths[3] = 'M' + Math.round((pos + 0.5) * step) + ' 0v28h2V0Z'
+  Array.from($('hist').children).forEach((el, i) => el.setAttribute('d', paths[i]))
 }
 
 function status() {
@@ -236,6 +263,11 @@ function status() {
 
 function draw(now) {
   queued = false
+  if (!dirty && !playing) {
+    scene.render(now)
+    return
+  }
+  dirty = false
   if (playing && now >= nextAt) {
     store.seek(store.cursor + 1)
     if (store.current?.type === 'gap' || store.cursor === store.length - 1) playing = false
@@ -268,6 +300,44 @@ function draw(now) {
   text($('empty'), r ? '' : message)
   showRows(samples, width)
   if (dict) scene.update(samples, width, focus)
+  $('focus').hidden = !focus
+  const idx = focus?.type === 'row' ? focus.index : focus?.row
+  const detail = samples?.[idx]
+  const site = focus?.type === 'node' && scene.sites?.find(s => s.index === focus.index)
+  const egress = site && site.ports.filter(e => !e.neutral)
+  $('telemetry').hidden = !detail && !egress?.length
+  if (egress?.length && samples) {
+    const total = egress.reduce((sum, e) => sum + samples[e.row].wait, 0n)
+    text($('telemetry'), egress.length + ' measured egresses  ·  ' + fmt(total) + ' B queued')
+  } else if (!detail) $('telemetry').hidden = true
+  const where =
+    idx != null
+      ? groups[idx].length === 1
+        ? 'Directed link'
+        : 'Group peak'
+      : dict?.placement?.system === 1
+        ? $('example').value === 'abilene'
+          ? 'Abilene'
+          : 'Geographic network'
+        : scene.port()
+          ? 'Clos fabric'
+          : 'Network'
+  text($('context'), where)
+  if (detail)
+    text(
+      $('telemetry'),
+      Math.round((100 * Number(detail.busy)) / Number(width)) +
+        '% busy  ·  ' +
+        fmt(detail.wait) +
+        ' B waiting  ·  ' +
+        detail.marks +
+        ' ECN  ·  ' +
+        detail.xoff +
+        ' / ' +
+        detail.xon +
+        ' PFC',
+    )
+
   const { length, cursor } = store
   const running = playing || followingFeed()
   $('play').disabled = length < 2 && !running
@@ -285,8 +355,12 @@ function draw(now) {
     $('extent'),
     length ? 'Rounds ' + fmt(first.round ?? first.first) + ' – ' + fmt(last.round ?? last.next - 1n) : '',
   )
-  history()
-  scene.render()
+  histogram()
+  const rendered = scene.render(now)
+  if (!rendered && dict) {
+    dirty = true
+    return
+  }
   const tag = store.end || r
   if (tag && tag !== lastFrame) window.onVizFrame?.(tag, performance.now())
   lastFrame = tag
@@ -295,6 +369,7 @@ function draw(now) {
 function load(source, provisional, initial = 0) {
   session?.close()
   $('endpoint').hidden = true
+  $('endpoint').open = false
   playing = failed = false
   $('error').hidden = true
   $('error').textContent = ''
@@ -352,10 +427,22 @@ $('detail').onchange = () => {
   redraw()
 }
 $('home').onclick = () => {
+  choose(null)
   scene.home()
   redraw()
 }
-$('example').onchange = () => load('/golden/' + $('example').value + '.bin')
+function example(name, initial = 0) {
+  $('example').value = name
+  if (name === 'live') load('ws://' + location.host + '/live', true)
+  else if (['abilene', 'globe', 'globe2000'].includes(name))
+    load('ws://' + location.host + '/live/' + name, true)
+  else load('/golden/' + name + '.bin', false, initial)
+}
+$('example').onchange = () => {
+  const name = $('example').value
+  history.replaceState(null, '', '?demo=' + name)
+  example(name)
+}
 $('open').onclick = () => $('file').click()
 $('file').onchange = () => {
   const file = $('file').files[0]
@@ -374,22 +461,192 @@ $('source').querySelector('form').onsubmit = event => {
   $('example').selectedOptions[0].textContent = new URL($('address').value).host
   load($('address').value, $('provisional').checked)
 }
+function choose(item, fly = false) {
+  focus = item || null
+  const type = item?.type,
+    i = item?.index
+  $('node').value = type === 'node' ? i : ''
+  $('route').value = ['route', 'reverse'].includes(type) ? type + ':' + i : ''
+  if (item) {
+    if (type === 'link' && item.row == null) item.row = groups.findIndex(g => g.includes(i))
+    const label =
+      type === 'node'
+        ? nameOf(i)
+        : type === 'row'
+          ? (grouped ? 'Peak G' : 'Link L') + dict.links[groups[i][0]].id
+          : type === 'link'
+            ? 'Link ' +
+              dict.links[i].id +
+              '   /   ' +
+              nameOf(dict.lps[dict.links[i].sender].hw) +
+              ' → ' +
+              nameOf(dict.links[i].to)
+            : $('route').selectedOptions[0].textContent
+    $('selection').textContent = label
+    if (fly) scene.go(item)
+  }
+  redraw()
+}
+$('clear').onclick = () => choose(null)
+$('node').onchange = e =>
+  choose(e.target.value === '' ? null : { type: 'node', index: Number(e.target.value) }, true)
+$('route').onchange = e => {
+  const [type, index] = e.target.value.split(':')
+  choose(type ? { type, index: Number(index) } : null, true)
+}
+$('tableToggle').onclick = () => {
+  $('panel').hidden = !$('panel').hidden
+  $('tableToggle').ariaExpanded = String(!$('panel').hidden)
+  redraw()
+}
+$('closeTable').onclick = () => $('tableToggle').click()
+$('menu').onclick = () => {
+  $('tools').hidden = !$('tools').hidden
+  $('menu').ariaExpanded = String(!$('tools').hidden)
+  redraw()
+}
+$('closeTools').onclick = () => $('menu').click()
+$('pilotToggle').onclick = () => {
+  scene.flight.toggle()
+  document.activeElement.blur()
+}
+function flySite(site) {
+  if (!site) return
+  choose({ type: 'node', index: site.index }, true)
+  if (!$('tools').hidden) $('menu').click()
+  $('query').value = ''
+  document.activeElement.blur()
+}
+$('dive').onclick = () => {
+  const sites = scene.sites
+  if (!sites) return choose(scene.port(), true)
+  const current = focus?.type === 'node' && sites.find(s => s.index === focus.index)
+  const nearest = sites.reduce((best, s) =>
+    best.point.distanceToSquared(scene.flight.eye) < s.point.distanceToSquared(scene.flight.eye) ? best : s,
+  )
+  flySite(current || nearest)
+}
+$('search').onsubmit = e => {
+  e.preventDefault()
+  const q = $('query').value.toLowerCase().trim()
+  const found = scene.sites.find(s => nameOf(s.index).toLowerCase().includes(q))
+  if (found) flySite(found)
+  else {
+    $('query').setCustomValidity('No matching site')
+    $('query').reportValidity()
+  }
+}
+$('query').oninput = () => $('query').setCustomValidity('')
+$('guide').onclick = () => {
+  document.body.dataset.blocked = 'true'
+  $('help').showModal()
+}
+for (const id of ['source', 'help']) {
+  $(id).addEventListener('close', () => {
+    document.body.dataset.blocked = 'false'
+  })
+}
+$('fullscreen').onclick = async () => {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else await document.documentElement.requestFullscreen()
+}
+$('flow').onclick = () => {
+  const enabled = $('flow').ariaPressed !== 'true'
+  $('flow').ariaPressed = String(enabled)
+  scene.animate(enabled)
+}
+$('tour').onclick = () => {
+  scene.playTour()
+  document.activeElement.blur()
+}
+$('skip').onclick = () => {
+  scene.tour?.skip?.()
+  if (!scene.tour?.running) scene.stopTour()
+}
+$('stopTour').onclick = () => scene.stopTour()
+$('tourPause').onclick = () => {
+  const tour = scene.tour
+  if (!tour?.running) return
+  tour.paused = !tour.paused
+  $('tourPause').textContent = tour.paused ? 'Resume tour' : 'Pause tour'
+  document.activeElement.blur()
+}
+// A movement key takes over before the flight controller consumes it.
+window.addEventListener(
+  'keydown',
+  event => {
+    if (
+      scene?.tour?.running &&
+      /^(Key[WASDQEV]|Arrow)/.test(event.code) &&
+      !event.target.closest('input,select,dialog')
+    )
+      scene.stopTour()
+  },
+  true,
+)
 window.onkeydown = event => {
-  if (event.target.matches('input,select,button') || $('source').open) return
+  if (
+    event.defaultPrevented ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    $('source').open ||
+    $('help').open
+  )
+    return
+  if (event.target.matches('input,select') && event.key !== 'Escape') return
+  if (event.code === 'KeyT') $('tour').click()
+  if (scene.tour?.running) {
+    if (event.code === 'Space') {
+      event.preventDefault()
+      $('tourPause').click()
+      return
+    }
+    if (event.code === 'KeyN') {
+      $('skip').click()
+      return
+    }
+    if (event.code === 'Escape') scene.stopTour()
+  }
+  if (event.key === '?') $('guide').click()
+  if (event.code === 'Tab' && (event.target === document.body || $('tools').hidden)) {
+    event.preventDefault()
+    $('menu').click()
+    if (!$('tools').hidden) $('example').focus()
+  }
+  if (event.code === 'KeyF') $('fullscreen').click()
+  if (event.code === 'KeyH') $('hud').classList.toggle('clean')
+  if (event.code === 'KeyR') $('home').click()
+  if (event.code === 'KeyV') $('pilotToggle').click()
+  if (event.code === 'Escape') {
+    if (!$('tools').hidden) $('menu').click()
+    else choose(null)
+    document.activeElement.blur()
+  }
+  if (event.code === 'Digit1') $('dive').click()
+  if (event.code === 'Digit2' && scene.sites) {
+    choose(null)
+    scene.region()
+  }
+  if (event.code === 'Digit2' && scene.port())
+    choose({ type: 'node', index: dict.lps[dict.links[scene.port().index].sender].hw }, true)
+  if (event.code === 'Digit3' && dict?.routes[0]) choose({ type: 'route', index: 0 }, true)
+  if (event.target.matches('button')) return
   if (event.code === 'Space') {
     event.preventDefault()
     $('play').click()
   }
+  if (scene.flight.mode === 'Fly') return
   if (event.code === 'ArrowLeft') $('prev').click()
   if (event.code === 'ArrowRight') $('next').click()
 }
 try {
-  scene = createScene($('diagram'), $('labels'), redraw)
+  scene = createScene($('diagram'), { tick, choose, nameOf })
   const params = new URLSearchParams(location.search)
   if (params.has('source')) {
     $('example').value = 'custom'
     load(params.get('source'), params.get('provisional') !== '0')
-  } else load('/golden/pulse.bin', false, 3)
+  } else example(params.get('demo') || 'live')
 } catch (error) {
   $('error').hidden = false
   $('error').textContent = error.message
