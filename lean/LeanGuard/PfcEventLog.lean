@@ -36,11 +36,18 @@ deriving DecidableEq, Repr
 Both sends run at one simulator instant, as do their matching receives.
 Pair them in writer event order before sorting by simulator time. A later
 PAUSE with the same rounded frame time can be a separate callback. -/
-private def resolveClock (rows : List Row) (clock : Clock) : Clock := Id.run do
-  if clock.launches.isEmpty then return clock
+private def resolveLaunches (rows : List Row) (clock : Clock) : Except String Clock := do
+  -- Equal CSV keys are adjacent in writer order with frame time as the
+  -- tie-breaker. Reject them before pairing can assign different clocks.
+  let ordered := rows.toArray.qsort fun a b => keyLt (a.eventId, a.timeNs) (b.eventId, b.timeNs)
+  for h : i in [1:ordered.size] do
+    let a := ordered[i - 1]'(Nat.lt_of_le_of_lt (Nat.sub_le _ _) h.upper)
+    let b := ordered[i]
+    if a.timeNs = b.timeNs && a.eventId = b.eventId then
+      throw s!"duplicate key at lines {a.srcLine} and {b.srcLine}: (time_ns={a.timeNs}, event_id={a.eventId})"
   let mut times := clock.launches.map fun _ launch => launch.cxNs
   let mut preceding : Std.HashMap (Nat × Nat) (Nat × Nat) := ∅
-  for r in rows.toArray.qsort (fun a b => a.eventId < b.eventId) do
+  for r in ordered do
     if r.kind != .pfcSent then continue
     let k := (r.senderId, r.priority)
     if let some launch := clock.launches.get? r.pfcFrameId then
@@ -50,6 +57,11 @@ private def resolveClock (rows : List Row) (clock : Clock) : Clock := Id.run do
         times := times.insert r.pfcFrameId cxNs
       preceding := preceding.erase k
   return { clock with frameClocks := times }
+
+-- Without launches the replay key is the raw key, checked by canonicalizeRows.
+@[inline] private def replayClock (rows : List Row) (input : Clock) : Except String Clock :=
+  if input.launches.isEmpty && input.frameClocks.isEmpty then .ok input
+  else resolveLaunches rows input
 
 def key (clock : Clock) (r : Row) : Nat × Nat :=
   (clock.frameClocks.getD r.pfcFrameId r.timeNs, r.eventId)
@@ -220,41 +232,37 @@ def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
       discard <| advanceTimers last.srcLine state last.timeNs (g.clock.frameClocks.get? last.pfcFrameId)
 
 def checkRowsWithCoverage (rows : List Row) (input : Clock := {}) : CheckOutcome :=
-  let clock := resolveClock rows input
-  match canonicalizeRows rows (key clock) (fun r => r.srcLine) with
+  match replayClock rows input with
   | .error e => .error (e, {})
-  | .ok rowsSorted =>
-      match replayCanonicalRowsWithCoverage rowsSorted {} clock with
-      | .error err => .error err
-      | .ok (g, cov) =>
-          match checkLastTimers g rowsSorted with
-          | .error e => .error (e, cov)
-          | .ok _ => .ok cov
+  | .ok clock => do
+    let rowsSorted ← Shared.liftExcept {} (canonicalizeRows rows (key clock) (·.srcLine))
+    let (g, cov) ← replayCanonicalRowsWithCoverage rowsSorted {} clock
+    Shared.liftExcept cov (checkLastTimers g rowsSorted)
+    return cov
 
 theorem checkRowsWithCoverage_sound {input : Clock} {rows : List Row} {cov : CoverageState} :
     checkRowsWithCoverage rows input = .ok cov →
-      let clock := resolveClock rows input
-      ∃ rowsSorted g,
-        canonicalizeRows rows (key clock) (fun r => r.srcLine) = .ok rowsSorted ∧
+      ∃ clock rowsSorted g,
+        replayClock rows input = .ok clock ∧
+        canonicalizeRows rows (key clock) (·.srcLine) = .ok rowsSorted ∧
         TraceSpec.Replay traceSpec (initialState clock) rowsSorted g ∧
         checkLastTimers g rowsSorted = .ok () := by
   intro h
-  unfold checkRowsWithCoverage at h
-  generalize resolveClock rows input = clock at h ⊢
-  cases hcanon : canonicalizeRows rows (key clock) (fun r => r.srcLine) with
-  | error e =>
-      simp [hcanon] at h
-  | ok rowsSorted =>
-      simp [hcanon] at h
+  simp only [checkRowsWithCoverage, Shared.liftExcept, bind, Except.bind, pure, Except.pure] at h
+  cases hclock : replayClock rows input with
+  | error e => simp [hclock] at h
+  | ok clock =>
+    cases hcanon : canonicalizeRows rows (key clock) (·.srcLine) with
+    | error e => simp [hclock, hcanon] at h
+    | ok rowsSorted =>
       cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} clock with
-      | error err =>
-          simp [hrun] at h
+      | error err => simp [hclock, hcanon, hrun] at h
       | ok pair =>
-          rcases pair with ⟨g, cov'⟩
-          cases htimers : checkLastTimers g rowsSorted with
-          | error e => simp [hrun, htimers] at h
-          | ok _ =>
-              exact ⟨rowsSorted, g, hcanon, replayCanonicalRowsWithCoverage_sound hrun, htimers⟩
+        rcases pair with ⟨g, cov'⟩
+        cases htimers : checkLastTimers g rowsSorted with
+        | error e => simp [hclock, hcanon, hrun, htimers] at h
+        | ok _ =>
+          exact ⟨clock, rowsSorted, g, rfl, hcanon, replayCanonicalRowsWithCoverage_sound hrun, htimers⟩
 
 def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
@@ -358,6 +366,21 @@ private def wire (id sender t interval occ : Nat) (resume := false) : List Row :
 private def launchClock (times : List Nat) : Clock :=
   { launches := times.zipIdx.foldl (fun m (t, i) => m.insert (2 * i) ⟨t, none⟩) ∅ }
 
+-- duplicate.csv and swapped.csv from the 11 Gb/s trace. An immediate
+-- RESUME cannot reuse the PAUSE's raw key, even if their clocks would split.
+#guard
+  match wire 0 17 113091 20001 9000 true with
+  | pause :: resume :: receives =>
+    let check := fun (a b : Row) => checkRowsWithCoverage
+      ({ a with srcLine := 2 } :: { b with srcLine := 3 } :: receives) (launchClock [113090])
+    let duplicate := { resume with eventId := 0 }
+    let rejected := fun (outcome : CheckOutcome) => match outcome with
+      | .error (e, cov) => cov.processedRows == 0 && e.endsWith "(time_ns=113091, event_id=0)"
+      | .ok _ => false
+    (check pause resume).isOk && (check resume pause).isOk &&
+      rejected (check pause duplicate) && rejected (check duplicate pause)
+  | _ => false
+
 -- At 21 Gb/s the old timer fires silently at 116857, one simulator ns
 -- before reactivation. The frame timestamps alone would tie the two.
 #guard
@@ -375,7 +398,11 @@ private def launchClock (times : List Nat) : Clock :=
   let rows := wire 0 17 113091 20001 9000 true ++ wire 2 8 126182 20001 9000 true ++
     wire 4 14 132091 20001 9000 true ++ wire 6 17 133091 20001 9000
   let later := wire 8 8 145182 20001 9000 true
-  (checkRowsWithCoverage (rows ++ wire 7 17 133091 20001 9000 ++ later) c).isOk &&
+  let full := rows ++ wire 7 17 133091 20001 9000 ++ later
+  let duplicate := full.map fun r => if r.eventId = 14 then { r with eventId := 12 } else r
+  (checkRowsWithCoverage full c).isOk &&
+    !(checkRowsWithCoverage duplicate c).isOk &&
+    !(checkRowsWithCoverage duplicate.reverse c).isOk &&
     !(checkRowsWithCoverage (rows ++ later) c).isOk
 
 -- Four independently rounded hops put the first callback's timestamp
