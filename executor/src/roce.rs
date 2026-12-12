@@ -79,18 +79,28 @@ fn window_bytes_at_rate(roce: &RoceGenerator, rate_bps: u64) -> Option<u64> {
     Some(u64::try_from(scaled).unwrap_or(u64::MAX).max(1))
 }
 
-/// A send may cross the window, and the last packet always triggers an ACK. Check the
-/// initial window even on reload. A later rate cut can close a variable window before
-/// the next ACK and leave a timeout-free sender parked indefinitely.
-pub(crate) fn can_reach_first_ack(roce: &RoceGenerator, ack_every_packets: u64) -> bool {
-    if ack_every_packets == 1 || roce.rto_ns != 0 {
+/// A send may cross the window, and the last packet always triggers an ACK.
+/// Use the static rates even on reload. The first group starts at the initial rate.
+/// Later groups must fit even after a cut, since a parked sender earns no credit.
+pub(crate) fn can_reach_acks(roce: &RoceGenerator, cadence: u64) -> bool {
+    if cadence == 1 || roce.rto_ns != 0 {
         return true;
     }
-    let Some(window) = window_bytes_at_rate(roce, roce.controller.config.initial_rate_bps) else {
+    let config = &roce.controller.config;
+    let Some(initial) = window_bytes_at_rate(roce, config.initial_rate_bps) else {
         return true;
     };
     let mtu = roce.pacer.mtu_bytes;
-    window.div_ceil(mtu) >= ack_every_packets.min(roce.pacer.total_bytes.div_ceil(mtu))
+    let packets = roce.pacer.total_bytes.div_ceil(mtu);
+    if initial.div_ceil(mtu) < cadence.min(packets) {
+        return false;
+    }
+    if !roce.variable_window || packets <= cadence {
+        return true;
+    }
+    let floor = crate::dcqcn::dcqcn_rate_floor_bps(config.minimum_rate_bps);
+    window_bytes_at_rate(roce, floor)
+        .is_none_or(|window| window.div_ceil(mtu) >= cadence.min(packets.saturating_sub(cadence)))
 }
 
 /// P16 ruling D7: the window binds: `next_psn - snd_una >= w` (SimAI `IsWinBound`).
