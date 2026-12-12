@@ -65,11 +65,6 @@ pub(crate) struct FutureEvents {
     timers: BTreeMap<EventKey, Event>,
 }
 
-#[cfg(test)]
-thread_local! {
-    static TIMER_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 impl FutureEvents {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -97,13 +92,6 @@ impl FutureEvents {
         Ok(())
     }
 
-    #[inline]
-    fn first_timer_key(&self) -> Option<&EventKey> {
-        #[cfg(test)]
-        TIMER_LOOKUPS.with(|n| n.set(n.get() + 1));
-        self.timers.first_key_value().map(|(key, _)| key)
-    }
-
     /// The minimum pending key.
     #[inline]
     pub(crate) fn peek_key(&self) -> Option<EventKey> {
@@ -111,38 +99,11 @@ impl FutureEvents {
         if self.timers.is_empty() {
             return queued;
         }
-        let timer = self.first_timer_key().copied();
+        let timer = self.timers.first_key_value().map(|(key, _)| *key);
         match (queued, timer) {
             (Some(queued), Some(timer)) => Some(queued.min(timer)),
             (queued, timer) => queued.or(timer),
         }
-    }
-
-    /// The CPU drain must check injection after eligibility and before removal.
-    /// Keep the winning source across that check. Equal keys select the heap as in pop_hot.
-    #[inline]
-    pub(crate) fn pop_before(
-        &mut self,
-        exclusive_horizon_ns: u128,
-        before_pop: impl FnOnce() -> Result<(), ExecutionError>,
-    ) -> Result<Option<Event>, ExecutionError> {
-        let queued = self.heap.peek().map(|pending| &pending.0.key);
-        let timer = if self.timers.is_empty() {
-            None
-        } else {
-            self.first_timer_key()
-        };
-        let (key, from_timers) = match (queued, timer) {
-            (Some(q), Some(t)) if t < q => (t, true),
-            (Some(q), _) => (q, false),
-            (None, Some(t)) => (t, true),
-            (None, None) => return Ok(None),
-        };
-        if u128::from(key.time_ns) >= exclusive_horizon_ns {
-            return Ok(None);
-        }
-        before_pop()?;
-        self.pop_from(from_timers)
     }
 
     /// Removes and returns the minimum pending event. A pending event with the same key, which
@@ -155,16 +116,11 @@ impl FutureEvents {
     /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
     #[inline(always)]
     pub(crate) fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
-        let from_timers = self.first_timer_key().is_some_and(|timer| {
+        let from_timers = self.timers.first_key_value().is_some_and(|(timer, _)| {
             self.heap
                 .peek()
                 .is_none_or(|pending| *timer < pending.0.key)
         });
-        self.pop_from(from_timers)
-    }
-
-    #[inline(always)]
-    fn pop_from(&mut self, from_timers: bool) -> Result<Option<Event>, ExecutionError> {
         let event = if from_timers {
             self.timers.pop_first().map(|(_, event)| event)
         } else {
@@ -262,11 +218,6 @@ mod tests {
     /// popped event, as a run makes them).
     #[test]
     fn future_events_match_the_ordered_map_under_monotone_churn() {
-        check_churn(FutureEvents::pop);
-        check_churn(|queue| queue.pop_before(1 << 64, || Ok(())));
-    }
-
-    fn check_churn(pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>) {
         let mut queue = FutureEvents::new();
         let mut model = BTreeMap::<EventKey, Event>::new();
         let mut stream = Stream(0x2545_f491_4f6c_dd1d);
@@ -280,7 +231,7 @@ mod tests {
                     queue.peek_key(),
                     model.first_key_value().map(|(key, _)| *key)
                 );
-                let popped = pop(&mut queue).expect("no duplicate key");
+                let popped = queue.pop().expect("no duplicate key");
                 let expected = model.pop_first().map(|(_, event)| event);
                 assert_eq!(popped, expected, "step {step}");
                 now = popped.expect("a pending event").key.time_ns;
@@ -348,52 +299,6 @@ mod tests {
             error,
             ExecutionError::SupersededTimerMissing { .. }
         ));
-    }
-
-    #[test]
-    fn bounded_pop_selects_once_and_checks_the_new_minimum() {
-        let mut q = FutureEvents::new();
-        let timer = event(3, 1, EventKind::RetransmissionTimeout);
-        let first = event(2, 2, EventKind::TxReady);
-        let last = event(u64::MAX, 3, EventKind::TxReady);
-        for e in [timer, first, last] {
-            q.insert(e).unwrap();
-        }
-        let pop = |q: &mut FutureEvents| q.pop_before(1 << 64, || Ok(()));
-        TIMER_LOOKUPS.with(|n| n.set(0));
-        assert_eq!(pop(&mut q), Ok(Some(first)));
-        // One timer lookup to select the heap and one for the duplicate check.
-        assert_eq!(TIMER_LOOKUPS.with(|n| n.get()), 2);
-        assert_eq!(q.pop_before(3, || panic!("blocked")), Ok(None));
-        let fault = ExecutionError::WorkerFailed {
-            worker: 1,
-            round: 0,
-        };
-        assert_eq!(q.pop_before(4, || Err(fault)), Err(fault));
-        assert_eq!(pop(&mut q), Ok(Some(timer)));
-        TIMER_LOOKUPS.with(|n| n.set(0));
-        assert_eq!(pop(&mut q), Ok(Some(last)));
-        assert_eq!(TIMER_LOOKUPS.with(|n| n.get()), 0);
-        assert_eq!(q.pop_before(1 << 64, || panic!("empty")), Ok(None));
-
-        for kind in [EventKind::TxReady, EventKind::RetransmissionTimeout] {
-            let mut q = FutureEvents::new();
-            q.insert(Event { kind, ..timer }).unwrap();
-            q.insert(Event {
-                kind: EventKind::PacingTimer,
-                ..timer
-            })
-            .unwrap();
-            assert_eq!(
-                pop(&mut q),
-                Err(ExecutionError::DuplicateEventKey(timer.key))
-            );
-            let remaining = q.into_sorted_vec().unwrap();
-            assert_eq!(remaining.len(), 1);
-            if kind == EventKind::RetransmissionTimeout {
-                assert_eq!(remaining[0], timer);
-            }
-        }
     }
 
     /// A duplicate key in the heap is reported when the first of the two is popped.
