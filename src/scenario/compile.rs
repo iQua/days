@@ -1739,11 +1739,12 @@ impl SupportedModel {
             .map(|collective| validate_collective(collective, scenario_text, &mut roce_keys))
             .collect::<Result<Vec<_>, _>>()?;
         for collective_set in source.collective_set.unwrap_or_default() {
-            collectives.extend(validate_collective_set(
+            expand_collective_set(
                 collective_set,
                 scenario_text,
                 &mut roce_keys,
-            )?);
+                &mut collectives,
+            )?;
         }
         let mut computes = source
             .compute
@@ -2664,32 +2665,40 @@ fn workload_keys(
     Ok((collectives, computes))
 }
 
-fn validate_collective_set(
+fn expand_collective_set(
     source: SourceCollectiveSet,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
-) -> Result<Vec<CollectiveKey>, CompileError> {
+    collectives: &mut Vec<CollectiveKey>,
+) -> Result<(), CompileError> {
     collective_algorithm(&source.collective_type)?;
     validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
     })?;
-    let sources = source.sources.unwrap_or_else(|| vec![Vec::new(); count]);
-    let sinks = source.sinks.unwrap_or_else(|| vec![Vec::new(); count]);
-    if sources.len() != count || sinks.len() != count {
+    if [&source.sources, &source.sinks]
+        .into_iter()
+        .flatten()
+        .any(|rows| rows.len() != count)
+    {
         return Err(CompileError::Invalid(format!(
             "collective_set sources and sinks must each contain collective_count={} entries",
             source.collective_count
         )));
     }
-    let mut result = Vec::with_capacity(count);
-    for (collective_sources, collective_sinks) in sources.into_iter().zip(sinks) {
+    // Reserve the actual output before expansion. Omitted endpoint rows cost no storage.
+    collectives.try_reserve(count).map_err(|error| {
+        CompileError::Invalid(format!("collective_set expansion is too large: {error}"))
+    })?;
+    let mut sources = source.sources.into_iter().flatten();
+    let mut sinks = source.sinks.into_iter().flatten();
+    for _ in 0..count {
         let mut key = collective_key(
             &source.collective_type,
             source.flow_type.as_deref(),
             source.flow_count,
-            collective_sources,
-            collective_sinks,
+            sources.next().unwrap_or_default(),
+            sinks.next().unwrap_or_default(),
             source.priority,
             source.first_flow_id,
             source.routing.as_ref(),
@@ -2704,9 +2713,9 @@ fn validate_collective_set(
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
         shape_collective(&mut key, None, None, None)?;
-        result.push(key);
+        collectives.push(key);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Parses and validates a `[flow.traffic.dcqcn]` table: the controller and pacer of a DCQCN flow
@@ -4087,11 +4096,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
     } = canonical_flows(
         model.explicit_flows,
         model.flow_sets,
-        {
-            let (collectives, computes) =
-                single_server_delays(model.collectives, model.computes, profile)?;
-            (collectives, computes, &model.streams)
-        },
+        (model.collectives, model.computes, &model.streams),
+        profile,
         &host_topology_ids,
         &hosts,
         model.seed,
@@ -5638,7 +5644,15 @@ impl NotifyLowering {
     }
 }
 
-/// The ring collectives of a rail image whose ranks all share one server, as compute groups
+fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
+    is_ring_algorithm(key.algorithm)
+        && key.flow_count > 1
+        && key.sources[1..]
+            .iter()
+            .all(|&host| locality.same_server(key.sources[0], host))
+}
+
+/// Fold the normalized, canonically sorted single-server rings into compute groups
 /// (ruling H2-2: one delay stage per rank). Such a collective never leaves the server, so each
 /// rank's part is a delay: `steps` ring steps, each sending one message on every one of `c`
 /// channels at once through the rank's NVLink port
@@ -5646,31 +5660,15 @@ impl NotifyLowering {
 /// ruling): SimAI's ring inside a server has `c = n` channels (or the collective's own
 /// `channels`), `n - 1` steps for an AllGather or ReduceScatter and `2 (n - 1)` for an AllReduce,
 /// and messages of `floor(floor(S / n) / c)` bytes. The group keeps the collective's name, ranks
-/// and `after`, so what follows it waits for each rank's delay. Off the rail fabric it returns its
-/// inputs unchanged.
+/// and `after`, so what follows it waits for each rank's delay.
 fn single_server_delays(
     collectives: Vec<CollectiveKey>,
-    mut computes: Vec<ComputeKey>,
-    profile: TopologyProfile,
-) -> Result<(Vec<CollectiveKey>, Vec<ComputeKey>), CompileError> {
-    let TopologyProfile::Rail(rail) = profile else {
-        return Ok((collectives, computes));
-    };
-    let locality = ServerLocality::new(rail);
-    let single_server = |key: &CollectiveKey| {
-        is_ring_algorithm(key.algorithm)
-            && key.flow_count > 1
-            && key.sources.iter().all(|&host| {
-                locality.server_of(host).is_some()
-                    && locality.server_of(host) == locality.server_of(key.sources[0])
-            })
-    };
-    if !collectives.iter().any(single_server) {
-        return Ok((collectives, computes));
-    }
+    computes: &mut Vec<ComputeKey>,
+    locality: ServerLocality,
+) -> Result<Vec<CollectiveKey>, CompileError> {
     let mut remaining = Vec::with_capacity(collectives.len());
     for (index, key) in collectives.into_iter().enumerate() {
-        if !single_server(&key) {
+        if !single_server_ring(&key, locality) {
             remaining.push(key);
             continue;
         }
@@ -5701,6 +5699,20 @@ fn single_server_delays(
                      channels has no message delay (a message of {message} bytes)"
                 ))
             })?;
+        // Root timers count from zero. A gated timer counts only the NVLink work
+        // from its predecessor release, regardless of the configured root offset.
+        let duration_ns = if after_names(key.after.as_ref()).is_empty() {
+            key.traffic
+                .initial_delay_ns
+                .checked_add(duration_ns)
+                .ok_or_else(|| {
+                    CompileError::Invalid(
+                        "single-server collective completion exceeds u64 ns".into(),
+                    )
+                })?
+        } else {
+            duration_ns
+        };
         computes.push(ComputeKey {
             // An unnamed collective cannot be followed; it still runs its delay.
             name: key
@@ -5711,7 +5723,7 @@ fn single_server_delays(
             after: key.after,
         });
     }
-    Ok((remaining, computes))
+    Ok(remaining)
 }
 
 /// The canonically ordered flow inputs and the collective keys their stage keys index.
@@ -5752,14 +5764,14 @@ fn canonical_flows(
         Vec<ComputeKey>,
         &BTreeMap<String, u32>,
     ),
+    profile: TopologyProfile,
     hosts: &BTreeSet<u64>,
     host_attachments: &HostAttachments,
     seed: u64,
 ) -> Result<CanonicalFlows, CompileError> {
     explicit.sort();
     flow_sets.sort();
-    collectives.sort();
-    computes.sort();
+    computes.sort_unstable();
 
     // The flow table is reserved at its exact final length (P18 c3): explicit flows and set
     // members here, collective and compute stages once their count is known below. A table grown
@@ -5856,28 +5868,23 @@ fn canonical_flows(
         }
     }
 
-    let mut normalized = Vec::with_capacity(collectives.len());
-    for mut semantic in collectives {
+    // Resolve defaults before assigning identities or testing locality. Explicit rings
+    // already have a checked successor list or channel permutation.
+    for semantic in &mut collectives {
         if semantic.sources.is_empty() {
-            let participants = hosts.iter().copied().collect::<Vec<_>>();
-            if participants.len() != semantic.flow_count as usize {
+            if hosts.len() as u64 != semantic.flow_count {
                 return Err(CompileError::Invalid(format!(
                     "collective flow_count {} must match the {} configured hosts when sources/sinks are omitted",
                     semantic.flow_count,
-                    participants.len()
+                    hosts.len()
                 )));
             }
-            semantic.sources.clone_from(&participants);
-            // An all-to-all has no ring; every ring algorithm's ring is the host order.
+            semantic.sources = hosts.iter().copied().collect();
             if is_ring_algorithm(semantic.algorithm) {
-                semantic.sinks = participants
-                    .iter()
-                    .cycle()
-                    .skip(1)
-                    .take(participants.len())
-                    .copied()
-                    .collect();
+                semantic.sinks = semantic.sources.clone();
+                semantic.sinks.rotate_left(1);
             }
+            continue;
         }
         for participant in semantic.sources.iter().chain(&semantic.sinks) {
             if !hosts.contains(participant) {
@@ -5886,16 +5893,15 @@ fn canonical_flows(
                 )));
             }
         }
-        let unique = semantic.sources.iter().copied().collect::<BTreeSet<_>>();
-        if unique.len() != semantic.sources.len() {
+        if !semantic.sources.is_sorted_by(|a, b| a < b)
+            && semantic.sources.iter().collect::<BTreeSet<_>>().len() != semantic.sources.len()
+        {
             return Err(CompileError::Invalid(
                 "collective ring participants must be unique".to_owned(),
             ));
         }
-
-        normalized.push(semantic);
     }
-    let collectives = normalized;
+    collectives.sort_unstable();
     for compute in &computes {
         if let Some(host) = compute.hosts.iter().find(|host| !hosts.contains(host)) {
             return Err(CompileError::Invalid(format!(
@@ -5904,10 +5910,22 @@ fn canonical_flows(
             )));
         }
     }
-    let groups = resolve_stage_groups(&collectives, &computes)?;
+    // Validate the DAG with its declared kinds. A folded ring may neither bypass the
+    // compute-gate rule nor satisfy it for a successor. Only the references change.
+    let mut groups = resolve_stage_groups(&collectives, &computes)?;
+    if let TopologyProfile::Rail(rail) = profile {
+        let locality = ServerLocality::new(rail);
+        if collectives
+            .iter()
+            .any(|key| single_server_ring(key, locality))
+        {
+            drop(groups);
+            collectives = single_server_delays(collectives, &mut computes, locality)?;
+            computes.sort_unstable();
+            groups = stage_group_index(&collectives, &computes)?;
+        }
+    }
 
-    // Normalization filled omitted `sources`/`sinks`, which can reorder keys, so the table is built
-    // from the normalized keys: the flow sort below orders stages by exactly these keys.
     let collective_table = collectives
         .iter()
         .cloned()
@@ -6184,7 +6202,7 @@ impl CollectiveLayout {
 
 /// The tables the expansions read: the stage groups and the collectives' layouts.
 struct StagePlan<'a> {
-    groups: &'a BTreeMap<String, StageGroup<'a>>,
+    groups: &'a BTreeMap<&'a str, StageGroup<'a>>,
     collectives: &'a [CollectiveKey],
     /// One per collective, or empty when every collective has the identity layout.
     layouts: &'a [CollectiveLayout],
@@ -6354,7 +6372,7 @@ type HostRanks = Vec<(u64, u32)>;
 impl AfterRanks {
     fn new(plan: &StagePlan<'_>, after: Option<&AfterGroups>, hosts: &[u64]) -> Self {
         let names = after_names(after);
-        let hosts_of = |name: &String| match plan.groups[name] {
+        let hosts_of = |name: &String| match plan.groups[name.as_str()] {
             StageGroup::Compute(compute) => compute.hosts.as_slice(),
             StageGroup::Collective(collective) => collective.sources.as_slice(),
         };
@@ -6439,7 +6457,7 @@ fn follow_groups(
         let Some(rank) = ranks.rank(index, rank, host) else {
             continue;
         };
-        match plan.groups[name] {
+        match plan.groups[name.as_str()] {
             StageGroup::Compute(predecessor) => {
                 local.insert(
                     StageKey::Compute {
@@ -6660,15 +6678,10 @@ enum StageGroup<'a> {
     Compute(&'a ComputeKey),
 }
 
-/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
-/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
-/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
-/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
-/// sender alone), and every host where it starts runs at least one listed group.
-fn resolve_stage_groups<'a>(
+fn stage_group_index<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
-) -> Result<BTreeMap<String, StageGroup<'a>>, CompileError> {
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
     let mut groups = BTreeMap::new();
     let named = collectives
         .iter()
@@ -6684,12 +6697,25 @@ fn resolve_stage_groups<'a>(
                 .map(|compute| (&compute.name, StageGroup::Compute(compute))),
         );
     for (name, group) in named {
-        if groups.insert(name.clone(), group).is_some() {
+        if groups.insert(name.as_str(), group).is_some() {
             return Err(CompileError::Invalid(format!(
                 "stage group name `{name}` is used more than once"
             )));
         }
     }
+    Ok(groups)
+}
+
+/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
+/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
+/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
+/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
+/// sender alone), and every host where it starts runs at least one listed group.
+fn resolve_stage_groups<'a>(
+    collectives: &'a [CollectiveKey],
+    computes: &'a [ComputeKey],
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
+    let groups = stage_group_index(collectives, computes)?;
     // Every `after` names known groups, each once, that match the dependent's hosts; a
     // collective follows at least one compute group (ruling R4).
     let dependents = collectives
@@ -6732,7 +6758,7 @@ fn resolve_stage_groups<'a>(
                     "{kind} `{label}` names stage group `{after}` more than once"
                 )));
             }
-            let predecessor_hosts = match groups.get(after) {
+            let predecessor_hosts = match groups.get(after.as_str()) {
                 None => {
                     return Err(CompileError::Invalid(format!(
                         "{kind} `{label}` depends on unknown stage group `{after}`"
@@ -6799,7 +6825,7 @@ fn resolve_stage_groups<'a>(
     }
     // Depth-first walk over the `after` edges, in name order, finds any cycle in O(G); groups
     // are indexed by their position in name order.
-    let names = groups.keys().map(String::as_str).collect::<Vec<_>>();
+    let names = groups.keys().copied().collect::<Vec<_>>();
     let afters = |index: usize| -> &[String] { afters_of(&groups[names[index]]) };
     // 0: unvisited; 1: on the walk's path; 2: finished.
     let mut state = vec![0_u8; names.len()];
@@ -7206,6 +7232,73 @@ mod tests {
         AfterGroups, CollectiveKey, ComputeKey, FlowInput, RoceTrafficKey, SourceFlow, SourceRoce,
         SourceTraffic, parsed_decimal,
     };
+
+    const RAIL: &str = include_str!("../../configs/p16/rail_mini_tcp_allgather.toml");
+    const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
+
+    fn lower(text: &str) -> Result<super::SimulationImage, super::CompileError> {
+        super::compile_text(
+            text,
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+        )
+        .map(super::ValidatedImage::into_image)
+    }
+
+    #[test]
+    fn implicit_ring_set_matches_explicit_members_on_and_across_servers() {
+        let (fabric, ring) = RAIL.split_once("[[collective]]").unwrap();
+        let set = ring
+            .replace(ENDPOINTS, "")
+            .replace("[collective.", "[collective_set.");
+        for per_server in [2, 8] {
+            let fabric = fabric.replace(
+                "gpus_per_server = 2",
+                &format!("gpus_per_server = {per_server}"),
+            );
+            let implicit = lower(&format!(
+                "{fabric}[[collective_set]]\ncollective_count = 2{set}"
+            ))
+            .unwrap();
+            let explicit =
+                lower(&format!("{fabric}[[collective]]{ring}[[collective]]{ring}")).unwrap();
+            assert_eq!(implicit.initial_events.len(), 16);
+            assert_eq!(implicit, explicit);
+        }
+    }
+
+    #[test]
+    fn local_ring_preserves_compute_gates_and_rejects_collective_only_edges() {
+        let ring = RAIL
+            .replace("flow_count = 8", "flow_count = 2")
+            .replace(ENDPOINTS, "sources = [0, 1]\nsinks = [1, 0]");
+        let (fabric, body) = ring.split_once("[[collective]]").unwrap();
+        let gate = "[[compute]]\nname = 'gate'\nhosts = [1, 0]\nduration_ns = 10\n";
+        let head = format!("{fabric}{gate}[[collective]]\nname = 'first'\nafter = 'gate'{body}");
+        let join = format!("{head}[[collective]]\nafter = ['gate', 'first']{body}");
+        let image = lower(&join).unwrap();
+        assert_eq!(image, lower(&join.replace("0.000005", "0.0")).unwrap());
+        assert_eq!(image.initial_events.len(), 2);
+        assert!(
+            image
+                .initial_events
+                .iter()
+                .all(|event| event.key.time_ns == 10)
+        );
+        assert!(lower(&join.replace("['gate', 'first']", "'first'")).is_err());
+        assert!(
+            lower(&join.replace("duration_ns = 10", "duration_ns = 10\nafter = 'first'")).is_err()
+        );
+    }
+
+    #[test]
+    fn local_root_offset_is_checked_before_scheduling() {
+        let local = RAIL.replace("gpus_per_server = 2", "gpus_per_server = 8");
+        let late = lower(&local.replace("duration = 0.01", "duration = 0.000004")).unwrap();
+        assert!(late.initial_events.is_empty());
+        assert!(lower(&local.replace("0.000005", "18446744073.709551615")).is_err());
+    }
 
     /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
     /// source traffic table, and the flow and collective tables that hold one, keep their size
