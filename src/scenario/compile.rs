@@ -7316,6 +7316,87 @@ retransmit_timeout_ns = {timeout}
             image
         }
 
+        const BACKENDS: [Backend; 5] = [
+            Backend::Scalar,
+            Backend::Cpu { workers: 1 },
+            Backend::Cpu { workers: 2 },
+            Backend::Metal,
+            Backend::Cuda,
+        ];
+
+        fn admits(image: &SimulationImage) {
+            for backend in BACKENDS {
+                validate(image, backend).unwrap();
+                let valid = ValidatedImage::new(image.clone(), backend).unwrap();
+                RunImage::from(valid).validate_for(backend).unwrap();
+            }
+        }
+
+        #[test]
+        fn review_saved_ack() {
+            let line = LINE.replace("duration = 0.001", "duration = 307.429743090");
+            let qp =
+                pair(1000, 0, 1, 0).replace("pacing_interval_ns = 1000", "pacing_interval_ns = 1");
+            let image = lower(&format!(
+                "{line}{qp}ack_size_bytes = 40\n[link]\npropagation_ns = 10000000"
+            ))
+            .unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            assert_eq!(
+                whole.host_states[0].generators[0].next_emission.status,
+                GeneratorStatus::Finished
+            );
+            for cut in [1000, 30_004_000, 55_000_000, 60_004_120] {
+                let saved = checkpoint(image.clone(), cut);
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_shared_priority() {
+            for (total, maximum) in [(1, 40), (41, 41), (64, 64), (65, 64)] {
+                let qp = pair(total, 0, 1, 0).replace("1000", "64")
+                    + "ack_size_bytes = 40\nfeedback_priority = 0\n";
+                let reverse = qp.replace("[[0, 1]]", "[[1, 0]]");
+                let with_capacity = |capacity: u64| {
+                    let pfc = PFC
+                        .replace("3000, 100, 100", "100, 0, 0")
+                        .replace("6000, 500, 500", &format!("{capacity}, 0, 0"));
+                    lower(&format!("{LINE}{qp}{reverse}{pfc}"))
+                };
+                let capacity = 100 + 2 * maximum - 1 + 64;
+                let image = with_capacity(capacity).unwrap();
+                admits(&image);
+                let mut count = 0;
+                for ingress in image
+                    .switch_states
+                    .iter()
+                    .flat_map(|s| &s.queues)
+                    .flat_map(|q| &q.pfc)
+                    .flat_map(|p| &p.ingresses)
+                {
+                    assert_eq!(ingress.max_frame_bytes, [maximum, 0, 0, 0, 0, 0, 0, 0]);
+                    count += 1;
+                }
+                assert_eq!(count, 4);
+                let result = run_scalar(&image, None).unwrap();
+                assert_eq!(
+                    result.summary.feedback_packets,
+                    2 * u128::from(total.div_ceil(64))
+                );
+                assert!(result.pending_events.is_empty());
+                let err = with_capacity(capacity - 1).unwrap_err();
+                assert!(err.to_string().contains("headroom"), "{err}");
+            }
+        }
+
         #[test]
         fn first_ack_must_fit_without_a_timeout() {
             for (total, cadence) in [(1001, 3), (3000, 2)] {
@@ -7371,16 +7452,8 @@ retransmit_timeout_ns = {timeout}
                 unreachable!()
             };
             sender.window_bytes = 1000;
-            for backend in [
-                Backend::Scalar,
-                Backend::Cpu { workers: 1 },
-                Backend::Cpu { workers: 2 },
-                Backend::Metal,
-                Backend::Cuda,
-            ] {
-                validate(&image, backend).unwrap();
-                let valid = ValidatedImage::new(image.clone(), backend).unwrap();
-                RunImage::from(valid).validate_for(backend).unwrap();
+            admits(&image);
+            for backend in BACKENDS {
                 let error = validate(&invalid, backend).unwrap_err();
                 assert!(error.to_string().contains("ack_every_packets"), "{error}");
                 assert_eq!(
@@ -7390,27 +7463,75 @@ retransmit_timeout_ns = {timeout}
             }
         }
 
+        fn variable(total: u64, window: u64, timeout: u64, controller: &str) -> String {
+            let qp = pair(total, window, 2, timeout).replace(
+                "max_rate_gbps = 8",
+                &format!("{controller}\nrate_decrease_interval_ns = 900\ng = 0"),
+            );
+            format!("{LINE}{MARK}{qp}variable_window = true\nack_size_bytes = 40")
+        }
+
+        #[test]
+        fn review_variable_progress() {
+            let config = variable(12000, 2000, 0, "max_rate_gbps = 8");
+            for text in [config.clone(), config.replace(MARK, "")] {
+                let err = lower(&text).unwrap_err();
+                assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            }
+        }
+
+        #[test]
+        fn review_variable_floor() {
+            // Averaging the two integer halves can drop below the configured minimum,
+            // shrinking the 1,001-byte window to exactly one MTU.
+            let rates =
+                "min_rate_gbps = 7.999999999\nmax_rate_gbps = 7.999999999\nrp_timer_ns = 50";
+            let err = lower(&variable(12000, 1001, 0, rates)).unwrap_err();
+            assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            let image = lower(&variable(12000, 1002, 0, rates)).unwrap();
+            admits(&image);
+            assert_eq!(
+                run_scalar(&image, None).unwrap().host_states[0].generators[0]
+                    .next_emission
+                    .status,
+                GeneratorStatus::Finished
+            );
+        }
+
         #[test]
         fn a_rate_cut_after_the_first_ack_keeps_the_checkpoint_valid() {
-            let qp = pair(12000, 2000, 2, 0).replace(
-                "max_rate_gbps = 8",
-                "max_rate_gbps = 8\nrate_decrease_interval_ns = 900\ng = 0",
-            );
-            let image = lower(&format!(
-                "{LINE}{MARK}{qp}variable_window = true\nack_size_bytes = 40"
-            ))
-            .unwrap();
-            // The first ACK arrives at 4120 ns. At the next tick the window
-            // has halved to one MTU, too small for another two-packet ACK.
-            let image = checkpoint(image, 5121);
-            let sender = &image.host_states[0].generators[0];
+            // With a timeout the sender can still park and recover after a rate cut.
+            let config = variable(12000, 2000, 10000, "max_rate_gbps = 8");
+            let image = lower(&config).unwrap();
+            let saved = checkpoint(image, 5121);
+            let sender = &saved.host_states[0].generators[0];
             let FlowGeneratorKind::Roce(roce) = sender.kind else {
                 unreachable!()
             };
             assert_eq!(sender.feedback.arrivals, 1);
-            assert!(roce.window_parked);
             assert_eq!(roce.controller.current_rate_bps, 4_000_000_000);
-            validate(&image, Backend::Scalar).unwrap();
+            assert!(roce.window_parked);
+            for image in [
+                saved,
+                // A single final packet can trigger the last ACK even at the floor.
+                lower(&variable(3000, 2000, 0, "max_rate_gbps = 8")).unwrap(),
+                lower(&variable(
+                    12000,
+                    2000,
+                    0,
+                    "max_rate_gbps = 8\nmin_rate_gbps = 4.1",
+                ))
+                .unwrap(),
+            ] {
+                admits(&image);
+                let result = run_scalar(&image, None).unwrap();
+                assert_eq!(
+                    result.host_states[0].generators[0].next_emission.status,
+                    GeneratorStatus::Finished
+                );
+                assert!(result.pending_events.is_empty());
+                assert_eq!(result.summary.dropped_packets, 0);
+            }
         }
 
         const PFC: &str = r#"
@@ -7505,7 +7626,11 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             let mut image = lower(&format!("{LINE}{qp}")).unwrap();
             image.stop_time_ns = 999; // Exactly one pacing tick.
             image.host_states[0].generators[0].feedback.arrivals = u64::MAX - 1;
-            validate(&image, Backend::Scalar).unwrap();
+            admits(&image);
+            // At the cut the only tick has fired. The resident data is counted once.
+            let saved = checkpoint(image.clone(), 1);
+            assert_eq!(saved.initial_events[0].key.time_ns, 1000);
+            admits(&saved);
             image.host_states[0].generators[0].feedback.arrivals = u64::MAX;
             let err = validate(&image, Backend::Scalar).unwrap_err();
             assert!(err.to_string().contains("feedback arrivals"), "{err}");
@@ -7513,10 +7638,10 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn in_flight_ack_service_is_reserved_once() {
-            let qp = pair(1000, 0, 1, 0);
+            let qp = pair(8000, 0, 1, 0);
             let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
             let mut image = checkpoint(image, 3001);
-            image.stop_time_ns = 3001;
+            image.stop_time_ns = 7000;
             let ack = image
                 .initial_packets
                 .iter()
@@ -7524,12 +7649,12 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                 .unwrap();
             assert_eq!(ack.size_bytes, 40);
 
-            // Four possible ticks (0 through 3000), plus one resident ACK. A sixth
-            // reverse traversal would overflow the conservative service bound.
+            // Four future ticks (4000 through 7000), three resident data packets
+            // and one resident ACK can contribute eight reverse traversals.
             let link = image.flows[0].reverse_route[1];
-            image.links[link.0 as usize].propagation_ns = u64::MAX / 5 - 10_000;
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 8 - 100_000;
             validate(&image, Backend::Scalar).unwrap();
-            image.links[link.0 as usize].propagation_ns = u64::MAX / 5;
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 8;
             let err = validate(&image, Backend::Scalar).unwrap_err();
             assert!(err.to_string().contains("overflows"), "{err}");
         }
