@@ -1631,6 +1631,7 @@ fn validate_pfc<'image>(
         }
     }
 
+    let mut missing_tags = BTreeMap::new();
     for owner in image
         .nodes
         .iter()
@@ -1644,6 +1645,21 @@ fn validate_pfc<'image>(
             let (Some(egress_link), Some(pfc)) = (queue.egress_link, queue.pfc.as_ref()) else {
                 continue;
             };
+            if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
+                if !wfq.packet_finish_times.is_empty() {
+                    let switch = &image.switch_states[owner.state_slot as usize];
+                    if let Some(masks) = wfq_bypassed_priorities(
+                        image,
+                        switch,
+                        queue,
+                        wfq,
+                        egress_link,
+                        &controlled_priorities,
+                    )? {
+                        missing_tags.insert(egress_link, masks);
+                    }
+                }
+            }
             let expected = controllers_by_link_priority.get(&egress_link);
             for priority in 0..8 {
                 let unexpected = pfc.paused_by_controller[priority]
@@ -1657,6 +1673,36 @@ fn validate_pfc<'image>(
                         owner.id, controller
                     )));
                 }
+            }
+        }
+    }
+
+    if !missing_tags.is_empty() {
+        // A departed packet has no descriptor. Check all historical gaps in one route
+        // pass, requiring another priority of the same WFQ class on this egress.
+        for flow in &image.flows {
+            // Generic feedback uses the data priority on the reverse path. CNPs
+            // and RoCE replies can use a separate feedback priority there.
+            let data = 1u8 << flow.priority;
+            for (route, priorities) in [
+                (&flow.route, data),
+                (&flow.reverse_route, data | (1 << flow.feedback_priority)),
+            ] {
+                for link in route {
+                    if let Some(masks) = missing_tags.get_mut(link) {
+                        let class = (flow.id.0 % masks.len() as u64) as usize;
+                        if priorities & !masks[class] != 0 {
+                            masks[class] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        for (link, masks) in missing_tags {
+            if let Some(class) = masks.iter().position(|&mask| mask != 0) {
+                return Err(ValidationError::new(format!(
+                    "link {link:?} WFQ class {class} has no route at a bypassing priority"
+                )));
             }
         }
     }
@@ -5903,7 +5949,9 @@ fn validate_scheduler_state(
             }
 
             let mut previous = None;
-            let mut maximum_waiting_finish = vec![None; state.weights.len()];
+            // PFC queues close their history against the enabled priorities in validate_pfc.
+            let mut maximum_waiting_finish =
+                queue.pfc.is_none().then(|| vec![None; state.weights.len()]);
             for payload in &queue.queue {
                 let finish = &state.packet_finish_times[payload];
                 let class = scheduler_class(image, *payload, state.weights.len())
@@ -5923,7 +5971,9 @@ fn validate_scheduler_state(
                         "switch node {owner:?} queue {queue_index} WFQ waiting queue is not ordered by nondecreasing exact finish tag at packet {payload:?}"
                     )));
                 }
-                maximum_waiting_finish[class] = Some(finish);
+                if let Some(maxima) = &mut maximum_waiting_finish {
+                    maxima[class] = Some(finish);
+                }
                 previous = Some(finish);
             }
             if let Some(payload) = queue.in_service {
@@ -5933,27 +5983,29 @@ fn validate_scheduler_state(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for in-service packet {payload:?} must be positive"
                     )));
                 }
+                let class = scheduler_class(image, payload, state.weights.len())
+                    .expect("packet and flow validation precede scheduler-state validation");
+                if in_service_finish > &state.finish_times[class] {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} WFQ in-service packet {payload:?} finish tag exceeds class {class} finish state"
+                    )));
+                }
+                if maximum_waiting_finish
+                    .as_ref()
+                    .is_some_and(|maxima| maxima[class].is_none())
+                    && in_service_finish != &state.finish_times[class]
+                {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its in-service packet {payload:?} tag"
+                    )));
+                }
             }
-            for (class, maximum) in maximum_waiting_finish.into_iter().enumerate() {
-                if let Some(maximum) = maximum {
-                    if maximum != &state.finish_times[class] {
+            if let Some(maxima) = maximum_waiting_finish {
+                for (class, maximum) in maxima.into_iter().enumerate() {
+                    if maximum.is_some_and(|tag| tag != &state.finish_times[class]) {
                         return Err(ValidationError::new(format!(
                             "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its maximum waiting tag"
                         )));
-                    }
-                    continue;
-                }
-
-                if let Some(payload) = queue.in_service {
-                    let in_service_class = scheduler_class(image, payload, state.weights.len())
-                        .expect("packet and flow validation precede scheduler-state validation");
-                    if class == in_service_class {
-                        let in_service_finish = &state.packet_finish_times[&payload];
-                        if in_service_finish != &state.finish_times[class] {
-                            return Err(ValidationError::new(format!(
-                                "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its in-service packet {payload:?} tag"
-                            )));
-                        }
                     }
                 }
             }
@@ -6050,6 +6102,67 @@ fn validate_drop_mark_policy(
             Ok(())
         }
     }
+}
+
+/// A class's latest assigned tag may be in service ahead of older, paused packets,
+/// or already gone. RESUME can have taken effect since the bypass. Check the enabled
+/// priorities, not just the current pause bits. Return only gaps needing a departed tag.
+fn wfq_bypassed_priorities(
+    image: &SimulationImage,
+    switch: &crate::SwitchState,
+    queue: &crate::SwitchQueueState,
+    wfq: &crate::WfqSchedulerState,
+    link: LinkId,
+    controlled: &BTreeSet<(LinkId, u8)>,
+) -> Result<Option<Vec<u8>>, ValidationError> {
+    let classes = wfq.weights.len();
+    let mut skipped = vec![0u8; classes];
+    let mut latest_in_service = None;
+    for &id in queue.in_service.iter().chain(&queue.queue) {
+        let packet = packet(image, id).expect("validated queue payload");
+        let class = (packet.flow.0 % classes as u64) as usize;
+        let priority = flow(image, packet.flow)
+            .expect("validated flow")
+            .packet_priority(packet.kind);
+        if wfq.packet_finish_times[&id] < wfq.finish_times[class] {
+            skipped[class] |= 1 << priority;
+        } else if queue.in_service == Some(id) {
+            latest_in_service = Some((class, priority));
+        } else {
+            // Waiting tags are ordered. The last tag is still waiting, so no bypass
+            // is needed to explain the class history.
+            skipped[class] = 0;
+        }
+    }
+    let mut departed = 0;
+    for (class, mask) in skipped.iter_mut().enumerate() {
+        if *mask == 0 {
+            continue;
+        }
+        if (0..8)
+            .any(|priority| *mask & (1 << priority) != 0 && !controlled.contains(&(link, priority)))
+        {
+            return Err(ValidationError::new(format!(
+                "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
+            )));
+        }
+        if let Some((_, priority)) = latest_in_service.filter(|&(c, _)| c == class) {
+            if *mask & (1 << priority) != 0 {
+                return Err(ValidationError::new(format!(
+                    "link {link:?} WFQ class {class} cannot bypass its own PFC priority"
+                )));
+            }
+            *mask = 0;
+        } else {
+            departed += 1;
+        }
+    }
+    if departed > switch.departed_packets {
+        return Err(ValidationError::new(format!(
+            "link {link:?} WFQ history requires at least {departed} prior departures"
+        )));
+    }
+    Ok((departed != 0).then_some(skipped))
 }
 
 fn scheduler_class(
