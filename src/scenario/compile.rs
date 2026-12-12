@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use days_executor::{
@@ -23,6 +24,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::collective_shapes::{RoutingSkew, SeededAllToAll};
+use super::display::{self, CompiledScenario, NodeDisplay, SourceNode};
 use super::ids::{IdError, LinkKey, LpKey, PhysicalNodeKey, StableIds, dense_ids};
 use crate::topos::build::{
     HostAttachments, PairingPolicy, TopologyError, TopologyProfile,
@@ -82,6 +84,8 @@ macro_rules! scenario_root {
             /// Resolve workload adapters only when their table is present.
             workload: Option<serde::de::IgnoredAny>,
             seed: Option<u64>,
+            #[serde(default)]
+            nodes: Vec<SourceNode>,
             duration: Option<ExactDecimal>,
             switch: SourceSwitch,
             link: Option<SourceLink>,
@@ -201,6 +205,39 @@ struct SourceLink {
     pfc: Option<SourcePfc>,
     propagation_ns: Option<u64>,
     propagation_tiers: Option<SourcePropagationTiers>,
+    edge_attributes: Option<Vec<EdgeAttributes>>,
+}
+
+// Serde's derived struct reader also accepts positional sequences. Use its field
+// checks only after the row has entered through the table visitor.
+#[derive(Debug, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+struct EdgeAttributes {
+    propagation_ns: NonZeroU64,
+    rate_bps: Option<NonZeroU64>,
+}
+
+impl<'de> Deserialize<'de> for EdgeAttributes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EdgeTable;
+
+        impl<'de> serde::de::Visitor<'de> for EdgeTable {
+            type Value = EdgeAttributes;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of custom edge attributes")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                EdgeAttributes::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer.deserialize_map(EdgeTable)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -1081,7 +1118,7 @@ pub fn compile_config_with_route_workers(
     route_workers: RouteWorkers,
 ) -> Result<SimulationImage, CompileError> {
     compile_scenario(path.as_ref(), route_workers, None, Backend::Scalar)
-        .map(ValidatedImage::into_image)
+        .map(|scenario| scenario.image.into_image())
 }
 
 /// Lowers a TOML scenario's topology, switch and link configuration (and any stage groups it
@@ -1097,7 +1134,7 @@ pub fn compile_config_with_workload(
         Some(workload),
         Backend::Scalar,
     )
-    .map(ValidatedImage::into_image)
+    .map(|scenario| scenario.image.into_image())
 }
 
 /// [`compile_config_with_route_workers`], with the run manifest of an AICB scenario
@@ -1119,14 +1156,17 @@ pub fn compile_config_validated(
     route_workers: RouteWorkers,
     backend: Backend,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
-    let path = path.as_ref();
-    let content = read_scenario(path)?;
-    match compile_text(&content, route_workers, None, backend) {
-        Err(error @ CompileError::Parse(_)) => {
-            compile_adapter(path, &content, route_workers, backend, error)
-        }
-        other => other.map(|image| (image, None)),
-    }
+    compile_config_with_display(path, route_workers, backend)
+        .map(|scenario| (scenario.image, scenario.manifest))
+}
+
+/// Like [`compile_config_validated`], retaining node names and positions from the same lowering.
+pub fn compile_config_with_display(
+    path: impl AsRef<Path>,
+    route_workers: RouteWorkers,
+    backend: Backend,
+) -> Result<CompiledScenario, CompileError> {
+    compile_scenario(path.as_ref(), route_workers, None, backend)
 }
 
 /// Lowers an ECMP scenario together with its INPUT-only [`super::ecmp_manifest::EcmpInputManifest`]
@@ -1140,7 +1180,7 @@ pub fn compile_config_with_ecmp_manifest(
 ) -> Result<(SimulationImage, super::ecmp_manifest::EcmpInputManifest), CompileError> {
     let content = read_scenario(path.as_ref())?;
     let mut manifest = None;
-    let image = compile_text_impl::<true>(
+    let scenario = compile_text_impl::<true>(
         &content,
         RouteWorkers::serial(),
         None,
@@ -1153,7 +1193,7 @@ pub fn compile_config_with_ecmp_manifest(
                 .to_owned(),
         )
     })?;
-    Ok((image.into_image(), manifest))
+    Ok((scenario.image.into_image(), manifest))
 }
 
 fn read_scenario(path: &Path) -> Result<String, CompileError> {
@@ -1171,12 +1211,12 @@ fn compile_scenario(
     route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
     backend: Backend,
-) -> Result<ValidatedImage, CompileError> {
+) -> Result<CompiledScenario, CompileError> {
     let content = read_scenario(path)?;
     match compile_text(&content, route_workers, workload, backend) {
         // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
         Err(error @ CompileError::Parse(_)) if workload.is_none() => {
-            compile_adapter(path, &content, route_workers, backend, error).map(|(image, _)| image)
+            compile_adapter(path, &content, route_workers, backend, error)
         }
         other => other,
     }
@@ -1189,7 +1229,7 @@ fn compile_adapter(
     route_workers: RouteWorkers,
     backend: Backend,
     parse_error: CompileError,
-) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
+) -> Result<CompiledScenario, CompileError> {
     use crate::workload::{self, Adapter};
 
     match workload::adapter(content) {
@@ -1197,13 +1237,12 @@ fn compile_adapter(
         Some(Adapter::Chakra) => {
             let prepared = workload::chakra::prepare(path, content)
                 .map_err(|error| CompileError::Invalid(format!("Chakra scenario: {error}")))?;
-            let image = compile_text(
+            compile_text(
                 &prepared.text,
                 route_workers,
                 Some(&prepared.workload),
                 backend,
-            )?;
-            Ok((image, None))
+            )
         }
         Some(Adapter::Conflicting) => Err(conflicting_adapters()),
         Some(Adapter::Template) | None => Err(parse_error),
@@ -1223,16 +1262,17 @@ fn compile_aicb(
     content: &str,
     route_workers: RouteWorkers,
     backend: Backend,
-) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
+) -> Result<CompiledScenario, CompileError> {
     let prepared = crate::workload::aicb::prepare(path, content)
         .map_err(|error| CompileError::Invalid(format!("AICB scenario: {error}")))?;
-    let image = compile_text(
+    let mut scenario = compile_text(
         &prepared.text,
         route_workers,
         Some(&prepared.workload),
         backend,
     )?;
-    Ok((image, Some(prepared.manifest)))
+    scenario.manifest = Some(prepared.manifest);
+    Ok(scenario)
 }
 
 fn compile_text(
@@ -1240,7 +1280,7 @@ fn compile_text(
     route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
     backend: Backend,
-) -> Result<ValidatedImage, CompileError> {
+) -> Result<CompiledScenario, CompileError> {
     let mut unused = None;
     compile_text_impl::<false>(content, route_workers, workload, backend, &mut unused)
 }
@@ -1251,7 +1291,7 @@ fn compile_text_impl<const CAPTURE_ECMP: bool>(
     workload: Option<&super::workload::Workload>,
     backend: Backend,
     ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
-) -> Result<ValidatedImage, CompileError> {
+) -> Result<CompiledScenario, CompileError> {
     crate::validate_config_text(content).map_err(CompileError::Unsupported)?;
 
     let source: SourceConfig =
@@ -1289,20 +1329,26 @@ fn compile_text_impl<const CAPTURE_ECMP: bool>(
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
-    let image =
+    let (image, nodes) =
         lower_impl::<CAPTURE_ECMP>(model, &graph, hosts, profile, route_workers, ecmp_manifest)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
         CompileError::Invalid(format!("lowered image failed validation: {error}"))
     })?;
     days_executor::phase_marks::mark("compile_validated", 0);
-    Ok(image)
+    Ok(CompiledScenario {
+        image,
+        nodes,
+        manifest: None,
+    })
 }
 
 struct SupportedModel {
     seed: u64,
     stop_time_ns: u64,
-    /// `switch.port_rate`, the one link rate of every topology but the rail fabric, whose
+    nodes: Vec<SourceNode>,
+    edge_attributes: Option<Vec<EdgeAttributes>>,
+    /// `switch.port_rate`, the default link rate except on the rail fabric, whose
     /// per-class rates come from its topology table (`None` there; required elsewhere).
     rate_bps: Option<u64>,
     queue_capacity_packets: u64,
@@ -1797,6 +1843,8 @@ impl SupportedModel {
         Ok(Self {
             seed,
             stop_time_ns,
+            nodes: source.nodes,
+            edge_attributes: link.edge_attributes,
             rate_bps,
             queue_capacity_packets: source.switch.capacity,
             scheduler,
@@ -3913,8 +3961,8 @@ fn link_delay_model(
     })
 }
 
-/// The link-rate model resolved against one built topology: `switch.port_rate` everywhere, or the
-/// rail fabric's per-class rates (NIC links and ASW–PSW uplinks, P16 H2).
+/// Default rates before custom edge overrides: `switch.port_rate` or the rail fabric's
+/// per-class rates (NIC links and ASW–PSW uplinks, P16 H2).
 #[derive(Clone, Copy, Debug)]
 enum LinkRate {
     Uniform(u64),
@@ -4013,12 +4061,21 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
     profile: TopologyProfile,
     route_workers: RouteWorkers,
     ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
-) -> Result<SimulationImage, CompileError> {
+) -> Result<(SimulationImage, BTreeMap<PhysicalNodeKey, NodeDisplay>), CompileError> {
     if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
         && !matches!(profile, TopologyProfile::Rail(_))
     {
         return Err(CompileError::Unsupported(
             "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers".to_owned(),
+        ));
+    }
+    if model
+        .edge_attributes
+        .as_ref()
+        .is_some_and(|rows| profile != TopologyProfile::Custom || rows.len() != graph.edge_count())
+    {
+        return Err(CompileError::Invalid(
+            "`link.edge_attributes` requires one row per custom graph edge".to_owned(),
         ));
     }
     let link_delay = link_delay_model(model.propagation, profile)?;
@@ -4154,6 +4211,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
+    let display = display::resolve(model.nodes, profile, &ids)?;
     if CAPTURE_ECMP {
         *ecmp_manifest = Some(build_ecmp_input_manifest(
             model.routing,
@@ -4981,25 +5039,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             }
         })
         .collect();
-    // P16 H2: an ECN row per egress link rate, as SimAI keys its ECN rows by port rate, set in one
-    // pass over the ports only when the scenario has rows (review F2: deciding it inside the map
-    // made the map fallible, and a `Result` collect has no size hint, so the vector grew by doubling
-    // on every image).
-    if let Some(rows) = &model.ecn_by_rate {
-        for (port, state) in switch_port_keys.iter().zip(&mut switch_states) {
-            let LpKey::SwitchPort { egress, .. } = *port else {
-                unreachable!("switch-port key set contains only switch ports")
-            };
-            let rate_bps = link_rate.of(egress);
-            let policy = *rows.get(&rate_bps).ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "`switch.ecn_by_rate` has no row for a {rate_bps} b/s egress link"
-                ))
-            })?;
-            state.queues[0].drop_mark = DropMarkPolicy::EcnRamp(policy);
-        }
-    }
-    let links = ids
+    let mut links = ids
         .links()
         .map(|(key, id)| LinkDescriptor {
             id,
@@ -5009,6 +5049,41 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             propagation_ns: link_delay.of(key),
         })
         .collect::<Vec<_>>();
+    if let Some(rows) = model.edge_attributes {
+        // The custom builder inserts edges in TOML order. Stable link IDs instead sort
+        // by endpoint, so resolve both directions before deriving policies and channels.
+        for edge in graph.edge_references() {
+            let row = &rows[edge.id().index()];
+            let a = PhysicalNodeKey::Switch(edge.source().index() as u64);
+            let b = PhysicalNodeKey::Switch(edge.target().index() as u64);
+            for (source, target) in [(a, b), (b, a)] {
+                let id = ids.link(LinkKey { source, target });
+                let link = &mut links[id.0 as usize];
+                link.propagation_ns = row.propagation_ns.get();
+                if let Some(rate) = row.rate_bps {
+                    link.rate_bps = rate.get();
+                }
+            }
+        }
+    }
+    // P16 H2: an ECN row per egress link rate, as SimAI keys its ECN rows by port rate, set in one
+    // pass over the ports only when the scenario has rows (review F2: deciding it inside the map
+    // made the map fallible, and a `Result` collect has no size hint, so the vector grew by doubling
+    // on every image).
+    if let Some(rows) = &model.ecn_by_rate {
+        for state in &mut switch_states {
+            let egress = state.queues[0]
+                .egress_link
+                .expect("each port owns an egress");
+            let rate_bps = links[egress.0 as usize].rate_bps;
+            let policy = *rows.get(&rate_bps).ok_or_else(|| {
+                CompileError::Invalid(format!(
+                    "`switch.ecn_by_rate` has no row for a {rate_bps} b/s egress link"
+                ))
+            })?;
+            state.queues[0].drop_mark = DropMarkPolicy::EcnRamp(policy);
+        }
+    }
     let mut channel_keys = BTreeSet::<(LinkId, NodeId)>::new();
     let mut min_packet_size_by_link = BTreeMap::<LinkId, u64>::new();
     for (flow, input) in flow_descriptors.iter().zip(&flows) {
@@ -5241,7 +5316,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         }
     }
 
-    Ok(SimulationImage {
+    let image = SimulationImage {
         stop_time_ns: model.stop_time_ns,
         nodes,
         host_states,
@@ -5255,7 +5330,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         stage_joins,
         seeded_all_to_alls,
         stage_streams,
-    })
+    };
+    Ok((image, display))
 }
 
 #[cold]
@@ -7269,7 +7345,7 @@ mod tests {
             None,
             super::Backend::Scalar,
         )
-        .map(super::ValidatedImage::into_image)
+        .map(|scenario| scenario.image.into_image())
     }
 
     #[test]

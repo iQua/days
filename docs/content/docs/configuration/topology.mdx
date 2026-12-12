@@ -16,6 +16,64 @@ hosts = [0, 1, 2]
 
 Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Do not combine `edges` or `hosts` with `[topology]`.
 
+### Per-edge delay and rate in Days AGO
+
+For a WAN, put one TOML table in `link.edge_attributes` for each pair in `edges`, in the same order. Keep the two arrays together when reordering edges. Each table sets the one-way delay `propagation_ns` in nanoseconds and may also set `rate_bps` in bits per second. Both fields take positive integers and apply in both directions.
+
+```toml
+edges = [[2, 1], [0, 1]]
+hosts = [0, 2]
+nodes = [
+    { id = 0, name = "West", x = -1, y = 0, z = 0 },
+    { id = 1, name = "Transit", x = 0, y = 1, z = 0 },
+    { id = 2, name = "East", x = 1, y = 0, z = 0 },
+]
+
+[switch]
+port_rate = 1_000_000_000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 4_000_000
+edge_attributes = [
+    { propagation_ns = 3_000_000 },                         # 2 ↔ 1
+    { propagation_ns = 2_000_000, rate_bps = 100_000_000 }, # 0 ↔ 1
+]
+```
+
+The 2 ↔ 1 edge inherits `switch.port_rate`. Host attachments always use that rate and `link.propagation_ns` (default zero). Omitting `edge_attributes` gives those defaults to all edges. Only custom graphs accept this array. Missing or extra rows, unknown keys, loops and parallel custom edges are errors. Shortest-path routing still counts hops.
+
+The safe window uses the smallest channel delay, including host attachments. Each packet channel adds propagation to the serialization time of the smallest packet it can carry. For a TCP flow from 0 to 2 here, a one-byte data segment takes 80 ns to serialize on 0 → 1, giving 2,000,080 ns of lookahead. Zero-delay host attachments can shorten that window considerably.
+
+### Display names and coordinates in Days AGO
+
+The optional root array `nodes` describes physical nodes by topology ID. In a custom graph a row applies to the switch and its attached host, if present. In a generated topology, give each row a `kind` of `"host"` or `"switch"` alongside `id`. IDs refer to the original topology, independent of array order or logical process numbers.
+
+```toml
+nodes = [
+    { id = 0, name = "New York", lat = 40.71427, lon = -74.00597 },
+    { id = 1, name = "Chicago", lat = 41.85003, lon = -87.65005 },
+]
+```
+
+Each row supplies a name, coordinates, or both. Use one coordinate system throughout. Geographic positions require `lat` from −90 to 90 and `lon` from −180 to 180 in degrees, inclusive, with north and east positive. Cartesian positions require finite `x`, `y` and `z` in common scene units. Unknown keys, missing nodes, duplicate rows and incomplete tuples are errors.
+
+Names take 1 to 255 UTF-8 bytes without NUL. With placement present, missing labels become `host-<id>` or `switch-<id>`. Names must be unique within each kind after expansion. `days::scenario::compile_config_with_display` returns the validated image and a separate `nodes` map keyed by `PhysicalNodeKey`. The map keeps partial positions for the caller. The recorder can include coordinates only when every physical node has them. Display metadata never changes image fingerprints, rates, propagation or routes.
+
+### WAN examples
+
+- `configs/viz/abilene.toml` converts the [Internet Topology Zoo](https://github.com/mroughan/InternetTopologyZoo) Abilene network from February 2005, with 11 sites and 14 OC-192c links.
+- `configs/viz/globe.toml` places 512 sites on a sphere with a fixed seed. Each site connects to its four nearest neighbors. The generator adds 128 long links for 1,365 undirected edges in total.
+
+Both examples set propagation to the great-circle distance divided by two-thirds of the speed of light, rounded up to the next nanosecond. Each site has a modeled 2 ms, 100 Mb/s host attachment. Seeded random TCP/CUBIC transfers of 480,000 bytes start at time zero. A burst of 12,000-byte transfers follows at 50 ms.
+
+```bash
+cargo run --release --bin days -- configs/viz/abilene.toml --engine cpu --workers 16
+cargo run --release --features metal --bin days -- configs/viz/globe.toml --engine metal
+```
+
 ## FatTree
 
 ```toml
