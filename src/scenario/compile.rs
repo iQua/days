@@ -1416,13 +1416,7 @@ impl PfcLowering {
                     .map_err(|_| CompileError::Invalid("switch identity exceeds u32".to_owned()))?;
                 tiers[tier]
             }
-            (Some(_), _) => {
-                return Err(CompileError::Unsupported(
-                    "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers \
-                     are rail tiers"
-                        .to_owned(),
-                ));
-            }
+            (Some(_), _) => unreachable!("tiered PFC requires a rail profile"),
         };
         let buffer_capacity = match &self.headroom_by_rate {
             None => self.buffer_capacity,
@@ -1594,6 +1588,11 @@ impl SupportedModel {
             ),
         };
         let link = source.link.unwrap_or_default();
+        if link.pfc.is_some() && link.mode.as_deref() != Some("Pfc") {
+            return Err(CompileError::Invalid(
+                "`link.pfc` requires link mode Pfc".to_owned(),
+            ));
+        }
         let mut pfc = None;
         if let Some(mode) = link.mode.as_deref() {
             if mode == "Pfc" {
@@ -2922,6 +2921,15 @@ fn validate_traffic(
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
 ) -> Result<TrafficKey, CompileError> {
+    if traffic.size.is_some() == traffic.duration.is_some() {
+        return Err(CompileError::Invalid(
+            "traffic must specify exactly one of `size` or `duration`".to_owned(),
+        ));
+    }
+    if !matches!(flow_kind, SourceFlowKind::PacketDistribution) {
+        // Reliable transports and DCQCN ignore the interval, but still require its schema.
+        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
+    }
     let packet_size_bytes = constant_packet_size_bytes(&traffic.pkt_size_dist, scenario_text)?;
     if traffic.roce.is_some() && !matches!(flow_kind, SourceFlowKind::Roce | SourceFlowKind::Dcqcn)
     {
@@ -2957,18 +2965,14 @@ fn validate_traffic(
                 ));
             }
             let termination = match (traffic.size, traffic.duration) {
-                (Some(size), _) => Termination::Bytes(size),
+                (Some(size), None) => Termination::Bytes(size),
                 (None, Some(duration)) => Termination::DurationNs(scaled_decimal(
                     scenario_text,
                     &duration,
                     1_000_000_000,
                     "flow duration",
                 )?),
-                (None, None) => {
-                    return Err(CompileError::Invalid(
-                        "open-loop traffic must specify `size` or `duration`".to_owned(),
-                    ));
-                }
+                _ => unreachable!("traffic has exactly one termination field"),
             };
             (TrafficKind::Constant, interval_ns, termination)
         }
@@ -3219,11 +3223,6 @@ fn validate_traffic(
         termination,
         kind,
     })
-    .and_then(|key| {
-        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
-        check_distribution_keys(&traffic.pkt_size_dist, "pkt_size_dist", scenario_text)?;
-        Ok(key)
-    })
 }
 
 fn validate_cubic_profile(
@@ -3298,29 +3297,38 @@ fn source_distribution<'a>(
     name: &str,
     scenario_text: &'a str,
 ) -> Result<ParsedSourceDistribution<'a>, CompileError> {
-    let body = inline_distribution(distribution, name, scenario_text)?;
-    let mut fields = BTreeMap::new();
-    for field in body.split(',') {
-        let (key, value) = field.split_once('=').ok_or_else(|| {
-            CompileError::Invalid(format!("invalid distribution field `{field}`"))
-        })?;
-        fields.insert(key.trim(), value.trim());
+    if let Some(body) = check_distribution_keys(distribution, name, scenario_text)? {
+        // The fast path has checked the bare keys and the double-quoted type.
+        let field = |key: &str| {
+            body.split(',').find_map(|entry| {
+                let (k, v) = entry.split_once('=')?;
+                (k.trim() == key).then(|| v.trim())
+            })
+        };
+        let kind = field("type")
+            .expect("checked distribution type")
+            .trim_matches('"');
+        return distribution_numbers(kind, field);
     }
-    let kind = fields
+
+    // TOML decodes quoted keys and escaped strings. Read numeric spans from
+    // the original text so no exact decimal passes through binary64.
+    let literal = &scenario_text[distribution.span.clone()];
+    let decoded = toml::de::DeValue::parse(literal)?;
+    let table = decoded.get_ref();
+    let kind = table
         .get("type")
-        .and_then(|value| {
-            value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .or_else(|| {
-                    value
-                        .strip_prefix('\'')
-                        .and_then(|value| value.strip_suffix('\''))
-                })
-        })
-        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".to_owned()))?;
+        .and_then(|v| v.get_ref().as_str())
+        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".into()))?;
+    distribution_numbers(kind, |key| table.get(key).map(|v| &literal[v.span()]))
+}
+
+fn distribution_numbers<'a>(
+    kind: &str,
+    number: impl Fn(&str) -> Option<&'a str>,
+) -> Result<ParsedSourceDistribution<'a>, CompileError> {
     let value = |field: &str| {
-        fields.get(field).copied().ok_or_else(|| {
+        number(field).ok_or_else(|| {
             CompileError::Invalid(format!("distribution `{kind}` is missing `{field}`"))
         })
     };
@@ -3414,30 +3422,27 @@ fn distribution_keys_are_exact(body: &str) -> bool {
 }
 
 /// Refuses a distribution table whose keys are not exactly its type's: the shared, strict schema
-/// (`DistributionInfo`, also legacy's) refuses an unknown key or one of another type, which
-/// [`source_distribution`] (reading only the keys a type needs) and the traffic kinds that ignore
-/// a distribution would drop (a2aset fix round 1, review M1). `name` is the table's key.
-fn check_distribution_keys(
+/// (`DistributionInfo`, also legacy's) also checks ignored arrival distributions.
+/// Return the bare-key body only when it needs no TOML decoding.
+fn check_distribution_keys<'a>(
     distribution: &SourceDistributionInfo,
     name: &str,
-    scenario_text: &str,
-) -> Result<(), CompileError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Distribution {
-        #[allow(dead_code)]
-        distribution: super::DistributionInfo,
-    }
+    scenario_text: &'a str,
+) -> Result<Option<&'a str>, CompileError> {
     let body = inline_distribution(distribution, name, scenario_text)?;
     // The common case, checked without allocating: exactly `type` and its type's fields.
     if distribution_keys_are_exact(body) {
-        return Ok(());
+        return Ok(Some(body));
     }
-    toml::from_str::<Distribution>(&format!("distribution = {{{body}}}")).map_err(|error| {
-        let table = crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
-        CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
-    })?;
-    Ok(())
+    let literal = &scenario_text[distribution.span.clone()];
+    super::DistributionInfo::deserialize(toml::de::ValueDeserializer::parse(literal)?).map_err(
+        |error| {
+            let table =
+                crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
+            CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
+        },
+    )?;
+    Ok(None)
 }
 
 fn exact_i64_literal(literal: &str, label: &str) -> Result<i64, CompileError> {
@@ -3991,6 +3996,13 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
     route_workers: RouteWorkers,
     ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
 ) -> Result<SimulationImage, CompileError> {
+    if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
+        && !matches!(profile, TopologyProfile::Rail(_))
+    {
+        return Err(CompileError::Unsupported(
+            "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers".to_owned(),
+        ));
+    }
     let link_delay = link_delay_model(model.propagation, profile)?;
     let link_rate = LinkRate::resolve(model.rate_bps, profile)?;
     let roce_keys = model.roce_keys.clone();
@@ -7234,6 +7246,7 @@ mod tests {
     };
 
     const RAIL: &str = include_str!("../../configs/p16/rail_mini_tcp_allgather.toml");
+    const SMOKE: &str = include_str!("../../configs/ci/executor_smoke.toml");
     const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
 
     fn lower(text: &str) -> Result<super::SimulationImage, super::CompileError> {
@@ -7298,6 +7311,28 @@ mod tests {
         let late = lower(&local.replace("duration = 0.01", "duration = 0.000004")).unwrap();
         assert!(late.initial_events.is_empty());
         assert!(lower(&local.replace("0.000005", "18446744073.709551615")).is_err());
+    }
+
+    #[test]
+    fn quoted_distribution_fields_preserve_exact_source_numbers() {
+        let quoted = SMOKE
+            .replace("type = \"Uniform\"", r#"'type' = "Uni\u0066orm""#)
+            .replace("low =", r#""l\u006fw" ="#)
+            .replace("high =", "'high' =");
+        assert_eq!(lower(&quoted).unwrap(), lower(SMOKE).unwrap());
+        // Both would round to 100,000 ns if converted through binary64.
+        assert!(lower(&quoted.replace("0.0001", "0.0001000000000000000001")).is_err());
+        assert!(lower(&quoted.replace("'high'", "'hgih'")).is_err());
+    }
+
+    #[test]
+    fn duration_is_an_alternative_to_bytes_including_template_bytes() {
+        assert!(lower(&SMOKE.replace("size = 4096", "duration = 0.00001")).is_ok());
+        assert!(lower(&SMOKE.replace("size = 4096", "")).is_err());
+        let template = include_str!("../../configs/p19/inkling-mini.toml");
+        assert!(lower(template).is_ok());
+        let both = template.replace("initial_delay = 0.0", "initial_delay = 0.0\nduration = 0.1");
+        assert!(lower(&both).is_err());
     }
 
     /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
