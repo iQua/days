@@ -3634,3 +3634,73 @@ fn cpu_arithmetic_overflow_aborts_with_the_scalar_error() {
         assert_eq!(cpu, scalar, "granularity={granularity:?}");
     }
 }
+
+#[test]
+fn p21_queued_packet_cannot_also_be_in_flight() {
+    let mut image = causally_incompatible_positions_image();
+    image.stop_time_ns = 2;
+    // TxReady may name an earlier packet, but the packet actually waiting
+    // cannot already be arriving at the destination.
+    image.host_states[0].queue.push_back(PACKET);
+    image.host_states[0].tx_ready_pending = true;
+    let ready = &mut image.initial_events[1];
+    ready.kind = EventKind::TxReady;
+    ready.key.phase = event_phase(ready.kind);
+    ready.key.time_ns = 1;
+    let scalar_validation = validate(&image, Backend::Scalar);
+    let cpu_validation = validate(&image, Backend::Cpu { workers: 2 });
+    if scalar_validation.is_ok() && cpu_validation.is_ok() {
+        let scalar = days_executor::run_scalar(&image, None).map(|r| r.summary.received_packets);
+        let cpu = days_executor::run_cpu(
+            &image,
+            None,
+            CpuConfig {
+                workers: 2,
+                ..CpuConfig::default()
+            },
+        )
+        .map(|r| r.result.summary.received_packets);
+        panic!("duplicate placement must reject, received Scalar {scalar:?}, CPU {cpu:?}");
+    }
+    scalar_validation.expect_err("Scalar must reject a queued packet already in flight");
+    cpu_validation.expect_err("CPU must reject a queued packet already in flight");
+}
+
+#[test]
+fn p21_taking_states_invalidates_the_validation_verdict() {
+    let image = ready_token_and_remote_arrival_image();
+    let validated = days_executor::ValidatedImage::new(image, Backend::Metal).unwrap();
+    let mut input = days_executor::RunImage::from(validated);
+    let _ = input.take_states();
+    assert!(validate(input.image(), Backend::Metal).is_err());
+    input
+        .validate_for(Backend::Metal)
+        .expect_err("the validated image no longer owns its LP state");
+}
+
+#[test]
+fn p21_unowned_pacing_timer_cannot_change_residency_by_backend() {
+    let mut image = image(1, 0, 1);
+    add_sink_owned_egress(&mut image);
+    image.initial_events[0].kind = EventKind::PacingTimer;
+    image.initial_events[0].key.phase = event_phase(EventKind::PacingTimer);
+    if validate(&image, Backend::Scalar).is_err()
+        || validate(&image, Backend::Cpu { workers: 2 }).is_err()
+    {
+        return;
+    }
+    let scalar = days_executor::run_scalar(&image, None).unwrap();
+    let cpu = days_executor::run_cpu(
+        &image,
+        None,
+        CpuConfig {
+            workers: 2,
+            ..CpuConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        cpu.result.resident_packets, scalar.resident_packets,
+        "an accepted timer without a generator must have identical cleanup"
+    );
+}

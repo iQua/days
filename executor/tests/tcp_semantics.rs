@@ -4782,3 +4782,78 @@ fn future_initial_tcp_segments_report_the_first_offender_in_initial_packet_order
         assert_eq!(error.to_string(), expected);
     }
 }
+
+#[test]
+fn p21_cpu_keeps_acknowledged_tcp_ready_token_in_checkpoint() {
+    let mut image = scheduled_tcp_checkpoint_image(2, 3);
+    let source = &mut image.host_states[0];
+    source.queue.push_back(PayloadId(2));
+    source.tx_ready_pending = true;
+    let generator = &mut source.generators[0];
+    let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
+        unreachable!()
+    };
+    tcp.highest_ack = MSS;
+    tcp.bytes_in_flight = MSS;
+    generator.feedback.outstanding_bytes = MSS;
+    generator.feedback.unacknowledged_bytes = MSS;
+    image.host_states[1].tcp_receivers[0].next_expected_sequence = MSS;
+    // The first segment is already acknowledged. Its payload is still a
+    // live TxReady token for the next queued segment.
+    image.initial_events.truncate(1);
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 0,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: SOURCE,
+            origin_seq: 1,
+        },
+        target: SOURCE,
+        kind: EventKind::TxReady,
+        payload: FIRST,
+    });
+
+    let config = CpuConfig {
+        workers: 2,
+        ..CpuConfig::default()
+    };
+    validate(&image, Backend::Scalar).unwrap();
+    validate(&image, Backend::Cpu { workers: 2 }).unwrap();
+    let scalar = days_executor::run_scalar(&image, Some(0)).unwrap();
+    let cpu = days_executor::run_cpu(&image, Some(0), config)
+        .unwrap()
+        .result;
+    validate(&checkpoint_image(&image, &scalar), Backend::Scalar).unwrap();
+    let resume = validate(&checkpoint_image(&image, &cpu), Backend::Scalar);
+    assert_eq!(
+        cpu.resident_packets, scalar.resident_packets,
+        "a zero-event checkpoint must keep the descriptor required to resume TxReady, got {resume:?}"
+    );
+    resume.unwrap();
+}
+
+#[test]
+fn p21_tcp_scheduled_payload_belongs_to_its_flow() {
+    let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    // Add a second sender and receiver, keeping just flow 0's packet and event.
+    let mut flow = image.flows[0].clone();
+    flow.id = FlowId(1);
+    let mut generator = image.host_states[0].generators[0];
+    let mut receiver = image.host_states[1].tcp_receivers[0].clone();
+    generator.flow = flow.id;
+    receiver.flow = flow.id;
+    image.flows.push(flow);
+    image.host_states[0].generators.push(generator);
+    image.host_states[0].next_origin_seq = 2;
+    image.host_states[0].next_payload_seq = 2;
+    image.host_states[1].tcp_receivers.push(receiver);
+    if validate(&image, Backend::Scalar).is_ok() {
+        let result = days_executor::run_scalar(&image, None).unwrap();
+        let second = &result.host_states[0].generators[1];
+        panic!(
+            "one PacketArrival cannot start two flows, second {:?} with {} pending events",
+            second.next_emission,
+            result.pending_events.len()
+        );
+    }
+}
