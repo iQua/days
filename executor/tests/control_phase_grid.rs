@@ -272,6 +272,34 @@ fn the_round_control_scan_runs_on_the_whole_grid() {
     }
 }
 
+/// The combine reads all 128 rows. A block with no input must overwrite both words
+/// without entering the reduction, including when the previous round had an error.
+#[test]
+fn empty_cuda_control_blocks_publish_identities_before_the_first_barrier() {
+    for (name, count, identity) in [
+        ("days_horizon_sweep", "OWNED_LP_COUNT", "0"),
+        ("days_round_control_sweep", "control[C_ACTIVE]", "NONE"),
+    ] {
+        let (before_barrier, _) = cuda_kernel(name).split_once("__syncthreads()").unwrap();
+        let (guard, empty) = before_barrier
+            .split_once(&format!("if (block_first >= {count}) {{"))
+            .unwrap_or_else(|| panic!("{name} must skip the reduction for empty blocks"));
+        assert!(guard.contains("ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);"));
+        assert!(
+            guard.contains("return;"),
+            "{name} must honor the entry guard first"
+        );
+        let (stores, rest) = empty.split_once("return;").unwrap();
+        assert!(stores.contains("if (lane == 0) {"));
+        for (word, value) in [(0, identity), (1, "0")] {
+            assert!(stores.contains(&format!(
+                "store_round_partial(stream_state, params, blockIdx.x, {word}, {value});"
+            )));
+        }
+        assert!(rest.contains("block_first + ulong(threadIdx.x)"));
+    }
+}
+
 /// `days_exchange_prefix` is the legacy heap path's alone (P18 ring writes retired its streams
 /// scan and the `days_exchange_prefix_sweep` that fed it): a node-ordered prefix scan whose output
 /// depends on the partition, so it stays in the width-1 kernel over the retained 1,024-lane

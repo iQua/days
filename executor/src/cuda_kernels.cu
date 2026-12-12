@@ -7581,9 +7581,8 @@ static __device__ inline bool load_fel_root(
 // T21 fix 1 — the per-block reduction partials, `CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS`
 // words appended after the FEL-root cache in the same scratch region.
 //
-// A sweep block writes ONLY its own row, and only from lane 0 after that block's own
-// `__syncthreads()`. A combine reads rows written by a PREVIOUS dispatch. There is therefore no
-// cross-block ordering to establish: the dispatch boundary establishes it.
+// Lane 0 writes only its block's row. It publishes the identity directly for an empty block
+// or the result after the block reduction. The combine reads every row in a later dispatch.
 static __device__ inline ulong round_scratch_partials(const ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET] +
         params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
@@ -7663,7 +7662,15 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ) {
         return;
     }
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= OWNED_LP_COUNT) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, 0);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong minimum = 0;
     bool valid = false;
@@ -8026,7 +8033,15 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
         return;
     }
 
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= control[C_ACTIVE]) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, NONE);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong first_error = NONE;
     uint unfinished = 0;
