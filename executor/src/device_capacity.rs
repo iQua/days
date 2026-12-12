@@ -570,6 +570,12 @@ impl TcpCapacityFloors {
             .then(|| base.max(self.receiver_ranges.get(&base).copied().unwrap_or(0)))
     }
 
+    pub(crate) fn planned_receiver(&self, flow: FlowId) -> usize {
+        let base =
+            Self::recorded_base(&self.receiver_base_by_flow, flow).expect("planned receiver");
+        base.max(self.receiver_ranges.get(&base).copied().unwrap_or(0))
+    }
+
     fn ledger_floor(&self, flow: FlowId) -> usize {
         self.ledger_segments_by_flow
             .get(flow.0 as usize)
@@ -580,6 +586,11 @@ impl TcpCapacityFloors {
     pub(crate) fn ledger(&mut self, flow: FlowId, base: usize) -> Option<usize> {
         Self::record_base(&mut self.ledger_base_by_flow, flow, base)
             .then(|| base.max(self.ledger_floor(flow)))
+    }
+
+    pub(crate) fn planned_ledger(&self, flow: FlowId) -> usize {
+        let base = Self::recorded_base(&self.ledger_base_by_flow, flow).expect("planned ledger");
+        base.max(self.ledger_floor(flow))
     }
 
     pub(crate) fn raise_receiver(&mut self, flow: FlowId, capacity: usize, grown: usize) -> bool {

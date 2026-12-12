@@ -64,7 +64,7 @@ pub(crate) enum CompactionShape {
 pub(crate) struct CompactionEntity {
     /// Absolute **word** offset of the entity's region inside the source plane.
     pub(crate) source_words: u64,
-    /// Ring capacity in records. Ignored by [`CompactionShape::Linear`].
+    /// Logical capacity of this entity's region in records, for either shape.
     pub(crate) capacity: u64,
     /// Physical slot of logical record 0. Ignored by [`CompactionShape::Linear`].
     pub(crate) head: u64,
@@ -177,9 +177,13 @@ impl CompactionPlan {
         let mut destinations = Vec::with_capacity(entities.len());
         let mut total_records = 0_u64;
         for entity in &entities {
-            if shape == CompactionShape::Ring && entity.count > entity.capacity.max(1) {
+            if entity.count > entity.capacity {
+                let region = match shape {
+                    CompactionShape::Linear => "linear region",
+                    CompactionShape::Ring => "ring",
+                };
                 return Err(CompactionError(format!(
-                    "{arena} ring reports {} live records in a {}-record ring",
+                    "{arena} {region} reports {} live records in a {}-record {region}",
                     entity.count, entity.capacity
                 )));
             }
@@ -199,13 +203,9 @@ impl CompactionPlan {
                     entity.head, entity.capacity
                 )));
             }
-            // The gather reads `source_words + physical * record_words + w` for
-            // `physical < max(capacity, count)`, so bound the whole region once.
-            let span = match shape {
-                CompactionShape::Linear => entity.count,
-                CompactionShape::Ring => entity.capacity.max(entity.count),
-            };
-            let end = span
+            // Check the whole stripe, even when the live prefix is short or empty.
+            let end = entity
+                .capacity
                 .checked_mul(record_words.get() as u64)
                 .and_then(|words| words.checked_add(entity.source_words))
                 .ok_or_else(|| {
@@ -225,6 +225,7 @@ impl CompactionPlan {
         total_records
             .checked_mul(record_words.get() as u64)
             .and_then(|words| usize::try_from(words).ok())
+            .and_then(|words| std::alloc::Layout::array::<u64>(words).ok())
             .ok_or_else(|| {
                 CompactionError(format!(
                     "{arena} gathered buffer overflows the host address space"
@@ -331,7 +332,7 @@ mod tests {
             "test",
             CompactionShape::Linear,
             2,
-            vec![ring(0, 0, 0, 3), ring(6, 0, 0, 0), ring(8, 0, 0, 5)],
+            vec![ring(0, 3, 0, 3), ring(6, 1, 0, 0), ring(8, 5, 0, 5)],
             32,
         )
         .expect("in-range plan");
@@ -375,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linear_arena_gathers_its_prefix_without_consulting_the_ring_words() {
+    fn a_linear_arena_gathers_its_prefix_without_consulting_the_head() {
         let source: Vec<u64> = (0..10).collect();
         let plan = CompactionPlan::new(
             "test",
@@ -449,7 +450,7 @@ mod tests {
                 "test",
                 CompactionShape::Linear,
                 2,
-                vec![ring(0, 0, 9, 1)],
+                vec![ring(0, 1, 9, 1)],
                 64
             )
             .is_ok()
@@ -501,6 +502,22 @@ mod tests {
         assert_eq!(plan.total_words(), 0);
         assert_eq!(plan.entity_count(), 0);
         assert!(plan.plan_words().is_empty());
+    }
+
+    #[test]
+    fn compaction_stripes_must_fit_even_when_partly_occupied() {
+        for shape in [CompactionShape::Linear, CompactionShape::Ring] {
+            let exact = vec![ring(0, 0, 0, 0), ring(0, 2, 0, 2), ring(4, 1, 0, 1)];
+            let plan = CompactionPlan::new("test", shape, 2, exact, 6).unwrap();
+            assert_eq!(plan.gather(&[1, 2, 3, 4, 5, 6]), [1, 2, 3, 4, 5, 6]);
+            for bad in [
+                ring(0, 4, 0, 1),
+                ring(4, u64::MAX, 0, 0),
+                ring(u64::MAX, 1, 0, 0),
+            ] {
+                assert!(CompactionPlan::new("test", shape, 2, vec![bad], 6).is_err());
+            }
+        }
     }
 
     #[test]
