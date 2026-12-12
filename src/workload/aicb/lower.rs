@@ -259,7 +259,7 @@ impl Builder<'_> {
                     self.experts
                         .charge(
                             (p, u64::from(m.matrix)),
-                            self.groups.ep.groups(),
+                            self.groups.family(m.dispatch_group).groups(),
                             hosts.clone(),
                             (m.bytes_per_copy, op.steps, op.channels),
                             locality,

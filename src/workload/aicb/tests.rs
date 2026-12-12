@@ -201,3 +201,26 @@ fn uneven_mesh_counts_directed_pairs_but_cannot_supply_ring_channels() {
     let error = schedule("r -1 1 ALLTOALL_EP 6144 1 ALLGATHER_EP 6144 1 NONE 0 100").unwrap_err();
     assert!(error.message.contains("not regular"));
 }
+
+#[test]
+fn seeded_tp_mesh_is_distinct_from_the_experts_local_tp_ring() {
+    let routing = ExpertRouting::Imbalanced(ImbalanceParams {
+        seed: 7,
+        experts: 16,
+        topk: 2,
+        tokens_per_rank: 64,
+        zipf: 1,
+    });
+    let records = "dispatch -1 1 ALLTOALL 32768 1 NONE 0 1 NONE 0 100\n\
+                   expert -1 1 ALLGATHER 16384 1 REDUCESCATTER 16384 1 NONE 0 100\n\
+                   combine -1 1 ALLTOALL 32768 1 NONE 0 1 NONE 0 100";
+    let schedule = plan(HEADER, records, Fidelity::Megatron, routing).unwrap();
+    for op in &schedule.ops {
+        assert_eq!(op.matrix.unwrap().dispatch_group, GroupKind::Tp);
+    }
+    let segments = &schedule.stages[0].segments;
+    assert_eq!(segments[0].end, SegmentEnd::Collective(0));
+    assert_eq!(segments[1].end, SegmentEnd::Collective(3));
+    assert_eq!(segments[1].single_server_ops, [1]);
+    assert_eq!(segments[2].single_server_ops, [2]);
+}

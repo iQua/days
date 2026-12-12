@@ -153,6 +153,8 @@ pub type OpId = usize;
 pub struct MatrixRef {
     /// The (dispatch, combine) pair this all-to-all belongs to, in trace order.
     pub matrix: u32,
+    /// Family whose ordered instances generated the dispatch receipt counts.
+    pub dispatch_group: GroupKind,
     /// Dispatch uses `M`, combine `Mᵀ`; a record's ig all-to-all reverses its fp one.
     pub transpose: bool,
     /// `S / (tokens_per_rank * topk)`, exact.
@@ -190,9 +192,11 @@ impl CollectiveOp {
         self.servers == 1
     }
 
-    /// Local seeded EP sends need individual NVLink timings from the pair matrix.
+    /// Seeded EP and TP meshes need individual pair timings. The local DP_EP
+    /// profile retains its pinned fused timing (p19_local_all_to_all).
     pub(super) fn fuses_into_segment(&self) -> bool {
-        self.single_server() && !(self.group == GroupKind::Ep && self.matrix.is_some())
+        let seeded_mesh = self.algorithm == Algorithm::AllToAll && self.matrix.is_some();
+        self.single_server() && (!seeded_mesh || self.group == GroupKind::DpEp)
     }
 
     /// Network messages per group. For meshes with different splits across
@@ -485,6 +489,8 @@ pub fn plan_schedule(
     let mut shapes = [None; 4];
     let mut ops = Vec::new();
     let mut expert_dispatches = 0;
+    // Without a dispatch marker (EP1), every rank retains its own copies.
+    let mut dispatch_group = GroupKind::Ep;
     // ops[op_of[record][column]]
     let mut op_of = vec![[None::<OpId>; 3]; trace.records.len()];
     for (index, record) in trace.records.iter().enumerate() {
@@ -517,6 +523,21 @@ pub fn plan_schedule(
         {
             let entry = record.column(column);
             let Some(comm) = entry.comm else { continue };
+            let seeded_mesh = imbalance.is_some()
+                && comm.algorithm == Algorithm::AllToAll
+                && column != Column::WeightGradient;
+            if seeded_mesh {
+                // A family fixes the ordered rank list at every instance index.
+                // The combine and both IG reversals must use the same domain.
+                if column == Column::Forward && expert_dispatches % 2 == 1 {
+                    dispatch_group = comm.group;
+                } else if comm.group != dispatch_group {
+                    return Err(AicbError::at(
+                        record.line,
+                        "an expert exchange must use the dispatch's ordered group",
+                    ));
+                }
+            }
             let mut size = entry.size_bytes;
             if simai {
                 size = simai_unit_scale(size, record.line)?;
@@ -580,6 +601,7 @@ pub fn plan_schedule(
                 }
                 Some(MatrixRef {
                     matrix: expert_dispatches / 2,
+                    dispatch_group,
                     transpose: false,
                     bytes_per_copy: entry.size_bytes / copies,
                 })
@@ -608,9 +630,6 @@ pub fn plan_schedule(
             let steps = steps as u32;
             // assign_matrices sizes each routed pair after matching dispatch and
             // combine. A zero uniform share says nothing about those pairs.
-            let seeded_mesh = imbalance.is_some()
-                && comm.algorithm == Algorithm::AllToAll
-                && column != Column::WeightGradient;
             if message_bytes == 0 && expert_matrix.is_none() && !seeded_mesh {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
@@ -753,7 +772,6 @@ fn assign_matrices(
         .checked_mul(u64::from(params.topk))
         .ok_or_else(|| AicbError::new("tokens_per_rank x topk overflows u64"))?;
     let mut forward_seen = 0_u32;
-    let mut dispatch_group = None;
     for (index, slots) in op_of.iter().enumerate() {
         let line = trace.records[index].line;
         let forward = slots[0].filter(|&op| ops[op].algorithm == Algorithm::AllToAll);
@@ -786,6 +804,7 @@ fn assign_matrices(
             let reference = if slot == 0 {
                 let reference = MatrixRef {
                     matrix: forward_seen / 2,
+                    dispatch_group: collective.group,
                     transpose: forward_seen % 2 == 1,
                     bytes_per_copy: collective.total_bytes / copies,
                 };
@@ -801,21 +820,11 @@ fn assign_matrices(
                     ));
                 };
                 MatrixRef {
-                    matrix: fp.matrix,
                     transpose: !fp.transpose,
                     bytes_per_copy: collective.total_bytes / copies,
+                    ..fp
                 }
             };
-            // A family fixes the ordered rank list at every instance index.
-            // Both the combine and the two IG reversals must use that domain.
-            if slot == 0 && !reference.transpose {
-                dispatch_group = Some(collective.group);
-            } else if dispatch_group != Some(collective.group) {
-                return Err(AicbError::at(
-                    line,
-                    "an expert exchange must use the dispatch's ordered group",
-                ));
-            }
             ops[op].matrix = Some(reference);
         }
         if slots[2].is_some_and(|op| ops[op].algorithm == Algorithm::AllToAll) {
