@@ -2726,12 +2726,26 @@ fn validate_generators(
                             .expect("blocked timer validation established an active timer");
                         // A QP owns its permanent token. Its validator requires
                         // any timeout using that token to be its one armed RTO.
-                        if let Some(token) = packet(image, timer.attempt)
+                        let active_packet = packet(image, timer.attempt);
+                        if let Some(token) = active_packet
                             .filter(|packet| packet.kind == PacketKind::RocePacingTimer)
                         {
                             return Err(ValidationError::new(format!(
                                 "TCP and RoCE flows {:?} and {:?} share an active timeout at node {:?}, payload {:?}, deadline {}",
                                 flow.id, token.flow, owner.id, timer.attempt, timer.deadline_ns
+                            )));
+                        }
+                        // An ACK can rearm from last_attempt without sending. Its
+                        // packet may be gone, but a resident token must belong to this flow.
+                        let last_packet = if tcp.last_attempt == timer.attempt {
+                            active_packet
+                        } else {
+                            packet(image, tcp.last_attempt)
+                        };
+                        if let Some(other) = last_packet.filter(|p| p.flow != flow.id) {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} TCP last attempt belongs to another flow {:?}, payload {:?}",
+                                flow.id, other.flow, other.id
                             )));
                         }
                         if let Some(first_flow) = claimed_tcp_timers
@@ -4838,16 +4852,21 @@ fn validate_blocked_tcp_timer(
         .state_slot as usize;
     let next_payload_seq = image.host_states[state_slot].next_payload_seq;
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let attempt_sequence = timer
-        .attempt
-        .0
-        .checked_sub(owner.0)
-        .filter(|offset| node_count != 0 && offset % node_count == 0)
-        .map(|offset| offset / node_count);
-    if attempt_sequence.is_none_or(|sequence| sequence >= next_payload_seq) {
+    let allocated = |attempt: PayloadId| {
+        attempt.0.checked_sub(owner.0).is_some_and(|offset| {
+            node_count != 0 && offset % node_count == 0 && offset / node_count < next_payload_seq
+        })
+    };
+    if !allocated(timer.attempt) {
         return Err(ValidationError::new(format!(
             "flow {flow:?} TCP active retransmission timer attempt {:?} was not allocated by source node {owner:?}",
             timer.attempt
+        )));
+    }
+    if tcp.last_attempt != timer.attempt && !allocated(tcp.last_attempt) {
+        return Err(ValidationError::new(format!(
+            "flow {flow:?} TCP last attempt was not allocated by source node {owner:?}, payload {:?}",
+            tcp.last_attempt
         )));
     }
     let matching_events =

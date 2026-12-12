@@ -179,6 +179,91 @@ fn tcp_and_roce_keep_distinct_active_timeouts_on_one_host() {
     resume(&live, Some(8001));
 }
 
+fn tcp_rearm_checkpoint() -> SimulationImage {
+    // The first ACK at 40,280 ns rearms TCP without a new send. Its next
+    // deadline coincides with the queue pair's RTO on the same host.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let config = include_str!("../configs/p15/hostpfc_multi_qp_tcp.toml")
+        .replace("size = 400000", "size = 2000")
+        .replace(
+            "retransmit_timeout_ns = 0",
+            "retransmit_timeout_ns = 1000033280",
+        );
+    std::fs::write(file.path(), config).unwrap();
+    checkpoint(compile_config(file.path()).unwrap(), 7500)
+}
+
+fn check_tcp_rearm(live: SimulationImage) {
+    let mut shared = live.clone();
+    let host = &mut shared.host_states[2];
+    let FlowGeneratorKind::Roce(qp) = host.generators[1].kind else {
+        unreachable!()
+    };
+    let FlowGeneratorKind::Tcp(ref mut tcp) = host.generators[0].kind else {
+        unreachable!()
+    };
+    assert_eq!(tcp.active_timer.unwrap().attempt, tcp.last_attempt);
+    tcp.last_attempt = qp.pacing_timer_payload;
+    reject(&shared, "TCP last attempt belongs to another flow");
+
+    // Admit the intact checkpoint before and after each sender replaces or
+    // cancels its timer, even when an unrelated imported timeout is pending.
+    for end in [40_281, 60_001, 96_001] {
+        let run = resume(&live, Some(end));
+        if end == 40_281 {
+            let FlowGeneratorKind::Tcp(tcp) = run.host_states[2].generators[0].kind else {
+                unreachable!()
+            };
+            let timer = tcp.active_timer.unwrap();
+            assert_eq!(timer.deadline_ns, qp.rto_deadline_ns);
+            assert_ne!(timer.attempt, qp.pacing_timer_payload);
+        }
+    }
+}
+
+#[test]
+fn tcp_rearm_cannot_take_a_queue_pairs_token() {
+    check_tcp_rearm(tcp_rearm_checkpoint());
+}
+
+#[test]
+fn tcp_rearm_with_imported_residue_cannot_take_a_queue_pairs_token() {
+    let mut live = tcp_rearm_checkpoint();
+    let host = &mut live.host_states[2];
+    let FlowGeneratorKind::Tcp(tcp) = host.generators[0].kind else {
+        unreachable!()
+    };
+    let mut residue = *live
+        .initial_events
+        .iter()
+        .find(|e| e.kind == EventKind::RetransmissionTimeout && e.payload == tcp.last_attempt)
+        .unwrap();
+    residue.key.origin_seq = host.next_origin_seq;
+    host.next_origin_seq += 1;
+    residue.key.time_ns = 1_000_050_000;
+    live.initial_events.push(residue);
+    live.initial_events.sort_by_key(|e| e.key);
+    check_tcp_rearm(live);
+}
+
+#[test]
+fn tcp_rearm_requires_an_allocated_attempt() {
+    let live = tcp_rearm_checkpoint();
+    let mut edited = live.clone();
+    let host = &mut edited.host_states[2];
+    let FlowGeneratorKind::Tcp(ref mut tcp) = host.generators[0].kind else {
+        unreachable!()
+    };
+    tcp.last_attempt = PayloadId::from_node_sequence(
+        edited.nodes[2].id,
+        edited.nodes.len() as u64,
+        host.next_payload_seq,
+    )
+    .unwrap();
+    reject(&edited, "TCP last attempt was not allocated");
+    resume(&live, Some(40_281));
+}
+
 fn retransmitting_pair() -> SimulationImage {
     // Three 64 ns hops each way. RTO 200 makes duplicates outlive the first ACK.
     let file = tempfile::NamedTempFile::new().unwrap();
