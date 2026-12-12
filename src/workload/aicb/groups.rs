@@ -157,14 +157,15 @@ pub fn form_groups(
         Fidelity::Simai => 1,
         Fidelity::Megatron => header.pp,
     };
-    if !world.is_multiple_of(tp * stages) {
+    let model_ranks = u64::from(tp) * u64::from(stages);
+    if world == 0 || stages == 0 || !u64::from(world).is_multiple_of(model_ranks) {
         return Err(AicbError::new(format!(
             "TP = {tp} x PP = {stages} does not divide all_gpus = {world}"
         )));
     }
     let stage_world = world / stages;
     let dp = stage_world / tp;
-    if !dp.is_multiple_of(ep) {
+    if ep == 0 || !dp.is_multiple_of(ep) {
         return Err(AicbError::new(format!(
             "EP = {ep} does not divide DP = {dp} (MockNcclGroup forms no group, \
              MockNcclGroup.cc:42)"

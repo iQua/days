@@ -36,3 +36,6 @@ pub use simai_conf::{
     SimaiRoce, derive_fabric, parse_simai_conf,
 };
 pub use topology::{check_simai_topology, simai_topology};
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,49 @@
+use super::*;
+
+#[test]
+fn positive_integral_data_parallelism_is_required() {
+    let mut header = Header {
+        all_gpus: 32,
+        tp: 8,
+        pp: 4,
+        ep: 1,
+        ga: 1,
+        vpp: 1,
+        pp_comm_bytes: 1024,
+    };
+    let groups = form_groups(&header, Fidelity::Megatron, 8).unwrap();
+    assert_eq!(groups.stage_ranks(), header.tp);
+    assert!(groups.dp.is_empty()); // DP = 1 has no peers.
+    header.tp += 1 << 30;
+    assert!(form_groups(&header, Fidelity::Megatron, 8).is_err());
+    header.tp = 8;
+    header.pp = 0;
+    assert!(form_groups(&header, Fidelity::Megatron, 8).is_err());
+}
+
+#[test]
+fn pfc_checks_each_reserve_before_summing_ports() {
+    let conf = parse_simai_conf(include_str!("../../../tests/fixtures/aicb/SimAI.conf")).unwrap();
+    let mut rail = RailShape {
+        gpus: 8,
+        gpus_per_server: 2,
+        nics_per_asw: 2,
+        psws: 2,
+        nic_rate_bps: 400_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 2_400_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    };
+    let fabric = derive_fabric(&conf, &rail, 100_000).unwrap();
+    assert_eq!(
+        fabric.pfc_asw.xoff_bytes,
+        (32 * 1024 * 1024 - 4 * (75_000 + 4096)) >> 3
+    );
+    // 400 Gb/s requires 150 bytes per ns. Overflow the sum, product, reserve
+    // addition and single-port headroom in turn.
+    for divisor in [450, 300, 150, 149] {
+        rail.link_delay_ns = u64::MAX / divisor;
+        assert!(derive_fabric(&conf, &rail, 100_000).is_err());
+    }
+}
