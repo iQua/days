@@ -82,6 +82,9 @@ pub fn lower_plan(
         // What the next segment follows at this stage's ranks.
         let mut previous: Vec<usize> = Vec::new();
         let mut segments = chain.segments.iter();
+        // A send or receive may directly precede the next collective.
+        // Keep the compute that gated the transfers for native R4.
+        let mut anchor = 0..0;
         for (index, item) in chain.items.iter().enumerate() {
             let end = match *item {
                 ChainItem::Collective(op) if !plan.ops[op].fuses_into_segment() => {
@@ -92,9 +95,13 @@ pub fn lower_plan(
                 ChainItem::Receive(transfer) => SegmentEnd::Receive(transfer),
                 _ => continue,
             };
-            // Zero forward compute can make the first operation a root. It
-            // consumes no segment and has no synthetic timer predecessor.
-            let compute = if index == 0
+            // Roots and adjacent pipeline points consume no delay segment.
+            let follows_transfer = index > 0
+                && matches!(
+                    chain.items[index - 1],
+                    ChainItem::Send(_) | ChainItem::Receive(_)
+                );
+            let compute = if (index == 0 || follows_transfer)
                 && matches!(end, SegmentEnd::Collective(_) | SegmentEnd::Receive(_))
             {
                 0..0
@@ -115,16 +122,30 @@ pub fn lower_plan(
                 SegmentEnd::Collective(op) => {
                     let collective = &plan.ops[op];
                     let ordinal = ordinals[&op];
+                    // A real segment has already consumed previous. For an immediate
+                    // issue, keep the prior compute and join only the matching pairs.
+                    let pending = std::mem::take(&mut previous);
+                    let compute = if pending.is_empty() {
+                        compute
+                    } else {
+                        anchor.clone()
+                    };
                     for instance in builder.stage_instances(collective.group, stage) {
                         let kind = builder.collective(collective, instance, ordinal)?;
+                        let members = builder.groups.family(collective.group).group(instance);
+                        let mut after = predecessors(&compute, ranks[0], members);
+                        // Each transfer contributes one pair per stage rank, in order.
+                        for pairs in pending.chunks(ranks.len()) {
+                            after.extend(
+                                members
+                                    .iter()
+                                    .map(|&rank| pairs[(rank as u64 - ranks[0]) as usize]),
+                            );
+                        }
                         previous.push(builder.push_instance(
                             collective.group,
                             instance,
-                            predecessors(
-                                &compute,
-                                ranks[0],
-                                builder.groups.family(collective.group).group(instance),
-                            ),
+                            after,
                             0,
                             kind,
                         ));
@@ -142,12 +163,26 @@ pub fn lower_plan(
                         builder.workload.operations[operation].after =
                             predecessors(&compute, ranks[0], &builder.workload.groups[group][..1]);
                     }
+                    anchor = compute;
                     previous.extend(operations);
                 }
                 SegmentEnd::Receive(transfer) => {
                     let operations =
                         builder.transfer(&mut transfers, transfer, &transfer_ordinals, plan)?;
-                    previous.extend(compute);
+                    if matches!(chain.items.get(index + 1), Some(ChainItem::Collective(op)) if !plan.ops[*op].fuses_into_segment())
+                    {
+                        // An adjacent send has already set the compute anchor.
+                        if !compute.is_empty() {
+                            anchor = compute;
+                        }
+                        if anchor.is_empty() {
+                            return Err(AicbError::new(
+                                "a pipeline collective after a receive needs a compute ancestor",
+                            ));
+                        }
+                    } else {
+                        previous.extend(compute);
+                    }
                     previous.extend(operations);
                 }
             }
@@ -505,3 +540,7 @@ impl WireCollective {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "pipeline_tests.rs"]
+mod tests;
