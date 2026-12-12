@@ -275,10 +275,35 @@ fn invalid(message: impl Into<String>) -> AicbError {
     AicbError::new(message)
 }
 
+/// Keep the source spelling for the native exact-nanosecond parser. A TOML
+/// float can lose a nanosecond on the way through either workload adapter.
+pub(in crate::workload) fn parse_scenario(
+    text: &str,
+) -> Result<(toml::Table, Option<&str>), toml::de::Error> {
+    let doc = toml::de::DeTable::parse(text)?;
+    let duration = doc.get_ref().get("duration").map(|v| &text[v.span()]);
+    let mut table = toml::Table::deserialize(toml::de::Deserializer::from(doc))?;
+    table.remove("duration");
+    Ok((table, duration))
+}
+
+pub(in crate::workload) fn render_scenario(
+    table: &toml::Table,
+    duration: Option<&str>,
+    fabric: &SimaiFabric,
+) -> Result<String, toml::ser::Error> {
+    let mut text = toml::to_string(table)?;
+    if let Some(literal) = duration {
+        text.insert_str(0, &format!("duration = {literal}\n"));
+    }
+    text.push_str(&fabric_tables(fabric));
+    Ok(text)
+}
+
 /// Reads a scenario's `[workload.aicb]` and everything it names (design note §5).
 pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
-    let mut table: toml::Table =
-        toml::from_str(text).map_err(|error| invalid(format!("the scenario: {error}")))?;
+    let (mut table, duration) =
+        parse_scenario(text).map_err(|error| invalid(format!("the scenario: {error}")))?;
     for name in DERIVED_TABLES {
         if table.contains_key(name) {
             return Err(invalid(format!(
@@ -433,8 +458,8 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
         transport,
     )?;
 
-    let mut text = toml::to_string(&table).map_err(|error| invalid(error.to_string()))?;
-    text.push_str(&fabric_tables(&fabric));
+    let text =
+        render_scenario(&table, duration, &fabric).map_err(|error| invalid(error.to_string()))?;
     let stage = &plan.stages[0];
     let manifest = AicbManifest {
         trace: aicb.trace,
@@ -593,7 +618,7 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
 }
 
 /// The derived `[routing]`, `[switch]` and `[link]` tables (H2's §4 rows).
-pub(in crate::workload) fn fabric_tables(fabric: &SimaiFabric) -> String {
+fn fabric_tables(fabric: &SimaiFabric) -> String {
     let class = |value: u64| {
         let mut row = [0_u64; 8];
         row[usize::from(fabric.data_priority)] = value;

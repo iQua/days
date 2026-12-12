@@ -47,3 +47,19 @@ fn pfc_checks_each_reserve_before_summing_ports() {
         assert!(derive_fabric(&conf, &rail, 100_000).is_err());
     }
 }
+
+#[test]
+fn adapter_preserves_the_duration_lexeme_for_native_validation() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/aicb/reduced-dense-simai.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    for literal in ["10_000_000.000_000_001", "1.00000000000000001e-2"] {
+        let text = original.replace(
+            "duration = 0.01",
+            &format!("'duration' = {literal} # seconds"),
+        );
+        let prepared = prepare(&path, &text).unwrap();
+        let doc = toml::de::DeTable::parse(&prepared.text).unwrap();
+        assert_eq!(&prepared.text[doc.get_ref()["duration"].span()], literal);
+    }
+}

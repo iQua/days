@@ -9,7 +9,7 @@ use crate::topos::config::{TopoCategory, TopoConfig};
 use crate::topos::rail::{RailTopology, ServerLocality};
 use crate::utils::sha256::sha256_hex;
 use crate::workload::aicb::{
-    RailShape, derive_fabric, fabric_tables, parse_simai_conf, simai_transport,
+    RailShape, derive_fabric, parse_scenario, parse_simai_conf, render_scenario, simai_transport,
 };
 
 use super::{ChakraError, decode_et, lower};
@@ -46,8 +46,7 @@ fn read(path: &Path, kind: &'static str) -> Result<Vec<u8>, ChakraError> {
 
 /// Decode the per-rank ET files and resolve the scenario's rail fabric and transport.
 pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, ChakraError> {
-    let mut table: toml::Table =
-        toml::from_str(text).map_err(|error| invalid(error.to_string()))?;
+    let (mut table, duration) = parse_scenario(text).map_err(|error| invalid(error.to_string()))?;
     for name in [
         "switch",
         "link",
@@ -139,7 +138,7 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, ChakraError>
         fabric.mtu_bytes,
         simai_transport(&fabric),
     )?;
-    let mut text = toml::to_string(&table).map_err(|error| invalid(error.to_string()))?;
-    text.push_str(&fabric_tables(&fabric));
+    let text =
+        render_scenario(&table, duration, &fabric).map_err(|error| invalid(error.to_string()))?;
     Ok(PreparedScenario { text, workload })
 }
