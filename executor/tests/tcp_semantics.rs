@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
@@ -4995,23 +4998,19 @@ fn p21_cpu_keeps_acknowledged_tcp_ready_token_in_checkpoint() {
         payload: FIRST,
     });
 
-    let config = CpuConfig {
-        workers: 2,
-        ..CpuConfig::default()
+    admission::reject(&image, "TCP data has only a TxReady reference");
+
+    // ACK 0 really has arrived, but its same-instant ready trigger was drained.
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), 3 * MSS);
+    let prefix = admission::checkpoint(fresh, 46);
+    let FlowGeneratorKind::Tcp(sender) = prefix.host_states[0].generators[0].kind else {
+        unreachable!()
     };
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Cpu { workers: 2 }).unwrap();
-    let scalar = days_executor::run_scalar(&image, Some(0)).unwrap();
-    let cpu = days_executor::run_cpu(&image, Some(0), config)
-        .unwrap()
-        .result;
-    validate(&checkpoint_image(&image, &scalar), Backend::Scalar).unwrap();
-    let resume = validate(&checkpoint_image(&image, &cpu), Backend::Scalar);
-    assert_eq!(
-        cpu.resident_packets, scalar.resident_packets,
-        "a zero-event checkpoint must keep the descriptor required to resume TxReady, got {resume:?}"
-    );
-    resume.unwrap();
+    assert_eq!(sender.highest_ack, MSS);
+    let zero = admission::resume(&prefix, Some(0));
+    assert_eq!(zero.resident_packets, prefix.initial_packets);
+    assert_eq!(zero.pending_events, prefix.initial_events);
+    admission::resume(&checkpoint_image(&prefix, &zero), None);
 }
 
 #[test]
