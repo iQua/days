@@ -178,7 +178,8 @@ def recordRedSignalCover (cov : CoverageState) (e : Event) : CoverageState :=
   | _ => cov
 
 def recordRedCover (cov : CoverageState) (g : Global) (e : Event) : CoverageState :=
-  if queueOverflow e then
+  if e.capacity = 0 then cov
+  else if queueOverflow e then
     if e.action = Action.drop then
       covHit cov "red_overflow_drop"
     else
@@ -198,7 +199,7 @@ def recordRedCover (cov : CoverageState) (g : Global) (e : Event) : CoverageStat
           let cov := covHit cov "red_avg_between"
           match e.redMaxProbabilityPpb, e.redRandMinPpb with
           | some maxProbPpb, some r =>
-              let prevCount := g.redCounts.get? (redKey e)
+              let prevCount := g.redCounts.get? (queueKey e)
               let count := match prevCount with | some c => c + 1 | none => 0
               let pbPpb := redProbPpb e minPpb maxPpb maxProbPpb avg
               let paPpb := redPaPpb pbPpb count
@@ -314,5 +315,17 @@ def checkRows (rows : List Row) : Except String Unit := do
     !(checkRows [a, full]).isOk &&
     !(checkRows [a, { b with capacityUnit := .bytes, action := .drop }]).isOk &&
     !(checkRows [a, { b with strategy := .ecnThreshold, ecnThresholdPpb := some ppbDenom }]).isOk
+
+-- An overflow resets the RED count, but neither it nor an under-minimum
+-- average resets the queue policy. Random draws and averages are observations.
+#guard
+  let a : Row := ⟨0, 0, .decision, 0, 0, 0, 0, 100, .enqueue, 1000, .packets, 0, 0,
+    "not_ect", "not_ect", .red, none, some 200000000, some 800000000, some 100000000,
+    some 0, none, none, 2⟩
+  let overflow := { a with eventId := 1, action := .drop, queueLength := 1000 }
+  let hit := { a with
+    eventId := 2, action := .drop, redAvgQueueLength := some 500, redRandMinPpb := some 52000000 }
+  (checkRows [a, overflow, hit]).isOk && (checkRows [{ a with capacity := 0 }]).isOk &&
+    !(checkRows [a, { overflow with redMaxProbabilityPpb := some 200000000 }]).isOk
 
 end LeanGuard.AqmEventLog

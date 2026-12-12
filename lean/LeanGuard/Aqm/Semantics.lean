@@ -21,7 +21,17 @@ inductive Strategy where
   | ecnThreshold
   deriving DecidableEq, Repr
 
-structure Event where
+structure QueuePolicy where
+  capacity : Nat
+  capacityUnit : CapacityUnit
+  strategy : Strategy
+  ecnThresholdPpb : Option Nat
+  redMinThresholdPpb : Option Nat
+  redMaxThresholdPpb : Option Nat
+  redMaxProbabilityPpb : Option Nat
+  deriving DecidableEq, Repr
+
+structure Event extends QueuePolicy where
   timeNs : Nat
   eventId : Nat
   schedulerId : Nat
@@ -30,26 +40,20 @@ structure Event where
   flowId : Nat
   sizeBytes : Nat
   action : Action
-  capacity : Nat
-  capacityUnit : CapacityUnit
   queueLength : Nat
   byteLength : Nat
   ecnBefore : String
   ecnAfter : String
-  strategy : Strategy
-  ecnThresholdPpb : Option Nat
-  redMinThresholdPpb : Option Nat
-  redMaxThresholdPpb : Option Nat
-  redMaxProbabilityPpb : Option Nat
   redAvgQueueLength : Option Nat
   redRandMaxPpb : Option Nat
   redRandMinPpb : Option Nat
   deriving Repr
 
-abbrev RedKey := Nat × Nat
+abbrev QueueKey := Nat × Nat
 
 structure Global where
-  redCounts : Std.HashMap RedKey Nat := {}
+  policies : Std.HashMap QueueKey QueuePolicy := {}
+  redCounts : Std.HashMap QueueKey Nat := {}
   deriving Repr
 
 def isEcnCapable (ecn : String) : Bool :=
@@ -117,8 +121,10 @@ def redSignalActionOk (e : Event) : Bool :=
   | _ => false
 
 def redDecisionNextCount (e : Event) (prevCount : Option Nat) : Option (Option Nat) :=
-  if queueOverflow e then
-    if e.action = Action.drop then some prevCount else none
+  if e.capacity = 0 then
+    if e.action = Action.enqueue then some prevCount else none
+  else if queueOverflow e then
+    if e.action = Action.drop then some (some 0) else none
   else
     match e.redMinThresholdPpb, e.redMaxThresholdPpb, e.redAvgQueueLength with
     | some minPpb, some maxPpb, some avg =>
@@ -146,10 +152,10 @@ def redDecisionNextCount (e : Event) (prevCount : Option Nat) : Option (Option N
           | _, _ => none
     | _, _, _ => none
 
-def redKey (e : Event) : RedKey :=
+def queueKey (e : Event) : QueueKey :=
   (e.schedulerId, e.queueId)
 
-def updateRedCount (g : Global) (key : RedKey) (next : Option Nat) : Global :=
+def updateRedCount (g : Global) (key : QueueKey) (next : Option Nat) : Global :=
   match next with
   | some count => { g with redCounts := g.redCounts.insert key count }
   | none => { g with redCounts := g.redCounts.erase key }
@@ -160,9 +166,15 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     | Action.markEcn => "invalid ECN mark"
     | _ => "invalid ECN transition"
   LeanGuard.Shared.require lineNo (validEcnTransition e.action e.ecnBefore e.ecnAfter) ecnError
+  let key := queueKey e
+  let g ← match g.policies.get? key with
+    | none => pure { g with policies := g.policies.insert key e.toQueuePolicy }
+    | some policy => do
+        LeanGuard.Shared.require lineNo (e.toQueuePolicy = policy)
+          "queue capacity, unit or drop policy changed"
+        pure g
   match e.strategy with
   | Strategy.red | Strategy.redEcn =>
-      let key := redKey e
       let next ←
         match redDecisionNextCount e (g.redCounts.get? key) with
         | some next => pure next
