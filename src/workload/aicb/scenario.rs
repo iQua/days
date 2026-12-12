@@ -99,11 +99,6 @@ struct SimaiTable {
 }
 
 #[derive(Debug, Deserialize)]
-struct ScenarioTopology {
-    topology: Option<TopologyTable>,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyTable {
     category: String,
@@ -275,10 +270,38 @@ fn invalid(message: impl Into<String>) -> AicbError {
     AicbError::new(message)
 }
 
+/// Keep the source spelling for the native exact-nanosecond parser. A TOML
+/// float can lose a nanosecond on the way through either workload adapter.
+pub(in crate::workload) fn parse_scenario(
+    text: &str,
+) -> Result<(toml::Table, Option<&str>), toml::de::Error> {
+    let doc = toml::de::DeTable::parse(text)?;
+    let duration = doc.get_ref().get("duration").map(|v| &text[v.span()]);
+    let mut table = toml::Table::deserialize(toml::de::Deserializer::from(doc))?;
+    table.remove("duration");
+    Ok((table, duration))
+}
+
+pub(in crate::workload) fn render_scenario(
+    table: &toml::Table,
+    duration: Option<&str>,
+    fabric: &SimaiFabric,
+) -> Result<String, toml::ser::Error> {
+    let mut text = toml::to_string(table)?;
+    let tables = fabric_tables(fabric);
+    if let Some(literal) = duration {
+        let prefix = format!("duration = {literal}\n");
+        text.reserve(prefix.len() + tables.len());
+        text.insert_str(0, &prefix);
+    }
+    text.push_str(&tables);
+    Ok(text)
+}
+
 /// Reads a scenario's `[workload.aicb]` and everything it names (design note §5).
 pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
-    let mut table: toml::Table =
-        toml::from_str(text).map_err(|error| invalid(format!("the scenario: {error}")))?;
+    let (mut table, duration) =
+        parse_scenario(text).map_err(|error| invalid(format!("the scenario: {error}")))?;
     for name in DERIVED_TABLES {
         if table.contains_key(name) {
             return Err(invalid(format!(
@@ -363,11 +386,12 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
         }
     };
 
-    let topology = toml::Value::Table(table.clone())
-        .try_into::<ScenarioTopology>()
-        .map_err(|error| invalid(format!("[topology]: {error}")))?
-        .topology
-        .ok_or_else(|| invalid("an AICB scenario needs [topology] category = \"SpectrumX\""))?;
+    let topology = table
+        .get("topology")
+        .ok_or_else(|| invalid("an AICB scenario needs [topology] category = \"SpectrumX\""))?
+        .clone()
+        .try_into::<TopologyTable>()
+        .map_err(|error| invalid(format!("[topology]: {error}")))?;
     let spectrum_x = match (topology.category.as_str(), topology.spectrum_x) {
         ("SpectrumX", Some(config)) => config,
         _ => {
@@ -433,8 +457,8 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
         transport,
     )?;
 
-    let mut text = toml::to_string(&table).map_err(|error| invalid(error.to_string()))?;
-    text.push_str(&fabric_tables(&fabric));
+    let text =
+        render_scenario(&table, duration, &fabric).map_err(|error| invalid(error.to_string()))?;
     let stage = &plan.stages[0];
     let manifest = AicbManifest {
         trace: aicb.trace,
@@ -593,7 +617,7 @@ fn transport_traffic(fabric: &SimaiFabric) -> String {
 }
 
 /// The derived `[routing]`, `[switch]` and `[link]` tables (H2's §4 rows).
-pub(in crate::workload) fn fabric_tables(fabric: &SimaiFabric) -> String {
+fn fabric_tables(fabric: &SimaiFabric) -> String {
     let class = |value: u64| {
         let mut row = [0_u64; 8];
         row[usize::from(fabric.data_priority)] = value;

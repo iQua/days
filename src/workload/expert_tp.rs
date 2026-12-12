@@ -124,15 +124,15 @@ impl ExpertDelays {
     }
 }
 
-/// A uniform segment produces one compute. A split segment produces consecutive singletons
-/// starting at the stage's first host, so each consumer follows only overlapping ranks.
+/// A root has no compute. A uniform segment produces one compute. A split segment produces
+/// consecutive singletons from the stage's first host, so each consumer follows only its ranks.
 pub(super) fn predecessors<T: Copy + Into<u64>>(
     computes: &Range<usize>,
     base: u64,
     ranks: &[T],
 ) -> Vec<usize> {
-    if computes.len() == 1 {
-        return vec![computes.start];
+    if computes.len() <= 1 {
+        return computes.clone().collect();
     }
     ranks
         .iter()

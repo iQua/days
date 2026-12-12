@@ -7,6 +7,7 @@
 //! forward, i = 0 .. N-1:   delay fp_compute; [fp collective (blocking); delay process_time]; delay 1
 //! backward, i = N-1 .. 0:  delay ig_compute; [ig collective (blocking); delay process_time]; delay 1;
 //!                          delay wg_compute; [fork the wg collective onto the data queue]; delay 1
+//!                          (omit this last tick at pass completion)
 //! ```
 //!
 //! This module turns a parsed trace and its groups into that chain, applies SimAI's size rules in
@@ -24,6 +25,21 @@ use super::{AicbError, Algorithm, Column, Fidelity, GroupKind, Groups, Trace};
 
 /// SimAI narrows ticks to `int` when it schedules them (`Sys.cc:1973`, `:2110-2115`).
 const SIMAI_TICK_MAX: u64 = i32::MAX as u64;
+
+/// SimAI adapter conversion, not simulation arithmetic. Workload.cc:1515-1530
+/// (f5efb5a9) multiplies active compute and payload fields by binary32 scales
+/// even at scale one. The first unrepresentable integer result is 2^64.
+fn simai_unit_scale(value: u64, line: usize) -> Result<u64, AicbError> {
+    let scaled = value as f32;
+    if scaled >= u64::MAX as f32 {
+        return Err(AicbError::at(
+            line,
+            "SimAI unit-scale conversion exceeds u64",
+        ));
+    }
+    Ok(scaled as u64)
+}
+
 /// SimAI's forward-column clamp (`Workload.cc:811-813`): sizes in (0, 4096) become 4096.
 pub(in crate::workload) const FP_CLAMP_BYTES: u64 = 4096;
 
@@ -137,6 +153,8 @@ pub type OpId = usize;
 pub struct MatrixRef {
     /// The (dispatch, combine) pair this all-to-all belongs to, in trace order.
     pub matrix: u32,
+    /// The dispatch family, or None for standalone EP1 work that retains all copies.
+    pub dispatch_group: Option<GroupKind>,
     /// Dispatch uses `M`, combine `Mᵀ`; a record's ig all-to-all reverses its fp one.
     pub transpose: bool,
     /// `S / (tokens_per_rank * topk)`, exact.
@@ -157,8 +175,10 @@ pub struct CollectiveOp {
     /// under the SimAI fidelity's 0 -> 1 B rule). For the imbalanced arm, the uniform value.
     pub message_bytes: u64,
     pub group_size: u32,
-    /// Servers each group spans.
+    /// Maximum servers spanned by a group (the same for all rings).
     pub servers: u32,
+    /// Maximum ordered same-server pairs in one mesh instance.
+    pub mesh_local_pairs: u64,
     /// Ring channels `c = n / servers` (1 for an all-to-all).
     pub channels: u32,
     /// Ring steps (AG, RS `n - 1`; AR `2(n - 1)`; all-to-all 1).
@@ -172,37 +192,38 @@ impl CollectiveOp {
         self.servers == 1
     }
 
-    /// Local seeded EP sends need individual NVLink timings from the pair matrix.
+    /// Keep the pinned local DP_EP timing for a positive uniform share.
+    /// A zero share can still route whole copies and needs per-pair timing.
     pub(super) fn fuses_into_segment(&self) -> bool {
-        self.single_server() && !(self.group == GroupKind::Ep && self.matrix.is_some())
+        let seeded_mesh = self.algorithm == Algorithm::AllToAll && self.matrix.is_some();
+        self.single_server()
+            && (!seeded_mesh || (self.group == GroupKind::DpEp && self.message_bytes > 0))
     }
 
-    /// Network messages of one group instance (one per server boundary per ring channel and
-    /// step; one per ordered cross-server pair of an all-to-all).
+    /// Network messages per group. For meshes with different splits across
+    /// instances, this is the minimum. Lowering uses each actual rank list.
     pub fn network_messages_per_group(&self) -> u64 {
         let (n, servers, steps) = (
             u64::from(self.group_size),
             u64::from(self.servers),
             u64::from(self.steps),
         );
-        let per_server = n / servers;
         match self.algorithm {
-            Algorithm::AllToAll => n * (n - per_server),
+            Algorithm::AllToAll => n * (n - 1) - self.mesh_local_pairs,
             _ if servers == 1 => 0,
             _ => u64::from(self.channels) * servers * steps,
         }
     }
 
-    /// NVLink messages of one group instance (same-server hops and pairs).
+    /// NVLink messages per group (maximum when mesh instances differ).
     pub fn nvlink_messages_per_group(&self) -> u64 {
         let (n, servers, steps) = (
             u64::from(self.group_size),
             u64::from(self.servers),
             u64::from(self.steps),
         );
-        let per_server = n / servers;
         match self.algorithm {
-            Algorithm::AllToAll => n * (per_server - 1),
+            Algorithm::AllToAll => self.mesh_local_pairs,
             _ if servers == 1 => u64::from(self.channels) * n * steps,
             _ => u64::from(self.channels) * (n - servers) * steps,
         }
@@ -240,7 +261,7 @@ pub enum ChainItem {
 /// What ends a fused segment (a cross-host point of the chain).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentEnd {
-    /// A trailing imbalanced expert-TP delay with no further network boundary.
+    /// Real work remaining at pass completion, with no further network boundary.
     Terminal,
     Collective(OpId),
     Fork(OpId),
@@ -262,8 +283,7 @@ pub struct Segment {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StageChain {
     pub items: Vec<ChainItem>,
-    /// The fused segments, each ending at a cross-host point. Delays after the last one have no
-    /// successor and are not lowered.
+    /// Nonempty stretches ending at a cross-host point or at pass completion.
     pub segments: Vec<Segment>,
     /// Stages the same chain would need without fusion: one compute stage per positive delay
     /// stretch between two non-delay items, plus one delay stage per single-server collective.
@@ -347,39 +367,41 @@ pub fn in_hang_window(bytes: u64, mtu_bytes: u64) -> bool {
     !(SEND_CALLBACK_WIRE.0 < wire && wire < SEND_CALLBACK_WIRE.1)
 }
 
-/// The shape of one family's groups: servers spanned and ranks per server, equal in every group.
-fn family_shape(groups: &Groups, kind: GroupKind) -> Result<(u32, u32), AicbError> {
+#[derive(Clone, Copy)]
+struct FamilyShape {
+    servers: u32,
+    ring_channels: Option<u32>,
+    mesh_local_pairs: u64,
+}
+
+/// Families are in ascending rank order. Count each server run once per
+/// family. Only channel rings require equal occupancy across every run.
+/// Mixed meshes reach NotifyLowering with their actual pairs, so each
+/// sender shares its port with just its own same-server peers.
+fn family_shape(groups: &Groups, kind: GroupKind) -> FamilyShape {
     let family = groups.family(kind);
-    let mut shape = None;
+    let mut shape = FamilyShape {
+        servers: 0,
+        ring_channels: None,
+        mesh_local_pairs: 0,
+    };
+    let mut regular = true;
     for group in family.groups() {
         let mut servers = 0;
-        let mut per_server = 0;
-        let mut current = None;
-        let mut run = 0;
-        for &rank in group {
-            let server = groups.server_of(rank);
-            if current != Some(server) {
-                if current.is_some() {
-                    if per_server != 0 && run != per_server {
-                        return Err(irregular(kind));
-                    }
-                    per_server = run;
-                }
-                servers += 1;
-                current = Some(server);
-                run = 0;
-            }
-            run += 1;
+        let mut pairs = 0;
+        for run in group.chunk_by(|&a, &b| groups.server_of(a) == groups.server_of(b)) {
+            let n = run.len() as u32;
+            regular &= *shape.ring_channels.get_or_insert(n) == n;
+            servers += 1;
+            pairs += u64::from(n) * u64::from(n - 1);
         }
-        if per_server != 0 && run != per_server {
-            return Err(irregular(kind));
-        }
-        let this = (servers, run);
-        if *shape.get_or_insert(this) != this {
-            return Err(irregular(kind));
-        }
+        shape.servers = shape.servers.max(servers);
+        shape.mesh_local_pairs = shape.mesh_local_pairs.max(pairs);
     }
-    shape.ok_or_else(|| AicbError::new(format!("no {kind:?} group exists")))
+    if !regular {
+        shape.ring_channels = None;
+    }
+    shape
 }
 
 fn irregular(kind: GroupKind) -> AicbError {
@@ -397,6 +419,9 @@ pub fn plan_schedule(
     hops: &dyn HopBounds,
 ) -> Result<Plan, AicbError> {
     let simai = options.fidelity == Fidelity::Simai;
+    if simai && trace.records.is_empty() {
+        return Err(AicbError::at(2, "SimAI needs at least one record"));
+    }
     if options.mtu_bytes == 0 {
         return Err(AicbError::new("the packet payload size must be positive"));
     }
@@ -462,9 +487,10 @@ pub fn plan_schedule(
         && env.is_some_and(|env| env.nvls_enable)
         && matches!(options.gpu_type.as_str(), "H100" | "H800");
     let mut counters = PlanCounters::default();
-    let mut shapes: [Option<(u32, u32)>; 4] = [None; 4];
+    let mut shapes = [None; 4];
     let mut ops = Vec::new();
-    let mut expert_dispatches = 0;
+    let mut matrix_index = 0;
+    let mut dispatch_group = None;
     // ops[op_of[record][column]]
     let mut op_of = vec![[None::<OpId>; 3]; trace.records.len()];
     for (index, record) in trace.records.iter().enumerate() {
@@ -482,11 +508,9 @@ pub fn plan_schedule(
                     c.group == GroupKind::Tp
                         && matches!(c.algorithm, Algorithm::AllGather | Algorithm::ReduceScatter)
                 });
-            singleton_expert || (!ep_exchange && expert_dispatches % 2 == 1)
+            singleton_expert || (!ep_exchange && dispatch_group.is_some())
         });
-        if ep_exchange {
-            expert_dispatches += 1;
-        }
+        let combine = ep_exchange && dispatch_group.is_some();
         for (slot, column) in [
             Column::Forward,
             Column::InputGradient,
@@ -496,17 +520,26 @@ pub fn plan_schedule(
         .enumerate()
         {
             let entry = record.column(column);
-            if simai && entry.compute_ns > SIMAI_TICK_MAX {
-                return Err(AicbError::at(
-                    record.line,
-                    format!(
-                        "compute of {} ns is above {SIMAI_TICK_MAX} (SimAI narrows ticks to int)",
-                        entry.compute_ns
-                    ),
-                ));
-            }
             let Some(comm) = entry.comm else { continue };
+            let seeded_mesh = imbalance.is_some()
+                && comm.algorithm == Algorithm::AllToAll
+                && column != Column::WeightGradient;
+            if seeded_mesh {
+                // A family fixes the ordered rank list at every instance index.
+                // The combine and both IG reversals must use the same domain.
+                if column == Column::Forward && !combine {
+                    dispatch_group = Some(comm.group);
+                } else if Some(comm.group) != dispatch_group {
+                    return Err(AicbError::at(
+                        record.line,
+                        "an expert exchange must use the dispatch's ordered group",
+                    ));
+                }
+            }
             let mut size = entry.size_bytes;
+            if simai {
+                size = simai_unit_scale(size, record.line)?;
+            }
             if column == Column::Forward && 0 < size && size < FP_CLAMP_BYTES {
                 size = FP_CLAMP_BYTES;
                 counters.fp_clamps += 1;
@@ -533,10 +566,14 @@ pub fn plan_schedule(
                     ),
                 ));
             }
-            let shape_slot = comm.group as usize;
-            let (servers, per_server) = match shapes[shape_slot] {
-                Some(shape) => shape,
-                None => *shapes[shape_slot].insert(family_shape(groups, comm.group)?),
+            let family_shape =
+                shapes[comm.group as usize].get_or_insert_with(|| family_shape(groups, comm.group));
+            let per_server = if comm.algorithm == Algorithm::AllToAll {
+                1
+            } else {
+                family_shape
+                    .ring_channels
+                    .ok_or_else(|| irregular(comm.group))?
             };
             let n = family.group_size();
             // A dispatch and its matching combine bracket the expert's forward and backward
@@ -561,7 +598,8 @@ pub fn plan_schedule(
                     ));
                 }
                 Some(MatrixRef {
-                    matrix: expert_dispatches / 2,
+                    matrix: matrix_index,
+                    dispatch_group,
                     transpose: false,
                     bytes_per_copy: entry.size_bytes / copies,
                 })
@@ -588,13 +626,9 @@ pub fn plan_schedule(
             let (channels, steps, mut message_bytes) = bulk_shape(shape, size, n, per_server);
             // AICB header ranks fit SimAI's signed int, so 2*(n-1) fits u32.
             let steps = steps as u32;
-            // assign_matrices sizes each routed EP pair after matching dispatch and
+            // assign_matrices sizes each routed pair after matching dispatch and
             // combine. A zero uniform share says nothing about those pairs.
-            let seeded_ep = imbalance.is_some()
-                && comm.algorithm == Algorithm::AllToAll
-                && comm.group == GroupKind::Ep
-                && column != Column::WeightGradient;
-            if message_bytes == 0 && expert_matrix.is_none() && !seeded_ep {
+            if message_bytes == 0 && expert_matrix.is_none() && !seeded_mesh {
                 match comm.algorithm {
                     Algorithm::AllToAll if simai => {
                         message_bytes = 1;
@@ -646,11 +680,17 @@ pub fn plan_schedule(
                 total_bytes: size,
                 message_bytes,
                 group_size: n,
-                servers,
+                servers: family_shape.servers,
+                mesh_local_pairs: family_shape.mesh_local_pairs,
                 channels,
                 steps,
                 matrix: expert_matrix,
             });
+        }
+        // The combine's IG reversal still uses the dispatch family.
+        if combine {
+            dispatch_group = None;
+            matrix_index += 1;
         }
         if simai && record.process_time_ns > SIMAI_TICK_MAX {
             return Err(AicbError::at(
@@ -676,10 +716,9 @@ pub fn plan_schedule(
     } else {
         None
     };
-    let generic = build_chain(trace, &op_of, blocks.as_ref(), None, groups.stages);
     let stages = (0..groups.stages)
         .map(|stage| {
-            let items = build_chain(trace, &op_of, blocks.as_ref(), Some(stage), groups.stages);
+            let items = build_chain(trace, &op_of, blocks.as_ref(), Some(stage), groups)?;
             let (segments, unfused_stages) = segment(&items, &ops)?;
             Ok(StageChain {
                 items,
@@ -688,8 +727,16 @@ pub fn plan_schedule(
             })
         })
         .collect::<Result<Vec<_>, AicbError>>()?;
-    let data_queue = derive_data_queue(&generic, &ops, hops)?;
-    let (start_order, ecmp_ordinals_exact) = start_order(&generic, &ops, &data_queue);
+    // Only pipeline runs need a separate chain spanning all transfers.
+    let pipeline;
+    let generic = if groups.stages > 1 {
+        pipeline = build_chain(trace, &op_of, blocks.as_ref(), None, groups)?;
+        &pipeline
+    } else {
+        &stages[0].items
+    };
+    let data_queue = derive_data_queue(generic, &ops, hops)?;
+    let (start_order, ecmp_ordinals_exact) = start_order(generic, &ops, &data_queue);
     Ok(Plan {
         fidelity: options.fidelity,
         ops,
@@ -760,6 +807,7 @@ fn assign_matrices(
             let reference = if slot == 0 {
                 let reference = MatrixRef {
                     matrix: forward_seen / 2,
+                    dispatch_group: Some(collective.group),
                     transpose: forward_seen % 2 == 1,
                     bytes_per_copy: collective.total_bytes / copies,
                 };
@@ -775,9 +823,9 @@ fn assign_matrices(
                     ));
                 };
                 MatrixRef {
-                    matrix: fp.matrix,
                     transpose: !fp.transpose,
                     bytes_per_copy: collective.total_bytes / copies,
+                    ..fp
                 }
             };
             ops[op].matrix = Some(reference);
@@ -870,8 +918,24 @@ fn build_chain(
     op_of: &[[Option<OpId>; 3]],
     blocks: Option<&Vec<(usize, usize)>>,
     stage: Option<u32>,
-    stages: u32,
-) -> Vec<ChainItem> {
+    groups: &Groups,
+) -> Result<Vec<ChainItem>, AicbError> {
+    let stages = groups.stages;
+    let compute = |ns, line| {
+        if groups.fidelity != Fidelity::Simai {
+            return Ok(ns);
+        }
+        let scaled = simai_unit_scale(ns, line)?;
+        if scaled > SIMAI_TICK_MAX {
+            return Err(AicbError::at(
+                line,
+                format!(
+                    "compute of {scaled} ns is above {SIMAI_TICK_MAX} (SimAI narrows ticks to int)"
+                ),
+            ));
+        }
+        Ok(scaled)
+    };
     let records = &trace.records;
     let mut items = Vec::with_capacity(records.len() * 8);
     let push_delay = |items: &mut Vec<ChainItem>, ns: u64| {
@@ -931,7 +995,7 @@ fn build_chain(
         if let Some((m, true, _)) = block {
             items.extend(transfers(false, m, true));
         }
-        push_delay(&mut items, record.forward.compute_ns);
+        push_delay(&mut items, compute(record.forward.compute_ns, record.line)?);
         if let Some(op) = op_of[index][0] {
             items.push(ChainItem::Collective(op));
             push_delay(&mut items, record.process_time_ns);
@@ -947,13 +1011,19 @@ fn build_chain(
         if let Some((m, _, true)) = block {
             items.extend(transfers(true, m, true));
         }
-        push_delay(&mut items, record.input_gradient.compute_ns);
+        push_delay(
+            &mut items,
+            compute(record.input_gradient.compute_ns, record.line)?,
+        );
         if let Some(op) = op_of[index][1] {
             items.push(ChainItem::Collective(op));
             push_delay(&mut items, record.process_time_ns);
         }
         push_delay(&mut items, 1);
-        push_delay(&mut items, record.weight_gradient.compute_ns);
+        push_delay(
+            &mut items,
+            compute(record.weight_gradient.compute_ns, record.line)?,
+        );
         if let Some(op) = op_of[index][2] {
             items.push(ChainItem::Fork(op));
         }
@@ -962,7 +1032,12 @@ fn build_chain(
             items.extend(transfers(true, m, false));
         }
     }
-    items
+    // Workload.cc at f5efb5a9:851-862 records pass completion before the
+    // final tick. A gap before a pipeline send still has a successor.
+    if matches!(items.last(), Some(ChainItem::Delay(1))) {
+        items.pop();
+    }
+    Ok(items)
 }
 
 /// Fuses a chain into segments (A1) and counts the unfused stages.
@@ -1006,11 +1081,8 @@ fn segment(items: &[ChainItem], ops: &[CollectiveOp]) -> Result<(Vec<Segment>, u
             });
         }
     }
-    if let Some((delay_ns, single_server_ops)) = pending.take().filter(|(_, ops_in_segment)| {
-        ops_in_segment
-            .iter()
-            .any(|&i| ops[i].group == GroupKind::Tp && ops[i].matrix.is_some())
-    }) {
+    if let Some((delay_ns, single_server_ops)) = pending.take() {
+        unfused += usize::from(run > 0);
         segments.push(Segment {
             end: SegmentEnd::Terminal,
             delay_ns,
@@ -1081,7 +1153,7 @@ fn derive_data_queue(
 /// hop class the op uses.
 fn lower_bound_ns(op: &CollectiveOp, hops: &dyn HopBounds) -> u64 {
     let network = op.servers > 1;
-    let nvlink = op.group_size > op.servers; // more than one rank on some server
+    let nvlink = op.mesh_local_pairs > 0; // more than one rank on some server
     let per_step = match (network, nvlink) {
         (true, true) => hops
             .network_hop_ns(op.message_bytes)
