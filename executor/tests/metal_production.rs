@@ -278,8 +278,15 @@ fn p21_l7b_future_payload() {
         payload: PayloadId(2),
     });
     image.host_states[0].next_origin_seq = 2;
+    admission::reject(&image, "imported timeout overlaps a future payload");
+
+    // The generator issues 0, 2 and 4. An unclaimed timer outside its
+    // allocation range remains schedulable under the E5 import contract.
+    image.initial_events[1].payload = PayloadId(6);
     let before = admission::checkpoint(image, 0);
-    admission::resume(&before, Some(1));
+    let saved = admission::resume(&before, Some(1));
+    assert!(saved.pending_events.contains(&before.initial_events[1]));
+    assert!(admission::resume(&before, None).pending_events.is_empty());
 }
 
 fn converging_generators_image() -> SimulationImage {

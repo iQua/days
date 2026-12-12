@@ -379,6 +379,50 @@ fn ready_control_token_can_coexist_with_an_in_flight_payload() {
 }
 
 #[test]
+fn p21_l9_ready_cannot_outlive_its_in_flight_packet() {
+    for stop in [5, 100] {
+        for marked in [false, true] {
+            let mut image = ready_token_and_remote_arrival_image();
+            image.initial_events[0].key.time_ns = 6;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            image.initial_packets[0].ecn_marked = marked;
+            image.stop_time_ns = stop;
+            admission::reject(&image, "TxReady outlives its in-flight packet");
+
+            // The same delivery at 4 ns is safe if the wakeup fires first.
+            image.initial_events[1].key.time_ns = 1;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            let saved = admission::checkpoint(image, 5);
+            assert!(saved.initial_packets.iter().all(|p| p.id != PACKET));
+            admission::resume(&saved, None);
+        }
+    }
+}
+
+#[test]
+fn p21_l9_imported_timeout_cannot_extend_ready_packet_lifetime() {
+    for marked in [false, true] {
+        let mut image = ready_token_and_remote_arrival_image();
+        image.initial_events[0].key.time_ns = 6;
+        image.initial_events.sort_unstable_by_key(|event| event.key);
+        image.initial_packets[0].ecn_marked = marked;
+        image.host_states[0].next_origin_seq = 4;
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 7,
+                phase: event_phase(EventKind::RetransmissionTimeout),
+                origin_node: SOURCE,
+                origin_seq: 3,
+            },
+            target: SOURCE,
+            kind: EventKind::RetransmissionTimeout,
+            payload: PACKET,
+        });
+        admission::reject(&image, "TxReady outlives its in-flight packet");
+    }
+}
+
+#[test]
 fn backends_preserve_accepted_orphan_packet_snapshots() {
     let mut lost_remote = in_flight_image(4);
     lost_remote

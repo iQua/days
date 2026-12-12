@@ -7710,6 +7710,89 @@ xon = [0, 0, 0, 0, 0, 0, 0, 0]
 buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 "#;
 
+        fn check_host_pfc_restart(stop: &str, delay_ns: u64) {
+            let line = fast_line(stop);
+            let mut qp = pair(1000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            if delay_ns != 0 {
+                qp = qp.replace(
+                    "[flow.traffic]",
+                    &format!("[flow.traffic]\ninitial_delay = 0.{delay_ns:09}"),
+                );
+            }
+            let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            let saved = checkpoint(image, 21 + delay_ns);
+            assert_eq!(saved.host_states[0].next_origin_seq, 52);
+            assert!(saved.host_states[0].pfc.is_some());
+            admits(&saved);
+            let resumed = run_scalar(&saved, None).unwrap();
+            assert_eq!(resumed.host_states, whole.host_states);
+            assert_eq!(resumed.switch_states, whole.switch_states);
+            assert_eq!(resumed.resident_packets, whole.resident_packets);
+            assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810937", 0);
+            check_host_pfc_restart("9168361865.660810938", 0);
+        }
+
+        #[test]
+        fn p21_l9_delayed_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810940", 1);
+        }
+
+        fn reject_fabricated_reply(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(error.to_string().contains("ack_size_bytes"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        #[test]
+        fn p21_l9_fabricated_ack_width() {
+            let qp = pair(2000, 0, 2, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut saved = checkpoint(image, 4001);
+            admits(&saved);
+            let ack = saved
+                .initial_packets
+                .iter_mut()
+                .find(|p| matches!(p.kind, days_executor::PacketKind::RoceAck(_)))
+                .unwrap();
+            assert_eq!(ack.size_bytes, 40);
+            ack.size_bytes = 64;
+            reject_fabricated_reply(&saved);
+        }
+
+        #[test]
+        fn p21_l9_fabricated_nack_width() {
+            let lossy = include_str!("../../configs/p15/roce_gbn_lossy.toml");
+            for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
+                let text = lossy.replace(
+                    "[flow.traffic.roce]",
+                    &format!("[flow.traffic.roce]\nack_size_bytes = {width}"),
+                );
+                let mut saved = checkpoint(lower(&text).unwrap(), cut);
+                admits(&saved);
+                let nack = saved
+                    .initial_packets
+                    .iter_mut()
+                    .find(|p| matches!(p.kind, days_executor::PacketKind::RoceNack(_)))
+                    .unwrap();
+                assert_eq!(nack.size_bytes, width);
+                nack.size_bytes += 24;
+                reject_fabricated_reply(&saved);
+            }
+        }
+
         #[test]
         fn reply_size_controls_both_lookahead_and_headroom() {
             let qp = pair(1001, 0, 1, 0);

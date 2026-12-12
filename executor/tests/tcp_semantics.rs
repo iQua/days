@@ -5620,6 +5620,35 @@ fn review_r2_retired_copy() {
 }
 
 #[test]
+fn review_r3_sender_view() {
+    let mut start = two_wakes_checkpoint(500);
+    start.host_states[0].queue[0] = PayloadId(4);
+    start.switch_states[0].queues[0].queue[0] = PayloadId(8);
+    admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+}
+
+#[test]
+fn review_r3_remote_copy() {
+    let mut start = retired_copy_checkpoint(500);
+    let source = &mut start.host_states[0];
+    assert_eq!(source.queue.pop_back(), Some(PayloadId(6)));
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 2,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: source.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: PayloadId(6),
+    });
+    source.next_origin_seq += 1;
+    start.initial_events.sort_by_key(|event| event.key);
+    admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+}
+
+#[test]
 fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
     use days_executor::partition::{
         PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
@@ -5669,6 +5698,56 @@ fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
     }
 }
 
+fn add_delayed_trim_ack(start: &mut SimulationImage, acknowledgment: u64) {
+    let sink = &mut start.host_states[1];
+    sink.next_origin_seq = 1;
+    sink.next_payload_seq = 1;
+    sink.tcp_receivers[0].next_expected_sequence = acknowledgment;
+    let ack = PacketDescriptor {
+        id: PayloadId(1),
+        flow: FLOW,
+        size_bytes: ACK_BYTES,
+        ecn_marked: false,
+        kind: PacketKind::TcpAck(TcpAckHeader {
+            acknowledgment,
+            acknowledged_bytes: acknowledgment - 256,
+            echoed_sent_time_ns: 0,
+        }),
+    };
+    start.initial_packets.insert(1, ack);
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SINK,
+            origin_seq: 0,
+        },
+        target: SOURCE,
+        kind: EventKind::RemoteArrival,
+        payload: ack.id,
+    });
+    start.initial_events.sort_by_key(|event| event.key);
+}
+
+#[test]
+fn review_r3_split_head() {
+    let mut start = delayed_trim_checkpoint(MSS);
+    let head = start.initial_packets.last_mut().unwrap();
+    assert_eq!(head.id, PayloadId(6));
+    head.size_bytes = 256;
+    let mut suffix = *head;
+    suffix.id = PayloadId(8);
+    suffix.size_bytes = 128;
+    let PacketKind::TcpData(header) = &mut suffix.kind else {
+        unreachable!()
+    };
+    header.sequence = 384;
+    start.initial_packets.push(suffix);
+    start.host_states[0].next_payload_seq = 5;
+    add_delayed_trim_ack(&mut start, 384);
+    admission::reject(&start, "TCP wakeup spans multiple sender segments");
+}
+
 #[test]
 fn retired_wakeup_length_is_stable_as_the_ack_advances() {
     for (size, acknowledgment) in [
@@ -5680,34 +5759,7 @@ fn retired_wakeup_length_is_stable_as_the_ack_advances() {
         (524, 1024),
     ] {
         let mut start = delayed_trim_checkpoint(size);
-        let sink = &mut start.host_states[1];
-        sink.next_origin_seq = 1;
-        sink.next_payload_seq = 1;
-        sink.tcp_receivers[0].next_expected_sequence = acknowledgment;
-        let ack = PacketDescriptor {
-            id: PayloadId(1),
-            flow: FLOW,
-            size_bytes: ACK_BYTES,
-            ecn_marked: false,
-            kind: PacketKind::TcpAck(TcpAckHeader {
-                acknowledgment,
-                acknowledged_bytes: acknowledgment - 256,
-                echoed_sent_time_ns: 0,
-            }),
-        };
-        start.initial_packets.insert(1, ack);
-        start.initial_events.push(Event {
-            key: EventKey {
-                time_ns: 1,
-                phase: event_phase(EventKind::RemoteArrival),
-                origin_node: SINK,
-                origin_seq: 0,
-            },
-            target: SOURCE,
-            kind: EventKind::RemoteArrival,
-            payload: ack.id,
-        });
-        start.initial_events.sort_by_key(|event| event.key);
+        add_delayed_trim_ack(&mut start, acknowledgment);
         let before = admission::checkpoint(start.clone(), 1);
         assert_eq!(before.initial_packets[0].size_bytes, 1);
         let direct = admission::resume(&start, Some(2));
@@ -5843,7 +5895,7 @@ fn tcp_ready_keeps_its_token_across_partial_ack_and_replacement() {
     );
 }
 
-// Decision 550. These constructed checkpoints must remain resumable (L7b).
+// Decision 615. A control cannot keep a delivered ACK resident.
 #[test]
 fn p21_l7b_delayed_ack() {
     let mut image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), 2 * MSS, &[0, 0]);
@@ -5862,6 +5914,15 @@ fn p21_l7b_delayed_ack() {
     ready.target = SINK;
     ready.payload = PayloadId(1);
     image.initial_events.sort_by_key(|event| event.key);
+    admission::reject(&image, "TxReady outlives its in-flight packet");
+
+    // A wakeup naming the ACK still in the queue survives the same cut.
+    let ready = image
+        .initial_events
+        .iter_mut()
+        .find(|e| e.kind == EventKind::TxReady)
+        .unwrap();
+    ready.payload = PayloadId(3);
     admission::resume(&image, Some(1));
 }
 
@@ -5884,8 +5945,19 @@ fn p21_l7b_foreign_rearm() {
     });
     sink.next_origin_seq += 1;
     image.initial_events.sort_by_key(|event| event.key);
+    admission::reject(&image, "foreign timeout overlaps a possible TCP rearm");
+
+    // A stale timeout just after the original deadline precedes any
+    // possible rearm. It remains a valid import across the actual ACK.
+    image.initial_events.last_mut().unwrap().key.time_ns = 1_000_000_001;
     let before = admission::checkpoint(image, 45);
-    admission::resume(&before, Some(46));
+    let saved = admission::resume(&before, Some(46));
+    assert!(
+        saved
+            .pending_events
+            .contains(before.initial_events.last().unwrap())
+    );
+    assert!(admission::resume(&before, None).pending_events.is_empty());
 }
 
 #[test]
