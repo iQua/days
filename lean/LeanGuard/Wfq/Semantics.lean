@@ -60,6 +60,7 @@ structure SchedulerState where
     lastUpdatedNs : Nat := 0
     queue : Std.HashMap (Nat × Nat) QueuedPacket := ∅
     pending : Option PendingPacket := none
+    busyWindow : Option (Nat × Nat) := none
     lastTimeNs : Option Nat := none
 deriving Repr
 
@@ -212,6 +213,24 @@ def stepEnqueue (lineNo : Nat) (st : SchedulerState) (e : Event) :
           vtime := vtimeBase
           lastUpdatedNs := e.timeNs }
 
+/-- The legacy clock rounds start and departure separately, half up. In units
+of 1/(2 * rate) ns, a logged t denotes [2*t*rate - rate, 2*t*rate + rate),
+clipped at zero. Translate that window by the exact unweighted transmission
+time. Backlogged service starts at the previous unrounded departure. -/
+private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep : Nat) :
+    Except String (Nat × Nat) := do
+    let rate := st.rateBps
+    let window := fun t => (2 * t * rate - rate, 2 * t * rate + rate)
+    let (lo, hi) := window start
+    let (prevLo, prevHi) := st.busyWindow.getD (lo, hi)
+    let duration := size * 16_000_000_000
+    let (depLo, depHi) := window dep
+    let earliest := max (max lo prevLo + duration) depLo
+    let latest := min (min hi prevHi + duration) depHi
+    require lineNo (earliest < latest)
+        s!"departure_time_ns mismatch: {size} bytes at {rate} bps cannot depart at {dep} from {start}"
+    pure (earliest, latest)
+
 def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
     Except String SchedulerState := do
     let dep ← requireSome lineNo "departure_time_ns" e.departureTimeNs
@@ -238,6 +257,7 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
     require lineNo (minQ.key = key)
         s!"scheduled packet is not the exact minimum finish tag: got flow {e.flowId}/packet {e.packetId}, expected flow {minQ.key.1}/packet {minQ.key.2}"
 
+    let deadline ← departureWindow lineNo st e.timeNs queued.sizeBytes dep
     let queue := st.queue.erase key
     let pending :=
         { key := key
@@ -247,7 +267,7 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
           departureTimeNs := dep
           scheduleLine := lineNo }
 
-    pure { st with queue := queue, pending := some pending }
+    pure { st with queue := queue, pending := some pending, busyWindow := some deadline }
 
 def stepDepart (lineNo : Nat) (st : SchedulerState) (e : Event) :
     Except String SchedulerState := do
@@ -293,7 +313,8 @@ def stepDepart (lineNo : Nat) (st : SchedulerState) (e : Event) :
           finishTimes := finishTimesFinal
           vtime := vtimeFinal
           lastUpdatedNs := dep
-          pending := none }
+          pending := none
+          busyWindow := if st.queue.isEmpty then none else st.busyWindow }
 
 def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     let st0 := g.schedulers.getD e.schedulerId {}

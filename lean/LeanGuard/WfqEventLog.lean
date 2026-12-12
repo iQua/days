@@ -241,4 +241,14 @@ def checkRows (rows : List Row) : Except String Unit := do
   let half := { a with rateBps := 16000000000, finishTimeNs := 1 }
   valid a 0 && valid a 1 && !(valid a 2) && valid half 1 && !(valid half 0)
 
+-- Two consecutive quarter-nanosecond services cannot both finish at 0.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1, 1, 32000000000, 0, 0, none, 2⟩
+  let b := { a with eventId := 2, packetId := 1, finishTimeNs := 1 }
+  let chain := fun dep =>
+    (checkRows [a, { a with eventId := 1, kind := .schedule, departureTimeNs := some 0 }, b,
+      { a with eventId := 3, kind := .depart, departureTimeNs := some 0 },
+      { b with eventId := 4, kind := .schedule, departureTimeNs := some dep }]).isOk
+  chain 1 && !(chain 0)
+
 end LeanGuard.WfqEventLog
