@@ -1416,13 +1416,7 @@ impl PfcLowering {
                     .map_err(|_| CompileError::Invalid("switch identity exceeds u32".to_owned()))?;
                 tiers[tier]
             }
-            (Some(_), _) => {
-                return Err(CompileError::Unsupported(
-                    "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers \
-                     are rail tiers"
-                        .to_owned(),
-                ));
-            }
+            (Some(_), _) => unreachable!("tiered PFC requires a rail profile"),
         };
         let buffer_capacity = match &self.headroom_by_rate {
             None => self.buffer_capacity,
@@ -1594,6 +1588,11 @@ impl SupportedModel {
             ),
         };
         let link = source.link.unwrap_or_default();
+        if link.pfc.is_some() && link.mode.as_deref() != Some("Pfc") {
+            return Err(CompileError::Invalid(
+                "`link.pfc` requires link mode Pfc".to_owned(),
+            ));
+        }
         let mut pfc = None;
         if let Some(mode) = link.mode.as_deref() {
             if mode == "Pfc" {
@@ -1739,11 +1738,12 @@ impl SupportedModel {
             .map(|collective| validate_collective(collective, scenario_text, &mut roce_keys))
             .collect::<Result<Vec<_>, _>>()?;
         for collective_set in source.collective_set.unwrap_or_default() {
-            collectives.extend(validate_collective_set(
+            expand_collective_set(
                 collective_set,
                 scenario_text,
                 &mut roce_keys,
-            )?);
+                &mut collectives,
+            )?;
         }
         let mut computes = source
             .compute
@@ -2174,8 +2174,8 @@ fn collective_key(
     collective_type: &str,
     flow_type: Option<&str>,
     flow_count: u64,
-    sources: Vec<u64>,
-    sinks: Vec<u64>,
+    sources: Option<Vec<u64>>,
+    sinks: Option<Vec<u64>>,
     priority: Option<u8>,
     first_flow_id: Option<u64>,
     routing: Option<&toml::Value>,
@@ -2225,6 +2225,15 @@ fn collective_key(
             other => format!("{other:?} flow_count must be at least 1"),
         }));
     }
+    // Only omission selects every host. An explicitly empty list is not a
+    // permutation of a positive number of ranks.
+    if sources.as_ref().is_some_and(Vec::is_empty) || sinks.as_ref().is_some_and(Vec::is_empty) {
+        return Err(CompileError::Invalid(
+            "collective endpoint lists must be nonempty".into(),
+        ));
+    }
+    let sources = sources.unwrap_or_default();
+    let sinks = sinks.unwrap_or_default();
     if !is_ring_algorithm(algorithm) {
         if !sinks.is_empty() {
             return Err(CompileError::Invalid(format!(
@@ -2481,8 +2490,8 @@ fn validate_collective(
         &source.collective_type,
         source.flow_type.as_deref(),
         source.flow_count,
-        source.sources.unwrap_or_default(),
-        source.sinks.unwrap_or_default(),
+        source.sources,
+        source.sinks,
         source.priority,
         source.first_flow_id,
         source.routing.as_ref(),
@@ -2613,7 +2622,7 @@ fn workload_keys(
                         collective.algorithm,
                         super::workload::Algorithm::AllToAll | super::workload::Algorithm::SendRecv
                     );
-                let sinks = if ring {
+                let sinks = ring.then(|| {
                     hosts
                         .iter()
                         .cycle()
@@ -2621,14 +2630,12 @@ fn workload_keys(
                         .take(hosts.len())
                         .copied()
                         .collect()
-                } else {
-                    Vec::new()
-                };
+                });
                 let mut key = collective_key(
                     collective.algorithm.collective_type(),
                     Some(transport.flow_type.as_str()),
                     hosts.len() as u64,
-                    hosts.clone(),
+                    Some(hosts.clone()),
                     sinks,
                     Some(transport.priority),
                     None,
@@ -2664,32 +2671,51 @@ fn workload_keys(
     Ok((collectives, computes))
 }
 
-fn validate_collective_set(
+fn expand_collective_set(
     source: SourceCollectiveSet,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
-) -> Result<Vec<CollectiveKey>, CompileError> {
+    collectives: &mut Vec<CollectiveKey>,
+) -> Result<(), CompileError> {
     collective_algorithm(&source.collective_type)?;
-    validate_collective_transport(source.flow_type.as_deref())?;
+    let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
     })?;
-    let sources = source.sources.unwrap_or_else(|| vec![Vec::new(); count]);
-    let sinks = source.sinks.unwrap_or_else(|| vec![Vec::new(); count]);
-    if sources.len() != count || sinks.len() != count {
+    if [&source.sources, &source.sinks]
+        .into_iter()
+        .flatten()
+        .any(|rows| rows.len() != count)
+    {
         return Err(CompileError::Invalid(format!(
             "collective_set sources and sinks must each contain collective_count={} entries",
             source.collective_count
         )));
     }
-    let mut result = Vec::with_capacity(count);
-    for (collective_sources, collective_sinks) in sources.into_iter().zip(sinks) {
+    if count == 0 {
+        // No member will check the traffic. Do not intern a key for absent work.
+        validate_traffic(
+            source.traffic,
+            flow_kind,
+            source.priority.unwrap_or(0),
+            scenario_text,
+            &mut Vec::new(),
+        )?;
+        return Ok(());
+    }
+    // Reserve the actual output before expansion. Omitted endpoint rows cost no storage.
+    collectives.try_reserve(count).map_err(|error| {
+        CompileError::Invalid(format!("collective_set expansion is too large: {error}"))
+    })?;
+    let mut sources = source.sources.into_iter().flatten();
+    let mut sinks = source.sinks.into_iter().flatten();
+    for _ in 0..count {
         let mut key = collective_key(
             &source.collective_type,
             source.flow_type.as_deref(),
             source.flow_count,
-            collective_sources,
-            collective_sinks,
+            sources.next(),
+            sinks.next(),
             source.priority,
             source.first_flow_id,
             source.routing.as_ref(),
@@ -2704,9 +2730,9 @@ fn validate_collective_set(
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
         shape_collective(&mut key, None, None, None)?;
-        result.push(key);
+        collectives.push(key);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Parses and validates a `[flow.traffic.dcqcn]` table: the controller and pacer of a DCQCN flow
@@ -2913,6 +2939,15 @@ fn validate_traffic(
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
 ) -> Result<TrafficKey, CompileError> {
+    if traffic.size.is_some() == traffic.duration.is_some() {
+        return Err(CompileError::Invalid(
+            "traffic must specify exactly one of `size` or `duration`".to_owned(),
+        ));
+    }
+    if !matches!(flow_kind, SourceFlowKind::PacketDistribution) {
+        // Reliable transports and DCQCN ignore the interval, but still require its schema.
+        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
+    }
     let packet_size_bytes = constant_packet_size_bytes(&traffic.pkt_size_dist, scenario_text)?;
     if traffic.roce.is_some() && !matches!(flow_kind, SourceFlowKind::Roce | SourceFlowKind::Dcqcn)
     {
@@ -2948,18 +2983,14 @@ fn validate_traffic(
                 ));
             }
             let termination = match (traffic.size, traffic.duration) {
-                (Some(size), _) => Termination::Bytes(size),
+                (Some(size), None) => Termination::Bytes(size),
                 (None, Some(duration)) => Termination::DurationNs(scaled_decimal(
                     scenario_text,
                     &duration,
                     1_000_000_000,
                     "flow duration",
                 )?),
-                (None, None) => {
-                    return Err(CompileError::Invalid(
-                        "open-loop traffic must specify `size` or `duration`".to_owned(),
-                    ));
-                }
+                _ => unreachable!("traffic has exactly one termination field"),
             };
             (TrafficKind::Constant, interval_ns, termination)
         }
@@ -3210,11 +3241,6 @@ fn validate_traffic(
         termination,
         kind,
     })
-    .and_then(|key| {
-        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
-        check_distribution_keys(&traffic.pkt_size_dist, "pkt_size_dist", scenario_text)?;
-        Ok(key)
-    })
 }
 
 fn validate_cubic_profile(
@@ -3289,29 +3315,38 @@ fn source_distribution<'a>(
     name: &str,
     scenario_text: &'a str,
 ) -> Result<ParsedSourceDistribution<'a>, CompileError> {
-    let body = inline_distribution(distribution, name, scenario_text)?;
-    let mut fields = BTreeMap::new();
-    for field in body.split(',') {
-        let (key, value) = field.split_once('=').ok_or_else(|| {
-            CompileError::Invalid(format!("invalid distribution field `{field}`"))
-        })?;
-        fields.insert(key.trim(), value.trim());
+    if let Some(body) = check_distribution_keys(distribution, name, scenario_text)? {
+        // The fast path has checked the bare keys and the double-quoted type.
+        let field = |key: &str| {
+            body.split(',').find_map(|entry| {
+                let (k, v) = entry.split_once('=')?;
+                (k.trim() == key).then(|| v.trim())
+            })
+        };
+        let kind = field("type")
+            .expect("checked distribution type")
+            .trim_matches('"');
+        return distribution_numbers(kind, field);
     }
-    let kind = fields
+
+    // TOML decodes quoted keys and escaped strings. Read numeric spans from
+    // the original text so no exact decimal passes through binary64.
+    let literal = &scenario_text[distribution.span.clone()];
+    let decoded = toml::de::DeValue::parse(literal)?;
+    let table = decoded.get_ref();
+    let kind = table
         .get("type")
-        .and_then(|value| {
-            value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .or_else(|| {
-                    value
-                        .strip_prefix('\'')
-                        .and_then(|value| value.strip_suffix('\''))
-                })
-        })
-        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".to_owned()))?;
+        .and_then(|v| v.get_ref().as_str())
+        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".into()))?;
+    distribution_numbers(kind, |key| table.get(key).map(|v| &literal[v.span()]))
+}
+
+fn distribution_numbers<'a>(
+    kind: &str,
+    number: impl Fn(&str) -> Option<&'a str>,
+) -> Result<ParsedSourceDistribution<'a>, CompileError> {
     let value = |field: &str| {
-        fields.get(field).copied().ok_or_else(|| {
+        number(field).ok_or_else(|| {
             CompileError::Invalid(format!("distribution `{kind}` is missing `{field}`"))
         })
     };
@@ -3405,30 +3440,27 @@ fn distribution_keys_are_exact(body: &str) -> bool {
 }
 
 /// Refuses a distribution table whose keys are not exactly its type's: the shared, strict schema
-/// (`DistributionInfo`, also legacy's) refuses an unknown key or one of another type, which
-/// [`source_distribution`] (reading only the keys a type needs) and the traffic kinds that ignore
-/// a distribution would drop (a2aset fix round 1, review M1). `name` is the table's key.
-fn check_distribution_keys(
+/// (`DistributionInfo`, also legacy's) also checks ignored arrival distributions.
+/// Return the bare-key body only when it needs no TOML decoding.
+fn check_distribution_keys<'a>(
     distribution: &SourceDistributionInfo,
     name: &str,
-    scenario_text: &str,
-) -> Result<(), CompileError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Distribution {
-        #[allow(dead_code)]
-        distribution: super::DistributionInfo,
-    }
+    scenario_text: &'a str,
+) -> Result<Option<&'a str>, CompileError> {
     let body = inline_distribution(distribution, name, scenario_text)?;
     // The common case, checked without allocating: exactly `type` and its type's fields.
     if distribution_keys_are_exact(body) {
-        return Ok(());
+        return Ok(Some(body));
     }
-    toml::from_str::<Distribution>(&format!("distribution = {{{body}}}")).map_err(|error| {
-        let table = crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
-        CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
-    })?;
-    Ok(())
+    let literal = &scenario_text[distribution.span.clone()];
+    super::DistributionInfo::deserialize(toml::de::ValueDeserializer::parse(literal)?).map_err(
+        |error| {
+            let table =
+                crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
+            CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
+        },
+    )?;
+    Ok(None)
 }
 
 fn exact_i64_literal(literal: &str, label: &str) -> Result<i64, CompileError> {
@@ -3982,6 +4014,13 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
     route_workers: RouteWorkers,
     ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
 ) -> Result<SimulationImage, CompileError> {
+    if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
+        && !matches!(profile, TopologyProfile::Rail(_))
+    {
+        return Err(CompileError::Unsupported(
+            "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers".to_owned(),
+        ));
+    }
     let link_delay = link_delay_model(model.propagation, profile)?;
     let link_rate = LinkRate::resolve(model.rate_bps, profile)?;
     let roce_keys = model.roce_keys.clone();
@@ -4032,18 +4071,30 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             .map_err(|_| CompileError::Invalid("topology edge source exceeds u64".to_owned()))?;
         let right = u64::try_from(edge.target().index())
             .map_err(|_| CompileError::Invalid("topology edge target exceeds u64".to_owned()))?;
-        if left == right {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported self-loop at switch topology identity {left}"
-            )));
-        }
-        let undirected = (left.min(right), left.max(right));
-        if !undirected_edges.insert(undirected) {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported parallel physical links between switch topology identities {} and {}",
-                undirected.0, undirected.1
-            )));
-        }
+        // A two-site torus axis wraps onto the same neighbour. Keep its second
+        // cable as a distinct pair of ports. The low 32 bits are the graph's
+        // switch index, and shortest-path routing uses the untagged cable in
+        // both directions. A one-site axis has two ends at the same switch.
+        let pair = (left.min(right), left.max(right));
+        let (left, right) = if left == right {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported self-loop at switch topology identity {left}"
+                )));
+            }
+            let port = 2 * edge.id().index() as u64 + 1;
+            (left | (port << 32), right | ((port + 1) << 32))
+        } else if !undirected_edges.insert(pair) {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported parallel physical links between switch topology identities {} and {}",
+                    pair.0, pair.1
+                )));
+            }
+            (left | (1 << 32), right | (1 << 32))
+        } else {
+            (left, right)
+        };
         link_keys.insert(LinkKey {
             source: PhysicalNodeKey::Switch(left),
             target: PhysicalNodeKey::Switch(right),
@@ -4087,11 +4138,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
     } = canonical_flows(
         model.explicit_flows,
         model.flow_sets,
-        {
-            let (collectives, computes) =
-                single_server_delays(model.collectives, model.computes, profile)?;
-            (collectives, computes, &model.streams)
-        },
+        (model.collectives, model.computes, &model.streams),
+        profile,
         &host_topology_ids,
         &hosts,
         model.seed,
@@ -4914,7 +4962,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                 unreachable!("switch-port key set contains only switch ports")
             };
             SwitchState {
-                physical_switch: switch,
+                // Discard the port tag on parallel torus links.
+                physical_switch: switch & u64::from(u32::MAX),
                 queues: vec![SwitchQueueState {
                     egress_link: Some(ids.link(egress)),
                     scheduler: model.scheduler.clone(),
@@ -5127,31 +5176,13 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             let upstream = nodes[controlled.source.0 as usize];
             let downstream_physical =
                 switch_states[nodes[downstream.0 as usize].state_slot as usize].physical_switch;
-            // The reverse physical link: downstream switch to the upstream switch, or to the host.
-            let reverse = links
-                .iter()
-                .copied()
-                .find(|candidate| {
-                    let source = nodes[candidate.source.0 as usize];
-                    let target = nodes[candidate.target.0 as usize];
-                    source.kind == NodeKind::Switch
-                        && switch_states[source.state_slot as usize].physical_switch
-                            == downstream_physical
-                        && match upstream.kind {
-                            NodeKind::Switch => {
-                                target.kind == NodeKind::Switch
-                                    && switch_states[target.state_slot as usize].physical_switch
-                                        == switch_states[upstream.state_slot as usize]
-                                            .physical_switch
-                            }
-                            NodeKind::Host => target.id == upstream.id,
-                        }
-                })
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "PFC controlled link {controlled_id:?} has no reverse physical link"
-                    ))
-                })?;
+            // The target LP is the switch port for the reverse direction of
+            // this very cable, even when the switches share two physical links.
+            let target_port = nodes[controlled.target.0 as usize].state_slot as usize;
+            let reverse_id = switch_states[target_port].queues[0]
+                .egress_link
+                .expect("each switch port owns its reverse egress");
+            let reverse = links[reverse_id.0 as usize];
             let control_channel_index = u32::try_from(channels.len()).map_err(|_| {
                 CompileError::Invalid("PFC control channel table exceeds u32".to_owned())
             })?;
@@ -5638,7 +5669,15 @@ impl NotifyLowering {
     }
 }
 
-/// The ring collectives of a rail image whose ranks all share one server, as compute groups
+fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
+    is_ring_algorithm(key.algorithm)
+        && key.flow_count > 1
+        && key.sources[1..]
+            .iter()
+            .all(|&host| locality.same_server(key.sources[0], host))
+}
+
+/// Fold the normalized, canonically sorted single-server rings into compute groups
 /// (ruling H2-2: one delay stage per rank). Such a collective never leaves the server, so each
 /// rank's part is a delay: `steps` ring steps, each sending one message on every one of `c`
 /// channels at once through the rank's NVLink port
@@ -5646,31 +5685,15 @@ impl NotifyLowering {
 /// ruling): SimAI's ring inside a server has `c = n` channels (or the collective's own
 /// `channels`), `n - 1` steps for an AllGather or ReduceScatter and `2 (n - 1)` for an AllReduce,
 /// and messages of `floor(floor(S / n) / c)` bytes. The group keeps the collective's name, ranks
-/// and `after`, so what follows it waits for each rank's delay. Off the rail fabric it returns its
-/// inputs unchanged.
+/// and `after`, so what follows it waits for each rank's delay.
 fn single_server_delays(
     collectives: Vec<CollectiveKey>,
-    mut computes: Vec<ComputeKey>,
-    profile: TopologyProfile,
-) -> Result<(Vec<CollectiveKey>, Vec<ComputeKey>), CompileError> {
-    let TopologyProfile::Rail(rail) = profile else {
-        return Ok((collectives, computes));
-    };
-    let locality = ServerLocality::new(rail);
-    let single_server = |key: &CollectiveKey| {
-        is_ring_algorithm(key.algorithm)
-            && key.flow_count > 1
-            && key.sources.iter().all(|&host| {
-                locality.server_of(host).is_some()
-                    && locality.server_of(host) == locality.server_of(key.sources[0])
-            })
-    };
-    if !collectives.iter().any(single_server) {
-        return Ok((collectives, computes));
-    }
+    computes: &mut Vec<ComputeKey>,
+    locality: ServerLocality,
+) -> Result<Vec<CollectiveKey>, CompileError> {
     let mut remaining = Vec::with_capacity(collectives.len());
     for (index, key) in collectives.into_iter().enumerate() {
-        if !single_server(&key) {
+        if !single_server_ring(&key, locality) {
             remaining.push(key);
             continue;
         }
@@ -5701,6 +5724,20 @@ fn single_server_delays(
                      channels has no message delay (a message of {message} bytes)"
                 ))
             })?;
+        // Root timers count from zero. A gated timer counts only the NVLink work
+        // from its predecessor release, regardless of the configured root offset.
+        let duration_ns = if after_names(key.after.as_ref()).is_empty() {
+            key.traffic
+                .initial_delay_ns
+                .checked_add(duration_ns)
+                .ok_or_else(|| {
+                    CompileError::Invalid(
+                        "single-server collective completion exceeds u64 ns".into(),
+                    )
+                })?
+        } else {
+            duration_ns
+        };
         computes.push(ComputeKey {
             // An unnamed collective cannot be followed; it still runs its delay.
             name: key
@@ -5711,7 +5748,7 @@ fn single_server_delays(
             after: key.after,
         });
     }
-    Ok((remaining, computes))
+    Ok(remaining)
 }
 
 /// The canonically ordered flow inputs and the collective keys their stage keys index.
@@ -5752,14 +5789,14 @@ fn canonical_flows(
         Vec<ComputeKey>,
         &BTreeMap<String, u32>,
     ),
+    profile: TopologyProfile,
     hosts: &BTreeSet<u64>,
     host_attachments: &HostAttachments,
     seed: u64,
 ) -> Result<CanonicalFlows, CompileError> {
     explicit.sort();
     flow_sets.sort();
-    collectives.sort();
-    computes.sort();
+    computes.sort_unstable();
 
     // The flow table is reserved at its exact final length (P18 c3): explicit flows and set
     // members here, collective and compute stages once their count is known below. A table grown
@@ -5856,28 +5893,23 @@ fn canonical_flows(
         }
     }
 
-    let mut normalized = Vec::with_capacity(collectives.len());
-    for mut semantic in collectives {
+    // Resolve defaults before assigning identities or testing locality. Explicit rings
+    // already have a checked successor list or channel permutation.
+    for semantic in &mut collectives {
         if semantic.sources.is_empty() {
-            let participants = hosts.iter().copied().collect::<Vec<_>>();
-            if participants.len() != semantic.flow_count as usize {
+            if hosts.len() as u64 != semantic.flow_count {
                 return Err(CompileError::Invalid(format!(
                     "collective flow_count {} must match the {} configured hosts when sources/sinks are omitted",
                     semantic.flow_count,
-                    participants.len()
+                    hosts.len()
                 )));
             }
-            semantic.sources.clone_from(&participants);
-            // An all-to-all has no ring; every ring algorithm's ring is the host order.
+            semantic.sources = hosts.iter().copied().collect();
             if is_ring_algorithm(semantic.algorithm) {
-                semantic.sinks = participants
-                    .iter()
-                    .cycle()
-                    .skip(1)
-                    .take(participants.len())
-                    .copied()
-                    .collect();
+                semantic.sinks = semantic.sources.clone();
+                semantic.sinks.rotate_left(1);
             }
+            continue;
         }
         for participant in semantic.sources.iter().chain(&semantic.sinks) {
             if !hosts.contains(participant) {
@@ -5886,16 +5918,15 @@ fn canonical_flows(
                 )));
             }
         }
-        let unique = semantic.sources.iter().copied().collect::<BTreeSet<_>>();
-        if unique.len() != semantic.sources.len() {
+        if !semantic.sources.is_sorted_by(|a, b| a < b)
+            && semantic.sources.iter().collect::<BTreeSet<_>>().len() != semantic.sources.len()
+        {
             return Err(CompileError::Invalid(
                 "collective ring participants must be unique".to_owned(),
             ));
         }
-
-        normalized.push(semantic);
     }
-    let collectives = normalized;
+    collectives.sort_unstable();
     for compute in &computes {
         if let Some(host) = compute.hosts.iter().find(|host| !hosts.contains(host)) {
             return Err(CompileError::Invalid(format!(
@@ -5904,10 +5935,22 @@ fn canonical_flows(
             )));
         }
     }
-    let groups = resolve_stage_groups(&collectives, &computes)?;
+    // Validate the DAG with its declared kinds. A folded ring may neither bypass the
+    // compute-gate rule nor satisfy it for a successor. Only the references change.
+    let mut groups = resolve_stage_groups(&collectives, &computes)?;
+    if let TopologyProfile::Rail(rail) = profile {
+        let locality = ServerLocality::new(rail);
+        if collectives
+            .iter()
+            .any(|key| single_server_ring(key, locality))
+        {
+            drop(groups);
+            collectives = single_server_delays(collectives, &mut computes, locality)?;
+            computes.sort_unstable();
+            groups = stage_group_index(&collectives, &computes)?;
+        }
+    }
 
-    // Normalization filled omitted `sources`/`sinks`, which can reorder keys, so the table is built
-    // from the normalized keys: the flow sort below orders stages by exactly these keys.
     let collective_table = collectives
         .iter()
         .cloned()
@@ -6184,7 +6227,7 @@ impl CollectiveLayout {
 
 /// The tables the expansions read: the stage groups and the collectives' layouts.
 struct StagePlan<'a> {
-    groups: &'a BTreeMap<String, StageGroup<'a>>,
+    groups: &'a BTreeMap<&'a str, StageGroup<'a>>,
     collectives: &'a [CollectiveKey],
     /// One per collective, or empty when every collective has the identity layout.
     layouts: &'a [CollectiveLayout],
@@ -6354,7 +6397,7 @@ type HostRanks = Vec<(u64, u32)>;
 impl AfterRanks {
     fn new(plan: &StagePlan<'_>, after: Option<&AfterGroups>, hosts: &[u64]) -> Self {
         let names = after_names(after);
-        let hosts_of = |name: &String| match plan.groups[name] {
+        let hosts_of = |name: &String| match plan.groups[name.as_str()] {
             StageGroup::Compute(compute) => compute.hosts.as_slice(),
             StageGroup::Collective(collective) => collective.sources.as_slice(),
         };
@@ -6439,7 +6482,7 @@ fn follow_groups(
         let Some(rank) = ranks.rank(index, rank, host) else {
             continue;
         };
-        match plan.groups[name] {
+        match plan.groups[name.as_str()] {
             StageGroup::Compute(predecessor) => {
                 local.insert(
                     StageKey::Compute {
@@ -6660,15 +6703,10 @@ enum StageGroup<'a> {
     Compute(&'a ComputeKey),
 }
 
-/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
-/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
-/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
-/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
-/// sender alone), and every host where it starts runs at least one listed group.
-fn resolve_stage_groups<'a>(
+fn stage_group_index<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
-) -> Result<BTreeMap<String, StageGroup<'a>>, CompileError> {
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
     let mut groups = BTreeMap::new();
     let named = collectives
         .iter()
@@ -6684,12 +6722,25 @@ fn resolve_stage_groups<'a>(
                 .map(|compute| (&compute.name, StageGroup::Compute(compute))),
         );
     for (name, group) in named {
-        if groups.insert(name.clone(), group).is_some() {
+        if groups.insert(name.as_str(), group).is_some() {
             return Err(CompileError::Invalid(format!(
                 "stage group name `{name}` is used more than once"
             )));
         }
     }
+    Ok(groups)
+}
+
+/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
+/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
+/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
+/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
+/// sender alone), and every host where it starts runs at least one listed group.
+fn resolve_stage_groups<'a>(
+    collectives: &'a [CollectiveKey],
+    computes: &'a [ComputeKey],
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
+    let groups = stage_group_index(collectives, computes)?;
     // Every `after` names known groups, each once, that match the dependent's hosts; a
     // collective follows at least one compute group (ruling R4).
     let dependents = collectives
@@ -6732,7 +6783,7 @@ fn resolve_stage_groups<'a>(
                     "{kind} `{label}` names stage group `{after}` more than once"
                 )));
             }
-            let predecessor_hosts = match groups.get(after) {
+            let predecessor_hosts = match groups.get(after.as_str()) {
                 None => {
                     return Err(CompileError::Invalid(format!(
                         "{kind} `{label}` depends on unknown stage group `{after}`"
@@ -6799,7 +6850,7 @@ fn resolve_stage_groups<'a>(
     }
     // Depth-first walk over the `after` edges, in name order, finds any cycle in O(G); groups
     // are indexed by their position in name order.
-    let names = groups.keys().map(String::as_str).collect::<Vec<_>>();
+    let names = groups.keys().copied().collect::<Vec<_>>();
     let afters = |index: usize| -> &[String] { afters_of(&groups[names[index]]) };
     // 0: unvisited; 1: on the walk's path; 2: finished.
     let mut state = vec![0_u8; names.len()];
@@ -7206,6 +7257,200 @@ mod tests {
         AfterGroups, CollectiveKey, ComputeKey, FlowInput, RoceTrafficKey, SourceFlow, SourceRoce,
         SourceTraffic, parsed_decimal,
     };
+
+    const RAIL: &str = include_str!("../../configs/p16/rail_mini_tcp_allgather.toml");
+    const SMOKE: &str = include_str!("../../configs/ci/executor_smoke.toml");
+    const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
+
+    fn lower(text: &str) -> Result<super::SimulationImage, super::CompileError> {
+        super::compile_text(
+            text,
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+        )
+        .map(super::ValidatedImage::into_image)
+    }
+
+    #[test]
+    fn implicit_ring_set_matches_explicit_members_on_and_across_servers() {
+        let (fabric, ring) = RAIL.split_once("[[collective]]").unwrap();
+        let set = ring
+            .replace(ENDPOINTS, "")
+            .replace("[collective.", "[collective_set.");
+        for per_server in [2, 8] {
+            let fabric = fabric.replace(
+                "gpus_per_server = 2",
+                &format!("gpus_per_server = {per_server}"),
+            );
+            let implicit = lower(&format!(
+                "{fabric}[[collective_set]]\ncollective_count = 2{set}"
+            ))
+            .unwrap();
+            let explicit =
+                lower(&format!("{fabric}[[collective]]{ring}[[collective]]{ring}")).unwrap();
+            assert_eq!(implicit.initial_events.len(), 16);
+            assert_eq!(implicit, explicit);
+        }
+    }
+
+    #[test]
+    fn only_omitted_ring_endpoints_default_to_all_hosts() {
+        for ranks in ["sources = []", "sinks = []", "sources = []\nsinks = []"] {
+            assert!(lower(&RAIL.replace(ENDPOINTS, ranks)).is_err());
+        }
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 1")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "sources = [[]]\nsinks = [[]]");
+        assert!(lower(&set).is_err());
+    }
+
+    #[test]
+    fn empty_sets_still_validate_traffic_bounds() {
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 0")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "");
+        assert!(lower(&set).unwrap().flows.is_empty());
+        assert!(lower(&set.replace("size = 4008003", "size = 100\nduration = 1")).is_err());
+    }
+
+    #[test]
+    fn local_ring_preserves_compute_gates_and_rejects_collective_only_edges() {
+        let ring = RAIL
+            .replace("flow_count = 8", "flow_count = 2")
+            .replace(ENDPOINTS, "sources = [0, 1]\nsinks = [1, 0]");
+        let (fabric, body) = ring.split_once("[[collective]]").unwrap();
+        let gate = "[[compute]]\nname = 'gate'\nhosts = [1, 0]\nduration_ns = 10\n";
+        let head = format!("{fabric}{gate}[[collective]]\nname = 'first'\nafter = 'gate'{body}");
+        let join = format!("{head}[[collective]]\nafter = ['gate', 'first']{body}");
+        let image = lower(&join).unwrap();
+        assert_eq!(image, lower(&join.replace("0.000005", "0.0")).unwrap());
+        assert_eq!(image.initial_events.len(), 2);
+        assert!(
+            image
+                .initial_events
+                .iter()
+                .all(|event| event.key.time_ns == 10)
+        );
+        assert!(lower(&join.replace("['gate', 'first']", "'first'")).is_err());
+        assert!(
+            lower(&join.replace("duration_ns = 10", "duration_ns = 10\nafter = 'first'")).is_err()
+        );
+    }
+
+    #[test]
+    fn local_root_offset_is_checked_before_scheduling() {
+        let local = RAIL.replace("gpus_per_server = 2", "gpus_per_server = 8");
+        let late = lower(&local.replace("duration = 0.01", "duration = 0.000004")).unwrap();
+        assert!(late.initial_events.is_empty());
+        assert!(lower(&local.replace("0.000005", "18446744073.709551615")).is_err());
+    }
+
+    #[test]
+    fn quoted_distribution_fields_preserve_exact_source_numbers() {
+        let quoted = SMOKE
+            .replace("type = \"Uniform\"", r#"'type' = "Uni\u0066orm""#)
+            .replace("low =", r#""l\u006fw" ="#)
+            .replace("high =", "'high' =");
+        assert_eq!(lower(&quoted).unwrap(), lower(SMOKE).unwrap());
+        // Both would round to 100,000 ns if converted through binary64.
+        assert!(lower(&quoted.replace("0.0001", "0.0001000000000000000001")).is_err());
+        assert!(lower(&quoted.replace("'high'", "'hgih'")).is_err());
+    }
+
+    #[test]
+    fn duration_is_an_alternative_to_bytes_including_template_bytes() {
+        assert!(lower(&SMOKE.replace("size = 4096", "duration = 0.00001")).is_ok());
+        assert!(lower(&SMOKE.replace("size = 4096", "")).is_err());
+        let template = include_str!("../../configs/p19/inkling-mini.toml");
+        assert!(lower(template).is_ok());
+        let both = template.replace("initial_delay = 0.0", "initial_delay = 0.0\nduration = 0.1");
+        assert!(lower(&both).is_err());
+    }
+
+    #[test]
+    fn short_torus_axes_keep_both_ports_and_pair_each_reverse_link() {
+        let custom = "edges = [[0, 1], [0, 2]]\nhosts = [0, 1, 2]";
+        let torus = "[topology]\ncategory = 'Torus'\n[topology.torus]\ndim = 2\nn = 2";
+        let text = SMOKE
+            .replace(custom, "")
+            .replace("[switch]", &format!("{torus}\n[switch]"));
+        let image = lower(&text).unwrap();
+        assert_eq!(image.links.len(), 24);
+        assert_eq!(image.switch_states.len(), 20);
+        for switch in 0..4 {
+            assert_eq!(
+                image
+                    .switch_states
+                    .iter()
+                    .filter(|s| s.physical_switch == switch)
+                    .count(),
+                5
+            );
+        }
+        for link in &image.links {
+            let reverse = image
+                .links
+                .iter()
+                .filter(|r| r.source == link.target && r.target == link.source);
+            assert_eq!(reverse.count(), 1);
+        }
+        assert_eq!(image.flows[0].route, image.flows[1].reverse_route);
+        assert_eq!(image.flows[1].route, image.flows[0].reverse_route);
+        let pfc = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+xoff = [3000,0,0,0,0,0,0,0]
+xon = [1000,0,0,0,0,0,0,0]
+buffer_capacity = [100000,0,0,0,0,0,0,0]
+"#;
+        let image = lower(&format!("{text}{pfc}")).unwrap();
+        let mut monitors = 0;
+        for port in &image.switch_states {
+            if let Some(pfc) = &port.queues[0].pfc {
+                for ingress in &pfc.ingresses {
+                    let link = image.links[ingress.controlled_link.0 as usize];
+                    let control = image.channels[ingress.control_channel_index as usize];
+                    let reverse = image.links[control.link.0 as usize];
+                    assert_eq!((reverse.source, reverse.target), (link.target, link.source));
+                    monitors += 1;
+                }
+            }
+        }
+        assert_eq!(monitors, 2);
+        // Parallel edges are generated by the torus only.
+        assert!(lower(&SMOKE.replace("[0, 2]", "[1, 0], [0, 2]")).is_err());
+    }
+
+    #[test]
+    fn singleton_torus_has_two_distinct_ports_per_axis() {
+        let text = r#"
+seed = 7
+duration = 0.001
+[topology]
+category = "Torus"
+[topology.torus]
+dim = 3
+n = 1
+[switch]
+port_rate = 8000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+[[compute]]
+name = "local"
+duration_ns = 10
+hosts = [0]
+"#;
+        let image = lower(text).unwrap();
+        assert_eq!(image.host_states.len(), 1);
+        assert_eq!(image.switch_states.len(), 7);
+        assert_eq!(image.links.len(), 8);
+        assert!(image.links.iter().all(|link| link.source != link.target));
+    }
 
     /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
     /// source traffic table, and the flow and collective tables that hold one, keep their size

@@ -109,11 +109,16 @@ fn check_topology(name: &str, image: &SimulationImage, racks: u32, experts: i64)
     let traffic = &template["transport"]["traffic"];
     let mtu = traffic["pkt_size_dist"]["high"].as_integer().unwrap() as u64;
     let window = traffic["roce"]["window_bytes"].as_integer().unwrap() as u64;
-    assert_eq!(
-        ServerLocality::new(rail).max_bdp_bytes(mtu),
-        Some(window),
-        "{name}"
-    );
+    let reachable = ServerLocality::new(rail).max_bdp_bytes(mtu).unwrap();
+    if servers == 1 {
+        // Every distinct pair crosses only NVLink: (4 × 25 + 2 × 6) ns at 1500 B/ns.
+        assert_eq!(reachable, 168_000, "{name}");
+        assert_eq!(window, 836_000, "{name}");
+        assert!(window >= reachable, "{name}");
+    } else {
+        assert_eq!(window, if packet { 336_000 } else { 836_000 }, "{name}");
+        assert_eq!(reachable, window, "{name}");
+    }
     let kmin = config["switch"]["ecn_by_rate"][0]["kmin_bytes"]
         .as_integer()
         .unwrap();
