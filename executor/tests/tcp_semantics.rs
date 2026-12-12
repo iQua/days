@@ -5191,3 +5191,55 @@ fn tcp_ready_preserves_a_separately_referenced_marked_segment() {
         }
     }
 }
+
+#[test]
+fn tcp_receive_intervals_are_canonical_and_bounded() {
+    use days_executor::TcpReceiveRange;
+    let mut valid = scheduled_tcp_checkpoint_image(4, 5);
+    valid
+        .initial_events
+        .retain(|e| e.kind == EventKind::PacketArrival || e.payload == FIRST);
+    let span = |start, end| TcpReceiveRange { start, end };
+    valid.host_states[1].tcp_receivers[0].out_of_order =
+        vec![span(MSS, 2 * MSS), span(3 * MSS, 4 * MSS)];
+    for invalid in [
+        span(0, 1),
+        span(MSS, MSS),
+        span(2 * MSS, 3 * MSS),
+        span(MSS + 1, 3 * MSS),
+        span(3 * MSS, 5 * MSS + 1),
+    ] {
+        let mut edited = valid.clone();
+        edited.host_states[1].tcp_receivers[0].out_of_order[1] = invalid;
+        admission::reject(&edited, "noncanonical TCP receive range");
+    }
+    let received = admission::resume(&valid, None);
+    assert_eq!(
+        received.host_states[1].tcp_receivers[0].next_expected_sequence,
+        2 * MSS
+    );
+}
+
+#[test]
+fn tcp_duplicate_must_fit_the_sequence_space_before_ledger_trimming() {
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
+    let finished = admission::checkpoint(fresh.clone(), 100);
+    let mut edited = finished.clone();
+    let mut data = fresh.initial_packets[0];
+    let PacketKind::TcpData(ref mut header) = data.kind else {
+        unreachable!()
+    };
+    header.sequence = 2 * MSS - 1;
+    edited.initial_packets.push(data);
+    admission::reject(&edited, "TCP data exceeds its byte sequence space");
+    admission::resume(&finished, None);
+}
+
+#[test]
+fn scheduled_tcp_segment_names_its_sender() {
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let mut edited = fresh.clone();
+    edited.initial_packets[0].flow = FlowId(1);
+    admission::reject(&edited, "belongs to flow");
+    admission::resume(&fresh, None);
+}

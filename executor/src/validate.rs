@@ -817,7 +817,7 @@ fn validate_passes(
     validate_generators(image, &flow_index)?;
     validate_backend_capabilities(image, backend)?;
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
-    validate_tcp_segment_ledger(image, &flow_index)?;
+    validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
     let (mut out_of_band_channels, pfc_ingresses) = validate_pfc(image, &flow_index)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
@@ -1372,10 +1372,10 @@ fn derived_pfc_max_frame_bytes(
             FlowGeneratorKind::Dcqcn(dcqcn) => (executable
                 || live_dcqcn_cnp_flows.contains(&flow.id))
             .then_some(dcqcn.cnp_size_bytes),
-            // Every data arrival at the receiver can answer with an ACK or NACK and a CNP, so
-            // feedback is live while data can still be sent or is in flight.
-            FlowGeneratorKind::Roce(roce) => (executable || roce.snd_una < generator.bytes_emitted)
-                .then(|| roce_feedback_max_bytes(image, flow)),
+            FlowGeneratorKind::Roce(roce) => (executable
+                || roce.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id))
+            .then(|| roce_feedback_max_bytes(image, flow)),
             FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
         };
         if let Some(size) = feedback {
@@ -2524,8 +2524,13 @@ fn validate_generators(
                     owner.id, receiver.flow
                 ))
             })?;
+            if receiver.cnp_size_bytes != 64 {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} DCQCN receiver requires a 64-byte CNP",
+                    receiver.flow
+                )));
+            }
             if receiver_flow.target != owner.id
-                || receiver.cnp_size_bytes == 0
                 || dcqcn_receiver_owners
                     .insert(receiver.flow, owner.id)
                     .is_some()
@@ -2716,6 +2721,16 @@ fn validate_generators(
                         let timer = tcp
                             .active_timer
                             .expect("blocked timer validation established an active timer");
+                        // A QP owns its permanent token. Its validator requires
+                        // any timeout using that token to be its one armed RTO.
+                        if let Some(token) = packet(image, timer.attempt)
+                            .filter(|packet| packet.kind == PacketKind::RocePacingTimer)
+                        {
+                            return Err(ValidationError::new(format!(
+                                "TCP and RoCE flows {:?} and {:?} share an active timeout at node {:?}, payload {:?}, deadline {}",
+                                flow.id, token.flow, owner.id, timer.attempt, timer.deadline_ns
+                            )));
+                        }
                         if let Some(first_flow) = claimed_tcp_timers
                             .insert((owner.id, timer.attempt, timer.deadline_ns), flow.id)
                         {
@@ -2747,6 +2762,7 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
+                validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -2767,6 +2783,12 @@ fn validate_generators(
                             flow.id, packet.id, packet.kind
                         )));
                     };
+                    if packet.flow != flow.id {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} scheduled TCP packet {:?} belongs to flow {:?}",
+                            flow.id, packet.id, packet.flow
+                        )));
+                    }
                     if header.sequence != tcp.next_sequence
                         || header.sent_time_ns != generator.next_emission.departure_time_ns
                         || header.retransmission
@@ -2991,7 +3013,6 @@ fn validate_generators(
                     || rate.total_bytes == 0
                     || rate.rate_denominator != 1
                     || rate.rate_numerator_bits_per_second != dcqcn.controller.current_rate_bps
-                    || dcqcn.cnp_size_bytes == 0
                 {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN rate, packet, CNP, or controller state is inconsistent",
@@ -3137,7 +3158,7 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = first_receiver(
+                first_receiver(
                     &mut dcqcn_receivers,
                     target.state_slot,
                     &image.host_states[target.state_slot as usize].dcqcn_receivers,
@@ -3150,9 +3171,9 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
-                if receiver.cnp_size_bytes != dcqcn.cnp_size_bytes {
+                if dcqcn.cnp_size_bytes != 64 {
                     return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN receiver and sender CNP sizes disagree",
+                        "flow {:?} DCQCN sender requires a 64-byte CNP",
                         flow.id
                     )));
                 }
@@ -3680,10 +3701,60 @@ fn validate_preloaded_arrival_capacity(image: &SimulationImage) -> Result<(), Va
     Ok(())
 }
 
-fn validate_tcp_segment_ledger(
+// Check even duplicates that ledger seeding will trim or discard as acknowledged.
+fn validate_tcp_sequences(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    tcp: &crate::TcpGenerator,
+    receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
+    let mut previous_end = receiver.next_expected_sequence;
+    if previous_end > tcp.total_bytes {
+        return Err(ValidationError::new(format!(
+            "flow {:?} TCP receive frontier exceeds total bytes",
+            generator.flow
+        )));
+    }
+    for range in &receiver.out_of_order {
+        if range.start <= previous_end || range.start >= range.end || range.end > tcp.total_bytes {
+            return Err(ValidationError::new(format!(
+                "flow {:?} has a noncanonical TCP receive range {}..{} after byte {}",
+                generator.flow, range.start, range.end, previous_end
+            )));
+        }
+        previous_end = range.end;
+    }
+    for packet in flow_index.packets_for_flow(image, generator.flow) {
+        let PacketKind::TcpData(header) = packet.kind else {
+            continue;
+        };
+        if header
+            .sequence
+            .checked_add(packet.size_bytes)
+            .is_none_or(|end| end > tcp.total_bytes)
+        {
+            return Err(ValidationError::new(format!(
+                "flow {:?} TCP data exceeds its byte sequence space at payload {:?}",
+                generator.flow, packet.id
+            )));
+        }
+        if header.sequence < tcp.next_sequence
+            || generator.next_emission.status == GeneratorStatus::Scheduled
+                && packet.id == generator.next_emission.payload
+                && header.sequence == tcp.next_sequence
+        {
+            continue;
+        }
+        return Err(ValidationError::new(format!(
+            "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
+            generator.flow, header.sequence, tcp.next_sequence
+        )));
+    }
+    Ok(())
+}
+
+fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), ValidationError> {
     let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
         ValidationError::new(format!(
             "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
@@ -3697,22 +3768,6 @@ fn validate_tcp_segment_ledger(
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
-        for packet in flow_index.packets_for_flow(image, generator.flow) {
-            let PacketKind::TcpData(header) = packet.kind else {
-                continue;
-            };
-            if header.sequence < tcp.next_sequence
-                || generator.next_emission.status == GeneratorStatus::Scheduled
-                    && packet.id == generator.next_emission.payload
-                    && header.sequence == tcp.next_sequence
-            {
-                continue;
-            }
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
-                generator.flow, header.sequence, tcp.next_sequence
-            )));
-        }
         let mut expected_sequence = tcp.highest_ack;
         if let Some(segments) = ledger.get(&generator.flow) {
             for (&sequence, packet) in segments.range(tcp.highest_ack..tcp.next_sequence) {
@@ -5013,8 +5068,9 @@ fn validate_packets_and_derive_delays(
                     )
                 }
                 FlowGeneratorKind::Roce(roce) => {
-                    let feedback_can_be_emitted =
-                        generator_can_emit || roce.snd_una < generator.bytes_emitted;
+                    let feedback_can_be_emitted = generator_can_emit
+                        || roce.snd_una < generator.bytes_emitted
+                        || resident_roce_data(image, flow_index, flow.id);
                     // A queue pair's feedback is its ACKs and NACKs (P16: no CNP).
                     let feedback_sizes = roce_receiver(image, flow)
                         .map_or([0], |receiver| [receiver.ack_size_bytes]);
@@ -5711,7 +5767,10 @@ fn drr_generator_frames(
         ),
         FlowGeneratorKind::Roce(roce) => (
             roce_future_data_max_bytes(roce),
-            if active || roce.snd_una < generator.bytes_emitted {
+            if active
+                || roce.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id)
+            {
                 roce_feedback_max_bytes(image, flow)
             } else {
                 0
@@ -6932,6 +6991,14 @@ fn roce_receiver<'a>(
         .binary_search_by_key(&flow.id, |receiver| receiver.flow)
         .ok()
         .map(|index| &receivers[index])
+}
+
+// A completed sender can still have retransmissions on the wire. Their
+// ACKs need the same reverse channels, DRR allowance and PFC headroom.
+fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
+    index
+        .packets_for_flow(image, flow)
+        .any(|packet| matches!(packet.kind, PacketKind::RoceData(_)))
 }
 
 /// The largest feedback packet of a RoCE flow: an ACK or NACK (P16: no CNP).
