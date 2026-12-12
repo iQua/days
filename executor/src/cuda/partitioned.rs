@@ -21,8 +21,8 @@
 //!
 //! The device partitions of a run share one capacity-retry state ([`DeviceRetry`]), the one a
 //! single device's attempts share: its floors are keyed by global ids, so a fault raises the same
-//! floor for every partition, and a run whose single device would retry a fault restarts every
-//! partition with the same floor (ruling R4(a)).
+//! floor for every partition. A retry restarts every partition from the window start. The
+//! fault sequence can differ from a single device's because the rings drain separately.
 
 use cudarc::driver::CudaEvent;
 
@@ -68,8 +68,6 @@ const IMPORT_ROW_WORDS: usize = 3;
 // flagged capacity and demand. The channel id in its first word stays intact.
 const PP_IMPORT_OVERFLOW: u64 = 1 << 63;
 const SEGMENT_HEADER_WORDS: usize = 2;
-/// A shadow ring's word in the host's per-channel import-slot table.
-const PP_SHADOW_CHANNEL: u64 = u64::MAX - 1;
 
 /// The partitioned module's fatbin: every shared kernel, the mechanisms round kernel and the
 /// partition kernels.
@@ -269,9 +267,8 @@ pub(crate) enum DeviceEnd {
 
 /// Where a partition's plane keeps what the host stages and reads each round.
 pub(super) struct PlaneLayout {
-    /// Per channel: its import slot (an inbound cross channel), `PP_SHADOW_CHANNEL` (an outbound
-    /// cross channel), or `NONE`.
-    channel_slots: Vec<u64>,
+    /// Planned records by global stream, or NONE for a channel this partition cannot import.
+    import_capacities: Vec<u64>,
     slot_count: usize,
     import_table_offset: usize,
     // Indexed by target LP. Only cursors of LPs present in the current frames are used or reset.
@@ -311,27 +308,56 @@ fn order_import_rows(rows: &mut [[u64; IMPORT_ROW_WORDS]]) {
 impl PlaneLayout {
     /// Pack one contiguous upload. Count segments per touched LP, prefix-sum their ranges, then
     /// scatter each descriptor to its LP's range. Payloads stay in frame order. All frames for
-    /// the same LP share one group even when several peer partitions sent them.
+    /// the same LP share one group even when several peer partitions sent them. A valid
+    /// oversize segment aborts this attempt before we pack or upload any records.
     fn stage_import(
         &mut self,
         frames: &[Frame],
         image: &SimulationImage,
-    ) -> Result<(), ExecutionError> {
+        map: &PartitionMap,
+    ) -> Result<Option<AttemptFailure>, ExecutionError> {
         self.import_nodes.clear();
         let mut segments = 0;
         let mut payload_words = 0;
+        let mut primary = None;
+        let mut channel_faults = crate::device_capacity::ChannelFaults::default();
+        let mut previous_source = None;
         for frame in frames {
+            let header = frame.header();
+            if previous_source.is_some_and(|source| source >= header.source) {
+                return Err(ExecutionError::InvalidFrame(
+                    "frames do not ascend by source",
+                ));
+            }
+            previous_source = Some(header.source);
             for (channel, payload) in frame.segments() {
-                if self
-                    .channel_slots
+                let capacity = self
+                    .import_capacities
                     .get(channel)
-                    .is_none_or(|&slot| slot >= PP_SHADOW_CHANNEL)
+                    .copied()
+                    .filter(|&capacity| capacity != NONE)
+                    .ok_or(ExecutionError::InvalidFrame(
+                        "a frame names a channel this partition does not consume",
+                    ))? as usize;
+                let descriptor = &image.channels[channel];
+                let node = descriptor.target.0 as usize;
+                if map.owner(descriptor.source.0 as usize) != header.source
+                    || map.owner(node) != header.target
                 {
                     return Err(ExecutionError::InvalidFrame(
-                        "a frame names a channel this partition does not consume",
+                        "a frame names the wrong channel owners",
                     ));
                 }
-                let node = image.channels[channel].target.0 as usize;
+                // A CPU producer has no shadow-ring limit. Match days_partition_import's
+                // least-stream selection and retain the other demands for the same retry.
+                // The kernel still checks live occupancy when the batch itself fits.
+                let demand = payload.len() / CHANNEL_RECORD_WORDS;
+                if demand > capacity {
+                    channel_faults.observe(channel, capacity, demand, 0);
+                    if primary.is_none_or(|(stream, _, _)| channel < stream) {
+                        primary = Some((channel, capacity, demand));
+                    }
+                }
                 if self.import_cursors[node] == 0 {
                     self.import_nodes.push(node);
                 }
@@ -340,10 +366,26 @@ impl PlaneLayout {
                 payload_words += payload.len();
             }
         }
-        if segments > self.slot_count || payload_words > self.import_records_capacity {
+        if segments > self.slot_count
+            || (primary.is_none() && payload_words > self.import_records_capacity)
+        {
             return Err(ExecutionError::InvalidFrame(
                 "a round's frames exceed the import region",
             ));
+        }
+        if let Some((stream, capacity, demand)) = primary {
+            return Ok(Some(AttemptFailure {
+                error: CudaError::CapacityExceeded {
+                    arena: CudaArena::ChannelInbox,
+                    node: None,
+                    flow: None,
+                    stream: Some(stream),
+                    capacity,
+                    demand,
+                },
+                ledger_high_water: None,
+                channel_faults,
+            }));
         }
 
         let group_count = self.import_nodes.len();
@@ -398,7 +440,7 @@ impl PlaneLayout {
         for &node in &self.import_nodes {
             self.import_cursors[node] = 0;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -412,18 +454,17 @@ fn partition_plane(
 ) -> Result<(Vec<u64>, PlaneLayout), CudaError> {
     let owner = |node: NodeId| map.owner(node.0 as usize);
     let capacity = |channel: usize| plan.stream_state[channel * ARENA_META_WORDS + 1] as usize;
-    let mut channel_slots = vec![NONE; image.channels.len()];
+    let mut import_capacities = vec![NONE; image.channels.len()];
     let mut inbound = Vec::new();
     let mut import_lps = BTreeSet::new();
     let mut outbound = vec![Vec::new(); map.partitions()];
     for (channel, descriptor) in image.channels.iter().enumerate() {
         let (source, target) = (owner(descriptor.source), owner(descriptor.target));
         if target == me && source != me {
-            channel_slots[channel] = inbound.len() as u64;
+            import_capacities[channel] = capacity(channel) as u64;
             inbound.push(channel);
             import_lps.insert(descriptor.target.0);
         } else if source == me && target != me {
-            channel_slots[channel] = PP_SHADOW_CHANNEL;
             outbound[target].push(channel);
         }
     }
@@ -444,7 +485,7 @@ fn partition_plane(
     next += 2 + 2 * import_lps.len() + inbound.len() * IMPORT_ROW_WORDS;
     let import_records_capacity = inbound.iter().try_fold(0_usize, |total, channel| {
         total
-            .checked_add(words(capacity(*channel))?)
+            .checked_add(words(import_capacities[*channel] as usize)?)
             .ok_or_else(|| CudaError::Validation("partition plane size overflows usize".into()))
     })?;
     next += import_records_capacity;
@@ -508,7 +549,7 @@ fn partition_plane(
     Ok((
         plane,
         PlaneLayout {
-            channel_slots,
+            import_capacities,
             slot_count: inbound.len(),
             import_table_offset,
             import_cursors: vec![0; image.nodes.len()],
@@ -953,6 +994,16 @@ struct Reported {
     frames: Vec<Option<Frame>>,
 }
 
+impl Reported {
+    fn capacity(fault: CapacityFault) -> Self {
+        Self {
+            status: RoundStatus::Capacity(vec![fault]),
+            minimum_ns: None,
+            frames: Vec::new(),
+        }
+    }
+}
+
 impl DeviceRunner<'_, '_> {
     fn own(&self, error: impl Into<PartitionError>, rank: u64) -> Failure {
         Failure::Own {
@@ -1123,14 +1174,26 @@ impl DeviceRunner<'_, '_> {
                     (u128::from(frontier_ns) + u128::from(delay)).min(1_u128 << 64)
                 });
             let horizon = self.task.run_end.min(lookahead_end);
+            // A rejected import skips its graph but still owes every peer a report.
+            let mut rejected = Vec::new();
             for (index, partition) in partitions.iter_mut().enumerate() {
                 let mut clock = timing.get_mut(index);
-                self.arm(partition, frontier_ns, horizon, clock.as_deref_mut())?;
-                self.launch_round(partition, clock, "partition round launch")?;
+                if let Some(fault) =
+                    self.arm(partition, frontier_ns, horizon, clock.as_deref_mut())?
+                {
+                    rejected.push((index, fault));
+                } else {
+                    self.launch_round(partition, clock, "partition round launch")?;
+                }
             }
+            let mut rejected = rejected.into_iter().peekable();
             let mut reports = Vec::with_capacity(partitions.len());
             let mut failures = Vec::new();
             for (index, partition) in partitions.iter_mut().enumerate() {
+                if let Some((_, fault)) = rejected.next_if(|(i, _)| *i == index) {
+                    reports.push(Reported::capacity(fault));
+                    continue;
+                }
                 match self.complete(
                     partition,
                     round,
@@ -1166,7 +1229,10 @@ impl DeviceRunner<'_, '_> {
             let frontier_ns = partition.control[CONTROL_FRONTIER];
             let horizon = u128::from(partition.control[CONTROL_HORIZON_LO])
                 | (u128::from(partition.control[CONTROL_HORIZON_HI]) << 64);
-            self.arm(partition, frontier_ns, horizon, None)?;
+            if let Some(fault) = self.arm(partition, frontier_ns, horizon, None)? {
+                faults.push(fault);
+                continue;
+            }
             let single = LaunchConfig {
                 grid_dim: (1, 1, 1),
                 block_dim: (LANES as u32, 1, 1),
@@ -1203,18 +1269,25 @@ impl DeviceRunner<'_, '_> {
         frontier_ns: u64,
         horizon: u128,
         mut timing: Option<&mut DeviceClock>,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<CapacityFault>, Failure> {
+        let frame_started = timing.as_ref().map(|_| Instant::now());
+        let layout = &mut partition.layout;
+        if let Some(failure) = layout
+            .stage_import(&partition.inbound, self.task.image, self.task.map)
+            .map_err(|error| self.own(error, u64::MAX))?
+        {
+            return Ok(Some(CapacityFault::Device(Box::new(DeviceFault {
+                rank: u64::MAX,
+                partition: partition.partition,
+                failure,
+            }))));
+        }
         let control = &mut partition.control;
         control[CONTROL_FRONTIER] = frontier_ns;
         control[CONTROL_HORIZON_LO] = horizon as u64;
         control[CONTROL_HORIZON_HI] = (horizon >> 64) as u64;
         control[C_PART_ARMED] = 1;
         partition.visits.reset(control, &partition.inbound);
-        let frame_started = timing.as_ref().map(|_| Instant::now());
-        let layout = &mut partition.layout;
-        layout
-            .stage_import(&partition.inbound, self.task.image)
-            .map_err(|error| self.own(error, u64::MAX))?;
         partition.inbound.clear();
         if let (Some(timing), Some(started)) = (timing.as_deref_mut(), frame_started) {
             timing.clock.exchange_host_ns += duration_ns(started.elapsed());
@@ -1241,7 +1314,7 @@ impl DeviceRunner<'_, '_> {
                 u64::MAX,
             )
         })?;
-        Ok(())
+        Ok(None)
     }
 
     fn read_control(&self, partition: &DevicePartition) -> Result<Vec<u64>, Failure> {
@@ -1311,11 +1384,7 @@ impl DeviceRunner<'_, '_> {
         let control = &partition.control;
         if control[CONTROL_ERROR] != 0 {
             let rank = self.least_errored_lp(partition)?;
-            return Ok(Reported {
-                status: RoundStatus::Capacity(vec![self.capacity_fault(partition, rank)?]),
-                minimum_ns: None,
-                frames: Vec::new(),
-            });
+            return Ok(Reported::capacity(self.capacity_fault(partition, rank)?));
         }
         // The launch whose round brings the count to the plan's round capacity skips the sweep
         // after the merge and `days_partition_end` (their guards stop at the capacity), so its
@@ -1529,66 +1598,11 @@ fn read_back_slice(
 }
 
 #[cfg(test)]
+mod exchange_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn single_device_recording_has_identity_flow_rows_and_no_peers() {
-        let image = crate::stage_sizing::tests::local_request_reply_image();
-        let map = PartitionMap::single(image.nodes.len());
-        let mut plan = CudaPlan::new_partitioned(
-            &image,
-            None,
-            CudaConfig::default(),
-            ObservationMode::Summary,
-            &mut Default::default(),
-            &mut Default::default(),
-            PlanOwnership::new(&map, 0),
-        )
-        .unwrap();
-        let common = plan.params.clone();
-        let (_, layout, _) = prepare_exchange(&image, &map, 0, &mut plan).unwrap();
-        assert_eq!(plan.params[..common.len()], common);
-        assert_eq!(layout.slot_count, 0);
-        assert!(layout.exports.is_empty());
-        let rows = FlowRows::from_params(&plan.params);
-        assert!(rows.is_partitioned());
-        for flow in 0..image.flows.len() {
-            assert_eq!(rows.source(flow), Some(flow));
-            assert_eq!(rows.target(flow), Some(flow));
-        }
-    }
-
-    #[cfg(not(feature = "cuda-planner-test"))]
-    #[test]
-    fn requested_device_rounds_match_the_single_cpu_and_direct_device_runs() {
-        use crate::partition::{
-            PartitionKind, PartitionPolicy, PartitionedConfig, run_partitioned,
-        };
-
-        let image = crate::stage_sizing::tests::local_request_reply_image();
-        for cut in [Some(0), Some(5), None] {
-            let mut config =
-                PartitionedConfig::cpu(1, PartitionPolicy::Lpt, crate::CpuConfig::default());
-            let run = |config: &PartitionedConfig| {
-                run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
-            };
-            config.round_records = true;
-            let cpu = run(&config);
-            config.kinds[0] = PartitionKind::Cuda {
-                config: CudaConfig::default(),
-            };
-            config.timing = true;
-            let recorded = run(&config);
-            config.round_records = false;
-            let direct = run(&config);
-            assert_eq!(recorded.rounds, cpu.rounds);
-            assert_eq!(recorded.result, cpu.result);
-            assert_eq!(recorded.result, direct.result);
-            assert_eq!(recorded.totals, direct.totals);
-            assert!(direct.rounds.is_empty());
-        }
-    }
 
     #[test]
     fn the_next_device_is_released_only_after_guard_acquisition() {

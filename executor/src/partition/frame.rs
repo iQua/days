@@ -369,8 +369,10 @@ mod tests {
                 assert_eq!(round.exclusive_horizon_ns, expected.exclusive_horizon_ns);
                 assert_eq!(round.events, expected.events_processed);
                 assert_eq!(round.frames.len(), 2);
-                #[cfg(feature = "planner-test-hooks")]
-                assert_eq!(round.post_import_minimum_ns, Some(expected.frontier_ns));
+                // CPU pools expose this audit only under planner test hooks.
+                if let Some(minimum) = round.post_import_minimum_ns {
+                    assert_eq!(minimum, expected.frontier_ns);
+                }
             }
             assert_eq!(direct.rounds[2].frames[1].records, 1);
             let pending = &scalar.result.pending_events;
