@@ -6397,6 +6397,21 @@ fn validate_payload_egress(
     Ok(())
 }
 
+// A flow without a generator loses its last descriptor at delivery or
+// drop. Its forward channels remain in the checkpoint. Index the static
+// endpoints only on a miss in the packet/generator delay table.
+fn forward_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
+    let mut routes = BTreeSet::new();
+    for flow in &image.flows {
+        for (index, &link) in flow.route.iter().enumerate() {
+            let target = route_target(image, &flow.route, index, flow.target)
+                .expect("validated route has a direct target");
+            routes.insert((link, target));
+        }
+    }
+    routes
+}
+
 fn validate_channels(
     image: &SimulationImage,
     backend: Backend,
@@ -6404,6 +6419,7 @@ fn validate_channels(
     pfc_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
     let mut channels_by_route = BTreeMap::<(LinkId, NodeId), usize>::new();
+    let mut forward_routes = None;
     for (index, channel) in image.channels.iter().enumerate() {
         let link = link(image, channel.link).ok_or_else(|| {
             ValidationError::new(format!(
@@ -6444,11 +6460,13 @@ fn validate_channels(
                 channel.link, channel.target,
             )));
         }
-        let Some(derived) = derived_delays
-            .possible
-            .get(&(channel.link, channel.target))
-            .copied()
-        else {
+        let route = (channel.link, channel.target);
+        let derived = derived_delays.possible.get(&route).copied();
+        if derived.is_none()
+            && !forward_routes
+                .get_or_insert_with(|| forward_channel_routes(image))
+                .contains(&route)
+        {
             return Err(ValidationError::new(format!(
                 "channel {index} references link {:?} to node {:?}, which has no possible route-selected packet emission",
                 channel.link, channel.target,
@@ -6459,7 +6477,9 @@ fn validate_channels(
                 "parallel backend {backend} channel {index} has zero min_delay_ns"
             )));
         }
-        if channel.min_delay_ns > derived {
+        // Only routes with a resident packet or a generator have a
+        // serialization bound. Never relax that bound on a shared route.
+        if let Some(derived) = derived.filter(|&bound| channel.min_delay_ns > bound) {
             return Err(ValidationError::new(format!(
                 "channel {index} declares min_delay_ns {}, exceeding derived bound {derived} for link {:?}",
                 channel.min_delay_ns, channel.link

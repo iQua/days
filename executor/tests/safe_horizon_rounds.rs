@@ -3755,3 +3755,17 @@ fn generic_completion_without_an_arrival_retains_its_descriptor() {
     assert_eq!(drained.resident_packets, orphan.initial_packets);
     assert!(drained.pending_events.is_empty());
 }
+
+#[test]
+fn exhausted_packet_only_routes_keep_their_channels() {
+    // With one slot the switch drops one source's last packet at 11 ns.
+    // The other route disappears on delivery. Neither has a generator.
+    let after_drop = admission::checkpoint(canonical_exchange_image(), 12);
+    assert_eq!(after_drop.initial_packets.len(), 1);
+    let drained = admission::resume(&after_drop, None);
+    assert!(drained.resident_packets.is_empty());
+
+    let mut wrong_target = admission::checkpoint(after_drop, 100);
+    wrong_target.channels[0].target = NodeId(3);
+    admission::reject(&wrong_target, "no possible route-selected packet emission");
+}
