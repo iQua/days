@@ -143,7 +143,7 @@ The executable witness data is already constructed in T11; its Lean proof is def
 def F4DecisionPointScope
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  (CompleteActualServiceStartDiscipline transition →
+  (CompleteActualServiceStartDiscipline image transition →
       F2RoundSerializability image transition ∧
       F3RunComposition image transition) ∧
     ReachableEagerSelectionCountermodel ∧

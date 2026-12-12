@@ -79,4 +79,104 @@ theorem dropMark_enqueue_conflicts_with_serviceStart :
 theorem pfc_pauseArrival_conflicts_with_serviceStart :
     fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady := rfl
 
+namespace DeliveryProbe
+
+/-!
+Direct child-contract checks using the times and origin sequences from
+`pfc_compiled_executor_accept.csv:24,31,70–71` and
+`collective_collops_rail_a2a_ungated_executor_accept.csv:2,26`. LPs are renumbered for this
+five-node fixture. LPs 3 and 4 are sibling ports. Both monitor link 1, and LP 4 owns its
+reverse link. Only the state and result projections read by these contracts are exercised.
+-/
+
+private def sender : NodeDescriptor := ⟨0, .host, 0⟩
+private def controller : NodeDescriptor := ⟨3, .switch, 1⟩
+private def reverseLink : LinkDescriptor := ⟨2, 4, 2, 8_000_000_000, 0⟩
+private def control : RemoteChannel := ⟨3, 2, 2, .remoteArrival, 64, .pfc 1⟩
+private def lane : RemoteChannel := ⟨0, 1, 0, .remoteArrival, 133, .stageNotify⟩
+private def service : RemoteChannel := ⟨3, 1, 3, .remoteArrival, 1000, .service⟩
+
+private def packet (id : PayloadId) : PacketDescriptor :=
+  match id with
+  | 0 => ⟨id, 0, 8000, false, .stageNotify⟩
+  | 48 => pfcPacketDescriptor id 1 64 ⟨1, 3, true⟩
+  | 123 => pfcPacketDescriptor id 1 64 ⟨1, 3, false⟩
+  | _ => ⟨id, 1, 1000, false, .data⟩
+
+private def image : SimulationImage (fun _ => Unit) :=
+  { stopTimeNs := 14000
+    nodes := [sender, ⟨1, .host, 1⟩, ⟨2, .switch, 0⟩, controller, ⟨4, .switch, 2⟩]
+    stateArena := fun _ => []
+    links := [⟨0, 0, 1, 800_000_000_000, 0⟩, ⟨1, 2, 4, 8_000_000_000, 0⟩,
+      reverseLink, ⟨3, 3, 1, 8_000_000_000, 0⟩]
+    channels := [service, control, { control with source := 4 }, lane,
+      ⟨4, 2, 2, .remoteArrival, 1, .service⟩]
+    initialEvents := []
+    packetDescriptor := packet
+    initialPacketStore := fun _ => []
+    initialNextOriginSeq := fun _ => 0
+    payloadBytes := fun id => (packet id).sizeBytes
+    physicalSwitch := fun id => if id = 4 then 3 else id
+    pfcIngress := fun node id => if node = 3 ∧ id = 5 then some (1, 3) else none
+    notifyFlows := [⟨0, 0, 1, 8000⟩] }
+
+/-- Two controllers and ordinary service can share a reverse link and target. -/
+theorem sibling_reverse_control :
+    control.source ≠ reverseLink.source ∧ UniqueChannelRoutes image ∧
+      ChannelsReferenceDirectedLinks image := by
+  unfold UniqueChannelRoutes ChannelsReferenceDirectedLinks
+  decide
+
+private def result (kind : NodeKind) (children : List Event)
+    (queue : List PayloadId := []) (decisions : List ServiceDecision := []) :
+    TransitionResult (fun _ => Unit) kind :=
+  { nextState := { privateState := (), serviceQueue := queue,
+                   committedService := decisions.map ServiceDecision.packet }
+    children, decisions
+    packetReferenceIncrements := [], packetReferenceConsumptions := []
+    summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := [] }
+
+private def admission : Event := ⟨⟨5000, 0, 2, 11⟩, 3, .remoteArrival, 5⟩
+private def pause : Event := ⟨⟨5064, 0, 3, 9⟩, 2, .remoteArrival, 48⟩
+private def timer : Event := ⟨⟨2001, 1, 0, 4⟩, 0, .pacingTimer, 0⟩
+private def notify : Event := ⟨⟨2134, 0, 0, 18⟩, 1, .remoteArrival, 0⟩
+private def ready : Event := ⟨⟨12064, 2, 3, 23⟩, 3, .txReady, 10⟩
+private def resume : Event := ⟨⟨12128, 0, 3, 24⟩, 2, .remoteArrival, 123⟩
+private def completion : Event := ⟨⟨13064, 1, 3, 25⟩, 3, .txComplete, 5⟩
+private def arrival : Event := ⟨⟨13064, 0, 3, 26⟩, 1, .remoteArrival, 5⟩
+
+/-- A switch admission can emit PAUSE without a service decision. -/
+theorem pause_without_service :
+    let r := result .switch [pause] [5]
+    ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image controller admission r ∧
+      RemoteChildrenCertified image controller admission r := by decide
+
+/-- The StageNotify lane adds 133 ns, even though serializing 8000 bytes would take only 80 ns. -/
+theorem notify_without_service :
+    let r := result .host [notify]
+    ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image sender timer r ∧
+      RemoteChildrenCertified image sender timer r := by decide
+
+/-- RESUME precedes the selected packet's service pair (`scalar.rs:5866–5891`).
+The ready token names packet 10 while packet 5 is the selected packet. -/
+theorem resume_with_service :
+    let r := result .switch [resume, completion, arrival] [] [⟨3, ready.key, 5, true⟩]
+    ServiceDecisionChildrenMatch image r ∧ OutOfBandChildrenValid image controller ready r ∧
+      RemoteChildrenCertified image controller ready r := by decide
+
+/-- Wrong physical ports, ordinary duplicates, drops and wrong-lane emissions remain invalid. -/
+theorem invalid_controls_rejected :
+    ¬ ChannelLinkValid { image with physicalSwitch := id } control reverseLink ∧
+    ¬ ChannelLinkValid image { control with target := 1 } reverseLink ∧
+    ¬ UniqueChannelRoutes { image with channels := [service, service] } ∧
+    ¬ OutOfBandChildrenValid image controller admission (result .switch [pause]) ∧
+    ¬ ServiceDecisionChildrenMatch image (result .switch [arrival]) ∧
+    ¬ OutOfBandChildrenValid image sender timer (result .host [{ notify with target := 2 }]) ∧
+    ¬ RemoteChildrenCertified image sender timer
+      (result .host [{ notify with key := { notify.key with timeNs := 2135 } }]) := by
+  unfold UniqueChannelRoutes
+  decide
+
+end DeliveryProbe
+
 end DaysExecutor

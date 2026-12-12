@@ -234,10 +234,15 @@ def TransitionChildrenHaveUniqueKeys
     transition node event state result →
     UniqueEventKeys result.children
 
-/--
-Every possible cross-LP emission uses a declared channel, mirroring the validator coverage check at
-`executor/src/validate.rs:1072-1079`.
--/
+/-- Match the emitting LP, destination, event kind and descriptor-derived lane.
+See `executor/src/validate.rs:6530–6576` and `executor/src/scalar.rs:5987–6063`. -/
+def ChannelCarries (image : SimulationImage State) (source : NodeId)
+    (child : Event) (channel : RemoteChannel) : Prop :=
+  channel.source = source ∧ channel.target = child.target ∧
+    channel.eventKind = child.kind ∧
+    channel.lane = (image.packetDescriptor child.payload).kind.deliveryLane
+
+/-- Every cross-LP child has a declared channel of the right type. -/
 def RemoteEmissionCoverage
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
@@ -245,32 +250,154 @@ def RemoteEmissionCoverage
     transition node event state result →
     ∀ child ∈ result.children,
       child.target ≠ node.id →
-      ∃ channel ∈ image.channels,
-        channel.source = node.id ∧
-        channel.target = child.target ∧
-        channel.eventKind = child.kind
+      ∃ channel ∈ image.channels, ChannelCarries image node.id child channel
 
 /--
-Declared channel lower bounds are no larger than both the supported directed-link delay and the
-actual remote child advance, mirroring `executor/src/validate.rs:1053-1068` and link timing at
-`executor/src/scalar.rs:893-920,1139-1165`.
+Routed traffic uses the certified payload-size lower bound on its egress link
+(`executor/src/validate.rs:6273–6298`, `executor/src/scalar.rs:2785–2824,5851–5891`).
+PFC uses exactly the validated reverse delay for 64 bytes (scalar.rs:6812–6855).
+StageNotify uses the host-pair latency, without serializing the chunk (scalar.rs:2544–2562,
+validate.rs:4357–4365). The latter two lanes bypass ordinary service.
 -/
-def CertifiedBoundSoundness
-    (image : SimulationImage State)
+def ChannelAdvance (image : SimulationImage State) (parent child : Event)
+    (channel : RemoteChannel) : Prop :=
+  match channel.lane with
+  | .service =>
+      ∃ link ∈ image.links, channel.link = link.id ∧ link.source = channel.source ∧
+        channel.minDelayNs ≤ linkDelayNs link (image.payloadBytes child.payload) ∧
+        parent.key.timeNs + channel.minDelayNs ≤ child.key.timeNs
+  | .pfc _ | .stageNotify =>
+      child.key.timeNs = parent.key.timeNs + channel.minDelayNs
+
+instance (image : SimulationImage State) (parent child : Event) (channel : RemoteChannel) :
+    Decidable (ChannelAdvance image parent child channel) := by
+  unfold ChannelAdvance
+  split <;> infer_instance
+
+/-- Each of the three timing rules supplies the inequality used by F1. -/
+theorem ChannelAdvance.lowerBound
+    {image : SimulationImage State} {parent child : Event} {channel : RemoteChannel}
+    (h : ChannelAdvance image parent child channel) :
+    parent.key.timeNs + channel.minDelayNs ≤ child.key.timeNs := by
+  unfold ChannelAdvance at h
+  split at h
+  · obtain ⟨_, _, _, _, _, hbound⟩ := h
+    exact hbound
+  all_goals exact Nat.le_of_eq h.symm
+
+/--
+One actual channel witnesses both coverage and timing. Channels with the same endpoint LPs
+may describe different physical links and different lower bounds.
+-/
+def RemoteChildrenCertified (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (result : TransitionResult State node.kind) : Prop :=
+  ∀ child ∈ result.children, child.target ≠ node.id →
+    ∃ channel ∈ image.channels, ChannelCarries image node.id child channel ∧
+      ChannelAdvance image event child channel
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (result : TransitionResult State node.kind) :
+    Decidable (RemoteChildrenCertified image node event result) := by
+  unfold RemoteChildrenCertified ChannelCarries
+  infer_instance
+
+def CertifiedBoundSoundness (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ∀ node event state result,
-    transition node event state result →
-    ∀ child ∈ result.children,
-      child.target ≠ node.id →
-      ∀ channel ∈ image.channels,
-        channel.source = node.id →
-        channel.target = child.target →
-        channel.eventKind = child.kind →
-        ∃ link ∈ image.links,
-          channel.link = link.id ∧
-          link.source = node.id ∧
-          channel.minDelayNs ≤ linkDelayNs link (image.payloadBytes child.payload) ∧
-          event.key.timeNs + channel.minDelayNs ≤ child.key.timeNs
+    transition node event state result → RemoteChildrenCertified image node event result
+
+theorem CertifiedBoundSoundness.coverage
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    (h : CertifiedBoundSoundness image transition) :
+    RemoteEmissionCoverage image transition := by
+  intro node event state result step child hchild hremote
+  obtain ⟨channel, hmem, hmatch, _⟩ := h node event state result step child hchild hremote
+  exact ⟨channel, hmem, hmatch⟩
+
+/--
+PAUSE names the admitted packet's ingress and class. RESUME names those of the selected
+packet, which may differ from the ready token (`executor/src/scalar.rs:2973–2986,3096–3125,
+5707–5751,6750–6774`).
+-/
+def PfcTrigger (image : SimulationImage State) (controller : NodeId)
+    (header : PfcHeader) (flow : FlowId) (trigger : PayloadId) : Prop :=
+  (image.packetDescriptor trigger).kind.deliveryLane = .service ∧
+    (image.packetDescriptor trigger).flow = flow ∧
+    image.pfcIngress controller trigger = some (header.controlledLink, header.priority)
+
+/--
+The switch's fresh, 64-byte control frame has the triggering flow and the controller's
+per-node payload identity (`executor/src/event.rs:33–48`, `executor/src/scalar.rs:6812–6855`).
+PAUSE accompanies admission (3075–3125,3203–3224). RESUME accompanies service (5866–5891).
+A StageNotify instead transfers the very token of the host's expiring lead timer to the
+flow's target (2489–2600,4194–4197), with the full positive chunk
+(`executor/src/validate.rs:4028–4046,4357–4383`). Neither consumes service for its own payload.
+-/
+def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (result : TransitionResult State node.kind) (child : Event) : Prop :=
+  let packet := image.packetDescriptor child.payload
+  child.kind = .remoteArrival ∧ child.target ≠ node.id ∧ packet.ecnMarked = false ∧
+    match packet.kind with
+    | .pfc header =>
+        node.kind = .switch ∧ header.priority < 8 ∧ packet.sizeBytes = 64 ∧
+        child.payload = child.key.originSeq * image.nodes.length + node.id ∧
+        if header.pause then
+          event.kind = .remoteArrival ∧ event.key.originNode = child.target ∧
+          event.payload ∈ result.nextState.serviceQueue ∧
+          (∀ record ∈ result.arrivals, record.arrival.disposition = .admitted) ∧
+          result.decisions = [] ∧ PfcTrigger image node.id header packet.flow event.payload
+        else
+          event.kind = .txReady ∧
+          ∃ decision ∈ result.decisions, result.decisions = [decision] ∧
+            decision.packet ∈ result.nextState.committedService ∧
+            PfcTrigger image node.id header packet.flow decision.packet
+    | .stageNotify =>
+        node.kind = .host ∧ event.kind = .pacingTimer ∧ result.decisions = [] ∧
+        child.payload = event.payload ∧ 0 < packet.sizeBytes ∧
+        ⟨packet.flow, node.id, child.target, packet.sizeBytes⟩ ∈ image.notifyFlows
+    | .data | .feedback => False
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (result : TransitionResult State node.kind) (child : Event) :
+    Decidable (OutOfBandChildValid image node event result child) := by
+  unfold OutOfBandChildValid PfcTrigger
+  dsimp only
+  split <;> infer_instance
+
+/--
+One handler generates at most one out-of-band arrival. An expiring notify token must be
+forwarded once (`executor/src/scalar.rs:2552–2565,3208–3210,5866–5868`).
+-/
+def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (result : TransitionResult State node.kind) : Prop :=
+  let controls := result.children.filter fun child =>
+    child.kind = .remoteArrival ∧
+      (image.packetDescriptor child.payload).kind.deliveryLane ≠ .service
+  controls.length ≤ 1 ∧
+    (event.kind = .pacingTimer →
+      (image.packetDescriptor event.payload).kind.deliveryLane = .stageNotify →
+      ∃ child ∈ controls, child.payload = event.payload) ∧
+    ∀ child ∈ controls, OutOfBandChildValid image node event result child
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (result : TransitionResult State node.kind) :
+    Decidable (OutOfBandChildrenValid image node event result) := by
+  unfold OutOfBandChildrenValid
+  infer_instance
+
+def OutOfBandEmissionsMatch (image : SimulationImage State)
+    (transition : TransitionRelation State) : Prop :=
+  ∀ node event state result, transition node event state result →
+    OutOfBandChildrenValid image node event result
+
+/-- Service-only fixtures have no out-of-band obligations. -/
+theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
+    (transition : TransitionRelation State)
+    (h : ∀ id, (image.packetDescriptor id).kind.deliveryLane = .service) :
+    OutOfBandEmissionsMatch image transition := by
+  intro node event state result _
+  have hnone : (result.children.filter fun _ => false) = [] := by simp
+  simp [OutOfBandChildrenValid, h, hnone]
 
 /--
 Every descriptor whose owned reference is acquired or released, or retained for full observations,
@@ -318,7 +445,7 @@ def TransitionAxioms
     ChildrenUseOwnerOrigin transition ∧
     ChildrenUseCanonicalPhase transition ∧
     TransitionChildrenHaveUniqueKeys transition ∧
-    RemoteEmissionCoverage image transition ∧
+    OutOfBandEmissionsMatch image transition ∧
     CertifiedBoundSoundness image transition ∧
     TransitionDescriptorEffectsCoherent image transition ∧
     TransitionObservationsUseEventKey transition
@@ -371,34 +498,49 @@ def ServiceDecisionTraceComplete
         ∃ decision ∈ result.decisions, decision.packet = packet
 
 /--
-The ordered completion-child and remote-arrival-child payload projections each equal the ordered
-decision payload projection. Thus every decision has exactly one child of each service kind, and
-every service-shaped child has a decision, matching the successful host and switch `TxReady`
-emission paths at `executor/src/scalar.rs:899-921,1145-1166`.
+All completions and exactly the service arrivals carry the decided payloads in order
+(`executor/src/scalar.rs:2801–2824,5866–5891`). A RESUME may precede the service pair.
+PFC and StageNotify obligations are checked separately by `OutOfBandEmissionsMatch`.
 -/
 def ServiceDecisionChildrenMatch
+    (image : SimulationImage State)
     (result : TransitionResult State kind) : Prop :=
   (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
       result.decisions.map ServiceDecision.packet ∧
-    (result.children.filter fun child => child.kind = .remoteArrival).map Event.payload =
+    (result.children.filter fun child =>
+        child.kind = .remoteArrival ∧
+          (image.packetDescriptor child.payload).kind.deliveryLane = .service).map Event.payload =
       result.decisions.map ServiceDecision.packet
 
 /-- Exact bidirectional decision/child coverage is executable for finite transition results. -/
 instance
+    (image : SimulationImage State)
     (result : TransitionResult State kind) :
-    Decidable (ServiceDecisionChildrenMatch result) := by
+    Decidable (ServiceDecisionChildrenMatch image result) := by
   unfold ServiceDecisionChildrenMatch
   infer_instance
+
+/-- For ordinary data and feedback this is exactly the original two equalities. -/
+theorem ServiceDecisionChildrenMatch.serviceOnly
+    (image : SimulationImage State) (result : TransitionResult State kind)
+    (h : ∀ id, (image.packetDescriptor id).kind.deliveryLane = .service) :
+    ServiceDecisionChildrenMatch image result ↔
+      (result.children.filter fun child => child.kind = .txComplete).map Event.payload =
+        result.decisions.map ServiceDecision.packet ∧
+      (result.children.filter fun child => child.kind = .remoteArrival).map Event.payload =
+        result.decisions.map ServiceDecision.packet := by
+  simp [ServiceDecisionChildrenMatch, h]
 
 /--
 Every transition has exact bidirectional and cardinality-preserving coverage between recorded
 service decisions and payload-consistent completion and arrival children.
 -/
 def ServiceDecisionEmissionsMatch
+    (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ∀ node event state result,
     transition node event state result →
-    ServiceDecisionChildrenMatch result
+    ServiceDecisionChildrenMatch image result
 
 /--
 Committed service has exact, duplicate-free deltas. A successful `TxComplete` must match its
@@ -488,13 +630,14 @@ def TxReadySelectionPrivateIrrelevant
           alternateResult ∧
         SameServiceSelectionResult result alternateResult
 
-/-- Complete service-start contract used by F2–F4. -/
+/-- Scheduler contract examined by F4, separate from the sufficient replay premises. -/
 def CompleteActualServiceStartDiscipline
+    (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ActualServiceStartDiscipline transition ∧
     ServiceDecisionTraceComplete transition ∧
     TxReadySelectionPrivateIrrelevant transition ∧
-    ServiceDecisionEmissionsMatch transition ∧
+    ServiceDecisionEmissionsMatch image transition ∧
     CommittedServiceNonPreemptive transition
 
 /--

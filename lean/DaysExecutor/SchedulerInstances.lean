@@ -430,21 +430,6 @@ private theorem orderedQueueTransition_children_unique (before) :
   · simp [orderedQueueTransitionResult, hkind,
       orderedQueueServiceChildren]
 
-private theorem orderedQueueTransition_remote_coverage (before) :
-    RemoteEmissionCoverage orderedQueueImage
-      (orderedQueueTransition before) := by
-  intro node event state result htransition child hchild hremote
-  rcases htransition with ⟨_, _, _, _, rfl⟩
-  by_cases hkind : event.kind = .txReady
-  · simp only [orderedQueueTransitionResult, hkind, ↓reduceIte] at hchild
-    cases hselected : orderedQueueSelectedPacket state with
-    | none => simp [orderedQueueServiceChildren, hselected] at hchild
-    | some packet =>
-        simp [orderedQueueServiceChildren, hselected] at hchild
-        rcases hchild with rfl | rfl <;> exact False.elim (hremote rfl)
-  · simp [orderedQueueTransitionResult, hkind,
-      orderedQueueServiceChildren] at hchild
-
 private theorem orderedQueueTransition_bound_sound (before) :
     CertifiedBoundSoundness orderedQueueImage
       (orderedQueueTransition before) := by
@@ -523,7 +508,7 @@ private theorem orderedQueueTransition_axioms (before) :
     orderedQueueTransition_children_origin before,
     orderedQueueTransition_children_phase before,
     orderedQueueTransition_children_unique before,
-    orderedQueueTransition_remote_coverage before,
+    outOfBandEmissionsMatch_of_service _ _ (fun _ => rfl),
     orderedQueueTransition_bound_sound before,
     orderedQueueTransition_descriptors before,
     orderedQueueTransition_observation_keys before⟩
@@ -540,10 +525,10 @@ private theorem orderedQueue_actual_service_start (before) :
   · simp [orderedQueueTransitionResult, hkind, orderedQueueDecisions]
 
 private theorem orderedQueue_decision_emissions (before) :
-    ServiceDecisionEmissionsMatch (orderedQueueTransition before) := by
+    ServiceDecisionEmissionsMatch orderedQueueImage (orderedQueueTransition before) := by
   intro node event state result htransition
   rcases htransition with ⟨_, _, _, _, rfl⟩
-  unfold ServiceDecisionChildrenMatch
+  rw [ServiceDecisionChildrenMatch.serviceOnly _ _ (fun _ => rfl)]
   by_cases hkind : event.kind = .txReady
   · simp only [orderedQueueTransitionResult, hkind, ↓reduceIte]
     cases hselected : orderedQueueSelectedPacket state with
@@ -685,7 +670,7 @@ private theorem orderedQueue_private_irrelevant (before) :
           ownedRoleStateReferences]
 
 private theorem orderedQueue_complete_service_start (before) :
-    CompleteActualServiceStartDiscipline (orderedQueueTransition before) :=
+    CompleteActualServiceStartDiscipline orderedQueueImage (orderedQueueTransition before) :=
   ⟨orderedQueue_actual_service_start before,
     orderedQueue_decision_trace before,
     orderedQueue_private_irrelevant before,
@@ -1184,12 +1169,12 @@ theorem wfq_transitionAxioms :
 
 /-- SP selects only at the current service start and commits exactly one public head. -/
 theorem sp_completeActualServiceStart :
-    CompleteActualServiceStartDiscipline spTransition := by
+    CompleteActualServiceStartDiscipline orderedQueueImage spTransition := by
   simpa [spTransition] using orderedQueue_complete_service_start spBefore
 
 /-- WFQ selects only at the current service start and commits exactly one public head. -/
 theorem wfq_completeActualServiceStart :
-    CompleteActualServiceStartDiscipline wfqTransition := by
+    CompleteActualServiceStartDiscipline orderedQueueImage wfqTransition := by
   simpa [wfqTransition] using orderedQueue_complete_service_start wfqBefore
 
 /-- Reachable least-event progress for the SP transition instance. -/

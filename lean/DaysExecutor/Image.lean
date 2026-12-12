@@ -13,7 +13,7 @@ inductive NodeKind where
 /-- Stable flow identifier used by immutable packet descriptors. -/
 abbrev FlowId := Nat
 
-/-- PFC control data carried by an ordinary reverse-channel `RemoteArrival`. -/
+/-- PFC control data carried by a reverse-channel `RemoteArrival` (scalar.rs:6812–6855). -/
 structure PfcHeader where
   controlledLink : LinkId
   priority : Nat
@@ -21,14 +21,33 @@ structure PfcHeader where
   deriving DecidableEq, Repr, Ord
 
 /--
-Packet payload category at the abstraction used by the executor proofs. PFC remains a typed packet
-payload and deliberately does not extend `EventKind`.
+PFC and StageNotify are packet payloads on the existing `RemoteArrival` event kind
+(`executor/src/scalar.rs:2943–2947,3545–3554`). A StageNotify also names the sender's
+`PacingTimer` before it crosses the lane (`scalar.rs:2249–2269,2402–2423,4194–4197`).
 -/
 inductive PacketKind where
   | data
   | feedback
   | pfc (header : PfcHeader)
+  | stageNotify
   deriving DecidableEq, Repr, Ord
+
+/--
+Semantic classification of Rust's channel indices. The validator separates PFC monitors and
+notify lanes from routed service (`executor/src/validate.rs:809–813,6238–6280`).
+The PFC link below is the *controlled* link, distinct from the channel's reverse link.
+-/
+inductive DeliveryLane where
+  | service
+  | pfc (controlledLink : LinkId)
+  | stageNotify
+  deriving DecidableEq, Repr
+
+/-- The descriptor determines the lane independently of the decision trace. -/
+def PacketKind.deliveryLane : PacketKind → DeliveryLane
+  | .data | .feedback => .service
+  | .pfc header => .pfc header.controlledLink
+  | .stageNotify => .stageNotify
 
 /--
 Immutable packet data carried alongside remote events by the CPU backend, mirroring
@@ -159,8 +178,8 @@ def linkArrivalTimeNs (link : LinkDescriptor) (startTimeNs bytes : Nat) : Nat :=
   startTimeNs + linkDelayNs link bytes
 
 /--
-Declared cross-LP event channel mirroring `executor/src/image.rs:209-220`
-(`RemoteChannel`).
+Declared cross-LP event channel (`executor/src/image.rs:1171–1182`) with its semantic
+lane derived during validation, not an extra field in the Rust event.
 -/
 structure RemoteChannel where
   source : NodeId
@@ -168,6 +187,15 @@ structure RemoteChannel where
   link : LinkId
   eventKind : EventKind
   minDelayNs : Nat
+  lane : DeliveryLane := .service
+  deriving DecidableEq, Repr
+
+/-- Host pair and whole-chunk size of a delay-only flow (validate.rs:1167–1178,4331–4383). -/
+structure NotifyFlow where
+  flow : FlowId
+  source : NodeId
+  target : NodeId
+  chunkBytes : Nat
   deriving DecidableEq, Repr
 
 /--
@@ -196,6 +224,11 @@ structure SimulationImage (State : StateFamily) where
   /-- Initial per-origin allocation cursor derived from role state during image preparation. -/
   initialNextOriginSeq : NodeId → Nat
   payloadBytes : PayloadId → Nat
+  /-- Physical switch identifier of a switch LP (`executor/src/validate.rs:1274–1288`). -/
+  physicalSwitch : NodeId → Nat := id
+  /-- Packet ingress link and priority at a monitor (`scalar.rs:2973–2986,6750–6774`). -/
+  pfcIngress : NodeId → PayloadId → Option (LinkId × Nat) := fun _ _ => none
+  notifyFlows : List NotifyFlow := []
 
 /--
 Small total list lookup used for Rust's checked state-slot indexing at
@@ -278,11 +311,16 @@ def UniqueLinkIds (image : SimulationImage State) : Prop :=
   (image.links.map LinkDescriptor.id).Nodup
 
 /--
-Unique `(link, route-selected target)` channel declarations, mirroring duplicate rejection at
-`executor/src/validate.rs:1047-1051`.
+Routed service keys by link and target (`executor/src/validate.rs:6270–6278`).
+PFC keys by controller and controlled link, whose source fixes the target (1422–1429,
+1473–1481). Sibling controllers can therefore share a reverse link and target.
+Notify keys by ordered host pair (6338–6367).
 -/
 def UniqueChannelRoutes (image : SimulationImage State) : Prop :=
-  (image.channels.map fun channel => (channel.link, channel.target)).Nodup
+  (image.notifyFlows.map NotifyFlow.flow).Nodup ∧
+    (image.channels.map fun channel =>
+      (channel.lane, if channel.lane = .service then channel.link else channel.source,
+        channel.target)).Nodup
 
 /--
 Every initial event targets a declared LP, matching validation at
@@ -482,18 +520,59 @@ def DeclaredChannelEndpoints (image : SimulationImage State) : Prop :=
     (∃ source ∈ image.nodes, source.id = channel.source) ∧
     (∃ target ∈ image.nodes, target.id = channel.target)
 
-/--
-Channel/link source consistency mirroring `executor/src/validate.rs:1015-1045`.
+/-- A declared LP of a specified role. -/
+def HasRole (image : SimulationImage State) (id : NodeId) (kind : NodeKind) : Prop :=
+  ∃ node ∈ image.nodes, node.id = id ∧ node.kind = kind
 
-The channel target is intentionally not equated with `LinkDescriptor.physicalTarget`: after the
-port-LP split, Rust permits a route-selected egress LP behind the physical receiving node
-(`executor/src/image.rs:188-192`).
+/--
+Host identity is the LP itself. Only switch ports can have distinct LP IDs at one physical
+location (`executor/src/event.rs:3–7`, `executor/src/validate.rs:1274–1288`).
+-/
+def SamePhysicalLocation (image : SimulationImage State) (a b : NodeId) : Prop :=
+  a = b ∨ (HasRole image a .switch ∧ HasRole image b .switch ∧
+    image.physicalSwitch a = image.physicalSwitch b)
+
+/--
+Ordinary transmitters own their egress link. A PFC controller owns the event, but a sibling
+port on the same switch may own the reverse link. The recipient owns the controlled link,
+including host-link PFC (`executor/src/validate.rs:1398–1505`, `src/scenario/compile.rs:5168–5199`).
+Notify uses a dedicated positive-latency host pair, independent of link serialization
+(`executor/src/validate.rs:6316–6369`, `src/scenario/compile.rs:5088–5101`).
+-/
+def ChannelLinkValid (image : SimulationImage State) (channel : RemoteChannel)
+    (link : LinkDescriptor) : Prop :=
+  match channel.lane with
+  | .service => link.source = channel.source
+  | .pfc controlledLink =>
+      HasRole image channel.source .switch ∧
+      SamePhysicalLocation image link.source channel.source ∧
+      SamePhysicalLocation image link.physicalTarget channel.target ∧
+      channel.minDelayNs = linkDelayNs link 64 ∧
+      ∃ controlled ∈ image.links, controlled.id = controlledLink ∧
+        controlled.source = channel.target ∧
+        SamePhysicalLocation image controlled.physicalTarget channel.source
+  | .stageNotify =>
+      link.source = channel.source ∧ link.physicalTarget = channel.target ∧
+      channel.source ≠ channel.target ∧
+      HasRole image channel.source .host ∧ HasRole image channel.target .host ∧
+      0 < channel.minDelayNs ∧
+      (∃ flow ∈ image.notifyFlows, flow.source = channel.source ∧ flow.target = channel.target) ∧
+      ∀ other ∈ image.channels, other.lane = .service → other.link ≠ channel.link
+
+instance (image : SimulationImage State) (channel : RemoteChannel) (link : LinkDescriptor) :
+    Decidable (ChannelLinkValid image channel link) := by
+  unfold ChannelLinkValid SamePhysicalLocation HasRole
+  split <;> infer_instance
+
+/--
+Routed arrivals may target a different egress LP at the physical receiving switch
+(`executor/src/image.rs:1145–1157`). All three lanes deliver the same event kind.
 -/
 def ChannelsReferenceDirectedLinks (image : SimulationImage State) : Prop :=
   ∀ channel ∈ image.channels,
     ∃ link ∈ image.links,
       link.id = channel.link ∧
-      link.source = channel.source ∧
+      ChannelLinkValid image channel link ∧
       channel.eventKind = .remoteArrival
 
 /--

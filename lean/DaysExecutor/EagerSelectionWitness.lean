@@ -266,8 +266,8 @@ private theorem tinyQueueTransition_children_unique (eager : Bool) :
   · simp [tinyQueueTransitionResult, hkind,
       tinyQueueServiceChildren]
 
-private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
-    RemoteEmissionCoverage
+private theorem tinyQueueTransition_bound_sound (eager : Bool) :
+    CertifiedBoundSoundness
       queueCounterexampleImage (tinyQueueTransition eager) := by
   intro node event state result htransition child hchild hremote
   rcases htransition with ⟨hnode, _, _, _, rfl⟩
@@ -293,7 +293,14 @@ private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
           · exact
               ⟨{ source := 1, target := 2, link := 1,
                   eventKind := .remoteArrival, minDelayNs := 1 },
-                by simp [queueCounterexampleImage], rfl, rfl, rfl⟩
+                by simp [queueCounterexampleImage], ⟨rfl, rfl, rfl, rfl⟩,
+                { id := 1, source := 1, physicalTarget := 2,
+                  rateBps := 8_000_000_000, propagationNs := 0 },
+                by simp [queueCounterexampleImage], rfl, rfl,
+                by
+                  change 1 ≤ linkDelayNs _ 1
+                  decide,
+                Nat.le_refl _⟩
     · simp [tinyQueueTransitionResult, hkind,
         tinyQueueServiceChildren] at hchild
   · by_cases hkind : event.kind = .txReady
@@ -305,72 +312,6 @@ private theorem tinyQueueTransition_remote_coverage (eager : Bool) :
           rcases hchild with rfl | rfl <;> simp at hremote
     · simp [tinyQueueTransitionResult, hkind,
         tinyQueueServiceChildren] at hchild
-
-set_option maxRecDepth 10000 in
-private theorem tinyQueueTransition_bound_sound (eager : Bool) :
-    CertifiedBoundSoundness
-      queueCounterexampleImage (tinyQueueTransition eager) := by
-  intro node event state result htransition child hchild hremote
-    channel hchannel hsource htarget hchannelKind
-  rcases htransition with ⟨hnode, _, _, _, rfl⟩
-  have hnode' :
-      node = { id := 0, kind := .host, stateSlot := 0 } ∨
-        node = { id := 1, kind := .switch, stateSlot := 0 } ∨
-          node = { id := 2, kind := .host, stateSlot := 1 } := by
-    simpa [queueCounterexampleImage] using hnode
-  rcases hnode' with rfl | rfl | rfl
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl <;> simp at hremote
-    · simp [tinyQueueTransitionResult, hkind,
-        tinyQueueServiceChildren] at hchild
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl
-          · simp at hremote
-          · simp [queueCounterexampleImage] at hchannel
-            rcases hchannel with rfl | rfl
-            · simp at hsource
-            · exact
-                ⟨{ id := 1, source := 1, physicalTarget := 2,
-                    rateBps := 8_000_000_000, propagationNs := 0 },
-                  by simp [queueCounterexampleImage], rfl, rfl,
-                  by
-                    rw [show
-                      queueCounterexampleImage.payloadBytes packet = 1 from rfl]
-                    decide,
-                  by
-                    change event.key.timeNs + 1 ≤ event.key.timeNs + 1
-                    exact Nat.le_refl _⟩
-    · change child ∈
-        tinyQueueServiceChildren
-          { id := 1, kind := .switch, stateSlot := 0 }
-          event
-          (if event.kind = .txReady then
-            tinyQueueSelectedPacket eager state else none) at hchild
-      simp [hkind, tinyQueueServiceChildren] at hchild
-  · by_cases hkind : event.kind = .txReady
-    · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte] at hchild
-      cases hselected : tinyQueueSelectedPacket eager state with
-      | none => simp [tinyQueueServiceChildren, hselected] at hchild
-      | some packet =>
-          simp [tinyQueueServiceChildren, hselected] at hchild
-          rcases hchild with rfl | rfl <;> simp at hremote
-    · change child ∈
-        tinyQueueServiceChildren
-          { id := 2, kind := .host, stateSlot := 1 }
-          event
-          (if event.kind = .txReady then
-            tinyQueueSelectedPacket eager state else none) at hchild
-      simp [hkind, tinyQueueServiceChildren] at hchild
 
 private theorem listBagDifference_mem
     [BEq α] [LawfulBEq α]
@@ -439,7 +380,7 @@ private theorem tinyQueueTransition_axioms (eager : Bool) :
       tinyQueueTransition_children_origin eager,
       tinyQueueTransition_children_phase eager,
       tinyQueueTransition_children_unique eager,
-      tinyQueueTransition_remote_coverage eager,
+      outOfBandEmissionsMatch_of_service _ _ (fun _ => rfl),
       tinyQueueTransition_bound_sound eager,
       tinyQueueTransition_descriptors eager,
       tinyQueueTransition_observation_keys eager⟩
@@ -458,10 +399,10 @@ private theorem tinyQueue_actual_service_start (eager : Bool) :
   · simp [tinyQueueTransitionResult, hkind, tinyQueueDecisions]
 
 private theorem tinyQueue_decision_emissions (eager : Bool) :
-    ServiceDecisionEmissionsMatch (tinyQueueTransition eager) := by
+    ServiceDecisionEmissionsMatch queueCounterexampleImage (tinyQueueTransition eager) := by
   intro node event state result htransition
   rcases htransition with ⟨_, _, _, _, rfl⟩
-  unfold ServiceDecisionChildrenMatch
+  rw [ServiceDecisionChildrenMatch.serviceOnly _ _ (fun _ => rfl)]
   by_cases hkind : event.kind = .txReady
   · simp only [tinyQueueTransitionResult, hkind, ↓reduceIte]
     cases hselected : tinyQueueSelectedPacket eager state with
@@ -683,7 +624,7 @@ theorem tinyQueue_eager_private_relevant :
   exact hnot hsame
 
 private theorem tinyQueue_complete_canonical :
-    CompleteActualServiceStartDiscipline (tinyQueueTransition false) :=
+    CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) :=
   ⟨tinyQueue_actual_service_start false,
     tinyQueue_decision_trace false,
     tinyQueue_canonical_private_irrelevant,
@@ -691,7 +632,7 @@ private theorem tinyQueue_complete_canonical :
     tinyQueue_committed_nonpreemptive false⟩
 
 private theorem tinyQueue_complete_eager_fails :
-    ¬ CompleteActualServiceStartDiscipline (tinyQueueTransition true) := by
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition true) := by
   intro hcomplete
   exact tinyQueue_eager_private_relevant hcomplete.2.2.1
 
@@ -2552,7 +2493,7 @@ inclusive stop.
 -/
 theorem tinyQueue_multiRound_heterogeneous_witness :
     AcceptedModel queueCounterexampleImage (tinyQueueTransition false) ∧
-      CompleteActualServiceStartDiscipline (tinyQueueTransition false) ∧
+      CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
       ∃ start middle afterReadyDrain afterExchange afterRemote finish :
           RoundState TinyQueueStateFamily,
         InitialMachine queueCounterexampleImage start.machine ∧

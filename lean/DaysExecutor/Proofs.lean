@@ -146,7 +146,7 @@ theorem constantGlobalBoundsValid
   subst target
   obtain ⟨node, state, result, htransition, hchild⟩ := hedge
   rcases haccepted.2.2.1 with
-    ⟨_, hroleCorrectAxiom, _, hadvance, _, _, _, hcoverage,
+    ⟨_, hroleCorrectAxiom, _, hadvance, _, _, _, _,
       hsoundness, _, _⟩
   have hroleCorrect :=
     hroleCorrectAxiom node parent state result htransition
@@ -155,13 +155,8 @@ theorem constantGlobalBoundsValid
     intro heq
     apply hremote
     exact hnodeTarget.trans heq.symm
-  obtain ⟨channel, hchannel, hsource, hchannelTarget, hkind⟩ :=
-    hcoverage
-      node parent state result htransition child hchild hchildRemote
-  obtain ⟨_, _, _, _, hdelay⟩ :=
-    hsoundness
-      node parent state result htransition child hchild hchildRemote
-      channel hchannel hsource hchannelTarget hkind
+  obtain ⟨channel, hchannel, _, hdelay⟩ :=
+    hsoundness node parent state result htransition child hchild hchildRemote
   obtain ⟨seed, hseed, hseedLeParent⟩ :=
     potentiallyReachable_seed_time_le
       hadvance hparentReachable
@@ -181,7 +176,7 @@ theorem constantGlobalBoundsValid
         frontier + lookahead ≤
           parent.key.timeNs + channel.minDelayNs :=
       Nat.add_le_add hfrontierLeParent hlookaheadLe
-    exact Nat.le_trans hhorizon (Nat.le_trans hsum hdelay.2)
+    exact Nat.le_trans hhorizon (Nat.le_trans hsum hdelay.lowerBound)
   intro hbelow
   have htimeLt :
       child.key.timeNs < globalHorizon image start.machine :=

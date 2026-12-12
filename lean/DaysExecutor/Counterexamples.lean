@@ -1122,7 +1122,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           readyResult.nextState.committedService = [12] ∧
           readyResult.nextState.committedService.Nodup ∧
           readyResult.decisions.map ServiceDecision.packet = [12] ∧
-          ServiceDecisionChildrenMatch readyResult ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage readyResult ∧
           readyResult.children.map Event.kind =
             [.txComplete, .remoteArrival] ∧
           readyResult.children.map Event.payload = [12, 12] ∧
@@ -1131,7 +1131,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           afterArrival.nextState.committedService.Nodup ∧
           afterArrival.decisions = [] ∧
           ObservationRecordsUseEventKey remote afterArrival ∧
-          ServiceDecisionChildrenMatch afterArrival ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage afterArrival ∧
           CommittedServiceTransitionValid
             remote afterArrival.decisions readyResult.nextState afterArrival.nextState ∧
           afterArrival.nextState.committedService = [12] ∧
@@ -1140,7 +1140,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           afterCompletion.nextState.committedService.Nodup ∧
           afterCompletion.decisions = [] ∧
           ObservationRecordsUseEventKey completion afterCompletion ∧
-          ServiceDecisionChildrenMatch afterCompletion ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage afterCompletion ∧
           CommittedServiceTransitionValid
             completion afterCompletion.decisions
               afterArrival.nextState afterCompletion.nextState ∧
@@ -1420,9 +1420,9 @@ def PrivatePayloadSmugglerCountermodel : Prop :=
     ActualServiceStartDiscipline tinyQueuePrivatePayloadTransition ∧
     ServiceDecisionTraceComplete tinyQueuePrivatePayloadTransition ∧
     CommittedServiceNonPreemptive tinyQueuePrivatePayloadTransition ∧
-    ¬ ServiceDecisionEmissionsMatch tinyQueuePrivatePayloadTransition ∧
+    ¬ ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueuePrivatePayloadTransition ∧
     ¬ TxReadySelectionPrivateIrrelevant tinyQueuePrivatePayloadTransition ∧
-    ¬ CompleteActualServiceStartDiscipline tinyQueuePrivatePayloadTransition
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueuePrivatePayloadTransition
 
 /--
 Forbidden erasure-preemptor. A `RemoteArrival` applies its ordinary queue effect and then silently
@@ -1533,9 +1533,9 @@ def CommittedServiceErasurePreemptorCountermodel : Prop :=
     ActualServiceStartDiscipline tinyQueueErasurePreemptingTransition ∧
     ServiceDecisionTraceComplete tinyQueueErasurePreemptingTransition ∧
     TxReadySelectionPrivateIrrelevant tinyQueueErasurePreemptingTransition ∧
-    ServiceDecisionEmissionsMatch tinyQueueErasurePreemptingTransition ∧
+    ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueueErasurePreemptingTransition ∧
     ¬ CommittedServiceNonPreemptive tinyQueueErasurePreemptingTransition ∧
-    ¬ CompleteActualServiceStartDiscipline tinyQueueErasurePreemptingTransition
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueueErasurePreemptingTransition
 
 /-- Concrete initial machine for both modeled executions. -/
 def queueCounterexampleMachine : MachineState TinyQueueStateFamily :=
@@ -1576,13 +1576,13 @@ def ReachableEagerSelectionCountermodel : Prop :=
       queueCounterexampleImage
       (tinyQueueTransition true)
       queueCounterexampleMachine ∧
-    CompleteActualServiceStartDiscipline (tinyQueueTransition false) ∧
+    CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
     ActualServiceStartDiscipline (tinyQueueTransition true) ∧
     ServiceDecisionTraceComplete (tinyQueueTransition true) ∧
-    ServiceDecisionEmissionsMatch (tinyQueueTransition true) ∧
+    ServiceDecisionEmissionsMatch queueCounterexampleImage (tinyQueueTransition true) ∧
     CommittedServiceNonPreemptive (tinyQueueTransition true) ∧
     ¬ TxReadySelectionPrivateIrrelevant (tinyQueueTransition true) ∧
-    ¬ CompleteActualServiceStartDiscipline (tinyQueueTransition true) ∧
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition true) ∧
     ∃ canonicalFinish eagerFinish,
       ExecutionInOrder
         queueCounterexampleImage
