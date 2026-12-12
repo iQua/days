@@ -305,17 +305,37 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
 
 #[test]
 fn the_rto_off_profile_lowers_only_explicitly() {
-    let directory = TempDir::new().unwrap();
+    let check = |image: &SimulationImage, rto_ns: u64, duplicate_ack: bool| {
+        let pairs = queue_pairs(image);
+        assert_eq!(pairs.len(), 2, "both incast senders need a queue pair");
+        for (flow, roce) in pairs {
+            assert_eq!(roce.rto_ns, rto_ns);
+            assert_eq!(receiver(image, flow).duplicate_ack, duplicate_ack);
+        }
+    };
+    check(&lower_fixture("roce_lossless_pfc.toml"), 1_000_000, true);
+
     let base = lossless_text();
-    let off = base.replace(
+    let mut config = base.parse::<toml::Table>().unwrap();
+    let flows = config["flow"].as_array_mut().unwrap();
+    assert_eq!(flows.len(), 2);
+    for flow in flows {
+        let roce = flow["traffic"]["roce"].as_table_mut().unwrap();
+        assert_eq!(roce["retransmit_timeout_ns"].as_integer(), Some(1_000_000));
+        assert!(!roce.contains_key("duplicate_ack"));
+        roce["retransmit_timeout_ns"] = 0.into();
+        roce.insert("duplicate_ack".into(), false.into());
+    }
+
+    let directory = TempDir::new().unwrap();
+    // Preserve the inline distribution tables required by the scenario loader.
+    let text = base.replace(
         "retransmit_timeout_ns = 1000000\n",
         "retransmit_timeout_ns = 0\nduplicate_ack = false\n",
     );
-    let image = compile_config(write(&directory, "off.toml", &off)).expect("RTO off lowers");
-    for (flow, roce) in queue_pairs(&image) {
-        assert_eq!(roce.rto_ns, 0);
-        assert!(!receiver(&image, flow).duplicate_ack);
-    }
+    assert_eq!(text.parse::<toml::Table>().unwrap(), config);
+    let off = compile_config(write(&directory, "off.toml", &text)).expect("RTO off lowers");
+    check(&off, 0, false);
 }
 
 /// Queue-pair keys are interned by an order-isomorphic ordinal, so flow identity depends only on

@@ -31,12 +31,26 @@ fn summary(cmd: &mut assert_cmd::Command, code: i32) -> Value {
     run
 }
 
+const RECORD_CALL: &str = r#"
+    printf '%s %s\n' "${0##*/}" "$*" >> calls
+    echo ACCEPT
+"#;
+
+fn checker_names(run: &Value) -> Vec<&str> {
+    run["checker_results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["checker"].as_str().unwrap())
+        .collect()
+}
+
 #[test]
 fn leanguard_run_subprocess_uses_manifest_and_runs_checkers() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     for exe in ["aqm_check", "dcqcn_check", "aqm_dcqcn_check"] {
-        script(&dir.join(exe), "echo ACCEPT");
+        script(&dir.join(exe), RECORD_CALL);
     }
     script(
         &dir.join("emit"),
@@ -50,14 +64,20 @@ fn leanguard_run_subprocess_uses_manifest_and_runs_checkers() {
     );
     let run = summary(runner(dir).args(["--legacy-runner", "./emit"]), 0);
     assert_eq!(run["days"], "ok");
-    assert_eq!(run["trace_discovery"]["mode"], "manifest");
-    let checkers: Vec<_> = run["checker_results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["checker"].as_str().unwrap())
-        .collect();
-    assert_eq!(checkers, ["aqm_check", "dcqcn_check", "aqm_dcqcn_check"]);
+    assert_eq!(
+        run["trace_discovery"],
+        json!({"mode":"manifest","traces":["aqm_events.csv","dcqcn_events.csv"]})
+    );
+    assert_eq!(
+        checker_names(&run),
+        ["aqm_check", "dcqcn_check", "aqm_dcqcn_check"]
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("calls")).unwrap(),
+        "aqm_check logs/aqm_events.csv\n\
+         dcqcn_check logs/dcqcn_events.csv\n\
+         aqm_dcqcn_check logs/aqm_events.csv logs/dcqcn_events.csv\n"
+    );
 }
 
 #[test]
@@ -68,10 +88,17 @@ fn leanguard_run_scan_fallback_discovers_executor_tcp_trace() {
     fs::write(dir.join("logs/tcp_events.csv"), "kind\nack\n").unwrap();
     // Unused legacy outputs may be empty and are not main certificates.
     fs::write(dir.join("logs/pfc_events.csv"), "").unwrap();
-    script(&dir.join("tcp_check"), "echo ACCEPT");
+    script(&dir.join("tcp_check"), RECORD_CALL);
     let run = summary(runner(dir).args(["--mode", "check-only"]), 0);
-    assert_eq!(run["trace_discovery"]["mode"], "scan_fallback");
-    assert_eq!(run["checker_results"][0]["checker"], "tcp_check");
+    assert_eq!(
+        run["trace_discovery"],
+        json!({"mode":"scan_fallback","traces":["tcp_events.csv"]})
+    );
+    assert_eq!(checker_names(&run), ["tcp_check"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("calls")).unwrap(),
+        "tcp_check logs/tcp_events.csv\n"
+    );
 }
 
 #[test]
