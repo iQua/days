@@ -672,6 +672,188 @@ fn scheduled_tcp_checkpoint_image(in_flight_segments: u64, total_segments: u64) 
     image
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn p21_a3_proto_accepted_receive_ranges_agree_on_metal() {
+    let mut image = scheduled_tcp_checkpoint_image(4, 5);
+    image
+        .initial_events
+        .retain(|event| event.kind == EventKind::PacketArrival || event.payload == FIRST);
+    // Segment 2 was lost. Segments 3 and 1 have arrived. Filling the first hole
+    // must acknowledge segments 0 and 1, regardless of the stored range order.
+    image.host_states[1].tcp_receivers[0].out_of_order = vec![
+        days_executor::TcpReceiveRange {
+            start: MSS,
+            end: 2 * MSS,
+        },
+        days_executor::TcpReceiveRange {
+            start: 3 * MSS,
+            end: 4 * MSS,
+        },
+    ];
+    // First check that the same checkpoint with sorted ranges is supported.
+    validate(&image, Backend::Metal).unwrap();
+    image.host_states[1].tcp_receivers[0].out_of_order.reverse();
+    // Rejecting a noncanonical checkpoint before execution is also sound.
+    if validate(&image, Backend::Metal).is_err() {
+        return;
+    }
+    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let metal =
+        run_metal_with_observations(&image, None, MetalConfig::default(), ObservationMode::Full)
+            .unwrap();
+    let receiver = &scalar.host_states[1].tcp_receivers[0];
+    assert_eq!(receiver.next_expected_sequence, 2 * MSS);
+    assert_eq!(&metal.result.host_states[1].tcp_receivers[0], receiver);
+}
+
+#[test]
+fn p21_a3_proto_marking_in_transit_does_not_change_the_sender_after_restart() {
+    let mut image = switched_tcp_image(TcpCongestionControl::cubic(MSS), SchedulerKind::Fifo, 64);
+    image.switch_states[0].queues[0].drop_mark =
+        days_executor::DropMarkPolicy::EcnRamp(days_executor::EcnRampPolicy {
+            capacity_bytes: u64::MAX,
+            kmin_bytes: 1,
+            kmax_bytes: 1,
+            pmax_numerator: 1,
+            pmax_denominator: 1,
+        });
+    // At 42 ns only the live copy has seen the mark. At 456 ns the
+    // receiver has consumed it and only the sender's ledger copy remains.
+    let prefix = days_executor::run_scalar(&image, Some(42)).unwrap();
+    assert!(
+        prefix
+            .resident_packets
+            .iter()
+            .any(|packet| packet.ecn_marked)
+    );
+    let checkpoint = checkpoint_image(&image, &prefix);
+    let whole = days_executor::run_scalar(&image, Some(456)).unwrap();
+    let resumed = days_executor::run_scalar(&checkpoint, Some(456)).unwrap();
+    assert_eq!(resumed.resident_packets, whole.resident_packets);
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn p21_a3_proto_marked_tcp_checkpoint_keeps_the_same_ledger_on_metal() {
+    let image = data_descendant_chain_forward_ecn_checkpoint();
+    // The switch marked the data before the checkpoint. After delivery the
+    // sender still holds the segment until its ACK reaches it at 459 ns.
+    assert!(image.initial_packets.iter().any(|packet| packet.ecn_marked));
+    let horizon = Some(456);
+    let scalar = run_scalar_with_observations(&image, horizon, ObservationMode::Summary).unwrap();
+    let metal = run_metal_with_observations(
+        &image,
+        horizon,
+        MetalConfig::default(),
+        ObservationMode::Summary,
+    )
+    .unwrap();
+    assert_eq!(metal.result.resident_packets, scalar.resident_packets);
+}
+
+#[test]
+fn p21_a3_proto_cubic_slow_start_caps_growth_per_ack() {
+    let mut cc = TcpCongestionControl::cubic(MSS);
+    cc.on_new_ack(MSS, 100, 100, MSS, MSS);
+    assert_eq!(cc.cwnd_bytes(MSS), 2 * MSS);
+    // ACK for the second segment was lost. One cumulative ACK still
+    // grows the window by at most one SMSS (RFC 5681 section 3.1).
+    cc.on_new_ack(2 * MSS, 200, 100, 2 * MSS, 3 * MSS);
+    assert!(
+        cc.cwnd_bytes(MSS) <= 3 * MSS,
+        "cwnd = {}",
+        cc.cwnd_bytes(MSS)
+    );
+}
+
+#[test]
+fn p21_a3_proto_tcp_rejects_a_wrapping_duplicate_segment() {
+    let mut image = tcp_image(TcpCongestionControl::reno(MSS), u64::MAX);
+    image.stop_time_ns = 0;
+    let sender = &mut image.host_states[0];
+    let generator = &mut sender.generators[0];
+    generator.packets_emitted = u64::MAX.div_ceil(MSS);
+    sender.next_payload_seq = generator.packets_emitted;
+    generator.bytes_emitted = u64::MAX;
+    generator.next_emission.status = GeneratorStatus::Finished;
+    let FlowGeneratorKind::Tcp(ref mut tcp) = generator.kind else {
+        unreachable!()
+    };
+    tcp.next_sequence = u64::MAX;
+    tcp.highest_ack = u64::MAX;
+    image.host_states[1].tcp_receivers[0].next_expected_sequence = u64::MAX;
+    let PacketKind::TcpData(ref mut header) = image.initial_packets[0].kind else {
+        unreachable!()
+    };
+    // This segment starts below highest_ack but extends beyond the entire byte space.
+    header.sequence = u64::MAX - 1;
+    let event = &mut image.initial_events[0];
+    event.kind = EventKind::RemoteArrival;
+    event.key.phase = event_phase(event.kind);
+    event.target = SINK;
+    assert!(
+        validate(&image, Backend::Scalar).is_err(),
+        "wrapping segment accepted"
+    );
+}
+
+#[test]
+fn p21_a3_proto_reno_above_threshold_does_not_shrink_on_a_clean_ack() {
+    let mss = 40_000;
+    let mut cc = TcpCongestionControl::reno(mss);
+    let initial = cc.cwnd_bytes(mss);
+    cc.on_new_ack(mss, 100, 100, initial, mss);
+    assert!(
+        cc.cwnd_bytes(mss) >= initial,
+        "cwnd = {}",
+        cc.cwnd_bytes(mss)
+    );
+}
+
+#[test]
+fn p21_a3_proto_cubic_limits_the_congestion_avoidance_target() {
+    let mut cc = TcpCongestionControl::cubic(MSS);
+    let rtt = 5_000_000_000;
+    for packet in 1..128 {
+        cc.on_new_ack(MSS, packet * rtt, rtt, packet * MSS, packet * MSS);
+    }
+    assert_eq!(cc.phase(), TcpPhase::CongestionAvoidance);
+    let before = cc.cwnd_bytes(MSS);
+    cc.on_new_ack(MSS, 128 * rtt, rtt, before, 128 * MSS);
+    // RFC 9438 Figure 2 caps target at 1.5 cwnd, so the cubic increment
+    // (target - cwnd) / cwnd cannot exceed half a segment on a single ACK.
+    assert!(
+        cc.cwnd_bytes(MSS) <= before + MSS / 2,
+        "{before} -> {}",
+        cc.cwnd_bytes(MSS)
+    );
+}
+
+#[test]
+fn p21_a3_proto_partial_ack_does_not_start_a_second_recovery() {
+    let mut cc = TcpCongestionControl::reno(MSS);
+    for packet in 1..=6 {
+        cc.on_new_ack(MSS, packet * 100, 100, packet * MSS, packet * MSS);
+    }
+    assert_eq!(cc.cwnd_bytes(MSS), 8 * MSS);
+    for time in 701..=703 {
+        assert_eq!(cc.on_duplicate_ack(8 * MSS, time), time == 703);
+    }
+    cc.set_recovery_high_sequence(14 * MSS);
+    let threshold = cc.ssthresh_bytes();
+    cc.on_new_ack(MSS, 800, 100, 8 * MSS, 7 * MSS);
+    assert_eq!(cc.phase(), TcpPhase::FastRecovery);
+    // RFC 6582 section 3.2 keeps this flight in the same recovery episode.
+    for time in 801..=803 {
+        assert!(
+            !cc.on_duplicate_ack(7 * MSS, time),
+            "reentered at {time} ns"
+        );
+        assert_eq!(cc.ssthresh_bytes(), threshold);
+    }
+}
+
 fn checkpoint_image(
     source: &SimulationImage,
     result: &days_executor::RunResult,

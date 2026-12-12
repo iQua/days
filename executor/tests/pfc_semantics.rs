@@ -649,6 +649,48 @@ fn live_pfc_checkpoint_image(stop_time_ns: u64) -> SimulationImage {
 }
 
 #[test]
+fn p21_a3_proto_wfq_checkpoint_survives_a_pfc_bypass() {
+    let mut image = path_image();
+    image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
+    // One WFQ class, two PFC priorities. Only the first packet is paused.
+    image.flows.push(FlowDescriptor {
+        id: FlowId(1),
+        priority: 0,
+        feedback_priority: 0,
+        ..image.flows[0].clone()
+    });
+    image.initial_packets.push(PacketDescriptor {
+        flow: FlowId(1),
+        ..data_packet(DATA_1, 1)
+    });
+    image.host_states[0].next_origin_seq = 2;
+    for (origin_seq, payload) in [(0, DATA_0), (1, DATA_1)] {
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 2 + origin_seq,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SOURCE,
+                origin_seq,
+            },
+            target: UPSTREAM,
+            kind: EventKind::RemoteArrival,
+            payload,
+        });
+    }
+    add_control(&mut image, 1, 0, true);
+    add_control(&mut image, 6, 1, false);
+    validate(&image, Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, Some(5), ObservationMode::Full).unwrap();
+    assert_eq!(result.switch_states[0].queues[0].queue, [DATA_0]);
+    assert_eq!(result.switch_states[0].departed_packets, 1);
+    image.host_states = result.host_states;
+    image.switch_states = result.switch_states;
+    image.initial_packets = result.resident_packets;
+    image.initial_events = result.pending_events;
+    validate(&image, Backend::Scalar).expect("a Scalar prefix must be resumable after bypass");
+}
+
+#[test]
 fn live_pfc_checkpoints_revalidate_across_pause_and_resume_delivery() {
     for (stop_time_ns, expected_upstream, expected_asserted) in [
         (1, false, true),

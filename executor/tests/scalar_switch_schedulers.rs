@@ -208,6 +208,53 @@ fn switch_departures(image: &SimulationImage) -> Vec<PayloadId> {
 }
 
 #[test]
+fn p21_a3_proto_wfq_uses_fluid_finish_times() {
+    let image = image(
+        SchedulerKind::weighted_fair_queue(vec![1, 1, 1, 1]),
+        &[
+            (0, 0, 100, 0),
+            (1, 1, 300, 0),
+            (2, 2, 350, 0),
+            (3, 3, 250, 250),
+        ],
+        2_000,
+    );
+    // At 1 byte/ns the three GPS flows share the first 250 ns. The new
+    // packet's normalized finish tag is 250/3 + 250, between 300 and 350.
+    assert_eq!(switch_departures(&image), [0, 3, 9, 6].map(PayloadId));
+}
+
+#[test]
+fn p21_a3_proto_drr_resets_credit_when_a_queue_drains() {
+    let image = image(
+        SchedulerKind::deficit_round_robin(vec![1_500, 1_500]),
+        &[
+            (0, 0, 100, 0),
+            (1, 1, 1_500, 0),
+            (2, 0, 800, 500),
+            (3, 0, 800, 501),
+            (4, 1, 1_500, 600),
+        ],
+        6_000,
+    );
+    // Flow 0 went idle after the first 100 bytes. Its next 1,500-byte
+    // quantum can serve only one of the two new 800-byte packets.
+    assert_eq!(switch_departures(&image), [0, 3, 6, 12, 9].map(PayloadId));
+}
+
+#[test]
+fn p21_a3_proto_drr_refill_cannot_overflow_a_validated_quantum() {
+    // Every class-0 packet costs one byte. An idle class has zero
+    // residual credit when a new round grants it the maximum quantum.
+    let image = image(
+        SchedulerKind::deficit_round_robin(vec![u64::MAX, 10]),
+        &[(0, 0, 1, 0), (1, 1, 10, 0), (2, 0, 1, 2)],
+        32,
+    );
+    assert_eq!(switch_departures(&image), [0, 3, 6].map(PayloadId));
+}
+
+#[test]
 fn sp_arrival_after_ready_is_scheduled_but_before_service_start_is_visible() {
     let image = image(
         SchedulerKind::static_priority(vec![1, 9]),

@@ -1,0 +1,95 @@
+//! P21 rail lowering should preserve the requested participants, timing, and paths.
+
+use days::scenario::compile_config;
+use days::topos::config::SpectrumXConfig;
+use days::topos::rail::{RailTopology, ServerLocality};
+use days_executor::SimulationImage;
+
+const MINI: &str = include_str!("../configs/p16/rail_mini_roce.toml");
+
+fn compile(text: &str) -> Result<SimulationImage, days::scenario::CompileError> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), text).unwrap();
+    compile_config(file.path())
+}
+
+#[test]
+fn implicit_ring_uses_every_host_before_testing_locality() {
+    let explicit = compile(MINI).unwrap();
+    let implicit = MINI
+        .lines()
+        .filter(|line| !line.starts_with("sources =") && !line.starts_with("sinks ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The default order is exactly the explicit order of the eight GPUs.
+    assert_eq!(
+        compile(&implicit).unwrap().flows.len(),
+        explicit.flows.len()
+    );
+}
+
+fn local_ring() -> String {
+    MINI.replace("flow_count = 8", "flow_count = 2")
+        .replace("sources = [0, 1, 2, 3, 4, 5, 6, 7]", "sources = [0, 1]")
+        .replace("sinks = [1, 2, 3, 4, 5, 6, 7, 0]", "sinks = [1, 0]")
+}
+
+#[test]
+fn local_ring_requires_distinct_participants() {
+    let duplicate = local_ring()
+        .replace("sources = [0, 1]", "sources = [0, 0]")
+        .replace("sinks = [1, 0]", "sinks = [0, 0]");
+    assert!(
+        compile(&duplicate).is_err(),
+        "GPU 0 occurs twice in the ring"
+    );
+}
+
+#[test]
+fn local_ring_keeps_the_root_start_offset() {
+    let image =
+        compile(&local_ring().replace("initial_delay = 0.0", "initial_delay = 0.000002")).unwrap();
+    // Two steps, each with two 160,000-byte channels sharing a 300 B/ns port.
+    let finish = 2_000 + 2 * (2 * 25 + 320_000_u64.div_ceil(300) + 9_000 / 300);
+    let deadlines: Vec<_> = image
+        .host_states
+        .iter()
+        .flat_map(|host| &host.generators)
+        .map(|generator| generator.next_emission.departure_time_ns)
+        .collect();
+    assert_eq!(deadlines, [finish, finish]);
+}
+
+fn two_server_locality() -> ServerLocality {
+    let config = SpectrumXConfig {
+        gpus: 2,
+        gpus_per_server: 1,
+        nics_per_asw: 2,
+        psws: 1,
+        gpu_type: "GB10".into(),
+        nic_rate_bps: 100_000_000_000,
+        uplink_rate_bps: 400_000_000_000,
+        nvlink_rate_bps: 2_400_000_000_000,
+        link_delay_ns: 500,
+        nvlink_delay_ns: 25,
+    };
+    ServerLocality::new(RailTopology::new(&config).unwrap().profile())
+}
+
+#[test]
+fn nvlink_delay_reports_overflow_instead_of_wrapping() {
+    // The port must serialize 2^126 bytes at 300 B/ns. Even its delay
+    // alone cannot fit in a u64, so the documented result is None.
+    assert_eq!(
+        two_server_locality().nvlink_message_delay_ns(1 << 63, 1 << 63, 9_000),
+        None
+    );
+}
+
+#[test]
+fn max_bdp_counts_only_paths_between_distinct_hosts() {
+    let locality = two_server_locality();
+    // Both directions have just two 100 Gb/s NIC links. There is no local GPU pair.
+    let rtt_ns = 4 * 500 + 2 * 720;
+    assert_eq!(locality.max_bdp_bytes(9_000), Some(rtt_ns * 100 / 8));
+}
