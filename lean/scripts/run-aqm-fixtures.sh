@@ -9,7 +9,7 @@ cd "$lean_dir"
 lake build aqm_check
 
 checker="$lean_dir/.lake/build/bin/aqm_check"
-fixture_dir="$lean_dir/fixtures/aqm"
+fixture_dir="$lean_dir/fixtures/legacy/aqm"
 
 failures=0
 

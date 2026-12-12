@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The trace directory is normally the committed fixtures, lean/fixtures/tcp: Days AGO Scalar
+# The trace directory is normally the committed fixtures, lean/fixtures/days/tcp: Days AGO Scalar
 # certificates that executor/tests/tcp_semantics.rs (adversarial images) and
 # tests/leanguard_certificates.rs (TOML scenarios lowered by the Days AGO compiler) regenerate byte
 # for byte. CI runs it on that directory.

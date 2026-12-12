@@ -7,7 +7,7 @@ cd "$root/lean"
 lake build wfq_check
 
 status=0
-for expected in fixtures/wfq/*.coverage.expected; do
+for expected in fixtures/legacy/wfq/*.coverage.expected; do
   csv="${expected%.coverage.expected}.csv"
   tmp="$(mktemp -p .)"
   if .lake/build/bin/wfq_check --coverage-out "$tmp" "$csv" >/dev/null 2>&1; then

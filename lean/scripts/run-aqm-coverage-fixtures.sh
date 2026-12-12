@@ -7,7 +7,7 @@ cd "$root/lean"
 lake build aqm_check
 
 status=0
-for expected in fixtures/aqm/*.coverage.expected; do
+for expected in fixtures/legacy/aqm/*.coverage.expected; do
   csv="${expected%.coverage.expected}.csv"
   tmp="$(mktemp -p .)"
   if .lake/build/bin/aqm_check --coverage-out "$tmp" "$csv" >/dev/null 2>&1; then

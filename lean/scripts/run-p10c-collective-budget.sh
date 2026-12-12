@@ -5,7 +5,7 @@
 # 22x). Each pair is one scenario at two sizes; the larger trace's heartbeats may grow by at most
 # 200% of the row ratio, and no input may exceed the per-row cap.
 #
-# Budget fixtures (lean/fixtures/p10c/budget/), Scalar traces of days at 26dc1d1:
+# Budget fixtures (lean/fixtures/days/p10c/budget/), Scalar traces of days at 26dc1d1:
 #   collective_roce_ring_lossy_150000.csv: configs/p15/roce_ring_lossy.toml with size = 150000
 #     (1,073 rows); its small twin collective_roce_ring_lossy_executor_accept.csv is the same
 #     ring at 40,000 B (225 rows, P15).
@@ -25,7 +25,7 @@ cd "$lean_dir"
 lake build p10c_collective_diff
 
 diff_checker="$lean_dir/.lake/build/bin/p10c_collective_diff"
-fixture_dir="$lean_dir/fixtures/p10c"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 max_ratio_percent=200
 max_per_row=200
 

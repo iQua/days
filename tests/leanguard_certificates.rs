@@ -1,7 +1,7 @@
 //! P16 L2: Days AGO LeanGuard certificates from scenarios that lower through the Days AGO compiler.
 //!
 //! Each `configs/leanguard/<name>.toml` lowers through `compile_config`; the certificate its Scalar
-//! full-observation run writes is committed under `lean/fixtures/`, byte for byte, and a CPU run
+//! full-observation run writes is committed under `lean/fixtures/days/`, byte for byte, and a CPU run
 //! must write the same bytes. CI's LeanGuard job checks the committed certificates (expected
 //! ACCEPT) and mutations of them (expected REJECT): `run-tcp-campaign.sh` and
 //! `run-p10c-mechanism-campaign.sh` (its `wfq` mode certifies Days AGO's exact-rational WFQ), and
@@ -149,7 +149,7 @@ fn resumed(image: &SimulationImage, horizon_ns: u64) -> (SimulationImage, RunRes
 /// Compares `csv` with the committed fixture, or writes it under `DAYS_UPDATE_LEANGUARD_FIXTURES`.
 fn assert_fixture(csv: &str, fixture: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("lean/fixtures")
+        .join("lean/fixtures/days")
         .join(fixture);
     if std::env::var_os("DAYS_UPDATE_LEANGUARD_FIXTURES").is_some() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -9,7 +9,7 @@ cd "$lean_dir"
 lake build cubic_check
 
 checker="$lean_dir/.lake/build/bin/cubic_check"
-fixture_dir="$lean_dir/fixtures/cubic"
+fixture_dir="$lean_dir/fixtures/legacy/cubic"
 
 failures=0
 

@@ -3595,7 +3595,8 @@ fn scalar_adversarial_trace_covers_tcp_leanguard_transition_classes() {
     ));
     // Each trace is a committed LeanGuard fixture that CI's `run-tcp-campaign.sh` checks, with its
     // mutations. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to regenerate.
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lean/fixtures/tcp");
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../lean/fixtures/days/tcp");
     for (algorithm, records) in traces {
         let csv = days_executor::tcp_transitions_csv(&records)
             .expect("one scalar run must have unique canonical event keys");

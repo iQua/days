@@ -4,7 +4,7 @@
 # result, ACCEPT or the same first REJECT message, on
 #   1. every case of the collective campaign (its fixtures and its RED mutations), run through the
 #      drop-in differential checker, which exits 3 on any disagreement;
-#   2. the larger budget fixtures (lean/fixtures/p10c/budget/), which must be accepted; and
+#   2. the larger budget fixtures (lean/fixtures/days/p10c/budget/), which must be accepted; and
 #   3. a generated mutation set: per fixture, per mutation kind, single-edit mutants from fixed seeds.
 # Extra collective CSVs given as arguments join the generated set.
 set -euo pipefail
@@ -16,7 +16,7 @@ cd "$lean_dir"
 lake build p10c_collective_diff
 
 diff_checker="$lean_dir/.lake/build/bin/p10c_collective_diff"
-fixture_dir="$lean_dir/fixtures/p10c"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 
 echo "== collective campaign through the differential checker"
 P10C_COLLECTIVE_CHECKER="$diff_checker" bash "$script_dir/run-p10c-collective-campaign.sh"

@@ -9,7 +9,7 @@ lake build p10c_aqm_check
 
 # P10C_AQM_CHECKER substitutes a drop-in checker (run-p10c-aqm-differential.sh).
 checker="${P10C_AQM_CHECKER:-$lean_dir/.lake/build/bin/p10c_aqm_check}"
-fixture_dir="$lean_dir/fixtures/p10c"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 

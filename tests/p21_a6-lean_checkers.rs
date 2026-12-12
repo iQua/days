@@ -10,7 +10,7 @@ const MECH: &str = "p10c_mechanisms_check";
 const COLLECTIVE: &str = "p10c_collective_check";
 
 fn fixture(name: &str) -> String {
-    fs::read_to_string(Path::new("lean/fixtures/p10c").join(name)).unwrap()
+    fs::read_to_string(Path::new("lean/fixtures/days/p10c").join(name)).unwrap()
 }
 
 fn reject(binary: &str, args: &[&str], csv: String) {
@@ -18,7 +18,7 @@ fn reject(binary: &str, args: &[&str], csv: String) {
         .join("lean/.lake/build/bin")
         .join(binary);
     let result = Command::new(path)
-        .current_dir("lean/fixtures/p10c")
+        .current_dir("lean/fixtures/days/p10c")
         .args(args)
         .write_stdin(csv)
         .output()
@@ -373,14 +373,14 @@ fn a_one_line_non_schema_is_not_a_tcp_certificate() {
 #[test]
 fn legacy_drr_must_stop_at_the_first_eligible_head() {
     // One 1500-byte quantum pays for 1000 bytes. A second wrap is illegal.
-    let csv = fixture("../drr/drr_single_class_accept.csv")
+    let csv = fixture("../../legacy/drr/drr_single_class_accept.csv")
         .replace("1500,500,8000000,0,1,", "1500,2000,8000000,0,2,");
     reject("drr_check", &["/dev/stdin"], csv);
 }
 
 #[test]
 fn legacy_wfq_must_not_serialize_1000_bytes_in_zero_ns() {
-    let csv = fixture("../wfq/wfq_single_class_accept.csv")
+    let csv = fixture("../../legacy/wfq/wfq_single_class_accept.csv")
         .replace(",1000000,1000000", ",1000000,0")
         .replace("1000000,2,depart", "0,2,depart");
     reject("wfq_check", &["/dev/stdin"], csv);
@@ -388,7 +388,7 @@ fn legacy_wfq_must_not_serialize_1000_bytes_in_zero_ns() {
 
 #[test]
 fn legacy_aqm_must_keep_the_capacity_of_one_queue_constant() {
-    let mut csv = fixture("../aqm/taildrop_accept.csv");
+    let mut csv = fixture("../../legacy/aqm/taildrop_accept.csv");
     csv.push_str(
         "1,1,decision,0,0,1,0,100,drop,1,packets,1,100,not_ect,not_ect,tail_drop,,,,,,,\n",
     );

@@ -9,7 +9,7 @@ cd "$lean_dir"
 lake build drr_check
 
 checker="$lean_dir/.lake/build/bin/drr_check"
-fixture_dir="$lean_dir/fixtures/drr"
+fixture_dir="$lean_dir/fixtures/legacy/drr"
 
 failures=0
 

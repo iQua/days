@@ -105,7 +105,7 @@ fn simulate_and_check_must_not_reuse_a_previous_runs_trace() {
     )
     .unwrap();
     fs::copy(
-        "lean/fixtures/aqm/taildrop_accept.csv",
+        "lean/fixtures/legacy/aqm/taildrop_accept.csv",
         dir.path().join("aqm_events.csv"),
     )
     .unwrap();
@@ -152,7 +152,7 @@ fn testgen_replay_should_request_checker_coverpoints() {
     fs::create_dir_all(&logs).unwrap();
     fs::write(case.join("config.toml"), "threading = \"single\"\n").unwrap();
     let runner = dir.path().join("emit-aqm");
-    let fixture = fs::canonicalize("lean/fixtures/aqm/taildrop_accept.csv").unwrap();
+    let fixture = fs::canonicalize("lean/fixtures/legacy/aqm/taildrop_accept.csv").unwrap();
     fs::write(
         &runner,
         format!(

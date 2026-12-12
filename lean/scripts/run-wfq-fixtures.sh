@@ -9,7 +9,7 @@ cd "$lean_dir"
 lake build wfq_check
 
 checker="$lean_dir/.lake/build/bin/wfq_check"
-fixture_dir="$lean_dir/fixtures/wfq"
+fixture_dir="$lean_dir/fixtures/legacy/wfq"
 
 failures=0
 

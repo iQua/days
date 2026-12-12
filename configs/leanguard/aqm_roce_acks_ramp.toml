@@ -2,7 +2,7 @@
 # M3; P16 ecnramp converted it from RED_ECN at 70%/90% of 20 packets, Pmax 4/5). Inside the ramp
 # each data arrival draws; an ACK never draws and is admitted unmarked at any depth.
 # tests/leanguard_certificates.rs lowers it and writes the Scalar AQM certificate
-# lean/fixtures/p10c/aqm_roce_acks_ramp_compiled_executor_accept.csv.
+# lean/fixtures/days/p10c/aqm_roce_acks_ramp_compiled_executor_accept.csv.
 seed = 16
 edges = [[0, 3], [1, 3], [2, 3]]
 hosts = [0, 1, 2]

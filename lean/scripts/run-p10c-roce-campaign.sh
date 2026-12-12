@@ -58,7 +58,7 @@ cd "$lean_dir"
 lake build p10c_roce_check
 
 checker="$lean_dir/.lake/build/bin/p10c_roce_check"
-fixture_dir="$lean_dir/fixtures/p10c"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 mutations=0

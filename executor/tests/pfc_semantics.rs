@@ -1091,7 +1091,7 @@ fn pfc_certificate_is_generated_byte_for_byte_by_the_scalar_oracle() {
 
     assert_eq!(
         pfc_transitions_csv(&records).unwrap(),
-        include_str!("../../lean/fixtures/p10c/pfc_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/pfc_executor_accept.csv")
     );
 }
 

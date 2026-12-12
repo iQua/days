@@ -8,7 +8,7 @@ cd "$lean_dir"
 lake build sp_check
 
 checker="$lean_dir/.lake/build/bin/sp_check"
-fixture_dir="$lean_dir/fixtures/sp"
+fixture_dir="$lean_dir/fixtures/days/sp"
 failures=0
 checked=0
 

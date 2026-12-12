@@ -18,7 +18,7 @@ cd "$lean_dir"
 lake build p10c_aqm_diff
 
 diff_checker="$lean_dir/.lake/build/bin/p10c_aqm_diff"
-fixture_dir="$lean_dir/fixtures/p10c"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 
 echo "== P10c AQM campaign through the differential checker"
 P10C_AQM_CHECKER="$diff_checker" bash "$script_dir/run-p10c-aqm-campaign.sh"

@@ -227,24 +227,24 @@ Every inbound claim, arrival and local completion is bound to the delivery host 
 Committed Days AGO certificate fixtures can be checked directly, for example:
 
 ```bash
-./.lake/build/bin/p10c_aqm_check fixtures/p10c/aqm_executor_accept.csv
-./.lake/build/bin/p10c_dcqcn_check fixtures/p10c/dcqcn_executor_trace_accept.csv
-./.lake/build/bin/p10c_dcqcn_check trace fixtures/p10c/dcqcn_cnp_join_t26_accept.dcqcn.csv \
-  fixtures/p10c/dcqcn_cnp_join_t26_accept.cnp.csv
-./.lake/build/bin/p10c_mechanisms_check drr fixtures/p10c/drr_executor_accept.csv
-./.lake/build/bin/p10c_collective_check fixtures/p10c/collective_allgather_executor_accept.csv
-./.lake/build/bin/p10c_roce_check trace fixtures/p10c/roce_trace_timeout_executor_accept.sender.csv \
-  fixtures/p10c/roce_trace_timeout_executor_accept.receiver.csv \
-  fixtures/p10c/roce_trace_timeout_executor_accept.dcqcn.csv \
-  --pfc fixtures/p10c/roce_trace_timeout_executor_accept.pfc.csv \
-  "$(cat fixtures/p10c/roce_trace_timeout_executor_accept.stop_time_ns)"
-./.lake/build/bin/sp_check fixtures/sp/sp_priority_and_fifo_accept.csv
-./.lake/build/bin/sp_check fixtures/sp/sp_compiled_executor_accept.csv
-./.lake/build/bin/p10c_mechanisms_check wfq fixtures/p10c/wfq_compiled_executor_accept.csv
-./.lake/build/bin/p10c_mechanisms_check taildrop fixtures/p10c/taildrop_tcp_reno_compiled_executor_accept.csv
-./.lake/build/bin/p10c_mechanisms_check ecmp fixtures/p10c/ecmp_rail_mini_roce_compiled_executor_accept.csv \
-  fixtures/p10c/ecmp_rail_mini_roce_compiled_executor_accept.manifest.csv
-./.lake/build/bin/tcp_check fixtures/tcp/reno-compiled-tcp-events.csv
+./.lake/build/bin/p10c_aqm_check fixtures/days/p10c/aqm_executor_accept.csv
+./.lake/build/bin/p10c_dcqcn_check fixtures/days/p10c/dcqcn_executor_trace_accept.csv
+./.lake/build/bin/p10c_dcqcn_check trace fixtures/days/p10c/dcqcn_cnp_join_t26_accept.dcqcn.csv \
+  fixtures/days/p10c/dcqcn_cnp_join_t26_accept.cnp.csv
+./.lake/build/bin/p10c_mechanisms_check drr fixtures/days/p10c/drr_executor_accept.csv
+./.lake/build/bin/p10c_collective_check fixtures/days/p10c/collective_allgather_executor_accept.csv
+./.lake/build/bin/p10c_roce_check trace fixtures/days/p10c/roce_trace_timeout_executor_accept.sender.csv \
+  fixtures/days/p10c/roce_trace_timeout_executor_accept.receiver.csv \
+  fixtures/days/p10c/roce_trace_timeout_executor_accept.dcqcn.csv \
+  --pfc fixtures/days/p10c/roce_trace_timeout_executor_accept.pfc.csv \
+  "$(cat fixtures/days/p10c/roce_trace_timeout_executor_accept.stop_time_ns)"
+./.lake/build/bin/sp_check fixtures/days/sp/sp_priority_and_fifo_accept.csv
+./.lake/build/bin/sp_check fixtures/days/sp/sp_compiled_executor_accept.csv
+./.lake/build/bin/p10c_mechanisms_check wfq fixtures/days/p10c/wfq_compiled_executor_accept.csv
+./.lake/build/bin/p10c_mechanisms_check taildrop fixtures/days/p10c/taildrop_tcp_reno_compiled_executor_accept.csv
+./.lake/build/bin/p10c_mechanisms_check ecmp fixtures/days/p10c/ecmp_rail_mini_roce_compiled_executor_accept.csv \
+  fixtures/days/p10c/ecmp_rail_mini_roce_compiled_executor_accept.manifest.csv
+./.lake/build/bin/tcp_check fixtures/days/tcp/reno-compiled-tcp-events.csv
 ```
 
 The legacy checkers, `tcp_check`, and `sp_check` also accept
@@ -435,7 +435,7 @@ message.
   - the P10c TailDrop admission and drop campaign (`run-p10c-taildrop-campaign.sh`) and ECMP path
     selection campaign (`run-p10c-ecmp-campaign.sh`, covering `FatTreeEcmp` and `SimAiEcmp`);
   - Static Priority (`run-sp-campaign.sh`, with coverage);
-  - TCP Reno and CUBIC (`run-tcp-campaign.sh lean/fixtures/tcp`, which builds its mutations);
+  - TCP Reno and CUBIC (`run-tcp-campaign.sh lean/fixtures/days/tcp`, which builds its mutations);
   - the collective differential and budget and the AQM differential (below). The P10c AQM
     campaign (`run-p10c-aqm-campaign.sh`) runs in CI only inside the AQM differential, through the
     differential checker.
@@ -465,9 +465,9 @@ a Rust test in CI's `test` job, which fails on any difference:
   campaign passes to the checker. It also writes the two AQM certificates of `aqm_roce_acks.toml`
   (an ECN step on a queue that RoCE ACKs share with data) and `aqm_roce_acks_ramp.toml` (the
   ramp), which pin that ACKs stay unmarked and that every data packet's decision follows the
-  draw. The fixtures are `lean/fixtures/tcp/*-compiled-*.csv`,
-  `lean/fixtures/p10c/*_compiled_executor_accept.csv`, the `*_resumed_executor_accept.csv` files
-  and `lean/fixtures/sp/sp_compiled_executor_accept.csv`.
+  draw. The fixtures are `lean/fixtures/days/tcp/*-compiled-*.csv`,
+  `lean/fixtures/days/p10c/*_compiled_executor_accept.csv`, the `*_resumed_executor_accept.csv` files
+  and `lean/fixtures/days/sp/sp_compiled_executor_accept.csv`.
 - `tests/p19_lgchecks_certificates.rs` uses the opt-in from-zero Scalar capture
   (`run_scalar_with_certificate_capture`) and INPUT-only ECMP manifest exporter
   (`compile_config_with_ecmp_manifest`) to regenerate the `taildrop_*_accept.csv` and
@@ -518,7 +518,7 @@ run describes a different scenario and is accepted. Every CI step below is in
 | Static Priority | Every enqueue, schedule and departure of an SP queue: larger priority first, FIFO within a priority, the scheduled completion time; resumed queues from their `initial_*` rows (`sp_check`; `run-sp-campaign.sh`, with coverage). | Scalar, with the two-worker CPU run required to match: `sched_sp.toml` fresh and resumed; hand-written fixtures. | No pause model: SP under PFC is not certified (a valid Days AGO run under PFC is rejected as an order violation), so the SP scenario has no PFC monitor. |
 | DRR | Each selection against the per-class quanta and deficits; state continuity between rows (`p10c_mechanisms_check drr`; `run-p10c-mechanism-campaign.sh`). | Scalar, with the two-worker CPU run required to match: `sched_drr.toml`; Scalar: a hand-built image (`executor/tests/scalar_switch_schedulers.rs`). | None recorded beyond the common one. |
 | WRR | Each selection against the per-class packet counts; state continuity (`p10c_mechanisms_check wrr`; `run-p10c-mechanism-campaign.sh`). | Scalar, with the two-worker CPU run required to match: `sched_wrr.toml`; Scalar: a hand-built image (`scalar_switch_schedulers.rs`); the hand-written `wrr_wrap_after_saturated_class_accept.csv`. | None recorded beyond the common one. |
-| TCP Reno and CUBIC | Every congestion-control transition: new and duplicate ACKs, fast recovery entry, inflation, partial and full ACKs, timeouts, CUBIC's `K` and `W_max` (`tcp_check`; `run-tcp-campaign.sh lean/fixtures/tcp`, which builds its mutations). | Scalar, with the two-worker CPU run required to match: `tcp_reno.toml` and `tcp_cubic.toml` fan-ins; Scalar: the recovery, timeout and saturation traces of hand-built images (`executor/tests/tcp_semantics.rs`). | None recorded beyond the common one. |
+| TCP Reno and CUBIC | Every congestion-control transition: new and duplicate ACKs, fast recovery entry, inflation, partial and full ACKs, timeouts, CUBIC's `K` and `W_max` (`tcp_check`; `run-tcp-campaign.sh lean/fixtures/days/tcp`, which builds its mutations). | Scalar, with the two-worker CPU run required to match: `tcp_reno.toml` and `tcp_cubic.toml` fan-ins; Scalar: the recovery, timeout and saturation traces of hand-built images (`executor/tests/tcp_semantics.rs`). | None recorded beyond the common one. |
 | Collectives and stage joins (rings, `ReduceScatter`, channels, compute stages, counted joins, stage notifies) | Each stage's progress rows: local completion at the acknowledging ACK or timer, inbound progress replayed by transport, the release at the event that completes the counts, each stage's predecessor lists against the operations it follows and its collective's whole completion at its rank, chunk sizes and positions per algorithm and channel, a notify's lead timer and its whole-chunk delivery exactly its delay after release (`p10c_collective_check`; `run-p10c-collective-campaign.sh`, plus the differential and heartbeat-budget steps). | Scalar: the P14 fixtures of `tests/collective_certificates.rs`, the `collective_collops_*` fixtures of `tests/p16_collops.rs` and `tests/p16_collops_rail.rs`, and the `collective_hostafter_*` fixtures of `tests/p16_hostafter.rs` (all regenerated); the four P15 `collective_roce_*_executor_accept` traces (committed outputs); hand-written RoCE fixtures. | An ungated collective's absolute start and each notify's delay value are not certified (like an unlogged TCP or RoCE root), so a notify that ignored `initial_delay` would still certify. An ungated root notify's collective label is writer-trusted. NVLink delays are accepted as given. The checker does not check which groups a stage follows beyond its predecessor lists: the `after` lists are not in the certificate, so dropping a whole cross-family join is accepted. |
 | Send/Recv | The message's one stage, its local completion at the sender and its delivery at the receiver, both bound to the recorded delivery host: a claim at another host, a claim by another group, or a moved claim rejects (`p10c_collective_check`; the `sendrecv-*` and `ungated-sendrecv-*` cases of `run-p10c-collective-campaign.sh`). | Scalar: `collective_collops_sendrecv`, `collective_hostafter_sendrecv_across_stages` and `collective_hostafter_sendrecv_ungated` (regenerated). | For a message that starts a collective with no predecessor (an ungated root): its source host is not recorded, so a stage falsely claiming to have sent it is accepted; and when it has no sender-side successor, a claim-only rewrite of its receiver's rows is accepted. A consistent rewrite of every record describes a different scenario. |
 | All-to-all, uniform and seeded | Each pair's stage and `floor(S / n)` bytes, or the seeded per-pair bytes re-derived from `seeded_matrix`; the completion join of a rank's sends and arrivals; a zero-send rank's release at its gate and arrivals, counted once (`p10c_collective_check`; the all-to-all, seeded and zero-row cases of `run-p10c-collective-campaign.sh`). | Scalar: the `collective_collops_a2a_*` fixtures (uniform TCP and RoCE, seeded, sparse, isolated rank, zero-row gate, diamond, redundant chain, slow gate) and the rail all-to-alls (regenerated). | Ungated all-to-all pairs log no rows, so they share the ungated-root limits of the row above. The `after` lists are not in the certificate, so a coherent rewrite that drops a zero-send rank's gate is accepted. |

@@ -18,7 +18,7 @@ fn checker(binary: &str) -> Command {
 }
 
 fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
-    let dir = Path::new("lean/fixtures/p10c");
+    let dir = Path::new("lean/fixtures/days/p10c");
     let run = |args: &[&str], csv: String| {
         checker(binary)
             .current_dir(dir)
@@ -81,7 +81,7 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
 
 #[test]
 fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
-    let csv = fs::read_to_string("lean/fixtures/p10c/aqm_mark_mutation_reject.csv").unwrap();
+    let csv = fs::read_to_string("lean/fixtures/days/p10c/aqm_mark_mutation_reject.csv").unwrap();
     let (header, data) = csv.split_once('\n').unwrap();
     // The second column supplies a valid mark, concealing the original zero.
     let rows: String = data
@@ -107,13 +107,13 @@ fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
 #[test]
 fn standalone_schemas() {
     for (binary, path) in [
-        ("aqm_check", "../aqm/taildrop_accept.csv"),
+        ("aqm_check", "../../legacy/aqm/taildrop_accept.csv"),
         (
             "cubic_check",
-            "../cubic/cubic_flight_size_backoff_accept.csv",
+            "../../legacy/cubic/cubic_flight_size_backoff_accept.csv",
         ),
-        ("drr_check", "../drr/drr_single_class_accept.csv"),
-        ("wfq_check", "../wfq/wfq_single_class_accept.csv"),
+        ("drr_check", "../../legacy/drr/drr_single_class_accept.csv"),
+        ("wfq_check", "../../legacy/wfq/wfq_single_class_accept.csv"),
         ("tcp_check", "../tcp/reno-compiled-tcp-events.csv"),
         ("sp_check", "../sp/sp_priority_and_fifo_accept.csv"),
         ("p10c_aqm_check", "aqm_executor_accept.csv"),
@@ -150,7 +150,7 @@ fn legacy_control_and_cross_layer_schemas() {
     check("dcqcn_check", &[dcqcn], &[]);
     check(
         "aqm_dcqcn_check",
-        &["../aqm/taildrop_accept.csv", dcqcn],
+        &["../../legacy/aqm/taildrop_accept.csv", dcqcn],
         &[],
     );
 }
@@ -198,7 +198,7 @@ fn transport_and_companion_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let collective = dir.path().join("collective.csv");
     let header =
-        fs::read_to_string("lean/fixtures/p10c/collective_compute_chain_executor_accept.csv")
+        fs::read_to_string("lean/fixtures/days/p10c/collective_compute_chain_executor_accept.csv")
             .unwrap();
     fs::write(&collective, header.lines().next().unwrap()).unwrap();
     let collective = collective.to_str().unwrap();
@@ -244,7 +244,7 @@ fn transport_and_companion_schemas() {
 #[test]
 fn cubic_preserves_optional_columns_and_reordering_but_rejects_duplicate_extensions() {
     // Without flight_size_bytes, backoff uses the 1000-byte congestion window.
-    let csv = fs::read_to_string("lean/fixtures/cubic/cubic_flight_size_backoff_accept.csv")
+    let csv = fs::read_to_string("lean/fixtures/legacy/cubic/cubic_flight_size_backoff_accept.csv")
         .unwrap()
         .replace("flight_size_bytes,", "")
         .replace(",100,70,70,", ",700,700,");
