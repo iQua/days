@@ -757,6 +757,7 @@ private theorem queueCounterexample_arrival_step (eager : Bool) :
       queueCounterexampleArrival]
   · cases eager <;>
       decide
+  · cases eager <;> decide
 
 private theorem queueCounterexample_ready_step (eager : Bool) :
     AvailableEventStep
@@ -802,6 +803,7 @@ private theorem queueCounterexample_ready_step (eager : Bool) :
       decide
   · rfl
   · exact List.Perm.refl _
+  · cases eager <;> decide
   · cases eager <;> decide
 
 theorem queueCounterexample_execution (eager : Bool) :
@@ -1093,6 +1095,7 @@ private theorem queueCounterexample_remote_step :
   · simp [ReferenceIncrementsValid, tinyQueueTransitionResult,
       queueCounterexampleRemote]
   · decide
+  · decide
 
 private theorem queueCounterexample_completion_step :
     AvailableEventStep
@@ -1128,6 +1131,7 @@ private theorem queueCounterexample_completion_step :
   · rfl
   · simp [ReferenceIncrementsValid, tinyQueueTransitionResult,
       queueCounterexampleCompletion]
+  · decide
   · decide
 
 private theorem queueCounterexample_arrival_localRoundStep :
@@ -1185,7 +1189,7 @@ private theorem queueCounterexample_arrival_localRoundStep :
         (queueCounterexampleRoundStart.machine.localState
           queueCounterexampleNode)),
       ?_, ?_, ?_, ?_,
-      hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundStart] using hevent
     · constructor
@@ -1336,7 +1340,7 @@ private theorem queueCounterexample_ready_localRoundStep :
           queueCounterexampleNode)),
       ?_, ?_, ?_, ?_, hsourceCoherent, ?_, ?_, ?_,
       hroundHeld, [queueCounterexampleRemoteEnvelope],
-      ?_, ?_, ?_⟩
+      ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundMiddle] using hevent
     · constructor
@@ -1393,12 +1397,7 @@ private theorem queueCounterexample_ready_localRoundStep :
     unfold ChildDescriptorsAvailable
     rw [hcpuStore]
     decide
-  · simp [queueCounterexampleRoundMiddle,
-      queueCounterexampleAfterReadyDrain,
-      queueCounterexampleAfterReadyDrainMachine,
-      queueCounterexample_ready_children,
-      localChildren, queueCounterexampleNode,
-      queueCounterexampleCompletion, queueCounterexampleRemote]
+  · rfl
   · simpa [queueCounterexampleRoundMiddle,
       queueCounterexampleAfterReadyDrain,
       queueCounterexampleAfterReadyDrainMachine] using hemissions
@@ -1482,7 +1481,7 @@ private theorem queueCounterexample_remote_localRoundStep :
         queueCounterexampleRemote
         (queueCounterexampleRoundFinish.machine.localState
           queueCounterexampleTerminalNode)),
-      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleRoundFinish] using hevent
     · constructor
@@ -1597,7 +1596,7 @@ private theorem queueCounterexample_completion_localRoundStep :
         queueCounterexampleCompletion
         (queueCounterexampleAfterRemote.machine.localState
           queueCounterexampleNode)),
-      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_⟩
+      ?_, ?_, ?_, ?_, hcoherent, ?_, ?_, ?_, ?_, [], ?_, ?_, ?_, rfl⟩
   · refine ⟨?_, ?_, ?_⟩
     · simpa [queueCounterexampleAfterRemote] using hevent
     · constructor

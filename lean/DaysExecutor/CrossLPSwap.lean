@@ -16,6 +16,25 @@ theorem child_key_mem_allocated_after
   exact List.mem_append_right _
     (List.mem_map.mpr ⟨child, hchild, rfl⟩)
 
+/-- A different LP can neither retire a local carrier nor manufacture one.
+Indeed every inserted child names the other LP as its origin. -/
+theorem cancelledTimer_eq_of_other_step
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {before after : MachineState State} {parent other : Event}
+    (hb : CanonicalPending before.pending) (ha : CanonicalPending after.pending)
+    (hne : parent.target ≠ other.target)
+    (hstep : AvailableEventStep image transition other before after)
+    (request : Option ArmedTimer) :
+    cancelledTimer parent request before.pending = cancelledTimer parent request after.pending := by
+  obtain ⟨_, node, _, result, ht, _, _, halloc, _, _, _, hp, _⟩ := hstep
+  apply cancelledTimer_eq_of_local parent request hb ha
+  intro e he ho
+  have hd : e.target ≠ other.target := by rw [he]; exact hne
+  rw [hp, mem_insertEvents_iff, mem_dispatchResidue_of_other_target (canonicalPending_nodup hb) hd]
+  refine ⟨Or.inr, fun h => h.resolve_left ?_⟩
+  intro hc
+  exact hne (ho.symm.trans ((childrenOriginSequence_member _ _ _ halloc.1 hc).1.trans ht.symm))
+
 /--
 Two distinct-LP steps that were both pending before the first step can be replayed in the opposite
 order. Endpoint equivalence is established separately after both materialized steps are available.
@@ -66,10 +85,10 @@ theorem cross_lp_co_pending_steps_replay
       hrightCursor, hrightOtherCursor⟩
   rcases hleftApplies with
     ⟨hleftState, _, hleftOther, _, hleftConsumptions,
-      hleftIncrements⟩
+      hleftIncrements, hleftTimers⟩
   rcases hrightApplies with
     ⟨hrightState, _, hrightOther, _, hrightConsumptions,
-      hrightIncrements⟩
+      hrightIncrements, hrightTimers⟩
   have hnodeIds : leftNode.id ≠ rightNode.id := by
     intro heq
     apply htarget
@@ -121,20 +140,20 @@ theorem cross_lp_co_pending_steps_replay
       before hbefore hrightMemBefore hrightTarget
       hrightTransitionBefore hrightOriginBefore hrightKeys
       hrightFreshBefore hrightConsumptionsBefore
-      hrightIncrementsBefore hrightNewStateNodup
+      hrightIncrementsBefore hrightNewStateNodup (by
+        rw [← hrightStateBefore]
+        exact hrightTimers.transfer (cancelledTimer_eq_of_other_step
+          hbefore.1 hafterLeft.1 (Ne.symm htarget) hleftSaved _).symm)
   have hrightStep :
       AvailableEventStep image transition right before afterRight :=
     hrightMaterialized.1
   have hafterRight : MachineWellFormed image afterRight :=
     hrightMaterialized.2
-  have hleftRightNe : left ≠ right := by
-    intro heq
-    apply htarget
-    rw [heq]
   have hleftMemAfterRight : left ∈ afterRight.pending := by
     unfold afterRight materializeScalarResult
     rw [mem_insertEvents_iff]
-    exact Or.inr ((List.mem_erase_of_ne hleftRightNe).mpr hleftMem)
+    exact Or.inr ((mem_dispatchResidue_of_other_target
+      (canonicalPending_nodup hbefore.1) htarget).mpr hleftMem)
   have hleftTransitionAfterRight :
       transition leftNode left (afterRight.localState leftNode)
         leftResult := by
@@ -194,7 +213,13 @@ theorem cross_lp_co_pending_steps_replay
       afterRight hafterRight hleftMemAfterRight hleftTarget
       hleftTransitionAfterRight hleftOriginAfterRight hleftKeys
       hleftFreshAfterRight hleftConsumptionsAfterRight
-      hleftIncrementsAfterRight hleftNewStateNodup
+      hleftIncrementsAfterRight hleftNewStateNodup (by
+        have hne : leftNode ≠ rightNode := fun h => hnodeIds (congrArg NodeDescriptor.id h)
+        have hstate : afterRight.localState leftNode = before.localState leftNode := by
+          simp [afterRight, materializeScalarResult, hne]
+        rw [hstate]
+        exact hleftTimers.transfer (cancelledTimer_eq_of_other_step
+          hbefore.1 hafterRight.1 htarget hrightStep _))
   exact ⟨afterRight, afterRightLeft, hrightStep,
     hleftMaterialized.1, hleftMaterialized.2⟩
 
@@ -361,60 +386,38 @@ theorem cross_lp_co_pending_steps_commute
           (hleftOther node hnode hnodeLeft).1,
           (hswappedLeftOther node hnode hnodeLeft).1,
           (hswappedRightOther node hnode hnodeRight).1]
-  have hleftRightNe : left ≠ right := by
-    intro heq
-    exact htarget (congrArg Event.target heq)
-  have hrightNotLeftChild : right ∉ leftResult.children := by
-    intro hchild
-    exact (hleftAllocates.2.2.1 right hchild)
-      ((hbefore.2.2.2.1 right hrightMem).1)
-  have hleftNotRightChild : left ∉ rightResult.children := by
-    intro hchild
-    have hrightFresh := hrightAllocates.2.2.1 left hchild
-    apply hrightFresh
-    rw [hleftAllocates.2.2.2.1]
-    exact List.mem_append_left _
-      ((hbefore.2.2.2.1 left hleftSaved.1).1)
+  have hleftCancel := cancelledTimer_eq_of_other_step
+    hbefore.1 hafterRight.1 htarget hrightFirstSaved leftResult.supersededTimer
+  have hrightCancel := cancelledTimer_eq_of_other_step
+    hbefore.1 hafterLeft.1 (Ne.symm htarget) hleftSaved rightResult.supersededTimer
   have hpending :
       afterLeftRight.pending = afterRightLeft.pending := by
-    apply canonicalPending_eq_of_mem_iff
-      hafterLeftRight.1 hafterRightLeft.1
+    apply canonicalPending_eq_of_mem_iff hafterLeftRight.1 hafterRightLeft.1
     intro candidate
-    rw [hrightPending, hswappedLeftPending,
-      mem_insertEvents_iff, mem_insertEvents_iff]
-    rw [
-      (canonicalPending_nodup hafterLeft.1).mem_erase_iff,
-      (canonicalPending_nodup hafterRight.1).mem_erase_iff]
-    rw [hleftPending, hswappedRightPending,
-      mem_insertEvents_iff, mem_insertEvents_iff]
-    rw [
-      (canonicalPending_nodup hbefore.1).mem_erase_iff,
-      (canonicalPending_nodup hbefore.1).mem_erase_iff]
-    constructor <;> intro hmem
-    · rcases hmem with hrightChild |
-          ⟨hcandidateRight, hleftChild |
-            ⟨hcandidateLeft, hbeforeMem⟩⟩
-      · exact Or.inr
-          ⟨by
-            intro heq
-            subst candidate
-            exact hleftNotRightChild hrightChild,
-          Or.inl hrightChild⟩
-      · exact Or.inl hleftChild
-      · exact Or.inr
-          ⟨hcandidateLeft, Or.inr ⟨hcandidateRight, hbeforeMem⟩⟩
-    · rcases hmem with hleftChild |
-          ⟨hcandidateLeft, hrightChild |
-            ⟨hcandidateRight, hbeforeMem⟩⟩
-      · exact Or.inr
-          ⟨by
-            intro heq
-            subst candidate
-            exact hrightNotLeftChild hleftChild,
-          Or.inl hleftChild⟩
-      · exact Or.inl hrightChild
-      · exact Or.inr
-          ⟨hcandidateRight, Or.inr ⟨hcandidateLeft, hbeforeMem⟩⟩
+    have hnewLeft (hc : candidate ∈ leftResult.children) :
+        candidate ≠ right ∧
+          cancelledTimer right rightResult.supersededTimer before.pending ≠ some candidate := by
+      have hf : candidate ∉ before.pending :=
+        fun hm => hleftAllocates.2.2.1 candidate hc (hbefore.2.2.2.1 candidate hm).1
+      exact ⟨fun heq => hf (heq.symm ▸ hrightMem), fun heq => hf (cancelledTimer_spec heq).1⟩
+    have hnewRight (hc : candidate ∈ rightResult.children) :
+        candidate ≠ left ∧
+          cancelledTimer left leftResult.supersededTimer before.pending ≠ some candidate := by
+      have hf : candidate ∉ before.pending :=
+        fun hm => hswappedRightAllocates.2.2.1 candidate hc (hbefore.2.2.2.1 candidate hm).1
+      exact ⟨fun heq => hf (heq.symm ▸ hleftSaved.1), fun heq => hf (cancelledTimer_spec heq).1⟩
+    rw [hrightPending, hswappedLeftPending, mem_insertEvents_iff, mem_insertEvents_iff,
+      mem_dispatchResidue_iff (canonicalPending_nodup hafterLeft.1),
+      mem_dispatchResidue_iff (canonicalPending_nodup hafterRight.1),
+      ← hrightCancel, ← hleftCancel, hleftPending, hswappedRightPending,
+      mem_insertEvents_iff, mem_insertEvents_iff,
+      mem_dispatchResidue_iff (canonicalPending_nodup hbefore.1),
+      mem_dispatchResidue_iff (canonicalPending_nodup hbefore.1)]
+    by_cases hl : candidate ∈ leftResult.children
+    · exact ⟨fun _ => .inl hl, fun _ => .inr ⟨(hnewLeft hl).1, (hnewLeft hl).2, .inl hl⟩⟩
+    by_cases hr : candidate ∈ rightResult.children
+    · exact ⟨fun _ => .inr ⟨(hnewRight hr).1, (hnewRight hr).2, .inl hr⟩, fun _ => .inl hr⟩
+    simp only [hl, hr, false_or, and_left_comm, and_assoc, and_comm]
   have hstores :
       PerLPOwnedStoresEquivalent image afterLeftRight afterRightLeft :=
     perLPOwnedStoresEquivalent_of_wellFormed image

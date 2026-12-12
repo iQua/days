@@ -7,14 +7,6 @@ Pure list and normalization algebra used by CPU/scalar replay proofs.  This modu
 contains no machine-step semantics.
 -/
 
-theorem EventKey.lt_implies_le {left right : EventKey} (hlt : left < right) :
-    left ≤ right := by
-  change EventKey.lexLT left right at hlt
-  change EventKey.lexLE left right
-  unfold EventKey.lexLT at hlt
-  unfold EventKey.lexLE
-  omega
-
 theorem EventKey.lt_of_le_of_ne
     {left right : EventKey}
     (hle : left ≤ right)
@@ -283,6 +275,27 @@ theorem canonicalPending_eq_of_mem_iff
     (canonicalPending_nodup hleft)
     (canonicalPending_nodup hright)
     hmem
+
+/-- The same canonical local timeout candidates give the same retirement,
+regardless of interleaved remote traffic and other LPs' queues. -/
+theorem cancelledTimer_eq_of_local {left right : List Event} (parent : Event)
+    (request : Option ArmedTimer) (hl : CanonicalPending left) (hr : CanonicalPending right)
+    (hmem : ∀ e, e.target = parent.target → e.key.originNode = parent.target →
+      (e ∈ left ↔ e ∈ right)) :
+    cancelledTimer parent request left = cancelledTimer parent request right := by
+  cases request with
+  | none => rfl
+  | some timer =>
+    let matchesTimer := fun e => decide (timer.carries parent.target e)
+    have hfilter : left.filter matchesTimer = right.filter matchesTimer := by
+      apply canonicalPending_eq_of_mem_iff (hl.filter _) (hr.filter _)
+      intro e
+      rw [List.mem_filter, List.mem_filter]
+      by_cases h : timer.carries parent.target e
+      · rw [hmem e h.1 h.2.1]
+      · simp [matchesTimer, h]
+    change left.find? matchesTimer = right.find? matchesTimer
+    rw [← List.head?_filter, ← List.head?_filter, hfilter]
 
 theorem RunSummary.add_comm (left right : RunSummary) :
     RunSummary.add left right = RunSummary.add right left := by

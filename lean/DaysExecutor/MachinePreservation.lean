@@ -477,6 +477,17 @@ theorem pendingOwnedReferencesFor_erase_irrelevant (image : SimulationImage Stat
 
 /-- Immediate insertion plus dispatch changes a pending hold only for a packet-bearing
 event processed at its own LP. -/
+theorem pendingOwnedReferencesFor_dispatchResidue (image : SimulationImage State)
+    (target : NodeId) (before : List Event) (event : Event) (request : Option ArmedTimer) :
+    pendingOwnedReferencesFor image target (dispatchResidue event request before) =
+      pendingOwnedReferencesFor image target (before.erase event) := by
+  unfold dispatchResidue
+  cases h : cancelledTimer event request before with
+  | none => rfl
+  | some stale =>
+    obtain ⟨_, _, _, hmatch⟩ := cancelledTimer_spec h
+    exact pendingOwnedReferencesFor_erase_irrelevant image target _ stale (.inr hmatch.2.2.1)
+
 theorem pendingOwnedReferencesFor_insertEvents_erase
     (image : SimulationImage State) (target : NodeId)
     (before children : List Event) (event : Event)

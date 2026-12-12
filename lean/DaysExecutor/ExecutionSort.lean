@@ -49,9 +49,9 @@ theorem adjacent_available_steps_key_ne
       hadvance node left (before.localState node)
         result htransition right hchild
     exact fun heq => EventKey.lt_irrefl _ (by simpa [heq] using hlt)
-  · have hrightBefore := List.mem_of_mem_erase hold
+  · have hrightBefore := mem_of_mem_dispatchResidue hold
     have hrightNeLeft :=
-      ((canonicalPending_nodup hbefore.1).mem_erase_iff.mp hold).1
+      ((canonicalPending_nodup hbefore.1).mem_erase_iff.mp (mem_erase_of_mem_dispatchResidue hold)).1
     intro hkey
     apply hrightNeLeft
     exact event_eq_of_canonical_key_eq before.pending hbefore.1

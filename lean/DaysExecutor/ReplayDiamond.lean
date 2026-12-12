@@ -278,6 +278,6 @@ theorem right_mem_before_of_inverted_steps
     exact False.elim
       (EventKey.lt_irrefl right.key
         (EventKey.lt_trans hkey hforward))
-  · exact List.mem_of_mem_erase hremaining
+  · exact mem_of_mem_dispatchResidue hremaining
 
 end DaysExecutor

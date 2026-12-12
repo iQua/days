@@ -84,7 +84,7 @@ theorem roundSerializabilityOverCut_proved
 
 theorem f2GlobalTimePrefixCorollary_core :
     F2GlobalTimePrefixCorollary := by
-  intro emissions startPending drainedEvents bounds horizon cut
+  intro emissions startPending drainedEvents bounds horizon cut cancelled
       hconstant hdrained event
   subst bounds
   rw [hdrained.2.2 event]

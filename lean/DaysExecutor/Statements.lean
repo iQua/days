@@ -83,18 +83,16 @@ def RoundSerializabilityOverCut
         SameMachineResult image serialFinish finish.machine
 
 /--
-F2 constant-instance corollary statement: a drained consistent cut under
-`B_j = (H,0,0,0)` is exactly the reachable global time prefix below `H`, recovering Rust's V1
-statement at `executor/src/safe_horizon.rs:264-271,392-395`.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+Under `B_j = (H,0,0,0)` the cut is the reachable global time prefix below `H`
+excluding the exact events cancelled during the drain (`executor/src/safe_horizon.rs:437–464`).
+The empty cancellation list recovers the ordinary time prefix.
 -/
 def F2GlobalTimePrefixCorollary : Prop :=
-  ∀ emissions startPending drainedEvents bounds horizon cut,
+  ∀ emissions startPending drainedEvents bounds horizon cut cancelled,
     IsConstantBoundFamily bounds horizon →
-    DrainedConsistentCut emissions startPending drainedEvents bounds cut →
+    DrainedConsistentCut emissions startPending drainedEvents bounds cut cancelled →
     ∀ event,
-      cut event ↔ TimePrefix emissions startPending horizon event
+      cut event ↔ TimePrefix emissions startPending horizon event cancelled
 
 /--
 F2 theorem statement from plan §8: round serializability over arbitrary per-LP consistent cuts,

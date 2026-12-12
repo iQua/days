@@ -204,7 +204,7 @@ theorem localRoundStep_flattenedOutboxes_perm
         (flattenedOutboxes image after) := by
   rcases hstep with
     ⟨hnode, _, result, htransition, _, _, _, _, _, _, _, _,
-      emittedRemote, hfrom, hsource, hother⟩
+      emittedRemote, hfrom, hsource, hother, _⟩
   exact ⟨result, emittedRemote, htransition, hfrom,
     flatMap_outbox_update_perm image.nodes node before.outboxes after.outboxes
       emittedRemote hunique hnode hsource hother⟩
@@ -281,7 +281,21 @@ def RoundScalarProgress
       event ∈ scalar.pending ↔ event ∈ roundEventUniverse image cpu) ∧
     cpu.machine.nextOriginSeq = scalar.nextOriginSeq ∧
     cpu.machine.allocatedKeys = scalar.allocatedKeys ∧
-    cpu.machine.emissions = scalar.emissions
+    cpu.machine.emissions = scalar.emissions ∧
+    CanonicalPending cpu.machine.pending ∧
+    (∀ e ∈ scalar.pending, e.key.originNode = e.target → e ∈ cpu.machine.pending)
+
+/-- Remote children have their emitter's origin. All potential timer carriers
+therefore already sit in the LP-local list, including imported duplicates. -/
+theorem RoundScalarProgress.cancelledTimer_eq
+    {image : SimulationImage State} {cpu : RoundState State} {scalar : MachineState State}
+    (h : RoundScalarProgress image cpu scalar) (event : Event) (request : Option ArmedTimer) :
+    cancelledTimer event request cpu.machine.pending = cancelledTimer event request scalar.pending := by
+  obtain ⟨hwf, _, _, _, _, _, _, hcover, _, _, _, hp, hlocal⟩ := h
+  apply cancelledTimer_eq_of_local event request hp hwf.1
+  intro e ht ho
+  exact ⟨fun he => (hcover e).mpr (List.mem_append_left _ he),
+    fun he => hlocal e he (ho.trans ht.symm)⟩
 
 /-- Empty declared outboxes flatten to the empty list. -/
 theorem flattenedOutboxes_eq_nil_of_allEmpty
@@ -308,7 +322,7 @@ theorem roundScalarProgress_start
   have houtboxes :=
     flattenedOutboxes_eq_nil_of_allEmpty image start hstart.1
   refine ⟨hstart.2.1, ?_, fun _ _ => rfl, rfl, rfl, rfl, rfl,
-    ?_, rfl, rfl, rfl⟩
+    ?_, rfl, rfl, rfl, hstart.2.1.1, fun _ hm _ => hm⟩
   · unfold roundEventUniverse
     rw [houtboxes]
     simp only [List.map_nil, List.append_nil]
@@ -360,7 +374,7 @@ theorem roundScalarProgress_finish
     completeCanonicalExchange_pending_mem_iff image drained next hexchange
   rcases hprogress with
     ⟨hscalarWellFormed, _, hlocal, hsummary, hobserved, hdepartures,
-      harrivals, hpendingCover, hcursors, hallocated, hemissions⟩
+      harrivals, hpendingCover, hcursors, hallocated, hemissions, _, _⟩
   rcases hexchange with
     ⟨_, _, _, _, _, hnextFields, _, hnextSummary, hnextObserved,
       hnextDepartures, hnextArrivals, hnextCursors, hnextAllocated,
@@ -416,14 +430,15 @@ theorem roundScalarProgress_step
         scalarBefore scalarAfter)
     (hscalarWellFormed : MachineWellFormed image scalarAfter) :
     RoundScalarProgress image cpuAfter scalarAfter := by
+  have htimerEq := hprogress.cancelledTimer_eq event
   rcases hprogress with
     ⟨hbeforeWellFormed, huniverse, hlocal, hsummary, hobserved,
       hdepartures, harrivals, hpendingCover, hcursors,
-      hallocated, hemissionsEq⟩
+      hallocated, hemissionsEq, hcpuCanonical, hself⟩
   rcases hcpu with
     ⟨hnode, hleast, cpuResult, hcpuTransition, hcpuFresh,
       hcpuAllocates, hcpuApplies, _, _, hcpuPending, hcpuEmissions,
-      _, emittedRemote, hremoteFrom, hsourceOutbox, hotherOutboxes⟩
+      _, emittedRemote, hremoteFrom, hsourceOutbox, hotherOutboxes, _⟩
   rcases hscalar with
     ⟨_, scalarNode, hscalarNode, scalarResult, hscalarTarget,
       hscalarTransition, _, hscalarAllocates, hscalarApplies, _,
@@ -441,13 +456,13 @@ theorem roundScalarProgress_step
         exact hcpuTransition)
   subst scalarResult
   rcases hcpuAllocates with
-    ⟨_, hchildKeys, _, hcpuAllocatedAfter, hcpuCursorNode,
+    ⟨hsequence, hchildKeys, _, hcpuAllocatedAfter, hcpuCursorNode,
       hcpuCursorOther⟩
   rcases hscalarAllocates with
     ⟨_, _, _, hscalarAllocatedAfter, hscalarCursorNode,
       hscalarCursorOther⟩
   rcases hcpuApplies with
-    ⟨hcpuState, _, hcpuOtherStates, hcpuOutput, _, _⟩
+    ⟨hcpuState, _, hcpuOtherStates, hcpuOutput, _, _, htimers⟩
   rcases hscalarApplies with
     ⟨hscalarState, _, hscalarOtherStates, hscalarOutput, _, _⟩
   have hflattened :
@@ -461,10 +476,11 @@ theorem roundScalarProgress_step
         remoteChildren node.id cpuResult.children :=
     remoteEnvelopesFromStore_map_event image node.id
       (cpuAfter.machine.packetStore node) hremoteFrom
+  let residue := dispatchResidue event cpuResult.supersededTimer cpuBefore.machine.pending
   have hcpuPendingPerm :
       cpuAfter.machine.pending.Perm
         (localChildren node.id cpuResult.children ++
-          cpuBefore.machine.pending.erase event) := by
+          residue) := by
     rw [hcpuPending]
     exact insertEvents_perm_append _ _
   have houtboxEventsPerm :
@@ -475,78 +491,57 @@ theorem roundScalarProgress_step
     rw [List.map_append, hemittedEvents] at hmapped
     exact hmapped.symm
   have heventCpu : event ∈ cpuBefore.machine.pending := hleast.1
-  have hchildrenNodup : cpuResult.children.Nodup := by
-    have hpairwise :=
-      List.pairwise_map.mp hchildKeys
-    exact hpairwise.imp fun hne heq =>
-      hne (congrArg Event.key heq)
-  have huniverseErased :
-      (roundEventUniverse image cpuBefore).erase event =
-        cpuBefore.machine.pending.erase event ++
-          (flattenedOutboxes image cpuBefore).map RemoteEnvelope.event := by
-    unfold roundEventUniverse
-    exact List.erase_append_left _ heventCpu
+  have hbeforePendingNodup := canonicalPending_nodup hbeforeWellFormed.1
+  have hbeforePendingPerm :=
+    perm_of_nodup_of_mem_iff hbeforePendingNodup huniverse hpendingCover
+  have hresiduePerm :
+      (dispatchResidue event cpuResult.supersededTimer scalarBefore.pending).Perm
+        (residue ++ (flattenedOutboxes image cpuBefore).map RemoteEnvelope.event) := by
+    unfold dispatchResidue
+    rw [← htimerEq]
+    apply (eraseDispatched_perm _ _ hbeforePendingPerm).trans
+    rw [roundEventUniverse, eraseDispatched_append _ (canonicalPending_nodup hcpuCanonical)
+      heventCpu htimers.2.2]
   have hafterUniversePerm :
       (roundEventUniverse image cpuAfter).Perm
-        (cpuResult.children ++
-          (roundEventUniverse image cpuBefore).erase event) := by
+        (cpuResult.children ++ (residue ++
+          (flattenedOutboxes image cpuBefore).map RemoteEnvelope.event)) := by
     unfold roundEventUniverse
     have hcombined := hcpuPendingPerm.append houtboxEventsPerm
     have hmoveRemote :
         ((localChildren node.id cpuResult.children ++
-            cpuBefore.machine.pending.erase event) ++
+            residue) ++
           ((flattenedOutboxes image cpuBefore).map RemoteEnvelope.event ++
             remoteChildren node.id cpuResult.children)).Perm
           ((localChildren node.id cpuResult.children ++
               remoteChildren node.id cpuResult.children) ++
-            (cpuBefore.machine.pending.erase event ++
+            (residue ++
               (flattenedOutboxes image cpuBefore).map
                 RemoteEnvelope.event)) := by
       simpa only [List.append_assoc] using
         (List.Perm.append_left
           (localChildren node.id cpuResult.children)
           (List.perm_append_comm :
-            ((cpuBefore.machine.pending.erase event ++
+            ((residue ++
                 (flattenedOutboxes image cpuBefore).map
                   RemoteEnvelope.event) ++
               remoteChildren node.id cpuResult.children).Perm
             (remoteChildren node.id cpuResult.children ++
-              (cpuBefore.machine.pending.erase event ++
+              (residue ++
                 (flattenedOutboxes image cpuBefore).map
                   RemoteEnvelope.event))))
     exact hcombined.trans
       (hmoveRemote.trans
-        ((local_remote_children_perm node.id cpuResult.children).append_right _
-          |>.trans
-            ((List.Perm.of_eq huniverseErased.symm).append_left
-              cpuResult.children)))
-  have htargetNodup :
-      (cpuResult.children ++
-        (roundEventUniverse image cpuBefore).erase event).Nodup := by
-    rw [List.nodup_append]
-    refine ⟨hchildrenNodup, huniverse.erase event, ?_⟩
-    intro child hchild old hold heq
-    subst old
-    have holdUniverse := List.mem_of_mem_erase hold
-    exact hcpuFresh child hchild child holdUniverse rfl
-  have hafterUniverseNodup :
-      (roundEventUniverse image cpuAfter).Nodup :=
-    hafterUniversePerm.nodup_iff.mpr htargetNodup
-  have hbeforePendingNodup :=
-    canonicalPending_nodup hbeforeWellFormed.1
-  have hbeforePendingPerm :
-      scalarBefore.pending.Perm
-        (roundEventUniverse image cpuBefore) :=
-    perm_of_nodup_of_mem_iff hbeforePendingNodup huniverse hpendingCover
+        ((local_remote_children_perm node.id cpuResult.children).append_right _))
   have hscalarAfterPerm :
-      scalarAfter.pending.Perm
-        (roundEventUniverse image cpuAfter) := by
+      scalarAfter.pending.Perm (roundEventUniverse image cpuAfter) := by
     rw [hscalarPending]
     exact (insertEvents_perm_append _ _).trans
-      (((hbeforePendingPerm.erase event).append_left cpuResult.children).trans
-        hafterUniversePerm.symm)
+      ((hresiduePerm.append_left _).trans hafterUniversePerm.symm)
+  have hafterUniverseNodup :=
+    hscalarAfterPerm.nodup_iff.mp (canonicalPending_nodup hscalarWellFormed.1)
   refine ⟨hscalarWellFormed, hafterUniverseNodup, ?_, ?_, ?_, ?_, ?_,
-    ?_, ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro other hother
     by_cases hid : other.id = node.id
     next =>
@@ -573,5 +568,21 @@ theorem roundScalarProgress_step
         congrArg (fun cursor => cursor origin) hcursors]
   · rw [hcpuAllocatedAfter, hscalarAllocatedAfter, hallocated]
   · rw [hcpuEmissions, hscalarEmissions, hemissionsEq]
+  · rw [hcpuPending]
+    apply canonicalPending_insertEvents _ _ (canonicalPending_dispatchResidue hcpuCanonical)
+    · exact (List.filter_sublist.map Event.key).nodup hchildKeys
+    · intro child hc other ho
+      exact hcpuFresh child (List.mem_filter.mp hc).1 other
+        (List.mem_append_left _ (mem_of_mem_dispatchResidue ho))
+  · intro candidate hm ho
+    rw [hscalarPending, mem_insertEvents_iff] at hm
+    rw [hcpuPending, mem_insertEvents_iff]
+    rcases hm with hchild | hold
+    · have horigin := (childrenOriginSequence_member _ _ _ hsequence hchild).1
+      exact .inl (List.mem_filter.mpr ⟨hchild, decide_eq_true (ho.symm.trans horigin)⟩)
+    · rw [mem_dispatchResidue_iff hbeforePendingNodup] at hold
+      right
+      rw [mem_dispatchResidue_iff (canonicalPending_nodup hcpuCanonical), htimerEq]
+      exact ⟨hold.1, hold.2.1, hself candidate hold.2.2 ho⟩
 
 end DaysExecutor

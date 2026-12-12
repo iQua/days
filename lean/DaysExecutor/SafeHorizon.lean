@@ -215,6 +215,9 @@ at `executor/src/cpu.rs:586-698`.
 structure RoundState (State : StateFamily) where
   machine : MachineState State
   outboxes : NodeId → List RemoteEnvelope
+  /-- Proof-only log of actual removals from the LP futures. A round reads only its own
+  suffix, so earlier cancellations cannot suppress pending import residue. -/
+  cancelled : List Event := []
 
 /--
 Every pending event, queue residency, in-service slot, and buffered envelope is backed by its exact
@@ -265,10 +268,9 @@ def PostExchangeStart
       RoundReferencesHeld image state
 
 /--
-One sequential local LP step below its half-open bound. Local children enter the future list
-immediately while remote children enter only that LP's descriptor-carrying outbox, combining the
-drain shape at `executor/src/safe_horizon.rs:381-447` with CPU envelope creation at
-`executor/src/cpu.rs:627-667`.
+One sequential LP step below its half-open bound. The queue owner removes any superseded
+timeout and records that exact event before local insertion or outbox buffering
+(`executor/src/safe_horizon.rs:437–498`, `executor/src/cpu.rs:1158–1164`).
 -/
 def LocalRoundStep
     (image : SimulationImage State)
@@ -297,7 +299,7 @@ def LocalRoundStep
       after.machine.pending =
         insertEvents
           (localChildren node.id result.children)
-          (before.machine.pending.erase event) ∧
+          (dispatchResidue event result.supersededTimer before.machine.pending) ∧
       after.machine.emissions =
         before.machine.emissions ++
           (result.children.map fun child => (event, child)) ∧
@@ -310,9 +312,11 @@ def LocalRoundStep
           emittedRemote ∧
         after.outboxes node.id =
           before.outboxes node.id ++ emittedRemote ∧
-        ∀ other ∈ image.nodes,
+        (∀ other ∈ image.nodes,
           other.id ≠ node.id →
-          after.outboxes other.id = before.outboxes other.id
+          after.outboxes other.id = before.outboxes other.id) ∧
+        after.cancelled = before.cancelled ++
+          (cancelledTimer event result.supersededTimer before.machine.pending).toList
 
 /--
 Sequential least-local-key drain for one LP until no event remains below that LP's bound, mirroring
@@ -494,9 +498,99 @@ def SafeHorizonRound
       ∃ roundEmissions,
         RoundEmissionDelta start.machine afterDrain.machine roundEmissions ∧
         DrainedConsistentCut roundEmissions
-          start.machine.pending drainedEvents bounds cut ∧
+          start.machine.pending drainedEvents bounds cut
+          (afterDrain.cancelled.drop start.cancelled.length) ∧
       CompleteCanonicalExchange image afterDrain finish ∧
       PostExchangeStart image finish
+
+/--
+Evidence for an event excluded from the live prefix. The responsible event is earlier
+feedback to the same host. The removed event carries that sender's armed timer
+(`executor/src/scalar.rs:3955–4010,4082–4084,4985–5016,5121–5127`).
+-/
+def SupersededByFeedback (image : SimulationImage State) (parent stale : Event) : Prop :=
+  parent.kind = .remoteArrival ∧ (image.packetDescriptor parent.payload).kind = .feedback ∧
+    parent.key < stale.key ∧
+    ∃ node ∈ image.nodes, node.id = parent.target ∧ node.kind = .host ∧
+      ∃ sender timer, image.armedTimer node sender
+          (image.packetDescriptor parent.payload).flow = some timer ∧
+        timer.carries parent.target stale
+
+private def CancellationHistory (image : SimulationImage State)
+    (start finish : RoundState State) (drained : List Event) : Prop :=
+  ∃ delta, finish.cancelled = start.cancelled ++ delta ∧
+    ∀ stale ∈ delta, ∃ parent ∈ drained, SupersededByFeedback image parent stale
+
+private theorem CancellationHistory.append
+    {image : SimulationImage State} {start middle finish : RoundState State}
+    {first later : List Event}
+    (hfirst : CancellationHistory image start middle first)
+    (hlater : CancellationHistory image middle finish later) :
+    CancellationHistory image start finish (first ++ later) := by
+  obtain ⟨a, ha, hleft⟩ := hfirst
+  obtain ⟨b, hb, hright⟩ := hlater
+  refine ⟨a ++ b, by rw [hb, ha, List.append_assoc], ?_⟩
+  intro stale hstale
+  rcases List.mem_append.mp hstale with hin | hin
+  · obtain ⟨parent, hm, hp⟩ := hleft stale hin
+    exact ⟨parent, List.mem_append_left _ hm, hp⟩
+  · obtain ⟨parent, hm, hp⟩ := hright stale hin
+    exact ⟨parent, List.mem_append_right _ hm, hp⟩
+
+private theorem LocalRoundStep.cancellationHistory
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {bounds : BoundFamily} {node : NodeDescriptor} {start finish : RoundState State}
+    {event : Event} (h : LocalRoundStep image transition bounds node start event finish) :
+    CancellationHistory image start finish [event] := by
+  obtain ⟨hnode, hleast, result, _, _, _, happly, _, _, _, _, _, _, _, _, _, hlog⟩ := h
+  refine ⟨_, hlog, ?_⟩
+  intro stale hmem
+  obtain ⟨_, timer, hrequest, hcarrier⟩ := cancelledTimer_spec (Option.mem_toList.mp hmem)
+  have hvalid := happly.2.2.2.2.2.2
+  have heffect := hvalid.1
+  simp only [FeedbackTimerEffect, hrequest] at heffect
+  split at heffect
+  next hfeedback =>
+    split at heffect
+    · contradiction
+    · exact ⟨event, by simp, hfeedback.2.1, hfeedback.2.2, hvalid.2.2 stale hmem,
+        node, hnode, hleast.2.1.1.symm, hfeedback.1, start.machine.localState node,
+        timer, heffect.1.symm, hcarrier⟩
+  next => contradiction
+
+private theorem DrainLPsInOrder.cancellationHistory
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {bounds : BoundFamily} {start finish : RoundState State} {order : List NodeId}
+    {events : List Event} (h : DrainLPsInOrder image transition bounds order start events finish) :
+    CancellationHistory image start finish events := by
+  induction h with
+  | nil => exact ⟨[], by simp, by simp⟩
+  | cons _ first rest ih =>
+    refine CancellationHistory.append ?_ ih
+    clear rest ih
+    induction first with
+    | done => exact ⟨[], by simp, by simp⟩
+    | step hstep _ ih => exact hstep.cancellationHistory.append ih
+
+/-- An in-bound root missing from a successful round must be a superseded owner timer.
+Only this drain's log suffix can justify the omission, even with a nonempty start log. -/
+theorem SafeHorizonRound.omitted_seed
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {bounds : BoundFamily} {cut : Event → Prop} {start finish : RoundState State}
+    {events : List Event} {stale : Event}
+    (round : SafeHorizonRound image transition bounds cut start events finish)
+    (hseed : stale ∈ start.machine.pending) (hbound : belowBound bounds stale)
+    (homitted : ¬ cut stale) :
+    ∃ parent ∈ events, SupersededByFeedback image parent stale := by
+  obtain ⟨_, _, _, _, afterDrain, ⟨_, _, hdrain⟩, _, _, hcut, _⟩ := round
+  obtain ⟨delta, heq, hsource⟩ := hdrain.cancellationHistory
+  by_cases hnone : stale ∈ delta
+  · exact hsource stale hnone
+  exfalso
+  apply homitted
+  apply (hcut.2.2 stale).mpr
+  rw [heq, List.drop_left, liveReachableEvent_iff]
+  exact ⟨⟨.seed hseed, hnone⟩, hbound⟩
 
 /--
 Finite composition of valid safe-horizon rounds, corresponding to the repeated barrier loop at

@@ -559,7 +559,7 @@ theorem availableEventStep_of_strongMachineReplay
     ⟨horigin, hchildKeys, hchildrenFresh, hallocatedAfter,
       hcursorNode, hcursorOther⟩
   rcases happlies with
-    ⟨hstate, hstore, hotherStates, houtput, hconsumptions, hincrements⟩
+    ⟨hstate, hstore, hotherStates, houtput, hconsumptions, hincrements, htimers⟩
   let rightAfter : MachineState State :=
     { localState := leftAfter.localState
       packetStore := fun other =>
@@ -570,7 +570,7 @@ theorem availableEventStep_of_strongMachineReplay
           installChildDescriptorsFor image other.id result.children
             (rightBefore.packetStore other)
       pending :=
-        insertEvents result.children (rightBefore.pending.erase event)
+        insertEvents result.children (dispatchResidue event result.supersededTimer rightBefore.pending)
       summary := RunSummary.add rightBefore.summary result.summaryDelta
       observedPackets :=
         result.observedPackets.foldl
@@ -642,7 +642,8 @@ theorem availableEventStep_of_strongMachineReplay
   have hrightApplies :
       AppliesScalarTransitionResult image node event result
         rightBefore rightAfter := by
-    refine ⟨hstate, ?_, ?_, ?_, hrightConsumptions, hrightIncrements⟩
+    refine ⟨hstate, ?_, ?_, ?_, hrightConsumptions, hrightIncrements,
+      by rw [← hlocal node hnode, ← hpendingEq]; exact htimers⟩
     · simp [rightAfter]
     · intro other hother hid
       have heq : other ≠ node := by

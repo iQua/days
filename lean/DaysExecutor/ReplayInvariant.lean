@@ -18,6 +18,42 @@ theorem canonicalPending_erase
     CanonicalPending (pending.erase event) := by
   exact hcanonical.erase event
 
+/-- A successful cancellation removes the least matching carrier, and no
+other pending entry except the dispatched event itself. -/
+theorem TimerUpdateValid.retirement
+    {image : SimulationImage State} {node : NodeDescriptor} {event : Event}
+    {state : RoleState State node.kind} {result : TransitionResult State node.kind}
+    {pending : List Event} {timer : ArmedTimer}
+    (h : TimerUpdateValid image node event state result pending)
+    (hp : CanonicalPending pending) (hr : result.supersededTimer = some timer) :
+    ∃ stale ∈ pending, timer.carries event.target stale ∧ event.key < stale.key ∧
+      (∀ other ∈ pending, timer.carries event.target other → stale.key ≤ other.key) ∧
+      ∀ e, e ∈ dispatchResidue event result.supersededTimer pending ↔
+        e ≠ event ∧ e ≠ stale ∧ e ∈ pending := by
+  have hs := h.2.1
+  have ha := h.2.2
+  rw [hr] at hs ha ⊢
+  cases hc : cancelledTimer event (some timer) pending with
+  | none => simp [hc] at hs
+  | some stale =>
+    obtain ⟨hm, _, heq, hmatch⟩ := cancelledTimer_spec hc
+    cases heq
+    refine ⟨stale, hm, hmatch, ha stale (by simp [hc]),
+      fun _ ho hto => cancelledTimer_least hp hc ho hto, ?_⟩
+    intro e
+    rw [mem_dispatchResidue_iff (canonicalPending_nodup hp), hc]
+    simp [ne_eq, eq_comm]
+
+theorem canonicalPending_dispatchResidue {event : Event} {request : Option ArmedTimer}
+    {pending : List Event} (h : CanonicalPending pending) :
+    CanonicalPending (dispatchResidue event request pending) :=
+  (h.erase event).sublist (dispatchResidue_sublist _ _ _)
+
+theorem freshEventKeys_dispatchResidue {event : Event} {request : Option ArmedTimer}
+    {children pending : List Event} (h : FreshEventKeys children (pending.erase event)) :
+    FreshEventKeys children (dispatchResidue event request pending) :=
+  fun child hc other ho => h child hc other (mem_erase_of_mem_dispatchResidue ho)
+
 private theorem mem_installDescriptor
     (candidate inserted : PacketDescriptor)
     (store : List PacketDescriptor) :
@@ -162,7 +198,7 @@ theorem descriptorListCoherent_install_many
       · intro descriptor hdescriptor
         exact hdescriptors descriptor (List.mem_cons_of_mem head hdescriptor)
 
-private theorem childrenOriginSequence_member
+theorem childrenOriginSequence_member
     (origin : NodeId)
     (next : Nat)
     (children : List Event)

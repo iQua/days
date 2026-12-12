@@ -1,4 +1,4 @@
-import DaysExecutor.Event
+import DaysExecutor.Timers
 
 namespace DaysExecutor
 
@@ -229,6 +229,10 @@ structure SimulationImage (State : StateFamily) where
   /-- Packet ingress link and priority at a monitor (`scalar.rs:2973–2986,6750–6774`). -/
   pfcIngress : NodeId → PayloadId → Option (LinkId × Nat) := fun _ _ => none
   notifyFlows : List NotifyFlow := []
+  /-- Projection of a flow's active TCP timer or outstanding RoCE deadline from
+  local sender state (scalar.rs:3955–3960,4985–5016). No queue access. -/
+  armedTimer : (node : NodeDescriptor) → RoleState State node.kind → FlowId →
+    Option ArmedTimer := fun _ _ _ => none
 
 /--
 Small total list lookup used for Rust's checked state-slot indexing at

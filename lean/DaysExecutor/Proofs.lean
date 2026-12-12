@@ -285,7 +285,7 @@ private theorem roundReachabilityInvariant_step
     RoundReachabilityInvariant image transition startPending after := by
   rcases hstep with
     ⟨hnode, hleast, result, htransition, _, _, _, _, _, hpending,
-      _, _, emittedRemote, hremoteEnvelopes, houtbox, hotherOutboxes⟩
+      _, _, emittedRemote, hremoteEnvelopes, houtbox, hotherOutboxes, _⟩
   have heventReachable :=
     hinvariant.1 event hleast.1
   have heventTarget : event.target = node.id := hleast.2.1.1
@@ -297,7 +297,7 @@ private theorem roundReachabilityInvariant_step
         (List.mem_filter.mp hlocal).1
       exact PotentiallyReachableEvent.child heventReachable
         ⟨node, before.machine.localState node, result, htransition, hchild⟩
-    · exact hinvariant.1 candidate (List.mem_of_mem_erase hremaining)
+    · exact hinvariant.1 candidate (mem_of_mem_dispatchResidue hremaining)
   · intro owner howner envelope henvelope
     by_cases hid : owner.id = node.id
     · rw [hid, houtbox] at henvelope

@@ -132,6 +132,14 @@ instance (a b : EventKey) : Decidable (a < b) := by
   unfold EventKey.lexLT
   infer_instance
 
+theorem EventKey.lt_implies_le {left right : EventKey} (hlt : left < right) :
+    left ≤ right := by
+  change EventKey.lexLT left right at hlt
+  change EventKey.lexLE left right
+  unfold EventKey.lexLT at hlt
+  unfold EventKey.lexLE
+  omega
+
 /--
 Trichotomy of the strict canonical key order used by Rust's ordered maps at
 `executor/src/scalar.rs:341-359`.

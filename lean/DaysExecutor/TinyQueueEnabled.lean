@@ -477,6 +477,8 @@ private theorem tinyQueue_materialized_available
       node hnode event result machine hwellFormed hevent htarget
       htransition horigin hchildKeys hchildrenFresh
       hconsumptions hincrements hnewStateNodup
+      (by simp [TimerUpdateValid, FeedbackTimerEffect, result, tinyQueueTransitionResult,
+        queueCounterexampleImage, queueCounterexampleDescriptor, cancelledTimer])
   exact ⟨materializeScalarResult queueCounterexampleImage
       node event result machine, havailable.1⟩
 

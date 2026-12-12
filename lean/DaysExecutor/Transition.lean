@@ -113,6 +113,65 @@ structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   departures : List RecordedDeparture
   arrivals : List RecordedArrival
   decisions : List ServiceDecision
+  /-- The sender requests eager removal by identity, never by queue position
+  (executor/src/scalar.rs:1198–1219,4082–4105,5121–5127). -/
+  supersededTimer : Option ArmedTimer := none
+
+/-- A discharged sender emits no timeout. Otherwise a re-arm emits exactly one
+carrier of the next identity, possibly alongside non-timer children. -/
+def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
+    (timers : List Event) : Bool :=
+  match next, timers with
+  | none, [] => true
+  | some timer, [child] =>
+      old.all (fun previous => previous.token.canRearm timer.token) &&
+        decide (timer.carries host child)
+  | _, _ => false
+
+/-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
+alone. A new ACK or fast retransmit (scalar.rs:3955–4010,4082–4105) or a non-stale
+RoCE ACK/NACK (4985–5016,5121–5133) retires the old arm, even when the new
+deadline and payload coincide. Firing the timer itself never cancels a second copy. -/
+def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (state : RoleState State node.kind)
+    (result : TransitionResult State node.kind) : Prop :=
+  let packet := image.packetDescriptor event.payload
+  if node.kind = .host ∧ event.kind = .remoteArrival ∧ packet.kind = .feedback then
+    let old := image.armedTimer node state packet.flow
+    let next := image.armedTimer node result.nextState packet.flow
+    let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
+    if old = next ∧ emitted = [] then result.supersededTimer = none
+    else result.supersededTimer = old ∧ timerScheduleMatches node.id old next emitted = true
+  else result.supersededTimer = none
+
+/-- Successful queue-owner side of dispatch. Missing requests fail, just as in
+scalar.rs:1255–1264. Only an event still ahead of this LP can be retired. -/
+def TimerUpdateValid (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (state : RoleState State node.kind)
+    (result : TransitionResult State node.kind) (pending : List Event) : Prop :=
+  FeedbackTimerEffect image node event state result ∧
+    (cancelledTimer event result.supersededTimer pending).isSome =
+      result.supersededTimer.isSome ∧
+    ∀ stale ∈ (cancelledTimer event result.supersededTimer pending).toList, event.key < stale.key
+
+instance (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (state : RoleState State node.kind)
+    (result : TransitionResult State node.kind) (pending : List Event) :
+    Decidable (TimerUpdateValid image node event state result pending) := by
+  unfold TimerUpdateValid FeedbackTimerEffect
+  dsimp only
+  infer_instance
+
+theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDescriptor}
+    {event : Event} {state : RoleState State node.kind}
+    {result : TransitionResult State node.kind} {before after : List Event}
+    (h : TimerUpdateValid image node event state result before)
+    (heq : cancelledTimer event result.supersededTimer before =
+      cancelledTimer event result.supersededTimer after) :
+    TimerUpdateValid image node event state result after := by
+  unfold TimerUpdateValid
+  rw [← heq]
+  exact h
 
 /--
 Every full observation emitted by one handler carries the key of the event being processed. Rust
@@ -598,7 +657,8 @@ def SameServiceSelectionResult
     left.observedPackets = right.observedPackets ∧
     left.departures = right.departures ∧
     left.arrivals = right.arrivals ∧
-    left.decisions = right.decisions
+    left.decisions = right.decisions ∧
+    left.supersededTimer = right.supersededTimer
 
 /-- Service-selection result agreement is executable for finite result data. -/
 instance

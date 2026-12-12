@@ -1015,6 +1015,8 @@ private theorem orderedQueue_materialized_available
       orderedQueueNode orderedQueueNode_mem event result machine
       hwellFormed hevent htarget htransition horigin hchildKeys
       hchildrenFresh hconsumptions hincrements hnewStateNodup
+      (by simp [TimerUpdateValid, FeedbackTimerEffect, result, orderedQueueTransitionResult,
+        orderedQueueImage, orderedQueueDescriptor, cancelledTimer])
   exact ⟨materializeScalarResult orderedQueueImage orderedQueueNode event
       result machine, havailable.1⟩
 

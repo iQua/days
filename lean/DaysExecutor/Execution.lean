@@ -881,7 +881,8 @@ def AppliesTransitionResult
     applyRecordedOutput result before after ∧
     ReferenceConsumptionsValid image node event
       (before.localState node) result (before.packetStore node) ∧
-    ReferenceIncrementsValid image node (before.localState node) result
+    ReferenceIncrementsValid image node (before.localState node) result ∧
+    TimerUpdateValid image node event (before.localState node) result before.pending
 
 /--
 Scalar transition application in the owned per-LP projection. A processed event releases its exact
@@ -909,7 +910,8 @@ def AppliesScalarTransitionResult
     applyRecordedOutput result before after ∧
     ReferenceConsumptionsValid image node event
       (before.localState node) result (before.packetStore node) ∧
-    ReferenceIncrementsValid image node (before.localState node) result
+    ReferenceIncrementsValid image node (before.localState node) result ∧
+    TimerUpdateValid image node event (before.localState node) result before.pending
 
 /--
 One arbitrary available-event step used to define an explicit candidate reordering; unlike the
@@ -931,7 +933,8 @@ def AvailableEventStep
       AppliesScalarTransitionResult image node event result before after ∧
       DescriptorStoreCoherent image (after.packetStore node) ∧
       ChildReferencesAvailableAtTargets image after result.children ∧
-      after.pending = insertEvents result.children (before.pending.erase event) ∧
+      after.pending =
+        insertEvents result.children (dispatchResidue event result.supersededTimer before.pending) ∧
       after.emissions =
         before.emissions ++ (result.children.map fun child => (event, child))
 
@@ -983,8 +986,8 @@ inductive ExecutionInOrder
       ExecutionInOrder image transition before (event :: events) after
 
 /--
-Canonical serial execution restricted to a consistent cut: non-cut events remain pending while the
-least eligible cut event runs. This is the cut projection required when per-LP bounds differ; the
+Canonical serial execution restricted to a consistent cut. The least eligible event runs,
+and non-cut events remain pending unless explicitly superseded by feedback. This is the cut projection required when per-LP bounds differ; the
 global scalar loop at `executor/src/scalar.rs:344-350` is the constant-bound specialization.
 -/
 def CanonicalSerialRestricted
@@ -1378,41 +1381,62 @@ def CausallyClosed
     cut parent
 
 /--
-Consistent cut: a reachable per-LP key prefix closed under the current round's causal/emission
-order, specifying the semantic set drained by `executor/src/safe_horizon.rs:268-336`.
+The round's live event universe excludes precisely the events removed by superseding
+feedback (`executor/src/safe_horizon.rs:453–464`). Use complete events, not just payloads
+or deadlines. The empty history reduces to ordinary recorded reachability.
+-/
+abbrev LiveReachableEvent
+    (emissions : List (Event × Event))
+    (startPending cancelled : List Event) : Event → Prop :=
+  match cancelled with
+  | [] => RecordedReachableEvent emissions startPending
+  | _ :: _ => fun event =>
+      RecordedReachableEvent emissions startPending event ∧ event ∉ cancelled
+
+theorem liveReachableEvent_iff
+    (emissions : List (Event × Event)) (startPending cancelled : List Event) (event : Event) :
+    LiveReachableEvent emissions startPending cancelled event ↔
+      RecordedReachableEvent emissions startPending event ∧ event ∉ cancelled := by
+  cases cancelled <;> simp [LiveReachableEvent]
+
+/--
+The per-LP prefix ranges over live events only. Backward causal closure still uses every
+recorded emission. A cancellation cannot excuse omitting a drained child's parent.
 -/
 def IsConsistentCut
     (emissions : List (Event × Event))
     (startPending : List Event)
-    (cut : Event → Prop) : Prop :=
-  (∀ event, cut event → RecordedReachableEvent emissions startPending event) ∧
-    PerLPPrefix (RecordedReachableEvent emissions startPending) cut ∧
+    (cut : Event → Prop)
+    (cancelled : List Event := []) : Prop :=
+  (∀ event, cut event → LiveReachableEvent emissions startPending cancelled event) ∧
+    PerLPPrefix (LiveReachableEvent emissions startPending cancelled) cut ∧
     CausallyClosed emissions cut
 
 /--
-Global time-prefix event set corresponding to Rust's constant horizon drain at
-`executor/src/safe_horizon.rs:264-271,392-395`.
+Live event set below Rust's constant horizon (`executor/src/safe_horizon.rs:437–464`).
 -/
 def TimePrefix
     (emissions : List (Event × Event))
     (startPending : List Event)
     (horizon : Nat)
-    (event : Event) : Prop :=
-  RecordedReachableEvent emissions startPending event ∧ event.key.timeNs < horizon
+    (event : Event)
+    (cancelled : List Event := []) : Prop :=
+  LiveReachableEvent emissions startPending cancelled event ∧ event.key.timeNs < horizon
 
 /--
-The concrete drained list represents exactly the events reachable from the round-start roots below
-their target LP's bound and forms a cut closed under round-local emissions, generalizing
-`executor/src/safe_horizon.rs:381-448`.
+The drain covers all reachable, uncancelled events below their LP bounds. A timer that
+would itself fall below the bound may be removed before its turn. A re-armed timer has
+its own key and remains eligible (`executor/src/safe_horizon.rs:437–498`).
 -/
 def DrainedConsistentCut
     (emissions : List (Event × Event))
     (startPending drained : List Event)
     (bounds : NodeId → Nat)
-    (cut : Event → Prop) : Prop :=
-  IsConsistentCut emissions startPending cut ∧
+    (cut : Event → Prop)
+    (cancelled : List Event := []) : Prop :=
+  IsConsistentCut emissions startPending cut cancelled ∧
     (∀ event, event ∈ drained ↔ cut event) ∧
     (∀ event, cut event ↔
-      RecordedReachableEvent emissions startPending event ∧ belowBound bounds event)
+      LiveReachableEvent emissions startPending cancelled event ∧ belowBound bounds event)
 
 end DaysExecutor
