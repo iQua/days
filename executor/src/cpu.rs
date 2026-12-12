@@ -1179,7 +1179,7 @@ impl CpuLp<'_> {
             };
             for child in children.drain(..) {
                 #[cfg(feature = "viz")]
-                tap.child(event.key.time_ns, child, &self.transitions);
+                tap.child(&event, &child, &self.transitions);
                 if child.target == self.node.id {
                     if direct_child == Some(child) {
                         continuation = Some(child);
@@ -1199,10 +1199,11 @@ impl CpuLp<'_> {
                             capacity: outbox_capacity.expect("capacity was checked"),
                         });
                     }
-                    outbox.push(RemoteEnvelope {
-                        event: child,
-                        packet: self.transitions.packet_descriptor(child.payload)?,
-                    });
+                    let packet = self.transitions.packet_descriptor(child.payload)?;
+                    #[cfg(feature = "viz")]
+                    tap.remote(event.kind, child.kind, &packet);
+                    #[rustfmt::skip]
+                    outbox.push(RemoteEnvelope { event: child, packet });
                 }
             }
             events_processed = events_processed
@@ -1227,7 +1228,6 @@ impl CpuLp<'_> {
         })
     }
 }
-
 /// One worker's drain buffers, reused for every LP it drains.
 #[derive(Default)]
 struct DrainScratch {
@@ -2998,9 +2998,9 @@ fn run_owned_static_coordinator<'image>(
             )?;
         }
         let coordinator_partition_ns = elapsed_ns(partition_started);
-
-        // The replies are folded as they arrive. The next round's per-owner batch counts start
-        // from zero now that this round's commands carry the previous counts.
+        #[cfg(feature = "viz")]
+        tap.flush();
+        // The commands carry the previous counts. Fold replies into fresh counts.
         let wait_started = Instant::now();
         expected_inbound_batches.fill(0);
         completed.fill(false);
@@ -3214,6 +3214,8 @@ fn run_owned_static_coordinator<'image>(
             },
         )?;
     }
+    #[cfg(feature = "viz")]
+    tap.flush();
     let mut lps = Vec::with_capacity(image.nodes.len());
     let mut finished = vec![false; config.workers];
     let mut inbound_frontier_updates = 0_u64;
@@ -3224,11 +3226,9 @@ fn run_owned_static_coordinator<'image>(
     let mut inbound_early_busy_ns = 0_u64;
     for _ in 0..config.workers {
         match receive_owned_reply(replies, 0)? {
+            #[rustfmt::skip]
             OwnedWorkerReply::Finished {
-                worker,
-                lps: worker_lps,
-                inbound,
-                ..
+                worker, lps: worker_lps, inbound, ..
             } if !finished[worker] => {
                 finished[worker] = true;
                 lps.extend(worker_lps);
@@ -5483,11 +5483,11 @@ impl<'image> WorkerShard<'image> {
             } else {
                 0
             };
+            #[cfg(feature = "viz")]
+            tap.next(self.frontier.heap.first().map(|e| e.time_ns));
             #[rustfmt::skip]
             let work = lp.drain_with(
-                &mut self.drain_scratch,
-                exclusive_horizon_ns,
-                outbox_capacity,
+                &mut self.drain_scratch, exclusive_horizon_ns, outbox_capacity,
                 fault, self.worker, round,
                 #[cfg(feature = "viz")] tap,
             )?;

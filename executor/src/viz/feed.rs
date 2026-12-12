@@ -1,10 +1,12 @@
 use std::fmt::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use crossbeam::channel::{Receiver, Sender, TryRecvError, bounded};
+use crossbeam::atomic::AtomicCell;
 use crossbeam::queue::ArrayQueue;
 
+use super::Directions;
 use crate::partition::{PartitionedResult, slice::FnvWriter};
 use crate::{LinkId, RunResult, SimulationImage};
 
@@ -98,32 +100,102 @@ struct Pool {
     recovery: ArrayQueue<Vec<State>>,
 }
 
+// The round and recovery pools cap outstanding records. The ring also fits
+// Start, an in-flight recovery, a terminal recovery and End, plus one empty
+// position so the write cursor never catches the reader. No space poll is
+// needed here. A record must own its pool buffer before publication.
+struct Ring {
+    slots: Vec<AtomicCell<Option<Box<Record>>>>,
+    published: AtomicUsize,
+    closed: AtomicBool,
+}
+
+// Each endpoint owns a spare box. Swapping it with the next slot moves
+// ownership without allocating, copying a page or borrowing across threads.
+struct Cursor {
+    ring: Arc<Ring>,
+    next: usize,
+    spare: Option<Box<Record>>,
+}
+
+impl Cursor {
+    fn pair(capacity: usize) -> (Self, Self) {
+        const {
+            assert!(AtomicCell::<Option<Box<Record>>>::is_lock_free());
+        }
+        let spare = || Some(Box::new(Record::Start { attempt: 0 }));
+        let ring = Arc::new(Ring {
+            slots: (0..capacity).map(|_| AtomicCell::new(spare())).collect(),
+            published: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+        });
+        let cursor = || Self {
+            ring: ring.clone(),
+            next: 0,
+            spare: spare(),
+        };
+        (cursor(), cursor())
+    }
+
+    fn advance(&mut self) {
+        self.spare = self.ring.slots[self.next].swap(self.spare.take());
+        self.next += 1;
+        if self.next == self.ring.slots.len() {
+            self.next = 0;
+        }
+    }
+
+    fn send(&mut self, record: Record) -> bool {
+        if self.ring.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        **self.spare.as_mut().unwrap() = record;
+        self.advance();
+        self.ring.published.store(self.next, Ordering::Release);
+        true
+    }
+}
+
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        self.ring.closed.store(true, Ordering::Release);
+    }
+}
+
 /// The single writer-side consumer of a live CPU feed.
 pub struct VizReceiver {
-    inbox: Receiver<Record>,
+    inbox: Cursor,
     pool: Arc<Pool>,
-    current: Option<Record>,
+    boundary: usize,
     closed: bool,
 }
 
 impl VizReceiver {
     /// Return the previous slot to the publisher and borrow the next record, if ready.
     pub fn try_recv(&mut self) -> Option<&Record> {
-        match self.current.take() {
-            Some(Record::Round(r)) => {
+        let slot = self.inbox.spare.as_deref_mut().unwrap();
+        match std::mem::replace(slot, Record::Start { attempt: 0 }) {
+            Record::Round(r) => {
                 let _ = self.pool.rounds.push((r.rows, r.partitions));
             }
-            Some(Record::Gap { snapshot, .. }) => {
+            Record::Gap { snapshot, .. } => {
                 let _ = self.pool.recovery.push(snapshot.rows);
             }
             _ => {}
         }
-        match self.inbox.try_recv() {
-            Ok(record) => self.current = Some(record),
-            Err(TryRecvError::Disconnected) => self.closed = true,
-            Err(TryRecvError::Empty) => {}
+        // Acquire all currently published slots in one batch. A merge is
+        // visible immediately, even if no further round is ever produced.
+        if self.inbox.next == self.boundary {
+            let ring = &self.inbox.ring;
+            let closed = ring.closed.load(Ordering::Acquire);
+            self.boundary = ring.published.load(Ordering::Acquire);
+            if self.inbox.next == self.boundary {
+                self.closed = closed;
+                return None;
+            }
         }
-        self.current.as_ref()
+        self.inbox.advance();
+        self.inbox.spare.as_deref()
     }
 
     /// True once a poll has observed a drained, closed feed. Only End confirms success.
@@ -134,9 +206,10 @@ impl VizReceiver {
 
 /// Single producer. Construct one channel per CPU run, then call confirm on success.
 pub struct VizObserver {
-    output: Option<Sender<Record>>,
+    output: Option<Cursor>,
     pool: Arc<Pool>,
     groups: Vec<Vec<u32>>,
+    group_of: Vec<usize>,
     links: usize,
     k: usize,
     lookahead: u64,
@@ -176,12 +249,11 @@ impl VizObserver {
     pub fn with_slots(groups: Vec<Vec<u32>>, slots: usize) -> (Self, VizReceiver) {
         let valid = slots != 0
             && u32::try_from(slots).is_ok()
-            && slots.checked_add(4).is_some_and(|n| {
+            && slots.checked_add(5).is_some_and(|n| {
                 n <= isize::MAX as usize / (size_of::<Record>() + size_of::<usize>())
             });
         let slots = if valid { slots } else { 1 };
-        // At most Start, one outstanding recovery, one terminal recovery, and End.
-        let (output, inbox) = bounded(slots + 4);
+        let (output, inbox) = Cursor::pair(slots + 5);
         let pool = Arc::new(Pool {
             rounds: ArrayQueue::new(slots),
             recovery: ArrayQueue::new(1),
@@ -191,6 +263,7 @@ impl VizObserver {
                 output: valid.then_some(output),
                 pool: pool.clone(),
                 groups,
+                group_of: Vec::new(),
                 links: 0,
                 k: 0,
                 lookahead: 0,
@@ -203,7 +276,7 @@ impl VizObserver {
             VizReceiver {
                 inbox,
                 pool,
-                current: None,
+                boundary: 0,
                 closed: false,
             },
         )
@@ -260,9 +333,9 @@ impl VizObserver {
         hash = feed(hash, &[u8::from(grouped)]);
         hash = feed(hash, &(rows as u32).to_le_bytes());
         if grouped {
-            let mut visited = filled::<bool>(links.len())?;
+            self.group_of = super::filled(links.len(), usize::MAX)?;
             let mut previous = None;
-            for members in &self.groups {
+            for (group, members) in self.groups.iter().enumerate() {
                 let first = *members.first()?;
                 if previous.is_some_and(|p| p >= first)
                     || !members.windows(2).all(|pair| pair[0] < pair[1])
@@ -272,13 +345,13 @@ impl VizObserver {
                 previous = Some(first);
                 hash = feed(hash, &u32::try_from(members.len()).ok()?.to_le_bytes());
                 for &i in members {
-                    if std::mem::replace(visited.get_mut(i as usize)?, true) {
+                    if std::mem::replace(self.group_of.get_mut(i as usize)?, group) != usize::MAX {
                         return None;
                     }
                     hash = feed(hash, &links[i as usize].0.to_le_bytes());
                 }
             }
-            if visited.contains(&false) {
+            if self.group_of.contains(&usize::MAX) {
                 return None;
             }
         } else {
@@ -303,11 +376,7 @@ impl VizObserver {
     }
 
     fn send(&mut self, record: Record) -> bool {
-        if self
-            .output
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(record).is_ok())
-        {
+        if self.output.as_mut().is_some_and(|tx| tx.send(record)) {
             return true;
         }
         self.output = None;
@@ -316,14 +385,14 @@ impl VizObserver {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn publish(
+    pub(super) fn publish(
         &mut self,
         round: u64,
         f: u64,
         h: u128,
         events: u64,
         messages: u64,
-        directions: &[Sample],
+        directions: &Directions,
         partitions: &[Partition],
         completed: Instant,
         last_drain: Instant,
@@ -334,7 +403,7 @@ impl VizObserver {
         } else {
             self.end.min(u128::from(f) + u128::from(self.lookahead))
         };
-        if directions.len() != self.links
+        if directions.rows.len() != self.links
             || partitions.len() != self.k
             || round != self.prefix.resume
             || u128::from(f) < self.prefix.prev_h
@@ -382,7 +451,7 @@ impl VizObserver {
             completed,
             last_drain,
         };
-        if reduce(&self.groups, directions, &mut row.rows).is_none()
+        if reduce(&self.group_of, directions, &mut row.rows).is_none()
             || self.prefix.add(&row).is_none()
         {
             self.invalidate(3);
@@ -403,8 +472,8 @@ impl VizObserver {
     }
 
     pub(crate) fn invalidate(&mut self, reason: u32) {
-        if let (Some(attempt), Some(tx)) = (self.attempt.take(), self.output.take()) {
-            let _ = tx.try_send(Record::Invalidate { attempt, reason });
+        if let (Some(attempt), Some(mut tx)) = (self.attempt.take(), self.output.take()) {
+            tx.send(Record::Invalidate { attempt, reason });
         }
     }
 
@@ -503,23 +572,21 @@ fn valid_partitions(partitions: &[Partition], f: u64, h: u128, events: u64, mess
     minimum == Some(f) && total == u128::from(events) && senders <= messages
 }
 
-fn reduce(groups: &[Vec<u32>], directions: &[Sample], rows: &mut [Sample]) -> Option<()> {
-    if groups.is_empty() {
-        rows.copy_from_slice(directions);
-    } else {
-        for (members, dst) in groups.iter().zip(rows) {
-            let mut group = Sample::default();
-            for &i in members {
-                let s = directions[i as usize];
-                group.busy = group.busy.max(s.busy);
-                group.wait = group.wait.max(s.wait);
-                group.paused |= s.paused;
-                group.marks = group.marks.checked_add(s.marks)?;
-                group.xoff = group.xoff.checked_add(s.xoff)?;
-                group.xon = group.xon.checked_add(s.xon)?;
-            }
-            *dst = group;
-        }
+fn reduce(group_of: &[usize], directions: &Directions, rows: &mut [Sample]) -> Option<()> {
+    if group_of.is_empty() {
+        rows.copy_from_slice(&directions.rows);
+        return Some(());
+    }
+    rows.fill(Sample::default());
+    for &i in &directions.active {
+        let s = &directions.rows[i];
+        let group = &mut rows[group_of[i]];
+        group.busy = group.busy.max(s.busy);
+        group.wait = group.wait.max(s.wait);
+        group.paused |= s.paused;
+        group.marks = group.marks.checked_add(s.marks)?;
+        group.xoff = group.xoff.checked_add(s.xoff)?;
+        group.xon = group.xon.checked_add(s.xon)?;
     }
     Some(())
 }
@@ -562,15 +629,21 @@ impl Snapshot {
             if u128::from(s.busy) > r.h - u128::from(r.f) {
                 return None;
             }
-            commands += u128::from(s.xoff) + u128::from(s.xon);
             state.busy_total += u128::from(s.busy);
-            state.marks_total += u128::from(s.marks);
-            state.xoff_total += u128::from(s.xoff);
-            state.xon_total += u128::from(s.xon);
             state.wait = s.wait;
             state.paused = s.paused;
             hash = field(hash, s.busy, 8);
             hash = field(hash, s.wait, 8);
+            // The 13 remaining bytes of a quiet row are all zero. Their
+            // FNV contribution is one multiply and the three sums stand.
+            if s.marks | s.xoff | s.xon | u32::from(s.paused) == 0 {
+                hash = hash.wrapping_mul(FNV_PRIME.wrapping_pow(13));
+                continue;
+            }
+            commands += u128::from(s.xoff) + u128::from(s.xon);
+            state.marks_total += u128::from(s.marks);
+            state.xoff_total += u128::from(s.xoff);
+            state.xon_total += u128::from(s.xon);
             hash = field(hash, u64::from(s.marks), 4);
             hash = field(hash, u64::from(s.xoff), 4);
             hash = field(hash, u64::from(s.xon), 4);
@@ -606,6 +679,10 @@ mod tests {
         }
     }
 
+    fn directions(rows: &[Sample]) -> Directions {
+        Directions::new(rows.to_vec(), vec![0; rows.len()]).unwrap()
+    }
+
     // The pulse witnesses in section 7, split at the exact five CPU horizons.
     fn pulse(tap: &mut VizObserver, r: u64) {
         let (f, events, messages, a, b, c) = [
@@ -628,7 +705,7 @@ mod tests {
             u128::from(f) + 114,
             events,
             messages,
-            &rows,
+            &directions(&rows),
             &[],
             now,
             now,
@@ -709,7 +786,7 @@ mod tests {
                     u128::from(r) + 1,
                     1,
                     0,
-                    &[sample(1, r, 0, 0, 0, 0)],
+                    &directions(&[sample(1, r, 0, 0, 0, 0)]),
                     &[],
                     now,
                     now,
@@ -750,8 +827,18 @@ mod tests {
         };
         let idle = Partition::default();
         let now = Instant::now();
-        tap.publish(0, u - 25, u.into(), 1, 1, &[], &[sender, idle], now, now);
-        tap.publish(1, u, t, 1, 0, &[], &[idle, receiver], now, now);
+        tap.publish(
+            0,
+            u - 25,
+            u.into(),
+            1,
+            1,
+            &directions(&[]),
+            &[sender, idle],
+            now,
+            now,
+        );
+        tap.publish(1, u, t, 1, 0, &directions(&[]), &[idle, receiver], now, now);
         assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
         assert!(matches!(
             rx.try_recv(),
@@ -776,7 +863,7 @@ mod tests {
             Sample::default(),
         ];
         let now = Instant::now();
-        tap.publish(0, 100, 110, 16, 9, &members, &[], now, now);
+        tap.publish(0, 100, 110, 16, 9, &directions(&members), &[], now, now);
         assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
         let Some(Record::Round(record)) = rx.try_recv() else {
             panic!()
@@ -789,7 +876,7 @@ mod tests {
         members.fill(Sample::default());
         members[0].marks = u32::MAX;
         members[1].marks = 1;
-        tap.publish(1, 110, 117, 1, 0, &members, &[], now, now);
+        tap.publish(1, 110, 117, 1, 0, &directions(&members), &[], now, now);
         assert!(matches!(
             rx.try_recv(),
             Some(Record::Invalidate { reason: 3, .. })
@@ -825,5 +912,58 @@ mod tests {
             assert!(!tap.begin(0, &[LinkId(1), LinkId(4)], 1, 1, 0));
             assert!(rx.try_recv().is_none() && rx.is_closed());
         }
+    }
+
+    #[test]
+    fn batches_available_records_and_exposes_a_trailing_partial_before_end() {
+        let (mut tap, mut rx) = VizObserver::with_slots(vec![], 3);
+        assert!(tap.begin(0, &[LinkId(4)], 1, 100, 0));
+        let now = Instant::now();
+        let push = |tap: &mut VizObserver, r: u64| {
+            let row = Sample {
+                wait: r,
+                ..Default::default()
+            };
+            tap.publish(
+                r,
+                r,
+                u128::from(r) + 1,
+                1,
+                0,
+                &directions(&[row]),
+                &[],
+                now,
+                now,
+            );
+        };
+        push(&mut tap, 0);
+        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+        let first_batch = rx.boundary;
+        push(&mut tap, 1);
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == 0));
+        assert_eq!(rx.boundary, first_batch);
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == 1));
+        assert_ne!(rx.boundary, first_batch);
+        for first in (2..32).step_by(2) {
+            push(&mut tap, first);
+            push(&mut tap, first + 1);
+            for i in first..first + 2 {
+                assert!(matches!(
+                    rx.try_recv(), Some(Record::Round(r)) if r.round == i && r.rows[0].wait == i
+                ));
+            }
+        }
+        push(&mut tap, 32);
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == 32));
+        assert!(rx.try_recv().is_none());
+        assert!(!rx.is_closed());
+        push(&mut tap, 33);
+        tap.invalidate(2);
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == 33));
+        assert!(matches!(
+            rx.try_recv(),
+            Some(Record::Invalidate { reason: 2, .. })
+        ));
+        assert!(rx.try_recv().is_none() && rx.is_closed());
     }
 }

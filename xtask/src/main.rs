@@ -22,7 +22,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 47,
+        count: 51,
         purpose: "CPU worker and merge specializations, private drain counters, observation entry point and tests. Keep ordinary merge and finish helpers inlined with two instantiations",
     },
     AllowedFeatureGate {

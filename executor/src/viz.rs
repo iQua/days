@@ -18,7 +18,7 @@ use crate::partition::{PartitionError, PartitionedConfig, PartitionedRun};
 use crate::scalar::TransitionState;
 use crate::{
     CpuConfig, CpuRun, DropMarkPolicy, Event, EventKind, ExecutionError, LinkId, NodeDescriptor,
-    NodeKind, ObservationMode, PacketKind, SimulationImage,
+    NodeKind, ObservationMode, PacketDescriptor, PacketKind, SimulationImage,
 };
 
 /// Run the usual Summary policy, selecting an observed pool once at entry.
@@ -81,6 +81,7 @@ pub(crate) trait Collect: Send {
     const ENABLED: bool;
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static;
     fn completed(&mut self) {}
+    fn flush(&mut self) {}
     fn merged(&mut self, _round: u64, _f: u64, _h: u128, _events: u64, _messages: u64) {}
     fn production(
         &mut self,
@@ -114,7 +115,9 @@ pub(crate) trait Drain {
     fn root(&mut self, _local: Option<u64>) {}
     fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
     fn mark(&mut self) {}
-    fn child(&mut self, _s: u64, _child: Event, _state: &TransitionState<'_>) {}
+    fn child(&mut self, _parent: &Event, _child: &Event, _state: &TransitionState<'_>) {}
+    fn remote(&mut self, _parent: EventKind, _child: EventKind, _packet: &PacketDescriptor) {}
+    fn next(&mut self, _time: Option<u64>) {}
     fn close(&mut self, _node: NodeDescriptor, _state: &TransitionState<'_>) {}
     fn reply(&mut self, _round: u64) {}
 }
@@ -125,7 +128,7 @@ impl Drain for () {}
 #[derive(Default)]
 struct Delta {
     index: usize,
-    first: Option<u64>,
+    first: u64,
     completion: u64,
     busy: u64,
     marks: u32,
@@ -165,9 +168,9 @@ impl Batch {
 
 // Out-of-line payload of the existing worker reply. Only the sender may
 // deposit before send and only the coordinator may collect after receive.
-// There is no flag to poll, extra message, or additional wait. The next
-// command releases the previous slot. An exchange peer may be one round
-// ahead of rank 0, so partitioned pools alternate two slots.
+// There is no flag to poll, extra message, or additional wait. A worker
+// may be draining the next batch while the coordinator finishes this
+// merge. Two alternating slots also allow a peer one round ahead of rank 0.
 struct Reply<T>(CachePadded<AtomicCell<Option<Box<T>>>>);
 
 impl<T> Reply<T> {
@@ -196,7 +199,9 @@ struct Worker {
     slots: Arc<Vec<Reply<Batch>>>,
     batch: Batch,
     current: Delta,
-    horizon: u128,
+    horizon: u64,
+    next: Option<u64>,
+    stamp: bool,
 }
 
 fn mask(sets: &[std::collections::BTreeSet<crate::NodeId>]) -> u8 {
@@ -219,9 +224,16 @@ impl Drain for Worker {
     fn root(&mut self, local: Option<u64>) {
         self.batch.root = local;
     }
+    fn next(&mut self, time: Option<u64>) {
+        self.next = time;
+    }
     #[inline]
     fn open(&mut self, node: NodeDescriptor, h: u128, state: &TransitionState<'_>) {
-        self.horizon = h;
+        // The popped LP cannot schedule work at another LP below H. Thus
+        // the remaining static frontier identifies the final productive LP.
+        // Other schedulers leave next empty and stamp every productive LP.
+        self.stamp = self.next.is_none_or(|t| u128::from(t) >= h);
+        self.horizon = h.min(u128::from(u64::MAX)) as u64;
         let host = node.kind == NodeKind::Host;
         self.current = Delta {
             index: self.layout.by_node[node.id.0 as usize].unwrap_or(usize::MAX),
@@ -237,55 +249,28 @@ impl Drain for Worker {
         self.current.marks = count;
     }
     #[inline]
-    fn child(&mut self, s: u64, child: Event, state: &TransitionState<'_>) {
+    fn child(&mut self, parent: &Event, child: &Event, state: &TransitionState<'_>) {
         // Only a successful service decision emits a TxComplete. Children are
         // still in emission order, before local bypass or remote delivery.
         match child.kind {
             EventKind::TxComplete => {
                 let d = &mut self.current;
+                let s = parent.key.time_ns;
                 let c = child.key.time_ns;
                 if s < d.completion || c <= s {
                     self.batch.valid = false;
                     return;
                 }
-                d.first.get_or_insert(s);
-                d.completion = c;
-                d.busy += (u128::from(c).min(self.horizon) - u128::from(s)) as u64;
-                if d.host {
-                    if let Ok(packet) = state.packet_descriptor(child.payload) {
-                        // The drain has at most u64::MAX transitions, each
-                        // starting at most one packet of at most u64::MAX B.
-                        d.started += u128::from(packet.size_bytes);
-                    } else {
-                        self.batch.valid = false;
-                    }
+                if d.completion == 0 {
+                    d.first = s;
                 }
+                d.completion = c;
+                d.busy += c.min(self.horizon) - s;
             }
-            // A successful controller emission names the controlled data link
-            // in the PFC header. The control channel itself has no display row.
-            EventKind::RemoteArrival if !self.current.host => {
+            // A local loopback does not pass through the remote outbox.
+            EventKind::RemoteArrival if child.target == parent.target => {
                 if let Ok(packet) = state.packet_descriptor(child.payload) {
-                    if let PacketKind::Pfc(header) = packet.kind {
-                        let Some(index) = self.layout.by_link[header.controlled_link.0 as usize]
-                        else {
-                            self.batch.valid = false;
-                            return;
-                        };
-                        let pair = &mut self.batch.commands[index];
-                        if *pair == (0, 0) {
-                            self.batch.controlled.push(index);
-                        }
-                        let counter = if header.pause {
-                            &mut pair.0
-                        } else {
-                            &mut pair.1
-                        };
-                        if let Some(next) = counter.checked_add(1) {
-                            *counter = next
-                        } else {
-                            self.batch.valid = false
-                        }
-                    }
+                    self.remote(parent.kind, child.kind, &packet);
                 } else {
                     self.batch.valid = false;
                 }
@@ -294,9 +279,41 @@ impl Drain for Worker {
         }
     }
     #[inline]
+    fn remote(&mut self, parent: EventKind, child: EventKind, packet: &PacketDescriptor) {
+        if child != EventKind::RemoteArrival {
+            return;
+        }
+        if self.current.host {
+            // Only TxReady emits the remote half of a service start.
+            // Direct collective notifications also use RemoteArrival.
+            if parent == EventKind::TxReady {
+                self.current.started += u128::from(packet.size_bytes);
+            }
+        } else if let PacketKind::Pfc(header) = packet.kind {
+            let Some(index) = self.layout.by_link[header.controlled_link.0 as usize] else {
+                self.batch.valid = false;
+                return;
+            };
+            let pair = &mut self.batch.commands[index];
+            if *pair == (0, 0) {
+                self.batch.controlled.push(index);
+            }
+            let counter = if header.pause {
+                &mut pair.0
+            } else {
+                &mut pair.1
+            };
+            let (count, overflow) = counter.overflowing_add(1);
+            self.batch.valid &= !overflow;
+            *counter = count;
+        }
+    }
+    #[inline]
     fn close(&mut self, node: NodeDescriptor, state: &TransitionState<'_>) {
         // Called at the end of a productive LP drain, before sending the reply.
-        self.batch.last = Some(Instant::now());
+        if self.stamp {
+            self.batch.last = Some(Instant::now());
+        }
         let mut d = std::mem::take(&mut self.current);
         if d.index == usize::MAX {
             return;
@@ -349,10 +366,62 @@ struct Pool {
     workers: Vec<Arc<Vec<Reply<Batch>>>>,
     production: [Reply<Production>; 2],
 }
-struct Fold<'a> {
-    observer: &'a mut VizObserver,
+// A direction remains active across rounds only while service is open or
+// a nonzero gauge must still contribute to its group. A mark or PFC command
+// is cleared once, even if that sender never runs again.
+struct Directions {
     rows: Vec<Sample>,
     carry: Vec<u64>,
+    active: Vec<usize>,
+    listed: Vec<bool>,
+}
+
+impl Directions {
+    fn new(rows: Vec<Sample>, carry: Vec<u64>) -> Option<Self> {
+        let mut active = Vec::new();
+        active.try_reserve_exact(rows.len()).ok()?;
+        let mut listed = filled(rows.len(), false)?;
+        for (i, row) in rows.iter().enumerate() {
+            if carry[i] != 0 || *row != Sample::default() {
+                listed[i] = true;
+                active.push(i);
+            }
+        }
+        Some(Self {
+            rows,
+            carry,
+            active,
+            listed,
+        })
+    }
+
+    fn advance(&mut self, f: u64, h: u128) {
+        let end = h.min(u128::from(u64::MAX)) as u64;
+        self.active.retain(|&i| {
+            let row = &mut self.rows[i];
+            row.busy = self.carry[i].min(end).saturating_sub(f);
+            row.marks = 0;
+            row.xoff = 0;
+            row.xon = 0;
+            let keep = row.busy | row.wait | u64::from(row.paused) != 0;
+            self.listed[i] = keep;
+            keep
+        });
+    }
+
+    #[inline]
+    fn touch(&mut self, i: usize) -> &mut Sample {
+        if !self.listed[i] {
+            self.listed[i] = true;
+            self.active.push(i);
+        }
+        &mut self.rows[i]
+    }
+}
+
+struct Fold<'a> {
+    observer: &'a mut VizObserver,
+    directions: Directions,
     partitions: Vec<Partition>,
     last: Option<Instant>,
 }
@@ -364,6 +433,7 @@ pub(crate) struct Session<'a> {
 }
 pub(crate) struct Rank<'a, 'b> {
     completed: Option<Instant>,
+    pending: Option<Production>,
     layout: &'a Arc<Layout>,
     pools: &'a [Pool],
     buffers: Vec<Batch>,
@@ -490,10 +560,7 @@ impl<'a> Session<'a> {
             scratch.try_reserve_exact(count).ok()?;
             for _ in 0..count {
                 scratch.push(*Batch::new(n)?);
-                let mut pages = vec![Reply::new(Batch::new(n)?)];
-                if k > 1 {
-                    pages.push(Reply::new(Batch::new(n)?));
-                }
+                let pages = vec![Reply::new(Batch::new(n)?), Reply::new(Batch::new(n)?)];
                 slots.push(Arc::new(pages));
             }
             buffers.push(scratch);
@@ -502,6 +569,7 @@ impl<'a> Session<'a> {
                 production: std::array::from_fn(|_| Reply::new(Box::default())),
             });
         }
+        let directions = Directions::new(rows, carry)?;
         let partitions = filled(k, Partition::default())?;
         let l = image
             .channels
@@ -519,8 +587,7 @@ impl<'a> Session<'a> {
             buffers,
             fold: Fold {
                 observer,
-                rows,
-                carry,
+                directions,
                 partitions,
                 last: None,
             },
@@ -534,6 +601,7 @@ impl<'a> Session<'a> {
             .enumerate()
             .map(|(rank, buffers)| Rank {
                 completed: None,
+                pending: None,
                 layout: &self.layout,
                 pools: &self.pools,
                 buffers,
@@ -553,23 +621,34 @@ impl Collect for Rank<'_, '_> {
             batch: std::mem::take(&mut self.buffers[worker]),
             current: Delta::default(),
             horizon: 0,
+            next: None,
+            stamp: true,
         }
     }
     fn completed(&mut self) {
         self.completed = Some(Instant::now());
     }
     fn merged(&mut self, round: u64, f: u64, h: u128, events: u64, messages: u64) {
-        self.publish(
+        let data = Production {
             round,
-            Some(Production {
-                round,
-                f,
-                h,
-                events,
-                messages: Some(messages),
-                sent: None,
-            }),
-        );
+            f,
+            h,
+            events,
+            messages: Some(messages),
+            sent: None,
+        };
+        if self.completed.is_some() {
+            // Static pool: release the next command (or Finish) before
+            // folding this page, always before waiting for another reply.
+            self.pending = Some(data);
+        } else {
+            self.publish(round, Some(data));
+        }
+    }
+    fn flush(&mut self) {
+        if let Some(data) = self.pending.take() {
+            self.publish(data.round, Some(data));
+        }
     }
     fn production(
         &mut self,
@@ -624,12 +703,8 @@ impl Fold<'_> {
         };
         let Production { f, h, .. } = read(&pools[0]);
         self.last = None;
-        for (row, &c) in self.rows.iter_mut().zip(&self.carry) {
-            row.busy = (u128::from(c).min(h) as u64).saturating_sub(f);
-            row.marks = 0;
-            row.xoff = 0;
-            row.xon = 0;
-        }
+        let directions = &mut self.directions;
+        directions.advance(f, h);
         let mut events = 0_u64;
         let mut messages = 0_u64;
         for (rank, pool) in pools.iter().enumerate() {
@@ -650,14 +725,14 @@ impl Fold<'_> {
                     }
                     self.last = self.last.max(batch.last.take());
                     for d in batch.deltas.drain(..) {
-                        let row = &mut self.rows[d.index];
-                        if let Some(s) = d.first {
-                            if s < self.carry[d.index] || s < f {
+                        if d.completion != 0 {
+                            if d.first < directions.carry[d.index] || d.first < f {
                                 return None;
                             }
-                            self.carry[d.index] = d.completion;
-                            row.busy = row.busy.checked_add(d.busy)?;
+                            directions.carry[d.index] = d.completion;
                         }
+                        let row = directions.touch(d.index);
+                        row.busy = row.busy.checked_add(d.busy)?;
                         row.wait = u64::try_from(if d.host {
                             u128::from(row.wait)
                                 .checked_add(d.queued)?
@@ -674,7 +749,7 @@ impl Fold<'_> {
                     }
                     for index in batch.controlled.drain(..) {
                         let (off, on) = std::mem::take(&mut batch.commands[index]);
-                        let row = &mut self.rows[index];
+                        let row = directions.touch(index);
                         row.xoff = row.xoff.checked_add(off)?;
                         row.xon = row.xon.checked_add(on)?;
                     }
@@ -695,11 +770,52 @@ impl Fold<'_> {
             h,
             events,
             messages,
-            &self.rows,
+            directions,
             &self.partitions,
             completed,
             self.last?,
         );
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_fold_keeps_gauges_and_carry_but_forgets_transients() {
+        let mut rows = vec![Sample::default(); 10000];
+        rows[7].paused = 1;
+        rows[9000].wait = 13;
+        let mut carry = vec![0; rows.len()];
+        carry[21] = 120;
+        let mut d = Directions::new(rows, carry).unwrap();
+        let capacity = d.active.capacity();
+        d.advance(100, 110);
+        assert_eq!(d.active, [7, 21, 9000]);
+        assert_eq!(d.rows[21].busy, 10);
+        d.touch(21).xoff = 1;
+        d.touch(21).marks = 3;
+        d.touch(7).paused = 0;
+        d.touch(22).xon = 1;
+        assert_eq!(d.active.len(), 4);
+        d.advance(115, 120);
+        assert_eq!(d.active, [21, 9000]);
+        assert_eq!(
+            d.rows[21],
+            Sample {
+                busy: 5,
+                ..Sample::default()
+            }
+        );
+        assert_eq!(d.rows[22], Sample::default());
+        assert_eq!(d.rows[9000].wait, 13);
+        d.touch(9000).wait = 0;
+        d.advance(120, 130);
+        assert!(d.active.is_empty());
+        d.touch(21).marks = 1;
+        assert_eq!(d.active, [21]);
+        assert_eq!(d.active.capacity(), capacity);
     }
 }
