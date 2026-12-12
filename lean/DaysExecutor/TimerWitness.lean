@@ -33,7 +33,7 @@ private def image : SimulationImage Sender :=
     pinnedPayloads := fun id => if id = host.id then [0] else []
     initialPacketStore := fun id =>
       if id = 2 then [⟨packet 1, [.pendingEvent ack.key]⟩] else []
-    armedTimer := fun _ localState flow => if flow = 1 then localState.privateState else none }
+    armedTimers := fun _ s => s.privateState.toList.map (fun timer => (1, timer)) }
 
 private def feedback {kind : NodeKind} (previous next : Option ArmedTimer)
     (children : List Event) : TransitionResult Sender kind :=
@@ -42,7 +42,7 @@ private def feedback {kind : NodeKind} (previous next : Option ArmedTimer)
     summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := []
     decisions := [] }
 
-/- Record the ACK before retiring the timeout (scalar.rs:4946–4947,7283–7347). -/
+/- Record the ACK before retiring the timeout (scalar.rs:4982–4983,7323–7387). -/
 private def response {kind : NodeKind} : TransitionResult Sender kind :=
   { feedback (some old) (some newArm) [replacement] with
     summaryDelta := { RunSummary.zero with feedbackPackets := 1, feedbackBytes := 64 }
@@ -245,7 +245,7 @@ theorem roce_ack_replay :
   decide
 
 /-- TCP permits several carriers of the same executable identity. The earliest
-alone is retired (executor/src/validate.rs:4708–4718, scalar.rs:1245–1268). -/
+alone is retired (executor/src/validate.rs:4892–4903, scalar.rs:1245–1268). -/
 theorem imported_residue :
     let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let duplicate := timeout old.deadlineNs 3
@@ -258,19 +258,18 @@ theorem imported_residue :
   decide
 
 /-- A RoCE pacing tick can share the token and deadline with its unique timeout
-(executor/src/validate.rs:2104–2122, scalar.rs:5268–5296). -/
+(executor/src/validate.rs:2115–2136, scalar.rs:5305–5334). -/
 theorem pacing_tick_survives :
     let tick := { timeout old.deadlineNs 0 with kind := .pacingTimer }
     dispatchResidue ack (some old) [ack, tick, stale] = [tick] := by
   decide
 
-private abbrev Senders : StateFamily := fun _ => FlowId → Option ArmedTimer
+private abbrev Senders : StateFamily := fun _ => List (FlowId × ArmedTimer)
 
 private def stages (parent : Option ArmedTimer) (released : Bool) : RoleState Senders .host :=
-  { privateState := fun flow =>
-      if flow = 1 then parent
-      else if released ∧ flow ∈ [2, 3] then some ⟨.tcp (2 * flow), newArm.deadlineNs⟩
-      else none
+  { privateState := parent.toList.map (fun timer => (1, timer)) ++
+      if released then [(2, ⟨.tcp 4, newArm.deadlineNs⟩), (3, ⟨.tcp 6, newArm.deadlineNs⟩)]
+      else []
     serviceQueue := if released then [4, 6] else []
     committedService := [] }
 
@@ -282,11 +281,11 @@ private def stageImage : SimulationImage Senders :=
     pinnedPayloads := image.pinnedPayloads
     packetIdentity := fun p => if p ≤ 1 then packet p else ⟨p, p / 2, 64, .data⟩
     payloadBytes := image.payloadBytes
-    armedTimer := fun _ s flow => s.privateState flow }
+    armedTimers := fun _ s => s.privateState }
 
 /-- The final ACK releases two gated TCP stages. Each arms its first timeout.
-Only the first claims the idle egress (executor/src/scalar.rs:2176–2203,
-2281–2283,5133–5161,7193–7234). Neither timer can replace the parent's own arm. -/
+Only the first claims the idle egress (executor/src/scalar.rs:2204–2238,
+2316–2318,5171–5199,7233–7275). Neither timer can replace the parent's own arm. -/
 theorem completing_ack_releases_tcp_stages :
     let first := timeout newArm.deadlineNs 2 4
     let ready : Event := ⟨⟨ack.key.timeNs, 2, host.id, 3⟩, host.id, .txReady, 4, false⟩
@@ -300,10 +299,35 @@ theorem completing_ack_releases_tcp_stages :
         observedPackets := [], arrivals := [], departures := []
         decisions := [] }
     let valid := fun r => TimerUpdateValid stageImage host ack (stages (some old) false) r [ack, stale]
+    let keep := fun next => TimerUpdateValid stageImage host ack (stages (some old) true)
+      { release with nextState := next, children := [], supersededTimer := none }
+      [ack, stale, first, second]
+    let imported := timeout newArm.deadlineNs 0 6
+    let checkpoint := { stageImage with initialEvents := [ack, stale, imported] }
+    let withImport := fun r => TimerUpdateValid checkpoint host ack (stages (some old) false)
+      r checkpoint.initialEvents
     valid release ∧
       WireEffectsValid stageImage host ack (stages (some old) false) release ∧
+      stageImage.stopTimeNs < first.key.timeNs ∧
       insertEvents release.children (dispatchResidue ack release.supersededTimer [ack, stale]) =
         [ready, first, second] ∧
+      withImport release ∧
+      insertEvents release.children
+        (dispatchResidue ack release.supersededTimer checkpoint.initialEvents) =
+          [ready, imported, first, second] ∧
+      ¬ withImport { release with children := [first, ready] } ∧
+      ¬ valid { release with children := [first, ready] } ∧
+      ¬ valid { release with nextState := { stages none true with
+        privateState := [(2, ⟨.tcp 4, newArm.deadlineNs⟩)] } } ∧
+      ¬ valid { release with children := [ready] } ∧
+      ¬ valid { release with children := [] } ∧
+      ¬ valid { release with children := [], nextState := { stages none true with serviceQueue := [] } } ∧
+      ¬ valid { release with
+        children := [], nextState := stages (some old) true, supersededTimer := none } ∧
+      keep (stages (some old) true) ∧
+      ¬ keep (stages (some old) false) ∧
+      ¬ keep { stages (some old) true with
+        privateState := [(1, old), (2, ⟨.tcp 4, old.deadlineNs⟩), (3, ⟨.tcp 6, newArm.deadlineNs⟩)] } ∧
       ¬ valid { release with nextState := stages (some newArm) true } ∧
       ¬ valid { release with children := [first, ready, timeout newArm.deadlineNs 4 4] } ∧
       ¬ valid { release with children := [first, ready, timeout old.deadlineNs 4 6] } ∧
@@ -311,7 +335,7 @@ theorem completing_ack_releases_tcp_stages :
   decide
 
 /-- A TCP arm can move to a fresh attempt or be discharged entirely. A RoCE
-re-arm with the same deadline still retires the old key (scalar.rs:5003–5015). -/
+re-arm with the same deadline still retires the old key (scalar.rs:5040–5052). -/
 theorem feedback_cases :
     let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let retry : ArmedTimer := ⟨.tcp 4, newArm.deadlineNs⟩
@@ -320,17 +344,40 @@ theorem feedback_cases :
       stateArena := fun | .host => [state (some tcp), state none] | .switch => []
       pinnedPayloads := fun _ => []
       packetIdentity := attempt, payloadBytes := fun p => (attempt p).sizeBytes }
-    TimerUpdateValid tcpImage host ack (state (some tcp))
-      (feedback (some tcp) (some retry) [timeout retry.deadlineNs 2 4]) [ack, stale] ∧
-    TimerUpdateValid tcpImage host ack (state (some tcp))
-      (feedback (some tcp) none []) [ack, stale] ∧
-    TimerUpdateValid image host ack (state (some old))
-      (feedback (some old) (some old) [timeout old.deadlineNs 2]) [ack, stale] ∧
-    TimerUpdateValid image host ack (state (some old))
-      (feedback none (some old) []) [ack, stale] := by
+    let tcpBefore := { initial with
+      localState := fun n => state (if n = host then some tcp else none) }
+    let moved := timeout retry.deadlineNs 2 4
+    let fresh := timeout old.deadlineNs 2
+    let move := feedback (kind := .host) (some tcp) (some retry) [moved]
+    let discharge := feedback (kind := .host) (some tcp) none []
+    let rearm := feedback (kind := .host) (some old) (some old) [fresh]
+    let unchanged := feedback (kind := .host) none (some old) []
+    TimerUpdateValid tcpImage host ack (state (some tcp)) move tcpBefore.pending ∧
+      (materializeScalarResult tcpImage host ack move tcpBefore).pending = [moved] ∧
+    TimerUpdateValid tcpImage host ack (state (some tcp)) discharge tcpBefore.pending ∧
+      (materializeScalarResult tcpImage host ack discharge tcpBefore).pending = [] ∧
+    TimerUpdateValid image host ack (state (some old)) rearm initial.pending ∧
+      (materializeScalarResult image host ack rearm initial).pending = [fresh] ∧
+    TimerUpdateValid image host ack (state (some old)) unchanged initial.pending ∧
+      (materializeScalarResult image host ack unchanged initial).pending = [stale] := by
   decide
 
 theorem invalid_cancellation_rejected :
+    let mapped := fun arms => senderTimersValid stageImage host
+      { stages none false with privateState := arms }
+    mapped [(2, ⟨.tcp 4, old.deadlineNs⟩), (2, ⟨.tcp 5, newArm.deadlineNs⟩)] = false ∧
+    mapped [(2, ⟨.tcp 4, old.deadlineNs⟩), (3, ⟨.tcp 4, newArm.deadlineNs⟩)] = false ∧
+    ¬ TimerUpdateValid { image with
+      packetIdentity := stageImage.packetIdentity, pinnedPayloads := fun _ => [0, 4] }
+      host ack (state (some ⟨.tcp 4, old.deadlineNs⟩))
+      (feedback (some ⟨.tcp 4, old.deadlineNs⟩) none []) [ack, timeout old.deadlineNs 1 4] ∧
+    ¬ TimerUpdateValid image host ack (state none)
+      (feedback none (some newArm) [replacement]) [ack] ∧
+    ¬ TimerUpdateValid image host ack (state (some ⟨.tcp 0, old.deadlineNs⟩))
+      (feedback (some ⟨.tcp 0, old.deadlineNs⟩) none []) [ack, stale] ∧
+    ¬ TimerUpdateValid image host ack (state (some old))
+      (feedback (some old) (some ⟨.roce 0, ack.key.timeNs⟩)
+        [timeout ack.key.timeNs 2]) [ack, stale] ∧
     ¬ TimerUpdateValid image host ack (state none) response [ack, stale] ∧
     ¬ TimerUpdateValid { image with pinnedPayloads := fun _ => [] } host ack
       (state (some old)) response [ack, stale] ∧

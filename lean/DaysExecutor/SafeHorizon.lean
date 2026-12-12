@@ -552,11 +552,12 @@ private theorem LocalRoundStep.cancellationHistory
   simp only [FeedbackTimerEffect, hrequest] at heffect
   split at heffect
   next hfeedback =>
-    split at heffect
+    obtain ⟨_, _, _, _, hretire⟩ := heffect
+    split at hretire
     · contradiction
     · exact ⟨event, by simp, hfeedback.2.1, hfeedback.2.2, hvalid.2.2 stale hmem,
         node, hnode, hleast.2.1.1.symm, hfeedback.1, start.machine.localState node,
-        timer, heffect.1.symm, hcarrier⟩
+        timer, hretire.1.symm, hcarrier⟩
   next => contradiction
 
 private theorem DrainLPsInOrder.cancellationHistory

@@ -114,48 +114,69 @@ structure TransitionResult (State : StateFamily) (kind : NodeKind) where
   arrivals : List RecordedArrival
   decisions : List ServiceDecision
   /-- The sender requests eager removal by identity, never by queue position
-  (executor/src/scalar.rs:1198–1219,4082–4105,5121–5127). -/
+  (executor/src/scalar.rs:1210–1243,4121–4123,5158–5164). -/
   supersededTimer : Option ArmedTimer := none
 
-/-- The feedback flow's own re-arm emits exactly one carrier of the next identity. -/
+/-- The feedback flow's own re-arm emits exactly one carrier of the next identity.
+RoCE feedback can only re-arm an already outstanding QP (scalar.rs:5031–5049). -/
 def timerScheduleMatches (host : NodeId) (old next : Option ArmedTimer)
     (timers : List Event) : Bool :=
   match next, timers with
   | none, [] => true
   | some timer, [child] =>
-      old.all (fun previous => previous.token.canRearm timer.token) &&
-        decide (timer.carries host child)
+      let allowed := match old, timer.token with
+        | none, .roce _ => false
+        | none, .tcp _ => true
+        | some previous, _ => previous.token.canRearm timer.token
+      allowed && decide (timer.carries host child)
   | _, _ => false
 
-/-- A completing ACK may release several gated TCP stages (executor/src/scalar.rs:
-4029–4032,4106–4108,5105–5110,5133–5161,2176–2203). Each newly armed flow has
-one timeout for a new data attempt enqueued in the same dispatch (2281–2283,
-7143–7163,7193–7222). Only these new emissions need a packet identity. -/
+/-- On a completing ACK, every released TCP stage arms one newly queued attempt
+(executor/src/scalar.rs:2204–2238,2316–2318,7183–7203,7233–7237,7250–7262).
+The other arms after dispatch are exactly the earlier ones plus these carriers.
+Table order is immaterial. Imported timeouts do not count as emissions. -/
 def releasedTcpTimersMatch (image : SimulationImage State) (node : NodeDescriptor)
     (before after : RoleState State node.kind) (parentFlow : FlowId) (timers : List Event) : Bool :=
-  decide (timers.map (fun child => (image.packetIdentity child.payload).flow)).Nodup &&
+  let others := fun s => (image.armedTimers node s).filter fun entry => entry.1 != parentFlow
+  let released := timers.map fun child =>
+    ((image.packetIdentity child.payload).flow, ArmedTimer.mk (.tcp child.payload) child.key.timeNs)
+  decide ((others after).Perm (others before ++ released)) &&
     timers.all fun child =>
       let packet := image.packetIdentity child.payload
       let timer : ArmedTimer := ⟨.tcp child.payload, child.key.timeNs⟩
-      decide (packet.kind = .data ∧ packet.flow ≠ parentFlow ∧
+      decide (packet.kind = .data ∧ timer.carries node.id child ∧
         child.payload ∉ before.wireCopies ∧ child.payload ∈ after.serviceQueue ∧
-        image.armedTimer node before packet.flow = none ∧
-        image.armedTimer node after packet.flow = some timer ∧ timer.carries node.id child)
+        child.payload ∉ initialPayloadIds image ∧
+        child.payload ∉ (image.armedTimers node before).map (fun entry => entry.2.token.payload))
 
-/-- TCP timeout identities need no live packet. The RoCE pacer token belongs
-to its flow and remains pinned between ticks (executor/src/cpu.rs:3898–3907,
-validate.rs:2104–2122). -/
-def timerTokenOwned (image : SimulationImage State) (host : NodeId) (flow : FlowId) :
-    Option ArmedTimer → Bool
-  | some ⟨.roce id, _⟩ =>
-    decide (id ∈ image.pinnedPayloads host ∧ (image.packetIdentity id).flow = flow ∧
+/-- An active TCP attempt may have no packet left. When represented, it belongs
+to its data flow and cannot alias a pinned RoCE token (executor/src/validate.rs:
+2727–2778,4868–4899,8734–8759). A RoCE token stays pinned between ticks (2029–2036). -/
+def timerTokenOwned (image : SimulationImage State) (node : NodeDescriptor)
+    (state : RoleState State node.kind) (flow : FlowId) : TimerToken → Bool
+  | .roce id =>
+    decide (id ∈ image.pinnedPayloads node.id ∧ (image.packetIdentity id).flow = flow ∧
       (image.packetIdentity id).kind = .rocePacingTimer)
-  | _ => true
+  | .tcp id =>
+    decide ((id ∈ initialPayloadIds image ∨ id ∈ state.wireCopies ∨
+      id ∈ (image.tcpSegments node state).map (fun segment => segment.packet.id) ∨
+      (image.tcpAttempt id).isSome = true) →
+        (image.packetIdentity id).flow = flow ∧ (image.packetIdentity id).kind = .data)
+
+/-- One timer per sender and one owner per attempt, even across different deadlines
+(executor/src/validate.rs:2738–2761,4853–4867). -/
+def senderTimersValid (image : SimulationImage State) (node : NodeDescriptor)
+    (state : RoleState State node.kind) : Bool :=
+  let timers := image.armedTimers node state
+  decide (timers.map Prod.fst).Nodup &&
+    decide (timers.map (fun entry => entry.2.token.payload)).Nodup &&
+    timers.all fun entry => timerTokenOwned image node state entry.1 entry.2.token
 
 /-- Exact cancellation interface for host feedback. A stale ACK leaves the timer
-alone. A new ACK or fast retransmit (scalar.rs:3955–4010,4082–4105) or a non-stale
-RoCE ACK/NACK (4985–5016,5121–5133) retires the old arm, even when the new
-deadline and payload coincide. Firing the timer itself never cancels a second copy. -/
+alone. A new ACK or fast retransmit (scalar.rs:3994–4049,4121–4147) or a non-stale
+RoCE ACK/NACK (5022–5052,5158–5199) retires the old arm, even when the new
+deadline and payload coincide. RTOs are positive (validate.rs:2642–2647,
+scalar.rs:5040–5049,7189–7197), including when a deadline exceeds the stop. -/
 def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (state : RoleState State node.kind)
     (result : TransitionResult State node.kind) : Prop :=
@@ -164,12 +185,14 @@ def FeedbackTimerEffect (image : SimulationImage State) (node : NodeDescriptor)
     let old := image.armedTimer node state packet.flow
     let next := image.armedTimer node result.nextState packet.flow
     let emitted := result.children.filter fun child => child.kind == .retransmissionTimeout
-    if old = next ∧ emitted = [] then result.supersededTimer = none
-    else result.supersededTimer = old ∧
-      timerTokenOwned image node.id packet.flow old = true ∧
-      timerTokenOwned image node.id packet.flow next = true ∧
-      (if next = none then releasedTcpTimersMatch image node state result.nextState packet.flow emitted
-       else timerScheduleMatches node.id old next emitted) = true
+    senderTimersValid image node state = true ∧
+      senderTimersValid image node result.nextState = true ∧
+      (∀ child ∈ emitted, event.key.timeNs < child.key.timeNs) ∧
+      releasedTcpTimersMatch image node state result.nextState packet.flow
+        (if next.isSome then [] else emitted) = true ∧
+      if old = next ∧ emitted = [] then result.supersededTimer = none
+      else result.supersededTimer = old ∧
+        timerScheduleMatches node.id old next (if next.isSome then emitted else []) = true
   else result.supersededTimer = none
 
 /-- Successful queue-owner side of dispatch. Missing requests fail, just as in
@@ -189,6 +212,25 @@ instance (image : SimulationImage State) (node : NodeDescriptor)
   unfold TimerUpdateValid FeedbackTimerEffect
   dsimp only
   infer_instance
+
+/-- Every non-trigger arm survives and every additional arm has exactly one emitted
+TCP carrier, independent of the stop time and any pending imported copies. -/
+theorem TimerUpdateValid.otherArms {image : SimulationImage State} {node : NodeDescriptor}
+    {event : Event} {state : RoleState State node.kind}
+    {result : TransitionResult State node.kind} {pending : List Event}
+    (h : TimerUpdateValid image node event state result pending)
+    (hfeedback : node.kind = .host ∧ event.kind = .remoteArrival ∧
+      (image.packetIdentity event.payload).kind = .feedback) :
+    let flow := (image.packetIdentity event.payload).flow
+    let others := fun s => (image.armedTimers node s).filter fun entry => entry.1 != flow
+    let emitted := if (image.armedTimer node result.nextState flow).isSome then []
+      else result.children.filter fun child => child.kind == .retransmissionTimeout
+    (others result.nextState).Perm (others state ++ emitted.map fun child =>
+      ((image.packetIdentity child.payload).flow, ArmedTimer.mk (.tcp child.payload) child.key.timeNs)) := by
+  have effect := h.1
+  simp only [FeedbackTimerEffect, if_pos hfeedback, Bool.and_eq_true, releasedTcpTimersMatch,
+    decide_eq_true_eq] at effect
+  exact effect.2.2.2.1.1
 
 theorem TimerUpdateValid.transfer {image : SimulationImage State} {node : NodeDescriptor}
     {event : Event} {state : RoleState State node.kind}

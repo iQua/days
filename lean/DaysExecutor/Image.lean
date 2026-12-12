@@ -286,10 +286,11 @@ structure SimulationImage (State : StateFamily) where
   /-- Packet ingress link and priority at a monitor (`scalar.rs:2973–2986,6750–6774`). -/
   pfcIngress : NodeId → PayloadId → Option (LinkId × Nat) := fun _ _ => none
   notifyFlows : List NotifyFlow := []
-  /-- Projection of a flow's active TCP timer or outstanding RoCE deadline from
-  local sender state (scalar.rs:3955–3960,4985–5016). No queue access. -/
-  armedTimer : (node : NodeDescriptor) → RoleState State node.kind → FlowId →
-    Option ArmedTimer := fun _ _ _ => none
+  /-- All active TCP timers and outstanding RoCE deadlines of this LP's finite
+  sender table (scalar.rs:3994–3997,5027–5052,7183–7203). Feedback checks both
+  projections for duplicate flows and attempts, independently of the event queue. -/
+  armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
+    List (FlowId × ArmedTimer) := fun _ _ => []
   /-- The host's normalized unacknowledged segments. Their size may reflect a
   partial ACK, unlike the wire attempt (tcp_ledger.rs:130–150,154–189). -/
   tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
@@ -298,6 +299,10 @@ structure SimulationImage (State : StateFamily) where
   tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
   /-- Sender's fixed MSS if its state is present (L7 validate.rs:9092–9106). -/
   tcpMss : FlowId → Option Nat := fun _ => none
+
+def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
+    (state : RoleState State node.kind) (flow : FlowId) : Option ArmedTimer :=
+  (image.armedTimers node state).lookup flow
 
 /-- A wakeup, timer or control token never carries CE. Imported data packets
 may already be marked (executor/src/validate.rs:4820–4824, scalar.rs:2718–2741).
