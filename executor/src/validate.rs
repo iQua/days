@@ -2444,7 +2444,11 @@ fn validate_timeout_owners(
                     continue;
                 };
                 active.insert((timer.attempt, timer.deadline_ns), g.flow);
-                rearm.insert(tcp.last_attempt, g.flow);
+                // With one byte left in flight, any advancing ACK retires
+                // the attempt. A new send or retransmit gets a fresh ID.
+                if tcp.bytes_in_flight > 1 {
+                    rearm.insert(tcp.last_attempt, g.flow);
+                }
             }
             (active, rearm)
         });
@@ -7807,8 +7811,21 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                 "payload {payload:?} TCP data has only a TxReady reference and no matching ledger entry"
             )));
         }
-        let Some(segments) = segments else { continue };
-        let Some((&ack, head)) = segments.first_key_value() else {
+        let first = segments.and_then(|s| s.first_key_value());
+        let remote_overlap = || {
+            ValidationError::new(format!(
+                "payload {payload:?} TCP wakeup depends on a remote overlapping segment"
+            ))
+        };
+        // A fully retired wakeup shrinks to one byte. A remote wire copy
+        // at exactly its start would keep the original length on Scalar.
+        if packet.size_bytes > 1
+            && visible.get(&(packet.flow, sequence)) == Some(&false)
+            && first.is_none_or(|(&ack, _)| ack.saturating_sub(sequence) >= packet.size_bytes)
+        {
+            return Err(remote_overlap());
+        }
+        let (Some(segments), Some((&ack, head))) = (segments, first) else {
             continue;
         };
         if sequence >= ack {
@@ -7818,16 +7835,18 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         if suffix == 0 || suffix == head.size_bytes {
             continue;
         }
-        // The original suffix disagrees with the trimmed sender head. It
-        // cannot depend on another partition's copy to choose its length.
+        // Match TcpReadyTokens::finish. Only a trim within this MSS can
+        // depend on a later wire predecessor. Otherwise only an exact
+        // copy at the same sequence could keep the original length.
+        let within_mss = tcp_sender_mss(image, packet.flow, |slot| image.host_states.get(slot))
+            .is_some_and(|mss| ack - sequence < mss);
+        let last_start = if within_mss { ack - 1 } else { sequence };
         if visible
-            .range((packet.flow, sequence)..(packet.flow, ack))
+            .range((packet.flow, sequence)..=(packet.flow, last_start))
             .next_back()
             .is_some_and(|(_, &at_sender)| !at_sender)
         {
-            return Err(ValidationError::new(format!(
-                "payload {payload:?} TCP wakeup depends on a remote overlapping segment"
-            )));
+            return Err(remote_overlap());
         }
         // A later ACK must not turn a retired control into a matching
         // suffix of a subsequent segment and restore its original length.

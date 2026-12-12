@@ -5657,6 +5657,16 @@ fn review_r3_ledger_only_predecessor() {
 }
 
 #[test]
+fn p21_l9_retired_wakeup_cannot_depend_on_a_remote_twin() {
+    for size in [2, 128, 256] {
+        let start = retired_copy_checkpoint(size);
+        admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+    }
+    // A fully retired one-byte token already has the canonical length.
+    admission::resume(&retired_copy_checkpoint(1), Some(1));
+}
+
+#[test]
 fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
     use days_executor::partition::{
         PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
@@ -5975,4 +5985,28 @@ fn p21_l7b_payload_reserve() {
     image.host_states[0].next_payload_seq = u64::MAX / 2 - 91;
     let before = admission::checkpoint(image, 41);
     admission::resume(&before, Some(42));
+}
+
+#[test]
+fn p21_l9_last_byte_cannot_rearm_the_same_tcp_attempt() {
+    let mut start = tcp_image(TcpCongestionControl::reno(MSS), 1);
+    start.stop_time_ns = 1_000_000_100;
+    let mut image = admission::checkpoint(start, 1);
+    let sink = &mut image.host_states[1];
+    let residue = Event {
+        key: EventKey {
+            time_ns: 1_000_000_045,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: SINK,
+            origin_seq: sink.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RetransmissionTimeout,
+        payload: FIRST,
+    };
+    sink.next_origin_seq += 1;
+    image.initial_events.push(residue);
+    let saved = admission::resume(&image, Some(46));
+    assert_eq!(saved.pending_events, [residue]);
+    assert!(admission::resume(&image, None).pending_events.is_empty());
 }
