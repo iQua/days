@@ -9674,6 +9674,13 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 mod tests {
     use super::StagedGenerator;
 
+    // Data and feedback per flow, PFC per node and per channel. A separate CNP
+    // vector would duplicate the data count and cost eight bytes per flow.
+    #[test]
+    fn future_work_fits_four_tables() {
+        assert!(size_of::<super::FutureWork>() <= 4 * size_of::<Vec<u64>>());
+    }
+
     /// Every validator that asks about a generator's stage receives this view by value, so its
     /// size is the number of bytes copied per call, once per generator in each of the validators
     /// that walk the generator tables, on every image, stageless ones included. Holding the stage

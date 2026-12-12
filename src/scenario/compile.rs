@@ -7265,8 +7265,8 @@ mod tests {
     mod roce_bounds {
         use super::lower;
         use days_executor::{
-            Backend, FlowGeneratorKind, GeneratorStatus, RunImage, ValidatedImage, run_scalar,
-            validate,
+            Backend, FlowGeneratorKind, GeneratorStatus, RunImage, SimulationImage, ValidatedImage,
+            run_scalar, validate,
         };
 
         const LINE: &str = r#"
@@ -7279,6 +7279,11 @@ port_rate = 8000000000
 capacity = 100
 discipline = "FIFO"
 drop = "TailDrop"
+"#;
+
+        const MARK: &str = r#"
+ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }
 "#;
 
         fn pair(total: u64, window: u64, cadence: u64, timeout: u64) -> String {
@@ -7300,6 +7305,15 @@ ack_every_packets = {cadence}
 retransmit_timeout_ns = {timeout}
 "#
             )
+        }
+
+        fn checkpoint(mut image: SimulationImage, cutoff: u64) -> SimulationImage {
+            let prefix = run_scalar(&image, Some(cutoff)).unwrap();
+            image.host_states = prefix.host_states;
+            image.switch_states = prefix.switch_states;
+            image.initial_packets = prefix.resident_packets;
+            image.initial_events = prefix.pending_events;
+            image
         }
 
         #[test]
@@ -7376,6 +7390,29 @@ retransmit_timeout_ns = {timeout}
             }
         }
 
+        #[test]
+        fn a_rate_cut_after_the_first_ack_keeps_the_checkpoint_valid() {
+            let qp = pair(12000, 2000, 2, 0).replace(
+                "max_rate_gbps = 8",
+                "max_rate_gbps = 8\nrate_decrease_interval_ns = 900\ng = 0",
+            );
+            let image = lower(&format!(
+                "{LINE}{MARK}{qp}variable_window = true\nack_size_bytes = 40"
+            ))
+            .unwrap();
+            // The first ACK arrives at 4120 ns. At the next tick the window
+            // has halved to one MTU, too small for another two-packet ACK.
+            let image = checkpoint(image, 5121);
+            let sender = &image.host_states[0].generators[0];
+            let FlowGeneratorKind::Roce(roce) = sender.kind else {
+                unreachable!()
+            };
+            assert_eq!(sender.feedback.arrivals, 1);
+            assert!(roce.window_parked);
+            assert_eq!(roce.controller.current_rate_bps, 4_000_000_000);
+            validate(&image, Backend::Scalar).unwrap();
+        }
+
         const PFC: &str = r#"
 [link]
 mode = "Pfc"
@@ -7440,8 +7477,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             let (data, _) = qp.split_once("[flow.traffic.roce]").unwrap();
             let dcqcn = data.replace("RoCE", "DCQCN");
             let image = lower(&format!(
-                "{LINE}ecn_capacity_bytes = 100000\necn = {{ kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }}\n\
-                 {PFC}{qp}feedback_priority = 1\nack_size_bytes = 40\n{reverse}{dcqcn}cnp_priority = 2"
+                "{LINE}{MARK}{PFC}{qp}feedback_priority = 1\nack_size_bytes = 40\n{reverse}{dcqcn}cnp_priority = 2"
             )).unwrap();
             let link = image.host_states[1].egress_link;
             let ingress = image
@@ -7478,12 +7514,8 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         #[test]
         fn in_flight_ack_service_is_reserved_once() {
             let qp = pair(1000, 0, 1, 0);
-            let mut image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
-            let prefix = run_scalar(&image, Some(3001)).unwrap();
-            image.host_states = prefix.host_states;
-            image.switch_states = prefix.switch_states;
-            image.initial_packets = prefix.resident_packets;
-            image.initial_events = prefix.pending_events;
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut image = checkpoint(image, 3001);
             image.stop_time_ns = 3001;
             let ack = image
                 .initial_packets
