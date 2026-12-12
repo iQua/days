@@ -6,7 +6,8 @@ import { WebSocketServer } from 'ws'
 import { gallery } from './gallery.js'
 import { closPorts, peakHover, overlayFault } from './clos-review.js'
 import { reviewHud } from './review-hud.js'
-import { horizon } from './horizon.js'
+import { horizon, searchRoll } from './horizon.js'
+import { aggregateView } from './aggregate-view.js'
 import { serve } from '../server.js'
 import { generate, encodePlacement } from './generate.js'
 
@@ -330,7 +331,9 @@ try {
   for (const live of [true, false]) await peakHover(browser, base, ws, out, live)
   await overlayFault(browser, base)
   await reviewHud(browser, base, out)
+  await aggregateView(browser, base, out)
   await horizon(browser, base, out)
+  await searchRoll(browser, base)
   await gallery(browser, base, ws, out)
 } finally {
   await browser.close()

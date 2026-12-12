@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Decoder } from '../decoder.js'
 import { generate } from './generate.js'
+import { worldPlan } from '../world.js'
 import { layout } from '../layout.js'
 import { paths, focusFor, pointAt } from '../fabric.js'
 
@@ -15,11 +16,13 @@ function fixture(options) {
 }
 
 test('Clos keeps one peak gauge per fan and neutral physical branches', () => {
-  const { d, groups, edges } = fixture({ gpus: 2048 })
+  const { d, groups, edges: cables } = fixture({ gpus: 2048 })
+  assert.equal(cables.length, d.n_links)
+  assert.ok(cables.reduce((n, e) => n + e.points.length, 0) <= 4 * (d.n_links + groups.length))
+  const { edges } = worldPlan(d, groups, layout(d))
   assert.equal(edges.filter(e => e.peak).length, groups.filter(g => g.length > 1).length)
   assert.equal(edges.filter(e => !e.peak).length, d.n_links)
   assert.ok(edges.every(e => e.peak || e.neutral === groups[e.row].length > 1))
-  assert.ok(edges.reduce((n, e) => n + e.points.length, 0) <= 4 * (d.n_links + groups.length))
 })
 
 test('individual route isolation follows wire ordinals and never bridges the dateline', () => {

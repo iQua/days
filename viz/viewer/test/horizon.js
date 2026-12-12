@@ -81,3 +81,52 @@ export async function horizon(browser, base, out) {
     await page.close()
   }
 }
+
+// A nearly vertical sightline can hide a roll discontinuity. Measure the
+// actual orientation submitted to WebGL, including the last landing frame.
+export async function searchRoll(browser, base) {
+  const page = await browser.newPage({ viewport: { width: 1728, height: 1117 } })
+  try {
+    await page.goto('http://' + base + '/?source=/examples/wan.bin')
+    await page.locator('#diagram[data-settled=true]').waitFor()
+    await page.evaluate(async () => {
+      const { Flight } = await import('/flight.js')
+      const { Scene } = await import('three')
+      const update = Flight.prototype.update
+      const render = Scene.prototype.onAfterRender
+      let previous, moving
+      Flight.prototype.update = function (dt) {
+        moving = !!this.path
+        update.call(this, moving ? 1 / 60 : dt)
+      }
+      Scene.prototype.onAfterRender = function (renderer, scene, camera, ...rest) {
+        render.call(this, renderer, scene, camera, ...rest)
+        if (moving && previous) {
+          window.turns.push((previous.angleTo(camera.quaternion) * 180) / Math.PI)
+        }
+        previous = camera.quaternion.clone()
+      }
+    })
+    const peaks = []
+    for (const city of ['Sydney', 'Cairo']) {
+      await page.evaluate(() => {
+        window.turns = []
+      })
+      await page.locator('#menu').click()
+      await page.locator('#query').fill(city)
+      await page.locator('#query').press('Enter')
+      await page.waitForFunction(() => window.turns.length >= 90, null, { timeout: 8000 })
+      assert.equal(await page.locator('#selection').innerText(), city)
+      const turns = await page.evaluate(() => window.turns)
+      const max = Math.max(...turns)
+      console.log('M7', city, { frames: turns.length, maxDegrees: max, frame: turns.indexOf(max) + 1 })
+      peaks.push(max)
+    }
+    assert.ok(
+      peaks.every(n => n < 5),
+      'camera rotation per frame in degrees ' + peaks,
+    )
+  } finally {
+    await page.close()
+  }
+}

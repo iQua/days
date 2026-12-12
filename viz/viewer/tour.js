@@ -1,4 +1,5 @@
 import { MathUtils, Quaternion, Vector3 as V } from 'three'
+import { viewOrientation } from './flight.js'
 import { arc } from './layout.js'
 import { accessRadii } from './world.js'
 
@@ -123,15 +124,22 @@ export function approach(a, b) {
   const range = look.length()
   const zoom = finish.length() / range
   const tilt = new Quaternion().setFromUnitVectors(look.normalize(), finish.normalize())
+  // Carry the whole frame through vertical, where yaw is undefined. The
+  // remaining rotation at arrival is a twist about the camera's own gaze.
+  const initial = a.orientation ?? viewOrientation(a)
+  const carry = t =>
+    new Quaternion()
+      .setFromAxisAngle(axis, angle * t)
+      .multiply(new Quaternion().slerp(tilt, t))
+      .multiply(initial)
+  const twist = carry(1).invert().multiply(viewOrientation(b))
   return t => {
     const eye = sample(t)
     const lift = rise * Math.sin(Math.PI * t) ** 2
     eye.setLength(100 + start * (end / start) ** t + lift)
-    const aim = look
-      .clone()
-      .applyQuaternion(new Quaternion().slerp(tilt, t))
-      .applyAxisAngle(axis, angle * t)
-    return { eye, target: eye.clone().addScaledVector(aim, range * zoom ** t + lift) }
+    const orientation = carry(t).multiply(new Quaternion().slerp(twist, t))
+    const aim = new V(0, 0, -1).applyQuaternion(orientation)
+    return { eye, target: eye.clone().addScaledVector(aim, range * zoom ** t + lift), orientation }
   }
 }
 
@@ -179,7 +187,9 @@ export class Tour {
       const angle = this.positions[from].angleTo(this.positions[to])
       return { link, from, to, seconds: angle < 0.0001 ? 2.2 : 3.6 + 4.6 * angle }
     })
-    this.begin(legs, { eye: this.flight.eye.clone(), target: this.flight.target.clone() }, 4, 0)
+    const { eye, target, camera } = this.flight
+    const initial = { eye: eye.clone(), target: target.clone(), orientation: camera?.quaternion.clone() }
+    this.begin(legs, initial, 4, 0)
   }
 
   begin(legs, initial, intro, outro) {
@@ -254,7 +264,7 @@ export class Tour {
         const eye = a.normalize().lerp(b.normalize(), q).setLength(distance).add(near.target)
         pose = { eye, target: near.target }
       } else pose = this.frame(1)
-      this.flight.pose(pose.eye, pose.target)
+      this.flight.pose(pose.eye, pose.target, pose.orientation)
       if (this.time >= this.span - 1e-9) this.stop()
       return
     }

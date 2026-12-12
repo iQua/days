@@ -45,7 +45,10 @@ function halls(d, groups) {
       if (d.hardware[to].tier === 2) uplink.set(d.lps[sender].hw, to)
     }
   leaves.sort((a, b) => (uplink.get(a) ?? Infinity) - (uplink.get(b) ?? Infinity))
-  const radius = Math.max(45, leaves.length * 2.82)
+  // The tower extends up to 4.8 units from its centre, the leaf deck
+  // 2.75 inward. Keep the service aisles clear even on a large spine ring.
+  const spineRadius = Math.max(11, cores.length * 1.5)
+  const radius = Math.max(45, leaves.length * 2.82, spineRadius + 8)
   const pods = leaves.map((index, i) => ({
     index,
     angle: (i * Math.PI * 2) / leaves.length,
@@ -57,7 +60,7 @@ function halls(d, groups) {
   const spines = cores.map((index, i) => ({
     index,
     angle: ((i + 0.25) * Math.PI * 2) / cores.length,
-    radius: Math.max(11, cores.length * 1.5),
+    radius: spineRadius,
   }))
   return { pods, spines }
 }
@@ -91,7 +94,6 @@ function geographic(d, groups, job) {
   })
   const edges = paths(d, groups, job)
   for (const e of edges) {
-    if (e.peak) continue
     const source = owners[e.source],
       target = owners[e.target]
     if (source.index === e.source) source.ports.push(e)
@@ -127,8 +129,10 @@ function sharedFan(d, members, units) {
 
 function stripPoints({ pod, inbound, trunk }) {
   const sign = inbound ? -1 : 1
+  // Trunk strips clear the gateway roof (6.755). Access strips run in
+  // the empty aisle between the central walk and the first rack.
   return trunk
-    ? [place(pod, sign * 1.1, 6.46, -1.8), place(pod, sign * 4, 6.46, -1.8)]
+    ? [place(pod, sign * 1.1, 7, -1.8), place(pod, sign * 4, 7, -1.8)]
     : [place(pod, sign * 2.45, 0.18, 2.2), place(pod, sign * 2.45, 0.18, 19.8)]
 }
 
@@ -154,22 +158,8 @@ export function worldPlan(d, groups, job) {
     positions[s.index] = place(s, 0, 22, 0)
     units[s.index] = s
   }
-  const cables = paths(d, groups, { ...job, positions })
-  const slots = new Map()
-  for (const edge of cables) {
-    if (!edge.peak) continue
-    const fan = sharedFan(d, groups[edge.row], units)
-    if (!fan) continue
-    // More than one group on the same fan would superimpose two readings.
-    // Keep those in their individually labelled inspector slots.
-    const key = [fan.pod.index, fan.inbound, fan.trunk].join()
-    slots.set(key, slots.has(key) ? null : edge)
-    edge.points = stripPoints(fan)
-  }
-  const shown = new Set(slots.values())
-  const edges = cables.filter(e => !e.peak || shown.has(e))
+  const edges = paths(d, groups, { ...job, positions })
   for (const edge of edges) {
-    if (edge.peak) continue
     const { source: a, target: b, neutral } = edge
     const down = d.hardware[a].tier === 2
     if (d.hardware[a].kind && d.hardware[b].kind) {
@@ -197,6 +187,18 @@ export function worldPlan(d, groups, job) {
       edge.gpu = true
     }
   }
+  // Only radial halls have reserved group strips. If two groups claim
+  // the same strip, both stay in their labelled inspector rows.
+  const slots = new Map()
+  groups.forEach((members, row) => {
+    if (members.length < 2) return
+    const fan = sharedFan(d, members, units)
+    if (!fan) return
+    const key = [fan.pod.index, fan.inbound, fan.trunk].join()
+    slots.set(key, slots.has(key) ? null : { row, peak: true, points: stripPoints(fan), lane: 0 })
+  })
+  for (const strip of slots.values()) if (strip) edges.push(strip)
+
   // One slot per measured direction. Picking, SDF lettering, camera
   // targets and queue geometry all consume this very same slot.
   for (const pod of pods) {

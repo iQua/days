@@ -28,21 +28,8 @@ export function focusFor(d, groups, focus) {
   return { nodes, links }
 }
 
-// A fan can carry its own meter, distinct from the branches.
-function gauge(positions, sources, targets, row) {
-  const average = ids => [0, 1, 2].map(k => ids.reduce((n, i) => n + positions[i][k], 0) / ids.length)
-  const a = average(sources),
-    b = average(targets)
-  const delta = Math.hypot(...a.map((x, i) => b[i] - x))
-  const side = row % 2 ? 1 : -1
-  if (delta > 6 && (sources.every(i => i === sources[0]) || targets.every(i => i === targets[0]))) {
-    const span = sources.every(i => i === sources[0]) ? [0.08, 0.56] : [0.44, 0.92]
-    return span.map(t => a.map((x, k) => x + (b[k] - x) * t + (k === 0 ? side * 1.25 : 0)))
-  }
-  const c = pointAt([a, b], 0.5)
-  return [-3, 3].map(x => [c[0] + x, c[1] + side * 1.6, c[2]])
-}
-
+// Paths belong to physical directions. An aggregate has no position
+// unless the layout reserves a separate strip for it.
 export function paths(d, groups, { kind, positions }) {
   const edges = []
   const geo = kind === 'map' || kind === 'globe'
@@ -53,14 +40,10 @@ export function paths(d, groups, { kind, positions }) {
   }
   groups.forEach((members, row) => {
     const neutral = members.length > 1
-    const sources = [],
-      targets = []
     for (const index of members) {
       const l = d.links[index]
       const source = d.lps[l.sender].hw
       const target = l.to
-      sources.push(source)
-      targets.push(target)
       const a = positions[source],
         b = positions[target]
       const key = source + ':' + target
@@ -85,15 +68,6 @@ export function paths(d, groups, { kind, positions }) {
         edges.push({ index, row, source, target, points, neutral, lane, part }),
       )
     }
-    // A mixed geographic or overlay group has no physical location. Keep
-    // its peak in the inspector and its members neutral and selectable.
-    if (neutral && !geo && kind !== 'force')
-      edges.push({
-        row,
-        peak: true,
-        points: gauge(positions, sources, targets, row),
-        lane: 0,
-      })
   })
   return edges
 }

@@ -1,4 +1,4 @@
-import { Euler, MathUtils, Vector3 as V } from 'three'
+import { Euler, MathUtils, Quaternion, Vector3 as V } from 'three'
 
 const keys = new Set([
   'KeyW',
@@ -18,6 +18,11 @@ const interactive = 'input,select,textarea,button,a,dialog,table,[contenteditabl
 const yaw = v => Math.atan2(v.x, v.z)
 const pitch = v => Math.atan2(v.y, Math.hypot(v.x, v.z))
 const direction = (y, p) => new V().setFromSphericalCoords(1, Math.PI / 2 - p, y)
+
+export function viewOrientation({ eye, target }, roll = 0) {
+  const axis = eye.clone().sub(target)
+  return new Quaternion().setFromEuler(new Euler(-pitch(axis), yaw(axis), roll, 'YXZ'))
+}
 
 function valid(eye, target) {
   const r2 = eye.distanceToSquared(target)
@@ -126,29 +131,37 @@ export class Flight {
       b = new V().fromArray(coords, 3)
     if (!valid(a, b)) return
     if (params.get('mode') === 'Fly') this.mode = 'Fly'
-    this.pose(a, b)
+    const roll = Number(params.get('roll'))
+    const orientation =
+      roll && Number.isFinite(roll) ? viewOrientation({ eye: a, target: b }, roll) : undefined
+    this.pose(a, b, orientation)
   }
 
   remember() {
     const params = new URLSearchParams(this.win.location.hash.slice(1))
     params.set('camera', [...this.eye.toArray(), ...this.target.toArray()].join(','))
     params.set('mode', this.mode)
+    // Eye and aim alone lose the roll of a flight interrupted near vertical.
+    if (this.carried) {
+      const { z, w } = viewOrientation(this).invert().multiply(this.camera.quaternion)
+      params.set('roll', 2 * Math.atan2(z, w))
+    } else params.delete('roll')
     this.win.history.replaceState(this.win.history.state, '', '#' + params)
     this.bookmarkAge = 0
     this.dirty = false
   }
 
-  pose(eye, target) {
+  pose(eye, target, orientation) {
     if (!valid(eye, target)) return
     this.stop()
     this.eye.copy(eye)
     this.target.copy(target)
-    this.orient()
+    this.orient(orientation)
   }
 
-  orient() {
-    const axis = this.eye.clone().sub(this.target)
-    this.camera.quaternion.setFromEuler(new Euler(-pitch(axis), yaw(axis), 0, 'YXZ'))
+  orient(orientation) {
+    this.carried = !!orientation
+    this.camera.quaternion.copy(orientation ?? viewOrientation(this))
     this.camera.updateMatrixWorld()
     this.dirty = true
   }
@@ -168,7 +181,10 @@ export class Flight {
     this.stop()
     if (duration <= 0) return this.pose(eye, target)
     const sample = this.approach
-      ? this.approach({ eye: this.eye.clone(), target: this.target.clone() }, { eye, target })
+      ? this.approach(
+          { eye: this.eye.clone(), target: this.target.clone(), orientation: this.camera.quaternion.clone() },
+          { eye, target },
+        )
       : this.geodesic(eye, target, end)
     let elapsed = 0
     this.path = dt => {
@@ -178,7 +194,7 @@ export class Flight {
       if (!valid(next.eye, next.target)) return
       this.target.copy(next.target)
       this.eye.copy(next.eye)
-      this.orient()
+      this.orient(next.orientation)
     }
   }
 
@@ -228,14 +244,24 @@ export class Flight {
     const v = this.eye.clone().sub(this.target)
     const scale = (this.mode === 'Orbit' ? Math.PI : 2) / this.canvas.getBoundingClientRect().height
     const limit = Math.PI / 2 - 1e-5
-    const axis = direction(yaw(v) - dx * scale, MathUtils.clamp(pitch(v) + dy * scale, -limit, limit))
+    // On takeover, drag in the carried camera frame. World yaw becomes
+    // singular near vertical and would reverse the drag after a roll.
+    const orientation = this.carried
+      ? this.camera.quaternion
+          .clone()
+          .multiply(new Quaternion().setFromEuler(new Euler(-dy * scale, -dx * scale, 0, 'YXZ')))
+          .normalize()
+      : undefined
+    const axis = orientation
+      ? new V(0, 0, 1).applyQuaternion(orientation)
+      : direction(yaw(v) - dx * scale, MathUtils.clamp(pitch(v) + dy * scale, -limit, limit))
     const orbit = this.mode === 'Orbit'
     const pivot = orbit ? this.target : this.eye
     const moving = orbit ? this.eye : this.target
     const next = pivot.clone().addScaledVector(axis, orbit ? v.length() : -v.length())
     if (!valid(next, pivot)) return
     moving.copy(next)
-    this.orient()
+    this.orient(orientation)
   }
 
   dolly(x, y, amount) {
