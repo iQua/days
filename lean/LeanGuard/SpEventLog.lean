@@ -90,21 +90,12 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
     | .ok row => pure row
     | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-    let lines :=
-        content.splitOn "\n" |>.map stripCR |>.map (fun line => line.trim) |>.filter (· != "")
-    match lines with
-    | [] => throw "empty CSV"
-    | header :: data =>
-        let idx := mkIndex (splitCsvLine header)
-        let rec go (lineNo : Nat) (remaining : List String) (acc : List Row) :
-            Except String (List Row) := do
-            match remaining with
-            | [] => pure acc.reverse
-            | line :: rest => do
-                let row ← parseRow lineNo idx (splitCsvLine line).toArray
-                go (lineNo + 1) rest (row :: acc)
-        go 2 data []
+def parseCsv (content : String) : Except String (List Row) :=
+    parseCsvRows content
+        ["kind", "time_ns", "event_phase", "origin_node", "origin_seq", "scheduler_id",
+         "class_count", "packet_id", "flow_id", "class_id", "priority", "size_bytes",
+         "departure_time_ns"]
+        parseRow
 
 def toEvent (r : Row) : Event :=
     { key := key r

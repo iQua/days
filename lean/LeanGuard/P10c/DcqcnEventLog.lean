@@ -111,20 +111,21 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List Row) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line).toArray
-            go (lineNo + 1) rest (row :: rows)
-      go 2 data []
+def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "flow_id", "kind", "bound_ns", "frozen", "alpha_ticks", "increase_fires",
+     "decrease_cuts", "initial_rate_bps", "minimum_rate_bps", "maximum_rate_bps",
+     "additive_rate_bps", "hyper_rate_bps", "g_q63", "alpha_interval_ns",
+     "decrease_interval_ns", "increase_interval_ns", "fast_recovery_steps",
+     "clamp_target_rate", "before_alpha_q63", "before_current_rate_bps",
+     "before_target_rate_bps", "before_next_alpha_ns", "before_next_decrease_ns",
+     "before_next_increase_ns", "before_stage", "before_armed", "before_alpha_pending",
+     "before_decrease_pending", "before_increase_armed", "after_alpha_q63",
+     "after_current_rate_bps", "after_target_rate_bps", "after_next_alpha_ns",
+     "after_next_decrease_ns", "after_next_increase_ns", "after_stage", "after_armed",
+     "after_alpha_pending", "after_decrease_pending", "after_increase_armed"]
+    parseRow (allowEmpty := allowEmpty)
 
 /-- Rows are ordered by (event key, flow); one event yields at most one row per flow. -/
 def checkOrder : List Row → Except String Unit
@@ -210,28 +211,15 @@ structure CnpArrival where
   srcLine : Nat
   deriving Repr
 
-def parseCnpCsv (content : String) : Except String (List CnpArrival) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CNP arrivals CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List CnpArrival) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let fields := (splitCsvLine line).toArray
-            let row : Except String CnpArrival := do
-              pure
-                { timeNs := ← parseU64 (← getField idx fields "time_ns")
-                  flowId := ← parseU64 (← getField idx fields "flow_id")
-                  payload := ← parseU64 (← getField idx fields "payload")
-                  srcLine := lineNo }
-            match row with
-            | .ok row => go (lineNo + 1) rest (row :: rows)
-            | .error error => throw s!"line {lineNo}: {error}"
-      go 2 data []
+def parseCnpCsv (content : String) : Except String (List CnpArrival) :=
+  parseCsvRows content ["time_ns", "flow_id", "payload"] (allowEmpty := true) fun lineNo idx fields => do
+    let row : Except String CnpArrival := do
+      pure
+        { timeNs := ← parseU64 (← getField idx fields "time_ns")
+          flowId := ← parseU64 (← getField idx fields "flow_id")
+          payload := ← parseU64 (← getField idx fields "payload")
+          srcLine := lineNo }
+    row.mapError fun error => s!"line {lineNo}: {error}"
 
 /-- `(time, flow, payload)` order, strictly increasing (a payload arrives once). -/
 def checkCnpOrder : List CnpArrival → Except String Unit

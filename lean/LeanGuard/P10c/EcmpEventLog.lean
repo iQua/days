@@ -445,7 +445,11 @@ private def parseManifestRow (line : Nat) (idx : Std.HashMap String Nat) (fields
   parse.mapError fun error => s!"manifest line {line}: {error}"
 
 def parseManifestCsv (content : String) : Except String Manifest := do
-  let rows ← parseRows content parseManifestRow
+  let rows ← parseCsvRows content
+    ["kind", "policy", "seed", "topology_params", "host_id", "host_lp", "switch_id", "link_id",
+     "src_endpoint", "dst_endpoint", "sending_lp", "flow_id", "routed", "flow_key_kind",
+     "flow_src", "flow_dst", "key_fields", "traffic_fields"]
+    parseManifestRow
   let mut cfg : Option (Policy × Nat × TopologyParams) := none
   let mut hostsRev : List HostDecl := []
   let mut linksRev : List LinkDecl := []
@@ -620,7 +624,12 @@ private def parseEventRow (line : Nat) (idx : Std.HashMap String Nat) (fields : 
   parse.mapError fun error => s!"line {line}: {error}"
 
 def parseEventsCsv (content : String) : Except String (List EventRecord) :=
-  parseRows content parseEventRow
+  parseCsvRows content
+    ["kind", "time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "sender_lp",
+     "egress_link", "remote_target_lp", "payload", "flow_id", "packet_kind", "size_bytes",
+     "tx_complete_time_ns", "tx_complete_seq", "remote_arrival_time_ns",
+     "remote_arrival_seq", "status", "count"]
+    parseEventRow
 
 -- Fabric verification and reverse-BFS shortest-path distances.
 private structure VerifiedFabric where

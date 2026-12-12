@@ -50,24 +50,6 @@ def indexedMap (values : List Nat) : Std.HashMap Nat Nat :=
       (entry.1 + 1, entry.2.insert entry.1 value))
     (0, {})).2
 
-def parseRows
-    (content : String)
-    (parseRow : Nat → Std.HashMap String Nat → Array String → Except String α) :
-    Except String (List α) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List α) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line).toArray
-            go (lineNo + 1) rest (row :: rows)
-      go 2 data []
-
 namespace RateLog
 
 structure Row where
@@ -208,7 +190,15 @@ def checkRows (rows : List Row) : Except String Unit := do
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
-  parseRows content parseRow
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "flow_id", "payload_id", "stop_time_ns", "current_packet_size_bytes",
+     "pacing_interval_ns", "packet_size_bytes", "total_bytes",
+     "rate_numerator_bits_per_second", "rate_denominator", "before_packets_emitted",
+     "before_bytes_emitted", "before_credit_quanta", "before_status", "before_next_time_ns",
+     "after_packets_emitted", "after_bytes_emitted", "after_credit_quanta", "after_status",
+     "after_next_time_ns"]
+    parseRow
 
 end RateLog
 
@@ -421,8 +411,14 @@ def checkRows (rows : List Row) : Except String Unit := do
   continuity [] rows
   for row in rows do checkRow row
 
-def parseCsv (content : String) : Except String (List Row) :=
-  parseRows content parseRow
+def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "queue_id", "kind", "controlled_link", "controller", "priority", "xon_bytes",
+     "xoff_bytes", "buffer_capacity_bytes", "amount_bytes", "occupancy_action",
+     "before_occupancy_bytes", "before_asserted", "after_occupancy_bytes", "after_asserted",
+     "control_action", "before_controllers", "after_controllers"]
+    parseRow (allowEmpty := allowEmpty)
 
 end PfcLog
 
@@ -529,7 +525,12 @@ def checkRows (rows : List Row) : Except String Unit := do
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
-  parseRows content parseRow
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "queue_id", "class_count", "quanta_bytes", "before_deficits_bytes",
+     "before_current_class", "scan_steps", "eligible_packets", "selected_payload",
+     "after_deficits_bytes", "after_current_class"]
+    parseRow
 
 end DrrLog
 
@@ -636,7 +637,11 @@ def checkRows (rows : List Row) : Except String Unit := do
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
-  parseRows content parseRow
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "queue_id", "class_count", "weights", "before_packets_sent", "before_current_class",
+     "eligible_packets", "selected_payload", "after_packets_sent", "after_current_class"]
+    parseRow
 
 end WrrLog
 
@@ -1108,7 +1113,14 @@ def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String
   go replay controls events
 
 def parseCsv (content : String) : Except String (List Row) :=
-  parseRows content parseRow
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "kind", "node_id",
+     "queue_id", "rate_bps", "weights", "pfc_monitor", "payload", "flow_id", "size_bytes",
+     "pfc_priority", "virtual_start", "finish_tag", "before_virtual_time",
+     "before_last_updated_ns", "before_finish_tags", "before_active_packets",
+     "queued_packets", "paused_priorities", "after_virtual_time", "after_last_updated_ns",
+     "after_finish_tags", "after_active_packets"]
+    parseRow
 
 end WfqLog
 

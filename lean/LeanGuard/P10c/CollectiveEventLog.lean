@@ -272,20 +272,22 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List Row) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line).toArray
-            go (lineNo + 1) rest (row :: rows)
-      go 2 data []
+def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "ordinal",
+     "node_id", "flow_id", "cause", "cause_flow_id", "arrival_bytes", "collective_id",
+     "algorithm", "group_size", "declared_total_bytes", "rank", "collective_phase", "step",
+     "chunk_offset_bytes", "chunk_bytes", "packet_size_bytes", "interval_ns", "stop_time_ns",
+     "inbound_predecessor_bytes", "before_local_complete", "before_inbound_complete",
+     "before_inbound_bytes", "activated", "after_local_complete", "after_inbound_complete",
+     "after_inbound_bytes", "after_packets_emitted", "after_bytes_emitted", "after_status",
+     "after_next_time_ns", "stage_kind", "duration_ns", "segment_sequence", "segment_bytes",
+     "ack_number", "cause_origin_ns", "cause_delay_ns", "channel", "chunk_policy",
+     "channel_policy", "local_predecessors", "inbound_predecessors", "local_required",
+     "before_local_completed", "after_local_completed", "cause_total_bytes", "group_stages",
+     "seeded_matrix", "cause_kind", "cause_collective_id", "target_node",
+     "cause_target_node"]
+    parseRow (allowEmpty := allowEmpty)
 
 def compositeLT (first second : Row) : Bool :=
   decide

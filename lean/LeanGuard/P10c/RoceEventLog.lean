@@ -51,24 +51,6 @@ def parseKey (idx : Std.HashMap String Nat) (fields : Array String) :
       originNode := ← parseU64 (← getField idx fields "event_origin_node")
       originSeq := ← parseU64 (← getField idx fields "event_origin_sequence") }
 
-/-- Splits a CSV into its header index and its non-empty data lines, numbered from 2. -/
-def parseLines {α : Type} (content : String)
-    (parseRow : Nat → Std.HashMap String Nat → Array String → Except String α) :
-    Except String (List α) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (remaining : List String) (rows : List α) := do
-        match remaining with
-        | [] => pure rows.reverse
-        | line :: rest =>
-            let row ← parseRow lineNo idx (splitCsvLine line).toArray
-            go (lineNo + 1) rest (row :: rows)
-      go 2 data []
-
 def withLine {α : Type} (lineNo : Nat) (result : Except String α) : Except String α :=
   match result with
   | .ok value => pure value
@@ -142,7 +124,16 @@ def parseReceiverRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Arr
       srcLine := lineNo }
 
 def parseReceiverCsv (content : String) : Except String (List ReceiverRow) :=
-  parseLines content parseReceiverRow
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
+     "flow_id", "total_bytes", "ack_every_packets", "nack_interval_ns", "duplicate_ack",
+     "ack_size_bytes", "packet_psn", "packet_bytes", "packet_sent_time_ns",
+     "packet_retransmission", "packet_ce", "action", "feedback_acknowledgment",
+     "feedback_payload", "feedback_ce_echo", "before_expected_psn",
+     "before_packets_since_ack", "before_last_nack_psn", "before_last_nack_time_ns",
+     "after_expected_psn", "after_packets_since_ack", "after_last_nack_psn",
+     "after_last_nack_time_ns"]
+    parseReceiverRow
 
 def checkKeyOrder {α : Type} (key : α → DaysExecutor.EventKey) (line : α → Nat) :
     List α → Except String Unit
@@ -408,15 +399,9 @@ def senderSchema : List String := [
 
 /-- The sender log must carry every column of `senderSchema`; the missing ones are named. P16 fix
 round 4 (the user's ruling) removed the pre-P16 sender layouts: no other format is read. -/
-def parseSenderCsv (content : String) : Except String (List SenderRow) := do
-  match content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "") with
-  | [] => throw "empty CSV"
-  | header :: _ =>
-      let idx := mkIndex (splitCsvLine header)
-      let missing := senderSchema.filter (fun column => !idx.contains column)
-      if !missing.isEmpty then
-        throw s!"line 1: sender log lacks P16 sender schema column(s): {", ".intercalate missing}"
-  parseLines content parseSenderRow
+def parseSenderCsv (content : String) : Except String (List SenderRow) :=
+  parseCsvRows content senderSchema parseSenderRow
+    (missingMessage := "sender log lacks P16 sender schema column(s)")
 
 /-- One sender log item in `(event key, flow)` order: a sender row with its pair's DCQCN row at the
 same event key, if any, or a DCQCN row of a queue pair at no sender row of the pair. A queue pair's

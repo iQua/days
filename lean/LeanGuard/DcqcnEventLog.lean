@@ -140,21 +140,13 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok r => pure r
   | .error e => throw s!"line {lineNo}: {e}"
 
-def parseCsv (content : String) : Except String (List Row) := do
-  let lines :=
-    content.splitOn "\n" |>.map stripCR |>.map (fun l => l.trim) |>.filter (· != "")
-  match lines with
-  | [] => throw "empty CSV"
-  | header :: data =>
-      let idx := mkIndex (splitCsvLine header)
-      let rec go (lineNo : Nat) (data : List String) (acc : List Row) : Except String (List Row) := do
-        match data with
-        | [] => pure acc.reverse
-        | line :: rest => do
-            let fields := splitCsvLine line |>.toArray
-            let row ← parseRow lineNo idx fields
-            go (lineNo + 1) rest (row :: acc)
-      go 2 data []
+def parseCsv (content : String) : Except String (List Row) :=
+  parseCsvRows content
+    ["time_ns", "event_id", "kind", "endpoint_id", "flow_id", "pkt_id", "pkt_flow_id",
+     "trigger_ecn", "cnp_priority", "cnp_size_b", "cnp_ecn", "cnp_cwr", "cnp_last_packet",
+     "cnp_interval_ns", "g_ppb", "mi_ppb", "init_rate_bps", "min_rate_bps", "max_rate_bps",
+     "ai_rate_bps", "hai_rate_bps", "alpha_ppb", "rate_bps", "cnp_seen", "last_cnp_ns"]
+    parseRow
 
 structure SinkParams where
   flowId : Nat

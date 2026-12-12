@@ -345,7 +345,14 @@ private def parseRecord (line : Nat) (idx : Std.HashMap String Nat) (fields : Ar
   parse.mapError fun error => s!"line {line}: {error}"
 
 def parseCsv (content : String) : Except String (List Record) :=
-  parseRows content parseRecord
+  parseCsvRows content
+    ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "kind", "node_id",
+     "queue_id", "policy", "capacity_packets", "capacity_bytes", "pfc_monitor",
+     "ingress_link", "pfc_priority", "xoff_bytes", "buffer_capacity_bytes", "payload",
+     "flow_id", "packet_kind", "size_bytes", "disposition", "final_arrived_packets",
+     "final_dropped_packets", "final_waiting_packets", "final_waiting_bytes",
+     "data_priority", "feedback_priority", "departure_time_ns", "propagation_ns"]
+    parseRecord
 
 private structure WaitingEntry where
   flow : Nat

@@ -39,8 +39,8 @@ def main (args : List String) : IO UInt32 := do
           let fifoContent ← fifoPath.mapM IO.FS.readFile
           let result := do
             let records ← TailDropLog.parseCsv content
-            let pfc ← pfcContent.mapM PfcLog.parseCsv
-            let fifo ← fifoContent.mapM FifoLog.parseCsv
+            let pfc ← pfcContent.mapM (PfcLog.parseCsv · (allowEmpty := true))
+            let fifo ← fifoContent.mapM (FifoLog.parseCsv · (allowEmpty := true))
             TailDropLog.checkRows records pfc fifo
           runOutcome result
   | [mechanism, path] =>
@@ -70,7 +70,7 @@ def main (args : List String) : IO UInt32 := do
       let content ← IO.FS.readFile path
       let pfcContent ← IO.FS.readFile pfcPath
       let result := do
-        let pfc ← PfcLog.parseCsv pfcContent
+        let pfc ← PfcLog.parseCsv pfcContent (allowEmpty := true)
         if mechanism = "wfq" then WfqLog.parseCsv content >>= (WfqLog.checkRows · (some pfc))
         else FifoLog.parseCsv content >>= (FifoLog.checkRows · (some pfc))
       runOutcome result

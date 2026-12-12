@@ -12,12 +12,41 @@ def stripCR (s : String) : String :=
 def splitCsvLine (s : String) : List String :=
   s.splitOn ","
 
-def mkIndex (cols : List String) : Std.HashMap String Nat :=
-  let rec go (i : Nat) (cols : List String) (m : Std.HashMap String Nat) : Std.HashMap String Nat :=
-    match cols with
-    | [] => m
-    | c :: cs => go (i + 1) cs (m.insert c i)
-  go 0 cols ∅
+/-- A name must identify exactly one column, including any extension columns. -/
+private def mkIndex (header : String) : Except String (Std.HashMap String Nat) := do
+  let mut idx : Std.HashMap String Nat := ∅
+  for column in splitCsvLine header do
+    let name := column.trim
+    let (duplicate, next) := idx.containsThenInsertIfNew name idx.size
+    if duplicate then throw s!"line 1: duplicate column: {name}"
+    idx := next
+  return idx
+
+/-- Specialize the loop so each checker calls its row parser directly. -/
+@[specialize] private def parseDataRows
+    (parseRow : Nat → Std.HashMap String Nat → Array String → Except String α)
+    (idx : Std.HashMap String Nat) (lineNo : Nat) (data : List String) (rows : List α) :
+    Except String (List α) := do
+  match data with
+  | [] => pure rows.reverse
+  | line :: rest =>
+      let row ← parseRow lineNo idx (splitCsvLine line).toArray
+      parseDataRows parseRow idx (lineNo + 1) rest (row :: rows)
+
+/-- Check the entire header before projecting any fields, even for a companion with no rows.
+Required columns may have blank values when the family parser permits them. -/
+@[inline] def parseCsvRows (content : String) (required : List String)
+    (parseRow : Nat → Std.HashMap String Nat → Array String → Except String α)
+    (allowEmpty : Bool := false) (missingMessage : String := "missing required column") :
+    Except String (List α) := do
+  let lines := content.splitOn "\n" |>.map stripCR |>.map String.trim |>.filter (· != "")
+  let header :: data := lines | throw "empty CSV"
+  let idx ← mkIndex header
+  let missing := required.filter (fun name => !idx.contains name)
+  unless missing.isEmpty do
+    throw s!"line 1: {missingMessage}: {", ".intercalate missing}"
+  if data.isEmpty && !allowEmpty then throw "line 1: expected at least one data row"
+  parseDataRows parseRow idx 2 data []
 
 def getField (idx : Std.HashMap String Nat) (fields : Array String) (name : String) :
     Except String String := do
