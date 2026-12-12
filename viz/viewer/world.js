@@ -15,14 +15,18 @@ function halls(d, groups) {
     hosts = []
   d.hardware.forEach((h, i) => (!h.kind ? hosts : h.tier === 1 ? leaves : cores).push(i))
   if (!cores.length || !leaves.length || leaves.length > 48 || !hosts.length) return
+  if (cores.some(i => d.hardware[i].tier !== 2)) return
   const owner = new Map(),
     racks = new Map(leaves.map(i => [i, new Map()]))
   for (const { sender, to } of d.links) {
     const a = d.lps[sender].hw
-    if (!d.hardware[a].kind) {
-      if (!racks.has(to) || (owner.has(a) && owner.get(a) !== to)) return
-      owner.set(a, to)
+    if (d.hardware[a].kind && d.hardware[to].kind) {
+      if (d.hardware[a].tier === d.hardware[to].tier) return
+      continue
     }
+    const [host, leaf] = d.hardware[a].kind ? [to, a] : [a, to]
+    if (!racks.has(leaf) || (owner.has(host) && owner.get(host) !== leaf)) return
+    owner.set(host, leaf)
   }
   for (const i of hosts) {
     const { server, has_server } = d.hardware[i],
@@ -47,6 +51,8 @@ function halls(d, groups) {
     angle: (i * Math.PI * 2) / leaves.length,
     radius,
     racks: [...racks.get(index).values()],
+    tx: [],
+    rx: [],
   }))
   const spines = cores.map((index, i) => ({
     index,
@@ -101,6 +107,31 @@ function geographic(d, groups, job) {
   }
   return { ...job, pods: [], spines: [], edges, sites: [...sitesByLocation.values()], owners }
 }
+// An inlaid peak strip exists only for a single, shared fan. A mixed
+// group gets its own glyph in the inspector, never a member's platform.
+function sharedFan(d, members, units) {
+  let pod, inbound, trunk
+  for (const i of members) {
+    const link = d.links[i]
+    const source = d.lps[link.sender].hw
+    const rx = d.hardware[link.to].tier === 1
+    const leaf = units[rx ? link.to : source]
+    const uplink = !!(d.hardware[source].kind && d.hardware[link.to].kind)
+    if (!leaf?.racks || (pod && (leaf !== pod || inbound !== rx || trunk !== uplink))) return
+    pod = leaf
+    inbound = rx
+    trunk = uplink
+  }
+  return { pod, inbound, trunk }
+}
+
+function stripPoints({ pod, inbound, trunk }) {
+  const sign = inbound ? -1 : 1
+  return trunk
+    ? [place(pod, sign * 1.1, 6.46, -1.8), place(pod, sign * 4, 6.46, -1.8)]
+    : [place(pod, sign * 2.45, 0.18, 2.2), place(pod, sign * 2.45, 0.18, 19.8)]
+}
+
 export function worldPlan(d, groups, job) {
   if (job.kind === 'globe') return geographic(d, groups, job)
   const hallsPlan = job.kind === 'tiered' && !d.placement && halls(d, groups)
@@ -123,24 +154,22 @@ export function worldPlan(d, groups, job) {
     positions[s.index] = place(s, 0, 22, 0)
     units[s.index] = s
   }
-  const edges = paths(d, groups, { ...job, positions })
+  const cables = paths(d, groups, { ...job, positions })
+  const slots = new Map()
+  for (const edge of cables) {
+    if (!edge.peak) continue
+    const fan = sharedFan(d, groups[edge.row], units)
+    if (!fan) continue
+    // More than one group on the same fan would superimpose two readings.
+    // Keep those in their individually labelled inspector slots.
+    const key = [fan.pod.index, fan.inbound, fan.trunk].join()
+    slots.set(key, slots.has(key) ? null : edge)
+    edge.points = stripPoints(fan)
+  }
+  const shown = new Set(slots.values())
+  const edges = cables.filter(e => !e.peak || shown.has(e))
   for (const edge of edges) {
-    if (edge.peak) {
-      // Aggregates have their own inlaid gauges at the shared switch,
-      // separate from the physical branches. No busy member is inferred.
-      const l = d.links[groups[edge.row][0]]
-      const a = d.lps[l.sender].hw,
-        b = l.to
-      const inbound = d.hardware[b].tier === 1
-      const pod = units[inbound ? b : a]
-      const sign = inbound ? -1 : 1
-      if (d.hardware[a].kind && d.hardware[b].kind) {
-        edge.points = [place(pod, sign * 1.1, 6.46, -1.8), place(pod, sign * 4, 6.46, -1.8)]
-      } else {
-        edge.points = [place(pod, sign * 2.45, 0.18, 2.2), place(pod, sign * 2.45, 0.18, 19.8)]
-      }
-      continue
-    }
+    if (edge.peak) continue
     const { source: a, target: b, neutral } = edge
     const down = d.hardware[a].tier === 2
     if (d.hardware[a].kind && d.hardware[b].kind) {
@@ -151,7 +180,11 @@ export function worldPlan(d, groups, job) {
       const end = place(core, (down ? 1 : -1) * 1.8, 24, 1.4)
       const line = bend(start, end, neutral ? 2 : 6, neutral ? 24 : 48)
       edge.points = down ? line.reverse() : line
-      if (!neutral) edge.port = place(leaf, down ? -1.42 : 1.42, 6.22, 2.22)
+      if (!neutral) {
+        edge.port = { index: edge.index, row: edge.row, tx: !down }
+        const bank = down ? leaf.rx : leaf.tx
+        bank.push(edge.port)
+      }
       // The dial is a hit target. Cabling runs behind the display.
       edge.pod = leaf
     } else {
@@ -162,6 +195,18 @@ export function worldPlan(d, groups, job) {
       const line = bend(rack, place(pod, x * 0.59, 2.9, 1.6), 0.6, 5)
       edge.points = a === gpu ? line : line.reverse()
       edge.gpu = true
+    }
+  }
+  // One slot per measured direction. Picking, SDF lettering, camera
+  // targets and queue geometry all consume this very same slot.
+  for (const pod of pods) {
+    for (const bank of [pod.tx, pod.rx]) {
+      if (!bank.length) continue
+      const pitch = 1.08 / bank.length
+      bank.forEach((port, i) => {
+        port.pitch = pitch
+        port.x = (port.tx ? 1.42 : -1.42) + (i - (bank.length - 1) / 2) * pitch
+      })
     }
   }
   return { kind: 'tiered', pods, spines, positions, edges, units }

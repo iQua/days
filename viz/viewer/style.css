@@ -35,8 +35,12 @@ canvas {
   height: 100%;
 }
 #hud {
+  --tools-width: 440px;
   pointer-events: none;
   text-shadow: 0 1px 4px #0008;
+}
+#hud:has(#panel:not([hidden])) {
+  --tools-width: 720px;
 }
 #hud > * {
   position: absolute;
@@ -223,6 +227,19 @@ header {
 #empty:empty {
   display: none;
 }
+/* Keep stream notices in the exposed view beside the inspector. */
+#hud:has(#tools:not([hidden])) :is(#notice, #empty, #error) {
+  left: calc(50% + var(--tools-width) / 2);
+  width: max-content;
+  max-width: calc(100% - var(--tools-width) - 3 * var(--pad));
+  padding-inline: 12px;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+#hud:has(#tools:not([hidden])) #notice {
+  top: max(15%, calc(var(--pad) + 112px));
+}
 #readout {
   left: var(--pad);
   bottom: calc(var(--pad) + 42px);
@@ -383,16 +400,13 @@ dialog,
   top: 100px;
   left: var(--pad);
   max-width: calc(100vw - var(--pad) * 2);
-  width: 440px;
+  width: var(--tools-width);
   max-height: calc(100vh - 120px);
   overflow: auto;
   cursor: default;
   font-size: 13px;
   color: #b4d4ec;
   z-index: 2;
-}
-#tools:has(#panel:not([hidden])) {
-  width: 720px;
 }
 #tools button,
 select,
@@ -478,6 +492,22 @@ th {
 th:first-child {
   text-align: left;
 }
+.aggregate {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 11px;
+  margin-left: 8px;
+}
+.aggregate i {
+  width: 5px;
+  height: 3px;
+  background: #467ba6;
+}
+.aggregate i.lit {
+  height: 100%;
+  background: currentColor;
+}
 th small {
   display: block;
   font: 12px Plex;
@@ -511,6 +541,21 @@ p,
   color: var(--ice);
 }
 @media (max-width: 1050px) {
+  /* When there is no room alongside, stack above a scrollable inspector. */
+  #hud:has(#tools:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 110px var(--pad) 20px;
+  }
+  #hud:has(#tools:not([hidden])) :is(#tools, #notice, #empty, #error) {
+    position: static;
+    transform: none;
+    max-width: 100%;
+  }
+  #hud:has(#tools:not([hidden])) :is(#notice, #empty, #error) {
+    align-self: center;
+  }
   #dive,
   .compass {
     display: none;
@@ -585,9 +630,6 @@ p,
   }
   .line {
     flex-wrap: wrap;
-  }
-  #tools {
-    top: 83px;
   }
 }
 #sites {

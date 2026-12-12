@@ -152,6 +152,37 @@ function show(mesh, xyz, color, w, h, l, yaw = 0) {
   mesh.setMatrixAt(mesh.count++, obj.matrix)
 }
 
+function markerSites(e, devices) {
+  if (e.peak) {
+    // A five-segment glyph at the centre of the strip. Never give a
+    // group an ingress or egress identity, even for a shared fan.
+    const a = new T.Vector3(...e.points[0])
+    const b = new T.Vector3(...e.points.at(-1))
+    const step = Math.min(0.15, 0.29 / a.distanceTo(b))
+    return ink.map((_, i) => {
+      const p = a.clone().lerp(b, 0.5 + (i - 2) * step)
+      p.y += 0.19
+      return p.toArray()
+    })
+  }
+  const sites = signalSites(e)
+  if (!e.geo) return sites
+  // Give ECN/XOFF and pause/XON fixed slots. Stagger both height and
+  // distance from the faceplate so a pair separates from above and in front.
+  for (let k = 1; k < 5; k++) {
+    const rx = k === 2 || k === 3
+    const upper = k === 1 || k === 2
+    const point = new T.Vector3(...sites[k])
+    if (devices) {
+      const frame = new T.Matrix4().extractRotation(devices[rx ? e.target : e.source].matrix)
+      const offset = new T.Vector3(rx ? -0.006 : 0.006, upper ? 0.021 : -0.021, upper ? 0.025 : 0.067)
+      point.add(offset.applyMatrix4(frame))
+    } else point.setLength(point.length() + (upper ? 0.067 : 0.025))
+    sites[k] = point.toArray()
+  }
+  return sites
+}
+
 export function network(layer, d, plan, uniforms) {
   const { edges } = plan
   const globe = plan.kind === 'globe'
@@ -161,7 +192,7 @@ export function network(layer, d, plan, uniforms) {
   const blocks = indicators(layer, new T.BoxGeometry(), meters.length * 25)
   const events = indicators(layer, new T.OctahedronGeometry(1), meters.length * 4)
   const phase = new Float64Array(meters.length)
-  const indices = meters.map(e => signalSites(e))
+  const indices = meters.map(e => markerSites(e, plan.devices))
   let path
   function highlight(active) {
     if (path) {
@@ -211,11 +242,9 @@ export function network(layer, d, plan, uniforms) {
       }
     layer.add(path)
   }
-  function update(rows, width, active, dt, animate) {
+  function update(rows, width, active, dt, animate, followed) {
     blocks.count = events.count = 0
     if (globe) {
-      // A long arc can crest into view even when both sites are on the far
-      // side. Require at least one visible owner, independently of its lift.
       const { x, y, z } = layer.position
       const fade = T.MathUtils.clamp((layer.position.length() - 100) * 28, 1, 1100)
       for (let i = 0; i < visibility.length; i++) {
@@ -229,12 +258,15 @@ export function network(layer, d, plan, uniforms) {
       const u = e.neutral ? 0 : utilization(r, width)
       let alpha = 1
       if (active) {
-        const selected = active.links.has(e.index) || (e.peak && active.links.has(d.groups?.[e.row]?.[0]))
+        const selected = e.peak ? d.groups[e.row].some(i => active.links.has(i)) : active.links.has(e.index)
         if (!selected) alpha = 0.24
         else if (e.neutral) alpha = 3 // Brighter neutral ink, without a utilisation colour.
       }
       if (globe) {
-        alpha *= Math.max(visibility[e.source], visibility[e.target])
+        // Only the hop under the camera can show a crest without a visible
+        // owner. Its strip and highlight still clip per vertex at the limb.
+        if (followed == null || e.index !== followed)
+          alpha *= Math.max(visibility[e.source], visibility[e.target])
         e.visible = alpha > 0
       }
       const meter = !e.neutral && !e.part
@@ -244,20 +276,26 @@ export function network(layer, d, plan, uniforms) {
       if (!meter) continue
       const sites = indices[j++]
       if (!r || e.visible === false) continue
-      const outgoing = e.port && e.source === e.pod.index
+      const outgoing = e.port?.tx
       const values = signals(r)
+      if (e.peak) {
+        for (let k = 0; k < values.length; k++) {
+          show(blocks, sites[k], values[k] ? ink[k] : palette[0], 0.2, values[k] ? 0.32 : 0.07, 0.2)
+        }
+        continue
+      }
       if (e.port) {
         const rx = !outgoing
         const link = d.links[e.index]
         const level = rx ? u : link.limit_unit === 2 ? Number(r.wait) / Number(link.limit) : values[0]
         for (let k = 0; k < 20; k++) {
           const fill = T.MathUtils.clamp(level * 20 - k, 0, 1)
-          const pos = place(e.pod, rx ? -1.47 : 1.35, 3.498 + 0.108 * k, 2.207)
+          const pos = place(e.pod, e.port.x, 3.498 + 0.108 * k, 2.207)
           show(
             blocks,
             pos,
             fill ? (rx ? palette[2] : ink[0]) : palette[0],
-            0.89,
+            e.port.pitch * 0.82,
             0.079 * (fill || 0.21),
             0.063,
             e.pod.angle,
@@ -266,17 +304,15 @@ export function network(layer, d, plan, uniforms) {
       }
       if (!outgoing && !e.geo && values[0]) {
         const [x, y, z] = sites[0]
-        const h = values[0] * (e.peak ? 0.98 : 1.1)
+        const h = values[0] * 1.1
         show(blocks, [x, y + h / 2, z], ink[0], 0.065, h, 0.055)
       }
       for (let k = 1; k < 5; k++)
         if (values[k]) {
           if (globe && !visibility[k === 2 || k === 3 ? e.target : e.source]) continue
           const [x, y, z] = sites[k]
-          // The tip touches the measured socket, even on a co-located host.
-          const size = e.geo ? 0.037 : e.peak ? 0.15 : 0.18
-          const offset = 1 + size * 0.007
-          const pos = e.geo ? [x * offset, y * offset, z * offset] : [x, y + size * (k + 1), z]
+          const size = e.geo ? 0.015 : 0.18
+          const pos = e.geo ? sites[k] : [x, y + size * (k + 1), z]
           show(events, pos, ink[k], size, size * 1.3, size)
         }
     }

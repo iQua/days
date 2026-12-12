@@ -4,6 +4,9 @@ import { resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
 import { gallery } from './gallery.js'
+import { closPorts, peakHover, overlayFault } from './clos-review.js'
+import { reviewHud } from './review-hud.js'
+import { horizon } from './horizon.js'
 import { serve } from '../server.js'
 import { generate, encodePlacement } from './generate.js'
 
@@ -323,6 +326,11 @@ try {
   assert.deepEqual(errors, [])
   console.log('Globe tour, takeover, route hops, search, reload and 512-site fixture passed')
   await page.close()
+  for (const grouped of [false, true]) await closPorts(browser, base, out, grouped)
+  for (const live of [true, false]) await peakHover(browser, base, ws, out, live)
+  await overlayFault(browser, base)
+  await reviewHud(browser, base, out)
+  await horizon(browser, base, out)
   await gallery(browser, base, ws, out)
 } finally {
   await browser.close()

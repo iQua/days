@@ -1,4 +1,4 @@
-import { MathUtils, Vector3 as V } from 'three'
+import { MathUtils, Quaternion, Vector3 as V } from 'three'
 import { arc } from './layout.js'
 import { accessRadii } from './world.js'
 
@@ -105,16 +105,33 @@ function crossing(a, b, follow, fromRouter, cable) {
   }
 }
 
-function approach(a, b) {
+export function approach(a, b) {
   const from = a.eye.clone().setLength(100)
   const to = b.eye.clone().setLength(100)
-  const sample = path(from.lengthSq() ? from : to, to)
-  const start = Math.max(0.5, a.eye.length() - 100)
+  if (!from.lengthSq()) from.copy(to)
+  const sample = path(from, to)
+  const start = Math.max(0.001, a.eye.length() - 100)
   const end = b.eye.length() - 100
+  // Pull back over a long crossing before descending to socket altitude.
+  const rise = Math.min(47, from.distanceTo(to) * 0.24)
+  // Carry the gaze around the same great circle. A straight interpolation
+  // of targets under the surface whips the view around just before landing.
+  const axis = from.clone().cross(sample(0.5)).normalize()
+  const angle = from.angleTo(to)
+  const look = a.target.clone().sub(a.eye)
+  const finish = b.target.clone().sub(b.eye).applyAxisAngle(axis, -angle)
+  const range = look.length()
+  const zoom = finish.length() / range
+  const tilt = new Quaternion().setFromUnitVectors(look.normalize(), finish.normalize())
   return t => {
     const eye = sample(t)
-    eye.setLength(100 + start * (end / start) ** t)
-    return { eye, target: new V().lerpVectors(a.target, b.target, t) }
+    const lift = rise * Math.sin(Math.PI * t) ** 2
+    eye.setLength(100 + start * (end / start) ** t + lift)
+    const aim = look
+      .clone()
+      .applyQuaternion(new Quaternion().slerp(tilt, t))
+      .applyAxisAngle(axis, angle * t)
+    return { eye, target: eye.clone().addScaledVector(aim, range * zoom ** t + lift) }
   }
 }
 

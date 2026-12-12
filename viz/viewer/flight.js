@@ -58,12 +58,20 @@ export class Flight {
     on(canvas, 'wheel', e => {
       if (this.blocked) return
       e.preventDefault()
-      const pixels = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.getBoundingClientRect().height : 1
+      const pixels =
+        e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.canvas.getBoundingClientRect().height : 1
       const delta = MathUtils.clamp(e.deltaY * pixels * (e.ctrlKey ? 0.012 : 0.002), -0.7, 0.7)
       if (delta) this.dolly(e.clientX, e.clientY, delta)
     })
     on(this.win, 'keydown', e => {
-      if (this.mode !== 'Fly' || !keys.has(e.code) || e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey)
+      if (
+        this.mode !== 'Fly' ||
+        !keys.has(e.code) ||
+        e.defaultPrevented ||
+        e.altKey ||
+        e.metaKey ||
+        e.ctrlKey
+      )
         return
       if (this.blocked || e.target.closest?.(interactive) || this.doc.activeElement?.closest?.(interactive))
         return
@@ -103,9 +111,10 @@ export class Flight {
     this.dirty = true
   }
 
-  home(eye, target) {
+  home(eye, target, approach) {
     if (!valid(eye, target)) return
     const first = !this.origin
+    this.approach = approach
     this.origin = [eye.clone(), target.clone()]
     this.pose(eye, target)
     if (!first) return
@@ -158,6 +167,22 @@ export class Flight {
     if (!valid(eye, target)) return
     this.stop()
     if (duration <= 0) return this.pose(eye, target)
+    const sample = this.approach
+      ? this.approach({ eye: this.eye.clone(), target: this.target.clone() }, { eye, target })
+      : this.geodesic(eye, target, end)
+    let elapsed = 0
+    this.path = dt => {
+      elapsed += dt
+      if (elapsed >= duration - 1e-9) return this.pose(eye, target)
+      const next = sample(MathUtils.smoothstep(elapsed / duration, 0, 1))
+      if (!valid(next.eye, next.target)) return
+      this.target.copy(next.target)
+      this.eye.copy(next.eye)
+      this.orient()
+    }
+  }
+
+  geodesic(eye, target, end) {
     const from = this.target.clone()
     const a = this.eye.clone().sub(from),
       b = eye.clone().sub(target)
@@ -167,22 +192,17 @@ export class Flight {
     // A geodesic in (focus position, range) gives exponential zoom for
     // aligned targets and pulls back naturally on long lateral journeys.
     const span = from.distanceTo(target) / this.slope()
-    const length = Math.max(1e-8, 2 * Math.asinh(Math.hypot(span, start - end) / (2 * Math.sqrt(start * end))))
-    let elapsed = 0
-    this.path = dt => {
-      elapsed += dt
-      if (elapsed >= duration - 1e-9) return this.pose(eye, target)
-      const t = MathUtils.smoothstep(elapsed / duration, 0, 1)
+    const length = Math.max(
+      1e-8,
+      2 * Math.asinh(Math.hypot(span, start - end) / (2 * Math.sqrt(start * end))),
+    )
+    return t => {
       const u = Math.sinh((1 - t) * length) / start
       const v = Math.sinh(t * length) / end
       const r = Math.sinh(length) / (u + v)
       const axis = direction(yaw(a) + angle * t, MathUtils.lerp(pitch(a), pitch(b), t))
       const pivot = new V().lerpVectors(from, target, v / (u + v))
-      const at = pivot.clone().addScaledVector(axis, r)
-      if (!valid(at, pivot)) return
-      this.target.copy(pivot)
-      this.eye.copy(at)
-      this.orient()
+      return { eye: pivot.clone().addScaledVector(axis, r), target: pivot }
     }
   }
 

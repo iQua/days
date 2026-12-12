@@ -1,6 +1,7 @@
 import { connect } from './source.js'
 import { projection, reduceRows, tier } from './store.js'
 import { createScene } from './scene.js'
+import { signalColors, signals } from './fabric.js'
 
 const $ = id => document.getElementById(id)
 const numbers = new Intl.NumberFormat('en-US')
@@ -10,6 +11,13 @@ const range = gap => '[' + gap.first + ', ' + gap.next + ')'
 const backends = ['Synthetic', 'Scalar', 'CPU', 'Metal', 'CUDA', 'Partitioned']
 function text(el, value) {
   if (el.textContent !== value) el.textContent = value
+}
+
+function busyLabel(busy, width) {
+  const scaled = 100n * busy
+  if (busy > 0n && scaled < width) return '<1%'
+  if (busy < width && scaled > 99n * width) return '>99%'
+  return (scaled + width / 2n) / width + '%'
 }
 
 let session, store, playing, nextAt, queued, failed
@@ -116,6 +124,20 @@ function nameOf(index) {
   return dict.placement?.nodes[index].name ?? unit(hw) + ' ' + hw.id
 }
 
+// Wire groups without a shared location (e.g. distant routers) still
+// get the same five signal slots next to their group ID in the inspector.
+function aggregateGlyph() {
+  const glyph = document.createElement('span')
+  glyph.className = 'aggregate'
+  glyph.title = 'Group signals · wait, ECN, XOFF, XON, pause'
+  for (const color of signalColors) {
+    const slot = document.createElement('i')
+    slot.style.color = color
+    glyph.append(slot)
+  }
+  return glyph
+}
+
 function buildRows() {
   const body = $('rows')
   groups.slice(rowStart, rowStart + pageSize).forEach((members, index) => {
@@ -124,6 +146,7 @@ function buildRows() {
     const head = document.createElement('th')
     const first = dict.links[members[0]]
     head.textContent = (grouped ? 'G' : 'L') + first.id
+    if (dict.mode && members.length > 1) head.append(aggregateGlyph())
     const info = document.createElement('small')
     info.textContent =
       members.length === 1
@@ -161,13 +184,11 @@ function showRows(rows, width) {
     const tr = body.rows[index]
     tr.classList.toggle('selected', i === selected)
     const cells = tr.cells
-    const percent = Math.round((100 * Number(row.busy)) / Number(width))
-    const load =
-      percent === 0 && row.busy ? '<1%' : percent === 100 && row.busy < width ? '>99%' : percent + '%'
-    if (cells[1].textContent !== load) {
-      cells[1].textContent = load
-      cells[1].style.setProperty('--load', percent + '%')
+    if (dict.mode && groups[i].length > 1) {
+      const glyph = cells[0].firstElementChild
+      signals(row).forEach((v, k) => glyph.children[k].classList.toggle('lit', !!v))
     }
+    text(cells[1], busyLabel(row.busy, width))
     text(cells[2], fmt(row.wait))
     const values = [row.marks, row.xoff, row.xon, row.paused]
     values.forEach((v, j) => {
@@ -176,7 +197,7 @@ function showRows(rows, width) {
       cell.classList.toggle('lit', !!v)
     })
   }
-  let note = grouped ? 'Gray branches show possible connections. ' : ''
+  let note = dict.mode ? 'Group bars show wait, ECN, XOFF, XON and pause. ' : ''
   if (selected == null) note += 'Select a row to isolate it. Drag the fabric to orbit or scroll to zoom.'
   else {
     const r = rows[selected]
@@ -192,6 +213,27 @@ function showRows(rows, width) {
       ` · Paused priorities ${paused}. Select again to clear.`
   }
   text($('inspect'), note)
+}
+
+function siteQueues(index, rows) {
+  const site = scene.sites?.find(s => s.members.includes(index))
+  if (!site) return ''
+  // The site pin represents all co-located owners. A hardware pick on
+  // the host shelf isolates that host. Never assign group peaks to ports.
+  const measured = [...site.ports, ...site.access].filter(
+    e => !e.neutral && !e.part && (index === site.index || e.source === index),
+  )
+  const labels = []
+  for (const kind of [1, 0]) {
+    const edges = measured.filter(e => dict.hardware[e.source].kind === kind)
+    if (!edges.length) continue
+    const total = edges.reduce((sum, e) => sum + rows[e.row].wait, 0n)
+    const owner = kind ? 'Router' : 'Host'
+    const ports =
+      edges.length === 1 ? ' L' + dict.links[edges[0].index].id : ' · ' + edges.length + ' measured egresses'
+    labels.push(owner + ports + ' · ' + fmt(total) + ' B queued')
+  }
+  return labels.join('  /  ')
 }
 
 function histogram() {
@@ -273,6 +315,8 @@ function status() {
 
 function draw(now) {
   queued = false
+  // Schedule first so a UI exception cannot terminate the animation loop.
+  tick()
   if (!dirty && !playing) {
     scene.render(now)
     return
@@ -285,11 +329,13 @@ function draw(now) {
   }
   if (playing) redraw()
   if (dict !== store.dict) layout(store.dict)
-  status()
   const current = store.current
   const r = current?.type === 'round' ? current : null
   const gap = current?.type === 'gap'
   const width = r ? r.h - r.f : null
+  if (dict) scene.update(r?.rows, width, focus)
+  const rendered = scene.render(now)
+  status()
   const samples = local && r ? reduceRows(r.rows, groups) : r?.rows
   text($('round'), gap ? 'Unknown' : fmt(r?.round))
   for (const id of ['f', 'h', 'events', 'messages']) text($(id), fmt(r?.[id]))
@@ -309,20 +355,16 @@ function draw(now) {
   if (gap) message = 'Unknown history · ' + range(current)
   text($('empty'), r ? '' : message)
   showRows(samples, width)
-  if (dict) scene.update(samples, width, focus)
   $('focus').hidden = !focus
   const idx = focus?.type === 'row' ? focus.index : focus?.row
-  const detail = samples?.[idx]
-  const site = focus?.type === 'node' && scene.sites?.find(s => s.index === focus.index)
-  const egress = site && site.ports.filter(e => !e.neutral)
-  $('telemetry').hidden = !detail && !egress?.length
-  if (egress?.length && samples) {
-    const total = egress.reduce((sum, e) => sum + samples[e.row].wait, 0n)
-    text($('telemetry'), egress.length + ' measured egresses  ·  ' + fmt(total) + ' B queued')
-  } else if (!detail) $('telemetry').hidden = true
+  const direct = local && focus?.type === 'link'
+  const detail = direct ? r?.rows[focus.index] : samples?.[idx]
+  const queues = r && focus?.type === 'node' && siteQueues(focus.index, r.rows)
+  $('telemetry').hidden = !detail && !queues
+  if (queues) text($('telemetry'), queues)
   const where =
     idx != null
-      ? groups[idx].length === 1
+      ? direct || groups[idx].length === 1
         ? 'Directed link'
         : 'Group peak'
       : dict?.placement?.system === 1
@@ -342,8 +384,8 @@ function draw(now) {
   if (detail)
     text(
       $('telemetry'),
-      Math.round((100 * Number(detail.busy)) / Number(width)) +
-        '% busy  ·  ' +
+      busyLabel(detail.busy, width) +
+        ' busy  ·  ' +
         fmt(detail.wait) +
         ' B waiting  ·  ' +
         detail.marks +
@@ -372,7 +414,6 @@ function draw(now) {
     length ? 'Rounds ' + fmt(first.round ?? first.first) + ' – ' + fmt(last.round ?? last.next - 1n) : '',
   )
   histogram()
-  const rendered = scene.render(now)
   if (!rendered && dict) {
     dirty = true
     return
@@ -491,7 +532,8 @@ function choose(item, fly = false) {
   $('node').value = type === 'node' ? i : ''
   $('route').value = ['route', 'reverse'].includes(type) ? type + ':' + i : ''
   if (item) {
-    if (type === 'link' && item.row == null) item.row = groups.findIndex(g => g.includes(i))
+    if (type === 'link' && (!dict.mode || item.row == null))
+      item.row = grouped ? groups.findIndex(g => g.includes(i)) : i
     const label =
       type === 'node'
         ? nameOf(i)
@@ -666,7 +708,7 @@ window.onkeydown = event => {
   if (event.code === 'ArrowRight') $('next').click()
 }
 try {
-  scene = await createScene($('diagram'), { tick, choose, nameOf })
+  scene = await createScene($('diagram'), { tick, choose, nameOf, busyLabel })
   const params = new URLSearchParams(location.search)
   if (params.has('source')) {
     $('example').value = 'custom'

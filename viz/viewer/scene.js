@@ -1,11 +1,12 @@
 import * as T from 'three'
 import { Text, configureTextBuilder } from 'troika-three-text'
-import { Tour, sitePose } from './tour.js'
+import { Tour, approach, sitePose } from './tour.js'
 import { installSites, callouts } from './sites.js'
 import { Descent } from './descent.js'
 import { Flight } from './flight.js'
 import { layout } from './layout.js'
 import { worldPlan, place } from './world.js'
+import { projection } from './store.js'
 import { earth } from './earth.js'
 import { atmosphere } from './atmosphere.js'
 import { installPlatforms } from './assets.js'
@@ -62,19 +63,20 @@ function signage(layer, plan, d, nameOf) {
     t.outlineWidth = '12%'
     t.outlineColor = 0x021424
     moving.push(t)
-    for (const side of [-1, 1]) {
-      const edge = plan.edges.find(e => e.pod === p && e.port && (e.source === p.index) === side > 0)
-      if (!edge) continue
-      const id = d.links[edge.index].id
-      const val = side > 0 ? 'TX   /   L' + id : 'RX   /   L' + id
-      near.push(
-        label(layer, place(p, side * 1.42, 5.946, 2.22), val, 0.21, p.angle, side > 0 ? 0xffcf78 : 0x73ffff),
-      )
+    for (const { index, x, pitch, tx } of [...p.rx, ...p.tx]) {
+      const id = d.links[index].id
+      const caption = (tx ? 'TX / L' : 'RX / L') + id
+      const size = Math.min(0.21, (pitch * 1.86) / caption.length)
+      near.push(label(layer, place(p, x, 5.946, 2.22), caption, size, p.angle, tx ? 0xffcf78 : 0x73ffff))
+    }
+    for (const bank of [p.tx, p.rx]) {
+      if (!bank.length) continue
+      const tx = bank === p.tx
       near.push(
         label(
           layer,
-          place(p, side * 1.42, 3.139, 2.22),
-          side > 0 ? 'EGRESS    /    B' : 'BUSY    /    %',
+          place(p, tx ? 1.42 : -1.42, 3.139, 2.22),
+          tx ? 'EGRESS    /    B' : 'BUSY    /    %',
           0.143,
           p.angle,
         ),
@@ -137,7 +139,7 @@ function dispose(group) {
   group.clear()
 }
 
-export async function createScene(root, { tick, choose, nameOf }) {
+export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   const models = await library()
   const renderer = new T.WebGLRenderer({
     powerPreference: 'high-performance',
@@ -192,7 +194,9 @@ export async function createScene(root, { tick, choose, nameOf }) {
 
   function install() {
     dispose(layer)
-    plan = worldPlan(dict, groups, job)
+    // The inspector can regroup full measurements. Physical edges always
+    // keep the wire row, including when several leaves share a tier.
+    plan = worldPlan(dict, projection(dict, false), job)
     const fleet = equipment(plan, dict, models)
     hardware = mount(layer, models, fleet)
     window.onVizLayout?.(plan)
@@ -223,7 +227,11 @@ export async function createScene(root, { tick, choose, nameOf }) {
         })
     }
   }
-  function build(d, projection) {
+  function build(d, inspectorGroups) {
+    groups = inspectorGroups
+    // Changing inspector detail must not reset a camera or rebuild the
+    // physical links. Only the selection-to-members mapping has changed.
+    if (d && dict === d) return
     stopTour()
     $('sites').replaceChildren()
     portItem = sites = planet = region = tour = tags = null
@@ -235,7 +243,6 @@ export async function createScene(root, { tick, choose, nameOf }) {
     hardware = focus = active = hover = pointer = rows = plan = graphic = signs = null
     $('tooltip').hidden = true
     dict = d
-    groups = projection
     dispose(layer)
     if (!dict) {
       root.dataset.layout = ''
@@ -256,7 +263,7 @@ export async function createScene(root, { tick, choose, nameOf }) {
     if (plan.pods.length) {
       const size = (scale * plan.pods[0].radius) / 45
       flight.home(new V(40, 98, 119).multiplyScalar(size), new V(0, -10, 0))
-      const e = plan.edges.find(e => e.port && e.source === e.pod.index)
+      const e = plan.edges.find(e => e.port?.tx)
       if (e) {
         portItem = { type: 'link', index: e.index, row: e.row }
         tour = new Descent(flight)
@@ -264,7 +271,7 @@ export async function createScene(root, { tick, choose, nameOf }) {
     } else if (plan.kind === 'globe') {
       const mean = plan.positions.reduce((v, p) => v.add(vector(p)), new V())
       const axis = mean.lengthSq() ? mean.normalize() : new V(0, 0, 1)
-      flight.home(axis.clone().multiplyScalar(314 * scale), new V())
+      flight.home(axis.clone().multiplyScalar(314 * scale), new V(), approach)
       if (plan.sites.length) {
         region = { point: axis.clone().multiplyScalar(96), direction: axis.clone(), distance: 76 * scale }
         tour = new Tour(flight, dict, plan.positions, plan.edges)
@@ -302,9 +309,8 @@ export async function createScene(root, { tick, choose, nameOf }) {
       return { item, point: p, distance: size, direction: dir }
     }
     if (type === 'link' || type === 'row') {
-      const edge = plan.edges.find(e =>
-        type === 'link' ? e.index === index : e.row === index && (!e.neutral || e.peak),
-      )
+      const link = type === 'link' ? index : groups[index].length === 1 ? groups[index][0] : null
+      const edge = plan.edges.find(e => (link == null ? e.peak && e.row === index : e.index === link))
       if (!edge) {
         // Mixed peaks have no physical centre. Keep the view, isolate the
         // contributing directions, and show the row's exact values on HUD.
@@ -319,8 +325,8 @@ export async function createScene(root, { tick, choose, nameOf }) {
           direction: pose.eye.sub(pose.target).normalize(),
         }
       }
-      if (edge.port && edge.source === edge.pod.index) {
-        const p = vector(place(edge.pod, 1.42, 4.41, 2.16))
+      if (edge.port) {
+        const p = vector(place(edge.pod, edge.port.x, 4.41, 2.16))
         const dir = vector(place({ ...edge.pod, radius: 0 }, 0.227, 0.14, 1))
         return { item, point: p, distance: 6.65, direction: dir }
       }
@@ -372,10 +378,24 @@ export async function createScene(root, { tick, choose, nameOf }) {
       }
       if (hit) return hitFor({ ...hit, bay: true })
     }
-    for (const edge of plan.edges)
-      if (edge.port && edge.source === edge.pod.index)
-        test(a.fromArray(place(edge.pod, 1.42, 4.6, 2.18)), 1.18, 'link', edge.index, edge.row)
-    if (hit && nearest < 40) return hitFor(hit)
+    // Intersect the flat dial face. A sphere would overlap adjacent ports
+    // and could give the label and the lower queue bars different owners.
+    for (const pod of plan.pods) {
+      const normal = a.set(Math.sin(pod.angle), 0, Math.cos(pod.angle))
+      const facing = r.direction.dot(normal)
+      if (facing >= 0) continue
+      const distance = (pod.radius + 2.22 - r.origin.dot(normal)) / facing
+      if (distance < 0 || distance >= Math.min(nearest, 40)) continue
+      r.at(distance, point)
+      if (point.y < 3.28 || point.y > 6.08) continue
+      const x = point.x * normal.z - point.z * normal.x
+      const port = (x > 0 ? pod.tx : pod.rx).find(p => Math.abs(x - p.x) <= p.pitch / 2)
+      if (port) {
+        nearest = distance
+        hit = { type: 'link', index: port.index, row: port.row }
+      }
+    }
+    if (hit) return hitFor(hit)
     if (plan.sites) {
       const localRay = new T.Ray(),
         box = new T.Box3(),
@@ -438,28 +458,40 @@ export async function createScene(root, { tick, choose, nameOf }) {
     pointer = hover = null
     $('tooltip').hidden = true
   })
+  const hoverEye = new V()
+  const hoverRotation = new T.Quaternion()
   function tooltip() {
     if (pointer) {
+      hoverEye.copy(flight.eye)
+      hoverRotation.copy(camera.quaternion)
       hover = pick(...pointer)?.item
       $('tooltip').style.left = Math.min(width - 260, pointer[0] + 17) + 'px'
       $('tooltip').style.top = Math.min(height - 66, pointer[1] + 15) + 'px'
       pointer = null
+    } else if (hover && (!hoverEye.equals(flight.eye) || !hoverRotation.equals(camera.quaternion))) {
+      hover = null
     }
     $('tooltip').hidden = !hover
     if (!hover) return
-    const { type, index, row } = hover
+    const { type, index } = hover
+    const row = type === 'row' ? index : hover.row
     let title =
       type === 'node'
         ? nameOf(index)
         : type === 'row'
-          ? 'Peak · ' + groups[row].length + ' links'
+          ? 'Peak G' + dict.links[groups[row][0]].id + ' · ' + groups[row].length + ' links'
           : 'Link ' + dict.links[index].id
     if (row != null && rows) {
-      if (type === 'link' && groups[row].length > 1) title += ' · Group peak'
-      title +=
-        '  /  ' + Math.round((100 * Number(rows[row].busy)) / Number(span)) + '%  ·  ' + rows[row].wait + ' B'
+      if (type === 'link' && dict.mode && groups[row].length > 1) title += ' · Group peak'
+      title += '  /  ' + busyLabel(rows[row].busy, span) + '  ·  ' + rows[row].wait + ' B'
     }
     if ($('tooltip').textContent !== title) $('tooltip').textContent = title
+  }
+  function select(item) {
+    if (focus === item) return
+    focus = item
+    active = focusFor(dict, groups, item)
+    graphic?.highlight(active)
   }
   function render(now) {
     if (updated) {
@@ -489,6 +521,7 @@ export async function createScene(root, { tick, choose, nameOf }) {
         const link = tour.link
         const item = link == null ? { type: 'node', index: tour.current } : { type: 'link', index: link }
         choose(item)
+        select(item)
         $('tourStatus').textContent = (link == null ? 'Site ' : 'Hop ') + tour.step + ' / ' + tour.count
         root.dataset.visiting = String(tour.current)
       }
@@ -502,9 +535,15 @@ export async function createScene(root, { tick, choose, nameOf }) {
     planet?.update(flight.eye, camera)
     hardware?.(camera, flight.eye, height, rows, span)
     sites?.(flight.eye, rows, span)
-    tags?.(flight.eye, camera, focus)
     signs?.(camera, flight.eye)
-    graphic?.update(rows, span, active, dt, animate)
+    graphic?.update(rows, span, active, dt, animate, tour?.running ? tour.link : undefined)
+    window.onVizGpuBegin?.(renderer.getContext())
+    renderer.render(world, camera)
+    window.onVizGpuEnd?.()
+    if (settled && ready && root.dataset.settled !== 'true') root.dataset.settled = 'true'
+    if (ready && root.dataset.ready !== 'true') root.dataset.ready = 'true'
+    // Submit before updating DOM overlays so a tooltip error cannot block a draw.
+    tags?.(flight.eye, camera, focus)
     tooltip()
     const dir = camera.getWorldDirection(new V())
     if (globe) {
@@ -519,12 +558,6 @@ export async function createScene(root, { tick, choose, nameOf }) {
     if ($('heading').textContent !== angle) $('heading').textContent = angle
     $('needle').style.transform = 'rotate(' + -heading + 'deg)'
     if ($('pilot').textContent !== flight.mode) $('pilot').textContent = flight.mode
-    window.onVizGpuBegin?.(renderer.getContext())
-    renderer.render(world, camera)
-    window.onVizGpuEnd?.()
-    if (settled && ready && root.dataset.settled !== 'true') root.dataset.settled = 'true'
-    if (ready && root.dataset.ready !== 'true') root.dataset.ready = 'true'
-    tick()
     return ready
   }
   function go(item, duration) {
@@ -587,11 +620,7 @@ export async function createScene(root, { tick, choose, nameOf }) {
     update(samples, width, item) {
       rows = samples
       span = width
-      if (focus !== item) {
-        focus = item
-        active = focusFor(dict, groups, item)
-        graphic?.highlight(active)
-      }
+      select(item)
     },
   }
 }
