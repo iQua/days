@@ -72,7 +72,7 @@ endpoints, while validated bounds make the concatenated trace key ordered within
 theorem safeHorizonRounds_materializes_scalar
     (image : SimulationImage State)
     (transition : TransitionRelation State)
-    (haccepted : AcceptedModel image transition)
+    (hsafety : ReplayAssumptions image transition)
     (start finish : RoundState State)
     (bounds : List BoundFamily)
     (hreachable : ReachablePostExchangeStart image transition start)
@@ -84,12 +84,7 @@ theorem safeHorizonRounds_materializes_scalar
       StrongMachineReplay image scalarFinish finish.machine ∧
       TargetKeyOrdered events ∧
       ∀ event ∈ events, withinInclusiveStop image.stopTimeNs event := by
-  rcases haccepted with
-    ⟨⟨hunique, _, _, _, _, _, _, _, _, horacle, _, _, _, _, _, _, _⟩,
-      _, haxioms, _⟩
-  rcases haxioms with
-    ⟨hdeterministic, _, hgenerated, hadvance, _, _, _, _, _,
-      hdescriptors, _⟩
+  obtain ⟨hunique, horacle, hdeterministic, hgenerated, hadvance, hdescriptors, _⟩ := hsafety
   induction hrounds with
   | refl =>
       exact ⟨[], _, .refl _,
@@ -156,14 +151,7 @@ theorem f3RunComposition_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
     F3RunComposition image transition := by
-  intro haccepted start bounds finish hinitial hstart hrounds hstopped
-  have hacceptedCopy := haccepted
-  rcases haccepted with
-    ⟨⟨hunique, _, _, _, _, _, _, _, _, horacle, _, _, _, _, _, _, _⟩,
-      _, haxioms, _⟩
-  rcases haxioms with
-    ⟨hdeterministic, _, hgenerated, hadvance, _, _, _, _, _,
-      hdescriptors, hobservations⟩
+  intro hsafety start bounds finish hinitial hstart hrounds hstopped
   have hreachable :
       ReachablePostExchangeStart image transition start :=
     ⟨start, [], hinitial, hstart, .refl _⟩
@@ -172,8 +160,10 @@ theorem f3RunComposition_proved
   obtain ⟨events, scalarFinish, hexecution, hfinishReplay,
       htargetOrdered, hallWithin⟩ :=
     safeHorizonRounds_materializes_scalar image transition
-      hacceptedCopy
+      hsafety
       start finish bounds hreachable hrounds
+  obtain ⟨hunique, horacle, hdeterministic, hgenerated, hadvance, hdescriptors,
+    hobservations⟩ := hsafety
   obtain ⟨serialOrder, serialFinish, hserialExecution,
       hserialOrdered, hserialPerm, hsortReplay⟩ :=
     executionInOrder_sort image transition

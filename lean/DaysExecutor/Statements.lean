@@ -65,15 +65,29 @@ def ReachablePostExchangeStartAfterRound
     SafeHorizonRound image transition bounds cut start drainedEvents finish →
     ReachablePostExchangeStart image transition finish
 
-/--
-F2 replays an actual successful drain and exchange at any post-exchange start. The round
-itself supplies the steps. Neither reachability of that start nor a choice of scheduler is
-needed to serialize them. This says nothing about progress from arbitrary machine states.
--/
+/-- The safety conditions used in serialization. A successful round already
+supplies valid bounds, local effects, steps and exchange. Progress on other
+inputs, a particular scheduler and handlers beyond the stop are unnecessary. -/
+def ReplayAssumptions (image : SimulationImage State) (transition : TransitionRelation State) :
+    Prop :=
+  UniqueNodeIds image ∧ DescriptorOracleWellFormed image ∧
+    TransitionDeterministic transition ∧ GeneratedEventsRoleCorrect image transition ∧
+    ChildrenAdvanceParent transition ∧ TransitionDescriptorEffectsCoherent image transition ∧
+    TransitionObservationsUseEventKey transition
+
+theorem AcceptedModel.replayAssumptions
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    (h : AcceptedModel image transition) : ReplayAssumptions image transition := by
+  obtain ⟨⟨hu, _, _, _, _, _, _, _, _, hd, _⟩, _,
+    ⟨hdet, _, hroles, ha, _, _, _, _, _, hc, ho⟩, _⟩ := h
+  exact ⟨hu, hd, hdet, hroles, ha, hc, ho⟩
+
+/-- F2 replays an actual successful drain and exchange at any post-exchange
+start. It makes no progress claim from arbitrary machine states. -/
 def RoundSerializabilityOverCut
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  AcceptedModel image transition →
+  ReplayAssumptions image transition →
     ∀ bounds cut start drainedEvents finish,
       SafeHorizonRound image transition bounds cut start drainedEvents finish →
       ∃ serialOrder serialFinish,
@@ -117,7 +131,7 @@ AQM and mechanism records). It does not specify a byte encoding or checkpoint re
 def F3RunComposition
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  AcceptedModel image transition →
+  ReplayAssumptions image transition →
     ∀ start bounds finish,
       InitialMachine image start.machine →
       PostExchangeStart image start →

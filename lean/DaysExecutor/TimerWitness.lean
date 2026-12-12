@@ -1,11 +1,12 @@
-import DaysExecutor.ScalarMaterialization
+import DaysExecutor.Proofs
 
 namespace DaysExecutor.TimerProbe
 
 /-!
 ACK and timeout projection of `roce_trace_timeout_executor_accept.sender.csv:47`.
-The input key, LP, flow and deadlines are from the trace. Payload and timer sequence
-numbers label the carriers. The synthetic stop puts the old deadline inside the cut
+The input key, LP, flow and deadlines are from the trace. The 64-byte reply
+comes from the matching receiver row 2. Payload and timer sequence numbers
+label the carriers. The synthetic stop puts the old deadline inside the cut
 and its replacement beyond it. Other generator and pacing traffic is projected away.
 -/
 
@@ -41,11 +42,34 @@ private def feedback {kind : NodeKind} (previous next : Option ArmedTimer)
     summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := []
     decisions := [] }
 
+/- Record the ACK before retiring the timeout (scalar.rs:4946–4947,7283–7347). -/
 private def response {kind : NodeKind} : TransitionResult Sender kind :=
-  feedback (some old) (some newArm) [replacement]
+  { feedback (some old) (some newArm) [replacement] with
+    summaryDelta := { RunSummary.zero with feedbackPackets := 1, feedbackBytes := 64 }
+    observedPackets := [(packet ack.payload).toDescriptor false]
+    arrivals := [⟨ack.key, ⟨ack.payload, ack.key.timeNs, .feedback⟩⟩] }
 
 private def transition : TransitionRelation Sender := fun node event before result =>
   node = host ∧ event = ack ∧ before = state (some old) ∧ result = response
+
+private theorem replayAssumptions : ReplayAssumptions image transition := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold UniqueNodeIds
+    decide
+  · intro p
+    exact ⟨by simp [image, packet]; split <;> simp_all, rfl⟩
+  · rintro n e s left right ⟨_, _, _, rfl⟩ ⟨_, _, _, rfl⟩
+    rfl
+  · rintro n e s result ⟨_, _, _, rfl⟩ child hm
+    obtain rfl := List.mem_singleton.mp hm
+    exact ⟨host, by decide, rfl, trivial⟩
+  · rintro n e s result ⟨_, rfl, _, rfl⟩ child hm
+    obtain rfl := List.mem_singleton.mp hm
+    decide
+  · rintro n e s result ⟨rfl, _, _, rfl⟩
+    decide
+  · rintro n e s result ⟨rfl, rfl, _, rfl⟩
+    decide
 
 private def initial : MachineState Sender :=
   { localState := fun n => state (if n = host then some old else none)
@@ -188,6 +212,38 @@ theorem roce_ack_rearms_timeout :
   · unfold NoEligibleEvent
     decide
 
+/-- Instantiate both public replay results on the same retirement. The cut
+excludes the stale seed and the through-stop run records exactly one ACK.
+The projection only needs this handler, since the next timeout is beyond stop. -/
+theorem roce_ack_replay :
+    (∃ order scalar,
+      CanonicalSerialRestricted image transition cut initial order scalar ∧
+      (∀ e, e ∈ order ↔ e = ack) ∧ SameMachineResult image scalar finalMachine) ∧
+    (∃ order scalar,
+      CanonicalSerialThroughStop image transition initial order scalar ∧
+      SameMachineResult image scalar finalMachine ∧
+      (projectRunResult image scalar).pendingEvents = [replacement] ∧
+      (projectRunResult image scalar).summary.feedbackPackets = 1 ∧
+      (projectRunResult image scalar).summary.feedbackBytes = 64 ∧
+      (projectRunResult image scalar).observedPackets = [(packet 1).toDescriptor false] ∧
+      (projectRunResult image scalar).arrivals = [⟨1, 544048, .feedback⟩]) := by
+  have hinit : InitialMachine image initial := by
+    refine ⟨by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, start_valid.2.1⟩
+    intro n hn
+    rcases List.mem_cons.mp hn with rfl | ht
+    · exact ⟨rfl, rfl⟩
+    · obtain rfl := List.mem_singleton.mp ht
+      exact ⟨rfl, rfl⟩
+  have hstop : StoppedThroughInclusiveStop image finish := roce_ack_rearms_timeout.2.1.2
+  obtain ⟨order, scalar, canonical, membership, same⟩ :=
+    (f2RoundSerializability_proved image transition).1 replayAssumptions _ _ _ _ _ round
+  refine ⟨⟨order, scalar, canonical, fun e => (membership e).trans List.mem_singleton, same⟩, ?_⟩
+  obtain ⟨trace, endpoint, throughStop, equal⟩ := f3RunComposition_proved image transition
+    replayAssumptions start [bounds] finish hinit start_valid (.step round (.refl _)) hstop
+  refine ⟨trace, endpoint, throughStop, equal, ?_⟩
+  rw [equal.2.2]
+  decide
+
 /-- TCP permits several carriers of the same executable identity. The earliest
 alone is retired (executor/src/validate.rs:4708–4718, scalar.rs:1245–1268). -/
 theorem imported_residue :
@@ -259,9 +315,14 @@ re-arm with the same deadline still retires the old key (scalar.rs:5003–5015).
 theorem feedback_cases :
     let tcp : ArmedTimer := ⟨.tcp 0, old.deadlineNs⟩
     let retry : ArmedTimer := ⟨.tcp 4, newArm.deadlineNs⟩
-    TimerUpdateValid image host ack (state (some tcp))
+    let attempt := fun p => if p = ack.payload then packet p else ⟨p, 1, 1000, .data⟩
+    let tcpImage := { image with
+      stateArena := fun | .host => [state (some tcp), state none] | .switch => []
+      pinnedPayloads := fun _ => []
+      packetIdentity := attempt, payloadBytes := fun p => (attempt p).sizeBytes }
+    TimerUpdateValid tcpImage host ack (state (some tcp))
       (feedback (some tcp) (some retry) [timeout retry.deadlineNs 2 4]) [ack, stale] ∧
-    TimerUpdateValid image host ack (state (some tcp))
+    TimerUpdateValid tcpImage host ack (state (some tcp))
       (feedback (some tcp) none []) [ack, stale] ∧
     TimerUpdateValid image host ack (state (some old))
       (feedback (some old) (some old) [timeout old.deadlineNs 2]) [ack, stale] ∧
