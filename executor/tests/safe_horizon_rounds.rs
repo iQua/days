@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use days_executor::{
@@ -3703,4 +3706,41 @@ fn p21_unowned_pacing_timer_cannot_change_residency_by_backend() {
         cpu.result.resident_packets, scalar.resident_packets,
         "an accepted timer without a generator must have identical cleanup"
     );
+}
+
+#[test]
+fn only_in_service_packets_can_also_be_in_flight() {
+    // At 1 ns host 1 is transmitting. At 12 ns the switch is transmitting.
+    let mut original = canonical_exchange_image();
+    original.switch_states[0].queues[0].queue_capacity_packets = 2;
+    for cut in [1, 12] {
+        let checkpoint = admission::checkpoint(original.clone(), cut);
+        let mut queued = checkpoint.clone();
+        let ready = queued
+            .initial_events
+            .iter_mut()
+            .find(|event| event.kind == EventKind::TxComplete)
+            .unwrap();
+        let node = queued.nodes[ready.target.0 as usize];
+        let slot = node.state_slot as usize;
+        match node.kind {
+            NodeKind::Host => {
+                let state = &mut queued.host_states[slot];
+                state.queue.push_back(state.in_service.take().unwrap());
+                state.tx_ready_pending = true;
+            }
+            NodeKind::Switch => {
+                let queue = &mut queued.switch_states[slot].queues[0];
+                queue.queue.push_back(queue.in_service.take().unwrap());
+                queue.tx_ready_pending = true;
+            }
+        }
+        ready.kind = EventKind::TxReady;
+        ready.key.phase = event_phase(ready.kind);
+        queued.initial_events.sort_by_key(|event| event.key);
+
+        admission::reject(&queued, "queued and in flight");
+        let drained = admission::resume(&checkpoint, None);
+        assert_eq!(drained.summary.received_packets, 2);
+    }
 }

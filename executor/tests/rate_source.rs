@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -1022,4 +1025,33 @@ fn current_global_horizon_has_zero_pacing_interval_effect() {
             .all(|pair| pair[1] - pair[0] >= 3),
         "validated emissions must be separated by at least the pacing interval"
     );
+}
+
+#[test]
+fn unissued_pacing_token_cannot_also_wait_for_service() {
+    let image = rate_image(
+        RateGenerator {
+            first_pacing_time_ns: 0,
+            pacing_interval_ns: 1,
+            packet_size_bytes: 1,
+            total_bytes: 2,
+            rate_numerator_bits_per_second: 8_000_000_000,
+            rate_denominator: 1,
+            credit_quanta: 0,
+        },
+        GeneratorStatus::Scheduled,
+        10,
+    );
+    let checkpoint = admission::checkpoint(image, 1);
+    let token = checkpoint.host_states[0].generators[0]
+        .next_emission
+        .payload;
+    assert_eq!(checkpoint.host_states[0].in_service, Some(TOKEN));
+    assert_ne!(token, TOKEN);
+    let mut queued = checkpoint.clone();
+    queued.host_states[0].queue.push_back(token);
+
+    admission::reject(&queued, "PacingTimer input and mutable state");
+    let drained = admission::resume(&checkpoint, None);
+    assert_eq!(drained.summary.received_packets, 2);
 }

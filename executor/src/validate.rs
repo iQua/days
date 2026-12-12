@@ -7362,58 +7362,93 @@ fn validate_completion_state(
 }
 
 fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut owners = BTreeMap::<PayloadId, String>::new();
+    let mut owners = BTreeMap::new();
     for node in &image.nodes {
         match node.kind {
             NodeKind::Host => {
                 let state = &image.host_states[node.state_slot as usize];
-                for payload in state.queue.iter().copied().chain(state.in_service) {
-                    record_mutable_payload(&mut owners, payload, format!("host {:?}", node.id))?;
-                }
+                record_mutable_payloads(
+                    &mut owners,
+                    node.id,
+                    None,
+                    &state.queue,
+                    state.in_service,
+                )?;
             }
             NodeKind::Switch => {
                 let state = &image.switch_states[node.state_slot as usize];
                 for (queue_index, queue) in state.queues.iter().enumerate() {
-                    for payload in queue.queue.iter().copied().chain(queue.in_service) {
-                        record_mutable_payload(
-                            &mut owners,
-                            payload,
-                            format!("switch {:?} queue {queue_index}", node.id),
-                        )?;
-                    }
+                    record_mutable_payloads(
+                        &mut owners,
+                        node.id,
+                        Some(queue_index),
+                        &queue.queue,
+                        queue.in_service,
+                    )?;
                 }
             }
         }
     }
-    // TxReady wakes the queue and need not name its head. Once it fires,
-    // only a queued, in-service or in-flight copy can carry CE. The TCP
-    // sender ledger and retransmission timer cannot preserve a wire mark.
-    let mut marked_ready = BTreeSet::new();
+    // TxReady wakes the queue and need not name its head. A transmission
+    // creates TxComplete and RemoteArrival together, but a waiting packet
+    // cannot already be in flight.
+    let mut tcp_ready = BTreeMap::new();
     for event in &image.initial_events {
-        if event.kind == EventKind::PacketArrival {
-            if let Some(location) = owners.get(&event.payload) {
-                return Err(ValidationError::new(format!(
-                    "payload {:?} is both a PacketArrival input and mutable state at {location}",
-                    event.payload
-                )));
+        match event.kind {
+            EventKind::PacketArrival | EventKind::PacingTimer => {
+                if let Some(location) = owners.get(&event.payload) {
+                    return Err(ValidationError::new(format!(
+                        "payload {:?} is both a {:?} input and mutable state at {location}",
+                        event.payload, event.kind
+                    )));
+                }
             }
-        } else if event.kind == EventKind::TxReady && !owners.contains_key(&event.payload) {
-            let packet =
-                packet(image, event.payload).expect("event validation established the payload");
-            if packet.ecn_marked && matches!(packet.kind, PacketKind::TcpData(_)) {
-                marked_ready.insert(event.payload);
+            EventKind::RemoteArrival => {
+                if let Some(location) = owners.get(&event.payload).filter(|owner| owner.waiting) {
+                    return Err(ValidationError::new(format!(
+                        "payload {:?} is both queued and in flight at {location}",
+                        event.payload
+                    )));
+                }
+            }
+            EventKind::TxReady if !owners.contains_key(&event.payload) => {
+                let packet =
+                    packet(image, event.payload).expect("event validation established the payload");
+                if let PacketKind::TcpData(header) = packet.kind {
+                    tcp_ready.insert(event.payload, (packet, header.sequence));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !tcp_ready.is_empty() {
+        for event in &image.initial_events {
+            if event.kind == EventKind::RemoteArrival {
+                tcp_ready.remove(&event.payload);
             }
         }
     }
-    if !marked_ready.is_empty() {
-        for event in &image.initial_events {
-            if event.kind == EventKind::RemoteArrival {
-                marked_ready.remove(&event.payload);
-            }
-        }
-        if let Some(payload) = marked_ready.first() {
+    if tcp_ready.is_empty() {
+        return Ok(());
+    }
+    // With no wire copy, only the sender ledger can supply the exact descriptor
+    // at a zero-event cut. It never carries CE. Rebuild it only for an imported
+    // ready-only token, since ordinary cuts drain all same-time wakeups.
+    for (&payload, (packet, _)) in &tcp_ready {
+        if packet.ecn_marked {
             return Err(ValidationError::new(format!(
                 "payload {payload:?} marked TCP data has only a TxReady reference"
+            )));
+        }
+    }
+    let ledger = crate::tcp_ledger::seed_image(image).expect("TCP ledger already validated");
+    for (payload, (packet, sequence)) in tcp_ready {
+        let entry = ledger
+            .get(&packet.flow)
+            .and_then(|segments| segments.get(&sequence));
+        if entry != Some(packet) {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TCP data has only a TxReady reference and no matching ledger entry"
             )));
         }
     }
@@ -7594,15 +7629,40 @@ fn routed_arrival_link(
         })
 }
 
-fn record_mutable_payload(
-    owners: &mut BTreeMap<PayloadId, String>,
-    payload: PayloadId,
-    location: String,
+#[derive(Clone, Copy)]
+struct MutableLocation {
+    node: NodeId,
+    queue: Option<usize>,
+    waiting: bool,
+}
+
+impl fmt::Display for MutableLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.queue {
+            Some(queue) => write!(f, "switch {:?} queue {queue}", self.node),
+            None => write!(f, "host {:?}", self.node),
+        }
+    }
+}
+
+fn record_mutable_payloads(
+    owners: &mut BTreeMap<PayloadId, MutableLocation>,
+    node: NodeId,
+    queue: Option<usize>,
+    waiting: &VecDeque<PayloadId>,
+    in_service: Option<PayloadId>,
 ) -> Result<(), ValidationError> {
-    if let Some(first) = owners.insert(payload, location.clone()) {
-        return Err(ValidationError::new(format!(
-            "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
-        )));
+    for payload in waiting.iter().copied().chain(in_service) {
+        let location = MutableLocation {
+            node,
+            queue,
+            waiting: in_service != Some(payload),
+        };
+        if let Some(first) = owners.insert(payload, location) {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
+            )));
+        }
     }
     Ok(())
 }
