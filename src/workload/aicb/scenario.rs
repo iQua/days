@@ -99,11 +99,6 @@ struct SimaiTable {
 }
 
 #[derive(Debug, Deserialize)]
-struct ScenarioTopology {
-    topology: Option<TopologyTable>,
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TopologyTable {
     category: String,
@@ -293,10 +288,13 @@ pub(in crate::workload) fn render_scenario(
     fabric: &SimaiFabric,
 ) -> Result<String, toml::ser::Error> {
     let mut text = toml::to_string(table)?;
+    let tables = fabric_tables(fabric);
     if let Some(literal) = duration {
-        text.insert_str(0, &format!("duration = {literal}\n"));
+        let prefix = format!("duration = {literal}\n");
+        text.reserve(prefix.len() + tables.len());
+        text.insert_str(0, &prefix);
     }
-    text.push_str(&fabric_tables(fabric));
+    text.push_str(&tables);
     Ok(text)
 }
 
@@ -388,11 +386,12 @@ pub fn prepare(path: &Path, text: &str) -> Result<PreparedScenario, AicbError> {
         }
     };
 
-    let topology = toml::Value::Table(table.clone())
-        .try_into::<ScenarioTopology>()
-        .map_err(|error| invalid(format!("[topology]: {error}")))?
-        .topology
-        .ok_or_else(|| invalid("an AICB scenario needs [topology] category = \"SpectrumX\""))?;
+    let topology = table
+        .get("topology")
+        .ok_or_else(|| invalid("an AICB scenario needs [topology] category = \"SpectrumX\""))?
+        .clone()
+        .try_into::<TopologyTable>()
+        .map_err(|error| invalid(format!("[topology]: {error}")))?;
     let spectrum_x = match (topology.category.as_str(), topology.spectrum_x) {
         ("SpectrumX", Some(config)) => config,
         _ => {

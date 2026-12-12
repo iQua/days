@@ -224,3 +224,12 @@ fn seeded_tp_mesh_is_distinct_from_the_experts_local_tp_ring() {
     assert_eq!(segments[1].single_server_ops, [1]);
     assert_eq!(segments[2].single_server_ops, [2]);
 }
+
+#[test]
+fn schedule_storage_is_bounded_per_trace_entry() {
+    assert!(size_of::<Record>() <= 112);
+    assert!(size_of::<MatrixRef>() <= 16);
+    assert!(size_of::<CollectiveOp>() <= 72);
+    assert!(size_of::<Segment>() <= 48);
+    assert!(size_of::<StageChain>() <= 56);
+}
