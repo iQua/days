@@ -10,10 +10,10 @@
 //! [`SR_INBOUND_COMPLETE`]) and three immutable bits ([`SR_HAS_LOCAL`], [`SR_HAS_INBOUND`],
 //! [`SR_IS_STAGE`]); [`SR_INBOUND_RECEIVED`] is the mutable inbound byte count;
 //! [`SR_INBOUND_REQUIRED`] the immutable inbound requirement. [`SR_LOCAL_SUCCESSORS`] and
-//! [`SR_INBOUND_SUCCESSORS`] are `offset << 32 | count` into the successor array (offsets relative
-//! to the region start) for the stages whose local or inbound predecessor is this flow, in
-//! ascending `FlowId`, which is generator-position order on their host. A flow that is not a stage
-//! has a zero row; only stages are predecessors.
+//! [`SR_INBOUND_SUCCESSORS`] hold a 32-bit offset relative to the region start in the high
+//! half, a credit bit at bit 31, and a 31-bit successor count. Each list names this flow's
+//! successors in ascending `FlowId`, which is generator-position order on their host.
+//! Only stages are predecessors. Other flows have a zero row.
 //!
 //! **Not stored.** `activated` equals `prerequisites_complete` at every event boundary (the
 //! validator pins it on every stage, `validate.rs`), so readback derives it. The predecessor flow
@@ -25,7 +25,7 @@
 //! several inbound predecessors ([`SR_INBOUND_JOIN`]) sums their in-order deliveries in
 //! [`SR_INBOUND_RECEIVED`]. Its predecessor `P` cannot set the count to its frontier, so `P`'s
 //! inbound list starts with one credit word, `P`'s frontier as last credited to its successors
-//! ([`SR_INBOUND_CREDIT`] on `P`'s row; the list word's offset points past it); each delivery adds
+//! ([`SR_INBOUND_CREDIT`] on `P`'s inbound list word, whose offset points past it). Each delivery adds
 //! the frontier's advance over it. A predecessor whose completion has been credited to its local
 //! successors carries [`SR_LOCAL_CREDITED`], so later ACKs of a finished flow count nothing twice.
 //! Neither credit is image state: both equal transport predicates at every boundary, so encoding
@@ -62,19 +62,17 @@ pub(crate) const SR_LOCAL_JOIN: u64 = 128;
 pub(crate) const SR_INBOUND_JOIN: u64 = 256;
 /// Mutable, written by this flow's source: its completion was credited to its local successors.
 pub(crate) const SR_LOCAL_CREDITED: u64 = 512;
-/// Immutable: this flow's inbound successor list is preceded by its credit word.
-pub(crate) const SR_INBOUND_CREDIT: u64 = 1024;
+/// The receiver reads only immutable list metadata, never the sender's mutable flags.
+/// A list has at most one entry per flow. The five words per flow preceding it must
+/// already fit a u32 offset, so bit 31 of its count is always free.
+const SR_INBOUND_CREDIT: u64 = 1 << 31;
 /// A join's local count fields: completed in bits 32..47, required in bits 48..63.
 const SR_JOIN_COMPLETED_SHIFT: u32 = 32;
 const SR_JOIN_REQUIRED_SHIFT: u32 = 48;
 /// The largest local join a device row counts.
 pub(crate) const SR_JOIN_MAX: u32 = 0xffff;
-const SR_IMMUTABLE_BITS: u64 = SR_HAS_LOCAL
-    | SR_HAS_INBOUND
-    | SR_IS_STAGE
-    | SR_LOCAL_JOIN
-    | SR_INBOUND_JOIN
-    | SR_INBOUND_CREDIT;
+const SR_IMMUTABLE_BITS: u64 =
+    SR_HAS_LOCAL | SR_HAS_INBOUND | SR_IS_STAGE | SR_LOCAL_JOIN | SR_INBOUND_JOIN;
 const SR_KNOWN_BITS: u64 =
     SR_LOCAL_COMPLETE | SR_INBOUND_COMPLETE | SR_LOCAL_CREDITED | SR_IMMUTABLE_BITS;
 
@@ -123,7 +121,7 @@ fn encode_row(stage: CollectiveStage, row: &mut [u64]) {
 /// The whole region of `image`: rows, then the successor array; empty without stages.
 /// `has_stages` is [`image_has_stages`], decided once by the planner (P16 G2).
 ///
-/// Fails when an offset or count does not fit the 32-bit halves of a list word, or a predecessor
+/// Fails when an offset or count does not fit the list word, or a predecessor
 /// names a flow outside the image (both rejected before upload, never truncated).
 pub(crate) fn encode_stage_region(
     image: &SimulationImage,
@@ -188,9 +186,13 @@ pub(crate) fn encode_stage_region(
             if index >= flow_count {
                 return Err("stage predecessor is outside the image");
             }
+            let mut count = (end - start) as u64;
+            if count >= SR_INBOUND_CREDIT {
+                return Err("stage list count exceeds 31 bits");
+            }
             // A predecessor of an inbound join keeps its credit word just before its list.
             if word == SR_INBOUND_SUCCESSORS && pairs[start..end].iter().any(|pair| pair.2) {
-                region[index * STAGE_ROW_WORDS + SR_FLAGS] |= SR_INBOUND_CREDIT;
+                count |= SR_INBOUND_CREDIT;
                 region.push(
                     inbound_frontier(image, predecessor, &mut notifies)
                         .ok_or("an inbound predecessor of a join has no receiver at its target")?,
@@ -198,8 +200,7 @@ pub(crate) fn encode_stage_region(
             }
             let offset =
                 u32::try_from(region.len()).map_err(|_| "stage list offset exceeds u32")?;
-            let count = u32::try_from(end - start).map_err(|_| "stage list count exceeds u32")?;
-            region[index * STAGE_ROW_WORDS + word] = (u64::from(offset) << 32) | u64::from(count);
+            region[index * STAGE_ROW_WORDS + word] = (u64::from(offset) << 32) | count;
             region.extend(
                 pairs[start..end]
                     .iter()
@@ -327,15 +328,14 @@ pub(crate) fn decode_stage_rows(
                 .ok_or("stage region is shorter than its rows")?;
             let mut expected = [0_u64; STAGE_ROW_WORDS];
             encode_row(stage, &mut expected);
-            if credited.binary_search(&flow).is_ok() {
-                expected[SR_FLAGS] |= SR_INBOUND_CREDIT;
-            }
+            let has_credit = row[SR_INBOUND_SUCCESSORS] & SR_INBOUND_CREDIT != 0;
             let flags = row[SR_FLAGS];
             let low = flags & 0xffff_ffff;
             let expected_low = expected[SR_FLAGS] & 0xffff_ffff;
             let required = flags >> SR_JOIN_REQUIRED_SHIFT;
             let completed = (flags >> SR_JOIN_COMPLETED_SHIFT) & u64::from(SR_JOIN_MAX);
-            if low & !SR_KNOWN_BITS != 0
+            if has_credit != credited.binary_search(&flow).is_ok()
+                || low & !SR_KNOWN_BITS != 0
                 || low & SR_IMMUTABLE_BITS != expected_low & SR_IMMUTABLE_BITS
                 || required != expected[SR_FLAGS] >> SR_JOIN_REQUIRED_SHIFT
                 || row[SR_INBOUND_REQUIRED] != expected[SR_INBOUND_REQUIRED]
@@ -511,7 +511,10 @@ mod tests {
 
     fn list(region: &[u64], flow: usize, word: usize) -> Vec<u64> {
         let packed = region[flow * STAGE_ROW_WORDS + word];
-        let (offset, count) = ((packed >> 32) as usize, (packed & 0xffff_ffff) as usize);
+        let (offset, count) = (
+            (packed >> 32) as usize,
+            (packed & (SR_INBOUND_CREDIT - 1)) as usize,
+        );
         region[offset..offset + count].to_vec()
     }
 
@@ -618,18 +621,24 @@ mod tests {
     fn a_region_with_an_inbound_join_decodes_to_its_input() {
         let image = join_image();
         let region = encode_stage_region(&image, true).unwrap();
-        assert_ne!(region[SR_FLAGS] & SR_INBOUND_CREDIT, 0);
-        assert_ne!(region[STAGE_ROW_WORDS + SR_FLAGS] & SR_INBOUND_CREDIT, 0);
+        for flow in [0, 1] {
+            assert_ne!(
+                region[flow * STAGE_ROW_WORDS + SR_INBOUND_SUCCESSORS] & SR_INBOUND_CREDIT,
+                0
+            );
+            assert_eq!(list(&region, flow, SR_INBOUND_SUCCESSORS), vec![3]);
+        }
+        assert_eq!(list(&region, 0, SR_LOCAL_SUCCESSORS), vec![1, 4]);
         let rows = &region[..7 * STAGE_ROW_WORDS];
         let mut decoded = image.host_states.clone();
         decode_stage_rows(rows, &image, &mut decoded).unwrap();
         assert_eq!(decoded, image.host_states);
         // The credit bit is immutable: a row may neither drop nor gain it.
         let mut dropped = rows.to_vec();
-        dropped[SR_FLAGS] &= !SR_INBOUND_CREDIT;
+        dropped[SR_INBOUND_SUCCESSORS] &= !SR_INBOUND_CREDIT;
         assert!(decode_stage_rows(&dropped, &image, &mut image.host_states.clone()).is_err());
         let mut gained = rows.to_vec();
-        gained[2 * STAGE_ROW_WORDS + SR_FLAGS] |= SR_INBOUND_CREDIT;
+        gained[2 * STAGE_ROW_WORDS + SR_INBOUND_SUCCESSORS] |= SR_INBOUND_CREDIT;
         assert!(decode_stage_rows(&gained, &image, &mut image.host_states.clone()).is_err());
     }
 

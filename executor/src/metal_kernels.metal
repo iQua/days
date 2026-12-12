@@ -135,7 +135,7 @@ constant ulong SR_IS_STAGE = 64;
 constant ulong SR_LOCAL_JOIN = 128;
 constant ulong SR_INBOUND_JOIN = 256;
 constant ulong SR_LOCAL_CREDITED = 512;
-constant ulong SR_INBOUND_CREDIT = 1024;
+constant ulong SR_INBOUND_CREDIT = 1ul << 31; // In the immutable list word.
 constant ulong SR_JOIN_ONE = 1ul << 32;
 constant uint PFC_ROW_HEADER_WORDS = 5;
 constant uint PFC_INGRESS_WORDS = 43;
@@ -6109,7 +6109,7 @@ inline bool stage_after_event(
     ulong region = params[P_STAGE_OFFSET];
     ulong list = tcp_state[region + flow * STAGE_ROW_WORDS +
         (inbound ? SR_INBOUND_SUCCESSORS : SR_LOCAL_SUCCESSORS)];
-    ulong count = list & 0xfffffffful;
+    ulong count = list & (SR_INBOUND_CREDIT - 1);
     if (count == 0) {
         return true;
     }
@@ -6138,7 +6138,8 @@ inline bool stage_after_event(
     ulong successors = region + (list >> 32);
     // The advance of this flow's frontier since it was last credited, for its inbound joins.
     ulong advance = 0;
-    if (inbound && (tcp_state[region + flow * STAGE_ROW_WORDS + SR_FLAGS] & SR_INBOUND_CREDIT) != 0) {
+    // The receiver never reads the predecessor's source-owned flags.
+    if ((list & SR_INBOUND_CREDIT) != 0) {
         device ulong *credit = tcp_state + successors - 1;
         if (frontier < *credit) {
             set_semantic_error(error, 101, node);
@@ -7718,7 +7719,7 @@ kernel void days_horizon_sweep(
     ulong minimum = 0;
     bool valid = false;
     for (ulong node = first; node < params[P_NODE_COUNT]; node += stride) {
-        ulong candidate;
+        ulong candidate = 0;
         bool present = fel_root_time(
             node,
             params,
@@ -8480,11 +8481,13 @@ void merge_audit(
         stream < params[P_STREAM_COUNT];
         stream += params[P_NODE_COUNT]
     ) {
-        ulong count = stream_state[stream * META_WORDS + 3];
+        ulong count;
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
             count = stream_state[batch + 2] - stream_state[VISIBILITY_ROW(params, stream) + 1] +
                 stream_state[batch];
+        } else {
+            count = stream_state[stream * META_WORDS + 3];
         }
         nonempty += ulong(count != 0);
     }
@@ -8821,6 +8824,12 @@ kernel void days_round_finalize(
 ) {
     threadgroup ulong values[1024];
     threadgroup uint exceeded[1024];
+    // Only lane zero publishes a streams + Summary round. Select it from immutable
+    // parameters before any other lane can read the continuation word it clears.
+    bool fast = params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+    if (fast && lane != 0) {
+        return;
+    }
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8829,16 +8838,9 @@ kernel void days_round_finalize(
         return;
     }
 
-    // T24: the host omits the sweep only for streams + Summary. Transliterated word for word from
-    // CUDA; the retained dispatch is the ordered round-state publication boundary.
-    if (
-        params[P_STREAMS_ENABLED] != 0 &&
-        params[P_FULL_OBSERVATIONS] == 0
-    ) {
-        if (lane == 0) {
-            control[C_CONTINUATION] = 0;
-            control[C_ROUNDS] += 1;
-        }
+    if (fast) {
+        control[C_CONTINUATION] = 0;
+        control[C_ROUNDS] += 1;
         return;
     }
 

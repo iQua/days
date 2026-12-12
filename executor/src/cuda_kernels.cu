@@ -246,7 +246,7 @@ constexpr ulong SR_IS_STAGE = 64;
 constexpr ulong SR_LOCAL_JOIN = 128;
 constexpr ulong SR_INBOUND_JOIN = 256;
 constexpr ulong SR_LOCAL_CREDITED = 512;
-constexpr ulong SR_INBOUND_CREDIT = 1024;
+constexpr ulong SR_INBOUND_CREDIT = 1ul << 31; // In the immutable list word.
 constexpr ulong SR_JOIN_ONE = 1ul << 32;
 constexpr uint PFC_ROW_HEADER_WORDS = 5;
 constexpr uint PFC_INGRESS_WORDS = 43;
@@ -6208,7 +6208,7 @@ __device__ __forceinline__ bool stage_after_event(
     ulong region = params[P_STAGE_OFFSET];
     ulong list = tcp_state[region + flow * STAGE_ROW_WORDS +
         (inbound ? SR_INBOUND_SUCCESSORS : SR_LOCAL_SUCCESSORS)];
-    ulong count = list & 0xfffffffful;
+    ulong count = list & (SR_INBOUND_CREDIT - 1);
     if (count == 0) {
         return true;
     }
@@ -6237,7 +6237,8 @@ __device__ __forceinline__ bool stage_after_event(
     ulong successors = region + (list >> 32);
     // The advance of this flow's frontier since it was last credited, for its inbound joins.
     ulong advance = 0;
-    if (inbound && (tcp_state[region + flow * STAGE_ROW_WORDS + SR_FLAGS] & SR_INBOUND_CREDIT) != 0) {
+    // The receiver never reads the predecessor's source-owned flags.
+    if ((list & SR_INBOUND_CREDIT) != 0) {
         ulong *credit = tcp_state + successors - 1;
         if (frontier < *credit) {
             set_semantic_error(error, 101, node);
@@ -7685,7 +7686,7 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     bool valid = false;
     for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
         ulong node = OWNED_LP(index);
-        ulong candidate;
+        ulong candidate = 0;
         bool present = fel_root_time(
             node,
             params,
@@ -8362,7 +8363,7 @@ __device__ void merge_audit(
         stream += params[P_NODE_COUNT]
     ) {
 #endif
-        ulong count = stream_state[stream * META_WORDS + 3];
+        ulong count;
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
             count = stream_state[batch + 2] - stream_state[VISIBILITY_ROW(params, stream) + 1] +
@@ -8373,6 +8374,8 @@ __device__ void merge_audit(
                 count = 0;
             }
 #endif
+        } else {
+            count = stream_state[stream * META_WORDS + 3];
         }
         nonempty += ulong(count != 0);
     }
@@ -8549,6 +8552,12 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
     __shared__ ulong values[1024];
     __shared__ uint exceeded[1024];
+    // Only lane zero publishes a streams + Summary round. Select it from immutable
+    // parameters before any other lane can read the continuation word it clears.
+    bool fast = params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+    if (fast && lane != 0) {
+        return;
+    }
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8557,18 +8566,9 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
         return;
     }
 
-    // T24: on the streams + Summary path, every possible post-control error is already published
-    // directly to `control`, stream merge writes no LP error, and cumulative observation totals are
-    // disabled. The host omits the sweep for exactly this lowered-image predicate; this ordered
-    // dispatch remains as the publish boundary before the next horizon sweep.
-    if (
-        params[P_STREAMS_ENABLED] != 0 &&
-        params[P_FULL_OBSERVATIONS] == 0
-    ) {
-        if (lane == 0) {
-            control[C_CONTINUATION] = 0;
-            control[C_ROUNDS] += 1;
-        }
+    if (fast) {
+        control[C_CONTINUATION] = 0;
+        control[C_ROUNDS] += 1;
         return;
     }
 
