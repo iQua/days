@@ -3744,3 +3744,14 @@ fn only_in_service_packets_can_also_be_in_flight() {
         assert_eq!(drained.summary.received_packets, 2);
     }
 }
+
+#[test]
+fn generic_completion_without_an_arrival_retains_its_descriptor() {
+    let mut orphan = in_flight_image(4);
+    orphan
+        .initial_events
+        .retain(|event| event.kind == EventKind::TxComplete);
+    let drained = admission::resume(&orphan, None);
+    assert_eq!(drained.resident_packets, orphan.initial_packets);
+    assert!(drained.pending_events.is_empty());
+}

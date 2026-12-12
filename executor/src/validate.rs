@@ -7695,6 +7695,17 @@ fn validate_initial_payload_positions(
             );
         }
 
+        // TCP sends always emit both siblings. Without the arrival there
+        // is no delivery to retire the wire copy (including its CE mark).
+        if !completions.is_empty()
+            && remote_arrivals.is_empty()
+            && packet(image, payload).is_some_and(|p| matches!(p.kind, PacketKind::TcpData(_)))
+        {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TCP data completion has no RemoteArrival"
+            )));
+        }
+
         if let (Some(completion), Some(remote_arrival)) =
             (completions.first(), remote_arrivals.first())
         {

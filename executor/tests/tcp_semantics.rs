@@ -5252,3 +5252,37 @@ fn scheduled_tcp_segment_names_its_sender() {
     admission::reject(&edited, "belongs to flow");
     admission::resume(&fresh, None);
 }
+
+#[test]
+fn unmarked_tcp_completion_requires_a_remote_arrival() {
+    // A missing wire copy would survive completion on the host even after
+    // the RTO replaces the unmarked ledger entry with another attempt.
+    let fresh = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    let mut orphan = admission::checkpoint(fresh, 1);
+    assert_eq!(orphan.host_states[0].in_service, Some(FIRST));
+    let drained = admission::resume(&orphan, None);
+    assert!(drained.resident_packets.is_empty());
+    orphan
+        .initial_events
+        .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
+    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn marked_tcp_completion_requires_a_remote_arrival() {
+    let mut orphan = data_descendant_chain_forward_ecn_checkpoint();
+    for (end, marked) in [(451, true), (452, false)] {
+        let output = admission::resume(&orphan, Some(end));
+        let packet = output
+            .resident_packets
+            .iter()
+            .find(|packet| packet.id == FIRST)
+            .unwrap();
+        assert_eq!(packet.ecn_marked, marked);
+    }
+    orphan
+        .initial_events
+        .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
+    admission::reject(&orphan, "TCP data completion has no RemoteArrival");
+}
