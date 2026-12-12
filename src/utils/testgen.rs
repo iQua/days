@@ -2,6 +2,7 @@ use rand::prelude::*;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -445,55 +446,10 @@ pub fn fuzz(
         let config_path = work_dir.join("config.toml");
         write_toml(&config_path, &config)?;
 
-        let run = run_leanguard(
-            &leanguard_run,
-            opts.legacy_runner.as_deref(),
-            &opts.checker_dir,
-            &config_path,
-            opts.allow_nondeterministic,
+        let (accept, mut run_summary, parsed) = generated_case(
+            run_leanguard(&leanguard_run, opts, &config_path, false),
+            &mut errors,
         );
-
-        let (accept, run_summary, parsed) = match run {
-            Ok(output) => {
-                if output.stdout.trim().is_empty() {
-                    errors += 1;
-                    let json_value = serde_json::json!({
-                        "version": 1,
-                        "accept": false,
-                        "days": "error",
-                        "days_error": "leanguard-run produced no output"
-                    });
-                    let json = serde_json::to_string_pretty(&json_value)
-                        .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                    (false, json, None)
-                } else {
-                    let json = extract_json(&output.stdout).unwrap_or(output.stdout);
-                    match parse_run_summary(&json) {
-                        Ok(parsed) => (parsed.accept, json, Some(parsed)),
-                        Err(e) => {
-                            errors += 1;
-                            let json_value = serde_json::json!({
-                                "version": 1,
-                                "accept": false,
-                                "days": "error",
-                                "days_error": format!("Invalid run summary JSON: {e}")
-                            });
-                            let json = serde_json::to_string_pretty(&json_value)
-                                .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                            (false, json, None)
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                errors += 1;
-                let json_value =
-                    serde_json::json!({"version":1,"accept":false,"days":"error","days_error":e});
-                let json = serde_json::to_string_pretty(&json_value)
-                    .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                (false, json, None)
-            }
-        };
 
         let final_dir = if accept {
             accepted += 1;
@@ -521,19 +477,13 @@ pub fn fuzz(
         apply_log_path(&mut final_config, &final_log_dir);
         write_toml(&final_config_path, &final_config)?;
 
-        let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&run_summary)
-            .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-        if let Some(obj) = run_summary_value.as_object_mut() {
-            obj.insert(
-                "config_path".to_string(),
-                serde_json::Value::String(final_config_path.display().to_string()),
-            );
-            obj.insert(
-                "log_path".to_string(),
-                serde_json::Value::String(final_log_dir.display().to_string()),
-            );
-        }
-        write_json(&final_run_summary_path, &run_summary_value)?;
+        relocate_summary(
+            &mut run_summary,
+            &final_config_path,
+            &log_dir,
+            &final_log_dir,
+        );
+        write_json(&final_run_summary_path, &run_summary)?;
 
         let mutations_path = final_dir.join("mutations.json");
         write_json(&mutations_path, &mutations)?;
@@ -717,60 +667,15 @@ fn campaign_with_options(
             apply_log_path(&mut config, &log_dir);
             write_toml(&config_path, &config)?;
 
-            let run = run_leanguard(
-                &leanguard_run,
-                opts.legacy_runner.as_deref(),
-                &opts.checker_dir,
-                &config_path,
-                opts.allow_nondeterministic,
+            (accept, run_summary, parsed) = generated_case(
+                run_leanguard(
+                    &leanguard_run,
+                    opts,
+                    &config_path,
+                    campaign_opts.use_trace_signature,
+                ),
+                &mut errors,
             );
-
-            let (run_accept, run_json, run_parsed) = match run {
-                Ok(output) => {
-                    if output.stdout.trim().is_empty() {
-                        errors += 1;
-                        let json_value = serde_json::json!({
-                            "version": 1,
-                            "accept": false,
-                            "days": "error",
-                            "days_error": "leanguard-run produced no output"
-                        });
-                        let json = serde_json::to_string_pretty(&json_value)
-                            .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                        (false, json, None)
-                    } else {
-                        let json = extract_json(&output.stdout).unwrap_or(output.stdout);
-                        match parse_run_summary(&json) {
-                            Ok(parsed) => (parsed.accept, json, Some(parsed)),
-                            Err(e) => {
-                                errors += 1;
-                                let json_value = serde_json::json!({
-                                    "version": 1,
-                                    "accept": false,
-                                    "days": "error",
-                                    "days_error": format!("Invalid run summary JSON: {e}")
-                                });
-                                let json = serde_json::to_string_pretty(&json_value)
-                                    .unwrap_or_else(|_| {
-                                        "{\"version\":1,\"accept\":false}".to_string()
-                                    });
-                                (false, json, None)
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors += 1;
-                    let json_value = serde_json::json!({"version":1,"accept":false,"days":"error","days_error":e});
-                    let json = serde_json::to_string_pretty(&json_value)
-                        .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                    (false, json, None)
-                }
-            };
-
-            accept = run_accept;
-            run_summary = run_json;
-            parsed = run_parsed;
             dcqcn_summary = None;
 
             if accept && campaign_opts.protocol == TargetProtocol::Dcqcn {
@@ -846,19 +751,13 @@ fn campaign_with_options(
         apply_log_path(&mut final_config, &final_log_dir);
         write_toml(&final_config_path, &final_config)?;
 
-        let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&run_summary)
-            .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-        if let Some(obj) = run_summary_value.as_object_mut() {
-            obj.insert(
-                "config_path".to_string(),
-                serde_json::Value::String(final_config_path.display().to_string()),
-            );
-            obj.insert(
-                "log_path".to_string(),
-                serde_json::Value::String(final_log_dir.display().to_string()),
-            );
-        }
-        write_json(&final_run_summary_path, &run_summary_value)?;
+        relocate_summary(
+            &mut run_summary,
+            &final_config_path,
+            &log_dir,
+            &final_log_dir,
+        );
+        write_json(&final_run_summary_path, &run_summary)?;
 
         let mutations_path = final_dir.join("mutations.json");
         write_json(&mutations_path, &mutations)?;
@@ -934,30 +833,10 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     apply_log_path(&mut config, &log_dir);
     write_toml(&config_path, &config)?;
 
-    let output = run_leanguard(
-        &leanguard_run,
-        opts.legacy_runner.as_deref(),
-        &opts.checker_dir,
-        &config_path,
-        opts.allow_nondeterministic,
-    )?;
-    let (json, parsed) = parse_run_output(&output)?;
+    let (summary, parsed) = run_leanguard(&leanguard_run, opts, &config_path, false)?;
     let accept = parsed.accept;
-
     let run_summary_path = case_dir.join("run_summary.json");
-    let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&json)
-        .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-    if let Some(obj) = run_summary_value.as_object_mut() {
-        obj.insert(
-            "config_path".to_string(),
-            serde_json::Value::String(config_path.display().to_string()),
-        );
-        obj.insert(
-            "log_path".to_string(),
-            serde_json::Value::String(log_dir.display().to_string()),
-        );
-    }
-    write_json(&run_summary_path, &run_summary_value)?;
+    write_json(&run_summary_path, &summary)?;
 
     let case_id = case_dir
         .file_name()
@@ -1008,16 +887,10 @@ pub fn minimize(
 
     let baseline_accept = if let Ok(content) = fs::read_to_string(case_dir.join("run_summary.json"))
     {
-        parse_run_summary(&content)?.accept
+        let summary: Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+        parse_run_summary(&summary, false)?.accept
     } else {
-        let output = run_leanguard(
-            &leanguard_run,
-            opts.legacy_runner.as_deref(),
-            &opts.checker_dir,
-            &config_path,
-            opts.allow_nondeterministic,
-        )?;
-        let (_, parsed) = parse_run_output(&output)?;
+        let (_, parsed) = run_leanguard(&leanguard_run, opts, &config_path, false)?;
         parsed.accept
     };
 
@@ -1050,15 +923,7 @@ pub fn minimize(
             let candidate_path = work_dir.join("candidate.toml");
             write_toml(&candidate_path, &candidate)?;
 
-            let output = run_leanguard(
-                &leanguard_run,
-                opts.legacy_runner.as_deref(),
-                &opts.checker_dir,
-                &candidate_path,
-                opts.allow_nondeterministic,
-            );
-            let output = output?;
-            let (_, parsed) = parse_run_output(&output)?;
+            let (_, parsed) = run_leanguard(&leanguard_run, opts, &candidate_path, false)?;
             if !parsed.accept {
                 current = candidate;
                 kept_changes += 1;
@@ -1095,13 +960,8 @@ struct ParsedRunSummary {
     coverage_union: Vec<String>,
 }
 
-fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("Failed to parse run summary: {e}"))?;
-    let accept = value
-        .get("accept")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+fn parse_run_summary(value: &Value, use_trace_signature: bool) -> Result<ParsedRunSummary, String> {
+    let accept = value["accept"].as_bool().ok_or("Missing run verdict")?;
     let days_status = value
         .get("days")
         .and_then(|v| v.as_str())
@@ -1126,7 +986,32 @@ fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
         })
         .unwrap_or_default();
 
-    let coverage_union = parse_coverage(&value);
+    let results = value["checker_results"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if accept && (days_status != "ok" || traces.is_empty() || results.is_empty()) {
+        return Err("Accepted run lacks a successful simulation, traces or checker results".into());
+    }
+    let mut points = BTreeSet::new();
+    for result in results {
+        let checker = result["checker"].as_str().unwrap_or_default();
+        if accept && (checker.is_empty() || result["status"] != "accept") {
+            return Err("Accepted run contains an unsuccessful checker".into());
+        }
+        let mut coverage = result["coverage"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+            .peekable();
+        if accept && !use_trace_signature && coverage.peek().is_none() {
+            return Err(format!("Missing checker coverpoints for {checker}"));
+        }
+        points.extend(coverage);
+    }
+    let coverage_union = points.into_iter().map(str::to_owned).collect();
 
     Ok(ParsedRunSummary {
         accept,
@@ -1136,61 +1021,6 @@ fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
         traces,
         coverage_union,
     })
-}
-
-fn parse_coverage(value: &serde_json::Value) -> Vec<String> {
-    let mut union_set: BTreeSet<String> = BTreeSet::new();
-
-    if let Some(checkers) = value.get("checker_results").and_then(|v| v.as_array()) {
-        for checker in checkers {
-            let name = checker
-                .get("checker")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let coverage = checker
-                .get("coverage")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                });
-            if let (Some(_name), Some(mut coverage)) = (name, coverage) {
-                coverage.sort();
-                coverage.dedup();
-                for item in &coverage {
-                    union_set.insert(item.clone());
-                }
-            }
-        }
-    }
-
-    if let Some(coverage) = value.get("coverage") {
-        if let Some(union) = coverage.get("union").and_then(|v| v.as_array()) {
-            for item in union.iter().filter_map(|v| v.as_str()) {
-                union_set.insert(item.to_string());
-            }
-        }
-        if let Some(map) = coverage.get("per_checker").and_then(|v| v.as_object()) {
-            for (_checker, points) in map {
-                let points = points
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if !points.is_empty() {
-                    for item in points {
-                        union_set.insert(item);
-                    }
-                }
-            }
-        }
-    }
-
-    union_set.into_iter().collect()
 }
 
 fn build_coverage_info(
@@ -1208,28 +1038,14 @@ fn build_coverage_info(
         };
     };
 
-    let (mode, mut observed) = if prefer_trace_signature {
-        let signatures = trace_signature_entries(log_dir, &parsed.traces);
-        if !signatures.is_empty() {
-            ("trace_signature", signatures)
-        } else if !parsed.coverage_union.is_empty() {
-            ("checker_coverpoints", parsed.coverage_union.clone())
-        } else {
-            ("stub", Vec::new())
-        }
-    } else if !parsed.coverage_union.is_empty() {
-        ("checker_coverpoints", parsed.coverage_union.clone())
+    let (mode, observed) = if prefer_trace_signature {
+        (
+            "trace_signature",
+            trace_signature_entries(log_dir, &parsed.traces),
+        )
     } else {
-        let signatures = trace_signature_entries(log_dir, &parsed.traces);
-        if signatures.is_empty() {
-            ("stub", Vec::new())
-        } else {
-            ("trace_signature", signatures)
-        }
+        ("checker_coverpoints", parsed.coverage_union.clone())
     };
-
-    observed.sort();
-    observed.dedup();
 
     let novelty = if observed.is_empty() || !accept {
         "unknown".to_string()
@@ -2571,67 +2387,92 @@ fn resolve_leanguard_run(explicit: Option<&Path>) -> Result<PathBuf, String> {
     }))
 }
 
-struct RunOutput {
-    stdout: String,
-}
-
 fn run_leanguard(
     leanguard_run: &Path,
-    legacy_runner: Option<&Path>,
-    checker_dir: &Path,
+    opts: &TestGenOptions,
     config_path: &Path,
-    allow_nondeterministic: bool,
-) -> Result<RunOutput, String> {
+    use_trace_signature: bool,
+) -> Result<(Value, ParsedRunSummary), String> {
     let mut cmd = Command::new(leanguard_run);
     cmd.arg("--config")
         .arg(config_path)
         .arg("--checker-dir")
-        .arg(checker_dir);
-    if let Some(path) = legacy_runner {
+        .arg(&opts.checker_dir);
+    if !use_trace_signature {
+        cmd.arg("--coverage");
+    }
+    if let Some(path) = &opts.legacy_runner {
         cmd.arg("--legacy-runner").arg(path);
     }
-    if allow_nondeterministic {
+    if opts.allow_nondeterministic {
         cmd.arg("--allow-nondeterministic");
     }
     let output = cmd
         .output()
         .map_err(|e| format!("Failed to run leanguard-run: {e}"))?;
-    let exit_code = output.status.code();
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    match exit_code {
-        Some(2) => {
-            return Err(format!(
-                "leanguard-run failed with exit code 2: {}",
-                stderr.trim()
-            ));
-        }
-        None => {
-            return Err(format!(
-                "leanguard-run terminated without exit code: {}",
-                stderr.trim()
-            ));
-        }
-        _ => {}
-    }
-    if stdout.trim().is_empty() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
-            "leanguard-run produced no output: {}",
-            stderr.trim()
+            "leanguard-run failed ({}): {} {}",
+            output.status,
+            stderr.trim(),
+            stdout.trim()
         ));
     }
-
-    Ok(RunOutput { stdout })
+    let summary: Value = serde_json::from_str(extract_json(&stdout)?)
+        .map_err(|e| format!("Invalid run summary: {e}"))?;
+    let parsed = parse_run_summary(&summary, use_trace_signature)?;
+    if parsed.accept != output.status.success() {
+        return Err("leanguard-run verdict disagrees with its exit status".into());
+    }
+    Ok((summary, parsed))
 }
 
-fn parse_run_output(output: &RunOutput) -> Result<(String, ParsedRunSummary), String> {
-    let json = extract_json(&output.stdout)
-        .map_err(|e| format!("Invalid JSON from leanguard-run: {e}"))?;
-    let parsed = parse_run_summary(&json)?;
-    Ok((json, parsed))
+// Keep failures in the corpus, but never count a runner error as an acceptance.
+fn generated_case(
+    run: Result<(Value, ParsedRunSummary), String>,
+    errors: &mut usize,
+) -> (bool, Value, Option<ParsedRunSummary>) {
+    match run {
+        Ok((summary, parsed)) => (parsed.accept, summary, Some(parsed)),
+        Err(error) => {
+            *errors += 1;
+            let summary =
+                serde_json::json!({"version":1,"accept":false,"days":"error","days_error":error});
+            (false, summary, None)
+        }
+    }
 }
 
-fn extract_json(stdout: &str) -> Result<String, String> {
+// Fuzz and campaign move the entire logs directory out of the work area.
+fn relocate_summary(summary: &mut Value, config: &Path, old_logs: &Path, logs: &Path) {
+    summary["config_path"] = Value::String(config.display().to_string());
+    summary["log_path"] = Value::String(logs.display().to_string());
+    let relocate = |value: &mut Value| {
+        if let Some(suffix) = value
+            .as_str()
+            .and_then(|s| Path::new(s).strip_prefix(old_logs).ok())
+        {
+            *value = Value::String(logs.join(suffix).display().to_string());
+        }
+    };
+    if let Some(results) = summary
+        .get_mut("checker_results")
+        .and_then(Value::as_array_mut)
+    {
+        for result in results {
+            if let Some(path) = result.get_mut("coverage_path") {
+                relocate(path);
+            }
+            if let Some(argv) = result.get_mut("argv").and_then(Value::as_array_mut) {
+                argv.iter_mut().skip(1).for_each(relocate);
+            }
+        }
+    }
+}
+
+fn extract_json(stdout: &str) -> Result<&str, String> {
     let start = stdout
         .find('{')
         .ok_or_else(|| "Missing JSON start".to_string())?;
@@ -2641,7 +2482,7 @@ fn extract_json(stdout: &str) -> Result<String, String> {
     if end <= start {
         return Err("Invalid JSON boundaries".to_string());
     }
-    Ok(stdout[start..=end].to_string())
+    Ok(&stdout[start..=end])
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
