@@ -64,15 +64,33 @@ pub(crate) enum TickPark {
 /// R_max))` (SimAI `GetWin`), computed exactly in `u128` (SimAI's `u64` product can wrap; this
 /// one cannot). It never exceeds `window_bytes`, since the controller keeps `R_C <= R_max`.
 pub(crate) fn window_bytes(roce: &RoceGenerator) -> Option<u64> {
+    window_bytes_at_rate(roce, roce.controller.current_rate_bps)
+}
+
+fn window_bytes_at_rate(roce: &RoceGenerator, rate_bps: u64) -> Option<u64> {
     if roce.window_bytes == 0 {
         return None;
     }
     if !roce.variable_window {
         return Some(roce.window_bytes);
     }
-    let scaled = u128::from(roce.window_bytes) * u128::from(roce.controller.current_rate_bps)
+    let scaled = u128::from(roce.window_bytes) * u128::from(rate_bps)
         / u128::from(roce.controller.config.maximum_rate_bps.max(1));
     Some(u64::try_from(scaled).unwrap_or(u64::MAX).max(1))
+}
+
+/// A send may cross the window, and the last packet always triggers an ACK. Check the
+/// initial window even on reload. A later rate cut can close a variable window before
+/// the next ACK and leave a timeout-free sender parked indefinitely.
+pub(crate) fn can_reach_first_ack(roce: &RoceGenerator, ack_every_packets: u64) -> bool {
+    if ack_every_packets == 1 || roce.rto_ns != 0 {
+        return true;
+    }
+    let Some(window) = window_bytes_at_rate(roce, roce.controller.config.initial_rate_bps) else {
+        return true;
+    };
+    let mtu = roce.pacer.mtu_bytes;
+    window.div_ceil(mtu) >= ack_every_packets.min(roce.pacer.total_bytes.div_ceil(mtu))
 }
 
 /// P16 ruling D7: the window binds: `next_psn - snd_una >= w` (SimAI `IsWinBound`).

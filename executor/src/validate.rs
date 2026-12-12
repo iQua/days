@@ -2160,6 +2160,11 @@ fn validate_roce_generator(
     {
         return Err(invalid("receiver state disagrees with its sender"));
     }
+    if !crate::roce::can_reach_first_ack(&roce, receiver.ack_every_packets) {
+        return Err(invalid(
+            "cannot reach its first ACK with retransmit_timeout_ns = 0: increase window_bytes or reduce ack_every_packets",
+        ));
+    }
     Ok(())
 }
 

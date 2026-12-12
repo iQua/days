@@ -7272,6 +7272,121 @@ mod tests {
         .map(super::ValidatedImage::into_image)
     }
 
+    mod roce_bounds {
+        use super::lower;
+        use days_executor::{
+            Backend, FlowGeneratorKind, GeneratorStatus, RunImage, ValidatedImage, run_scalar,
+            validate,
+        };
+
+        const LINE: &str = r#"
+seed = 21
+duration = 0.001
+edges = [[0, 1]]
+hosts = [0, 1]
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+"#;
+
+        fn pair(total: u64, window: u64, cadence: u64, timeout: u64) -> String {
+            format!(
+                r#"
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+[flow.traffic]
+size = {total}
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.dcqcn]
+max_rate_gbps = 8
+pacing_interval_ns = 1000
+[flow.traffic.roce]
+window_bytes = {window}
+ack_every_packets = {cadence}
+retransmit_timeout_ns = {timeout}
+"#
+            )
+        }
+
+        #[test]
+        fn first_ack_must_fit_without_a_timeout() {
+            for (total, cadence) in [(1001, 3), (3000, 2)] {
+                let bad = pair(total, 1000, cadence, 0);
+                let err = lower(&format!("{LINE}{bad}")).unwrap_err();
+                assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            }
+            // The initial rate halves the configured variable window.
+            let scaled =
+                pair(3000, 2000, 2, 0).replace("max_rate_gbps", "rate_gbps = 4\nmax_rate_gbps");
+            assert!(
+                lower(&format!("{LINE}{scaled}variable_window = true"))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ack_every_packets")
+            );
+        }
+
+        #[test]
+        fn a_crossing_packet_or_final_tail_can_trigger_the_first_ack() {
+            for (total, window, cadence, timeout) in [
+                (3000, 1001, 2, 0),
+                (1001, 1001, 3, 0),
+                (999, 1, 3, 0),
+                (3000, 0, 3, 0),
+                (3000, 1000, 1, 0),
+                (3000, 1000, 2, 10_000),
+            ] {
+                let qp = pair(total, window, cadence, timeout);
+                let image = lower(&format!("{LINE}{qp}")).unwrap();
+                let result = run_scalar(&image, None).unwrap();
+                let sender = &result.host_states[0].generators[0];
+                assert_eq!(sender.next_emission.status, GeneratorStatus::Finished);
+                assert_eq!(sender.bytes_emitted, total);
+                assert_eq!(result.summary.dropped_packets, 0);
+                assert!(result.pending_events.is_empty());
+                if timeout == 0 {
+                    assert_eq!(
+                        sender.feedback.arrivals,
+                        total.div_ceil(1000).div_ceil(cadence)
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn direct_and_cached_admission_agree_at_the_window_boundary() {
+            let qp = pair(3000, 1001, 2, 0);
+            let image = lower(&format!("{LINE}{qp}")).unwrap();
+            let mut invalid = image.clone();
+            let FlowGeneratorKind::Roce(ref mut sender) = invalid.host_states[0].generators[0].kind
+            else {
+                unreachable!()
+            };
+            sender.window_bytes = 1000;
+            for backend in [
+                Backend::Scalar,
+                Backend::Cpu { workers: 1 },
+                Backend::Cpu { workers: 2 },
+                Backend::Metal,
+                Backend::Cuda,
+            ] {
+                validate(&image, backend).unwrap();
+                let valid = ValidatedImage::new(image.clone(), backend).unwrap();
+                RunImage::from(valid).validate_for(backend).unwrap();
+                let error = validate(&invalid, backend).unwrap_err();
+                assert!(error.to_string().contains("ack_every_packets"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(invalid.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+    }
+
     #[test]
     fn implicit_ring_set_matches_explicit_members_on_and_across_servers() {
         let (fabric, ring) = RAIL.split_once("[[collective]]").unwrap();
