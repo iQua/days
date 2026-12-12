@@ -664,13 +664,19 @@ pub fn validate(image: &SimulationImage, backend: Backend) -> Result<(), Validat
     validate_passes(image, backend, None)
 }
 
+/// Capture needs the same node IDs and state ownership as execution, including on
+/// from-zero test images that deliberately exercise guards outside production limits.
+pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), ValidationError> {
+    validate_node_ids(image)?;
+    validate_state_ownership(image)
+}
+
 /// An image validated once for the backend that will run it (P18 c4, ruling 2(a)).
 ///
 /// A device run used to validate its image twice: `compile` for Scalar, then the device entry for
 /// the device (431 G instructions at the 1,024-GPU flagship). A `ValidatedImage` carries the
-/// verdict instead: its fields are private and it hands out only shared references, so the image
-/// cannot change after validation, and a device entry given one validated for its own backend
-/// skips validation.
+/// verdict instead: its fields are private and it hands out only shared references. A device
+/// entry can reuse its own verdict until [`RunImage::take_states`] extracts the state tables.
 ///
 /// What it accepts is exactly what the two validations together accepted. For a device backend
 /// [`ValidatedImage::new`] runs the Scalar validation and then the device's own refusals, reusing
@@ -718,8 +724,8 @@ impl std::ops::Deref for ValidatedImage {
 }
 
 /// The image a device run is given: borrowed, which the run validates for its backend as it always
-/// has, or a [`ValidatedImage`] it takes over (P18 c4), which it validates only if it was validated
-/// for another backend.
+/// has, or a [`ValidatedImage`] it takes over (P18 c4), which it revalidates for another backend
+/// or after state extraction.
 #[derive(Debug)]
 pub enum RunImage<'image> {
     Borrowed(&'image SimulationImage),
@@ -747,13 +753,20 @@ impl RunImage<'_> {
         }
     }
 
-    /// Validates the image for `backend` unless it already was.
+    /// Reuses the verdict only while the image still owns its validated tables.
     pub fn validate_for(&self, backend: Backend) -> Result<(), ValidationError> {
-        match self {
-            Self::Validated(image) if image.backend() == backend => Ok(()),
-            _ => validate(self.image(), backend),
+        if let Self::Validated(image) = self {
+            // Validation proves a bijection between nodes and state slots. The only mutation
+            // possible is take_states, which empties both tables and leaves the nodes intact.
+            if image.backend() == backend
+                && image.host_states.len() + image.switch_states.len() == image.nodes.len()
+            {
+                return Ok(());
+            }
         }
+        validate(self.image(), backend)
     }
+
     /// The host and switch states a run's readback rebuilds into its result (P18 c5): a borrowed
     /// image's are cloned, as before; a validated image's are moved out, since the run consumes
     /// it, so the result does not hold a second copy beside the image. Taken once, after the
