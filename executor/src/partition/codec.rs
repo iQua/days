@@ -12,8 +12,7 @@
 //! The target LP and the event kind are implicit: the channel names the target, and a channel
 //! carries only `RemoteArrival` events. The encoder therefore rejects any other event kind, and a
 //! packet whose id differs from the event's payload (the record keeps one word for both). The
-//! decoder is the inverse and validates what the device's readback decoder validates (the packet
-//! kind codes and their metadata words).
+//! decoder checks the arrival phase, packet kind and metadata before import.
 
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::scalar::ExecutionError;
@@ -28,13 +27,14 @@ pub const CHANNEL_RECORD_WORDS: usize = CHANNEL_EVENT_WORDS;
 /// The ECN flag of the record's kind word (the device's `PACKET_ECN_FLAG`).
 const PACKET_ECN_FLAG: u64 = 1 << 63;
 const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
+const ARRIVAL_PHASE: u16 = crate::event_phase(EventKind::RemoteArrival);
 
 /// Encodes one cross-LP event and its packet as a channel record.
 pub(crate) fn encode_channel_record(
     event: Event,
     packet: PacketDescriptor,
 ) -> Result<[u64; CHANNEL_RECORD_WORDS], ExecutionError> {
-    if event.kind != EventKind::RemoteArrival {
+    if event.kind != EventKind::RemoteArrival || event.key.phase != ARRIVAL_PHASE {
         return Err(ExecutionError::InvalidFrame(
             "a channel record carries only a RemoteArrival",
         ));
@@ -96,10 +96,14 @@ pub(crate) fn decode_channel_record(
 
 /// The key words of a channel record.
 pub(crate) fn record_key(words: &[u64]) -> Result<EventKey, ExecutionError> {
+    if words[1] != u64::from(ARRIVAL_PHASE) {
+        return Err(ExecutionError::InvalidFrame(
+            "a record has the wrong arrival phase",
+        ));
+    }
     Ok(EventKey {
         time_ns: words[0],
-        phase: u16::try_from(words[1])
-            .map_err(|_| ExecutionError::InvalidFrame("a record's phase exceeds u16"))?,
+        phase: ARRIVAL_PHASE,
         origin_node: NodeId(words[2]),
         origin_seq: words[3],
     })
@@ -141,8 +145,7 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
     }
 }
 
-/// The packet kind of a kind code and its metadata words: the device's `decode_packet_kind`,
-/// with the same validity conditions.
+/// Decodes the device packet kind and checks that flag words are canonical.
 fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, ExecutionError> {
     let roce_ack = || {
         (metadata[2] >> 33 == 0)
@@ -159,7 +162,7 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
     match code {
         0 => Ok(PacketKind::Data),
         1 => Ok(PacketKind::Feedback),
-        2 => Ok(PacketKind::TcpData(TcpDataHeader {
+        2 if metadata[2] <= 1 => Ok(PacketKind::TcpData(TcpDataHeader {
             sequence: metadata[0],
             sent_time_ns: metadata[1],
             retransmission: metadata[2] != 0,
@@ -270,7 +273,7 @@ pub(crate) mod tests {
         Event {
             key: EventKey {
                 time_ns: 10_000 + seq,
-                phase: 3,
+                phase: ARRIVAL_PHASE,
                 origin_node: NodeId(5),
                 origin_seq: seq,
             },
@@ -304,7 +307,7 @@ pub(crate) mod tests {
             words,
             [
                 10_004,
-                3,
+                0,
                 5,
                 4,
                 packet.id.0,
@@ -337,6 +340,12 @@ pub(crate) mod tests {
                 Err(ExecutionError::InvalidFrame(_))
             ));
         }
+        let mut wrong_phase = arrival(packet, 9, 0);
+        wrong_phase.key.phase = crate::event_phase(EventKind::PacingTimer);
+        assert!(matches!(
+            encode_channel_record(wrong_phase, packet),
+            Err(ExecutionError::InvalidFrame(_))
+        ));
         let other = Event {
             payload: PayloadId(packet.id.0 + 1),
             ..arrival(packet, 9, 0)

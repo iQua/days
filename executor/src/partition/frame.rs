@@ -129,7 +129,8 @@ impl Frame {
             target: words[3] as usize,
             segments: words[4],
             records: words[5],
-            min_time_ns: (words[6] != NO_TIME).then_some(words[6]),
+            // NO_TIME is also a legal arrival time. The record count disambiguates it.
+            min_time_ns: (words[5] != 0).then_some(words[6]),
         }
     }
 
@@ -279,7 +280,7 @@ mod tests {
 
     /// FNV-1a-64 of the golden frame's 45 words as 360 little-endian bytes (recomputed
     /// independently of this code from the listed words).
-    const GOLDEN_FNV: u64 = 0x6850_266f_eae3_7184;
+    const GOLDEN_FNV: u64 = 0x15fb_2f16_1e89_adb7;
 
     #[test]
     fn an_empty_frame_is_its_header_with_no_time() {
@@ -339,6 +340,63 @@ mod tests {
             let first = bad[10..14].to_vec();
             bad[21..25].copy_from_slice(&first);
         });
+    }
+
+    #[test]
+    fn final_import_keeps_the_last_arrival_until_its_inclusive_drain() {
+        use crate::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
+        use crate::{CpuConfig, ObservationMode, run_scalar_rounds};
+
+        let mut image = crate::stage_sizing::tests::local_request_reply_image();
+        let start = u64::MAX - 1_054;
+        image.stop_time_ns = u64::MAX;
+        image.initial_events[0].key.time_ns = start;
+        image.host_states[0].generators[0]
+            .next_emission
+            .departure_time_ns = start;
+        for cut in [Some(u64::MAX), None] {
+            let scalar = run_scalar_rounds(&image, cut).unwrap();
+            let mut config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
+            config.round_records = true;
+            let execute = |config: &PartitionedConfig| {
+                run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+            };
+            let direct = execute(&config);
+            assert_eq!(direct.rounds.len(), scalar.rounds.len());
+            assert_eq!(direct.rounds.len() as u64, direct.totals.rounds);
+            for (round, expected) in direct.rounds.iter().zip(&scalar.rounds) {
+                assert_eq!(round.frontier_ns, expected.frontier_ns);
+                assert_eq!(round.exclusive_horizon_ns, expected.exclusive_horizon_ns);
+                assert_eq!(round.events, expected.events_processed);
+                assert_eq!(round.frames.len(), 2);
+                #[cfg(feature = "planner-test-hooks")]
+                assert_eq!(round.post_import_minimum_ns, Some(expected.frontier_ns));
+            }
+            assert_eq!(direct.rounds[2].frames[1].records, 1);
+            let pending = &scalar.result.pending_events;
+            if cut.is_some() {
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].key.time_ns, u64::MAX);
+            } else {
+                assert!(pending.is_empty());
+                assert_eq!(
+                    direct.rounds.last().unwrap().exclusive_horizon_ns,
+                    1_u128 << 64
+                );
+            }
+            assert_eq!(
+                direct.result.into_run_result(&image).unwrap(),
+                scalar.result
+            );
+            config.cross_channel_capacity = Some(0);
+            let retried = execute(&config);
+            assert_eq!(retried.totals.capacity_restarts, 2);
+            assert_eq!(retried.rounds, direct.rounds);
+            assert_eq!(
+                retried.result.into_run_result(&image).unwrap(),
+                scalar.result
+            );
+        }
     }
 
     #[test]
