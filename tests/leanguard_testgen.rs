@@ -220,7 +220,9 @@ fn failed_replay_replaces_both_previous_acceptance_records() {
     assert_eq!(read_json(&metadata)["result"]["accept"], true);
 
     script(&dir.join("emit"), "exit 0");
-    testgen(dir).args(replay).assert().failure();
+    let failure = testgen(dir).args(replay).assert().failure();
+    let error = String::from_utf8_lossy(&failure.get_output().stderr);
+    assert!(error.starts_with("No checkable trace"), "{error}");
     let failed = read_json(&summary);
     assert_eq!(failed["accept"], false);
     assert!(
@@ -266,4 +268,53 @@ fn a_campaign_does_not_credit_an_unrelated_checker() {
         assert_eq!(result["rejected"], 1);
         assert!(!dir.join("corpus/metadata/global_coverage.json").exists());
     }
+}
+
+#[test]
+fn minimize_reruns_a_recorded_success_before_refusing_to_replace_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("config.toml"), "duration = 1.0\n").unwrap();
+    fs::write(
+        dir.join("run_summary.json"),
+        r#"{"accept":true,"days":"ok"}"#,
+    )
+    .unwrap();
+    script(&dir.join("emit"), EMIT);
+    script(
+        &dir.join("aqm_check"),
+        "echo checked >> calls; echo REJECT >&2; exit 1",
+    );
+    let result = run(testgen(dir).args(["minimize", "."]));
+    assert_eq!(fs::read_to_string(dir.join("calls")).unwrap(), "checked\n");
+    assert_eq!(result["kept_changes"], 0);
+    assert_eq!(
+        fs::read_to_string(dir.join("config.toml")).unwrap(),
+        "duration = 1.0\n"
+    );
+}
+
+#[test]
+fn an_empty_candidate_does_not_discard_an_earlier_matching_shrink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("config.toml"),
+        "duration = 1.0\n[[flow_set]]\nflow_count = 4\n",
+    )
+    .unwrap();
+    script(
+        &dir.join("emit"),
+        &format!("if grep -q 'flow_count = 2' \"$1\"; then exit 0; fi\n{EMIT}"),
+    );
+    script(
+        &dir.join("aqm_check"),
+        "echo 'REJECT: line 2: invalid TailDrop decision' >&2; exit 1",
+    );
+    let result = run(testgen(dir).args(["minimize", ".", "--max-iters", "2"]));
+    assert_eq!(result["kept_changes"], 1);
+    let config: toml::Value =
+        toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(config["duration"].as_float(), Some(0.5));
+    assert_eq!(config["flow_set"][0]["flow_count"].as_integer(), Some(4));
 }

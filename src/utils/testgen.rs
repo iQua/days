@@ -924,9 +924,12 @@ pub fn minimize(
         apply_log_path(&mut scratch, &dir.join("logs"));
         let path = dir.join("config.toml");
         let run = write_toml(&path, &scratch)
-            .and_then(|()| run_leanguard(&leanguard_run, opts, &path, None));
+            .and_then(|()| invoke_leanguard(&leanguard_run, opts, &path, false));
         fs::remove_dir_all(&dir).map_err(|e| format!("Cannot remove {}: {e}", dir.display()))?;
-        run.map(|(summary, _)| summary)
+        // A shorter duration may emit no trace. A discovery refusal cannot
+        // match a rejection, but should not undo earlier successful shrinks.
+        let (_, summary) = run?;
+        Ok(summary)
     };
 
     let baseline = attempt(&current)?;
@@ -943,8 +946,9 @@ pub fn minimize(
         Ok(bytes) => {
             let saved: Value = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("Invalid {}: {e}", saved_path.display()))?;
-            if saved["accept"] != true && first_rejection(&saved) != Some(target) {
-                result.skip_reason = Some("Baseline differs from the saved failure".into());
+            if first_rejection(&saved) != Some(target) {
+                result.skip_reason =
+                    Some("Baseline does not match a saved checker rejection".into());
                 return Ok(result);
             }
         }
@@ -2419,13 +2423,12 @@ fn resolve_leanguard_run(explicit: Option<&Path>) -> Result<PathBuf, String> {
     }))
 }
 
-fn run_leanguard(
+fn invoke_leanguard(
     leanguard_run: &Path,
     opts: &TestGenOptions,
     config_path: &Path,
-    campaign: Option<&CampaignOptions>,
-) -> Result<(Value, ParsedRunSummary), String> {
-    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
+    use_trace_signature: bool,
+) -> Result<(i32, Value), String> {
     let mut cmd = Command::new(leanguard_run);
     cmd.arg("--config")
         .arg(config_path)
@@ -2444,26 +2447,47 @@ fn run_leanguard(
         .output()
         .map_err(|e| format!("Failed to run leanguard-run: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if !matches!(output.status.code(), Some(0 | 1)) {
-        if let Ok(summary) = serde_json::from_str::<Value>(&stdout) {
-            if let Some(error) = summary["days_error"].as_str() {
-                return Err(error.to_string());
-            }
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let Some(code @ (0 | 1 | 2)) = output.status.code() else {
         return Err(format!(
-            "leanguard-run failed ({}): {} {}",
+            "leanguard-run failed ({}): {}",
             output.status,
-            stderr.trim(),
-            stdout.trim()
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
-    }
+    };
     let summary: Value = serde_json::from_str(extract_json(&stdout)?)
         .map_err(|e| format!("Invalid run summary: {e}"))?;
-    let parsed = parse_run_summary(&summary, use_trace_signature)?;
-    if parsed.accept != output.status.success() {
+    if summary["accept"].as_bool() != Some(output.status.success()) {
         return Err("leanguard-run verdict disagrees with its exit status".into());
     }
+    if code == 2
+        && (summary["days"] != "ok"
+            || !summary["checker_results"]
+                .as_array()
+                .is_some_and(Vec::is_empty))
+    {
+        return Err(summary["days_error"]
+            .as_str()
+            .unwrap_or("leanguard-run refused input")
+            .into());
+    }
+    Ok((code, summary))
+}
+
+fn run_leanguard(
+    leanguard_run: &Path,
+    opts: &TestGenOptions,
+    config_path: &Path,
+    campaign: Option<&CampaignOptions>,
+) -> Result<(Value, ParsedRunSummary), String> {
+    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
+    let (code, summary) = invoke_leanguard(leanguard_run, opts, config_path, use_trace_signature)?;
+    if code == 2 {
+        return Err(summary["days_error"]
+            .as_str()
+            .unwrap_or("Trace discovery failed")
+            .into());
+    }
+    let parsed = parse_run_summary(&summary, use_trace_signature)?;
     if let Some(campaign) = campaign.filter(|_| parsed.accept) {
         let expected = format!("{}_check", campaign.protocol.as_str());
         if !summary["checker_results"]
