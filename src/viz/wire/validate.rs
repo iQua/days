@@ -155,7 +155,11 @@ impl Dict {
             self.path(&r.reverse, r.target, r.source)?;
         }
         let members = if self.mode == 1 { self.links.len() } else { 0 };
-        if 116 + table_bytes(counts, members) + 4 * hops as u64 > MAX_RECORD as u64 {
+        let suffix = self
+            .placement
+            .as_ref()
+            .map_or(Ok(0), |p| p.checked_size(&self.hardware))?;
+        if 116 + table_bytes(counts, members) + 4 * hops as u64 + suffix > MAX_RECORD as u64 {
             return Err(Error::Resource("16 MiB record"));
         }
         ordered(&self.stages, |s| s.flow)?;

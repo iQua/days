@@ -1,6 +1,9 @@
 //! DVIZ v1. The file decoder and WebSocket decoder share one per-stream
 //! validator with the encoder. A record is published only after validation.
+mod placement;
 mod validate;
+
+pub use placement::{Placement, PlacementNode};
 
 use validate::Stream;
 pub use validate::{OFFSET, feed};
@@ -28,13 +31,13 @@ fn check(ok: bool, reason: &'static str) -> Result<()> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub header: Header,
     pub body: Body,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Body {
     Dict(Dict),
     Round(Round),
@@ -161,7 +164,7 @@ pub struct Route {
     pub reverse: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct Dict {
     pub image_bytes: u64,
@@ -181,6 +184,7 @@ pub struct Dict {
     pub groups: Vec<Vec<u32>>,
     pub routes: Vec<Route>,
     pub stages: Vec<Stage>,
+    pub placement: Option<Placement>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -267,13 +271,12 @@ impl Input<'_> {
         let extra = (self.0.len() as u64)
             .checked_sub(fixed)
             .ok_or(Error::Invalid("dictionary counts exceed length"))?;
-        check(
-            extra % 4 == 0 && (extra == 0 || nr != 0),
-            "invalid path bytes",
-        )?;
-        let mut hops = (extra / 4) as usize;
-        if counts.iter().sum::<usize>() > MAX_TABLES || hops > MAX_HOPS {
-            return Err(Error::Resource("dictionary tables or route hops"));
+        // Only route hops and an optional placement may occupy this space.
+        // Reserve all fixed entries before reading any variable-length array.
+        let mut remaining = (extra / 4) as usize;
+        let mut hops = 0;
+        if counts.iter().sum::<usize>() > MAX_TABLES {
+            return Err(Error::Resource("dictionary tables"));
         }
         let hardware = self.table(nh, Hardware::read)?;
         let lps = self.table(nl, Lp::read)?;
@@ -294,10 +297,14 @@ impl Input<'_> {
             let nf = r.u32()? as usize;
             let nr = r.u32()? as usize;
             check(
-                nf <= hops && nr <= hops - nf,
+                nf <= remaining && nr <= remaining - nf,
                 "route exceeds remaining hops",
             )?;
-            hops -= nf + nr;
+            remaining -= nf + nr;
+            hops += nf + nr;
+            if hops > MAX_HOPS {
+                return Err(Error::Resource("route hops"));
+            }
             Ok(Route {
                 flow,
                 source,
@@ -308,7 +315,6 @@ impl Input<'_> {
                 reverse: r.table(nr, Self::u32)?,
             })
         })?;
-        check(hops == 0, "extra route hops")?;
         let stages = self.table(ns, Stage::read)?;
         Ok(Dict {
             image_bytes,
@@ -328,6 +334,7 @@ impl Input<'_> {
             groups,
             routes,
             stages,
+            placement: Placement::read(self, nh)?,
         })
     }
 
@@ -431,6 +438,9 @@ impl Dict {
         }
         for s in &self.stages {
             s.write(out);
+        }
+        if let Some(placement) = &self.placement {
+            placement.write(out);
         }
     }
 }

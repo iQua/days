@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use days::topos::build::{TopologyProfile, build_graph_with_profile_from_str};
 use days_executor::{DropMarkPolicy, LinkId, NodeKind, SimulationImage, StageOperation, StageRole};
 
-use super::wire::{Dict, Hardware, Link, Lp, Route, Stage};
+use super::wire::{Dict, Hardware, Link, Lp, Placement, PlacementNode, Route, Stage};
 
 fn index(value: impl TryInto<u32>) -> Result<u32, String> {
     value
@@ -240,6 +240,107 @@ fn groups(dict: &Dict, focus_flow: Option<u64>) -> Result<Vec<Vec<u32>>, String>
     Ok(groups)
 }
 
+// Read only the display fields from the same TOML that supplied the image.
+// The executor has no placement state. Custom sites name both the router and
+// its attached host, while generated topologies have separate ID namespaces.
+pub(super) fn placement(config: &str, hardware: &[Hardware]) -> Result<Option<Placement>, String> {
+    #[derive(serde::Deserialize)]
+    struct Display {
+        edges: Option<serde::de::IgnoredAny>,
+        #[serde(default)]
+        nodes: Vec<Node>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Node {
+        id: u64,
+        kind: Option<String>,
+        name: Option<String>,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        x: Option<f64>,
+        y: Option<f64>,
+        z: Option<f64>,
+    }
+    let source: Display =
+        toml::from_str(config).map_err(|e| format!("invalid display metadata: {e}"))?;
+    if source.nodes.is_empty() {
+        return Ok(None);
+    }
+    let custom = source.edges.is_some();
+    let mut entries = BTreeMap::new();
+    let mut system = 0;
+    for n in source.nodes {
+        let kind = match (custom, n.kind.as_deref()) {
+            (true, None) | (false, Some("switch")) => 1,
+            (false, Some("host")) => 0,
+            _ => return Err("expected a custom site id or a (kind, id) hardware key".into()),
+        };
+        let key = (kind, n.id);
+        if hardware
+            .binary_search_by_key(&key, |h| (h.kind, h.id))
+            .is_err()
+        {
+            return Err(format!("unknown placement key {key:?}"));
+        }
+        if n.name.as_deref() == Some("") {
+            return Err("empty placement name".into());
+        }
+        let point = PlacementNode {
+            name: n.name.unwrap_or_default(),
+            lat: n.lat,
+            lon: n.lon,
+            x: n.x,
+            y: n.y,
+            z: n.z,
+        };
+        let point_system = point.system().map_err(|e| e.to_string())?;
+        if point_system != 0 {
+            if system != 0 && point_system != system {
+                return Err("cannot mix geo and xyz coordinates".into());
+            }
+            system = point_system;
+        } else if point.name.is_empty() {
+            return Err("expected a name or coordinates".into());
+        }
+        if entries.insert(key, point).is_some() {
+            return Err(format!("duplicate placement key {key:?}"));
+        }
+    }
+    let mut nodes = Vec::with_capacity(hardware.len());
+    let mut located = 0;
+    for hw in hardware {
+        let key = (if custom { 1 } else { hw.kind }, hw.id);
+        let mut point = entries.get(&key).cloned().unwrap_or_default();
+        if point.name.is_empty() {
+            let kind = if hw.kind == 0 { "host" } else { "switch" };
+            point.name = format!("{kind}-{}", hw.id);
+        }
+        located += usize::from(point.lat.is_some() || point.x.is_some());
+        nodes.push(point);
+    }
+    if located > 0 && located != nodes.len() {
+        eprintln!(
+            "days-viz: coordinates supplied for {located}/{} hardware entries, omitting positions",
+            nodes.len()
+        );
+        system = 0;
+        for node in &mut nodes {
+            *node = PlacementNode {
+                name: std::mem::take(&mut node.name),
+                ..Default::default()
+            };
+        }
+    }
+    let block = Placement {
+        version: 1,
+        system,
+        nodes,
+    };
+    block.checked_size(hardware).map_err(|e| e.to_string())?;
+    Ok(Some(block))
+}
+
 pub fn dictionary(
     config: &str,
     image: &SimulationImage,
@@ -256,6 +357,7 @@ pub fn dictionary(
     let (hardware, lps) = topology(config, image)?;
     let links = packet_links(image, &lps)?;
     let routes = routes(image, &links)?;
+    let placement = placement(config, &hardware)?;
     let mut dict = Dict {
         image_bytes,
         image_fnv,
@@ -273,6 +375,7 @@ pub fn dictionary(
         links,
         routes,
         stages: stages(image),
+        placement,
         groups: Vec::new(),
     };
     dict.groups = groups(&dict, focus_flow)?;

@@ -89,8 +89,8 @@ fn encode(rs: &[Record]) -> Vec<u8> {
 }
 
 #[test]
-fn five_golden_streams() {
-    for name in ["single", "pulse", "retry", "recovery", "sentinel"] {
+fn six_golden_streams() {
+    for name in ["single", "pulse", "retry", "recovery", "sentinel", "geo"] {
         let bytes = fixture(&format!("{name}.bin"));
         let rs = json(name);
         assert_eq!(encode(&rs), bytes);
@@ -477,4 +477,82 @@ fn incomplete_eof_and_invalidated_replay_are_terminal() {
     let bytes = sequence(trace);
     read(&bytes).unwrap();
     assert!(crate::replay(&bytes, None).is_err());
+}
+
+#[path = "placement.rs"]
+mod placement;
+
+#[test]
+fn scenario_placement_joins_original_keys_and_omits_partial_coordinates() {
+    let Body::Dict(geo) = &json("geo")[0].body else {
+        panic!()
+    };
+    let custom = |nodes: &str| {
+        super::dictionary::placement(
+            &format!("edges = [[0,1],[1,2],[2,3]]\nhosts=[0,1]\nnodes = [{nodes}]"),
+            &geo.hardware,
+        )
+    };
+    let full = custom(
+        r#"
+        {id=3,name="Luna",lat=-20.25,lon=-170.5},
+        {id=0,name="Kōwhai",lat=-17.75,lon=178.5},
+        {id=2,name="Motu",lat=-11.75,lon=174.25},
+        {id=1,name="Vela",lat=-14.25,lon=-170.75}
+        "#,
+    )
+    .unwrap();
+    assert_eq!(full, geo.placement);
+    assert!(custom("").unwrap().is_none());
+    let partial = custom(r#"{id=1,name="B",lat=2,lon=3}"#).unwrap().unwrap();
+    assert_eq!(partial.system, 0);
+    assert!(
+        partial
+            .nodes
+            .iter()
+            .all(|n| n.lat.is_none() && n.lon.is_none())
+    );
+    let names = partial
+        .nodes
+        .iter()
+        .map(|n| n.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["host-0", "B", "switch-0", "B", "switch-2", "switch-3"]
+    );
+    let xyz = custom("{id=2,x=2,y=0,z=0},{id=1,x=1,y=0,z=0},{id=3,x=3,y=0,z=0},{id=0,x=0,y=0,z=0}")
+        .unwrap()
+        .unwrap();
+    assert_eq!(xyz.system, 2);
+    for (node, hw) in xyz.nodes.iter().zip(&geo.hardware) {
+        assert_eq!(node.x, Some(hw.id as f64));
+        assert_eq!((node.y, node.z), (Some(0.0), Some(0.0)));
+    }
+    for bad in [
+        "{id=4,name='missing'}",
+        "{id=1,name='a'},{id=1,name='b'}",
+        "{id=0}",
+        "{id=0,lat=10}",
+        "{id=0,x=0,y=1}",
+        "{id=0,x=0,y=1,z=inf}",
+        "{id=0,lat=10,lon=nan}",
+        "{id=1,lat=100,lon=0}",
+        "{id=1,lat=10,lon=5,x=1,y=2,z=3}",
+        "{id=0,lat=10,lon=5},{id=1,x=1,y=2,z=3}",
+        "{id=0,name='switch-3'}",
+        "{id=0,name='host-1'}",
+        "{id=0,name=''}",
+        "{id=1,kind='switch',name='bad'}",
+    ] {
+        assert!(custom(bad).is_err(), "{bad}");
+    }
+    let named = super::dictionary::placement(
+        "nodes = [{id=0,kind='host',name='A'},{id=0,kind='switch',name='B'}]",
+        &geo.hardware,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(named.nodes[0].name, "A");
+    assert_eq!(named.nodes[2].name, "B");
 }
