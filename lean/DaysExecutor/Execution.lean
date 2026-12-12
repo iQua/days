@@ -1294,20 +1294,46 @@ theorem residentIdentity_same_length (image : SimulationImage State)
       (residentIdentity image ready wire segments right).sizeBytes := by
   simp [residentIdentity, hl, hr, hf, hs]
 
-/-- A logical wakeup hold is not a wire copy (L7 scalar.rs:1598–1637,7406–7444).
-At gather the live descriptor takes priority over the unmarked wakeup,
-which in turn wins over the clipped sender seed (scalar.rs:7602–7633). -/
+/-- Only queue, service, arrival and pacing placements retain a stored
+packet. A completion has its own in-service slot (validate.rs:7556–7569).
+An ordinary wakeup can outlive delivery without retaining the payload
+(`a4ca3b34:executor/src/scalar.rs:7432–7444,7602–7633`,
+`cpu.rs:3817–3829,3941–3951,4328–4341,4474–4484`). Pins contribute separately.
+TCP readback prefers a live copy, then a clear wakeup, then a sender seed. -/
 def gatherResidents (image : SimulationImage State) (pending : List Event)
     (stored : List PacketIdentity) (held marked : List PayloadId)
     (segments : List TcpSegment) : List PacketDescriptor :=
   let pins := image.nodes.flatMap fun node => image.pinnedPayloads node.id
   let wire := held ++ (pending.filter fun e =>
     e.kind == .packetArrival || e.kind == .remoteArrival).map Event.payload
-  let live := stored.filter fun p => (image.tcpAttempt p.id).isNone || wire.contains p.id
+  let paced := (pending.filter fun e => e.kind == .pacingTimer).map Event.payload
+  let live := stored.filter fun p =>
+    wire.contains p.id || ((image.tcpAttempt p.id).isNone && paced.contains p.id)
   let ready := tcpReadyTokens image pending
   residentDescriptors (live ++ pins.map image.packetIdentity)
     (markedPayloads pending (marked ++ pins.filter image.initialCE))
     (ready.map (residentIdentity image ready wire segments) ++ segments.map TcpSegment.packet)
+
+/-- When all events naming an absent wire copy are wakeups or timeouts, the
+logical owner count is irrelevant. Only a pin, a TCP wakeup with its sender
+or an unacknowledged sender segment can export the ID. -/
+theorem gatherResidents_wakeup_only_iff {image : SimulationImage State}
+    (horacle : DescriptorOracleWellFormed image) {pending : List Event}
+    (stored : List PacketIdentity) {held : List PayloadId} (marked : List PayloadId)
+    (segments : List TcpSegment) {id : PayloadId}
+    (hheld : id ∉ held)
+    (honly : ∀ e ∈ pending, e.payload = id →
+      e.kind = .txReady ∨ e.kind = .retransmissionTimeout) :
+    id ∈ (gatherResidents image pending stored held marked segments).map PacketDescriptor.id ↔
+      (∃ node ∈ image.nodes, id ∈ image.pinnedPayloads node.id) ∨
+      id ∈ (tcpReadyTokens image pending).map PacketIdentity.id ∨
+      ∃ segment ∈ segments, segment.packet.id = id := by
+  unfold gatherResidents residentDescriptors
+  rw [canonicalizeDescriptors_payload_iff]
+  simp [Function.comp_def, fun p => (horacle p).1, List.mem_map]
+  rintro p _ ((h | ⟨e, ⟨hm, hk⟩, hp⟩) | ⟨_, e, ⟨hm, hk⟩, hp⟩) rfl
+  · contradiction
+  all_goals rcases honly e hm hp with h | h <;> simp [h] at hk
 
 /-- The six non-arena fields of the modeled result. Counts remain visible
 through per-LP store equality, and roles supply the normalized sender seeds. -/
@@ -1325,20 +1351,20 @@ def projectRunResult
     arrivals := machine.arrivals.map RecordedArrival.arrival
     pendingEvents := machine.pending }
 
-/-- Aggregate compatibility view derived from one owned descriptor entry. -/
+/-- Per-LP identity and reference count. CE is carried by state and events. -/
 structure CountedPacketStoreEntry where
   descriptor : PacketIdentity
   references : Nat
   deriving DecidableEq, Repr
 
-/-- Forget owner provenance while retaining the former counted-store meaning. -/
+/-- Forget owner provenance and preserve the multiplicity of each identity. -/
 def deriveCountedPacketStore
     (store : List PacketStoreEntry) : List CountedPacketStoreEntry :=
   store.map fun entry =>
     { descriptor := entry.descriptor
       references := entry.references }
 
-/-- Exact owner equivalence projects to equality of the former counted store. -/
+/-- Exact owner equivalence gives equal identities and counts. -/
 theorem deriveCountedPacketStore_eq_of_ownedStoresEquivalent
     {left right : List PacketStoreEntry}
     (hequivalent : OwnedStoresEquivalent left right) :
@@ -1364,9 +1390,9 @@ def PerLPOwnedStoresEquivalent
     OwnedStoresEquivalent (left.packetStore node) (right.packetStore node)
 
 /--
-Exact derived `(descriptor, positive reference count)` holdings at every declared LP. Owner tags
-remain internal proof state; this comparison has the same meaning as the pre-ownership counted
-store relation.
+Exact derived `(PacketIdentity, positive reference count)` holdings at every declared LP.
+These entries exclude owner tags and CE. The comparison of role state and the projected
+result accounts for the marks on local copies and events.
 -/
 def PerLPDescriptorStoresEqual
     (image : SimulationImage State)
@@ -1375,7 +1401,7 @@ def PerLPDescriptorStoresEqual
     deriveCountedPacketStore (left.packetStore node) =
       deriveCountedPacketStore (right.packetStore node)
 
-/-- Owner-preserving per-LP equality implies the unchanged counted-store comparison. -/
+/-- Owner-preserving per-LP equality implies equal counted identity stores. -/
 theorem perLPOwnedStoresEquivalent_implies_counted
     (image : SimulationImage State)
     (left right : MachineState State)

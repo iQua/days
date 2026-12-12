@@ -1,4 +1,4 @@
-import DaysExecutor.SafeHorizon
+import DaysExecutor.ScalarMaterialization
 
 namespace DaysExecutor
 
@@ -161,6 +161,61 @@ private def tcpImage (segments : List TcpSegment) : SimulationImage Ports :=
 private def token := { wakeup with payload := 50 }
 private def twin := { nextReady with payload := 51 }
 private def retired := { data with sizeBytes := 1 }
+
+private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports k e) := by
+  cases k <;> cases e <;> unfold roleSupports <;> infer_instance
+
+/-- At the 5 ns stop in the two-host projection of
+`a4ca3b34:executor/tests/safe_horizon_rounds.rs:234–275`, move the wakeup to
+6 ns. Delivery at 4 ns consumes the last physical copy of packet 0. The
+pending owner survives and the observation keeps its CE bit. -/
+theorem delivered_before_wakeup (ce : Bool) :
+    let source : NodeDescriptor := ⟨0, .host, 0⟩
+    let sink : NodeDescriptor := ⟨1, .host, 1⟩
+    let arrived : Event := ⟨⟨4, 0, 0, 1⟩, 1, .remoteArrival, 0, ce⟩
+    let wake : Event := ⟨⟨6, 2, 0, 2⟩, 0, .txReady, 0, false⟩
+    let p : PayloadId → PacketIdentity := fun id => ⟨id, 0, 1, .data⟩
+    let im := { image with
+      nodes := [source, sink], stopTimeNs := 5, initialEvents := [arrived, wake]
+      initialNextOriginSeq := fun n => if n = 0 then 3 else 0
+      packetIdentity := p, payloadBytes := fun _ => 1, initialCE := fun id => id == 0 && ce }
+    let start := { snapshot im.initialEvents with
+      localState := fun n => { empty with serviceQueue := if n = source then [2] else [] }
+      nextOriginSeq := im.initialNextOriginSeq, allocatedKeys := im.initialEvents.map Event.key
+      packetStore := fun n => installChildDescriptorsFor im n.id im.initialEvents
+        (if n = source then [⟨p 2, [.queueEntry 0 2]⟩] else []) }
+    let receipt : TransitionResult Ports .host :=
+      { nextState := empty, children := [], decisions := [], departures := []
+        packetReferenceIncrements := [], packetReferenceConsumptions := eventPacketReferences im arrived
+        summaryDelta := { RunSummary.zero with receivedPackets := 1, receivedBytes := 1 }
+        observedPackets := [(p 0).toDescriptor ce], arrivals := [⟨arrived.key, ⟨0, 4, .delivered⟩⟩] }
+    let cut := materializeScalarResult im sink arrived receipt start
+    let view := projectRunResult im cut
+    MachineWellFormed im start ∧ WireEffectsValid im sink arrived empty receipt ∧
+      MachineWellFormed im cut ∧
+      (projectRunResult im start).residentPackets =
+        [(p 0).toDescriptor ce, (p 2).toDescriptor false] ∧
+      (cut.packetStore source).map PacketStoreEntry.descriptor = [p 0, p 2] ∧
+      view.pendingEvents = [wake] ∧ view.observedPackets = [(p 0).toDescriptor ce] ∧
+      view.residentPackets = [(p 2).toDescriptor false] := by
+  cases ce <;> refine ⟨?_, by decide, ?_, by decide⟩
+  all_goals
+    unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
+      DescriptorListCoherent
+    decide
+
+/-- The same non-TCP ID can be retained independently of a wakeup by an
+import pin or by a real placement. A pacer's payload also stays resident. -/
+theorem independent_packet_holds :
+    let pinned := { image with
+      pinnedPayloads := fun n => if n = 9 then [50] else []
+      initialCE := fun p => p == 50 }
+    let tick : Event := ⟨⟨79000, 1, 4, 21⟩, 4, .pacingTimer, 50, false⟩
+    (projectRunResult image (snapshot [token])).residentPackets = [] ∧
+      (projectRunResult pinned (snapshot [token])).residentPackets = [data.markEcn] ∧
+      (projectRunResult image (snapshot [token, forwarded])).residentPackets = [data.markEcn] ∧
+      (projectRunResult image (snapshot [tick])).residentPackets = [data] := by
+  decide
 
 /-- The delayed wakeup wins over a clipped seed matching its suffix.
 After the last wire copy and the ledger have gone it is a one-byte
