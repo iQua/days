@@ -34,7 +34,7 @@ theorem machine_owner_shape_nodup
   · unfold pendingOwnedReferencesFor
     exact List.pairwise_map.mpr
       ((pending_ownedEventReference_pairwise image pending hcanonical).filter
-        (fun event => event.target = node.id))
+        (fun event => decide (event.target = node.id ∧ event.kind ≠ .retransmissionTimeout)))
   · intro pendingReference hpending stateReference hstateReference hrefEq
     unfold pendingOwnedReferencesFor at hpending
     rcases List.mem_map.mp hpending with ⟨event, _, rfl⟩
@@ -99,7 +99,7 @@ theorem scalar_source_store_coherent
   let childReferences :=
     pendingOwnedReferencesFor image node.id result.children
   let structuralConsumptions :=
-    ownedEventReference image event ::
+    eventPacketReferences image event ++
       stateReferenceConsumptions image node
         (before.localState node) result.nextState
   let structuralIncrements :=
@@ -144,45 +144,18 @@ theorem scalar_source_store_coherent
       additions.Perm (structuralIncrements ++ childReferences) := by
     unfold additions structuralIncrements
     exact hincrements.append_right childReferences
-  have hprocessedPending :
-      ownedEventReference image event ∈ oldPending := by
-    unfold oldPending pendingOwnedReferencesFor
-    apply List.mem_map.mpr
-    exact ⟨event,
-      List.mem_filter.mpr
-        ⟨hevent, by simpa only [decide_eq_true_eq] using htarget⟩,
-      rfl⟩
-  have holdNodup :
-      (oldPending ++ oldState).Nodup := by
-    rw [← hbeforeReferences]
-    exact machineOwnedReferencesFor_nodup image before hbefore
-      node hnode horacle
-  have hprocessedNew :
-      ownedEventReference image event ∉ newState := by
-    unfold newState ownedRoleStateReferences
-    intro hmem
-    rcases List.mem_append.mp hmem with hqueue | hservice
-    · rcases List.mem_map.mp hqueue with ⟨payload, _, heq⟩
-      have howner := congrArg OwnedPacketReference.owner heq
-      simp [ownedEventReference, ownedQueueReference] at howner
-    · rcases List.mem_map.mp hservice with ⟨payload, _, heq⟩
-      have howner := congrArg OwnedPacketReference.owner heq
-      simp [ownedEventReference, ownedInServiceReference] at howner
+  let retained := pendingOwnedReferencesFor image node.id (before.pending.erase event)
   have hstructuralNormal :=
-    processing_owner_bag_reconcile oldPending oldState newState
-      childReferences (ownedEventReference image event)
-      holdNodup hprocessedPending hprocessedNew
+    processing_owner_split_reconcile oldPending retained (eventPacketReferences image event)
+      oldState newState childReferences
+      (pendingOwnedReferencesFor_split image node.id before.pending event hevent htarget)
   have hafterPending :
-      (pendingOwnedReferencesFor image node.id
-        (insertEvents result.children (before.pending.erase event))).Perm
-        (childReferences ++
-          oldPending.erase (ownedEventReference image event)) := by
-    simpa [childReferences, oldPending, htarget] using
-      (pendingOwnedReferencesFor_insertEvents_erase image node.id
-        before.pending result.children event hbefore.1 hevent)
+      (pendingOwnedReferencesFor image node.id (insertEvents result.children (before.pending.erase event))).Perm
+        (childReferences ++ retained) := by
+      exact pendingOwnedReferencesFor_insertEvents _ _ _ _
   have hshapeNodup :
       (childReferences ++
-        oldPending.erase (ownedEventReference image event) ++
+        retained ++
           newState).Nodup := by
     have hmachineShape :=
       machine_owner_shape_nodup image node
@@ -194,7 +167,7 @@ theorem scalar_source_store_coherent
       (additions ++
         storeOwnedReferences releasedStore).Perm
         (childReferences ++
-          oldPending.erase (ownedEventReference image event) ++
+          retained ++
             newState) := by
     have hnormal :
         (additions ++
@@ -258,15 +231,11 @@ theorem ownedRoleStateReferences_nodup_of_round
   unfold machineOwnedReferencesFor at hfull
   exact
     ((List.sublist_append_right
-      ((state.machine.pending.filter
-        fun event => event.target = node.id).map
-          (ownedEventReference image))
+      (pendingOwnedReferencesFor image node.id state.machine.pending)
       (ownedRoleStateReferences image node
         (state.machine.localState node))).trans
       (List.sublist_append_left
-        (((state.machine.pending.filter
-          fun event => event.target = node.id).map
-            (ownedEventReference image)) ++
+        (pendingOwnedReferencesFor image node.id state.machine.pending ++
           ownedRoleStateReferences image node
             (state.machine.localState node))
         ((state.outboxes node.id).map ownedEnvelopeReference))).nodup hfull
@@ -387,7 +356,7 @@ theorem availableEventStepCore_preserves_owned_stores
     let childReferences :=
       pendingOwnedReferencesFor image node.id result.children
     let structuralConsumptions :=
-      ownedEventReference image event ::
+      eventPacketReferences image event ++
         stateReferenceConsumptions image node
           (before.localState node) result.nextState
     let structuralIncrements :=
@@ -468,46 +437,20 @@ theorem availableEventStepCore_preserves_owned_stores
             listBagDifference (oldPending ++ oldState)
               structuralConsumptions) :=
       hadditionsPerm.append hremovedPerm
-    have hprocessedPending :
-        ownedEventReference image event ∈ oldPending := by
-      unfold oldPending pendingOwnedReferencesFor
-      apply List.mem_map.mpr
-      exact ⟨event,
-        List.mem_filter.mpr
-          ⟨hevent, by simpa only [decide_eq_true_eq] using htarget⟩,
-        rfl⟩
-    have holdNodup :
-        (oldPending ++ oldState).Nodup := by
-      rw [← hbeforeReferences]
-      exact machineOwnedReferencesFor_nodup image before hbefore
-        node hnode horacle
-    have hprocessedNew :
-        ownedEventReference image event ∉ newState := by
-      unfold newState ownedRoleStateReferences
-      intro hmem
-      rcases List.mem_append.mp hmem with hqueue | hservice
-      · rcases List.mem_map.mp hqueue with ⟨payload, _, heq⟩
-        have howner := congrArg OwnedPacketReference.owner heq
-        simp [ownedEventReference, ownedQueueReference] at howner
-      · rcases List.mem_map.mp hservice with ⟨payload, _, heq⟩
-        have howner := congrArg OwnedPacketReference.owner heq
-        simp [ownedEventReference, ownedInServiceReference] at howner
+    let retained := pendingOwnedReferencesFor image node.id (before.pending.erase event)
     have hstructuralNormal :=
-      processing_owner_bag_reconcile oldPending oldState newState
-        childReferences (ownedEventReference image event)
-        holdNodup hprocessedPending hprocessedNew
+      processing_owner_split_reconcile oldPending retained (eventPacketReferences image event)
+        oldState newState childReferences
+        (pendingOwnedReferencesFor_split image node.id before.pending event hevent htarget)
     have hafterPending :
         (pendingOwnedReferencesFor image node.id after.pending).Perm
-          (childReferences ++
-            oldPending.erase (ownedEventReference image event)) := by
-      rw [hpending]
-      simpa [childReferences, oldPending, htarget] using
-        (pendingOwnedReferencesFor_insertEvents_erase image node.id
-          before.pending result.children event hbefore.1 hevent)
+          (childReferences ++ retained) := by
+        rw [hpending]
+        exact pendingOwnedReferencesFor_insertEvents _ _ _ _
     have hafterStructural :
         (machineOwnedReferencesFor image after node).Perm
           (childReferences ++
-            oldPending.erase (ownedEventReference image event) ++
+            retained ++
               newState) := by
       unfold machineOwnedReferencesFor
       change

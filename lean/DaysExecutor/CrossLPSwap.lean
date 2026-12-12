@@ -99,7 +99,7 @@ theorem cross_lp_co_pending_steps_replay
     exact List.mem_append_left _ hmem
   have hrightConsumptionsBefore :
       rightResult.packetReferenceConsumptions.Perm
-        (ownedEventReference image right ::
+        (eventPacketReferences image right ++
           stateReferenceConsumptions image rightNode
             (before.localState rightNode) rightResult.nextState) := by
     simpa [← hrightStateBefore] using hrightConsumptions.1
@@ -164,7 +164,7 @@ theorem cross_lp_co_pending_steps_replay
           ⟨leftChild, hleftChild, hkeyEq.symm⟩)
   have hleftConsumptionsAfterRight :
       leftResult.packetReferenceConsumptions.Perm
-        (ownedEventReference image left ::
+        (eventPacketReferences image left ++
           stateReferenceConsumptions image leftNode
             (afterRight.localState leftNode) leftResult.nextState) := by
     have hnodeNe : leftNode ≠ rightNode := by

@@ -90,7 +90,7 @@ theorem materializeScalarResult_available
         child.key ∉ before.allocatedKeys)
     (hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference image event ::
+        (eventPacketReferences image event ++
           stateReferenceConsumptions image node
             (before.localState node) result.nextState))
     (hincrements :

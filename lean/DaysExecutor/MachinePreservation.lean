@@ -453,71 +453,48 @@ theorem pending_ownedEventReference_pairwise
       simpa [ownedEventReference] using howner
     exact (EventKey.lt_irrefl left.key) (by simpa [hkey] using hlt)
 
-/-- Pending owners assigned to one LP. -/
-def pendingOwnedReferencesFor
-    (image : SimulationImage State)
-    (target : NodeId)
-    (pending : List Event) : List OwnedPacketReference :=
-  (pending.filter fun event => event.target = target).map
-    (ownedEventReference image)
+/-- Installing children adds precisely their packet-bearing owners at this LP. -/
+theorem pendingOwnedReferencesFor_insertEvents (image : SimulationImage State)
+    (target : NodeId) (pending children : List Event) :
+    (pendingOwnedReferencesFor image target (insertEvents children pending)).Perm
+      (pendingOwnedReferencesFor image target children ++
+        pendingOwnedReferencesFor image target pending) := by
+  have h := ((insertEvents_perm_append children pending).filter fun candidate =>
+    decide (candidate.target = target ∧ candidate.kind ≠ .retransmissionTimeout)).map
+      (ownedEventReference image)
+  simpa only [pendingOwnedReferencesFor, List.filter_append, List.map_append] using h
 
-/--
-Immediate scalar child insertion adds the target's child owners and removes the processed owner
-exactly at its processing LP.
--/
-theorem pendingOwnedReferencesFor_insertEvents_erase
-    (image : SimulationImage State)
-    (target : NodeId)
-    (before children : List Event)
-    (event : Event)
-    (hcanonical : CanonicalPending before)
-    (hevent : event ∈ before) :
-    (pendingOwnedReferencesFor image target
-      (insertEvents children (before.erase event))).Perm
-      ((pendingOwnedReferencesFor image target children) ++
-        if event.target = target then
-          (pendingOwnedReferencesFor image target before).erase
-            (ownedEventReference image event)
-        else
-          pendingOwnedReferencesFor image target before) := by
-  have hinsert :=
-    (insertEvents_perm_append children (before.erase event)).filter
-      (fun candidate => candidate.target = target)
-  have hmapped := hinsert.map (ownedEventReference image)
+/-- Processing a timer or another LP's event leaves all of this LP's packet owners intact. -/
+theorem pendingOwnedReferencesFor_erase_irrelevant (image : SimulationImage State)
+    (target : NodeId) (pending : List Event) (event : Event)
+    (h : event.target ≠ target ∨ event.kind = .retransmissionTimeout) :
+    pendingOwnedReferencesFor image target (pending.erase event) =
+      pendingOwnedReferencesFor image target pending := by
   unfold pendingOwnedReferencesFor
-  rw [List.filter_append, List.map_append] at hmapped
-  by_cases htarget : event.target = target
-  · simp only [htarget, ↓reduceIte]
-    have hfilteredPairwise :
-        (before.filter fun candidate => candidate.target = target).Pairwise
-          fun left right =>
-            ownedEventReference image left ≠
-              ownedEventReference image right :=
-      (pending_ownedEventReference_pairwise image before hcanonical).filter _
-    have hfilteredMem :
-        event ∈ before.filter fun candidate => candidate.target = target :=
-      List.mem_filter.mpr
-        ⟨hevent, by simpa only [decide_eq_true_eq] using htarget⟩
-    have hmapErase :=
-      map_erase_of_pairwise_ne (ownedEventReference image) event
-        (before.filter fun candidate => candidate.target = target)
-        hfilteredPairwise hfilteredMem
-    rw [← List.erase_filter, hmapErase] at hmapped
-    exact hmapped
-  · simp only [htarget, ↓reduceIte]
-    have hnotFiltered :
-        event ∉ before.filter fun candidate => candidate.target = target := by
-      intro hmem
-      exact htarget
-        (of_decide_eq_true (List.mem_filter.mp hmem).2)
-    have hfilterErase :
-        (before.erase event).filter
-            (fun candidate => candidate.target = target) =
-          before.filter fun candidate => candidate.target = target := by
-      rw [← List.erase_filter,
-        List.erase_eq_self_iff.mpr hnotFiltered]
-    rw [hfilterErase] at hmapped
-    exact hmapped
+  rw [← List.erase_filter, List.erase_eq_self_iff.mpr]
+  simp only [List.mem_filter, decide_eq_true_eq]
+  grind
+
+/-- Immediate insertion plus dispatch changes a pending hold only for a packet-bearing
+event processed at its own LP. -/
+theorem pendingOwnedReferencesFor_insertEvents_erase
+    (image : SimulationImage State) (target : NodeId)
+    (before children : List Event) (event : Event)
+    (hcanonical : CanonicalPending before) (hevent : event ∈ before) :
+    (pendingOwnedReferencesFor image target (insertEvents children (before.erase event))).Perm
+      (pendingOwnedReferencesFor image target children ++
+        if event.target = target ∧ event.kind ≠ .retransmissionTimeout then
+          (pendingOwnedReferencesFor image target before).erase (ownedEventReference image event)
+        else pendingOwnedReferencesFor image target before) := by
+  apply (pendingOwnedReferencesFor_insertEvents _ _ _ _).trans
+  split
+  next h =>
+    unfold pendingOwnedReferencesFor
+    rw [← List.erase_filter, map_erase_of_pairwise_ne _ _ _
+      ((pending_ownedEventReference_pairwise image before hcanonical).filter _)
+      (List.mem_filter.mpr ⟨hevent, decide_eq_true h⟩)]
+  next h =>
+    rw [pendingOwnedReferencesFor_erase_irrelevant image target before event (by grind)]
 
 /-- Acquiring an owner never decreases any exact-owner multiplicity in a sorted store. -/
 theorem ownedReferenceCount_le_acquire
@@ -793,54 +770,31 @@ theorem acquireOwnedReferences_exact_of_final_coherent
   exact (acquireOwnedReferences_preserves image references store
     hcoherent hfresh.1 horacle hfresh.2).2
 
-/-- Structural pending/state owner reconciliation for the processing LP. -/
+/-- Reconcile any exact split of the old pending bag, including a timer step
+which consumes no packet owner. Role and pending references are tracked separately. -/
+theorem processing_owner_split_reconcile
+    (pending retained consumed oldState newState children : List OwnedPacketReference)
+    (hsplit : pending.Perm (consumed ++ retained)) :
+    (children ++ retained ++ newState).Perm
+      ((listBagDifference newState oldState ++ children) ++
+        listBagDifference (pending ++ oldState)
+          (consumed ++ listBagDifference oldState newState)) := by
+  rw [List.perm_iff_count]
+  intro reference
+  simp only [List.count_append, count_listBagDifference, hsplit.count_eq]
+  omega
+
+/-- The one-packet specialization also holds without disjointness assumptions. -/
 theorem processing_owner_bag_reconcile
     (pending oldState newState children : List OwnedPacketReference)
     (processed : OwnedPacketReference)
-    (hnodup : (pending ++ oldState).Nodup)
-    (hprocessed : processed ∈ pending)
-    (hprocessedNew : processed ∉ newState) :
+    (hprocessed : processed ∈ pending) :
     (children ++ pending.erase processed ++ newState).Perm
       ((listBagDifference newState oldState ++ children) ++
         listBagDifference (pending ++ oldState)
-          (processed :: listBagDifference oldState newState)) := by
-  rw [List.perm_iff_count]
-  intro reference
-  have hpendingNodup := (List.nodup_append.mp hnodup).1
-  have holdNodup := (List.nodup_append.mp hnodup).2.1
-  have hdisjoint := (List.nodup_append.mp hnodup).2.2
-  have hside :
-      pending.count reference = 0 ∨ oldState.count reference = 0 := by
-    by_cases hpending : reference ∈ pending
-    · right
-      apply List.count_eq_zero.mpr
-      intro hold
-      exact hdisjoint reference hpending reference hold rfl
-    · exact Or.inl (List.count_eq_zero.mpr hpending)
-  have hprocessedPending :
-      pending.count processed = 1 := by
-    rw [hpendingNodup.count, if_pos hprocessed]
-  have hprocessedOld :
-      oldState.count processed = 0 := by
-    apply List.count_eq_zero.mpr
-    intro hold
-    exact hdisjoint processed hprocessed processed hold rfl
-  simp only [List.count_append, count_listBagDifference,
-    List.count_cons]
-  by_cases heq : reference = processed
-  · subst reference
-    have hnewZero :
-        newState.count processed = 0 :=
-      List.count_eq_zero.mpr hprocessedNew
-    simp [hprocessedPending, hprocessedOld, hnewZero]
-  · have herase :
-        (pending.erase processed).count reference =
-          pending.count reference :=
-      List.count_erase_of_ne heq
-    rw [herase]
-    have hprocessedNe : processed ≠ reference := Ne.symm heq
-    simp [hprocessedNe]
-    rcases hside with hzero | hzero <;> omega
+          (processed :: listBagDifference oldState newState)) :=
+  processing_owner_split_reconcile pending _ [processed] oldState newState children
+    (List.perm_cons_erase hprocessed)
 
 /-- Scalar target-child installation is exactly acquisition of the target-filtered owner list. -/
 theorem installChildDescriptorsFor_eq_acquire_fold
@@ -852,16 +806,7 @@ theorem installChildDescriptorsFor_eq_acquire_fold
       (pendingOwnedReferencesFor image target children).foldl
         (fun current reference => acquireOwnedReference reference current)
         store := by
-  induction children generalizing store with
-  | nil =>
-      rfl
-  | cons child tail ih =>
-      simp only [installChildDescriptorsFor, List.foldl_cons,
-        pendingOwnedReferencesFor, List.filter_cons]
-      by_cases htarget : child.target = target
-      · simpa [htarget, installChildDescriptorsFor] using
-          ih (acquireOwnedReference (ownedEventReference image child) store)
-      · simpa [htarget, installChildDescriptorsFor] using ih store
+  rfl
 
 /-- A projection with duplicate-free keys has duplicate-free values when values retain the key. -/
 theorem map_nodup_of_key_nodup
@@ -906,7 +851,8 @@ theorem pendingChildReferences_fresh_for_target
       ∀ reference ∈ references,
         ownedReferenceCount reference (machine.packetStore target) = 0 := by
   let selected :=
-    children.filter fun child => child.target = target.id
+    children.filter fun child =>
+      child.target = target.id ∧ child.kind ≠ .retransmissionTimeout
   have hselectedKeys : (selected.map Event.key).Nodup := by
     exact (List.filter_sublist.map Event.key).nodup hkeys
   have hreferencesNodup :

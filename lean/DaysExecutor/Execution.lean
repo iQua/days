@@ -626,7 +626,7 @@ def ReferenceConsumptionsValid
     (result : TransitionResult State node.kind)
     (store : List PacketStoreEntry) : Prop :=
   result.packetReferenceConsumptions.Perm
-      (ownedEventReference image event ::
+      (eventPacketReferences image event ++
         stateReferenceConsumptions image node state result.nextState) ∧
     PacketReferencesHeld result.packetReferenceConsumptions store
 
@@ -709,25 +709,30 @@ def ownedChildReferenceAtSource
     ownedEnvelopeEventReference image source child
 
 /--
-Every emitted child has its exact local-event or remote-envelope owner at the source LP.
+Only packet-bearing children acquire a local-event or remote-envelope reference.
+The CPU keeps timeouts in its own future list (executor/src/cpu.rs:1158–1165).
 -/
+def childPacketReferences (image : SimulationImage State) (source : NodeId)
+    (children : List Event) : List OwnedPacketReference :=
+  (children.filter fun child => child.kind ≠ .retransmissionTimeout).map
+    (ownedChildReferenceAtSource image source)
+
+/-- Every packet-bearing child has its exact hold at the source LP. -/
 def ChildDescriptorsAvailable
     (image : SimulationImage State)
     (source : NodeId)
     (store : List PacketStoreEntry)
     (children : List Event) : Prop :=
-  PacketReferencesHeld
-    (children.map (ownedChildReferenceAtSource image source))
-    store
+  PacketReferencesHeld (childPacketReferences image source children) store
 
 /--
-Every scalar child has its exact pending-event owner at the target LP.
+Every packet-bearing scalar child has its exact pending-event owner at the target LP.
 -/
 def ChildReferencesAvailableAtTargets
     (image : SimulationImage State)
     (machine : MachineState State)
     (children : List Event) : Prop :=
-  ∀ child ∈ children,
+  ∀ child ∈ children, child.kind ≠ .retransmissionTimeout →
     ∃ target ∈ image.nodes,
       target.id = child.target ∧
         ownedReferenceCount (ownedEventReference image child)
@@ -741,26 +746,29 @@ def installChildDescriptorsFor
     (target : NodeId)
     (children : List Event)
     (store : List PacketStoreEntry) : List PacketStoreEntry :=
-  children.foldl
-    (fun current child =>
-      if child.target = target then
-        acquireOwnedReference (ownedEventReference image child) current
-      else
-        current)
-    store
+  (pendingOwnedReferencesFor image target children).foldl
+    (fun current reference => acquireOwnedReference reference current) store
+
+/-- A timer never installs a packet. Sharing its payload with a ready token
+does not transfer or duplicate the latter's ownership. -/
+theorem timeout_packetless (image : SimulationImage State) (event : Event)
+    (ht : event.kind = .retransmissionTimeout) (store : List PacketStoreEntry) :
+    eventPacketReferences image event = [] ∧
+      installChildDescriptorsFor image event.target [event] store = store ∧
+      pendingOwnedReferencesFor image event.target [event, { event with kind := .txReady }] =
+        [ownedEventReference image { event with kind := .txReady }] := by
+  simp [eventPacketReferences, installChildDescriptorsFor, pendingOwnedReferencesFor, ht]
 
 /--
-Hold every emitted child at its source as either a local pending event or an envelope.
+Hold every packet-bearing child at its source as either a local pending event or an envelope.
 -/
 def holdEmittedChildReferences
     (image : SimulationImage State)
     (source : NodeId)
     (children : List Event)
     (store : List PacketStoreEntry) : List PacketStoreEntry :=
-  children.foldl
-    (fun current child =>
-      acquireOwnedReference (ownedChildReferenceAtSource image source child) current)
-    store
+  (childPacketReferences image source children).foldl
+    (fun current reference => acquireOwnedReference reference current) store
 
 /-- Insert a keyed departure in canonical event-key order. -/
 def insertDeparture (record : RecordedDeparture) : List RecordedDeparture → List RecordedDeparture
@@ -1017,8 +1025,7 @@ def machineOwnedReferencesFor
     (image : SimulationImage State)
     (machine : MachineState State)
     (node : NodeDescriptor) : List OwnedPacketReference :=
-  ((machine.pending.filter fun event => event.target = node.id).map
-      (ownedEventReference image)) ++
+  pendingOwnedReferencesFor image node.id machine.pending ++
     ownedRoleStateReferences image node (machine.localState node)
 
 /--

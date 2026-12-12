@@ -223,7 +223,7 @@ def orderedQueueTransitionResult
     packetReferenceIncrements :=
       stateReferenceIncrements orderedQueueImage node state nextState
     packetReferenceConsumptions :=
-      ownedEventReference orderedQueueImage event ::
+      eventPacketReferences orderedQueueImage event ++
         stateReferenceConsumptions orderedQueueImage node state nextState
     summaryDelta := RunSummary.zero
     observedPackets := []
@@ -303,7 +303,7 @@ private theorem orderedQueue_static :
       unfold OwnedReferencesMatchStore
       constructor
       · intro reference hreference
-        simp [initialOwnedReferencesFor, ownedRoleStateReferences,
+        simp [initialOwnedReferencesFor, pendingOwnedReferencesFor, ownedRoleStateReferences,
           orderedQueueImage, orderedQueueInitialState, orderedQueueArrival,
           orderedQueueReady, ownedEventReference, ownedQueueReference,
           orderedQueueEntry, orderedQueueDescriptor] at hreference
@@ -486,8 +486,9 @@ private theorem orderedQueueTransition_descriptors (before) :
   constructor
   · intro reference hreference
     unfold orderedQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact orderedRoleStateReference_oracle node state reference
         (listBagDifference_member _ _ hreference)
   · intro descriptor hdescriptor
@@ -996,7 +997,7 @@ private theorem orderedQueue_materialized_available
         orderedQueueServiceChildren]
   have hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference orderedQueueImage event ::
+        (eventPacketReferences orderedQueueImage event ++
           stateReferenceConsumptions orderedQueueImage orderedQueueNode
             (machine.localState orderedQueueNode) result.nextState) := by
     rfl

@@ -973,7 +973,7 @@ def tinyQueueTransitionResult
     packetReferenceIncrements :=
       stateReferenceIncrements queueCounterexampleImage node state nextState
     packetReferenceConsumptions :=
-      ownedEventReference queueCounterexampleImage event ::
+      eventPacketReferences queueCounterexampleImage event ++
         stateReferenceConsumptions queueCounterexampleImage node state nextState
     summaryDelta := RunSummary.zero
     observedPackets := []

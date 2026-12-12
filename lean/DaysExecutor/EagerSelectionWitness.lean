@@ -70,7 +70,7 @@ private theorem queueCounterexample_static :
       rcases hnode with rfl | rfl | rfl
       · simp [queueCounterexampleImage, stateAt?, listGet?] at hstate
         subst state
-        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor,
+        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor, pendingOwnedReferencesFor,
           ownedRoleStateReferences, queueCounterexampleImage,
           queueCounterexampleStartPending, queueCounterexampleArrival,
           queueCounterexampleReady]
@@ -79,7 +79,7 @@ private theorem queueCounterexample_static :
         unfold OwnedReferencesMatchStore
         constructor
         · intro reference hreference
-          simp [initialOwnedReferencesFor, ownedRoleStateReferences,
+          simp [initialOwnedReferencesFor, pendingOwnedReferencesFor, ownedRoleStateReferences,
             queueCounterexampleImage, queueCounterexampleStartPending,
             queueCounterexampleArrival, queueCounterexampleReady,
             ownedEventReference, ownedQueueReference,
@@ -95,7 +95,7 @@ private theorem queueCounterexample_static :
             decide
       · simp [queueCounterexampleImage, stateAt?, listGet?] at hstate
         subst state
-        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor,
+        simp [OwnedReferencesMatchStore, initialOwnedReferencesFor, pendingOwnedReferencesFor,
           ownedRoleStateReferences, queueCounterexampleImage,
           queueCounterexampleStartPending, queueCounterexampleArrival,
           queueCounterexampleReady]
@@ -356,8 +356,9 @@ private theorem tinyQueueTransition_descriptors (eager : Bool) :
   constructor
   · intro reference hreference
     unfold tinyQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact ownedRoleStateReference_oracle node state reference
         (listBagDifference_mem _ _ hreference)
   · intro descriptor hdescriptor
@@ -1223,9 +1224,7 @@ private theorem queueCounterexample_arrival_localRoundStep :
         queueCounterexampleArrival
         (queueCounterexampleMachine.localState
           queueCounterexampleNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundStart,
       queueCounterexampleRoundMiddle, hchildren] using hpending
   · simpa [queueCounterexampleRoundStart,
@@ -1519,9 +1518,7 @@ private theorem queueCounterexample_remote_localRoundStep :
         queueCounterexampleRemote
         ((queueCounterexampleFinish false).localState
           queueCounterexampleTerminalNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleRoundFinish,
       queueCounterexampleAfterRemote, hchildren] using hpending
   · simpa [queueCounterexampleRoundFinish,
@@ -1633,9 +1630,7 @@ private theorem queueCounterexample_completion_localRoundStep :
         queueCounterexampleCompletion
         (queueCounterexampleAfterRemoteMachine.localState
           queueCounterexampleNode)).children
-    rw [hchildren]
-    intro reference hreference
-    simp at hreference
+    simp [hchildren, ChildDescriptorsAvailable, childPacketReferences, PacketReferencesHeld]
   · simpa [queueCounterexampleAfterRemote,
       queueCounterexampleRoundFinal, hchildren] using hpending
   · simpa [queueCounterexampleAfterRemote,

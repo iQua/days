@@ -253,14 +253,7 @@ theorem installChildDescriptorsFor_congr
     OwnedStoresEquivalent
       (installChildDescriptorsFor image target children left)
       (installChildDescriptorsFor image target children right) := by
-  induction children generalizing left right with
-  | nil =>
-      exact hequivalent
-  | cons child tail ih =>
-      simp only [installChildDescriptorsFor, List.foldl_cons]
-      split
-      · exact ih (acquireOwnedReference_congr _ hequivalent)
-      · exact ih hequivalent
+  exact acquireOwnedReferences_congr _ hequivalent
 
 /-- Source-side child holding respects owner-store replay equality. -/
 theorem holdEmittedChildReferences_congr
@@ -272,12 +265,7 @@ theorem holdEmittedChildReferences_congr
     OwnedStoresEquivalent
       (holdEmittedChildReferences image source children left)
       (holdEmittedChildReferences image source children right) := by
-  induction children generalizing left right with
-  | nil =>
-      exact hequivalent
-  | cons child tail ih =>
-      simp only [holdEmittedChildReferences, List.foldl_cons]
-      exact ih (acquireOwnedReference_congr _ hequivalent)
+  exact acquireOwnedReferences_congr _ hequivalent
 
 /-- Equivalent stores have the same descriptor spine. -/
 theorem ownedStoresEquivalent_map_descriptor
@@ -388,8 +376,8 @@ theorem childReferencesAvailable_of_perLPOwnedStoresEquivalent
     (hequivalent : PerLPOwnedStoresEquivalent image left right)
     (havailable : ChildReferencesAvailableAtTargets image left children) :
     ChildReferencesAvailableAtTargets image right children := by
-  intro child hchild
-  rcases havailable child hchild with ⟨target, htarget, hid, hcount⟩
+  intro child hchild hpacket
+  rcases havailable child hchild hpacket with ⟨target, htarget, hid, hcount⟩
   exact ⟨target, htarget, hid,
     by
       rw [← ownedReferenceCount_eq_of_ownedStoresEquivalent

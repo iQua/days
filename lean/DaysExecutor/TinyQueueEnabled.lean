@@ -363,8 +363,9 @@ private theorem tinyQueueTransition_descriptors (eager : Bool) :
   constructor
   · intro reference hreference
     unfold tinyQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact tinyQueue_ownedRoleStateReference_oracle node state reference
         (tinyQueue_listBagDifference_mem _ _ hreference)
   · intro descriptor hdescriptor
@@ -457,7 +458,7 @@ private theorem tinyQueue_materialized_available
     · simp [tinyQueueTransitionResult, hkind, tinyQueueServiceChildren]
   have hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference queueCounterexampleImage event ::
+        (eventPacketReferences queueCounterexampleImage event ++
           stateReferenceConsumptions queueCounterexampleImage node
             (machine.localState node) result.nextState) := by
     rfl

@@ -23,19 +23,19 @@ theorem childReferencesAvailable_of_wellFormed
     (hwellFormed : MachineWellFormed image machine)
     (hchildren : ∀ child ∈ children, child ∈ machine.pending) :
     ChildReferencesAvailableAtTargets image machine children := by
-  intro child hchild
+  intro child hchild hpacket
   have hpending := hchildren child hchild
   rcases hwellFormed.2.2.2.1 child hpending with
     ⟨_, target, htarget, htargetEq, _⟩
   have howned :
       ownedEventReference image child ∈
         machineOwnedReferencesFor image machine target := by
-    unfold machineOwnedReferencesFor
+    unfold machineOwnedReferencesFor pendingOwnedReferencesFor
     apply List.mem_append_left
     apply List.mem_map.mpr
     exact ⟨child,
       List.mem_filter.mpr
-        ⟨hpending, by simpa only [decide_eq_true_eq] using htargetEq⟩,
+        ⟨hpending, decide_eq_true ⟨htargetEq, hpacket⟩⟩,
       rfl⟩
   have hnodup :=
     machineOwnedReferencesFor_nodup image machine hwellFormed

@@ -384,6 +384,30 @@ def ownedEventReference
   { descriptor := image.packetDescriptor event.payload
     owner := .pendingEvent event.key }
 
+/--
+A retransmission timeout names an attempt or a pacing token. It never holds a wire
+packet, even when that payload happens to be resident for another reason
+(`executor/src/tcp_ledger.rs:17–36`, `cpu.rs:3840–3843`, `validate.rs:6460–6470`).
+`TxReady` still holds its own wakeup token independently of the selected packet.
+-/
+def eventPacketReferences (image : SimulationImage State) (event : Event) :
+    List OwnedPacketReference :=
+  if event.kind = .retransmissionTimeout then [] else [ownedEventReference image event]
+
+theorem eq_ownedEventReference_of_mem {image : SimulationImage State} {event : Event}
+    {reference : OwnedPacketReference} (h : reference ∈ eventPacketReferences image event) :
+    reference = ownedEventReference image event := by
+  unfold eventPacketReferences at h
+  split at h
+  · contradiction
+  · exact List.mem_singleton.mp h
+
+/-- Exact future-list owners at one LP, excluding packetless timers. -/
+def pendingOwnedReferencesFor (image : SimulationImage State) (target : NodeId)
+    (pending : List Event) : List OwnedPacketReference :=
+  (pending.filter fun event =>
+    event.target = target ∧ event.kind ≠ .retransmissionTimeout).map (ownedEventReference image)
+
 /-- The hold owned by one queue residency at an LP. -/
 def ownedQueueReference
     (image : SimulationImage State)
@@ -412,13 +436,26 @@ def ownedRoleStateReferences
   state.serviceQueue.map (ownedQueueReference image node.id) ++
     state.committedService.map (ownedInServiceReference image node.id)
 
+/-- Removing the processed event splits the pending owners into the consumed
+part and the retained part. A timer consumes the empty list. -/
+theorem pendingOwnedReferencesFor_split (image : SimulationImage State)
+    (target : NodeId) (pending : List Event) (event : Event)
+    (hevent : event ∈ pending) (htarget : event.target = target) :
+    (pendingOwnedReferencesFor image target pending).Perm
+      (eventPacketReferences image event ++ pendingOwnedReferencesFor image target
+        (pending.erase event)) := by
+  have h := ((List.perm_cons_erase hevent).filter fun candidate =>
+    decide (candidate.target = target ∧ candidate.kind ≠ .retransmissionTimeout)).map
+      (ownedEventReference image)
+  by_cases htimer : event.kind = .retransmissionTimeout <;>
+    simpa [pendingOwnedReferencesFor, eventPacketReferences, htarget, htimer] using h
+
 /-- Initial pending and mutable-state owners assigned to one LP. -/
 def initialOwnedReferencesFor
     (image : SimulationImage State)
     (node : NodeDescriptor)
     (state : RoleState State node.kind) : List OwnedPacketReference :=
-  ((image.initialEvents.filter fun event => event.target = node.id).map
-      (ownedEventReference image)) ++
+  pendingOwnedReferencesFor image node.id image.initialEvents ++
     ownedRoleStateReferences image node state
 
 /--
