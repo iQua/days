@@ -108,11 +108,6 @@ def toEvent (r : Row) : Event :=
     scanSteps := r.scanSteps
     departureTimeNs := r.departureTimeNs }
 
-def listAny (xs : List Nat) (p : Nat → Bool) : Bool :=
-  match xs with
-  | [] => false
-  | x :: rest => if p x then true else listAny rest p
-
 def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
   let cov :=
     if r.classCount >= 2 then
@@ -138,8 +133,7 @@ def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
       let cov :=
         if r.scanSteps > 0 && classCount > 0 &&
             (st.currentQueue + r.scanSteps >= classCount) then
-          let needsReset := listAny (classIds classCount)
-            (fun cid => queueEmpty st cid && getDeficit st cid > 0)
+          let needsReset := st.deficit.any fun cid d => d > 0 && queueEmpty st cid
           if needsReset then
             covHit cov "deficit_reset_on_empty"
           else
