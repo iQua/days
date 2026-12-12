@@ -6417,16 +6417,21 @@ fn validate_payload_egress(
     Ok(())
 }
 
-// A flow without a generator loses its last descriptor at delivery or
-// drop. Its forward channels remain in the checkpoint. Index the static
-// endpoints only on a miss in the packet/generator delay table.
-fn forward_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
+// Delivery or drop can exhaust the only packet on either route. The
+// checkpoint still carries its channels. Index declared endpoints only
+// on a miss in the packet/generator delay table.
+fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
     let mut routes = BTreeSet::new();
     for flow in &image.flows {
-        for (index, &link) in flow.route.iter().enumerate() {
-            let target = route_target(image, &flow.route, index, flow.target)
-                .expect("validated route has a direct target");
-            routes.insert((link, target));
+        for (route, terminal) in [
+            (&flow.route, flow.target),
+            (&flow.reverse_route, flow.source),
+        ] {
+            for (index, &link) in route.iter().enumerate() {
+                let target = route_target(image, route, index, terminal)
+                    .expect("validated route has a direct target");
+                routes.insert((link, target));
+            }
         }
     }
     routes
@@ -6439,7 +6444,7 @@ fn validate_channels(
     pfc_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
     let mut channels_by_route = BTreeMap::<(LinkId, NodeId), usize>::new();
-    let mut forward_routes = None;
+    let mut declared_routes = None;
     for (index, channel) in image.channels.iter().enumerate() {
         let link = link(image, channel.link).ok_or_else(|| {
             ValidationError::new(format!(
@@ -6483,8 +6488,8 @@ fn validate_channels(
         let route = (channel.link, channel.target);
         let derived = derived_delays.possible.get(&route).copied();
         if derived.is_none()
-            && !forward_routes
-                .get_or_insert_with(|| forward_channel_routes(image))
+            && !declared_routes
+                .get_or_insert_with(|| declared_channel_routes(image))
                 .contains(&route)
         {
             return Err(ValidationError::new(format!(

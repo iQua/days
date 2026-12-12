@@ -1001,6 +1001,29 @@ fn blocked_feedback_image() -> SimulationImage {
 }
 
 #[test]
+fn review_closure_blocked() {
+    let image = blocked_feedback_image();
+    let before = admission::checkpoint(image.clone(), 6);
+    assert_eq!(before.initial_packets.len(), 1);
+    let mut overclaim = before.clone();
+    overclaim.channels[1].min_delay_ns += 1;
+    admission::reject(&overclaim, "exceeding derived bound");
+
+    let resumed = admission::resume(&before, Some(7));
+    let direct = admission::resume(&image, Some(7));
+    assert!(resumed.resident_packets.is_empty());
+    assert!(resumed.pending_events.is_empty());
+    assert_eq!(resumed.host_states, direct.host_states);
+    assert_eq!(resumed.switch_states, direct.switch_states);
+    assert_eq!(resumed.resident_packets, direct.resident_packets);
+    assert_eq!(resumed.pending_events, direct.pending_events);
+
+    let mut wrong_target = admission::checkpoint(before, 7);
+    wrong_target.channels[1].target = NodeId(1);
+    admission::reject(&wrong_target, "no possible route-selected packet emission");
+}
+
+#[test]
 fn blocked_lp_is_absent_from_the_frontier_until_feedback_arrives() {
     let image = blocked_feedback_image();
     validate(&image, Backend::Scalar).unwrap();
