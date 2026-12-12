@@ -17,6 +17,9 @@
 //!
 //! Heavy fixtures carry `#[ignore]`; the anchor horizon each one was frozen at is named on it.
 
+#[path = "support/e1.rs"]
+mod e1;
+
 use std::fmt::{self, Debug, Write as _};
 use std::path::PathBuf;
 
@@ -218,35 +221,13 @@ fn e1_points_differ_only_in_the_inter_packet_interval() {
     }
 }
 
-/// The achieved offered load of each point, computed from the fixture the way an external arm
-/// computes its own: sourced wire bytes over host-seconds of line rate.
+/// Check disclosed pacing and the independently observed finite-window load.
 #[test]
 fn e1_achieved_offered_load_matches_the_disclosed_values() {
-    const EXPECTED: [(&str, u64, f64); 4] = [
-        ("e1_open_k32_load_10.toml", 1_232, 10.000_000_0),
-        ("e1_open_k32_load_30.toml", 411, 29.975_669_1),
-        ("e1_open_k32_load_60.toml", 205, 60.097_561_0),
-        ("e1_open_k32_load_90.toml", 137, 89.927_007_3),
-    ];
-    for (name, interval_ns, disclosed) in EXPECTED {
-        // 1,540 B packet, 100 Gbit/s host: load = size * 8 / (interval_ns * 100).
-        let achieved = 1_540.0 * 8.0 / (interval_ns as f64 * 100.0) * 100.0;
-        assert!(
-            (achieved - disclosed).abs() < 1e-6,
-            "{name}: achieved {achieved} disagrees with the disclosed {disclosed}"
-        );
-        assert!(
-            (achieved - nominal(name)).abs() <= 0.10,
-            "{name}: achieved {achieved} is further than the disclosed 0.098 pp from nominal"
-        );
+    for load in [10, 30, 60, 90] {
+        let name = format!("e1_open_k32_load_{load}.toml");
+        e1::check_load(&name, load, 20_000, 1_000);
     }
-}
-
-fn nominal(name: &str) -> f64 {
-    name.trim_start_matches("e1_open_k32_load_")
-        .trim_end_matches(".toml")
-        .parse()
-        .expect("E1 fixture names carry their nominal load")
 }
 
 /// E1's whole point is that the fabric is not the bottleneck, exactly as GeDES reports for the
@@ -280,10 +261,13 @@ fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
             1_196_032,
         ),
     ];
-    for (name, bytes, fnv1a64, sourced) in ANCHORS {
+    for ((name, bytes, fnv1a64, sourced), percent) in
+        ANCHORS.into_iter().zip([10.472, 30.184, 60.368, 89.936])
+    {
         let image = lower(name);
         let scalar = scalar_run(&image, None);
         assert_eq!(scalar.summary.sourced_packets, sourced, "{name} sourced");
+        e1::Traffic::read(name).check_window(&image, scalar.summary, image.stop_time_ns, percent);
         assert_eq!(
             scalar.summary.dropped_packets, 0,
             "{name}: E1 must be drop-free; GeDES reports no queue overflow on this matrix"
