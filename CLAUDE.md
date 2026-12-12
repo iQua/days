@@ -1,67 +1,89 @@
-## Work is delegated to Claude lanes
+## Work is delegated to codex lanes
 
 The orchestrating session plans, orchestrates, verifies, and merges. Work
-goes to Claude lanes launched in herdr panes, by kind:
+goes to codex lanes, each running `gpt-6.3-astra` in its own Rex tab. Pick the
+reasoning effort by the kind of work:
 
-| Work | Model and effort | Agent definition |
-|---|---|---|
-| Coding: implementation, tests, refactors, mechanical migrations | Opus 5.5, high | `opus-implementer` |
-| Review loops | Opus 5.5, high | `opus-reviewer` |
-| Writing: docs, READMEs, PR bodies, release notes, paper prose | Fable 5.1 | `fable-writer` |
-| Measurement: A/B campaigns, probes, profiling, remote suite runs | Sonnet 5.5, high | `opus-measurer` |
-| Exploration and fact-gathering | Sonnet 5.5, medium | `opus-explorer` |
+| Work | Effort |
+|---|---|
+| Coding: implementation, fixes, tests, refactors, mechanical migrations | `xhigh` |
+| Writing: docs, READMEs, PR bodies, paper prose | `xhigh` |
+| Measurement, exploration and fact-gathering | `xhigh` |
+| Reviews, audits and design reviews | `max` |
+| Long autonomous loops (autoresearch, babysitting a campaign) | `persistent` |
 
-The agent definitions live in `~/.claude/agents/` (user level: `.claude/` is
-gitignored here, so worktrees would not see project-level copies).
+`persistent` is told to keep going and to take on follow-up work on its own,
+so its brief needs hard limits: an explicit scope, stop rules (elapsed time,
+trial count, no-progress count), the host and timing rules, and "no push".
 
 - Give each lane a complete, self-contained brief: the task, the exact files,
-  the acceptance criteria, the gates to run, and where to write its report. It
-  does not see the orchestrator's conversation. Write the brief to a file with
-  a quoted heredoc; never paste a brief inline (backticks in a raw string get
-  shell-executed).
+  the acceptance criteria, the gates to run, where to write its report, and
+  the line that ends the report (for example `A1-CORE AUDIT DONE`). It does
+  not see the orchestrator's conversation. Write the brief to a file with a
+  quoted heredoc; never paste a brief inline (backticks in a raw string get
+  shell-executed). Briefs and reports live in
+  `days-gpu/plans/briefs/<phase>/`.
 - Tell the lane to stop and report on any contradiction between its brief and
   the code or evidence rather than choosing a resolution itself; this has
   caught real design errors.
 - After every lane finishes, verify the result yourself: read the diff, run
-  the relevant tests and gates, recompute headline numbers from raw artifacts.
-  If a lane hangs or produces no edits, stop it and re-brief with a narrower
-  task. Never merge on a projection; merge on a passed verdict.
-- Remote builds and tests on boston, sim, and madrid
-  (`bli@<host>.csl.toronto.edu`) happen only inside `~/Playground/days` on
-  that host, never directly in the home directory.
+  the relevant tests and gates, re-run a sample of its red tests, and
+  recompute headline numbers from raw artifacts. If a lane hangs or produces
+  no edits, stop it and re-brief with a narrower task. Never merge on a
+  projection; merge on a passed verdict.
+- Remote builds and tests (`bli@<host>.csl.toronto.edu`: berlin, boston,
+  milan, sim, madrid) happen only inside `~/Playground/days` on that host,
+  never directly in the home directory. Other people's jobs run on some of
+  these hosts: never kill, renice or signal a process you did not start.
 
-## Lanes via herdr
+## Lanes via Rex
 
-The pane runs the user's interactive shell, whose `claude` alias already adds
-`--dangerously-skip-permissions`; pass only the model, effort, and agent:
+Launch lanes with the orchestrate skill's `launch.sh`. It opens an unfocused
+Rex tab named after the lane in `ORCH_REX_SESSION`, starts codex with the
+unattended flags (Rex runs programs directly, without shell aliases), accepts
+a first-run trust prompt, and waits for the working indicator:
 
 ```bash
-herdr workspace create --cwd /Users/bli/Playground/days --label <lane-name> --no-focus
-# note the root pane_id in the JSON reply, e.g. w4T:p1
-herdr agent start <lane-name> --kind claude --pane <pane_id> --timeout 90000 -- \
-  --model claude-opus-5-5 --effort high --agent opus-implementer
-herdr agent prompt <lane-name> "$(cat brief.md)" --wait --until working --timeout 15000
+cd ~/Playground/days
+export ORCH_MUX=rex ORCH_REX_SESSION=<session id> MODEL=gpt-6.3-astra KIND=codex
+~/.claude/skills/orchestrate/scripts/launch.sh <lane> <worktree> <effort> \
+  "Read and follow <brief path> exactly."
 ```
 
-- Writer lanes use `--model claude-fable-5-1 --agent fable-writer`; measurer
-  lanes use `--model claude-sonnet-5-5 --effort high --agent opus-measurer`;
-  explorer lanes use `--model claude-sonnet-5-5 --effort medium --agent
-  opus-explorer`. The `opus-` agent names are historical; the model comes
-  from `--model` and the definition's frontmatter.
-- `agent prompt` takes positional TEXT only (there is no `--file` option);
-  pass the brief as `"$(cat brief.md)"`. If the lane stays `idle` with the
-  brief typed but not submitted, send `herdr agent send-keys <lane-name> enter`.
-- Steer with further `herdr agent prompt <lane-name> "<message>"` calls (they
-  queue until the lane's next turn boundary); inspect with
-  `herdr agent read <lane-name>`, `herdr agent get <lane-name>`, and
-  `herdr workspace list` (agent_status: working/idle/blocked/done).
-- One lane per worktree: create it with `git worktree add` and point `--cwd`
-  at it, so parallel lanes never share a checkout. Lanes commit on their own
-  branches and never push, merge, or rebase; the orchestrator merges after
-  the gates.
+Create the phase session once with `rex new <Phase> -c ~/Playground/days --json`
+and keep its `session_id`. Inspect and steer lanes with the `mux.sh` helpers:
+
+```bash
+. ~/.claude/skills/orchestrate/scripts/orch-env.sh
+. ~/.claude/skills/orchestrate/scripts/mux.sh
+lane_list                      # name, block, working|idle|blocked|done, dir
+lane_read <lane> 40            # the last lines of the lane's screen
+lane_prompt <lane> "<text>"    # paste a message and press Enter
+lane_key <lane> <key>          # one key, e.g. enter, shift+left
+lane_close <lane>              # close the lane's tab
+```
+
+- One lane per worktree: create it with `git worktree add` under
+  `~/Playground/worktrees/` and pass it as the lane's directory, so parallel
+  lanes never share a checkout. Lanes commit on their own branches and never
+  push, merge, or rebase; the orchestrator merges after the gates.
+- Pass `-s <block>` to every block-scoped `rex` command you run by hand
+  (`capture`, `send`, `send-key`, `block call`, `block inspect`). A full
+  block ID names its session; without `-s`, rex looks only in the caller's
+  session and a lane in the phase session reads as "not found".
+- After a failed launch, count the tabs with that label in the session
+  (`rex session inspect <session> --json`) before relaunching, so a stray
+  earlier attempt is not left running on the same worktree.
+- A codex multiple-choice question ("? 1 question · ⇧← to answer") is not
+  answered by a prompt. Open it with `lane_key <lane> shift+left`, read it
+  with `lane_read`, move to the choice if needed, and submit with
+  `lane_key <lane> enter`. Never press Escape on a working lane.
+- If codex's content filter ends a turn ("We take extra care with some
+  cybersecurity requests"), re-prompt with neutral wording that says this is
+  a correctness audit of a network simulator's own code.
 - Parallel lanes may share a GPU host for builds and conformance tests, but
   only ONE lane may take a timing clock on a host at a time; timing waits for
-  every other lane's remote work to finish.
+  every other lane's remote work to finish, and for a quiet machine.
 
 ### Branches and pull requests
 
@@ -73,25 +95,23 @@ its gate, then opens one PR from the phase branch to `main`.
 
 ### React the moment a lane finishes
 
-Arm a blocking wait as a background task immediately after submitting the
-brief:
+Rex reports what a lane's screen shows, not whether the agent has finished
+its task: `idle` can mean finished, waiting on a question, or stopped by a
+content filter. The end-of-report line is the completion signal. Right after
+a launch, arm a background wait on it:
 
 ```bash
-herdr agent prompt <lane-name> "$(cat brief.md)" --wait --until working --timeout 15000
-# then, as a run-in-background Bash task:
-herdr agent wait <lane-name> --until idle --until done --until blocked
+# as a run-in-background Bash task:
+until grep -q "<END LINE>" <report path> 2>/dev/null; do sleep 120; done
 ```
 
-`herdr agent wait` blocks until the agent settles (idle, done, or blocked;
-indefinite without `--timeout`). Run in the background, it exits the instant
-the lane finishes: the harness re-invokes the orchestrator with a task
-notification, and review starts immediately. `blocked` matching also surfaces
-a lane's question the moment it is asked.
+The wait exits the moment the report is complete, the harness re-invokes the
+orchestrator with a task notification, and review starts immediately.
 
-- The wait does not track turns: it matches the NEXT settled state, so re-arm
-  it after every prompt on multi-prompt lanes.
-- The background wait task is sometimes stopped externally (it shows as
-  "killed" without the lane having settled). Always keep one fallback wakeup
-  armed at 20–30 minutes while any lane is running; on a kill, check the
-  lane's status and re-arm the wait. The fallback also covers work the harness
-  cannot track (remote campaigns, GitHub Actions runs).
+- Close a lane only after its report contains the end line. A lane whose
+  status is `idle` without that line may still be writing, or may need an
+  answer: read it with `lane_read` first.
+- Always keep one fallback wakeup armed at 20–30 minutes while any lane is
+  running. On each wakeup, run `lane_list` and read any `idle` or `blocked`
+  lane. The fallback also covers work the harness cannot track (remote
+  campaigns, GitHub Actions runs).
