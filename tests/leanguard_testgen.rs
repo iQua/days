@@ -126,3 +126,77 @@ fn replay_refuses_an_acceptance_bit_without_checker_evidence() {
             .failure();
     }
 }
+
+#[test]
+fn minimize_only_keeps_the_same_first_checker_rejection() {
+    const CONFIG: &str = "duration = 1.0\nlog_path = \"case/logs\"\n";
+    const REJECT: &str = "echo 'REJECT: line 2: invalid TailDrop decision' >&2; exit 1";
+    for change in ["same", "checker", "reason", "stage", "simulator", "stale"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let case = dir.join("case");
+        fs::create_dir(&case).unwrap();
+        fs::write(case.join("config.toml"), CONFIG).unwrap();
+        fs::write(case.join("run_summary.json"), r#"{"accept":false,"days":"ok","checker_results":[{"checker":"aqm_check","status":"reject","stderr":"REJECT: line 2: invalid TailDrop decision"}]}"#).unwrap();
+        let candidate = match change {
+            "simulator" => "exit 1",
+            "checker" => "mv \"$out/aqm_events.csv\" \"$out/tcp_events.csv\"",
+            "reason" => "echo different >> \"$out/aqm_events.csv\"",
+            "stage" => "echo error >> \"$out/aqm_events.csv\"",
+            _ => ":",
+        };
+        script(
+            &dir.join("emit"),
+            &format!(
+                r#"
+            {EMIT}
+            echo "$out" >> attempts
+            if grep -q 'duration = 0.5' "$1"; then
+                {candidate}
+            fi
+        "#
+            ),
+        );
+        script(&dir.join("tcp_check"), REJECT);
+        script(
+            &dir.join("aqm_check"),
+            if change == "stale" {
+                "echo 'REJECT: stale failure was not reproduced' >&2; exit 1"
+            } else {
+                r#"
+            if grep -q different "$1"; then
+                echo 'REJECT: line 2: invalid RED decision' >&2
+                exit 1
+            fi
+            echo 'REJECT: line 2: invalid TailDrop decision' >&2
+            if grep -q error "$1"; then exit 2; fi
+            exit 1
+            "#
+            },
+        );
+        let result = run(testgen(dir).args(["minimize", "case", "--max-iters", "1"]));
+        let config = fs::read_to_string(case.join("config.toml")).unwrap();
+        let attempts = fs::read_to_string(dir.join("attempts")).unwrap();
+        let paths: Vec<_> = attempts.lines().collect();
+        if change == "same" {
+            assert_eq!(result["kept_changes"], 1);
+            assert_eq!(
+                fs::read_to_string(case.join("config.orig.toml")).unwrap(),
+                CONFIG
+            );
+            let parsed: toml::Value = toml::from_str(&config).unwrap();
+            assert_eq!(parsed["duration"].as_float(), Some(0.5));
+            assert_eq!(parsed["log_path"].as_str(), Some("case/logs"));
+        } else {
+            assert_eq!(result["kept_changes"], 0, "{change}: {result}");
+            assert_eq!(config, CONFIG);
+            assert!(!case.join("config.orig.toml").exists());
+        }
+        if change == "stale" {
+            assert_eq!(paths.len(), 1);
+        } else {
+            assert_eq!(paths.len(), 2, "{change}");
+            assert_ne!(paths[0], paths[1]);
+        }
+    }
+}

@@ -57,6 +57,8 @@ pub struct MinimizeSummary {
     pub kept_changes: usize,
     pub accept: bool,
     pub minimized_config_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -870,68 +872,103 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     })
 }
 
+// Match the first failed stage, including the exact checker diagnostic.
+// Missing executables, invalid inputs and simulator failures are not
+// reproductions of a checker rejection.
+fn first_rejection(summary: &Value) -> Option<(&str, &str)> {
+    if summary["days"] != "ok" || summary["accept"] != false {
+        return None;
+    }
+    let first = summary["checker_results"]
+        .as_array()?
+        .iter()
+        .find(|result| result["status"] != "accept")?;
+    if first["status"] != "reject" {
+        return None;
+    }
+    let checker = first["checker"].as_str()?.trim();
+    let reason = ["stderr", "stdout"]
+        .into_iter()
+        .filter_map(|key| first[key].as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())?;
+    (!checker.is_empty()).then_some((checker, reason))
+}
+
 pub fn minimize(
     opts: &TestGenOptions,
     case_dir: &Path,
     max_iters: usize,
 ) -> Result<MinimizeSummary, String> {
     let config_path = case_dir.join("config.toml");
-    if !config_path.exists() {
-        return Err(format!("Missing config.toml under {}", case_dir.display()));
-    }
-
+    let mut current = read_toml(&config_path)?;
     let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
-    let work_dir = case_dir.join("minimize_work");
-    fs::create_dir_all(&work_dir)
-        .map_err(|e| format!("Failed to create minimize work dir: {e}"))?;
-
-    let baseline_accept = if let Ok(content) = fs::read_to_string(case_dir.join("run_summary.json"))
-    {
-        let summary: Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-        parse_run_summary(&summary, false)?.accept
-    } else {
-        let (_, parsed) = run_leanguard(&leanguard_run, opts, &config_path, false)?;
-        parsed.accept
+    let mut result = MinimizeSummary {
+        case_dir: case_dir.display().to_string(),
+        iterations: 0,
+        kept_changes: 0,
+        accept: false,
+        minimized_config_path: config_path.display().to_string(),
+        skip_reason: None,
     };
 
-    if baseline_accept {
+    // Write the scratch path only to the copy passed to the subprocess.
+    // Neither a previous minimize invocation nor another candidate can seed it.
+    let attempt = |config: &toml::Value| -> Result<Value, String> {
+        let dir = case_dir.join(format!("minimize-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        let mut scratch = config.clone();
+        apply_log_path(&mut scratch, &dir.join("logs"));
+        let path = dir.join("config.toml");
+        let run = write_toml(&path, &scratch)
+            .and_then(|()| run_leanguard(&leanguard_run, opts, &path, false));
+        fs::remove_dir_all(&dir).map_err(|e| format!("Cannot remove {}: {e}", dir.display()))?;
+        run.map(|(summary, _)| summary)
+    };
+
+    let baseline = attempt(&current)?;
+    if baseline["accept"] == true {
         return Err("Case is already accepted; minimize expects a failing case.".to_string());
     }
+    let Some(target) = first_rejection(&baseline) else {
+        result.skip_reason = Some("Baseline did not reproduce a checker rejection".into());
+        return Ok(result);
+    };
+    // A saved failure can constrain the target, never replace the fresh run.
+    let saved_path = case_dir.join("run_summary.json");
+    match fs::read(&saved_path) {
+        Ok(bytes) => {
+            let saved: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Invalid {}: {e}", saved_path.display()))?;
+            if saved["accept"] != true && first_rejection(&saved) != Some(target) {
+                result.skip_reason = Some("Baseline differs from the saved failure".into());
+                return Ok(result);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot read {}: {e}", saved_path.display())),
+    }
 
-    let mut current = read_toml(&config_path)?;
-    let mut kept_changes = 0;
-    let mut iterations = 0;
-
-    type ShrinkerFn = fn(&toml::Value) -> Option<(toml::Value, Mutation)>;
-    let shrinkers: Vec<ShrinkerFn> = vec![
+    let shrinkers = [
         shrink_duration,
         shrink_flow_count,
         shrink_traffic_size_or_duration,
         shrink_uniform_ranges,
     ];
-
     for shrinker in shrinkers {
-        if iterations >= max_iters {
+        if result.iterations >= max_iters {
             break;
         }
-
-        if let Some((mut candidate, _mutation)) = shrinker(&current) {
-            iterations += 1;
-            let log_dir = work_dir.join(format!("logs_{iterations}"));
-            apply_log_path(&mut candidate, &log_dir);
-
-            let candidate_path = work_dir.join("candidate.toml");
-            write_toml(&candidate_path, &candidate)?;
-
-            let (_, parsed) = run_leanguard(&leanguard_run, opts, &candidate_path, false)?;
-            if !parsed.accept {
+        if let Some((candidate, _)) = shrinker(&current) {
+            result.iterations += 1;
+            if first_rejection(&attempt(&candidate)?) == Some(target) {
                 current = candidate;
-                kept_changes += 1;
+                result.kept_changes += 1;
             }
         }
     }
 
-    if kept_changes > 0 {
+    if result.kept_changes > 0 {
         let backup_path = case_dir.join("config.orig.toml");
         if !backup_path.exists() {
             fs::copy(&config_path, &backup_path)
@@ -939,15 +976,7 @@ pub fn minimize(
         }
         write_toml(&config_path, &current)?;
     }
-
-    let accept = false;
-    Ok(MinimizeSummary {
-        case_dir: case_dir.display().to_string(),
-        iterations,
-        kept_changes,
-        accept,
-        minimized_config_path: config_path.display().to_string(),
-    })
+    Ok(result)
 }
 
 #[derive(Debug)]
