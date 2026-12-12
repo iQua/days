@@ -7372,15 +7372,35 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
             }
         }
     }
-    for event in image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == EventKind::PacketArrival)
-    {
-        if let Some(location) = owners.get(&event.payload) {
+    // TxReady wakes the queue and need not name its head. Once it fires,
+    // only a queued, in-service or in-flight copy can carry CE. The TCP
+    // sender ledger and retransmission timer cannot preserve a wire mark.
+    let mut marked_ready = BTreeSet::new();
+    for event in &image.initial_events {
+        if event.kind == EventKind::PacketArrival {
+            if let Some(location) = owners.get(&event.payload) {
+                return Err(ValidationError::new(format!(
+                    "payload {:?} is both a PacketArrival input and mutable state at {location}",
+                    event.payload
+                )));
+            }
+        } else if event.kind == EventKind::TxReady && !owners.contains_key(&event.payload) {
+            let packet =
+                packet(image, event.payload).expect("event validation established the payload");
+            if packet.ecn_marked && matches!(packet.kind, PacketKind::TcpData(_)) {
+                marked_ready.insert(event.payload);
+            }
+        }
+    }
+    if !marked_ready.is_empty() {
+        for event in &image.initial_events {
+            if event.kind == EventKind::RemoteArrival {
+                marked_ready.remove(&event.payload);
+            }
+        }
+        if let Some(payload) = marked_ready.first() {
             return Err(ValidationError::new(format!(
-                "payload {:?} is both a PacketArrival input and mutable state at {location}",
-                event.payload
+                "payload {payload:?} marked TCP data has only a TxReady reference"
             )));
         }
     }

@@ -5076,3 +5076,119 @@ fn p21_a2_gpu_tcp_checkpoint_preserves_ecn_on_a_ledger_only_segment() {
     assert_eq!(metal.result.resident_packets, scalar.resident_packets);
     assert_eq!(metal.result, scalar);
 }
+
+fn tcp_ready_checkpoint(marked: bool) -> SimulationImage {
+    let mut image = scheduled_tcp_checkpoint_image(2, 3);
+    let source = &mut image.host_states[0];
+    source.queue.push_back(PayloadId(2));
+    source.tx_ready_pending = true;
+    image.initial_packets[0].ecn_marked = marked;
+    image.initial_events.truncate(1);
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 0,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: SOURCE,
+            origin_seq: 1,
+        },
+        target: SOURCE,
+        kind: EventKind::TxReady,
+        payload: FIRST,
+    });
+    image
+}
+
+const READY_BACKENDS: [Backend; 5] = [
+    Backend::Scalar,
+    Backend::Cpu { workers: 1 },
+    Backend::Cpu { workers: 2 },
+    Backend::Metal,
+    Backend::Cuda,
+];
+
+#[test]
+fn tcp_ready_alone_cannot_carry_a_wire_mark() {
+    let image = tcp_ready_checkpoint(true);
+    for backend in READY_BACKENDS {
+        let error = validate(&image, backend).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("marked TCP data has only a TxReady reference"),
+            "{backend:?}: {error}"
+        );
+        assert_eq!(
+            days_executor::ValidatedImage::new(image.clone(), backend).unwrap_err(),
+            error
+        );
+    }
+}
+
+#[test]
+fn tcp_ready_preserves_a_separately_referenced_marked_segment() {
+    use days_executor::{RunImage, ValidatedImage};
+
+    // The ready token need not name the head. Its marked packet can also be in flight.
+    let mut queued = tcp_ready_checkpoint(true);
+    queued.host_states[0].queue.push_back(FIRST);
+    let mut in_flight = tcp_ready_checkpoint(true);
+    in_flight.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: 2,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: FIRST,
+    });
+
+    for image in [tcp_ready_checkpoint(false), queued, in_flight] {
+        for backend in READY_BACKENDS {
+            validate(&image, backend).unwrap();
+            let cached = RunImage::from(ValidatedImage::new(image.clone(), backend).unwrap());
+            cached.validate_for(backend).unwrap();
+        }
+        for end in [Some(0), Some(1)] {
+            let scalar = days_executor::run_scalar(&image, end).unwrap();
+            if end == Some(0) {
+                assert_eq!(scalar.pending_events, image.initial_events);
+                assert_eq!(scalar.resident_packets, image.initial_packets);
+            }
+            assert!(scalar.resident_packets.contains(&image.initial_packets[0]));
+            for workers in [1, 2] {
+                let config = CpuConfig {
+                    workers,
+                    ..CpuConfig::default()
+                };
+                let cpu = days_executor::run_cpu(&image, end, config).unwrap().result;
+                assert_eq!(cpu, scalar);
+            }
+            #[cfg(all(feature = "metal", target_vendor = "apple"))]
+            assert_eq!(
+                run_metal_with_observations(
+                    &image,
+                    end,
+                    MetalConfig::default(),
+                    ObservationMode::Summary
+                )
+                .unwrap()
+                .result,
+                scalar
+            );
+            #[cfg(feature = "cuda")]
+            assert_eq!(
+                run_cuda_with_observations(
+                    &image,
+                    end,
+                    CudaConfig::default(),
+                    ObservationMode::Summary
+                )
+                .unwrap()
+                .result,
+                scalar
+            );
+        }
+    }
+}
