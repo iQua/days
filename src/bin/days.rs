@@ -26,7 +26,8 @@ use days::topos::route::RouteWorkers;
 use days_executor::CapacityRetryRecord;
 use days_executor::{
     Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, RunResult,
-    SimulationImage, StaticPartitionPolicy, ValidatedImage, run_cpu, run_scalar,
+    SimulationImage, StaticPartitionPolicy, ValidatedImage, run_cpu,
+    scalar::run_scalar_with_event_count,
 };
 
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
@@ -675,7 +676,7 @@ fn run(cli: &Cli) -> Result<(), String> {
 
 fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
     let timer = Instant::now();
-    let result = run_scalar(image, cli.exclusive_horizon_ns)
+    let (result, events) = run_scalar_with_event_count(image, cli.exclusive_horizon_ns)
         .map_err(|error| format!("scalar run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
 
@@ -695,7 +696,7 @@ fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> R
             .iter()
             .map(|channel| channel.min_delay_ns)
             .min(),
-        processed_event_count(image, &result),
+        events,
         summary.sourced_packets,
         summary.sourced_bytes,
         summary.received_packets,
@@ -706,47 +707,6 @@ fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> R
     );
     print_result("scalar", &result, lowering_ns, elapsed.as_nanos());
     Ok(())
-}
-
-fn processed_event_count(image: &SimulationImage, result: &RunResult) -> u64 {
-    let initial_origin_seq = image
-        .host_states
-        .iter()
-        .map(|state| state.next_origin_seq)
-        .chain(
-            image
-                .switch_states
-                .iter()
-                .map(|state| state.next_origin_seq),
-        )
-        .sum();
-    let final_origin_seq = result
-        .host_states
-        .iter()
-        .map(|state| state.next_origin_seq)
-        .chain(
-            result
-                .switch_states
-                .iter()
-                .map(|state| state.next_origin_seq),
-        )
-        .sum();
-    processed_event_count_from_parts(
-        image.initial_events.len() as u64,
-        initial_origin_seq,
-        final_origin_seq,
-        result.pending_events.len() as u64,
-    )
-}
-
-fn processed_event_count_from_parts(
-    initial_events: u64,
-    initial_origin_seq: u64,
-    final_origin_seq: u64,
-    pending_events: u64,
-) -> u64 {
-    let generated_events = final_origin_seq - initial_origin_seq;
-    initial_events + generated_events - pending_events
 }
 
 fn run_cpu_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
@@ -1149,7 +1109,7 @@ mod tests {
 
     use super::{
         CAPACITY_CAPS, Cli, capacity_retry_counts, effective_caps, effective_round_threads,
-        fingerprint, processed_event_count_from_parts, protocol_record, warm_start,
+        fingerprint, protocol_record, run_scalar_with_event_count, warm_start,
     };
 
     fn parse(arguments: &[&str]) -> Cli {
@@ -1172,13 +1132,24 @@ mod tests {
     }
 
     #[test]
-    fn subtracts_pending_events_from_all_created_events() {
-        assert_eq!(processed_event_count_from_parts(12, 12, 147, 0), 147);
-    }
-
-    #[test]
-    fn counts_processed_boundary_events_while_children_remain_pending() {
-        assert_eq!(processed_event_count_from_parts(8, 8, 32, 16), 16);
+    fn scalar_dispatch_count_respects_the_exclusive_cut() {
+        let image = days::scenario::compile_config("configs/leanguard/tcp_reno.toml").unwrap();
+        let (untouched, count) = run_scalar_with_event_count(&image, Some(0)).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(untouched.pending_events, image.initial_events);
+        for end in [Some(1), Some(100_000), None] {
+            let (result, count) = run_scalar_with_event_count(&image, end).unwrap();
+            let rounds = days_executor::run_scalar_rounds(&image, end).unwrap();
+            assert_eq!(result, rounds.result);
+            assert_eq!(
+                count,
+                rounds
+                    .rounds
+                    .iter()
+                    .map(|r| u128::from(r.events_processed))
+                    .sum::<u128>()
+            );
+        }
     }
 
     #[test]

@@ -900,6 +900,23 @@ pub fn run_scalar_with_observations(
     Ok(transitions.finish(pending_events))
 }
 
+/// Runs the Summary oracle and counts dispatched events. Superseded timers leave the
+/// future-event list without dispatching, so they never contribute to this count.
+pub fn run_scalar_with_event_count(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+) -> Result<(RunResult, u128), ExecutionError> {
+    let mut count = 0;
+    let (transitions, pending_events) = run_scalar_events_with_pop(
+        image,
+        exclusive_horizon_ns,
+        ObservationMode::Summary,
+        FutureEvents::pop_hot,
+        |_, _, _| count += 1,
+    )?;
+    Ok((transitions.finish(pending_events), count))
+}
+
 /// Runs the Scalar event loop with a callback after each dispatch.
 pub(crate) fn run_scalar_events<'image>(
     image: &'image SimulationImage,
