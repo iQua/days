@@ -39,6 +39,23 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
         run(&probe, duplicate)
             .failure()
             .stderr(contains("line 1: duplicate column"));
+        // Rust decodes quotes and the initial BOM, then trims Unicode whitespace.
+        // The invalid first field must never disappear into an ignored extension.
+        let first = header.split_once(',').unwrap().0;
+        let rows: String = csv
+            .lines()
+            .skip(1)
+            .map(|line| format!("INVALID,{line}\n"))
+            .collect();
+        for alias in [
+            format!("\"{first}\""),
+            format!("\u{feff}{first}"),
+            format!("\u{a0}{first}\u{a0}"),
+        ] {
+            run(&probe, format!("{alias},{header}\n{rows}"))
+                .failure()
+                .stderr(contains("line 1: unsupported CSV header"));
+        }
         // Even an empty auxiliary must have a complete schema. A bad row must not mask this error.
         let (short, missing) = header.rsplit_once(',').unwrap();
         for data in ["", "not-a-row"] {
@@ -59,6 +76,31 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
                 .failure()
                 .stderr(contains("expected at least one data row"));
         }
+    }
+}
+
+#[test]
+fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
+    let csv = fs::read_to_string("lean/fixtures/p10c/aqm_mark_mutation_reject.csv").unwrap();
+    let (header, data) = csv.split_once('\n').unwrap();
+    // The second column supplies a valid mark, concealing the original zero.
+    let rows: String = data
+        .lines()
+        .map(|row| format!("{row},{}\n", u8::from(row.ends_with(",mark"))))
+        .collect();
+    for alias in [
+        "\"ecn_after\"",
+        "\x0becn_after",
+        "ecn_after\x0c",
+        "\recn_after",
+    ] {
+        let header = header.replace("ecn_after", alias);
+        checker("p10c_aqm_check")
+            .arg("/dev/stdin")
+            .write_stdin(format!("{header},ecn_after\n{rows}"))
+            .assert()
+            .failure()
+            .stderr(contains("line 1: unsupported CSV header"));
     }
 }
 
