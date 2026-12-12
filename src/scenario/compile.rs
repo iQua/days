@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use days_executor::{
@@ -207,11 +208,36 @@ struct SourceLink {
     edge_attributes: Option<Vec<EdgeAttributes>>,
 }
 
+// Serde's derived struct reader also accepts positional sequences. Use its field
+// checks only after the row has entered through the table visitor.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 struct EdgeAttributes {
-    propagation_ns: u64,
-    rate_bps: Option<std::num::NonZeroU64>,
+    propagation_ns: NonZeroU64,
+    rate_bps: Option<NonZeroU64>,
+}
+
+impl<'de> Deserialize<'de> for EdgeAttributes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EdgeTable;
+
+        impl<'de> serde::de::Visitor<'de> for EdgeTable {
+            type Value = EdgeAttributes;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table of custom edge attributes")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                EdgeAttributes::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer.deserialize_map(EdgeTable)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -5033,7 +5059,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             for (source, target) in [(a, b), (b, a)] {
                 let id = ids.link(LinkKey { source, target });
                 let link = &mut links[id.0 as usize];
-                link.propagation_ns = row.propagation_ns;
+                link.propagation_ns = row.propagation_ns.get();
                 if let Some(rate) = row.rate_bps {
                     link.rate_bps = rate.get();
                 }

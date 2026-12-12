@@ -18,7 +18,7 @@ Each edge is undirected. In custom graphs, each host ID attaches to the switch w
 
 ### Per-edge delay and rate in Days AGO
 
-For a WAN, put one row in `link.edge_attributes` for each pair in `edges`, in the same order. Keep the two arrays together when reordering edges. Each row sets the one-way propagation in integer nanoseconds and optionally a positive integer rate in bits per second. Both directions use the same values.
+For a WAN, put one TOML table in `link.edge_attributes` for each pair in `edges`, in the same order. Keep the two arrays together when reordering edges. Each table sets the one-way delay `propagation_ns` in nanoseconds and may also set `rate_bps` in bits per second. Both fields take positive integers and apply in both directions.
 
 ```toml
 edges = [[2, 1], [0, 1]]

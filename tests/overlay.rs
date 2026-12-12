@@ -102,13 +102,55 @@ fn uniform_edges_and_display_keep_the_original_image() {
 }
 
 #[test]
+fn zero_propagation_is_valid_only_as_the_link_default() {
+    for row in [
+        "{propagation_ns=0}",
+        "{propagation_ns=0, rate_bps=100000000}",
+    ] {
+        let rows = format!("[{{propagation_ns=3000000}}, {row}]");
+        assert!(
+            lower(&format!("{GRAPH}edge_attributes = {rows}")).is_err(),
+            "{row}"
+        );
+    }
+
+    let omitted = GRAPH.replace("propagation_ns = 4000000", "");
+    let zero = GRAPH.replace("propagation_ns = 4000000", "propagation_ns = 0");
+    for (attrs, expected) in [("", [0; 4]), (ATTRS, [0, 2_000_000, 3_000_000, 0])] {
+        let image = lower(&format!("{omitted}{attrs}")).unwrap();
+        assert_eq!(image, lower(&format!("{zero}{attrs}")).unwrap());
+        let hops: Vec<_> = image.flows[0]
+            .route
+            .iter()
+            .map(|link| image.links[link.0 as usize].propagation_ns)
+            .collect();
+        assert_eq!(hops, expected);
+    }
+}
+
+#[test]
+fn edge_attributes_require_a_table_for_every_edge() {
+    for rows in [
+        "[[3000000,1000000000], [2000000,100000000]]",
+        "[{propagation_ns=3000000}, [2000000,100000000]]",
+        "[[3000000,1000000000], [2000000,100000000,42]]",
+        "[{propagation_ns=3000000}, [2000000,100000000,{rate_bps=-1}]]",
+    ] {
+        assert!(
+            lower(&format!("{GRAPH}edge_attributes = {rows}")).is_err(),
+            "{rows}"
+        );
+    }
+}
+
+#[test]
 fn refuses_invalid_edge_attributes() {
     for rows in [
         "[]",
         "[{propagation_ns=5}]",
         "[{}, {}]",
-        "[{propagation_ns=5}, {propagation_ns=0, rate_bps=0}]",
-        "[{propagation_ns=5}, {propagation_ns=0, speed=2}]",
+        "[{propagation_ns=5}, {propagation_ns=1, rate_bps=0}]",
+        "[{propagation_ns=5}, {propagation_ns=1, speed=2}]",
     ] {
         assert!(
             lower(&format!("{GRAPH}edge_attributes = {rows}")).is_err(),
