@@ -85,6 +85,7 @@ impl CrossChannels {
 pub(crate) fn run_cpu_partition(
     task: &CpuPartitionTask<'_>,
     links: &mut PeerLinks,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<RunnerEnd, RunnerError> {
     let me = links.partition();
     let own = |error: ExecutionError| RunnerError::own(0, error.into());
@@ -132,6 +133,8 @@ pub(crate) fn run_cpu_partition(
                 .expect("each partition worker owns one ingress receiver");
             let worker_routes = routes.clone();
             let worker_placement = &placement;
+            #[cfg(feature = "viz")]
+            let drain = tap.worker(worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     owned_worker_loop(
@@ -143,6 +146,8 @@ pub(crate) fn run_cpu_partition(
                         &worker_reply,
                         worker_config,
                         observation_mode,
+                        #[cfg(feature = "viz")]
+                        drain,
                     )
                 }));
                 if outcome.is_err() {
@@ -170,9 +175,15 @@ pub(crate) fn run_cpu_partition(
             frame_buffers: Vec::new(),
         };
         let result = if task.timing {
-            runner.drive::<true>()
+            runner.drive::<true>(
+                #[cfg(feature = "viz")]
+                tap,
+            )
         } else {
-            runner.drive::<false>()
+            runner.drive::<false>(
+                #[cfg(feature = "viz")]
+                tap,
+            )
         };
         let exchange = runner.exchange;
         drop(runner);
@@ -263,7 +274,14 @@ impl<'image> Runner<'_, 'image> {
         Failure::Own(error)
     }
 
-    fn drive<const TIMING: bool>(&mut self) -> Result<Driven<'image>, Failure> {
+    fn drive<const TIMING: bool>(
+        &mut self,
+        #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
+    ) -> Result<Driven<'image>, Failure> {
+        #[cfg(feature = "viz")]
+        fn collecting<T: crate::viz::Collect>(_: &T) -> bool {
+            T::ENABLED
+        }
         let workers = self.workers;
         let mut minimum = None;
         let mut ready = vec![false; workers];
@@ -317,6 +335,8 @@ impl<'image> Runner<'_, 'image> {
             expected.fill(0);
             completed.fill(false);
             let (mut minimum, mut events, mut export_batches) = (None, 0_u64, 0_u64);
+            #[cfg(feature = "viz")]
+            let mut messages = Some(0_u64);
             for _ in 0..workers {
                 match receive_owned_reply(self.replies, self.task.config.spin_before_park) {
                     Ok(OwnedWorkerReply::RoundComplete {
@@ -329,6 +349,16 @@ impl<'image> Runner<'_, 'image> {
                     }) if reply_round == round && !completed[worker] => {
                         completed[worker] = true;
                         minimum = min_time(minimum, minimum_ns);
+                        // The frame counts omit messages between LPs on this rank.
+                        #[cfg(feature = "viz")]
+                        if collecting(&tap) {
+                            messages = messages.and_then(|sum| match &executed {
+                                ExecutedLps::Tally(tally) => sum.checked_add(tally.messages),
+                                ExecutedLps::PerLp(lps) => lps
+                                    .iter()
+                                    .try_fold(sum, |n, lp| n.checked_add(lp.messages_exchanged)),
+                            });
+                        }
                         let worker_events = match executed {
                             ExecutedLps::Tally(tally) => tally.events,
                             ExecutedLps::PerLp(lps) => {
@@ -354,11 +384,18 @@ impl<'image> Runner<'_, 'image> {
             let exports = self.collect_exports(export_batches, round)?;
             let (frames, faults) = self.build_frames(&exports, round)?;
             drop(exports);
+            #[cfg(feature = "viz")]
+            let mut sent = None;
             let frame_records = frames
                 .iter()
                 .flatten()
                 .map(|frame| {
                     let header = frame.header();
+                    #[cfg(feature = "viz")]
+                    if collecting(&tap) {
+                        // Presence follows the record count, even at u64::MAX.
+                        sent = min_time(sent, header.min_time_ns);
+                    }
                     FrameRecord {
                         source: header.source,
                         target: header.target,
@@ -381,6 +418,15 @@ impl<'image> Runner<'_, 'image> {
             } else {
                 RoundStatus::Capacity(faults)
             };
+            #[cfg(feature = "viz")]
+            tap.production(
+                round,
+                frontier_ns,
+                exclusive_horizon_ns,
+                events,
+                messages,
+                sent,
+            );
             match self.exchange(
                 status,
                 minimum,
@@ -391,6 +437,10 @@ impl<'image> Runner<'_, 'image> {
                     frontier_ns,
                     frames,
                 } => {
+                    // Continue proves all peers produced this round. A later
+                    // import or Finish failure invalidates the entire attempt.
+                    #[cfg(feature = "viz")]
+                    tap.complete(round);
                     frontier = frontier_ns;
                     self.import(frames, round, &mut expected)?;
                 }

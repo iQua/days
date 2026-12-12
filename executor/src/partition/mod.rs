@@ -16,6 +16,22 @@ pub use frame::{
 pub use map::{PartitionHint, PartitionMap, PartitionPolicy};
 pub use run::{
     FrameRecord, PartitionClock, PartitionError, PartitionKind, PartitionedConfig,
-    PartitionedResult, PartitionedRound, PartitionedRun, PartitionedTotals, run_partitioned,
+    PartitionedResult, PartitionedRound, PartitionedRun, PartitionedTotals,
 };
 pub use slice::{RunResultSlice, concatenate, fingerprint_slices, write_slices_debug};
+
+#[cfg(not(feature = "viz"))]
+pub use run::run_partitioned;
+
+/// Run the configured partitions to the exclusive horizon. As in an ordinary
+/// build, each CPU site drives its own worker pool and each device drives its
+/// colocated sites. A frame-capacity restart replays all partitions together.
+#[cfg(feature = "viz")]
+pub fn run_partitioned(
+    image: &crate::SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: &PartitionedConfig,
+    observation_mode: crate::ObservationMode,
+) -> Result<PartitionedRun, PartitionError> {
+    run::run_partitioned(image, exclusive_horizon_ns, config, observation_mode, None)
+}

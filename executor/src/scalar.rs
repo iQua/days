@@ -953,7 +953,8 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
             events.pop()
         }?
         .expect("peek_key established a pending event");
-        transitions.dispatch(event, &mut children)?;
+        #[rustfmt::skip]
+        transitions.dispatch(event, &mut children, #[cfg(feature = "viz")] &mut ())?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
         for timer in superseded.drain(..) {
@@ -964,8 +965,7 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
         }
     }
 
-    // The drain reuses the heap's buffer; the result keeps exactly its events, not the run's
-    // largest event list as spare capacity.
+    // Keep just the pending events in the result. The drain reuses the heap buffer.
     let mut pending_events = events.into_sorted_vec()?;
     pending_events.shrink_to_fit();
     Ok((transitions, pending_events))
@@ -2010,6 +2010,7 @@ impl<'image> TransitionState<'image> {
         &mut self,
         event: Event,
         children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let node = self.node(event.target)?;
         let handler = resolve_transition(node.kind, event.kind).ok_or(
@@ -2020,7 +2021,6 @@ impl<'image> TransitionState<'image> {
             },
         )?;
         self.stage_probe.note_dispatch();
-
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
             TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
@@ -2028,16 +2028,16 @@ impl<'image> TransitionState<'image> {
             TransitionHandler::HostRemoteArrival => self.host_remote_arrival(node, event, children),
             TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
+            #[rustfmt::skip]
             TransitionHandler::SwitchRemoteArrival => {
-                self.switch_remote_arrival(node, event, children)
-            }
+                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] tap)
+            },
             TransitionHandler::HostRetransmissionTimeout => {
                 self.host_retransmission_timeout(node, event, children)
             }
             TransitionHandler::HostPacingTimer => self.host_pacing_timer(node, event, children),
         }
     }
-
     fn host_packet_arrival(
         &mut self,
         node: NodeDescriptor,
@@ -2959,8 +2959,7 @@ impl<'image> TransitionState<'image> {
         Ok(Some((state.egress_link, payload)))
     }
 
-    /// After a host with host-link PFC completes a transmission: claims the next `TxReady` when
-    /// an eligible packet waits and none is pending.
+    /// After PFC service, claim TxReady if eligible work waits with no wake pending.
     #[inline(never)]
     fn host_pfc_claim_ready(&mut self, node: NodeDescriptor) -> Result<bool, ExecutionError> {
         let eligible = self.host_pfc_first_eligible(node)?.is_some();
@@ -2978,6 +2977,7 @@ impl<'image> TransitionState<'image> {
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let mut packet = self.packet(event.payload)?;
         let packet_ecn_before = packet.ecn_marked;
@@ -3211,12 +3211,12 @@ impl<'image> TransitionState<'image> {
             #[cfg(debug_assertions)]
             self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
         }
-
         if mark_packet {
+            #[cfg(feature = "viz")]
+            tap.mark();
             self.set_packet_marked(event.payload)?;
             packet.ecn_marked = true;
         }
-
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.extend(pfc_transition);
             if let Some((policy, action)) = aqm_transition {
@@ -8789,5 +8789,16 @@ mod tests {
             "TransitionState grew to {size} B, above {bound} B: keep per-host executor state in \
              the host's own entry"
         );
+    }
+}
+
+#[cfg(feature = "viz")]
+impl TransitionState<'_> {
+    // Every source insertion, including feedback, calls record_sourced.
+    pub(crate) fn viz_sourced(&self) -> u128 {
+        self.summary.sourced_bytes
+    }
+    pub(crate) fn viz_wait(&self) -> u64 {
+        self.switch_queue_bytes[0][0]
     }
 }

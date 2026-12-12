@@ -293,6 +293,7 @@ pub fn run_partitioned(
     exclusive_horizon_ns: Option<u64>,
     config: &PartitionedConfig,
     observation_mode: ObservationMode,
+    #[cfg(feature = "viz")] observer: Option<&mut crate::viz::VizObserver>,
 ) -> Result<PartitionedRun, PartitionError> {
     let partitions = config.kinds.len();
     if partitions == 1 {
@@ -303,6 +304,17 @@ pub fn run_partitioned(
                 if config.round_records {
                     cpu.round_records = crate::CpuRoundRecords::PerRound;
                 }
+                #[cfg(feature = "viz")]
+                let run = match observer {
+                    Some(tap) => crate::viz::single(image, exclusive_horizon_ns, cpu, tap)?,
+                    None => run_cpu_with_observations(
+                        image,
+                        exclusive_horizon_ns,
+                        cpu,
+                        observation_mode,
+                    )?,
+                };
+                #[cfg(not(feature = "viz"))]
                 let run =
                     run_cpu_with_observations(image, exclusive_horizon_ns, cpu, observation_mode)?;
                 let rounds = if config.round_records {
@@ -354,6 +366,8 @@ pub fn run_partitioned(
                         config,
                         observation_mode,
                         map,
+                        #[cfg(feature = "viz")]
+                        std::iter::repeat(()),
                     )?;
                     run.result =
                         PartitionedResult::Whole(Box::new(run.result.into_run_result(image)?));
@@ -385,7 +399,79 @@ pub fn run_partitioned(
         };
     }
     let map = PartitionMap::compute(image, partitions, config.policy, config.hint.as_ref())?;
-    run_with_exchange(image, exclusive_horizon_ns, config, observation_mode, map)
+    #[cfg(feature = "viz")]
+    if let Some(tap) = observer {
+        let mut workers = Vec::new();
+        if workers.try_reserve_exact(partitions).is_ok() {
+            workers.extend(config.kinds.iter().map(|kind| match kind {
+                PartitionKind::Cpu { config } => config.workers,
+                #[cfg(feature = "cuda")]
+                PartitionKind::Cuda { .. } => {
+                    unreachable!("device observation refused before setup")
+                }
+            }));
+            if let Some(mut session) =
+                crate::viz::Session::new(image, exclusive_horizon_ns, tap, &workers, partitions)
+            {
+                // CPU ranks have one runner each and cannot restart after admission.
+                return run_with_exchange(
+                    image,
+                    exclusive_horizon_ns,
+                    config,
+                    observation_mode,
+                    map,
+                    session.ranks().into_iter(),
+                );
+            }
+        }
+        tap.invalidate(3);
+    }
+    run_with_exchange(
+        image,
+        exclusive_horizon_ns,
+        config,
+        observation_mode,
+        map,
+        #[cfg(feature = "viz")]
+        std::iter::repeat(()),
+    )
+}
+
+#[cfg(feature = "viz")]
+pub(crate) fn run_partitioned_observed(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: &PartitionedConfig,
+    observer: &mut crate::viz::VizObserver,
+) -> Result<PartitionedRun, PartitionError> {
+    // Device ranks and the test-only frame-capacity restart mechanism have no
+    // CPU-only observation contract. Refuse the feed before exposing an attempt.
+    if config.cross_channel_capacity.is_some()
+        || config
+            .kinds
+            .iter()
+            .any(|kind| !matches!(kind, PartitionKind::Cpu { .. }))
+    {
+        observer.invalidate(3);
+        return super::run_partitioned(
+            image,
+            exclusive_horizon_ns,
+            config,
+            ObservationMode::Summary,
+        );
+    }
+    let result = run_partitioned(
+        image,
+        exclusive_horizon_ns,
+        config,
+        ObservationMode::Summary,
+        Some(observer),
+    );
+    // Include deferred imports, Finish and slice assembly in the attempt.
+    if result.is_err() {
+        observer.invalidate(2);
+    }
+    result
 }
 
 fn run_with_exchange(
@@ -394,6 +480,7 @@ fn run_with_exchange(
     config: &PartitionedConfig,
     observation_mode: ObservationMode,
     map: PartitionMap,
+    #[cfg(feature = "viz")] mut taps: impl Iterator<Item = impl crate::viz::Collect>,
 ) -> Result<PartitionedRun, PartitionError> {
     // The device partitions share one retry state, as one device's attempts do.
     #[cfg(feature = "cuda")]
@@ -441,7 +528,11 @@ fn run_with_exchange(
             #[cfg(feature = "cuda")]
             device_retry: device_retry.as_ref(),
         };
-        let attempted = attempt(&shared);
+        let attempted = attempt(
+            &shared,
+            #[cfg(feature = "viz")]
+            &mut taps,
+        );
         // As on one device, an error after capacity retries carries their trace.
         #[cfg(feature = "cuda")]
         let attempted = attempted.map_err(|error| match (error, device_retry.as_ref()) {
@@ -571,7 +662,10 @@ fn order_device_runners(devices: &BTreeMap<usize, usize>, runners: &mut [Runner]
 
 /// One attempt: every runner from the window start. CPU partitions get one runner each; the
 /// partitions on one CUDA device share that device's runner (design C5).
-fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
+fn attempt(
+    shared: &Shared<'_>,
+    #[cfg(feature = "viz")] taps: &mut impl Iterator<Item = impl crate::viz::Collect>,
+) -> Result<Attempt, PartitionError> {
     let mut links = PeerLinks::mesh(shared.map.partitions())
         .into_iter()
         .map(Some)
@@ -604,10 +698,19 @@ fn attempt(shared: &Shared<'_>) -> Result<Attempt, PartitionError> {
         let handles = runners
             .into_iter()
             .map(|mut runner| {
+                #[cfg(feature = "viz")]
+                let tap = taps.next().expect("one collector per CPU runner");
                 scope.spawn(move |_| {
                     let first = runner.partitions[0];
                     let end = catch_unwind(AssertUnwindSafe(|| {
-                        run_one(shared, &runner.partitions, &mut runner.links, runner.turn)
+                        run_one(
+                            shared,
+                            &runner.partitions,
+                            &mut runner.links,
+                            runner.turn,
+                            #[cfg(feature = "viz")]
+                            tap,
+                        )
                     }));
                     match end {
                         Ok(end) => end,
@@ -701,6 +804,7 @@ fn run_one(
     partitions: &[usize],
     links: &mut [PeerLinks],
     _turn: DeviceTurn,
+    #[cfg(feature = "viz")] tap: impl crate::viz::Collect,
 ) -> Result<Ended, Vec<(usize, RunnerError)>> {
     match shared.config.kinds[partitions[0]] {
         PartitionKind::Cpu { config: cpu } => {
@@ -716,7 +820,12 @@ fn run_one(
                 cross_channel_capacity: shared.config.cross_channel_capacity,
                 capacity_floors: shared.floors,
             };
-            match run_cpu_partition(&task, &mut links[0]) {
+            match run_cpu_partition(
+                &task,
+                &mut links[0],
+                #[cfg(feature = "viz")]
+                tap,
+            ) {
                 Ok(RunnerEnd::Done(outcome, None)) => Ok(Ended::Done(vec![*outcome])),
                 Ok(RunnerEnd::Done(outcome, Some(clock))) => {
                     Ok(Ended::TimedDone(Box::new(TimedOutcomes {
@@ -881,6 +990,106 @@ fn finish(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "viz")]
+    #[test]
+    fn viz_exchange_requires_all_production_but_no_peer_receipt() {
+        use crate::partition::frame::FrameBuilder;
+        use crate::partition::protocol::{Exchanged, RoundStatus};
+        use crate::viz::{Collect, Drain, Record, Session, VizObserver};
+
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        let task = CpuPartitionTask {
+            image: &image,
+            map: &PartitionMap::from_owners(vec![0, 1], 2).unwrap(),
+            config: CpuConfig::default(),
+            observation_mode: ObservationMode::Summary,
+            run_end: 5,
+            minimum_lookahead_ns: Some(25),
+            round_records: false,
+            timing: false,
+            cross_channel_capacity: None,
+            capacity_floors: &BTreeMap::new(),
+        };
+        // Split the idle peer's real exchange to control both orderings without sleeps.
+        for delay_send in [true, false] {
+            let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+            let mut session = Session::new(&image, Some(5), &mut tap, &[1, 1], 2).unwrap();
+            let mut ranks = session.ranks().into_iter();
+            let publisher = ranks.next().unwrap();
+            let mut idle = ranks.next().unwrap();
+            assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+            std::thread::scope(|scope| {
+                let mut links = PeerLinks::mesh(2).into_iter();
+                let mut rank0 = links.next().unwrap();
+                let mut peer = links.next().unwrap();
+                let task = &task;
+                let runner = scope.spawn(move || run_cpu_partition(task, &mut rank0, publisher));
+                assert!(matches!(
+                    peer.exchange(0, RoundStatus::Running, None, vec![], None),
+                    Ok(Exchanged::Continue {
+                        frontier_ns: Some(4),
+                        ..
+                    })
+                ));
+                let receive = |peer: &mut PeerLinks| {
+                    assert!(matches!(
+                        peer.receive(1, RoundStatus::Running, None, None),
+                        Ok(Exchanged::Continue {
+                            frontier_ns: Some(29),
+                            ..
+                        })
+                    ));
+                };
+                if delay_send {
+                    receive(&mut peer);
+                    assert!(rx.try_recv().is_none());
+                }
+                let mut worker = idle.worker(0);
+                worker.root(None);
+                worker.reply(0);
+                idle.production(0, 4, 5, 0, Some(0), None);
+                let frame = FrameBuilder::new(0, 1, 0, vec![]).finish();
+                peer.send(1, &RoundStatus::Running, None, vec![Some(frame), None]);
+                assert!(matches!(runner.join().unwrap(), Ok(RunnerEnd::Done(..))));
+                assert!(matches!(
+                    rx.try_recv(), Some(Record::Round(r))
+                    if r.round == 0 && r.events == 1 && r.messages == 1
+                        && r.partitions[0].sent == Some(29) && r.partitions[1].local.is_none()
+                ));
+                assert!(rx.try_recv().is_none());
+                if !delay_send {
+                    receive(&mut peer);
+                }
+            });
+        }
+    }
+
+    #[cfg(feature = "viz")]
+    #[test]
+    fn viz_terminal_import_failure_invalidates_published_round() {
+        use crate::viz::{Record, VizObserver};
+
+        let mut image = crate::stage_sizing::tests::local_request_reply_image();
+        // The emitted event crosses ranks after the cut. Only final slice assembly
+        // sees both its imported key and the identical key already at the target.
+        let collision = crate::run_scalar(&image, Some(5)).unwrap().pending_events[0];
+        image.initial_events.push(collision);
+        let config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
+        let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+        let failure = run_partitioned_observed(&image, Some(5), &config, &mut tap).unwrap_err();
+        assert_eq!(
+            failure,
+            PartitionError::Execution(ExecutionError::DuplicateEventKey(collision.key))
+        );
+        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == 0));
+        assert!(matches!(
+            rx.try_recv(),
+            Some(Record::Invalidate { reason: 2, .. })
+        ));
+        assert!(rx.try_recv().is_none());
+    }
+
     #[test]
     fn single_cpu_records_match_the_direct_run_and_scalar_rounds() {
         let image = crate::stage_sizing::tests::local_request_reply_image();
@@ -894,7 +1103,8 @@ mod tests {
                 let mut config = PartitionedConfig::cpu(1, PartitionPolicy::Lpt, cpu);
                 config.timing = true;
                 let run = |config: &PartitionedConfig| {
-                    run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+                    crate::partition::run_partitioned(&image, cut, config, ObservationMode::Summary)
+                        .unwrap()
                 };
                 let direct = run(&config);
                 assert_eq!(direct.rounds.capacity(), 0);

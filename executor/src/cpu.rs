@@ -689,12 +689,12 @@ pub fn run_cpu_with_observations(
     config: CpuConfig,
     observation_mode: ObservationMode,
 ) -> Result<CpuRun, ExecutionError> {
+    #[rustfmt::skip]
     let run = run_cpu_collecting_metrics(
         image,
-        exclusive_horizon_ns,
-        config,
-        observation_mode,
-        config.round_records,
+        exclusive_horizon_ns, config,
+        observation_mode, config.round_records,
+        #[cfg(feature = "viz")] (),
     )?;
     let (totals, rounds) = run.metrics.finish();
     Ok(CpuRun {
@@ -710,6 +710,7 @@ fn run_cpu_collecting_metrics(
     config: CpuConfig,
     observation_mode: ObservationMode,
     retention: CpuRoundRecords,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     validate_config(config)?;
     if config.granularity == ChunkGranularity::Static && config.straggler_threshold_events.is_some()
@@ -720,6 +721,8 @@ fn run_cpu_collecting_metrics(
             config,
             observation_mode,
             retention,
+            #[cfg(feature = "viz")]
+            tap,
         );
     }
     if config.granularity == ChunkGranularity::Static {
@@ -729,15 +732,13 @@ fn run_cpu_collecting_metrics(
             config,
             observation_mode,
             retention,
+            #[cfg(feature = "viz")]
+            tap,
         );
     }
     let lps = build_lps(image, observation_mode)?;
     let shards = partition_initial_ownership(lps, config.workers)?;
-    let minimum_lookahead_ns = image
-        .channels
-        .iter()
-        .map(|channel| channel.min_delay_ns)
-        .min();
+    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead);
     }
@@ -746,7 +747,6 @@ fn run_cpu_collecting_metrics(
         .map(u128::from)
         .unwrap_or(TIME_AFTER_U64_MAX)
         .min(configured_stop);
-
     crossbeam::scope(|scope| {
         let reply_capacity = config.workers.saturating_mul(4).max(1);
         let (reply_tx, reply_rx) = bounded(reply_capacity);
@@ -765,6 +765,8 @@ fn run_cpu_collecting_metrics(
             let worker_ingress = ingresses[shard.worker]
                 .take()
                 .expect("each worker owns one ingress receiver");
+            #[cfg(feature = "viz")]
+            let drain = tap.worker(shard.worker);
             scope.spawn(move |_| {
                 let worker = shard.worker;
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -774,6 +776,8 @@ fn run_cpu_collecting_metrics(
                         worker_ingress,
                         &worker_reply,
                         config.spin_before_park,
+                        #[cfg(feature = "viz")]
+                        drain,
                     )
                 }));
                 if outcome.is_err() {
@@ -802,6 +806,8 @@ fn run_cpu_collecting_metrics(
             &routes,
             observation_mode,
             retention,
+            #[cfg(feature = "viz")]
+            tap,
         );
         drop(commands);
         match result {
@@ -838,28 +844,22 @@ fn validate_config(config: CpuConfig) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-/// Static, unclassified rounds keep deterministic LP ownership for the pool lifetime.
-///
-/// Workers send round-tagged remote batches over direct owner channels. Completions return only
-/// local minima, instrumentation, and per-owner batch metadata; the coordinator folds the metadata
-/// and publishes each owner's exact preceding-round batch count with the next horizon or `Finish`.
-/// That count seals the inbox before the next drain or final assembly. Any worker error, panic, or
-/// channel failure aborts coordination and drops the command senders, so no partial `CpuRun`
-/// escapes.
+/// Static workers retain their LPs and exchange tagged batches directly. Each reply
+/// returns a minimum, metrics and owner metadata. With the next horizon or Finish,
+/// the coordinator sends exact counts to seal inboxes. An error drops the senders.
+/// Any worker failure drops the command senders, so no partial result escapes.
+/// See `viz` for ownership of the optional out-of-line payloads.
 fn run_owned_static_cpu_with_observations(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
     retention: CpuRoundRecords,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
     let (shards, placement) = partition_static_ownership(lps, image, config)?;
-    let minimum_lookahead_ns = image
-        .channels
-        .iter()
-        .map(|channel| channel.min_delay_ns)
-        .min();
+    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead);
     }
@@ -889,6 +889,8 @@ fn run_owned_static_cpu_with_observations(
                 .expect("each static worker owns one ingress receiver");
             let worker_routes = routes.clone();
             let worker_placement = &placement;
+            #[cfg(feature = "viz")]
+            let drain = tap.worker(shard.worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     owned_worker_loop(
@@ -900,6 +902,8 @@ fn run_owned_static_cpu_with_observations(
                         &worker_reply,
                         config,
                         observation_mode,
+                        #[cfg(feature = "viz")]
+                        drain,
                     )
                 }));
                 if outcome.is_err() {
@@ -927,6 +931,8 @@ fn run_owned_static_cpu_with_observations(
             &reply_rx,
             observation_mode,
             retention,
+            #[cfg(feature = "viz")]
+            tap,
         );
         drop(commands);
         match result {
@@ -937,16 +943,15 @@ fn run_owned_static_cpu_with_observations(
     .map_err(|_| ExecutionError::WorkerChannelDisconnected)?
 }
 
-/// Classified static rounds retain the fused coordinator protocol while moving only active LP
-/// state directly between workers. A peer presence exchange establishes whether the round needs
-/// dedicated workers; peer work and return batches then route stragglers without coordinator data
-/// relays. These peer exchanges are round barriers, never per-event atomics or shared counters.
+/// Classified workers exchange presence, then route stragglers and return active
+/// LPs peer-to-peer at round barriers. The coordinator never relays the LPs.
 fn run_classified_static_cpu_with_observations(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
     retention: CpuRoundRecords,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
     let ownership_config = CpuConfig {
@@ -954,11 +959,7 @@ fn run_classified_static_cpu_with_observations(
         ..config
     };
     let (shards, placement) = partition_static_ownership(lps, image, ownership_config)?;
-    let minimum_lookahead_ns = image
-        .channels
-        .iter()
-        .map(|channel| channel.min_delay_ns)
-        .min();
+    let minimum_lookahead_ns = image.channels.iter().map(|c| c.min_delay_ns).min();
     if minimum_lookahead_ns == Some(0) {
         return Err(ExecutionError::NonPositiveLookahead);
     }
@@ -967,7 +968,6 @@ fn run_classified_static_cpu_with_observations(
         .map(u128::from)
         .unwrap_or(TIME_AFTER_U64_MAX)
         .min(configured_stop);
-
     crossbeam::scope(|scope| {
         let (reply_tx, reply_rx) = bounded(config.workers.saturating_mul(2).max(1));
         let mut presence_routes = Vec::with_capacity(config.workers);
@@ -1006,6 +1006,8 @@ fn run_classified_static_cpu_with_observations(
                 .take()
                 .expect("each classified worker owns one return receiver");
             let worker_placement = &placement;
+            #[cfg(feature = "viz")]
+            let drain = tap.worker(shard.worker);
             scope.spawn(move |_| {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     classified_worker_loop(
@@ -1020,6 +1022,8 @@ fn run_classified_static_cpu_with_observations(
                         worker_placement,
                         &worker_reply,
                         config,
+                        #[cfg(feature = "viz")]
+                        drain,
                     )
                 }));
                 if outcome.is_err() {
@@ -1037,16 +1041,12 @@ fn run_classified_static_cpu_with_observations(
             });
         }
         drop(reply_tx);
-
+        #[rustfmt::skip]
         let result = run_owned_static_coordinator(
-            image,
-            config,
-            run_end,
-            minimum_lookahead_ns,
-            &commands,
-            &reply_rx,
-            observation_mode,
-            retention,
+            image, config, run_end, minimum_lookahead_ns,
+            &commands, &reply_rx,
+            observation_mode, retention,
+            #[cfg(feature = "viz")] tap,
         );
         drop(commands);
         match result {
@@ -1074,7 +1074,6 @@ impl CpuLp<'_> {
         u64::try_from(self.futures.count_below(exclusive_horizon_ns))
             .map_err(|_| ExecutionError::CounterOverflow(self.node.id))
     }
-
     /// Drains with fresh buffers: the classified and dynamic paths, and tests.
     fn drain(
         &mut self,
@@ -1083,21 +1082,19 @@ impl CpuLp<'_> {
         fault: Option<CpuFaultInjection>,
         worker: usize,
         round: u64,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(LpRoundWork, Vec<RemoteEnvelope>), ExecutionError> {
         let mut scratch = DrainScratch::default();
+        #[rustfmt::skip]
         let work = self.drain_with(
-            &mut scratch,
-            exclusive_horizon_ns,
-            outbox_capacity,
-            fault,
-            worker,
-            round,
+            &mut scratch, exclusive_horizon_ns, outbox_capacity,
+            fault, worker, round,
+            #[cfg(feature = "viz")] tap,
         )?;
         Ok((work, scratch.outbox))
     }
-
-    /// Drains every event below the horizon, with the worker's reusable buffers: the remote
-    /// children are left in `scratch.outbox`, in emission order.
+    /// Drain below the horizon, leaving remote children in emission order in scratch.outbox.
+    #[cfg_attr(feature = "viz", allow(clippy::too_many_arguments))]
     fn drain_with(
         &mut self,
         scratch: &mut DrainScratch,
@@ -1106,6 +1103,7 @@ impl CpuLp<'_> {
         fault: Option<CpuFaultInjection>,
         worker: usize,
         round: u64,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<LpRoundWork, ExecutionError> {
         let DrainScratch {
             children,
@@ -1119,6 +1117,8 @@ impl CpuLp<'_> {
         let mut same_time_continuations = 0_u64;
         let mut fallback_classified_pushes = 0_u64;
         let mut continuation = None;
+        #[cfg(feature = "viz")]
+        tap.open(self.node, exclusive_horizon_ns, &self.transitions);
         while continuation.is_some()
             || self
                 .futures
@@ -1151,13 +1151,12 @@ impl CpuLp<'_> {
             } else {
                 None
             };
-            self.transitions.dispatch(event, children)?;
+            #[rustfmt::skip]
+            self.transitions.dispatch(event, children, #[cfg(feature = "viz")] tap)?;
             if let Some(packet) = preserved_packet {
                 self.transitions.install_packet(packet)?;
             }
-            // Live-state contract (T20g item 2): a source-owned retransmission timeout targets its
-            // own host, so every superseded timer belongs to this LP's future map and needs no
-            // cross-worker cancellation protocol.
+            // T20g: all superseded timers target their own host, so cancellation is local.
             self.transitions.take_superseded_timers(superseded);
             for timer in superseded.drain(..) {
                 debug_assert_eq!(timer.target, self.node.id);
@@ -1177,6 +1176,8 @@ impl CpuLp<'_> {
                 _ => None,
             };
             for child in children.drain(..) {
+                #[cfg(feature = "viz")]
+                tap.child(event.key.time_ns, child, &self.transitions);
                 if child.target == self.node.id {
                     if direct_child == Some(child) {
                         continuation = Some(child);
@@ -1206,6 +1207,8 @@ impl CpuLp<'_> {
                 .checked_add(1)
                 .ok_or(ExecutionError::CounterOverflow(self.node.id))?;
         }
+        #[cfg(feature = "viz")]
+        tap.close(self.node, &self.transitions);
 
         if let Some(key) = self.futures.peek_key() {
             if u128::from(key.time_ns) < exclusive_horizon_ns {
@@ -1281,8 +1284,7 @@ struct StaticOwnerIngress {
 enum OwnerMessage {
     /// Remote events for LPs this worker owns.
     Batch(StaticOwnerBatch),
-    /// The emptied buffer of a batch this worker sent to `owner`, handed back as soon as `owner`
-    /// merged it: the next batch to `owner` reuses it, so no buffer is freed on another thread.
+    /// An emptied batch handed back to the sender for reuse without a cross-thread free.
     Returned {
         owner: usize,
         buffer: Vec<RemoteEnvelope>,
@@ -1316,9 +1318,7 @@ struct ClassifiedReturnBatch<'image> {
     envelopes: Vec<RemoteEnvelope>,
 }
 
-/// The owners one worker sent a remote batch to in one round: one bit per owner, held inline for
-/// up to 64 workers (a 16-B value), so a round reply carries no heap block for the coordinator to
-/// free; a wider pool keeps its words behind one thin pointer.
+/// One bit per recipient. Up to 64 owners fit inline (16 B), otherwise use a thin pointer.
 #[derive(Clone, Debug)]
 enum OwnerSet {
     Inline(u64),
@@ -1640,8 +1640,7 @@ enum OwnedWorkerReply<'image> {
         worker: usize,
         minimum_ns: Option<u64>,
     },
-    /// Kept small (`a_round_reply_fits_its_budget`): the coordinator copies every one out of the
-    /// reply channel.
+    /// Copied by the coordinator on every reply. See a_round_reply_fits_its_budget.
     RoundComplete {
         worker: usize,
         round: u64,
@@ -1653,10 +1652,8 @@ enum OwnedWorkerReply<'image> {
         frontier_updates: u64,
         heap_pops: u64,
         physical_lp_probes: u64,
-        /// The earliest event this worker can next execute or has sent: its local minimum, and on
-        /// the unclassified path also the earliest remote event it sent this round. The least of
-        /// these over the workers is the next frontier; which owner holds a remote event does not
-        /// change it.
+        /// Minimum pending or (unclassified) sent time. Across workers this yields the
+        /// next frontier regardless of which owner currently holds each remote event.
         minimum_ns: Option<u64>,
         busy_ns: u64,
     },
@@ -1680,6 +1677,7 @@ fn worker_loop<'image>(
     ingress: OwnerIngress,
     replies: &Sender<WorkerReply<'image>>,
     spin_before_park: u32,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
 ) {
     let mut initial_heap_pops = 0;
     let mut initial_physical_lp_probes = 0;
@@ -1755,6 +1753,8 @@ fn worker_loop<'image>(
                         fault,
                         shard.worker,
                         round,
+                        #[cfg(feature = "viz")]
+                        &mut tap,
                     );
                     let (work, outbox) = match drain {
                         Ok(result) => result,
@@ -1813,12 +1813,12 @@ fn worker_loop<'image>(
                     busy_ns: elapsed_ns(chunk_started),
                 })
             }
+            #[rustfmt::skip]
             WorkerCommand::RestoreAndMerge {
-                round,
-                exclusive_horizon_ns,
-                workers,
-                returned,
+                round, exclusive_horizon_ns, workers, returned,
             } => {
+                #[cfg(feature = "viz")]
+                tap.reply(round);
                 let started = Instant::now();
                 match shard.restore_and_merge(&ingress, returned, exclusive_horizon_ns, workers) {
                     Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns)) => replies
@@ -1877,6 +1877,7 @@ fn classified_worker_loop<'image>(
     placement: &StaticPlacement,
     replies: &Sender<OwnedWorkerReply<'image>>,
     config: CpuConfig,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
 ) {
     let mut setup_heap_pops = 0;
     let mut setup_physical_lp_probes = 0;
@@ -1893,7 +1894,6 @@ fn classified_worker_loop<'image>(
     {
         return;
     }
-
     let threshold = config
         .straggler_threshold_events
         .expect("classified worker requires a threshold");
@@ -1996,7 +1996,6 @@ fn classified_worker_loop<'image>(
                         return;
                     }
                 }
-
                 let mut assigned = Vec::new();
                 let mut work_seen = vec![false; config.workers];
                 for _ in 0..config.workers {
@@ -2020,7 +2019,6 @@ fn classified_worker_loop<'image>(
                     assigned.append(&mut batch.items);
                 }
                 radix_order_lpt(&mut assigned);
-
                 let mut executed = ExecutedLps::new(config.round_records);
                 let mut returned_by_owner = (0..config.workers)
                     .map(|_| Vec::new())
@@ -2039,6 +2037,8 @@ fn classified_worker_loop<'image>(
                         config.fault_injection,
                         shard.worker,
                         round,
+                        #[cfg(feature = "viz")]
+                        &mut tap,
                     ) {
                         Ok(result) => result,
                         Err(error) => {
@@ -2155,6 +2155,8 @@ fn classified_worker_loop<'image>(
                         return;
                     }
                 };
+                #[cfg(feature = "viz")]
+                tap.reply(round);
                 if replies
                     .send(OwnedWorkerReply::RoundComplete {
                         worker: shard.worker,
@@ -2183,9 +2185,7 @@ fn classified_worker_loop<'image>(
                     }
                 };
             }
-            OwnedWorkerCommand::Finish {
-                expected_inbound_batches: _,
-            } => {
+            OwnedWorkerCommand::Finish { .. } => {
                 let worker = shard.worker;
                 let lps = match shard.into_lps() {
                     Ok(lps) => lps,
@@ -2235,6 +2235,7 @@ fn owned_worker_loop<'image>(
     replies: &Sender<OwnedWorkerReply<'image>>,
     config: CpuConfig,
     observation_mode: ObservationMode,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Drain,
 ) {
     let mut setup_heap_pops = 0;
     let mut setup_physical_lp_probes = 0;
@@ -2281,25 +2282,25 @@ fn owned_worker_loop<'image>(
                 exclusive_horizon_ns,
                 expected_inbound_batches: _,
             } => {
-                // Test hooks, in a partition (P18 stage 2a): the least pending time once the
-                // preceding round's batches (the imports among them) are merged, read without
-                // touching the frontier's counters, for the post-import audit.
+                // P18 stage 2a: read the post-import minimum without changing frontier counters.
                 #[cfg(feature = "planner-test-hooks")]
                 if partitioned {
                     post_merge_minima.push(shard.frontier.heap.first().map(|entry| entry.time_ns));
                 }
+                #[cfg(feature = "viz")]
+                tap.root(shard.frontier.heap.first().map(|entry| entry.time_ns));
                 let started = Instant::now();
                 let measure_lp_wall = observation_mode == ObservationMode::Full
                     || round.is_multiple_of(WALL_CLOCK_SAMPLE_ROUNDS);
+                #[rustfmt::skip]
                 let drain = shard.drain_owned_round(
-                    exclusive_horizon_ns,
-                    config.max_outbox_events_per_lp,
-                    config.fault_injection,
-                    round,
+                    exclusive_horizon_ns, config.max_outbox_events_per_lp,
+                    config.fault_injection, round,
                     placement,
                     config.straggler_threshold_events,
                     measure_lp_wall,
                     config.round_records,
+                    #[cfg(feature = "viz")] &mut tap,
                 );
                 let OwnedRoundDrain {
                     executed,
@@ -2314,8 +2315,7 @@ fn owned_worker_loop<'image>(
                         return;
                     }
                 };
-                // The owners the placement routes to: the workers, and in a partition (P18 stage
-                // 2a) also its runner, which exports envelopes for other partitions' LPs.
+                // Workers and (in a partition) the runner that exports to the other ranks.
                 let mut outbound_owners = OwnerSet::new(placement.workers);
                 let mut next_minimum_ns = minimum_ns;
                 for (owner, route) in routes.iter().enumerate() {
@@ -2354,6 +2354,8 @@ fn owned_worker_loop<'image>(
                         return;
                     }
                 }
+                #[cfg(feature = "viz")]
+                tap.reply(round);
                 if replies
                     .send(OwnedWorkerReply::RoundComplete {
                         worker: shard.worker,
@@ -2382,9 +2384,7 @@ fn owned_worker_loop<'image>(
                     }
                 };
             }
-            OwnedWorkerCommand::Finish {
-                expected_inbound_batches: _,
-            } => {
+            OwnedWorkerCommand::Finish { .. } => {
                 let worker = shard.worker;
                 let mut lps = match shard.into_lps() {
                     Ok(lps) => lps,
@@ -2562,8 +2562,7 @@ struct OwnerInbox<'wait> {
 }
 
 impl OwnerInbox<'_> {
-    /// A batch of the completed round is merged, a batch of the next round is held, and a
-    /// handed-back buffer is kept for the next batch to its owner.
+    /// Merge completed batches, hold future ones, and save returned buffers for reuse.
     fn take(
         &self,
         shard: &mut WorkerShard<'_>,
@@ -2692,6 +2691,7 @@ fn run_coordinator<'image>(
     routes: &[OwnerRoutes],
     observation_mode: ObservationMode,
     retention: CpuRoundRecords,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let mut previous_horizon = None;
     let mut metrics = CpuMetricsCollector::new(retention);
@@ -2843,7 +2843,8 @@ fn run_coordinator<'image>(
             }
         }
         minima = next_minima;
-
+        #[cfg(feature = "viz")]
+        round_lps.publish(&mut tap, round_number, frontier_ns, exclusive_horizon_ns);
         let RoundLps {
             partition,
             lp_work,
@@ -2939,10 +2940,8 @@ fn run_coordinator<'image>(
             .checked_add(1)
             .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
     }
-
     finish_workers(image, commands, replies, observation_mode, metrics)
 }
-
 #[allow(clippy::too_many_arguments)]
 fn run_owned_static_coordinator<'image>(
     image: &'image SimulationImage,
@@ -2953,6 +2952,7 @@ fn run_owned_static_coordinator<'image>(
     replies: &Receiver<OwnedWorkerReply<'image>>,
     observation_mode: ObservationMode,
     retention: CpuRoundRecords,
+    #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let mut minima = vec![None; config.workers];
     let mut ready = vec![false; config.workers];
@@ -3068,9 +3068,10 @@ fn run_owned_static_coordinator<'image>(
                 _ => return Err(ExecutionError::WorkerChannelDisconnected),
             }
         }
+        #[cfg(feature = "viz")]
+        tap.completed();
         let worker_wait_ns = elapsed_ns(wait_started);
-        // Resident workers merge the preceding barrier's inbox on this wake. Keep the physical
-        // timing here, but attribute its deterministic frontier work to the producing round.
+        // Charge inbox work to its producing round, keeping elapsed time on this wake.
         if let Some(previous) = round_number
             .checked_sub(1)
             .and_then(|round| metrics.retained_mut(round))
@@ -3100,16 +3101,16 @@ fn run_owned_static_coordinator<'image>(
                 .saturating_add(inbound_early_busy_ns);
             add_worker_merge_timings(previous, &inbound_busy_by_worker);
         }
-
         // The exchange (next minima and per-owner batch counts) was folded into the replies.
         let coordinator_exchange_ns = 0;
-
         let round_lps = match metrics.records() {
             CpuRoundRecords::PerRound => {
                 per_round_lps(executed_lps.per_lp, classified, config.workers)?
             }
             CpuRoundRecords::Totals => tallied_round_lps(&executed_lps, classified),
         };
+        #[cfg(feature = "viz")]
+        round_lps.publish(&mut tap, round_number, frontier_ns, exclusive_horizon_ns);
         let RoundLps {
             partition,
             lp_work,
@@ -3205,7 +3206,6 @@ fn run_owned_static_coordinator<'image>(
             .checked_add(1)
             .ok_or(ExecutionError::CounterOverflow(NodeId(0)))?;
     }
-
     for (worker, command) in commands.iter().enumerate() {
         send_command(
             command,
@@ -5088,8 +5088,7 @@ mod test_allocations {
     static ALLOCATOR: ThreadCounting = ThreadCounting;
 }
 
-/// A one-worker shard over `target_interleaved_outbox_image`'s three LPs, its placement, and one
-/// remote envelope per receiving LP (1 and 2) from LP 0's first drain, to copy batches from.
+/// First outbox from the three-LP shard, with one envelope per receiver.
 #[cfg(test)]
 fn merge_test_shard(
     image: &SimulationImage,
@@ -5099,7 +5098,8 @@ fn merge_test_shard(
         .into_iter()
         .next()
         .unwrap();
-    let (_, outbox) = source.drain(4, None, None, 0, 0).unwrap();
+    #[rustfmt::skip]
+    let (_, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
     let template = |target: u64| {
         *outbox
             .iter()
@@ -5263,8 +5263,8 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
         .into_iter()
         .next()
         .unwrap();
-
-    let (work, outbox) = source.drain(4, None, None, 0, 0).unwrap();
+    #[rustfmt::skip]
+    let (work, outbox) = source.drain(4, None, None, 0, 0, #[cfg(feature = "viz")] &mut ()).unwrap();
 
     assert_eq!(
         work,
@@ -5372,8 +5372,7 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     assert_eq!(loads[NodeId(4).0 as usize], 0);
 }
 
-/// The coordinator copies every round reply out of its channel slot; at 16 workers on dp1 those
-/// copies were a quarter of its instructions (P18 cpu-levers). A round reply stays this small.
+/// P18 cpu-levers: the coordinator copies a reply on every worker wake.
 #[test]
 fn a_round_reply_fits_its_budget() {
     assert!(
@@ -5449,6 +5448,7 @@ impl<'image> WorkerShard<'image> {
         straggler_threshold_events: Option<u64>,
         measure_lp_wall: bool,
         records: CpuRoundRecords,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<OwnedRoundDrain, ExecutionError> {
         let round_started = measure_lp_wall.then(Instant::now);
         let mut executed = ExecutedLps::new(records);
@@ -5483,13 +5483,13 @@ impl<'image> WorkerShard<'image> {
             } else {
                 0
             };
+            #[rustfmt::skip]
             let work = lp.drain_with(
                 &mut self.drain_scratch,
                 exclusive_horizon_ns,
                 outbox_capacity,
-                fault,
-                self.worker,
-                round,
+                fault, self.worker, round,
+                #[cfg(feature = "viz")] tap,
             )?;
             let outbox = &mut self.drain_scratch.outbox;
             let messages_exchanged = u64::try_from(outbox.len())
@@ -5757,5 +5757,35 @@ impl<'image> WorkerShard<'image> {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(feature = "viz")]
+pub(crate) fn observed(
+    image: &SimulationImage,
+    cut: Option<u64>,
+    config: CpuConfig,
+    tap: impl crate::viz::Collect,
+) -> Result<CpuRun, ExecutionError> {
+    let run = run_cpu_collecting_metrics(
+        image,
+        cut,
+        config,
+        ObservationMode::Summary,
+        config.round_records,
+        tap,
+    )?;
+    let (totals, rounds) = run.metrics.finish();
+    Ok(CpuRun {
+        result: run.result,
+        totals,
+        rounds,
+    })
+}
+
+#[cfg(feature = "viz")]
+impl RoundLps {
+    fn publish(&self, tap: &mut impl crate::viz::Collect, round: u64, f: u64, h: u128) {
+        tap.merged(round, f, h, self.events_processed, self.messages_exchanged);
     }
 }
