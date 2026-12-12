@@ -580,3 +580,23 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
         "the Metal sweep grid is that constant",
     );
 }
+
+/// A fixed horizon block consists of 32 whole warps. The only block-wide
+/// synchronization needed is between publishing and reading their winners.
+#[test]
+fn cuda_horizon_reductions_use_one_block_barrier() {
+    assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
+    for name in ["days_horizon_sweep", "days_horizon"] {
+        let body = cuda_kernel(name);
+        assert_eq!(
+            body.matches("__syncthreads()").count(),
+            1,
+            "{name} must synchronize only between warp reductions"
+        );
+        let (publish, combine) = body.split_once("__syncthreads()").unwrap();
+        assert!(publish.contains("__shared__ ulong minima[32]"));
+        assert!(publish.contains("__shared__ uint validity[32]"));
+        assert!(publish.contains("reduce_horizon_warp(minimum, valid);"));
+        assert!(combine.contains("reduce_horizon_warp(minimum, valid);"));
+    }
+}

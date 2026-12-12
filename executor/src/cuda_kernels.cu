@@ -7640,6 +7640,19 @@ static __device__ inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
+// The horizon kernels launch 32 full warps per block. Reduce unsigned times
+// lexicographically: only lanes with the least high word can supply the low word.
+// Vote on validity separately because a real head can have all 64 bits set.
+__device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = valid ? uint(minimum >> 32) : ~0u;
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = valid && high == best_high ? uint(minimum) : ~0u;
+    uint best_low = __reduce_min_sync(mask, low);
+    valid = __any_sync(mask, valid);
+    minimum = valid ? (ulong(best_high) << 32) | best_low : 0;
+}
+
 // T21 fix 1 — the horizon's Θ(N) FEL-root sweep, on the whole grid.
 //
 // This is the most expensive of the five re-gridded phases: it is the one that pays `fel_peek` per
@@ -7652,8 +7665,8 @@ static __device__ inline ulong load_compaction_count(
 // the next dispatch.
 extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7693,27 +7706,21 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            if (
-                validity[lane + stride_lanes] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride_lanes] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride_lanes];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, minima[0]);
-        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(validity[0]));
+        store_round_partial(stream_state, params, blockIdx.x, 0, minimum);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(valid));
     }
 }
 
@@ -7725,8 +7732,8 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
 // so both dispatches take the same branch, and the combine never reads partials the sweep skipped.
 extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7751,30 +7758,23 @@ extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            if (
-                validity[lane + stride] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane != 0) {
         return;
     }
-    minimum = minima[0];
     if (
-        validity[0] == 0 ||
+        !valid ||
         (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
     ) {
         control[C_DONE] = 1;
