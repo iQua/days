@@ -61,6 +61,14 @@ struct CheckerResult {
     coverage_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<CoverageStats>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct CoverageStats {
+    rows: u64,
+    processed_rows: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -207,12 +215,15 @@ fn main() {
             .coverage_dir
             .clone()
             .unwrap_or_else(|| log_path.join("coverage"));
-        if let Err(e) = fs::create_dir_all(&dir) {
+        // Even check-only runs can share a coverage root. Never read a
+        // report written by another invocation.
+        let run_dir = dir.join(format!("run-{:016x}", rand::random::<u64>()));
+        if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::create_dir(&run_dir)) {
             summary.days = DaysStatus::Error;
             summary.days_error = Some(format!("Failed to create coverage dir: {e}"));
             emit_and_exit(summary, 2);
         }
-        Some(dir)
+        Some(run_dir)
     } else {
         None
     };
@@ -484,93 +495,106 @@ fn run_checker(
         argv.push("--coverage-out".to_string());
         argv.push(path.display().to_string());
     }
-    let coverage_path_str = coverage_path.as_ref().map(|p| p.display().to_string());
-
+    let mut result = CheckerResult {
+        checker: exe.to_string(),
+        argv,
+        status: CheckerStatus::Error,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        coverage_path: coverage_path.as_ref().map(|p| p.display().to_string()),
+        coverage: None,
+        stats: None,
+    };
     if !exe_path.exists() {
-        return CheckerResult {
-            checker: exe.to_string(),
-            argv,
-            status: CheckerStatus::MissingChecker,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: format!("Missing checker binary: {}", exe_path.display()),
-            coverage_path: coverage_path_str,
-            coverage: None,
-        };
+        result.status = CheckerStatus::MissingChecker;
+        result.stderr = format!("Missing checker binary: {}", exe_path.display());
+        return result;
     }
 
     let mut cmd = Command::new(&exe_path);
-    cmd.args(&args);
+    cmd.args(args);
     if let Some(path) = &coverage_path {
         cmd.arg("--coverage-out").arg(path);
     }
-    let output = cmd.output();
-    match output {
-        Ok(output) => {
-            let exit_code = output.status.code();
-            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            let status = match exit_code {
-                Some(0) => CheckerStatus::Accept,
-                Some(1) => CheckerStatus::Reject,
-                _ => CheckerStatus::Error,
-            };
-
-            CheckerResult {
-                checker: exe.to_string(),
-                argv,
-                status,
-                exit_code,
-                stdout,
-                stderr,
-                coverage_path: coverage_path_str,
-                coverage: coverage_path
-                    .as_ref()
-                    .and_then(|path| read_coverage_points(path.as_path())),
-            }
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(e) => {
+            result.stderr = format!("Failed to execute checker: {e}");
+            return result;
         }
-        Err(e) => CheckerResult {
-            checker: exe.to_string(),
-            argv,
-            status: CheckerStatus::Error,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: format!("Failed to execute checker: {e}"),
-            coverage_path: coverage_path_str,
-            coverage: None,
-        },
+    };
+    result.stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    result.stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    result.exit_code = output.status.code();
+    result.status = match result.exit_code {
+        Some(0) => CheckerStatus::Accept,
+        Some(1) => CheckerStatus::Reject,
+        _ => CheckerStatus::Error,
+    };
+    if let Some(path) = coverage_path {
+        let accepted = output.status.success();
+        match read_coverage_points(&path, exe, accepted) {
+            Some((points, stats)) => {
+                result.coverage = Some(points);
+                result.stats = stats;
+            }
+            None if accepted => {
+                result.status = CheckerStatus::Error;
+                result.stderr.push_str(&format!(
+                    "Missing or invalid coverage report: {}",
+                    path.display()
+                ));
+            }
+            // Preserve the original checker diagnostic on failure.
+            None => {}
+        }
     }
+    result
 }
 
-fn read_coverage_points(path: &Path) -> Option<Vec<String>> {
+fn read_coverage_points(
+    path: &Path,
+    exe: &str,
+    accepted: bool,
+) -> Option<(Vec<String>, Option<CoverageStats>)> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum CoverageFile {
         Points(Vec<String>),
-        Report { cover: Vec<String> },
+        Report {
+            checker: Option<String>,
+            accept: Option<bool>,
+            cover: Vec<String>,
+            stats: Option<CoverageStats>,
+        },
     }
 
     let content = fs::read_to_string(path).ok()?;
-    if let Ok(parsed) = serde_json::from_str::<CoverageFile>(&content) {
-        let mut points = match parsed {
-            CoverageFile::Points(points) | CoverageFile::Report { cover: points } => points,
-        };
-        points.sort();
-        points.dedup();
-        return Some(points);
-    }
-    let mut points = content
-        .lines()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>();
-    if points.is_empty() {
-        return None;
-    }
+    let (mut points, stats) = match serde_json::from_str(&content).ok()? {
+        CoverageFile::Points(points) => (points, None),
+        CoverageFile::Report {
+            checker,
+            accept,
+            cover,
+            stats,
+        } => {
+            if checker.is_some_and(|name| name != exe)
+                || accept.is_some_and(|status| status != accepted)
+                || (accepted
+                    && stats
+                        .as_ref()
+                        .is_some_and(|s| s.processed_rows == 0 || s.rows != s.processed_rows))
+            {
+                return None;
+            }
+            (cover, stats)
+        }
+    };
+    points.retain(|p| !p.trim().is_empty());
     points.sort();
     points.dedup();
-    Some(points)
+    Some((points, stats))
 }
 
 fn aggregate_coverage(results: &[CheckerResult]) -> Option<CoverageSummary> {
@@ -582,13 +606,8 @@ fn aggregate_coverage(results: &[CheckerResult]) -> Option<CoverageSummary> {
             if coverage.is_empty() {
                 continue;
             }
-            let mut points = coverage.clone();
-            points.sort();
-            points.dedup();
-            for point in &points {
-                union.insert(point.clone());
-            }
-            per_checker.insert(result.checker.clone(), points);
+            union.extend(coverage.iter().cloned());
+            per_checker.insert(result.checker.clone(), coverage.clone());
         }
     }
 
@@ -667,7 +686,7 @@ mod tests {
         .expect("write coverage report");
 
         assert_eq!(
-            read_coverage_points(&path),
+            read_coverage_points(&path, "tcp_check", true).map(|(points, _)| points),
             Some(vec!["reno_new_ack".to_string(), "reno_timeout".to_string()])
         );
     }

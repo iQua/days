@@ -158,3 +158,32 @@ fn a_main_certificate_needs_a_data_row_even_when_the_checker_would_accept() {
         }
     }
 }
+
+#[test]
+fn coverage_requires_a_fresh_report_from_each_successful_checker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("logs")).unwrap();
+    fs::write(dir.join("logs/aqm_events.csv"), "kind\nenqueue\n").unwrap();
+    let checker = dir.join("aqm_check");
+    let args = ["--mode", "check-only", "--coverage-dir", "reports"];
+    script(
+        &checker,
+        r#"echo '{"checker":"aqm_check","accept":true,"cover":["taildrop_enqueue"],"stats":{"rows":1,"processed_rows":1}}' > "$3""#,
+    );
+    let positive = summary(runner(dir).args(args), 0);
+    assert_eq!(positive["coverage"]["union"], json!(["taildrop_enqueue"]));
+    for command in [
+        "echo ACCEPT",
+        r#"echo 'broken json' > "$3""#,
+        r#"echo '{"checker":"aqm_check","accept":true,"cover":["bad"],"stats":{"rows":1,"processed_rows":0}}' > "$3""#,
+        r#"echo '{"checker":"tcp_check","accept":true,"cover":["bad"]}' > "$3""#,
+        r#"echo '{"checker":"aqm_check","accept":false,"cover":["bad"]}' > "$3""#,
+    ] {
+        script(&checker, command);
+        let run = summary(runner(dir).args(args), 1);
+        assert_eq!(run["checker_results"][0]["status"], "error");
+        assert!(run["coverage"].is_null());
+    }
+    assert_eq!(positive["checker_results"][0]["stats"]["processed_rows"], 1);
+}
