@@ -583,12 +583,25 @@ enum SourceFlowKind {
 
 impl TrafficKey {
     /// The PFC class of the flow's receiver feedback: a DCQCN flow's CNP class, a RoCE queue
-    /// pair's CNP, ACK and NACK class, else `priority`.
+    /// pair's ACK and NACK class, else `priority`.
     fn feedback_priority(&self, priority: u8, roce_keys: &[RoceTrafficKey]) -> u8 {
         match self.kind {
             TrafficKind::Dcqcn(dcqcn) => dcqcn.cnp_priority,
             TrafficKind::Roce(ordinal) => roce_key(roce_keys, ordinal).control.feedback_priority(),
             TrafficKind::Constant | TrafficKind::Tcp(_) => priority,
+        }
+    }
+
+    /// The same reply determines reverse channel lookahead and PFC headroom.
+    /// A queue pair echoes ECN on the reply and never sends a separate CNP.
+    fn feedback_frame(&self, roce_keys: &[RoceTrafficKey]) -> Option<(u64, &'static str)> {
+        match self.kind {
+            TrafficKind::Constant => None,
+            TrafficKind::Tcp(_) => Some((40, "ACK")),
+            TrafficKind::Dcqcn(_) => Some((64, "CNP")),
+            TrafficKind::Roce(ordinal) => {
+                Some((roce_key(roce_keys, ordinal).ack_size_bytes, "ACK or NACK"))
+            }
         }
     }
 }
@@ -5033,20 +5046,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             TrafficKind::Constant => input.traffic.packet_size_bytes,
         };
         let mut routed_packets = vec![(flow.route.as_slice(), flow.target, data_min_size, "data")];
-        if matches!(input.traffic.kind, TrafficKind::Tcp(_)) {
-            routed_packets.push((flow.reverse_route.as_slice(), flow.source, 40, "ACK"));
-        }
-        if matches!(input.traffic.kind, TrafficKind::Dcqcn(_)) {
-            routed_packets.push((flow.reverse_route.as_slice(), flow.source, 64, "CNP"));
-        }
-        if let TrafficKind::Roce(ordinal) = input.traffic.kind {
-            let ack_size_bytes = roce_key(&roce_keys, ordinal).ack_size_bytes;
-            routed_packets.push((
-                flow.reverse_route.as_slice(),
-                flow.source,
-                ack_size_bytes.min(64),
-                "ACK, NACK or CNP",
-            ));
+        if let Some((size, kind)) = input.traffic.feedback_frame(&roce_keys) {
+            routed_packets.push((flow.reverse_route.as_slice(), flow.source, size, kind));
         }
         for (route, terminal, packet_size_bytes, direction) in routed_packets {
             for (index, link_id) in route.iter().enumerate() {
@@ -5118,16 +5119,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                 }
             }
             let feedback_priority = usize::from(descriptor.feedback_priority);
-            // A TCP ACK, a DCQCN CNP, or a RoCE ACK, NACK or CNP, at its largest.
-            let feedback_size = match input.traffic.kind {
-                TrafficKind::Tcp(_) => Some(40),
-                TrafficKind::Dcqcn(_) => Some(64),
-                TrafficKind::Roce(ordinal) => {
-                    Some(roce_key(&roce_keys, ordinal).ack_size_bytes.max(64))
-                }
-                TrafficKind::Constant => None,
-            };
-            if let Some(feedback_size) = feedback_size.filter(|_| pfc.xoff[feedback_priority] != 0)
+            let feedback = input.traffic.feedback_frame(&roce_keys);
+            if let Some((feedback_size, _)) = feedback.filter(|_| pfc.xoff[feedback_priority] != 0)
             {
                 for link_id in &descriptor.reverse_route {
                     max_frame_by_link_priority
@@ -5152,10 +5145,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                     monitored_paths.insert((controlled.id, downstream));
                 }
             }
-            if matches!(
-                input.traffic.kind,
-                TrafficKind::Tcp(_) | TrafficKind::Dcqcn(_) | TrafficKind::Roce(_)
-            ) {
+            if feedback.is_some() {
                 for pair in descriptor.reverse_route.windows(2) {
                     let controlled = links[pair[0].0 as usize];
                     let downstream = links[pair[1].0 as usize].source;
@@ -7384,6 +7374,132 @@ retransmit_timeout_ns = {timeout}
                     error
                 );
             }
+        }
+
+        const PFC: &str = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+host_links = true
+xoff = [3000, 100, 100, 0, 0, 0, 0, 0]
+xon = [0, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
+"#;
+
+        #[test]
+        fn reply_size_controls_both_lookahead_and_headroom() {
+            let qp = pair(1001, 0, 1, 0);
+            for size in [40, 64, 80] {
+                let text = format!("{LINE}{qp}feedback_priority = 1\nack_size_bytes = {size}");
+                let image = lower(&text).unwrap();
+                for channel in &image.channels {
+                    let reverse = image.flows[0].reverse_route.contains(&channel.link);
+                    // At one byte/ns the minimum data delay is the one-byte tail.
+                    assert_eq!(channel.min_delay_ns, if reverse { size } else { 1 });
+                }
+
+                // XOFF + two frames minus one byte + the 64-byte reverse control.
+                let capacity = 100 + 2 * size - 1 + 64;
+                let with_capacity = |bytes: u64| {
+                    lower(&format!(
+                        "{text}{}",
+                        PFC.replacen("500,", &format!("{bytes},"), 1)
+                    ))
+                };
+                let exact = with_capacity(capacity).unwrap();
+                let mut replies = 0;
+                for ingress in exact
+                    .switch_states
+                    .iter()
+                    .flat_map(|s| &s.queues)
+                    .flat_map(|q| &q.pfc)
+                    .flat_map(|p| &p.ingresses)
+                {
+                    let control = &exact.channels[ingress.control_channel_index as usize];
+                    assert_eq!(control.min_delay_ns, 64);
+                    if exact.flows[0]
+                        .reverse_route
+                        .contains(&ingress.controlled_link)
+                    {
+                        assert_eq!(ingress.max_frame_bytes, [0, size, 0, 0, 0, 0, 0, 0]);
+                        replies += 1;
+                    } else {
+                        assert_eq!(ingress.max_frame_bytes, [1000, 0, 0, 0, 0, 0, 0, 0]);
+                    }
+                }
+                assert_eq!(replies, 2);
+                let err = with_capacity(capacity - 1).unwrap_err();
+                assert!(err.to_string().contains("headroom"), "{err}");
+            }
+        }
+
+        #[test]
+        fn reverse_link_separates_data_ack_and_unreliable_cnp_priorities() {
+            let qp = pair(2000, 0, 1, 0);
+            let reverse = qp.replace("[[0, 1]]", "[[1, 0]]");
+            let (data, _) = qp.split_once("[flow.traffic.roce]").unwrap();
+            let dcqcn = data.replace("RoCE", "DCQCN");
+            let image = lower(&format!(
+                "{LINE}ecn_capacity_bytes = 100000\necn = {{ kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }}\n\
+                 {PFC}{qp}feedback_priority = 1\nack_size_bytes = 40\n{reverse}{dcqcn}cnp_priority = 2"
+            )).unwrap();
+            let link = image.host_states[1].egress_link;
+            let ingress = image
+                .switch_states
+                .iter()
+                .flat_map(|s| &s.queues)
+                .flat_map(|q| &q.pfc)
+                .flat_map(|p| &p.ingresses)
+                .find(|i| i.controlled_link == link)
+                .unwrap();
+            assert_eq!(ingress.max_frame_bytes, [1000, 40, 64, 0, 0, 0, 0, 0]);
+            let result = run_scalar(&image, Some(3010)).unwrap();
+            assert!(
+                result
+                    .resident_packets
+                    .iter()
+                    .any(|p| matches!(p.kind, days_executor::PacketKind::DcqcnCnp(_))
+                        && p.size_bytes == 64)
+            );
+        }
+
+        #[test]
+        fn one_reply_per_data_arrival_fits_the_feedback_counter() {
+            let qp = pair(1000, 0, 1, 0);
+            let mut image = lower(&format!("{LINE}{qp}")).unwrap();
+            image.stop_time_ns = 999; // Exactly one pacing tick.
+            image.host_states[0].generators[0].feedback.arrivals = u64::MAX - 1;
+            validate(&image, Backend::Scalar).unwrap();
+            image.host_states[0].generators[0].feedback.arrivals = u64::MAX;
+            let err = validate(&image, Backend::Scalar).unwrap_err();
+            assert!(err.to_string().contains("feedback arrivals"), "{err}");
+        }
+
+        #[test]
+        fn in_flight_ack_service_is_reserved_once() {
+            let qp = pair(1000, 0, 1, 0);
+            let mut image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let prefix = run_scalar(&image, Some(3001)).unwrap();
+            image.host_states = prefix.host_states;
+            image.switch_states = prefix.switch_states;
+            image.initial_packets = prefix.resident_packets;
+            image.initial_events = prefix.pending_events;
+            image.stop_time_ns = 3001;
+            let ack = image
+                .initial_packets
+                .iter()
+                .find(|p| matches!(p.kind, days_executor::PacketKind::RoceAck(_)))
+                .unwrap();
+            assert_eq!(ack.size_bytes, 40);
+
+            // Four possible ticks (0 through 3000), plus one resident ACK. A sixth
+            // reverse traversal would overflow the conservative service bound.
+            let link = image.flows[0].reverse_route[1];
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 5 - 10_000;
+            validate(&image, Backend::Scalar).unwrap();
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 5;
+            let err = validate(&image, Backend::Scalar).unwrap_err();
+            assert!(err.to_string().contains("overflows"), "{err}");
         }
     }
 

@@ -3788,17 +3788,6 @@ impl<'image> TransitionState<'image> {
                         Some((before, advance, dcqcn.controller))
                     }
                 }
-                FlowGeneratorKind::Roce(mut roce) => {
-                    if roce.snd_una >= roce.pacer.total_bytes {
-                        None
-                    } else {
-                        let before = roce.controller;
-                        let advance = roce.controller.on_feedback(now);
-                        settle_roce_sender(generator, &roce, generator.next_emission.status);
-                        generator.kind = FlowGeneratorKind::Roce(roce);
-                        Some((before, advance, roce.controller))
-                    }
-                }
                 _ => {
                     return Err(ExecutionError::UnknownGenerator {
                         node: node.id,

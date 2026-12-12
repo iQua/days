@@ -5192,9 +5192,7 @@ fn validate_packets_and_derive_delays(
                     let feedback_can_be_emitted = generator_can_emit
                         || roce.snd_una < generator.bytes_emitted
                         || resident_roce_data(image, flow_index, flow.id);
-                    // A queue pair's feedback is its ACKs and NACKs (P16: no CNP).
-                    let feedback_sizes = roce_receiver(image, flow)
-                        .map_or([0], |receiver| [receiver.ack_size_bytes]);
+                    let feedback_size = roce_feedback_max_bytes(image, flow);
                     for (index, link_id) in flow.reverse_route.iter().enumerate() {
                         let link = link(image, *link_id)
                             .expect("validated reverse route names an existing link");
@@ -5203,15 +5201,13 @@ fn validate_packets_and_derive_delays(
                             route_target(image, &flow.reverse_route, index, flow.source)
                                 .expect("validated reverse route has a direct target"),
                         );
-                        for size in feedback_sizes {
-                            let delay = link.delay_ns(size).map_err(|error| {
-                                ValidationError::new(format!(
-                                    "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
-                                    link.id, flow.id
-                                ))
-                            })?;
-                            insert_derived_delay(&mut possible, route, delay);
-                        }
+                        let delay = link.delay_ns(feedback_size).map_err(|error| {
+                            ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
+                                link.id, flow.id
+                            ))
+                        })?;
+                        insert_derived_delay(&mut possible, route, delay);
                         if feedback_can_be_emitted {
                             required.insert(route);
                         }
@@ -7345,33 +7341,28 @@ fn validate_global_time_capacity(
     let work = future_work(image, flow_index)?;
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
-        // DCQCN reserves its CNPs; a RoCE queue pair reserves its ACKs, NACKs and CNPs at the
-        // largest of their sizes.
-        let (feedback_size_bytes, cnp_count) = match generator.kind {
-            FlowGeneratorKind::Dcqcn(dcqcn) => (
-                dcqcn.cnp_size_bytes,
-                work.dcqcn_cnp_by_flow[flow.id.0 as usize],
-            ),
-            FlowGeneratorKind::Roce(_) => (
-                roce_feedback_max_bytes(image, flow),
-                work.feedback_by_flow[flow.id.0 as usize],
-            ),
+        // Resident replies were charged above. Each resident or future data packet
+        // can generate at most one new reply, including on a marked queue pair.
+        let feedback_size_bytes = match generator.kind {
+            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
+            FlowGeneratorKind::Roce(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
+        let replies = work.data_by_flow[flow.id.0 as usize];
         for link_id in &flow.reverse_route {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
                 .delay_ns(feedback_size_bytes)
                 .expect("feedback/link delay validation already succeeded");
-            let flow_delay = delay.checked_mul(cnp_count).ok_or_else(|| {
+            let flow_delay = delay.checked_mul(replies).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows for flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows for flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
             service_bound = service_bound.checked_add(flow_delay).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows while adding flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows while adding flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
@@ -7915,7 +7906,6 @@ fn record_mutable_payloads(
 struct FutureWork {
     data_by_flow: Vec<u64>,
     feedback_by_flow: Vec<u64>,
-    dcqcn_cnp_by_flow: Vec<u64>,
     pfc_by_node: Vec<u64>,
     pfc_by_channel: Vec<u64>,
 }
@@ -7963,7 +7953,6 @@ fn future_work(
 ) -> Result<FutureWork, ValidationError> {
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
-    let mut dcqcn_cnp_by_flow = vec![0_u64; image.flows.len()];
     let resident_packets = executable_resident_packets(image, flow_index);
     for packet in &resident_packets {
         let counts = if packet.kind.is_data() {
@@ -7996,24 +7985,13 @@ fn future_work(
                 &mut data_by_flow[generator.flow.0 as usize],
                 executable_generator_packets(image, generator)?,
             )?,
-            FlowGeneratorKind::Dcqcn(_) => {
-                let count = executable_generator_packets(image, generator)?;
+            FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_) => {
+                // Unreliable DCQCN may send a CNP. RoCE may send an ACK or NACK
+                // with the ECN echo. Both have at most one reply per data arrival.
                 let index = generator.flow.0 as usize;
-                add_packet_count(&mut data_by_flow[index], count)?;
-                let cnp_count = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = cnp_count;
-                add_packet_count(&mut feedback_by_flow[index], cnp_count)?;
-            }
-            FlowGeneratorKind::Roce(_) => {
-                // At most one data packet per pacing tick; every data arrival, resident or
-                // future, can answer with one ACK or NACK and one CNP.
                 let count = executable_generator_packets(image, generator)?;
-                let index = generator.flow.0 as usize;
                 add_packet_count(&mut data_by_flow[index], count)?;
-                let arrivals = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = arrivals;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
+                add_packet_count(&mut feedback_by_flow[index], data_by_flow[index])?;
             }
         }
     }
@@ -8127,7 +8105,6 @@ fn future_work(
     Ok(FutureWork {
         data_by_flow,
         feedback_by_flow,
-        dcqcn_cnp_by_flow,
         pfc_by_node,
         pfc_by_channel,
     })
@@ -8871,7 +8848,7 @@ fn validate_payload_sequences(
         }
         for receiver in &state.dcqcn_receivers {
             allocations = allocations
-                .checked_add(work.dcqcn_cnp_by_flow[receiver.flow.0 as usize])
+                .checked_add(work.data_by_flow[receiver.flow.0 as usize])
                 .ok_or_else(|| {
                     ValidationError::new(format!(
                         "node {:?} generated DCQCN CNP count exceeds u64",
@@ -9326,7 +9303,6 @@ mod legacy_scans {
             (Ok(left), Ok(right)) => {
                 let matches = left.data_by_flow == right.data_by_flow
                     && left.feedback_by_flow == right.feedback_by_flow
-                    && left.dcqcn_cnp_by_flow == right.dcqcn_cnp_by_flow
                     && left.pfc_by_node == right.pfc_by_node
                     && left.pfc_by_channel == right.pfc_by_channel;
                 if matches {
