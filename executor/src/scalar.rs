@@ -1603,7 +1603,7 @@ impl<'image> TransitionState<'image> {
         let mut packets = PacketStore::new();
         let tcp_sent_segments =
             crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+        let live_payloads = crate::validate::tcp_wire_payloads(image);
         for descriptor in image.initial_packets.iter().copied() {
             if matches!(descriptor.kind, PacketKind::TcpData(_))
                 && !live_payloads.contains(&descriptor.id)
@@ -1888,7 +1888,12 @@ impl<'image> TransitionState<'image> {
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
         debug_assert!(self.local_node.is_none());
-        let resident_packets = resumable_packets(self.packets, &self.tcp_sent_segments);
+        let resident_packets = resumable_packets(
+            self.image,
+            &pending_events,
+            self.packets,
+            &self.tcp_sent_segments,
+        );
         let observed_packets = self.observed_packets.into_values().collect();
         self.departures.sort_unstable_by_key(|(key, _)| *key);
         self.arrivals.sort_unstable_by_key(|(key, _)| *key);
@@ -5516,8 +5521,11 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let ready_packet = self.packet(event.payload)?;
-        let egress_link = self.packet_egress_at(ready_packet, node.id)?;
+        // A delayed imported wakeup may fire after delivery and ACK.
+        let egress_link = match self.packets.get(&event.payload) {
+            Some(packet) => self.packet_egress_at(packet.descriptor, node.id)?,
+            None => crate::validate::event_egress(self.image, &event),
+        };
         let Some(egress_link) = egress_link else {
             return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
@@ -7434,7 +7442,29 @@ fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -
     }
 }
 
+/// A pending imported wakeup needs its token even after delivery, ACK or
+/// replacement. A wire copy or a current ledger entry takes precedence.
+/// Same-instant wakeups created during execution drain before a cut.
+pub(crate) fn retain_tcp_ready(
+    image: &SimulationImage,
+    tokens: impl IntoIterator<Item = PayloadId>,
+    descriptors: &mut BTreeMap<PayloadId, PacketDescriptor>,
+) {
+    for id in tokens {
+        if let Some(&packet) =
+            crate::validate::packet(image, id).filter(|p| matches!(p.kind, PacketKind::TcpData(_)))
+        {
+            descriptors.entry(packet.id).or_insert(PacketDescriptor {
+                ecn_marked: false,
+                ..packet
+            });
+        }
+    }
+}
+
 fn resumable_packets(
+    image: &SimulationImage,
+    pending: &[Event],
     packets: PacketStore<ResidentPacket>,
     tcp_sent_segments: &crate::tcp_ledger::TcpSegmentLedger,
 ) -> Vec<PacketDescriptor> {
@@ -7446,6 +7476,11 @@ fn resumable_packets(
     for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
         descriptors.entry(packet.id).or_insert(*packet);
     }
+    let ready_tokens = pending
+        .iter()
+        .filter(|event| event.kind == EventKind::TxReady)
+        .map(|event| event.payload);
+    retain_tcp_ready(image, ready_tokens, &mut descriptors);
     descriptors.into_values().collect()
 }
 

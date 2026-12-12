@@ -4932,6 +4932,9 @@ impl MetalBuffers {
             )?;
         }
 
+        // Imported events start on the fallback heap. Keep a pending
+        // TCP wakeup separate from wire packets until ledger readback.
+        let mut ready_tokens = Vec::new();
         let mut pending_events = Vec::new();
         for lp in 0..node_count {
             let base = fel_plan.destination(lp);
@@ -4939,7 +4942,13 @@ impl MetalBuffers {
                 let record = read_record(&fel_records, base + index);
                 let (event, packet) = decode_event(record)?;
                 if let Some(packet) = packet {
-                    resident.insert(packet.id, packet);
+                    if event.kind == EventKind::TxReady
+                        && matches!(packet.kind, PacketKind::TcpData(_))
+                    {
+                        ready_tokens.push(event.payload);
+                    } else {
+                        resident.insert(packet.id, packet);
+                    }
                 }
                 pending_events.push(event);
             }
@@ -5046,6 +5055,7 @@ impl MetalBuffers {
             }
         }
 
+        crate::scalar::retain_tcp_ready(image, ready_tokens, &mut resident);
         let summary = decode_summary_rows(&summary_words, node_count);
         let mut observed_packets = BTreeMap::new();
         let mut departures = Vec::new();

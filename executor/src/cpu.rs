@@ -3844,7 +3844,11 @@ fn build_owned_lps<'image>(
             .get(&event.payload)
             .copied()
             .ok_or(ExecutionError::UnknownPacket(event.payload))?;
-        packets[lp_slot].insert(descriptor.id, descriptor);
+        if event.kind != crate::EventKind::TxReady
+            || !matches!(descriptor.kind, crate::PacketKind::TcpData(_))
+        {
+            packets[lp_slot].insert(descriptor.id, descriptor);
+        }
     }
     for (lp_slot, node) in image.nodes.iter().copied().enumerate() {
         let (queue, in_service) = match node.kind {
@@ -4272,15 +4276,17 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
     let mut mechanism_transitions = Vec::new();
     let mut pending_events = Vec::new();
 
+    let mut ready_tokens = Vec::new();
     for lp in lps {
         let mut referenced = lp.pinned_packets;
         let lp_pending = lp.futures.into_sorted_vec()?;
-        referenced.extend(
-            lp_pending
-                .iter()
-                .filter(|event| event.kind != crate::EventKind::TxReady)
-                .map(|event| event.payload),
-        );
+        for event in &lp_pending {
+            if event.kind == crate::EventKind::TxReady {
+                ready_tokens.push(event.payload);
+            } else {
+                referenced.insert(event.payload);
+            }
+        }
         pending_events.extend(lp_pending);
         let local = lp.transitions.finish_local();
         add_state_payloads(&local, &mut referenced);
@@ -4301,6 +4307,7 @@ fn gather_lps(image: &SimulationImage, lps: Vec<CpuLp<'_>>) -> Result<GatheredLp
         )?;
     }
     pending_events.sort_unstable_by_key(|event| event.key);
+    crate::scalar::retain_tcp_ready(image, ready_tokens, &mut tcp_segment_ledger);
     departures.sort_unstable_by_key(|(key, _)| *key);
     arrivals.sort_unstable_by_key(|(key, _)| *key);
     tcp_transitions.sort_unstable_by_key(|record| record.key);

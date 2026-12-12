@@ -5706,7 +5706,7 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
     positions
 }
 
-fn visit_packet_placements(
+fn visit_queue_placements(
     image: &SimulationImage,
     mut record: impl FnMut(PayloadId, NodeId, Placement),
 ) {
@@ -5731,6 +5731,33 @@ fn visit_packet_placements(
             }
         }
     }
+}
+
+/// Only actual packet placements seed TCP wire state. A ready event
+/// names an egress and carries no independent copy of the segment.
+pub(crate) fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
+    let mut ids = image
+        .initial_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::PacketArrival | EventKind::RemoteArrival
+            )
+        })
+        .map(|event| event.payload)
+        .collect::<BTreeSet<_>>();
+    visit_queue_placements(image, |id, _, _| {
+        ids.insert(id);
+    });
+    ids
+}
+
+fn visit_packet_placements(
+    image: &SimulationImage,
+    mut record: impl FnMut(PayloadId, NodeId, Placement),
+) {
+    visit_queue_placements(image, &mut record);
     for &event in &image.initial_events {
         let placement = match event.kind {
             EventKind::PacketArrival | EventKind::TxReady => Placement::Waiting,
@@ -7598,7 +7625,12 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                 let packet =
                     packet(image, event.payload).expect("event validation established the payload");
                 if let PacketKind::TcpData(header) = packet.kind {
-                    tcp_ready.insert(event.payload, (packet, header.sequence));
+                    // A delayed wakeup can outlive an ACK or retransmission.
+                    // No earlier instant can retire the ledger before time zero.
+                    // CE always requires a separate wire placement.
+                    if event.key.time_ns == 0 || packet.ecn_marked {
+                        tcp_ready.insert(event.payload, (packet, header.sequence));
+                    }
                 }
             }
             _ => {}
@@ -7614,9 +7646,7 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     if tcp_ready.is_empty() {
         return Ok(());
     }
-    // With no wire copy, only the sender ledger can supply the exact descriptor
-    // at a zero-event cut. It never carries CE. Rebuild it only for an imported
-    // ready-only token, since ordinary cuts drain all same-time wakeups.
+    // Check the wire mark before reconstructing the time-zero ledger.
     for (&payload, (packet, _)) in &tcp_ready {
         if packet.ecn_marked {
             return Err(ValidationError::new(format!(
@@ -9061,7 +9091,7 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
         .filter(|flow| flow.id == id)
 }
 
-fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
+pub(crate) fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
     image
         .initial_packets
         .binary_search_by_key(&id, |packet| packet.id)

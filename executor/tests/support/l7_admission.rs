@@ -36,13 +36,40 @@ pub fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
     image
 }
 
-pub fn resume(image: &SimulationImage, end: Option<u64>) -> RunResult {
+fn assert_admitted(image: &SimulationImage) {
     for backend in BACKENDS {
         validate(image, backend).unwrap();
         let cached = RunImage::from(ValidatedImage::new(image.clone(), backend).unwrap());
         cached.validate_for(backend).unwrap();
     }
+}
+
+/// Exercise every positive sibling at an empty cut and across successive
+/// event times. Feed all four tables straight back in, including the FEL.
+fn assert_scalar_closure(image: &SimulationImage) {
+    let mut cut = checkpoint(image.clone(), 0);
+    assert_admitted(&cut);
+    for _ in 0..4 {
+        let Some(event) = cut.initial_events.first() else {
+            break;
+        };
+        let end = event.key.time_ns.saturating_add(1);
+        cut = checkpoint(cut, end);
+        assert_admitted(&cut);
+    }
+}
+
+pub fn resume(image: &SimulationImage, end: Option<u64>) -> RunResult {
+    assert_admitted(image);
+    assert_scalar_closure(image);
     let expected = run_scalar(image, end).unwrap();
+    assert_admitted(&SimulationImage {
+        host_states: expected.host_states.clone(),
+        switch_states: expected.switch_states.clone(),
+        initial_packets: expected.resident_packets.clone(),
+        initial_events: expected.pending_events.clone(),
+        ..image.clone()
+    });
     for workers in [1, 2] {
         let config = CpuConfig {
             workers,

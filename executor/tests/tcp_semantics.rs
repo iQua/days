@@ -5286,3 +5286,154 @@ fn marked_tcp_completion_requires_a_remote_arrival() {
         .retain(|event| event.kind != EventKind::RemoteArrival || event.payload != FIRST);
     admission::reject(&orphan, "TCP data completion has no RemoteArrival");
 }
+
+#[test]
+fn review_l7_ready_reject_resume() {
+    let mut start = tcp_ready_checkpoint(false);
+    start.stop_time_ns = 1_000_000_200;
+    start.initial_events[1].key.time_ns = 1_000_000_100;
+    let first = days_executor::run_scalar(&start, Some(1)).unwrap();
+    let cut = checkpoint_image(&start, &first);
+    let next = days_executor::run_scalar(&cut, Some(1_000_000_001)).unwrap();
+    let output = checkpoint_image(&cut, &next);
+    for backend in READY_BACKENDS {
+        validate(&start, backend).unwrap();
+        validate(&cut, backend).unwrap();
+        validate(&output, backend).unwrap();
+    }
+}
+
+fn check_ready_lifetime(start: SimulationImage, cuts: &[(u64, Option<bool>)]) {
+    let mut checkpoint = start.clone();
+    for &(end, expected_mark) in cuts {
+        let resumed = admission::resume(&checkpoint, Some(end));
+        // Exercise the owned readback too, with service streams disabled.
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let image =
+                days_executor::ValidatedImage::new(checkpoint.clone(), Backend::Metal).unwrap();
+            let config = MetalConfig {
+                streams_enabled: false,
+                ..Default::default()
+            };
+            assert_eq!(
+                days_executor::run_metal(image, Some(end), config)
+                    .unwrap()
+                    .result,
+                resumed
+            );
+        }
+        #[cfg(feature = "cuda")]
+        {
+            let image =
+                days_executor::ValidatedImage::new(checkpoint.clone(), Backend::Cuda).unwrap();
+            let config = CudaConfig {
+                streams_enabled: false,
+                ..Default::default()
+            };
+            assert_eq!(
+                days_executor::run_cuda(image, Some(end), config)
+                    .unwrap()
+                    .result,
+                resumed
+            );
+        }
+        let continuous = admission::resume(&start, Some(end));
+        checkpoint = checkpoint_image(&checkpoint, &resumed);
+        assert_eq!(
+            checkpoint,
+            checkpoint_image(&start, &continuous),
+            "at {end}"
+        );
+        let first = checkpoint.initial_packets.iter().find(|p| p.id == FIRST);
+        assert_eq!(first.map(|p| p.ecn_marked), expected_mark, "at {end}");
+    }
+    let drained = admission::resume(&checkpoint, None);
+    assert!(drained.resident_packets.is_empty());
+    assert_eq!(
+        checkpoint_image(&checkpoint, &drained),
+        checkpoint_image(&start, &admission::resume(&start, None))
+    );
+}
+
+#[test]
+fn tcp_ready_fires_before_or_after_replacement() {
+    for delayed in [false, true] {
+        let mut start = tcp_ready_checkpoint(false);
+        start.stop_time_ns = 1_000_000_200;
+        if delayed {
+            // The last retransmission reaches the receiver at 1_000_000_223.
+            start.stop_time_ns = 1_000_000_300;
+            start.initial_events[1].key.time_ns = 1_000_000_100;
+        }
+        check_ready_lifetime(
+            start,
+            &[
+                (1, Some(false)),
+                (1_000_000_000, Some(false)),
+                (1_000_000_001, delayed.then_some(false)),
+                (1_000_000_101, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn tcp_ready_outlives_delivery_and_ack_without_retaining_ce() {
+    for marked in [false, true] {
+        let mut start = tcp_ready_checkpoint(marked);
+        start.stop_time_ns = 1_000_000_200;
+        start.initial_events[1].key.time_ns = 1000;
+        start.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SOURCE,
+                origin_seq: 2,
+            },
+            target: SINK,
+            kind: EventKind::RemoteArrival,
+            payload: FIRST,
+        });
+        start.initial_events.sort_by_key(|event| event.key);
+        check_ready_lifetime(
+            start,
+            &[
+                (1, Some(marked)),
+                (2, Some(false)),
+                (6, Some(false)),
+                (1000, Some(false)),
+                (1001, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn switch_tcp_ready_still_selects_its_egress_after_ack() {
+    let mut fresh = switched_tcp_image(TcpCongestionControl::reno(MSS), SchedulerKind::Fifo, 64);
+    let FlowGeneratorKind::Tcp(ref mut tcp) = fresh.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.total_bytes = 2 * MSS;
+    let mut start = admission::checkpoint(fresh, 100);
+    let queue = &mut start.switch_states[0].queues[0];
+    assert_eq!(queue.in_service.take(), Some(FIRST));
+    assert_eq!(queue.queue.len(), 1);
+    queue.tx_ready_pending = true;
+    // Import an idle switch with the first segment already on its last
+    // link. The delayed wakeup names that segment, not the queue head.
+    let wake = start
+        .initial_events
+        .iter_mut()
+        .find(|event| event.kind == EventKind::TxComplete && event.payload == FIRST)
+        .unwrap();
+    wake.kind = EventKind::TxReady;
+    wake.key.phase = event_phase(wake.kind);
+    wake.key.time_ns = 500;
+    start.initial_events.sort_by_key(|event| event.key);
+    check_ready_lifetime(
+        start,
+        &[(452, Some(false)), (460, Some(false)), (501, None)],
+    );
+}
