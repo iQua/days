@@ -1,6 +1,7 @@
 import Std
 
 import LeanGuard.Shared.Check
+import LeanGuard.Wfq.LegacyClock
 
 namespace LeanGuard.Wfq.Semantics
 
@@ -65,6 +66,7 @@ structure SchedulerState where
 deriving Repr
 
 structure Global where
+    quantumNs : Nat := 0
     schedulers : Std.HashMap Nat SchedulerState := ∅
 deriving Repr
 
@@ -217,13 +219,21 @@ def stepEnqueue (lineNo : Nat) (st : SchedulerState) (e : Event) :
 of 1/(2 * rate) ns, a logged t denotes [2*t*rate - rate, 2*t*rate + rate),
 clipped at zero. Translate that window by the exact unweighted transmission
 time. Backlogged service starts at the previous unrounded departure. -/
-private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep : Nat) :
+private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep quantumNs : Nat) :
     Except String (Nat × Nat) := do
     let rate := st.rateBps
-    let window := fun t => (2 * t * rate - rate, 2 * t * rate + rate)
+    let window := fun t =>
+        let center := 2 * t * rate
+        if quantumNs = 0 then (center - rate, center + rate) else (center, center + 1)
     let (lo, hi) := window start
     let (prevLo, prevHi) := st.busyWindow.getD (lo, hi)
     let duration := size * 16_000_000_000
+    -- Quantization first rounds to the nearest ns, then up to a clock
+    -- tick. The service start is already on the grid.
+    require lineNo (LegacyClock.quantize quantumNs start = start)
+        "WFQ service start is off the configured clock grid"
+    let duration := if quantumNs = 0 then duration else
+        2 * rate * LegacyClock.quantize quantumNs ((duration + rate) / (2 * rate))
     let (depLo, depHi) := window dep
     let earliest := max (max lo prevLo + duration) depLo
     let latest := min (min hi prevHi + duration) depHi
@@ -231,7 +241,7 @@ private def departureWindow (lineNo : Nat) (st : SchedulerState) (start size dep
         s!"departure_time_ns mismatch: {size} bytes at {rate} bps cannot depart at {dep} from {start}"
     pure (earliest, latest)
 
-def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
+def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) (quantumNs : Nat) :
     Except String SchedulerState := do
     let dep ← requireSome lineNo "departure_time_ns" e.departureTimeNs
     require lineNo (dep >= e.timeNs) "departure_time_ns precedes schedule time"
@@ -257,7 +267,7 @@ def stepSchedule (lineNo : Nat) (st : SchedulerState) (e : Event) :
     require lineNo (minQ.key = key)
         s!"scheduled packet is not the exact minimum finish tag: got flow {e.flowId}/packet {e.packetId}, expected flow {minQ.key.1}/packet {minQ.key.2}"
 
-    let deadline ← departureWindow lineNo st e.timeNs queued.sizeBytes dep
+    let deadline ← departureWindow lineNo st e.timeNs queued.sizeBytes dep quantumNs
     let queue := st.queue.erase key
     let pending :=
         { key := key
@@ -324,7 +334,7 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
     let st' ←
         match e.kind with
         | Kind.enqueue => stepEnqueue lineNo st3 e
-        | Kind.schedule => stepSchedule lineNo st3 e
+        | Kind.schedule => stepSchedule lineNo st3 e g.quantumNs
         | Kind.depart => stepDepart lineNo st3 e
     pure { g with schedulers := g.schedulers.insert e.schedulerId st' }
 

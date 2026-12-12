@@ -126,7 +126,7 @@ def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
               -- A PAUSE below XOFF is unambiguously a refresh. Credit a
               -- threshold-level row only if a callback is still owed.
               s.active && r.pauseQuanta > 0 &&
-                match advanceTimers r.srcLine s r.refreshIntervalNs r.timeNs with
+                match advanceTimers r.srcLine s r.timeNs with
                 | .ok timers =>
                     let due := timers.getD r.timeNs {}
                     if r.queueOccupancyBytes.getD 0 < s.xoff then due.belowXoff < due.possible
@@ -171,49 +171,51 @@ def traceSpec : TraceSpec :=
 def observeCoverage (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
   recordCover (covTick cov) g r
 
-def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) :
-    Except (String × CoverageState) (Global × CoverageState) :=
-  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows cov
+def initialState (quantumNs : Nat) : Global := { quantumNs }
 
-theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {cov : CoverageState}
+def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) (quantumNs : Nat := 0) :
+    Except (String × CoverageState) (Global × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage (initialState quantumNs) rows cov
+
+theorem replayCanonicalRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState}
     {g : Global} {cov' : CoverageState} :
-    replayCanonicalRowsWithCoverage rows cov = .ok (g, cov') →
-      TraceSpec.Replay traceSpec traceSpec.init rows g := by
+    replayCanonicalRowsWithCoverage rows cov quantumNs = .ok (g, cov') →
+      TraceSpec.Replay traceSpec (initialState quantumNs) rows g := by
   intro h
   exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
 
-theorem replayCanonicalRows_preserves
+theorem replayCanonicalRows_preserves {quantumNs : Nat}
     {Inv : Global → Prop}
     (hstep : ∀ {g r g'}, Inv g → traceSpec.step g r = .ok g' → Inv g')
     {rows : List Row} {g : Global} :
-    TraceSpec.replayM traceSpec traceSpec.init rows = .ok g →
-      Inv traceSpec.init → Inv g := by
+    TraceSpec.replayM traceSpec (initialState quantumNs) rows = .ok g →
+      Inv (initialState quantumNs) → Inv g := by
   intro h hs
   exact TraceSpec.replayM_preserves traceSpec hstep h hs
 
-private def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
+def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
   let some last := rows.getLast? | return
-  for ((sender, _), state) in g.priorities do
+  for (_, state) in g.priorities do
     if state.active && !state.timers.isEmpty then
-      let port ← requireSome last.srcLine "PFC port" (g.ports.get? sender)
-      discard <| advanceTimers last.srcLine state port.refreshIntervalNs last.timeNs
+      discard <| advanceTimers last.srcLine state last.timeNs
 
-def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+def checkRowsWithCoverage (rows : List Row) (quantumNs : Nat := 0) : CheckOutcome :=
   match canonicalizeRows rows key (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
-      match replayCanonicalRowsWithCoverage rowsSorted {} with
+      match replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | .error err => .error err
       | .ok (g, cov) =>
           match checkLastTimers g rowsSorted with
           | .error e => .error (e, cov)
           | .ok _ => .ok cov
 
-theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
-    checkRowsWithCoverage rows = .ok cov →
+theorem checkRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState} :
+    checkRowsWithCoverage rows quantumNs = .ok cov →
       ∃ rowsSorted g,
         canonicalizeRows rows key (fun r => r.srcLine) = .ok rowsSorted ∧
-        TraceSpec.Replay traceSpec traceSpec.init rowsSorted g := by
+        TraceSpec.Replay traceSpec (initialState quantumNs) rowsSorted g ∧
+        checkLastTimers g rowsSorted = .ok () := by
   intro h
   unfold checkRowsWithCoverage at h
   cases hcanon : canonicalizeRows rows key (fun r => r.srcLine) with
@@ -221,16 +223,15 @@ theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
       simp [hcanon] at h
   | ok rowsSorted =>
       simp [hcanon] at h
-      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} with
+      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | error err =>
           simp [hrun] at h
       | ok pair =>
           rcases pair with ⟨g, cov'⟩
-          exact
-            ⟨ rowsSorted
-            , g
-            , by simp
-            , replayCanonicalRowsWithCoverage_sound hrun ⟩
+          cases htimers : checkLastTimers g rowsSorted with
+          | error e => simp [hrun, htimers] at h
+          | ok _ =>
+              exact ⟨rowsSorted, g, by simp, replayCanonicalRowsWithCoverage_sound hrun, htimers⟩
 
 def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
@@ -267,5 +268,15 @@ def checkRows (rows : List Row) : Except String Unit := do
     (checkRows [a, resume, tied, old, later, { later with eventId := 5, pfcFrameId := 5 }]).isOk &&
     !(checkRows [a, resume, tied, old, { old with eventId := 4, pfcFrameId := 4 }]).isOk &&
     !(checkRows [{ a with refreshIntervalNs := none }, { old with refreshIntervalNs := none }]).isOk
+
+-- A 100 ns timer on a 64 ns clock cannot fire until the second tick.
+#guard
+  let a : Row := ⟨0, 0, .pfcSent, 1, 2, 0, 0, 1, 100, some 1000, some 1000,
+    some 500, some 5000, some 100, none, 2⟩
+  let refresh := fun t => { a with
+    timeNs := t, eventId := 1, pfcFrameId := 1, queueOccupancyBytes := some 750 }
+  (checkRowsWithCoverage [a, refresh 128] 64).isOk &&
+    !(checkRowsWithCoverage [a, refresh 64] 64).isOk &&
+    !(checkRows [a, refresh 128]).isOk
 
 end LeanGuard.PfcEventLog

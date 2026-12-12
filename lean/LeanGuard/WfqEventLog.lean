@@ -176,39 +176,41 @@ def traceSpec : TraceSpec :=
 def observeCoverage (cov : CoverageState) (s : ReplayState) (r : Row) : CoverageState :=
   recordCover (covTick cov) s.g r
 
-def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) :
-    Except (String × CoverageState) (ReplayState × CoverageState) :=
-  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows cov
+def initialState (quantumNs : Nat) : ReplayState := { g := { quantumNs } }
 
-theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {cov : CoverageState}
+def replayCanonicalRowsWithCoverage (rows : List Row) (cov : CoverageState) (quantumNs : Nat := 0) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage (initialState quantumNs) rows cov
+
+theorem replayCanonicalRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState}
     {s : ReplayState} {cov' : CoverageState} :
-    replayCanonicalRowsWithCoverage rows cov = .ok (s, cov') →
-      TraceSpec.Replay traceSpec traceSpec.init rows s := by
+    replayCanonicalRowsWithCoverage rows cov quantumNs = .ok (s, cov') →
+      TraceSpec.Replay traceSpec (initialState quantumNs) rows s := by
   intro h
   exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
 
-theorem replayCanonicalRows_preserves
+theorem replayCanonicalRows_preserves {quantumNs : Nat}
     {Inv : ReplayState → Prop}
     (hstep : ∀ {s r s'}, Inv s → traceSpec.step s r = .ok s' → Inv s')
     {rows : List Row} {s : ReplayState} :
-    TraceSpec.replayM traceSpec traceSpec.init rows = .ok s →
-      Inv traceSpec.init → Inv s := by
+    TraceSpec.replayM traceSpec (initialState quantumNs) rows = .ok s →
+      Inv (initialState quantumNs) → Inv s := by
   intro h hs
   exact TraceSpec.replayM_preserves traceSpec hstep h hs
 
-def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+def checkRowsWithCoverage (rows : List Row) (quantumNs : Nat := 0) : CheckOutcome :=
   match canonicalizeRows rows key (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
-      match replayCanonicalRowsWithCoverage rowsSorted {} with
+      match replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | .error err => .error err
       | .ok (_, cov) => .ok cov
 
-theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
-    checkRowsWithCoverage rows = .ok cov →
+theorem checkRowsWithCoverage_sound {quantumNs : Nat} {rows : List Row} {cov : CoverageState} :
+    checkRowsWithCoverage rows quantumNs = .ok cov →
       ∃ rowsSorted s,
         canonicalizeRows rows key (fun r => r.srcLine) = .ok rowsSorted ∧
-        TraceSpec.Replay traceSpec traceSpec.init rowsSorted s := by
+        TraceSpec.Replay traceSpec (initialState quantumNs) rowsSorted s := by
   intro h
   unfold checkRowsWithCoverage at h
   cases hcanon : canonicalizeRows rows key (fun r => r.srcLine) with
@@ -216,7 +218,7 @@ theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
       simp [hcanon] at h
   | ok rowsSorted =>
       simp [hcanon] at h
-      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} with
+      cases hrun : replayCanonicalRowsWithCoverage rowsSorted {} quantumNs with
       | error err =>
           simp [hrun] at h
       | ok pair =>
@@ -250,5 +252,13 @@ def checkRows (rows : List Row) : Except String Unit := do
       { a with eventId := 3, kind := .depart, departureTimeNs := some 0 },
       { b with eventId := 4, kind := .schedule, departureTimeNs := some dep }]).isOk
   chain 1 && !(chain 0)
+
+-- The legacy writer rounds to ns before rounding up to the configured grid.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1024, 1, 100000000, 0, 81920, none, 2⟩
+  let schedule := fun t => { a with eventId := 1, kind := .schedule, departureTimeNs := some t }
+  (checkRowsWithCoverage [a, schedule 100000] 100000).isOk &&
+    !(checkRowsWithCoverage [a, schedule 81920] 100000).isOk &&
+    !(checkRows [a, schedule 100000]).isOk
 
 end LeanGuard.WfqEventLog

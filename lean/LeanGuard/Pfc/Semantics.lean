@@ -1,6 +1,7 @@
 import Std
 
 import LeanGuard.Shared.Check
+import LeanGuard.Wfq.LegacyClock
 import LeanGuard.Shared.Key
 
 namespace LeanGuard.Pfc.Semantics
@@ -76,6 +77,7 @@ structure PriorityState where
   xon : Nat
   capacity : Nat
   quanta : Nat
+  interval : Option Nat
   active : Bool := false
   -- RESUME clears the scheduling marker, but does not cancel callbacks
   -- already in the event queue. A quick reassertion can leave several due.
@@ -83,6 +85,7 @@ structure PriorityState where
 deriving Repr
 
 structure Global where
+  quantumNs : Nat := 0
   pending : Std.HashMap (Nat × Nat) PendingInfo := ∅
   ports : Std.HashMap Nat PortConfig := ∅
   priorities : Std.HashMap (Nat × Nat) PriorityState := ∅
@@ -90,10 +93,9 @@ deriving Repr
 
 /-- Account for callbacks strictly before the next observation. The trace
 may end between sends at the same timestamp. -/
-def advanceTimers (lineNo : Nat) (s : PriorityState) (refreshIntervalNs : Option Nat)
-    (now : Nat) : Except String Timers := do
+def advanceTimers (lineNo : Nat) (s : PriorityState) (now : Nat) : Except String Timers := do
   let mut timers := s.timers
-  if let some interval := refreshIntervalNs then
+  if let some interval := s.interval then
     require lineNo (interval > 0) "refresh_interval_ns must be positive"
     -- Settle tied sends together. Only the last observed instant can add
     -- a successor here, so at most one extra deadline may need retiring.
@@ -118,8 +120,8 @@ private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat) 
     require lineNo s.active "resume sent while not paused"
     require lineNo (occ ≤ s.xon) s!"resume requires occupancy ≤ xon: occ={occ} xon={s.xon}"
 
-  let mut timers ← advanceTimers lineNo s e.refreshIntervalNs now
-  if let some interval := e.refreshIntervalNs then
+  let mut timers ← advanceTimers lineNo s now
+  if let some interval := s.interval then
     -- A callback while idle is silent. A fresh assertion always starts
     -- another timer, but a repeated threshold send never postpones one.
     if !s.active && pause then
@@ -166,13 +168,18 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
             require lineNo (prev = port) "PFC peer or timer intervals changed"
             pure g.ports
       let k := (e.senderId, e.priority)
-      let s := g.priorities.getD k { xoff, xon, capacity := cap, quanta := e.pauseQuanta }
+      require lineNo (LegacyClock.quantize g.quantumNs e.timeNs = e.timeNs)
+        "PFC send is off the configured clock grid"
+      let s := g.priorities.getD k {
+        xoff, xon, capacity := cap, quanta := e.pauseQuanta
+        interval := e.refreshIntervalNs.map (LegacyClock.quantize g.quantumNs) }
       require lineNo (s.xoff = xoff && s.xon = xon && s.capacity = cap)
         "PFC thresholds or capacity changed"
       let next ← stepSend lineNo s e occ
 
       pure
-        { ports
+        { g with
+          ports
           priorities := g.priorities.insert k next
           pending :=
             g.pending.insert pendingKey

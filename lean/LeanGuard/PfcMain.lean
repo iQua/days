@@ -6,14 +6,14 @@ open LeanGuard.PfcEventLog
 open LeanGuard.Shared
 
 def usage : String :=
-  "usage: pfc_check [--coverage-out <path>] <path/to/pfc_events.csv>"
+  "usage: pfc_check [--time-quantum-ns <ns>] [--coverage-out <path>] <path/to/pfc_events.csv>"
 
 def main (args : List String) : IO UInt32 := do
-  match parseCoverageOut args with
+  match LeanGuard.LegacyClock.parseArgs args with
   | .error _ =>
       IO.eprintln usage
       pure 2
-  | .ok parsed =>
+  | .ok (quantumNs, parsed) =>
       match parsed.inputs with
       | [path] =>
           let content ← IO.FS.readFile path
@@ -40,7 +40,7 @@ def main (args : List String) : IO UInt32 := do
                       pure 2
           | .ok rows =>
               let rowCount := rows.length
-              match checkRowsWithCoverage rows with
+              match checkRowsWithCoverage rows quantumNs with
               | .ok cov =>
                   let report : CoverageReport :=
                     { checker := "pfc_check"
