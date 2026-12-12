@@ -1119,32 +1119,32 @@ impl CpuLp<'_> {
         let mut same_time_continuations = 0_u64;
         let mut fallback_classified_pushes = 0_u64;
         let mut continuation = None;
-        while continuation.is_some()
-            || self
-                .futures
-                .peek_key()
-                .is_some_and(|key| u128::from(key.time_ns) < exclusive_horizon_ns)
-        {
-            if let Some(fault) = fault {
-                if fault.worker == worker
-                    && fault.round == round
-                    && events_processed == fault.after_events
-                {
-                    match fault.kind {
-                        CpuFaultKind::Failure => {
-                            return Err(ExecutionError::WorkerFailed { worker, round });
+        loop {
+            let check_fault = || {
+                if let Some(fault) = fault {
+                    if fault.worker == worker
+                        && fault.round == round
+                        && events_processed == fault.after_events
+                    {
+                        match fault.kind {
+                            CpuFaultKind::Failure => {
+                                return Err(ExecutionError::WorkerFailed { worker, round });
+                            }
+                            CpuFaultKind::Panic => panic!("injected CPU worker panic"),
                         }
-                        CpuFaultKind::Panic => panic!("injected CPU worker panic"),
                     }
                 }
-            }
-
+                Ok(())
+            };
             let event = if let Some(event) = continuation.take() {
+                check_fault()?;
                 event
             } else {
-                self.futures
-                    .pop()?
-                    .expect("peek_key established a pending event")
+                let Some(event) = self.futures.pop_before(exclusive_horizon_ns, check_fault)?
+                else {
+                    break;
+                };
+                event
             };
             let preserved_packet = if self.pinned_packets.contains(&event.payload) {
                 Some(self.transitions.packet_descriptor(event.payload)?)
