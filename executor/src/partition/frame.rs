@@ -340,4 +340,73 @@ mod tests {
             bad[21..25].copy_from_slice(&first);
         });
     }
+
+    #[test]
+    fn p21_a4_part_nonempty_frame_preserves_the_last_frontier() {
+        use crate::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
+        use crate::{Backend, CpuConfig, ObservationMode, run_scalar, validate};
+
+        // The request crosses in 25 ns, followed by 1,000 ns of compute,
+        // a 4 ns reply timer and the 25 ns return lane.
+        let mut image = crate::stage_sizing::tests::local_request_reply_image();
+        let start = u64::MAX - (25 + 1_000 + 4 + 25);
+        image.stop_time_ns = u64::MAX;
+        image.initial_events[0].key.time_ns = start;
+        image.host_states[0].generators[0]
+            .next_emission
+            .departure_time_ns = start;
+        validate(&image, Backend::Cuda).unwrap();
+
+        let mut config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
+        config.round_records = true;
+        let cpu = run_partitioned(&image, None, &config, ObservationMode::Summary).unwrap();
+        let scalar = run_scalar(&image, None).unwrap();
+        assert!(scalar.pending_events.is_empty());
+        assert_eq!(cpu.result.into_run_result(&image).unwrap(), scalar);
+        assert_eq!(cpu.rounds.last().unwrap().frontier_ns, u64::MAX);
+
+        // Just before the final drain the reply is the only pending event.
+        // Rebuild its frame and check it against the actual CPU export.
+        let prefix = run_scalar(&image, Some(u64::MAX)).unwrap();
+        let [event] = prefix.pending_events[..] else {
+            panic!("expected one reply");
+        };
+        let record = encode_channel_record(event, prefix.resident_packets[0]).unwrap();
+        let mut builder = FrameBuilder::new(2, 1, 0, Vec::new());
+        builder.push(1, &record).unwrap();
+        let frame = Frame::parse(builder.finish().into_words()).unwrap();
+        assert_eq!(frame.fnv1a64(), cpu.rounds[2].frames[1].fnv1a64);
+        assert_eq!(frame.header().min_time_ns, Some(u64::MAX));
+    }
+
+    fn single_record_words(seq: u64) -> Vec<u64> {
+        let mut arrival = record(seq);
+        arrival[1] = u64::from(crate::event_phase(crate::EventKind::RemoteArrival));
+        let mut builder = FrameBuilder::new(0, 0, 1, Vec::new());
+        builder.push(0, &arrival).unwrap();
+        Frame::parse(builder.finish().into_words())
+            .unwrap()
+            .into_words()
+    }
+
+    #[test]
+    fn p21_a4_part_channel_frame_rejects_a_timer_phase() {
+        let mut words = single_record_words(0);
+        words[FRAME_HEADER_WORDS + SEGMENT_HEADER_WORDS + 1] =
+            u64::from(crate::event_phase(crate::EventKind::PacingTimer));
+        assert!(
+            matches!(Frame::parse(words), Err(ExecutionError::InvalidFrame(_))),
+            "a channel carries only RemoteArrival events, which have phase zero"
+        );
+    }
+
+    #[test]
+    fn p21_a4_part_channel_frame_rejects_a_nonboolean_tcp_flag() {
+        let mut words = single_record_words(2); // TcpData
+        *words.last_mut().unwrap() = 2;
+        assert!(
+            matches!(Frame::parse(words), Err(ExecutionError::InvalidFrame(_))),
+            "a corrupt TCP retransmission word must not silently decode as true"
+        );
+    }
 }
