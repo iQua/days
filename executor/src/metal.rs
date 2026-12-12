@@ -1914,7 +1914,6 @@ impl MetalPlan {
             .unwrap_or(1_u128 << 64)
             .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
-        let mut ready_token = crate::scalar::tcp_ready_tokens(image);
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
@@ -1922,7 +1921,7 @@ impl MetalPlan {
             // An imported ready cannot be cancelled. Retain its unmarked
             // descriptor on the source through exactly the cuts it survives.
             if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
-                if let Some(token) = ready_token(event.payload) {
+                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
                     orphan_packets.push(token);
                 }
             }
@@ -4725,12 +4724,15 @@ impl MetalBuffers {
                     node: None,
                 })?,
         };
-        let mut resident = self
-            .orphan_packets
-            .iter()
-            .copied()
-            .map(|packet| (packet.id, packet))
-            .collect::<BTreeMap<_, _>>();
+        let mut resident = BTreeMap::new();
+        let mut ready = crate::scalar::TcpReadyTokens::default();
+        for &packet in &self.orphan_packets {
+            if matches!(packet.kind, PacketKind::TcpData(_)) {
+                ready.push(packet);
+            } else {
+                resident.insert(packet.id, packet);
+            }
+        }
         for node in &image.nodes {
             let lp = node.id.0 as usize;
             let base = lp * NODE_WORDS;
@@ -5037,6 +5039,16 @@ impl MetalBuffers {
         }
         pending_events.sort_unstable_by_key(|event| event.key);
 
+        ready.set_heads(|flow| {
+            let row = flow.0 as usize;
+            (ledger_plan.count(row) != 0).then(|| {
+                let base = ledger_plan.destination(row) * TCP_LEDGER_RECORD_WORDS;
+                (ledger_records[base + 2], ledger_records[base + 1])
+            })
+        });
+        for token in ready.finish(image, &resident, |slot| host_states.get(slot)) {
+            resident.entry(token.id).or_insert(token);
+        }
         for flow in 0..flow_count {
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.

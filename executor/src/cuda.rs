@@ -2885,7 +2885,6 @@ impl CudaPlan {
             .unwrap_or(1_u128 << 64)
             .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
-        let mut ready_token = crate::scalar::tcp_ready_tokens(image);
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
@@ -2893,7 +2892,7 @@ impl CudaPlan {
             // An imported ready cannot be cancelled. Retain its unmarked
             // descriptor on the source through exactly the cuts it survives.
             if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
-                if let Some(token) = ready_token(event.payload) {
+                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
                     if plan_owns(
                         ownership,
                         image.flows[token.flow.0 as usize].source.0 as usize,
@@ -5826,11 +5825,11 @@ impl CudaBuffers {
                 })?,
         };
         let mut resident = BTreeMap::new();
+        let mut ready = crate::scalar::TcpReadyTokens::default();
         let mut ledger = BTreeMap::new();
         for &packet in &self.orphan_packets {
-            // Put TCP tokens below wire packets even across partition slices.
             if matches!(packet.kind, PacketKind::TcpData(_)) {
-                ledger.insert(packet.id, packet);
+                ready.push(packet);
             } else {
                 resident.insert(packet.id, packet);
             }
@@ -6141,6 +6140,16 @@ impl CudaBuffers {
             }
         }
         pending_events.sort_unstable_by_key(|event| event.key);
+        ready.set_heads(|flow| {
+            let row = flow_rows.source(flow.0 as usize)?;
+            (ledger_plan.count(row) != 0).then(|| {
+                let base = ledger_plan.destination(row) * TCP_LEDGER_RECORD_WORDS;
+                (ledger_records[base + 2], ledger_records[base + 1])
+            })
+        });
+        for token in ready.finish(image, &resident, |slot| host_states.get(slot)) {
+            ledger.insert(token.id, token);
+        }
         for flow in 0..flow_count {
             let Some(local) = flow_rows.source(flow) else {
                 continue;

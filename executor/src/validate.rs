@@ -9089,11 +9089,17 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
         .filter(|flow| flow.id == id)
 }
 
-pub(crate) fn tcp_highest_ack(image: &SimulationImage, id: crate::FlowId) -> Option<u64> {
+/// Look up a sender in the completed host table. A partition has no
+/// host state for a sender owned by another slice.
+pub(crate) fn tcp_sender_mss<'a>(
+    image: &SimulationImage,
+    id: crate::FlowId,
+    host: impl Fn(usize) -> Option<&'a crate::HostState>,
+) -> Option<u64> {
     let source = node(image, flow(image, id)?.source)?;
-    let host = image.host_states.get(source.state_slot as usize)?;
-    match ascending_generator(host, id)?.kind {
-        FlowGeneratorKind::Tcp(tcp) => Some(tcp.highest_ack),
+    let state = host(source.state_slot as usize)?;
+    match ascending_generator(state, id)?.kind {
+        FlowGeneratorKind::Tcp(tcp) => Some(tcp.mss_bytes),
         _ => None,
     }
 }

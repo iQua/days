@@ -5502,6 +5502,223 @@ fn switch_ready_checkpoint() -> SimulationImage {
     start
 }
 
+fn two_wakes_checkpoint(size: u64) -> SimulationImage {
+    let mut start = switch_ready_checkpoint();
+    start.initial_packets[0].size_bytes = size;
+    let mut sender = start.initial_packets[0];
+    sender.id = PayloadId(8);
+    sender.size_bytes = 384;
+    let PacketKind::TcpData(header) = &mut sender.kind else {
+        unreachable!()
+    };
+    header.sequence = 128;
+    let mut wake = start.initial_packets[0];
+    wake.id = PayloadId(12);
+    start.initial_packets.extend([sender, wake]);
+
+    let source = &mut start.host_states[0];
+    source.next_payload_seq = 4;
+    source.queue.push_back(sender.id);
+    source.tx_ready_pending = true;
+    let generator = &mut source.generators[0];
+    let FlowGeneratorKind::Tcp(tcp) = &mut generator.kind else {
+        unreachable!()
+    };
+    tcp.highest_ack = 256;
+    tcp.active_timer.as_mut().unwrap().sequence = 256;
+    tcp.bytes_in_flight = 768;
+    generator.feedback.outstanding_bytes = 768;
+    generator.feedback.unacknowledged_bytes = 768;
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1000,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: SOURCE,
+            origin_seq: source.next_origin_seq,
+        },
+        target: SOURCE,
+        kind: EventKind::TxReady,
+        payload: wake.id,
+    });
+    source.next_origin_seq += 1;
+    start.host_states[1].tcp_receivers[0].next_expected_sequence = 256;
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+fn retired_copy_checkpoint(size: u64) -> SimulationImage {
+    let mut start = delayed_trim_checkpoint(size);
+    start.host_states[0].queue.push_back(PayloadId(6));
+    let mut copy = start.initial_packets[0];
+    copy.id = PayloadId(8);
+    start.initial_packets.push(copy);
+    start.host_states[0].next_payload_seq = 5;
+    start.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 1,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: 2,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: copy.id,
+    });
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
+#[test]
+fn review_r2_two_wakes() {
+    for size in [500, MSS + 12, MSS] {
+        let start = two_wakes_checkpoint(size);
+        let before = admission::checkpoint(start.clone(), 451);
+        assert_eq!(before.initial_packets[0], start.initial_packets[0]);
+        for end in [451, 452, 459, 460, 500, 501] {
+            let direct = admission::resume(&start, Some(end));
+            let resumed = admission::resume(&before, Some(end));
+            assert_eq!(
+                checkpoint_image(&before, &resumed),
+                checkpoint_image(&start, &direct),
+                "size {size} at {end}"
+            );
+            let packet = |id| resumed.resident_packets.iter().find(|p| p.id == id);
+            let host = packet(PayloadId(12)).unwrap();
+            let switch = packet(FIRST);
+            assert_eq!(switch.is_some(), end <= 500);
+            if let Some(switch) = switch {
+                assert_eq!(switch.size_bytes, host.size_bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn review_r2_retired_copy() {
+    for size in [500, MSS + 12, MSS] {
+        let start = retired_copy_checkpoint(size);
+        let live = admission::resume(&start, Some(1));
+        assert!(
+            live.resident_packets
+                .contains(start.initial_packets.last().unwrap())
+        );
+        let saved = admission::checkpoint(start.clone(), 2);
+        assert!(saved.initial_packets.iter().all(|p| p.id != PayloadId(8)));
+        assert_eq!(saved.initial_events[0].key.time_ns, 5);
+        // Saving twice before the next event must leave the token unchanged.
+        for end in [2, 1000, 1001] {
+            let direct = admission::resume(&start, Some(end));
+            let resumed = admission::resume(&saved, Some(end));
+            assert_eq!(
+                checkpoint_image(&saved, &resumed),
+                checkpoint_image(&start, &direct),
+                "size {size} at {end}"
+            );
+        }
+    }
+}
+
+#[test]
+fn partitioned_tcp_wakeups_preserve_only_the_live_wire_mark() {
+    use days_executor::partition::{
+        PartitionPolicy, PartitionedConfig, PartitionedResult, run_partitioned,
+    };
+
+    for queued_twin in [false, true] {
+        let mut start = two_wakes_checkpoint(500);
+        start.initial_packets[0].ecn_marked = true;
+        if queued_twin {
+            start.host_states[0].queue.push_back(PayloadId(12));
+        }
+        for end in [451, 452, 500, 501] {
+            let expected = admission::resume(&start, Some(end));
+            let wire = expected.resident_packets.iter().find(|p| p.id == FIRST);
+            if end == 451 {
+                assert_eq!(wire, Some(&start.initial_packets[0]));
+            } else {
+                assert!(wire.is_none_or(|p| !p.ecn_marked));
+            }
+            let host = expected
+                .resident_packets
+                .iter()
+                .find(|p| p.id == PayloadId(12))
+                .unwrap();
+            assert!(!host.ecn_marked);
+            if let Some(packet) = wire {
+                assert_eq!(host.size_bytes, packet.size_bytes);
+            }
+            let fingerprint = PartitionedResult::Whole(Box::new(expected.clone()))
+                .fingerprint(&start)
+                .unwrap();
+            for k in [2, 3, 4] {
+                let config = PartitionedConfig::cpu(
+                    k,
+                    PartitionPolicy::Lpt,
+                    CpuConfig {
+                        workers: 2,
+                        ..CpuConfig::default()
+                    },
+                );
+                let run =
+                    run_partitioned(&start, Some(end), &config, ObservationMode::Summary).unwrap();
+                assert_eq!(run.result.fingerprint(&start).unwrap(), fingerprint);
+                assert_eq!(run.result.into_run_result(&start).unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn retired_wakeup_length_is_stable_as_the_ack_advances() {
+    for (size, acknowledgment) in [
+        (500, 300),
+        (500, 500),
+        (500, 512),
+        (524, 513),
+        (524, 768),
+        (524, 1024),
+    ] {
+        let mut start = delayed_trim_checkpoint(size);
+        let sink = &mut start.host_states[1];
+        sink.next_origin_seq = 1;
+        sink.next_payload_seq = 1;
+        sink.tcp_receivers[0].next_expected_sequence = acknowledgment;
+        let ack = PacketDescriptor {
+            id: PayloadId(1),
+            flow: FLOW,
+            size_bytes: ACK_BYTES,
+            ecn_marked: false,
+            kind: PacketKind::TcpAck(TcpAckHeader {
+                acknowledgment,
+                acknowledged_bytes: acknowledgment - 256,
+                echoed_sent_time_ns: 0,
+            }),
+        };
+        start.initial_packets.insert(1, ack);
+        start.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 1,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SINK,
+                origin_seq: 0,
+            },
+            target: SOURCE,
+            kind: EventKind::RemoteArrival,
+            payload: ack.id,
+        });
+        start.initial_events.sort_by_key(|event| event.key);
+        let before = admission::checkpoint(start.clone(), 1);
+        assert_eq!(before.initial_packets[0].size_bytes, 1);
+        let direct = admission::resume(&start, Some(2));
+        let resumed = admission::resume(&before, Some(2));
+        assert_eq!(
+            checkpoint_image(&start, &direct),
+            checkpoint_image(&before, &resumed),
+            "after ACK {acknowledgment}"
+        );
+    }
+}
+
 #[test]
 fn switch_tcp_ready_still_selects_its_egress_after_ack() {
     check_ready_lifetime(
