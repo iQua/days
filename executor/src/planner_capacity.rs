@@ -153,8 +153,7 @@ impl PlannerCapacityContext {
                             dcqcn.rate.packet_size_bytes,
                         )
                     }
-                    // Device backends refuse RoCE queue pairs; one byte is conservative.
-                    FlowGeneratorKind::Roce(_) => 1,
+                    FlowGeneratorKind::Roce(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
                 };
                 // A compute stage's generator is a timer (P16 G1): it sources no packet.
                 if !is_compute_timer_generator(generator.kind) {
@@ -171,17 +170,11 @@ impl PlannerCapacityContext {
                     continue;
                 }
                 let packet_count = data_counts[flow];
-                let burst = match generator.kind {
-                    FlowGeneratorKind::Constant(constant) => {
-                        interval_burst(packet_count, constant.interval_ns, lookahead)
-                    }
-                    FlowGeneratorKind::Rate(rate) => {
-                        interval_burst(packet_count, rate.pacing_interval_ns, lookahead)
-                    }
-                    FlowGeneratorKind::Tcp(_)
-                    | FlowGeneratorKind::Dcqcn(_)
-                    | FlowGeneratorKind::Roce(_) => packet_count,
-                };
+                let burst = crate::device_sizing::generator_round_burst(
+                    &generator.kind,
+                    packet_count,
+                    lookahead,
+                );
                 generator_round_bursts[flow] = generator_round_bursts[flow].saturating_add(burst);
             }
         }
@@ -642,16 +635,6 @@ impl PlannerCapacityContext {
     fn debug_assert_sampled_minimum_packet_sizes(&self, _image: &SimulationImage) {}
 }
 
-fn interval_burst(packet_count: usize, interval_ns: u64, lookahead: Option<u64>) -> usize {
-    lookahead.map_or(packet_count, |lookahead| {
-        packet_count.min(
-            usize::try_from(lookahead / interval_ns)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-        )
-    })
-}
-
 #[cfg(any(test, feature = "planner-test-hooks"))]
 fn precompute_minimum_packet_sizes(
     image: &SimulationImage,
@@ -690,8 +673,7 @@ fn precompute_minimum_packet_sizes(
                     dcqcn.rate.packet_size_bytes,
                 )
             }
-            // Device backends refuse RoCE queue pairs; one byte is conservative.
-            FlowGeneratorKind::Roce(_) => 1,
+            FlowGeneratorKind::Roce(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
         };
         if !is_compute_timer_generator(generator.kind) {
             update_minimum_packet_size(&mut minimums[flow][0], size);
@@ -710,9 +692,7 @@ fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     match kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.ack_size_bytes),
         FlowGeneratorKind::Dcqcn(dcqcn) => Some(dcqcn.cnp_size_bytes),
-        // Device backends refuse RoCE queue pairs at validation; one byte keeps a direct
-        // planning request conservative.
-        FlowGeneratorKind::Roce(_) => Some(1),
+        FlowGeneratorKind::Roce(_) => Some(crate::device_sizing::ROCE_MIN_PACKET_BYTES),
         FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
     }
 }
@@ -836,8 +816,9 @@ fn legacy_minimum_packet_size(
                                     dcqcn.rate.packet_size_bytes,
                                 )
                             }
-                            // Device backends refuse RoCE queue pairs; one byte is conservative.
-                            FlowGeneratorKind::Roce(_) => 1,
+                            FlowGeneratorKind::Roce(_) => {
+                                crate::device_sizing::ROCE_MIN_PACKET_BYTES
+                            }
                         })
                 })
                 .into_iter()
@@ -881,16 +862,8 @@ fn legacy_generator_round_burst(
                     GeneratorStatus::Scheduled | GeneratorStatus::Blocked
                 )
         })
-        .map(|generator| match generator.kind {
-            FlowGeneratorKind::Constant(constant) => {
-                interval_burst(packet_count, constant.interval_ns, lookahead)
-            }
-            FlowGeneratorKind::Rate(rate) => {
-                interval_burst(packet_count, rate.pacing_interval_ns, lookahead)
-            }
-            FlowGeneratorKind::Tcp(_)
-            | FlowGeneratorKind::Dcqcn(_)
-            | FlowGeneratorKind::Roce(_) => packet_count,
+        .map(|generator| {
+            crate::device_sizing::generator_round_burst(&generator.kind, packet_count, lookahead)
         })
         .fold(0, usize::saturating_add)
 }

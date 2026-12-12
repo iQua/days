@@ -65,9 +65,7 @@ const FLOW_WORDS: usize = 6;
 const LINK_WORDS: usize = 4;
 const ARENA_META_WORDS: usize = 4;
 const SUMMARY_COUNTERS: usize = 12;
-const OBSERVED_WORDS: usize = 7;
-const DEPARTURE_WORDS: usize = 12;
-const ARRIVAL_WORDS: usize = 13;
+use crate::device_sizing::{ARRIVAL_WORDS, DEPARTURE_WORDS, OBSERVED_WORDS};
 const LP_STATE_WORDS: usize = 7;
 // On a successful attempt LP error-arena storage is unused and carries this cumulative metric.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
@@ -2262,12 +2260,8 @@ impl CudaPlan {
     /// Bytes the plan places on the device: every plane and `tcp_state`, as
     /// `size_cuda_plan_for_testing` reports them (P16 D2).
     fn device_bytes(&self) -> usize {
-        self.plane_words()
-            .into_iter()
-            .chain([self.tcp_state.len()])
-            .fold(0_usize, |total, words| {
-                total.saturating_add(words.saturating_mul(std::mem::size_of::<u64>()))
-            })
+        crate::device_sizing::device_bytes(&self.plane_words(), self.tcp_state.len())
+            .expect("the planner checked every device plane before packing")
     }
 
     /// Bytes of the plan's planes held on the host until upload: every plane but the all-zero
@@ -3099,11 +3093,13 @@ impl CudaPlan {
             for (flow, descriptor) in image.flows.iter().enumerate() {
                 if capacity_context.dcqcn_generator(image, flow) {
                     let source = descriptor.source.0 as usize;
-                    capacities[source] = capacities[source].saturating_add(2);
+                    capacities[source] = capacities[source]
+                        .saturating_add(crate::device_sizing::DCQCN_FALLBACK_SLOTS);
                 }
                 if capacity_context.roce_generator(image, flow) {
                     let source = descriptor.source.0 as usize;
-                    capacities[source] = capacities[source].saturating_add(3);
+                    capacities[source] = capacities[source]
+                        .saturating_add(crate::device_sizing::ROCE_FALLBACK_SLOTS);
                 }
                 if capacity_context.tcp_generator(image, flow).is_some() {
                     let feedback = flow_feedback_counts[flow];

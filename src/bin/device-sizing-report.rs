@@ -1,8 +1,8 @@
 //! Host-only device sizing report.
 //!
-//! Lowers one fixture and prints the exact default device plan the Metal and CUDA planners would
-//! allocate: every plane, the event arenas, and the total. It is host arithmetic only: it never
-//! allocates device memory and never executes the simulation, so it runs on any machine.
+//! Projects a streams-enabled Summary plan without allocating device memory or
+//! executing the simulation. Reports the shared projection and the backend ABI
+//! adjustments for default whole-image uploads.
 //!
 //! Usage: `device-sizing-report [FIXTURE]`, with `FIXTURE` relative to the repository root. The
 //! default is the k48 width-via-load 30% sustained fixture.
@@ -33,10 +33,23 @@ fn main() {
     );
     for plane in &report.planes {
         println!(
-            "record=device_sizing_plane index={} name={} words={} bytes={} fixture={fixture}",
-            plane.index, plane.name, plane.words, plane.bytes,
+            "record=device_sizing_plane index={} name={} words={} bytes={} logical_bytes={} physical_bytes={} fixture={fixture}",
+            plane.index,
+            plane.name,
+            plane.words,
+            plane.bytes,
+            plane.words * 8,
+            plane.bytes,
         );
     }
+    let (metal, cuda) = backend_totals(report.total_device_bytes, image.flows.is_empty());
+    println!(
+        "record=device_sizing_backend backend=metal indirect_dispatch_bytes=16 total_device_bytes={metal} fixture={fixture}"
+    );
+    println!(
+        "record=device_sizing_backend backend=cuda params_delta_bytes=-8 empty_tcp_delta_bytes={} total_device_bytes={cuda} fixture={fixture}",
+        if image.flows.is_empty() { 96 } else { 0 }
+    );
     let arenas = report.event_arenas;
     println!(
         "record=device_sizing_arena legacy_heap_event_slots={} \
@@ -62,4 +75,117 @@ fn main() {
         report.total_device_bytes as f64 / 1_048_576.0,
         report.total_device_bytes as f64 / 1_073_741_824.0,
     );
+}
+
+// Metal appends two indirect-dispatch words. CUDA omits the Metal threadgroup
+// parameter and reserves both TCP metadata rows even when there are no flows.
+fn backend_totals(projected: usize, empty: bool) -> (usize, usize) {
+    let metal = projected
+        .checked_add(16)
+        .expect("Metal plan bytes overflow");
+    let cuda = (projected - 8)
+        .checked_add(if empty { 12 * 8 } else { 0 })
+        .expect("CUDA plan bytes overflow");
+    (metal, cuda)
+}
+
+#[cfg(all(
+    test,
+    feature = "test",
+    any(
+        feature = "cuda",
+        feature = "cuda-planner-test",
+        all(feature = "metal", target_vendor = "apple")
+    )
+))]
+mod tests {
+    use days_executor::{DeviceSizingReport, ObservationMode, size_default_device_plan};
+
+    fn compare(
+        projected: &DeviceSizingReport,
+        actual: &DeviceSizingReport,
+        metal: bool,
+        empty: bool,
+    ) {
+        assert_eq!(actual.event_arenas, projected.event_arenas);
+        assert_eq!(
+            actual.channel_stream_capacity_distribution,
+            projected.channel_stream_capacity_distribution
+        );
+        assert_eq!(actual.planes.len(), 29);
+        assert_eq!(projected.planes.len(), 29);
+        let mut total = 0;
+        for (expected, plane) in projected.planes.iter().zip(&actual.planes) {
+            assert_eq!((expected.index, expected.name), (plane.index, plane.name));
+            let words = match (metal, plane.name) {
+                (true, "control") => expected.words + 2,
+                (false, "params") => expected.words - 1,
+                (false, "tcp_state") if empty => 13,
+                _ => expected.words,
+            };
+            assert_eq!(plane.words, words, "{}", plane.name);
+            assert_eq!(expected.bytes, expected.words.max(1) * 8, "{}", plane.name);
+            assert_eq!(plane.bytes, words.max(1) * 8, "{}", plane.name);
+            total += plane.bytes;
+        }
+        assert_eq!(actual.total_device_bytes, total);
+        let (metal_bytes, cuda_bytes) = super::backend_totals(projected.total_device_bytes, empty);
+        assert_eq!(total, if metal { metal_bytes } else { cuda_bytes });
+    }
+
+    #[test]
+    fn summary_projection_matches_every_production_plane() {
+        for fixture in [
+            "configs/ci/executor_smoke.toml",
+            "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
+            "configs/p14/dcqcn_simple_zero_xoff.toml",
+            "configs/p15/roce_lossless_pfc.toml",
+            "configs/p15/roce_gbn_lossy.toml",
+            "configs/p15/hostpfc_multi_qp_tcp.toml",
+            "configs/p15/roce_compute_dag.toml",
+            "configs/p16/rail_mini_tcp_allgather.toml",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+            let image = days::scenario::compile_config(&path).unwrap();
+            eprintln!("{fixture}");
+            check(&image);
+            if fixture == "configs/ci/executor_smoke.toml" {
+                let mut idle = image;
+                idle.channels.clear();
+                idle.flows.clear();
+                idle.initial_events.clear();
+                idle.initial_packets.clear();
+                for host in &mut idle.host_states {
+                    host.generators.clear();
+                }
+                check(&idle);
+            }
+        }
+    }
+
+    fn check(image: &days_executor::SimulationImage) {
+        let report = size_default_device_plan(image).unwrap();
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let actual = days_executor::size_metal_plan_for_testing(
+                image,
+                None,
+                Default::default(),
+                ObservationMode::Summary,
+            )
+            .unwrap();
+            compare(&report, &actual, true, image.flows.is_empty());
+        }
+        #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+        {
+            let actual = days_executor::size_cuda_plan_for_testing(
+                image,
+                None,
+                Default::default(),
+                ObservationMode::Summary,
+            )
+            .unwrap();
+            compare(&report, &actual, false, image.flows.is_empty());
+        }
+    }
 }
