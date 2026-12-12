@@ -26,6 +26,8 @@ structure Event where
   xoffThresholdBytes : Option Nat
   xonThresholdBytes : Option Nat
   bufferCapacityBytes : Option Nat
+  refreshIntervalNs : Option Nat
+  drainIntervalNs : Option Nat
   srcLine : Nat
 deriving Repr
 
@@ -46,18 +48,94 @@ structure PendingInfo where
   pauseQuanta : Nat
 deriving Repr
 
-structure Global where
-  pending : Std.HashMap (Nat × Nat) PendingInfo := ∅
-  pauseActive : Std.HashMap (Nat × Nat) Bool := ∅
+structure PortConfig where
+  receiverId : Nat
+  refreshIntervalNs : Option Nat
+  drainIntervalNs : Option Nat
+deriving DecidableEq, Repr
+
+/-- Callbacks sharing a deadline may run on either side of a tied RESUME.
+Only sends below XOFF must be callbacks. At other occupancies a packet
+arrival can produce the same frame. -/
+structure Refresh where
+  required : Nat := 0
+  possible : Nat := 0
+  sends : Nat := 0
+  belowXoff : Nat := 0
 deriving Repr
 
-def isPaused (g : Global) (senderId priority : Nat) : Bool :=
-  match g.pauseActive.get? (senderId, priority) with
-  | none => false
-  | some b => b
+abbrev Timers := Std.TreeMap Nat Refresh
 
-def setPaused (g : Global) (senderId priority : Nat) (paused : Bool) : Global :=
-  { g with pauseActive := g.pauseActive.insert (senderId, priority) paused }
+private def schedule (timers : Timers) (t required possible : Nat) : Timers :=
+  let due := timers.getD t {}
+  timers.insert t { due with
+    required := due.required + required, possible := due.possible + possible }
+
+structure PriorityState where
+  xoff : Nat
+  xon : Nat
+  capacity : Nat
+  quanta : Nat
+  active : Bool := false
+  -- RESUME clears the scheduling marker, but does not cancel callbacks
+  -- already in the event queue. A quick reassertion can leave several due.
+  timers : Timers := ∅
+deriving Repr
+
+structure Global where
+  pending : Std.HashMap (Nat × Nat) PendingInfo := ∅
+  ports : Std.HashMap Nat PortConfig := ∅
+  priorities : Std.HashMap (Nat × Nat) PriorityState := ∅
+deriving Repr
+
+/-- Account for callbacks strictly before the next observation. The trace
+may end between sends at the same timestamp. -/
+def advanceTimers (lineNo : Nat) (s : PriorityState) (refreshIntervalNs : Option Nat)
+    (now : Nat) : Except String Timers := do
+  let mut timers := s.timers
+  if let some interval := refreshIntervalNs then
+    require lineNo (interval > 0) "refresh_interval_ns must be positive"
+    -- Settle tied sends together. Only the last observed instant can add
+    -- a successor here, so at most one extra deadline may need retiring.
+    for _ in [:timers.size + 1] do
+      let some (t, due) := timers.minEntry? | break
+      if t ≥ now then break
+      timers := timers.erase t
+      if s.active then
+        require lineNo (due.required ≤ due.sends) s!"missing PAUSE refresh at {t} ns"
+      if due.sends > 0 then
+        timers := schedule timers (t + interval)
+          (max due.required due.belowXoff) (min due.possible due.sends)
+  pure timers
+
+private def stepSend (lineNo : Nat) (s : PriorityState) (e : Event) (occ : Nat) :
+    Except String PriorityState := do
+  let now := e.timeNs
+  let pause := e.pauseQuanta != 0
+  if pause then
+    require lineNo (e.pauseQuanta = s.quanta) "pause_quanta changed"
+  else
+    require lineNo s.active "resume sent while not paused"
+    require lineNo (occ ≤ s.xon) s!"resume requires occupancy ≤ xon: occ={occ} xon={s.xon}"
+
+  let mut timers ← advanceTimers lineNo s e.refreshIntervalNs now
+  if let some interval := e.refreshIntervalNs then
+    -- A callback while idle is silent. A fresh assertion always starts
+    -- another timer, but a repeated threshold send never postpones one.
+    if !s.active && pause then
+      timers := schedule timers (now + interval) 1 1
+
+  let due := timers.getD now {}
+  if !s.active || !pause then
+    if pause then require lineNo (occ ≥ s.xoff) "pause assert requires occupancy ≥ xoff"
+    if due.possible > 0 then
+      timers := timers.insert now { due with required := 0 }
+  else
+    let below := due.belowXoff + (if occ < s.xoff then 1 else 0)
+    require lineNo (below ≤ due.possible) "PAUSE below XOFF without a due refresh timer"
+    if due.possible > 0 then
+      timers := timers.insert now { due with sends := due.sends + 1, belowXoff := below }
+  pure { s with active := pause, timers }
 
 def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
   require lineNo (e.priority < 8) s!"invalid priority (expected 0..7): {e.priority}"
@@ -81,26 +159,23 @@ def step (lineNo : Nat) (g : Global) (e : Event) : Except String Global := do
       require lineNo ((g.pending.get? pendingKey).isNone)
         s!"duplicate pending PFC frame: (pfc_frame_id={e.pfcFrameId}, priority={e.priority})"
 
-      let wasPaused := isPaused g e.senderId e.priority
-      if e.pauseQuanta = 0 then
-        require lineNo wasPaused "resume sent while not paused"
-        require lineNo (occ ≤ xon) s!"resume requires occupancy ≤ xon: occ={occ} xon={xon}"
-      else
-        if wasPaused then
-          require lineNo (occ > xon) s!"pause refresh requires occupancy > xon: occ={occ} xon={xon}"
-        else
-          require lineNo (occ ≥ xoff) s!"pause assert requires occupancy ≥ xoff: occ={occ} xoff={xoff}"
-
-      let g' :=
-        if e.pauseQuanta = 0 then
-          setPaused g e.senderId e.priority false
-        else
-          setPaused g e.senderId e.priority true
+      let port : PortConfig := ⟨e.receiverId, e.refreshIntervalNs, e.drainIntervalNs⟩
+      let ports ← match g.ports.get? e.senderId with
+        | none => pure (g.ports.insert e.senderId port)
+        | some prev => do
+            require lineNo (prev = port) "PFC peer or timer intervals changed"
+            pure g.ports
+      let k := (e.senderId, e.priority)
+      let s := g.priorities.getD k { xoff, xon, capacity := cap, quanta := e.pauseQuanta }
+      require lineNo (s.xoff = xoff && s.xon = xon && s.capacity = cap)
+        "PFC thresholds or capacity changed"
+      let next ← stepSend lineNo s e occ
 
       pure
-        { g' with
+        { ports
+          priorities := g.priorities.insert k next
           pending :=
-            g'.pending.insert pendingKey
+            g.pending.insert pendingKey
               { sentTimeNs := e.timeNs
                 sentEventId := e.eventId
                 sentLine := e.srcLine

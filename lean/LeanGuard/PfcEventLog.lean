@@ -102,6 +102,8 @@ def toEvent (r : Row) : Event :=
     xoffThresholdBytes := r.xoffThresholdBytes
     xonThresholdBytes := r.xonThresholdBytes
     bufferCapacityBytes := r.bufferCapacityBytes
+    refreshIntervalNs := r.refreshIntervalNs
+    drainIntervalNs := r.drainIntervalNs
     srcLine := r.srcLine }
 
 def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
@@ -119,11 +121,22 @@ def recordCover (cov : CoverageState) (g : Global) (r : Row) : CoverageState :=
   let cov :=
     match r.kind with
     | Kind.pfcSent =>
-        let wasPaused := isPaused g r.senderId r.priority
+        let timerDue := match g.priorities.get? (r.senderId, r.priority) with
+          | some s =>
+              -- A PAUSE below XOFF is unambiguously a refresh. Credit a
+              -- threshold-level row only if a callback is still owed.
+              s.active && r.pauseQuanta > 0 &&
+                match advanceTimers r.srcLine s r.refreshIntervalNs r.timeNs with
+                | .ok timers =>
+                    let due := timers.getD r.timeNs {}
+                    if r.queueOccupancyBytes.getD 0 < s.xoff then due.belowXoff < due.possible
+                    else due.sends < due.required
+                | .error _ => false
+          | none => false
         let cov :=
           if r.pauseQuanta = 0 then
             covHit cov "resume"
-          else if wasPaused then
+          else if timerDue then
             covHit cov "pause_refresh"
           else
             covHit cov "pause_assert"
@@ -178,13 +191,23 @@ theorem replayCanonicalRows_preserves
   intro h hs
   exact TraceSpec.replayM_preserves traceSpec hstep h hs
 
+private def checkLastTimers (g : Global) (rows : List Row) : Except String Unit := do
+  let some last := rows.getLast? | return
+  for ((sender, _), state) in g.priorities do
+    if state.active && !state.timers.isEmpty then
+      let port ← requireSome last.srcLine "PFC port" (g.ports.get? sender)
+      discard <| advanceTimers last.srcLine state port.refreshIntervalNs last.timeNs
+
 def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
   match canonicalizeRows rows key (fun r => r.srcLine) with
   | .error e => .error (e, {})
   | .ok rowsSorted =>
       match replayCanonicalRowsWithCoverage rowsSorted {} with
       | .error err => .error err
-      | .ok (_, cov) => .ok cov
+      | .ok (g, cov) =>
+          match checkLastTimers g rowsSorted with
+          | .error e => .error (e, cov)
+          | .ok _ => .ok cov
 
 theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
     checkRowsWithCoverage rows = .ok cov →
@@ -203,7 +226,6 @@ theorem checkRowsWithCoverage_sound {rows : List Row} {cov : CoverageState} :
           simp [hrun] at h
       | ok pair =>
           rcases pair with ⟨g, cov'⟩
-          simp [hrun] at h
           exact
             ⟨ rowsSorted
             , g
@@ -225,7 +247,25 @@ def checkRows (rows : List Row) : Except String Unit := do
   let due := send 100 2 750
   (checkRows [start, send 2 1 1000, due, send 200 3 0]).isOk &&
     !(checkRows [start, send 99 1 750]).isOk &&
+    !(checkRows [start, { send 101 1 1000 with priority := 1, classEnable := 2 }]).isOk &&
     !(checkRows [start, due, send 101 3 750]).isOk &&
     !(checkRows [start, { due with refreshIntervalNs := some 50 }]).isOk
+
+-- RESUME does not cancel the first callback. It fires only if paused again.
+#guard
+  let a : Row := ⟨0, 0, .pfcSent, 1, 2, 0, 0, 1, 100, some 1000, some 1000,
+    some 500, some 5000, some 100, none, 2⟩
+  let resume := { a with
+    timeNs := 10, eventId := 1, pfcFrameId := 1, pauseQuanta := 0, queueOccupancyBytes := some 500 }
+  let restart := { a with timeNs := 20, eventId := 2, pfcFrameId := 2 }
+  let old := { a with timeNs := 100, eventId := 3, pfcFrameId := 3, queueOccupancyBytes := some 750 }
+  let fresh := { old with timeNs := 120, eventId := 4, pfcFrameId := 4 }
+  let tied := { restart with timeNs := 100 }
+  let later := { fresh with timeNs := 200 }
+  (checkRows [a, resume, restart, old, fresh]).isOk && !(checkRows [a, resume, old]).isOk &&
+    (checkRows [a, resume, tied, later]).isOk &&
+    (checkRows [a, resume, tied, old, later, { later with eventId := 5, pfcFrameId := 5 }]).isOk &&
+    !(checkRows [a, resume, tied, old, { old with eventId := 4, pfcFrameId := 4 }]).isOk &&
+    !(checkRows [{ a with refreshIntervalNs := none }, { old with refreshIntervalNs := none }]).isOk
 
 end LeanGuard.PfcEventLog
