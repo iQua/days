@@ -200,3 +200,70 @@ fn minimize_only_keeps_the_same_first_checker_rejection() {
         }
     }
 }
+
+#[test]
+fn failed_replay_replaces_both_previous_acceptance_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("case")).unwrap();
+    fs::write(dir.join("case/config.toml"), "threading = 'single'\n").unwrap();
+    script(&dir.join("emit"), EMIT);
+    script(
+        &dir.join("aqm_check"),
+        r#"echo '["taildrop_enqueue"]' > "$3""#,
+    );
+    let replay = ["replay", "case"];
+    assert_eq!(run(testgen(dir).args(replay))["accept"], true);
+    let summary = dir.join("case/run_summary.json");
+    let metadata = dir.join("corpus/metadata/case.json");
+    assert_eq!(read_json(&summary)["accept"], true);
+    assert_eq!(read_json(&metadata)["result"]["accept"], true);
+
+    script(&dir.join("emit"), "exit 0");
+    testgen(dir).args(replay).assert().failure();
+    let failed = read_json(&summary);
+    assert_eq!(failed["accept"], false);
+    assert!(
+        failed["days_error"]
+            .as_str()
+            .unwrap()
+            .contains("No checkable trace")
+    );
+    assert_eq!(read_json(&metadata)["result"]["accept"], false);
+}
+
+#[test]
+fn a_campaign_does_not_credit_an_unrelated_checker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("corpus/seeds")).unwrap();
+    fs::copy(
+        "configs/ci/leanguard_dcqcn.toml",
+        dir.join("corpus/seeds/dcqcn.toml"),
+    )
+    .unwrap();
+    script(&dir.join("emit"), EMIT);
+    script(
+        &dir.join("aqm_check"),
+        r#"if test "$#" -ge 3; then echo '["taildrop_enqueue"]' > "$3"; fi"#,
+    );
+    for signature in [false, true] {
+        let mut cmd = testgen(dir);
+        cmd.args([
+            "campaign",
+            "--protocol",
+            "dcqcn",
+            "--budget",
+            "1",
+            "--rng-seed",
+            "42",
+        ]);
+        if signature {
+            cmd.arg("--use-trace-signature");
+        }
+        let result = run(&mut cmd);
+        assert_eq!(result["accepted"], 0);
+        assert_eq!(result["rejected"], 1);
+        assert!(!dir.join("corpus/metadata/global_coverage.json").exists());
+    }
+}

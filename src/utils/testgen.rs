@@ -449,7 +449,7 @@ pub fn fuzz(
         write_toml(&config_path, &config)?;
 
         let (accept, mut run_summary, parsed) = generated_case(
-            run_leanguard(&leanguard_run, opts, &config_path, false),
+            run_leanguard(&leanguard_run, opts, &config_path, None),
             &mut errors,
         );
 
@@ -670,12 +670,7 @@ fn campaign_with_options(
             write_toml(&config_path, &config)?;
 
             (accept, run_summary, parsed) = generated_case(
-                run_leanguard(
-                    &leanguard_run,
-                    opts,
-                    &config_path,
-                    campaign_opts.use_trace_signature,
-                ),
+                run_leanguard(&leanguard_run, opts, &config_path, Some(&campaign_opts)),
                 &mut errors,
             );
             dcqcn_summary = None;
@@ -824,18 +819,23 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     corpus.ensure()?;
 
     let config_path = case_dir.join("config.toml");
-    if !config_path.exists() {
-        return Err(format!("Missing config.toml under {}", case_dir.display()));
-    }
-
     let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
     let log_dir = case_dir.join("logs");
-
-    let mut config = read_toml(&config_path)?;
-    apply_log_path(&mut config, &log_dir);
-    write_toml(&config_path, &config)?;
-
-    let (summary, parsed) = run_leanguard(&leanguard_run, opts, &config_path, false)?;
+    let run = read_toml(&config_path).and_then(|mut config| {
+        apply_log_path(&mut config, &log_dir);
+        write_toml(&config_path, &config)?;
+        run_leanguard(&leanguard_run, opts, &config_path, None)
+    });
+    // Invalidate a previous success even if discovery or invocation fails.
+    // Persist both records before returning the error to the CLI.
+    let (summary, parsed, error) = match run {
+        Ok((summary, parsed)) => (summary, parsed, None),
+        Err(error) => {
+            let summary = failed_summary(&error);
+            let parsed = parse_run_summary(&summary, false)?;
+            (summary, parsed, Some(error))
+        }
+    };
     let accept = parsed.accept;
     let run_summary_path = case_dir.join("run_summary.json");
     write_json(&run_summary_path, &summary)?;
@@ -865,6 +865,9 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     });
     write_json(&metadata_path, &metadata)?;
 
+    if let Some(error) = error {
+        return Err(error);
+    }
     Ok(ReplaySummary {
         case_dir: case_dir.display().to_string(),
         accept,
@@ -921,7 +924,7 @@ pub fn minimize(
         apply_log_path(&mut scratch, &dir.join("logs"));
         let path = dir.join("config.toml");
         let run = write_toml(&path, &scratch)
-            .and_then(|()| run_leanguard(&leanguard_run, opts, &path, false));
+            .and_then(|()| run_leanguard(&leanguard_run, opts, &path, None));
         fs::remove_dir_all(&dir).map_err(|e| format!("Cannot remove {}: {e}", dir.display()))?;
         run.map(|(summary, _)| summary)
     };
@@ -2420,8 +2423,9 @@ fn run_leanguard(
     leanguard_run: &Path,
     opts: &TestGenOptions,
     config_path: &Path,
-    use_trace_signature: bool,
+    campaign: Option<&CampaignOptions>,
 ) -> Result<(Value, ParsedRunSummary), String> {
+    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
     let mut cmd = Command::new(leanguard_run);
     cmd.arg("--config")
         .arg(config_path)
@@ -2441,6 +2445,11 @@ fn run_leanguard(
         .map_err(|e| format!("Failed to run leanguard-run: {e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !matches!(output.status.code(), Some(0 | 1)) {
+        if let Ok(summary) = serde_json::from_str::<Value>(&stdout) {
+            if let Some(error) = summary["days_error"].as_str() {
+                return Err(error.to_string());
+            }
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "leanguard-run failed ({}): {} {}",
@@ -2455,7 +2464,20 @@ fn run_leanguard(
     if parsed.accept != output.status.success() {
         return Err("leanguard-run verdict disagrees with its exit status".into());
     }
+    if let Some(campaign) = campaign.filter(|_| parsed.accept) {
+        let expected = format!("{}_check", campaign.protocol.as_str());
+        if !summary["checker_results"]
+            .as_array()
+            .is_some_and(|results| results.iter().any(|result| result["checker"] == expected))
+        {
+            return Err(format!("Missing campaign checker: {expected}"));
+        }
+    }
     Ok((summary, parsed))
+}
+
+fn failed_summary(error: &str) -> Value {
+    serde_json::json!({"version":1, "accept":false, "days":"error", "days_error":error, "checker_results":[]})
 }
 
 // Keep failures in the corpus, but never count a runner error as an acceptance.
@@ -2467,9 +2489,7 @@ fn generated_case(
         Ok((summary, parsed)) => (parsed.accept, summary, Some(parsed)),
         Err(error) => {
             *errors += 1;
-            let summary =
-                serde_json::json!({"version":1,"accept":false,"days":"error","days_error":error});
-            (false, summary, None)
+            (false, failed_summary(&error), None)
         }
     }
 }
