@@ -261,4 +261,32 @@ def checkRows (rows : List Row) : Except String Unit := do
     !(checkRowsWithCoverage [a, schedule 81920] 100000).isOk &&
     !(checkRows [a, schedule 100000]).isOk
 
+private def service (r : Row) (dep : Nat) : List Row :=
+  [r, { r with kind := .schedule, eventId := r.eventId + 1, departureTimeNs := some dep },
+      { r with kind := .depart, eventId := r.eventId + 2, timeNs := dep, departureTimeNs := some dep }]
+
+-- The writer's f64 service time is just below 7.5 ns. A positive start
+-- that also logs as 0 can produce 8 ns, but whole-ns service cannot slip.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 375, 2, 400000000000, 0, 4, none, 2⟩
+  let b := { a with sizeBytes := 1000, weight := 1, rateBps := 8000000, finishTimeNs := 1000000 }
+  let valid := fun r dep => (checkRows (service r dep)).isOk
+  valid a 7 && valid a 8 && !(valid a 6) && !(valid a 9) &&
+    valid b 1000000 && !(valid b 999999) && !(valid b 1000001)
+
+-- On a grid the start is known. Rounding the absolute f64 sum gives
+-- 768 ns, whereas rounding the duration first would yield 832 ns.
+#guard
+  let a : Row := ⟨256, 0, .enqueue, 1, 0, 0, 0, 1025, 1, 16000000000, 0, 513, none, 2⟩
+  let valid := fun dep => (checkRowsWithCoverage (service a dep) 64).isOk
+  valid 768 && !(valid 832)
+
+-- Draining the queue allows an idle gap but cannot erase busy_until.
+-- Two 125.375 ns services finish no earlier than 250.75 ns.
+#guard
+  let a : Row := ⟨0, 0, .enqueue, 1, 0, 0, 0, 1003, 1, 64000000000, 0, 125, none, 2⟩
+  let valid := fun start dep =>
+    (checkRows (service a 125 ++ service { a with timeNs := start, eventId := 3, packetId := 1 } dep)).isOk
+  valid 125 251 && !(valid 125 250) && !(valid 125 249) && valid 200 325
+
 end LeanGuard.WfqEventLog
