@@ -2390,8 +2390,8 @@ fn first_receiver<'a, T>(
     }
 }
 
-/// A resident emission belongs to its flow's source. A TCP attempt can have outlived its
-/// packet: only the armed (payload, deadline) pair at its allocating host then identifies it.
+/// A resident emission belongs to its flow's source. An ACK can rearm
+/// last_attempt without sending, even after its packet has been delivered.
 fn validate_timeout_owners(
     image: &SimulationImage,
     index: &FlowIndex,
@@ -2425,21 +2425,37 @@ fn validate_timeout_owners(
         }
         // Only a timeout stored away from its allocating host needs this index. Build each
         // such host once, including when a checkpoint contains many harmless stale attempts.
-        let active = active_tcp_by_host.entry(allocator).or_insert_with(|| {
-            image.host_states[owner.state_slot as usize]
-                .generators
-                .iter()
-                .filter_map(|g| {
-                    let FlowGeneratorKind::Tcp(tcp) = g.kind else {
-                        return None;
-                    };
-                    tcp.active_timer
-                        .map(|timer| ((timer.attempt, timer.deadline_ns), g.flow))
-                })
-                .collect::<HashMap<_, _>>()
+        let (active, rearm) = active_tcp_by_host.entry(allocator).or_insert_with(|| {
+            let mut active = HashMap::new();
+            let mut rearm = HashMap::new();
+            for g in &image.host_states[owner.state_slot as usize].generators {
+                let FlowGeneratorKind::Tcp(tcp) = &g.kind else {
+                    continue;
+                };
+                let Some(timer) = tcp.active_timer else {
+                    continue;
+                };
+                active.insert((timer.attempt, timer.deadline_ns), g.flow);
+                rearm.insert(tcp.last_attempt, g.flow);
+            }
+            (active, rearm)
         });
         if let Some(&flow) = active.get(&(payload, deadline)) {
             return Err(foreign_timeout_token(payload, flow, allocator, target));
+        }
+        // A new ACK uses the bounded RTT estimator. Keep harmless E5
+        // residue outside the interval in which a rearm could claim it.
+        let Some(&flow) = rearm.get(&payload) else {
+            continue;
+        };
+        if index
+            .first_admissible_event_time_ns
+            .is_some_and(|first| deadline.saturating_sub(first) >= crate::tcp::MIN_RTO_NS)
+            && deadline.saturating_sub(image.stop_time_ns) <= crate::tcp::MAX_RTO_NS
+        {
+            return Err(ValidationError::new(format!(
+                "foreign timeout overlaps a possible TCP rearm for flow {flow:?}, payload {payload:?}"
+            )));
         }
     }
     Ok(())
@@ -8662,9 +8678,11 @@ fn tcp_attempt_upper_bound(
         return Ok(0);
     }
     let preloaded_ack_events = flow_index.preloaded_tcp_acks(image, generator.flow).total;
-    let triggers = image
-        .stop_time_ns
-        .checked_add(1)
+    // The earliest pending event bounds the remaining run. Reserving
+    // elapsed timestamps again can make an ACK invalidate its own save.
+    let triggers = flow_index
+        .first_admissible_event_time_ns
+        .map_or(Some(0), |first| (image.stop_time_ns - first).checked_add(1))
         .and_then(|timestamps| timestamps.checked_add(preloaded_ack_events));
     remaining_generator_packets(generator)?
         .checked_add(
@@ -8929,6 +8947,18 @@ fn validate_payload_sequences(
                 payloads.push((sequence, packet.id));
             }
         }
+        // A packetless imported timeout may refer to a retired identity,
+        // but cannot occupy a slot the host may allocate during this run.
+        for &(_, payload, _) in flow_index.retransmission_timeouts.keys() {
+            let owner = (payload.0 % node_count) as usize;
+            let node = &image.nodes[owner];
+            let sequence = payload.0 / node_count;
+            if node.kind == NodeKind::Host
+                && sequence >= image.host_states[node.state_slot as usize].next_payload_seq
+            {
+                payload_sequences_by_owner[owner].push((sequence, payload));
+            }
+        }
     }
     for owner in image
         .nodes
@@ -9079,6 +9109,12 @@ fn validate_payload_sequences(
         }
         for (sequence, payload) in &payload_sequences_by_owner[owner.id.0 as usize] {
             if (state.next_payload_seq..end_sequence).contains(sequence) {
+                if packet(image, *payload).is_none() {
+                    return Err(ValidationError::new(format!(
+                        "node {:?} imported timeout overlaps a future payload {payload:?}",
+                        owner.id
+                    )));
+                }
                 return Err(ValidationError::new(format!(
                     "node {:?} future payload sequence {sequence} collides with initial packet {:?}",
                     owner.id, payload
