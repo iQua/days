@@ -1800,15 +1800,17 @@ impl<'image> TransitionState<'image> {
         sink.append(&mut self.superseded_timers);
     }
 
-    /// Returns whether `key` names an event supplied by the image rather than armed by this run.
-    ///
-    /// Only used by debug assertions guarding the retired lazy timer recognition.
+    /// An imported timeout can become the canonical owner on rearm. In that case
+    /// the later, newly emitted event inherits the import's residue status.
     #[cfg(debug_assertions)]
-    fn imported_event(&self, key: EventKey) -> bool {
-        self.image
-            .initial_events
-            .iter()
-            .any(|initial| initial.key == key)
+    fn imported_timeout(&self, event: Event) -> bool {
+        self.image.initial_events.iter().any(|initial| {
+            initial.kind == EventKind::RetransmissionTimeout
+                && initial.target == event.target
+                && initial.payload == event.payload
+                && initial.key.time_ns == event.key.time_ns
+                && initial.key <= event.key
+        })
     }
 
     pub(crate) fn install_packet(
@@ -4161,12 +4163,10 @@ impl<'image> TransitionState<'image> {
             return self.host_roce_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
-            // Live-state contract (T20g item 2): execution removes a superseded timer event at
-            // the transition that supersedes it, so this lazy recognition is unreachable for any
-            // event this run armed. Only legacy residue imported by the image can reach it.
+            // Eager removal leaves only imported timer identities eligible for lazy retirement.
             #[cfg(debug_assertions)]
             debug_assert!(
-                self.imported_event(event.key),
+                self.imported_timeout(event),
                 "superseded retransmission timeout {:?} survived its disarm transition",
                 event.key
             );
@@ -5203,7 +5203,7 @@ impl<'image> TransitionState<'image> {
                 // transition that supersedes it, so only imported residue reaches this.
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.imported_event(event.key),
+                    self.imported_timeout(event),
                     "superseded RoCE retransmission timeout {:?} survived its disarm transition",
                     event.key
                 );

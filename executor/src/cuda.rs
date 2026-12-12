@@ -3603,7 +3603,7 @@ impl CudaPlan {
             tcp_capacity_floors,
         )?;
         publish_live_timer_slots(
-            &fel_meta,
+            &mut fel_meta,
             &fel_records,
             node_count,
             flow_rows,
@@ -4820,11 +4820,11 @@ fn record_less(left: &[u64], right: &[u64]) -> bool {
 ///
 /// The kernel removes a superseded timer through this slot, so the import must apply the same
 /// ownership rule the runtime does: a flow owns the canonically first heap record carrying its
-/// armed identity. Later duplicates and records the heap build could not attribute to an armed
-/// timer are legacy residue, which keeps the lazy pop recognition as its only consumer. The stored
-/// value is `slot + 1` so that zero means "this flow owns no heap record".
+/// armed identity. The stored value is `slot + 1` so that zero means "this flow owns no heap
+/// record". Unowned records and later duplicates are legacy residue. Use the linear heap's
+/// unused ring-head word (+2) to bound the deadlines that can collide with a future arm.
 fn publish_live_timer_slots(
-    fel_meta: &[u64],
+    fel_meta: &mut [u64],
     fel_records: &[u64],
     node_count: usize,
     flow_rows: FlowRows<'_>,
@@ -4844,6 +4844,7 @@ fn publish_live_timer_slots(
             }
             let flow = fel_records[record + 8];
             if flow == NONE {
+                fel_meta[base + 2] = fel_meta[base + 2].max(fel_records[record]);
                 continue;
             }
             let key = [
@@ -4852,12 +4853,14 @@ fn publish_live_timer_slots(
                 fel_records[record + 2],
                 fel_records[record + 3],
             ];
-            match owners.get(&flow) {
-                Some((owned, _)) if *owned <= key => {}
-                _ => {
-                    owners.insert(flow, (key, slot));
+            if let Some((owned, _)) = owners.get(&flow) {
+                // Both candidates match the same armed deadline.
+                fel_meta[base + 2] = fel_meta[base + 2].max(key[0]);
+                if *owned <= key {
+                    continue;
                 }
             }
+            owners.insert(flow, (key, slot));
         }
     }
     for (flow, (_, slot)) in owners {

@@ -933,10 +933,7 @@ __device__ __forceinline__ bool heap_push(
         return false;
     }
     ulong child = count;
-    // A kernel-side timeout push is always the arming transition's new live timer, so it claims
-    // the flow's slot before the sift-up starts repairing positions. The slot must be empty first:
-    // firing clears it and an eager disarm clears it, so a live slot here is a removal the
-    // live-state contract required and some transition did not perform.
+    // Firing and eager disarm both clear the old slot before an arm.
     bool arming_timer =
         record[E_KIND] == RETRANSMISSION_TIMEOUT && record[PK_FLOW] < params[P_FLOW_COUNT];
     ulong slot_word = 0;
@@ -950,7 +947,24 @@ __device__ __forceinline__ bool heap_push(
     copy_thread_to_device(record, records, offset + child);
     meta[base + 3] = count + 1;
     if (arming_timer) {
-        tcp_state[slot_word] = offset + child + 1;
+        // Only an LP with imported timeout residue at or beyond this deadline can have
+        // an earlier matching key. Its linear heap stores that bound in the unused head.
+        ulong owner = offset + child;
+        if (record[E_TIME] <= meta[base + 2]) {
+            for (ulong slot = offset; slot < offset + count; ++slot) {
+                ulong pos = slot * EVENT_WORDS;
+                if (records[pos + E_KIND] == RETRANSMISSION_TIMEOUT &&
+                    records[pos + E_TIME] == record[E_TIME] &&
+                    records[pos + E_PAYLOAD] == record[E_PAYLOAD] &&
+                    stored_key_less(records, slot, owner)) {
+                    owner = slot;
+                }
+            }
+            // An unowned import had no flow at load. Give it the armed flow before
+            // heap_swap repairs ownership, leaving the later event as residue.
+            records[owner * EVENT_WORDS + PK_FLOW] = record[PK_FLOW];
+        }
+        tcp_state[slot_word] = owner + 1;
     }
     while (child != 0) {
         ulong parent = (child - 1) / 2;
