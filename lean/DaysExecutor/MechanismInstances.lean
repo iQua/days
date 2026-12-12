@@ -127,6 +127,18 @@ theorem sibling_reverse_control :
   unfold UniqueChannelRoutes ChannelsReferenceDirectedLinks
   decide
 
+/-- Notify flows may share a host pair, but Rust counts every direct channel on that pair,
+even service on a different link (`executor/src/validate.rs:6329–6354`). -/
+theorem notify_pair_uses_exactly_one_lane :
+    let direct : RemoteChannel := ⟨0, 1, 4, .remoteArrival, 1, .service⟩
+    let pair := { image with links := ⟨4, 0, 1, 8_000_000_000, 0⟩ :: image.links }
+    UniqueChannelRoutes { pair with notifyFlows := ⟨2, 0, 1, 4000⟩ :: pair.notifyFlows } ∧
+    ¬ UniqueChannelRoutes { pair with channels := direct :: pair.channels } ∧
+    ¬ UniqueChannelRoutes { pair with channels := [direct] } ∧
+    ¬ UniqueChannelRoutes { pair with channels := [] } := by
+  unfold UniqueChannelRoutes
+  decide
+
 private def result (kind : NodeKind) (children : List Event)
     (queue : List PayloadId := []) (decisions : List ServiceDecision := []) :
     TransitionResult (fun _ => Unit) kind :=
@@ -169,6 +181,7 @@ theorem invalid_controls_rejected :
     ¬ ChannelLinkValid { image with physicalSwitch := id } control reverseLink ∧
     ¬ ChannelLinkValid image { control with target := 1 } reverseLink ∧
     ¬ UniqueChannelRoutes { image with channels := [service, service] } ∧
+    ¬ UniqueChannelRoutes { image with channels := service :: image.channels } ∧
     ¬ OutOfBandChildrenValid image controller admission (result .switch [pause]) ∧
     ¬ ServiceDecisionChildrenMatch image (result .switch [arrival]) ∧
     ¬ OutOfBandChildrenValid image sender timer (result .host [{ notify with target := 2 }]) ∧

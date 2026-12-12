@@ -310,17 +310,27 @@ Unique directed-link identifiers required by checked Rust lookup at
 def UniqueLinkIds (image : SimulationImage State) : Prop :=
   (image.links.map LinkDescriptor.id).Nodup
 
+/-- Rust counts direct channels before classifying them as notify lanes. A service channel
+on a second direct link is another candidate (`executor/src/validate.rs:6329–6354`). -/
+def notifyLaneCandidates (image : SimulationImage State) (flow : NotifyFlow) : List RemoteChannel :=
+  image.channels.filter fun channel =>
+    channel.source = flow.source ∧ channel.target = flow.target ∧
+      ∃ link ∈ image.links, link.id = channel.link ∧
+        link.source = flow.source ∧ link.physicalTarget = flow.target
+
 /--
 Routed service keys by link and target (`executor/src/validate.rs:6270–6278`).
 PFC keys by controller and controlled link, whose source fixes the target (1422–1429,
 1473–1481). Sibling controllers can therefore share a reverse link and target.
-Notify keys by ordered host pair (6338–6367).
+Each ordered host pair with notify flows has exactly one dedicated lane (6338–6367).
 -/
 def UniqueChannelRoutes (image : SimulationImage State) : Prop :=
   (image.notifyFlows.map NotifyFlow.flow).Nodup ∧
     (image.channels.map fun channel =>
       (channel.lane, if channel.lane = .service then channel.link else channel.source,
-        channel.target)).Nodup
+        channel.target)).Nodup ∧
+    ∀ flow ∈ image.notifyFlows,
+      (notifyLaneCandidates image flow).map RemoteChannel.lane = [.stageNotify]
 
 /--
 Every initial event targets a declared LP, matching validation at
