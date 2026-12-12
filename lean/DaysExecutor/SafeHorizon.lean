@@ -167,9 +167,9 @@ def BoundFamilyWithinStop
   ∀ node ∈ image.nodes, bounds node.id ≤ stopExclusive image.stopTimeNs
 
 /--
-CPU exchange payload mirroring `executor/src/cpu.rs:694-698`, with the source LP retained as a
-proof-relevant part of its exact outbox owner. Descriptor equality with the
-oracle prevents event-only exchange from hiding missing or corrupt packet data.
+CPU exchange payload (`executor/src/cpu.rs:1199–1202,1236–1239`). The proof
+retains the source LP as part of the outbox owner and checks the packet
+against both the immutable identity and the transmitted CE snapshot.
 -/
 structure RemoteEnvelope where
   source : NodeId
@@ -192,7 +192,7 @@ def ownedEnvelopeReference
 
 /--
 Descriptor-carrying envelopes built in child-emission order from their exact source-owned holds.
-Rust builds and moves this `{event,packet}` pair at `executor/src/cpu.rs:649-698,4453-4500`.
+Rust builds and moves this `{event,packet}` pair at `executor/src/cpu.rs:1199–1202,5674–5681`.
 -/
 def RemoteEnvelopesFromStore
     (image : SimulationImage State)
@@ -221,8 +221,8 @@ structure RoundState (State : StateFamily) where
   cancelled : List Event := []
 
 /--
-Every pending event, queue residency, in-service slot, and buffered envelope is backed by its exact
-owner at the current LP.
+The LP holds exactly the packet-bearing futures, queue entries, in-service
+slots and buffered envelopes. Retransmission timeouts need no packet hold.
 -/
 def RoundReferencesHeld
     (image : SimulationImage State)

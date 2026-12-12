@@ -464,7 +464,8 @@ theorem pendingOwnedReferencesFor_insertEvents (image : SimulationImage State)
       (ownedEventReference image)
   simpa only [pendingOwnedReferencesFor, List.filter_append, List.map_append] using h
 
-/-- Processing a timer or another LP's event leaves all of this LP's packet owners intact. -/
+/-- Erasing a retransmission timeout or another LP's event leaves this LP's
+pending packet owners intact. Pacing ticks still own their tokens. -/
 theorem pendingOwnedReferencesFor_erase_irrelevant (image : SimulationImage State)
     (target : NodeId) (pending : List Event) (event : Event)
     (h : event.target ≠ target ∨ event.kind = .retransmissionTimeout) :
@@ -475,8 +476,7 @@ theorem pendingOwnedReferencesFor_erase_irrelevant (image : SimulationImage Stat
   simp only [List.mem_filter, decide_eq_true_eq]
   grind
 
-/-- Immediate insertion plus dispatch changes a pending hold only for a packet-bearing
-event processed at its own LP. -/
+/-- Eager cancellation releases no additional packet hold beyond the parent. -/
 theorem pendingOwnedReferencesFor_dispatchResidue (image : SimulationImage State)
     (target : NodeId) (before : List Event) (event : Event) (request : Option ArmedTimer) :
     pendingOwnedReferencesFor image target (dispatchResidue event request before) =
@@ -781,7 +781,7 @@ theorem acquireOwnedReferences_exact_of_final_coherent
   exact (acquireOwnedReferences_preserves image references store
     hcoherent hfresh.1 horacle hfresh.2).2
 
-/-- Reconcile any exact split of the old pending bag, including a timer step
+/-- Reconcile any exact split of the old pending bag, including a retransmission timeout
 which consumes no packet owner. Role and pending references are tracked separately. -/
 theorem processing_owner_split_reconcile
     (pending retained consumed oldState newState children : List OwnedPacketReference)

@@ -803,7 +803,7 @@ def installChildDescriptorsFor
   (pendingOwnedReferencesFor image target children).foldl
     (fun current reference => acquireOwnedReference reference current) store
 
-/-- A timer never installs a packet. Sharing its payload with a ready token
+/-- A retransmission timeout never installs a packet. Sharing its payload with a ready token
 does not transfer or duplicate the latter's ownership. -/
 theorem timeout_packetless (image : SimulationImage State) (event : Event)
     (ht : event.kind = .retransmissionTimeout) (store : List PacketStoreEntry) :
@@ -913,10 +913,9 @@ def NoEligibleEvent (eligible : Event → Prop) (pending : List Event) : Prop :=
   ∀ event ∈ pending, ¬ eligible event
 
 /--
-LP-local transition application: the processing LP consumes only held references, applies explicit
-acquisitions, and holds every emitted child until local insertion or remote exchange. Other LPs are
-unchanged. This mirrors exclusive CPU state-slot ownership and outbox creation at
-`executor/src/cpu.rs:586-690`.
+The processing LP releases only held references, applies acquisitions and holds
+packet-bearing children until local insertion or remote exchange. Retiring a timeout
+changes only its own futures (`executor/src/cpu.rs:1154–1203`).
 -/
 def AppliesTransitionResult
     (image : SimulationImage State)
@@ -940,11 +939,10 @@ def AppliesTransitionResult
     WireEffectsValid image node event (before.localState node) result
 
 /--
-Scalar transition application in the owned per-LP projection. A processed event releases its exact
-pending owner, queue/service changes use their structural owners, and each child is acquired
-immediately at its target. The CPU path temporarily uses an envelope owner and transfers it at
-exchange. Rust sites: `executor/src/scalar.rs:344-372,869-956,999-1015,1105-1218` and
-`executor/src/cpu.rs:649-667,4485-4500`.
+Scalar application releases the parent's pending hold if present. Queue and service
+changes use their structural owners. Packet-bearing children acquire their holds
+immediately at the target (`executor/src/scalar.rs:946–964`). The CPU transfers remote
+holds via envelopes at exchange (`executor/src/cpu.rs:1199–1202,5674–5681`).
 -/
 def AppliesScalarTransitionResult
     (image : SimulationImage State)
