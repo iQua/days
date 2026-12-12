@@ -1,0 +1,129 @@
+import DaysExecutor.SafeHorizon
+
+namespace DaysExecutor
+
+/-- A genuine remote child is transported with the selected payload's bit,
+including when the ready token names a different packet. -/
+theorem RemoteEnvelope.service_mark_iff
+    {image : SimulationImage State} {node : NodeDescriptor} {event : Event}
+    {before : RoleState State node.kind} {result : TransitionResult State node.kind}
+    (h : WireEffectsValid image node event before result)
+    {envelope : RemoteEnvelope} (hcoherent : envelope.Coherent image)
+    (hchild : envelope.event ∈ result.children) (hremote : envelope.event.kind = .remoteArrival) :
+    envelope.packet.ecnMarked = true ↔ envelope.event.payload ∈ before.marked := by
+  rw [hcoherent, PacketIdentity.ecnMarked_toDescriptor]
+  exact h.service_snapshot hchild (.inr hremote)
+
+namespace WireProbe
+
+/-!
+`aqm_roce_acks_compiled_executor_accept.csv:32,96` shows payload 50 entering
+LP 9 clear at 47000 ns, then LP 3 marked at 87000 ns. The rows give the two arrival
+keys, size and CE decisions. We project the intervening service of this packet,
+omitting other traffic. The second hop to a terminal host is illustrative.
+-/
+
+private abbrev Ports : StateFamily := fun _ => Unit
+private def port : NodeDescriptor := ⟨9, .switch, 0⟩
+private def downstream : NodeDescriptor := ⟨3, .switch, 1⟩
+private def receiver : NodeDescriptor := ⟨4, .host, 0⟩
+private def packet (p : PayloadId) : PacketIdentity := ⟨p, 1, 1000, .data⟩
+private def data := (packet 50).toDescriptor false
+private def image : SimulationImage Ports :=
+  { stopTimeNs := 95000, nodes := [port, downstream, receiver]
+    stateArena := fun _ => [], links := [], channels := [], initialEvents := []
+    packetIdentity := packet, initialPacketStore := fun _ => []
+    initialNextOriginSeq := fun _ => 0, payloadBytes := fun _ => 1000 }
+
+private def empty {kind : NodeKind} : RoleState Ports kind := ⟨(), [], [], []⟩
+private def queued : RoleState Ports .switch := ⟨(), [50], [], [50]⟩
+private def busy : RoleState Ports .switch := ⟨(), [], [50], [50]⟩
+private def ingress : Event := ⟨⟨47000, 0, 8, 11⟩, 9, .remoteArrival, 50, false⟩
+private def wakeup : Event := ⟨⟨79000, 2, 9, 21⟩, 9, .txReady, 49, false⟩
+private def complete : Event := ⟨⟨87000, 1, 9, 22⟩, 9, .txComplete, 50, true⟩
+private def forwarded : Event := ⟨⟨87000, 0, 9, 23⟩, 3, .remoteArrival, 50, true⟩
+private def envelope : RemoteEnvelope := ⟨9, forwarded, data.markEcn⟩
+
+private def receive (node : NodeDescriptor) (e : Event) (next : RoleState Ports node.kind)
+    (how : ArrivalDisposition) : TransitionResult Ports node.kind :=
+  { nextState := next, children := [], decisions := []
+    packetReferenceIncrements := stateReferenceIncrements image node empty next
+    packetReferenceConsumptions := eventPacketReferences image e
+    observedPackets := [data.markEcn], departures := []
+    arrivals := [⟨e.key, ⟨50, e.key.timeNs, how⟩⟩]
+    summaryDelta := if how = .delivered then
+        { RunSummary.zero with receivedPackets := 1, receivedBytes := 1000 }
+      else { RunSummary.zero with admittedPackets := 1, admittedBytes := 1000 } }
+
+private def admission := receive port ingress queued .admitted
+private def reception := receive downstream forwarded queued .admitted
+
+private def transmit (node : NodeDescriptor) (ready done arrival : Event)
+    (before next : RoleState Ports node.kind) : TransitionResult Ports node.kind :=
+  { nextState := next, children := [done, arrival]
+    decisions := [⟨node.id, ready.key, 50, true⟩]
+    packetReferenceIncrements := stateReferenceIncrements image node before next
+    packetReferenceConsumptions :=
+      eventPacketReferences image ready ++ stateReferenceConsumptions image node before next
+    summaryDelta := RunSummary.zero, observedPackets := [], arrivals := [], departures := [] }
+
+private def service := transmit port wakeup complete forwarded queued busy
+private def nextReady : Event := ⟨⟨87000, 2, 3, 8⟩, 3, .txReady, 50, false⟩
+private def nextDone : Event := ⟨⟨95000, 1, 3, 9⟩, 3, .txComplete, 50, true⟩
+private def delivered : Event := ⟨⟨95000, 0, 3, 10⟩, 4, .remoteArrival, 50, true⟩
+private def nextService := transmit downstream nextReady nextDone delivered queued busy
+private def delivery := receive receiver delivered empty .delivered
+
+/-- The wire path, from setting CE through service and actual envelope transfer
+to the next switch, another service, and a terminal observation. -/
+theorem marked_then_delivered :
+    WireEffectsValid image port ingress empty admission ∧
+    WireEffectsValid image port wakeup admission.nextState service ∧
+    ServiceDecisionChildrenMatch image service ∧
+    wakeup.payload ≠ forwarded.payload ∧
+    RemoteEnvelopesFromStore image port.id
+      (holdEmittedChildReferences image port.id service.children [])
+      (remoteChildren port.id service.children) [envelope] ∧
+    WireEffectsValid image downstream envelope.event empty reception ∧
+    WireEffectsValid image downstream nextReady reception.nextState nextService ∧
+    ServiceDecisionChildrenMatch image nextService ∧
+    WireEffectsValid image receiver delivered empty delivery ∧
+    canonicalizeDescriptors ([data] ++ admission.observedPackets ++
+      reception.observedPackets ++ delivery.observedPackets) = [data.markEcn] ∧
+    canonicalizeDescriptors [data.markEcn, data] = [data.markEcn] := by
+  refine ⟨by decide, by decide, by decide, by decide, ?_, by decide⟩
+  rw [show remoteChildren port.id service.children = [forwarded] by decide]
+  simp only [RemoteEnvelopesFromStore, RemoteEnvelope.Coherent]
+  decide
+
+/-- CE cannot disappear in the next queue, in the envelope or on delivery,
+and no permission to set CE at a receiving host. -/
+theorem illegal_ce_changes_rejected :
+    ¬ WireEffectsValid image downstream forwarded empty
+        { reception with nextState := { queued with marked := [] } } ∧
+    ¬ WireEffectsValid image port wakeup queued
+        { service with children := [complete, { forwarded with ecnMarked := false }] } ∧
+    ¬ RemoteEnvelope.Coherent image { envelope with packet := data } ∧
+    ¬ WireEffectsValid image receiver delivered empty { delivery with observedPackets := [data] } ∧
+    ¬ WireEffectsValid image receiver { delivered with ecnMarked := false } empty delivery ∧
+    ¬ EventMarkValid image { wakeup with ecnMarked := true } := by
+  unfold RemoteEnvelope.Coherent EventMarkValid
+  decide
+
+/-- A live CE-marked copy wins over the shorter unacknowledged suffix. When
+the wire copy has gone, the suffix alone is clear. A retry uses its own ID. -/
+theorem retransmission_keeps_identity :
+    let suffix := { data.identity with sizeBytes := 600 }
+    let retry := { suffix with id := 51 }
+    data.markEcn.identity = data.identity ∧
+      residentDescriptors [data.identity] [50] [suffix] = [data.markEcn] ∧
+      residentDescriptors [] [50] [suffix] = [suffix.toDescriptor false] ∧
+      residentDescriptors [data.identity, retry] [50] [suffix] =
+        [data.markEcn, retry.toDescriptor false] ∧
+      canonicalizeDescriptors [data, retry.toDescriptor false, data.markEcn] =
+        [data.markEcn, retry.toDescriptor false] := by
+  decide
+
+end WireProbe
+
+end DaysExecutor
