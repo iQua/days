@@ -1339,7 +1339,7 @@ fn derived_pfc_max_frame_bytes(
         }
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
-        let executable = executable_generator_packets(image, generator)? != 0;
+        let executable = executable_generator_packets(image, flow_index, generator)? != 0;
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
         let priority = usize::from(flow.priority);
         let feedback_priority = usize::from(flow.feedback_priority);
@@ -2108,12 +2108,22 @@ fn validate_roce_generator(
     }
     // Credit capacity: every remaining tick at the maximum rate stays within u128 (checked
     // arithmetic: exact, and no heap allocation per queue pair).
-    let ticks = roce_grid_ticks(image, &generator, roce);
+    let ticks = remaining_roce_ticks(image, flow_index, generator, roce);
     u128::from(controller.config.maximum_rate_bps)
         .checked_mul(u128::from(pacer.pacing_interval_ns))
         .and_then(|tick| tick.checked_mul(u128::from(ticks)))
         .and_then(|credit| credit.checked_add(pacer.credit_quanta))
         .ok_or_else(|| invalid("pacing credit can exceed u128 before stop"))?;
+    // A tick or restart computes its successor before comparing it with the stop.
+    // Even a parked sender with no ticks left may attempt to restart beyond it.
+    if pacer.pacing_interval_ns > u64::MAX - image.stop_time_ns
+        && !complete
+        && (ticks != 0 || !roce.pacer_armed)
+        && flow_index.first_admissible_event_time_ns.is_some()
+        && !roce_restart_fits(image, flow_index, generator, roce)
+    {
+        return Err(invalid("pacing restart can exceed u64"));
+    }
     // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
     // pending timeout event carries the pacing token, at the deadline.
     let timer_events =
@@ -2159,6 +2169,11 @@ fn validate_roce_generator(
             .is_some_and(|mark| mark.expected_psn > receiver.expected_psn)
     {
         return Err(invalid("receiver state disagrees with its sender"));
+    }
+    if !crate::roce::can_reach_acks(&roce, receiver.ack_every_packets) {
+        return Err(invalid(
+            "cannot guarantee ACK progress with retransmit_timeout_ns = 0: increase window_bytes or reduce ack_every_packets",
+        ));
     }
     Ok(())
 }
@@ -5187,9 +5202,7 @@ fn validate_packets_and_derive_delays(
                     let feedback_can_be_emitted = generator_can_emit
                         || roce.snd_una < generator.bytes_emitted
                         || resident_roce_data(image, flow_index, flow.id);
-                    // A queue pair's feedback is its ACKs and NACKs (P16: no CNP).
-                    let feedback_sizes = roce_receiver(image, flow)
-                        .map_or([0], |receiver| [receiver.ack_size_bytes]);
+                    let feedback_size = roce_feedback_max_bytes(image, flow);
                     for (index, link_id) in flow.reverse_route.iter().enumerate() {
                         let link = link(image, *link_id)
                             .expect("validated reverse route names an existing link");
@@ -5198,15 +5211,13 @@ fn validate_packets_and_derive_delays(
                             route_target(image, &flow.reverse_route, index, flow.source)
                                 .expect("validated reverse route has a direct target"),
                         );
-                        for size in feedback_sizes {
-                            let delay = link.delay_ns(size).map_err(|error| {
-                                ValidationError::new(format!(
-                                    "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
-                                    link.id, flow.id
-                                ))
-                            })?;
-                            insert_derived_delay(&mut possible, route, delay);
-                        }
+                        let delay = link.delay_ns(feedback_size).map_err(|error| {
+                            ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
+                                link.id, flow.id
+                            ))
+                        })?;
+                        insert_derived_delay(&mut possible, route, delay);
                         if feedback_can_be_emitted {
                             required.insert(route);
                         }
@@ -5866,7 +5877,7 @@ fn drr_generator_frames(
         };
         return Ok((data, ack));
     }
-    let active = executable_generator_packets(image, generator)? != 0;
+    let active = executable_generator_packets(image, flow_index, generator)? != 0;
     let (data, feedback) = match generator.kind {
         FlowGeneratorKind::Constant(constant) => (constant.packet_size_bytes, 0),
         FlowGeneratorKind::Rate(rate) => (
@@ -7043,13 +7054,60 @@ fn dcqcn_payload_allocations(
     rate_payload_allocations(image, generator.with_generator(&fastest))
 }
 
-/// Pacing ticks a RoCE queue pair can still run until the stop time, its pending one included.
-///
-/// Every tick lies on the grid anchored at `first_pacing_time_ns` and emits at most one data
-/// packet, so this also bounds the pair's future data packets and data payload allocations. An
-/// armed pacer ticks from its pending departure. A parked pacer of a pair that has not finished
-/// can restart on any later grid point, so every grid point up to the stop time bounds it. A
-/// finished or stopped pair with a parked pacer ticks no more.
+/// Only needed when the stop leaves less than one interval of headroom. On a fixed
+/// grid the first point strictly after stop bounds every tick and restart. A window
+/// that can close may re-anchor that grid at a feedback time we cannot predict.
+fn roce_restart_fits(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    mut roce: crate::RoceGenerator,
+) -> bool {
+    if roce.window_parked
+        || roce.variable_window
+        || (roce.window_bytes != 0 && roce.window_bytes < roce.pacer.total_bytes)
+    {
+        return false;
+    }
+    if let Some(stage) = generator.stage.filter(|stage| !stage.activated) {
+        let Some(release) = compute_release_time(image, flow_index, stage) else {
+            return false;
+        };
+        roce.pacer.first_pacing_time_ns = release;
+    }
+    crate::roce::restart_time_ns(&roce, image.stop_time_ns).is_some()
+}
+
+/// A gated pair's zero anchor is a placeholder. A chain of local compute timers
+/// gives an exact release time. Joins and in-flight transfers do not.
+fn compute_release_time<'a>(
+    image: &'a SimulationImage,
+    flow_index: &FlowIndex,
+    mut stage: &'a crate::CollectiveStage,
+) -> Option<u64> {
+    let mut delay = 0_u64;
+    for _ in 0..image.flows.len() {
+        if !stage.dependencies.inbound_complete() {
+            return None;
+        }
+        let predecessor = flow_index.generator_for_flow(image, stage.dependencies.local.one()?)?;
+        stage = predecessor.stage?;
+        let crate::StageRole::Compute(compute) = stage.role else {
+            return None;
+        };
+        if stage.activated {
+            return predecessor
+                .next_emission
+                .departure_time_ns
+                .checked_add(delay);
+        }
+        delay = delay.checked_add(compute.duration_ns)?;
+    }
+    None // A cycle has no known release time.
+}
+
+/// The device planner has no event index. Allow the entire grid for parked senders
+/// there, and use the tighter checkpoint bound below for validation.
 pub(crate) fn roce_grid_ticks(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
@@ -7062,10 +7120,44 @@ pub(crate) fn roce_grid_ticks(
     } else {
         return 0;
     };
-    if start > image.stop_time_ns || roce.pacer.pacing_interval_ns == 0 {
+    ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
+}
+
+fn ticks_from(start: u64, stop: u64, interval: u64) -> u64 {
+    if start > stop || interval == 0 {
         return 0;
     }
-    (image.stop_time_ns - start) / roce.pacer.pacing_interval_ns + 1
+    (stop - start) / interval + 1
+}
+
+/// Crediting ticks are at least one interval apart and each sends at most one packet.
+/// A parked sender cannot spend time preceding the first event in this checkpoint.
+fn remaining_roce_ticks(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    roce: crate::RoceGenerator,
+) -> u64 {
+    if roce.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked {
+        return roce_grid_ticks(image, &generator, roce);
+    }
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return 0;
+    };
+    // A stage release or feedback at or beyond a window park's floor may tick
+    // immediately, off grid. Before the floor (itself on grid), the next grid
+    // point also bounds that restart. Rewinds and PFC resumes use the next grid.
+    let start = if generator.stage.is_some_and(|stage| !stage.activated)
+        || roce.window_parked && first >= generator.next_emission.departure_time_ns
+    {
+        first
+    } else {
+        let Some(next) = crate::roce::restart_time_ns(&roce, first) else {
+            return 0;
+        };
+        next
+    };
+    ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
 }
 
 /// Pacing ticks beyond [`roce_grid_ticks`] that a RoCE queue pair can still run until the stop
@@ -7095,21 +7187,26 @@ pub(crate) fn roce_restart_ticks(roce: crate::RoceGenerator, grid_ticks: u64) ->
 /// Retransmission-timeout installations a RoCE queue pair can still make until the stop time.
 ///
 /// A timeout is installed when a send makes data outstanding (at most one per pacing tick), when
-/// an ACK or NACK advances or rewinds the pair (at most one per data arrival at its receiver, so
-/// at most `data_packets`), and when a timeout fires and re-arms (at most one per `rto_ns` until
+/// an ACK or NACK advances or rewinds the pair (including already resident replies),
+/// and when a timeout fires and re-arms (at most one per `rto_ns` until
 /// the stop time). With the timeout off there are none.
 fn roce_timer_installations(
     image: &SimulationImage,
-    roce: crate::RoceGenerator,
+    flow_index: &FlowIndex,
+    rto_ns: u64,
     pacing_ticks: u64,
-    data_packets: u64,
+    feedback_packets: u64,
 ) -> Result<u64, ValidationError> {
-    if roce.rto_ns == 0 {
+    if rto_ns == 0 {
         return Ok(0);
     }
-    let timeouts = image.stop_time_ns / roce.rto_ns + 1;
+    // The first pending event may itself be a timeout, even at the stop.
+    // Each subsequent firing needs at least one full RTO after the preceding one.
+    let timeouts = flow_index
+        .first_admissible_event_time_ns
+        .map_or(0, |first| ticks_from(first, image.stop_time_ns, rto_ns));
     pacing_ticks
-        .checked_add(data_packets)
+        .checked_add(feedback_packets)
         .and_then(|total| total.checked_add(timeouts))
         .ok_or_else(|| ValidationError::new("RoCE timer installation bound exceeds u64"))
 }
@@ -7295,7 +7392,7 @@ fn validate_global_time_capacity(
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
-        let remaining = executable_generator_packets(image, generator)?;
+        let remaining = executable_generator_packets(image, flow_index, generator)?;
         if remaining == 0 {
             continue;
         }
@@ -7340,33 +7437,28 @@ fn validate_global_time_capacity(
     let work = future_work(image, flow_index)?;
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
-        // DCQCN reserves its CNPs; a RoCE queue pair reserves its ACKs, NACKs and CNPs at the
-        // largest of their sizes.
-        let (feedback_size_bytes, cnp_count) = match generator.kind {
-            FlowGeneratorKind::Dcqcn(dcqcn) => (
-                dcqcn.cnp_size_bytes,
-                work.dcqcn_cnp_by_flow[flow.id.0 as usize],
-            ),
-            FlowGeneratorKind::Roce(_) => (
-                roce_feedback_max_bytes(image, flow),
-                work.feedback_by_flow[flow.id.0 as usize],
-            ),
+        // Resident replies were charged above. Each resident or future data packet
+        // can generate at most one new reply, including on a marked queue pair.
+        let feedback_size_bytes = match generator.kind {
+            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
+            FlowGeneratorKind::Roce(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
+        let replies = work.data_by_flow[flow.id.0 as usize];
         for link_id in &flow.reverse_route {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
                 .delay_ns(feedback_size_bytes)
                 .expect("feedback/link delay validation already succeeded");
-            let flow_delay = delay.checked_mul(cnp_count).ok_or_else(|| {
+            let flow_delay = delay.checked_mul(replies).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows for flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows for flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
             service_bound = service_bound.checked_add(flow_delay).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows while adding flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows while adding flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
@@ -7411,7 +7503,7 @@ fn validate_global_time_capacity(
         })
         .map(|generator| match generator.kind {
             FlowGeneratorKind::Constant(constant) => {
-                let remaining = executable_generator_packets(image, generator)?;
+                let remaining = executable_generator_packets(image, flow_index, generator)?;
                 let intervals = remaining.saturating_sub(1);
                 constant
                     .interval_ns
@@ -7910,7 +8002,6 @@ fn record_mutable_payloads(
 struct FutureWork {
     data_by_flow: Vec<u64>,
     feedback_by_flow: Vec<u64>,
-    dcqcn_cnp_by_flow: Vec<u64>,
     pfc_by_node: Vec<u64>,
     pfc_by_channel: Vec<u64>,
 }
@@ -7958,7 +8049,6 @@ fn future_work(
 ) -> Result<FutureWork, ValidationError> {
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
-    let mut dcqcn_cnp_by_flow = vec![0_u64; image.flows.len()];
     let resident_packets = executable_resident_packets(image, flow_index);
     for packet in &resident_packets {
         let counts = if packet.kind.is_data() {
@@ -7975,7 +8065,7 @@ fn future_work(
         match generator.kind {
             FlowGeneratorKind::Constant(_) => add_packet_count(
                 &mut data_by_flow[generator.flow.0 as usize],
-                executable_generator_packets(image, generator)?,
+                executable_generator_packets(image, flow_index, generator)?,
             )?,
             FlowGeneratorKind::Tcp(_) => {
                 let preloaded_data = data_by_flow[generator.flow.0 as usize];
@@ -7989,26 +8079,15 @@ fn future_work(
             }
             FlowGeneratorKind::Rate(_) => add_packet_count(
                 &mut data_by_flow[generator.flow.0 as usize],
-                executable_generator_packets(image, generator)?,
+                executable_generator_packets(image, flow_index, generator)?,
             )?,
-            FlowGeneratorKind::Dcqcn(_) => {
-                let count = executable_generator_packets(image, generator)?;
+            FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_) => {
+                // Unreliable DCQCN may send a CNP. RoCE may send an ACK or NACK
+                // with the ECN echo. Both have at most one reply per data arrival.
                 let index = generator.flow.0 as usize;
+                let count = executable_generator_packets(image, flow_index, generator)?;
                 add_packet_count(&mut data_by_flow[index], count)?;
-                let cnp_count = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = cnp_count;
-                add_packet_count(&mut feedback_by_flow[index], cnp_count)?;
-            }
-            FlowGeneratorKind::Roce(_) => {
-                // At most one data packet per pacing tick; every data arrival, resident or
-                // future, can answer with one ACK or NACK and one CNP.
-                let count = executable_generator_packets(image, generator)?;
-                let index = generator.flow.0 as usize;
-                add_packet_count(&mut data_by_flow[index], count)?;
-                let arrivals = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = arrivals;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
+                add_packet_count(&mut feedback_by_flow[index], data_by_flow[index])?;
             }
         }
     }
@@ -8122,7 +8201,6 @@ fn future_work(
     Ok(FutureWork {
         data_by_flow,
         feedback_by_flow,
-        dcqcn_cnp_by_flow,
         pfc_by_node,
         pfc_by_channel,
     })
@@ -8387,6 +8465,7 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
 
 fn executable_generator_packets(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
     if matches!(generator.kind, FlowGeneratorKind::Rate(_))
@@ -8407,7 +8486,7 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
-        return Ok(roce_grid_ticks(image, &generator, roce));
+        return Ok(remaining_roce_ticks(image, flow_index, generator, roce));
     }
     match generator.next_emission.status {
         GeneratorStatus::Scheduled => remaining_generator_packets(generator),
@@ -8508,7 +8587,7 @@ fn tcp_attempt_upper_bound(
         return Ok(0);
     }
     let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
-        return executable_generator_packets(image, generator);
+        return executable_generator_packets(image, flow_index, generator);
     };
     if tcp.highest_ack >= tcp.total_bytes {
         return Ok(0);
@@ -8592,13 +8671,14 @@ fn validate_origin_sequences(
         .filter(|node| node.kind == NodeKind::Host)
     {
         let state = &image.host_states[owner.state_slot as usize];
+        let mut resident_roce_data = 0_u128;
         for generator in staged_generators(state) {
             let emissions = match generator.kind {
                 FlowGeneratorKind::Constant(_) if is_compute_generator(generator) => {
                     compute_future_timers(generator).unwrap_or(0)
                 }
                 FlowGeneratorKind::Constant(_) => {
-                    let remaining = executable_generator_packets(image, generator)?;
+                    let remaining = executable_generator_packets(image, flow_index, generator)?;
                     let scheduled =
                         u64::from(generator.next_emission.status == GeneratorStatus::Scheduled);
                     remaining.saturating_sub(scheduled)
@@ -8635,9 +8715,21 @@ fn validate_origin_sequences(
                     // Every pacing tick, restarts included (F2's off the grid too), and every
                     // timeout installation is one emitted event (a conservative count: the pending
                     // tick already exists).
-                    let pacing_ticks = roce_grid_ticks(image, &generator, roce);
-                    let data_packets = executable_generator_packets(image, generator)?;
-                    let timers = roce_timer_installations(image, roce, pacing_ticks, data_packets)?;
+                    let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce);
+                    let slot = generator.flow.0 as usize;
+                    // A PFC resume can generate a TxReady even if another pause
+                    // prevents service. Keep the full reservation on those hosts.
+                    if state.pfc.is_none() {
+                        resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    }
+                    let feedback_packets = work.feedback_by_flow[slot];
+                    let timers = roce_timer_installations(
+                        image,
+                        flow_index,
+                        roce.rto_ns,
+                        pacing_ticks,
+                        feedback_packets,
+                    )?;
                     let restarts = roce_restart_ticks(roce, pacing_ticks);
                     pacing_ticks
                         .checked_add(timers)
@@ -8651,6 +8743,13 @@ fn validate_origin_sequences(
                 }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
+        }
+        // The route pass charges every resident packet at its source. Only
+        // queued or in-service RoCE data can still use that first hop. Counting
+        // the entire host queue is conservative when other traffic shares it.
+        if resident_roce_data != 0 {
+            let local = state.queue.len() as u128 + u128::from(state.in_service.is_some());
+            transmissions_by_node[owner.id.0 as usize] -= resident_roce_data.saturating_sub(local);
         }
     }
     for (node_index, pfc_frames) in work.pfc_by_node.iter().copied().enumerate() {
@@ -8791,7 +8890,9 @@ fn validate_payload_sequences(
                 continue;
             }
             let remaining = match generator.kind {
-                FlowGeneratorKind::Constant(_) => executable_generator_packets(image, generator)?,
+                FlowGeneratorKind::Constant(_) => {
+                    executable_generator_packets(image, flow_index, generator)?
+                }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
                 FlowGeneratorKind::Rate(_) => rate_payload_allocations(image, generator)?,
                 FlowGeneratorKind::Dcqcn(_) => dcqcn_payload_allocations(image, generator)?,
@@ -8808,7 +8909,7 @@ fn validate_payload_sequences(
                             ))
                         })?;
                     allocations = allocations
-                        .checked_add(executable_generator_packets(image, generator)?)
+                        .checked_add(executable_generator_packets(image, flow_index, generator)?)
                         .ok_or_else(|| {
                             ValidationError::new(format!(
                                 "node {:?} generated-packet count exceeds u64",
@@ -8866,7 +8967,7 @@ fn validate_payload_sequences(
         }
         for receiver in &state.dcqcn_receivers {
             allocations = allocations
-                .checked_add(work.dcqcn_cnp_by_flow[receiver.flow.0 as usize])
+                .checked_add(work.data_by_flow[receiver.flow.0 as usize])
                 .ok_or_else(|| {
                     ValidationError::new(format!(
                         "node {:?} generated DCQCN CNP count exceeds u64",
@@ -9321,7 +9422,6 @@ mod legacy_scans {
             (Ok(left), Ok(right)) => {
                 let matches = left.data_by_flow == right.data_by_flow
                     && left.feedback_by_flow == right.feedback_by_flow
-                    && left.dcqcn_cnp_by_flow == right.dcqcn_cnp_by_flow
                     && left.pfc_by_node == right.pfc_by_node
                     && left.pfc_by_channel == right.pfc_by_channel;
                 if matches {
@@ -9592,7 +9692,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
         // with executable packets left, and the helper's arithmetic assumes that guard. The
         // comparison keeps it so that the gate evaluates the helper exactly where the validator
         // does, on images whose generators have already retired included.
-        let executable = executable_generator_packets(image, generator).unwrap_or(0);
+        let executable = executable_generator_packets(image, &flow_index, generator).unwrap_or(0);
         if let (FlowGeneratorKind::Tcp(tcp), true) = (generator.kind, executable != 0) {
             let indexed = tcp_future_data_max_frame(image, &flow_index, generator, tcp);
             let scanned = legacy_scans::tcp_future_data_max_frame(image, generator, tcp);
@@ -9692,6 +9792,13 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 #[cfg(test)]
 mod tests {
     use super::StagedGenerator;
+
+    // Data and feedback per flow, PFC per node and per channel. A separate CNP
+    // vector would duplicate the data count and cost eight bytes per flow.
+    #[test]
+    fn future_work_fits_four_tables() {
+        assert!(size_of::<super::FutureWork>() <= 4 * size_of::<Vec<u64>>());
+    }
 
     /// Every validator that asks about a generator's stage receives this view by value, so its
     /// size is the number of bytes copied per call, once per generator in each of the validators
