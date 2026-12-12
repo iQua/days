@@ -1,0 +1,45 @@
+# The isolated-rank case from tests/p16_collops.rs with two bytes per rank.
+seed = 26
+edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
+hosts = [0, 1, 2, 3]
+duration = 0.05
+
+[switch]
+port_rate = 8000000000
+capacity = 200
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "fwd"
+hosts = [0, 1, 2, 3]
+duration_ns = 2000
+
+[[collective]]
+name = "dispatch"
+collective_type = "AllToAll"
+flow_type = "RoCE"
+flow_count = 4
+sources = [0, 1, 2, 3]
+after = "fwd"
+
+[collective.alltoall]
+seed = 7
+matrix = 1
+experts = 4
+topk = 1
+tokens = 2
+bytes_per_copy = 1
+
+[collective.traffic]
+initial_delay = 0.0
+size = 2
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 500, high = 500 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 8.0
+pacing_interval_ns = 500
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
