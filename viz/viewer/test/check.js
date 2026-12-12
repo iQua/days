@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict'
+import { mkdir, readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { chromium } from 'playwright-core'
+import { WebSocketServer } from 'ws'
+import { serve } from '../server.js'
+import { generate } from './generate.js'
+
+const out = resolve(process.argv[2] || 'screenshots')
+await mkdir(out, { recursive: true })
+const server = await serve()
+const base = '127.0.0.1:' + server.address().port
+const ws = new WebSocketServer({ server })
+const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-gpu'] })
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5 })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.setDefaultTimeout(5000)
+  const el = id => page.locator('#' + id)
+  const shot = name => page.screenshot({ path: resolve(out, name + '.png'), fullPage: true })
+  async function wait(id, value) {
+    await page.waitForFunction(
+      ([id, value]) => document.getElementById(id)?.textContent === value,
+      [id, String(value)],
+    )
+  }
+  const value = async id => (await el(id).textContent()).replaceAll(',', '')
+  await page.goto('http://' + base)
+  assert.deepEqual(errors, [])
+  for (const [name, capture] of Object.entries({ single: 1, pulse: 3, recovery: 4, retry: 0, sentinel: 0 })) {
+    const records = JSON.parse(await readFile(new URL('../../golden/' + name + '.json', import.meta.url)))
+    const end = records.at(-1)
+    const dict = records.findLast(r => r.type === 'dict')
+    await el('example').selectOption(name)
+    await el('endpoint').waitFor()
+    await wait('result', end.result_fnv)
+    assert.equal(await value('committed'), String(Number(end.rounds) - 1))
+    if (name === 'retry') assert.match(await value('notice'), /Attempt 0 invalidated/)
+    if (name === 'recovery') assert.match(await el('notice').textContent(), /\[1, 4\)/)
+    for (const r of records.filter(r => r.attempt === end.attempt && ['gap', 'round'].includes(r.type))) {
+      if (r.type === 'gap') {
+        await el('next').click()
+        await wait('round', 'Unknown')
+        assert.equal(await value('f'), '—')
+        assert.equal(await page.locator('#rows tr').count(), 0)
+        await shot('gap')
+        continue
+      }
+      if (r.round !== '0') await el('next').click()
+      await wait('round', r.round)
+      for (const key of ['f', 'h', 'events', 'messages']) assert.equal(await value(key), r[key])
+      assert.equal(await value('width'), String(BigInt(r.h) - BigInt(r.f)))
+      const owners = await page.locator('#rows tr th').evaluateAll(heads => heads.map(h => h.firstChild.data))
+      assert.deepEqual(
+        owners,
+        dict.mode ? dict.groups.map(g => 'G' + dict.links[g[0]].id) : dict.links.map(link => 'L' + link.id),
+      )
+      const indicators = await page
+        .locator('#rows tr')
+        .evaluateAll(rows =>
+          rows.map(row => [...row.cells].slice(1).map(cell => cell.textContent.replaceAll(',', ''))),
+        )
+      assert.deepEqual(
+        indicators,
+        r.rows.map(row => [
+          Math.round((Number(row.busy) * 100) / Number(BigInt(r.h) - BigInt(r.f))) + '%',
+          row.wait,
+          String(row.marks),
+          String(row.xoff),
+          String(row.xon),
+          row.paused ? '0x' + row.paused.toString(16).padStart(2, '0') : '—',
+        ]),
+      )
+      if (name === 'pulse' && r.round === '1') assert.match(await value('break'), /886/)
+      if (name === 'recovery' && r.round === '4') assert.doesNotMatch(await value('break'), /50 ns/)
+      if (Number(r.round) === capture) await shot(name)
+    }
+    assert.ok(await page.locator('#diagram canvas').isVisible())
+    assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false)
+    console.log(name, 'verified in Chrome', browser.version())
+  }
+
+  await el('example').selectOption('pulse')
+  await el('endpoint').waitFor()
+  await el('detail').selectOption('groups')
+  await wait('rowCount', '3 rows')
+  await page.locator('#rows tr').first().click()
+  await page.getByText(/Link IDs 0, 1/).waitFor()
+  await el('detail').selectOption('links')
+  await wait('rowCount', '6 rows')
+
+  const upload = (options, name) =>
+    el('file').setInputFiles({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.concat(generate(options)),
+    })
+  await upload({ gpus: 2048, rounds: 80 }, 'scale.bin')
+  await wait('committed', 79)
+  await shot('scale')
+  await el('speed').selectOption('4')
+  await el('play').click()
+  await page.waitForFunction(() => +document.querySelector('#round').textContent >= 3)
+  await el('play').click()
+  await el('seek').fill('2')
+  await wait('round', 2)
+  await el('prev').click()
+  await wait('round', 1)
+  await upload({ gpus: 32, rounds: 2 }, 'directions.bin')
+  await wait('committed', 1)
+  await el('more').click()
+  await page.locator('#rows th').filter({ hasText: /^L64/ }).waitFor()
+  assert.equal(await page.locator('#rows tr').count(), 8)
+  await el('less').click()
+  await page.locator('#rows th').filter({ hasText: /^L0/ }).waitFor()
+  await upload({ rounds: 0 }, 'empty.bin')
+  await wait('round', '—')
+  await el('endpoint').waitFor()
+  assert.equal(await el('play').isDisabled(), true)
+
+  // Exercise publication and invalidation across real paint boundaries.
+  const [dict, round, invalidate, winner, ...rest] = generate({ retry: true, provisional: true })
+  for (const provisional of [false, true]) {
+    const connection = new Promise(resolve => ws.once('connection', resolve))
+    await page.goto('http://' + base + '/?source=ws://' + base + (provisional ? '&provisional=1' : ''))
+    const client = await connection
+    client.send(Buffer.concat([dict, round]))
+    await wait('round', provisional ? '0' : '—')
+    await page.getByText(provisional ? 'Tentative' : 'Awaiting commitment', { exact: true }).waitFor()
+    assert.equal(await el('endpoint').isVisible(), false)
+    assert.equal(await value('committed'), '—')
+    if (provisional) {
+      await shot('tentative')
+      await page.getByRole('button', { name: 'Pause' }).click()
+      await wait('mode', 'Buffered')
+    }
+    client.send(invalidate)
+    await page.getByText(/Attempt 0 invalidated/).waitFor()
+    await wait('round', '—')
+    assert.equal(await page.locator('#rows tr').count(), 0)
+    client.send(winner)
+    client.send(Buffer.concat(rest.slice(0, 4)))
+    if (provisional) {
+      await wait('round', 3)
+      await el('prev').click()
+      await wait('round', 2)
+    } else {
+      await page.getByText('Awaiting commitment', { exact: true }).waitFor()
+      assert.equal(await el('prev').isDisabled(), true)
+    }
+    client.send(Buffer.concat(rest.slice(4)))
+    await wait('committed', 19)
+    await wait('round', provisional ? 2 : 19)
+    await el('endpoint').waitFor()
+    client.close()
+  }
+  const disconnected = new Promise(resolve => ws.once('connection', resolve))
+  await page.goto('http://' + base + '/?source=ws://' + base + '&provisional=1')
+  const client = await disconnected
+  client.send(Buffer.concat([dict, round]))
+  await wait('round', 0)
+  client.close()
+  await wait('status', 'Incomplete')
+  await wait('round', '—')
+  assert.equal(await el('endpoint').isVisible(), false)
+  assert.equal(await page.locator('#rows tr').count(), 0)
+
+  await el('file').setInputFiles({
+    name: 'truncated.bin',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('DVIZ'),
+  })
+  await wait('error', 'DVIZ v1: Truncated')
+  assert.equal(await el('endpoint').isVisible(), false)
+  assert.deepEqual(errors, [])
+  console.log('Playback, live publication, invalidation and failure checks passed')
+} finally {
+  await browser.close()
+  for (const client of ws.clients) client.terminate()
+  ws.close()
+  server.close()
+}

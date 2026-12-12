@@ -1,0 +1,19 @@
+{
+  "name": "days-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node test/check.js",
+    "generate": "node test/generate.js",
+    "bench": "node test/bench.js"
+  },
+  "dependencies": {
+    "three": "0.186.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0",
+    "ws": "8.23.2"
+  }
+}

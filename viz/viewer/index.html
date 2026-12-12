@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Days · Round explorer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+</head>
+<body>
+  <header>
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 6 16 0 30 6 16 12Z M2 11 16 17 30 11V16L16 22 2 16Z M2 21 16 27 30 21V26L16 32 2 26Z"/></svg>
+    <strong>Days</strong>
+    <h1>Round explorer</h1>
+    <select id="example" aria-label="Example recording">
+      <option value="pulse">ECN &amp; PFC pulse</option>
+      <option value="single">Single packet</option>
+      <option value="recovery">Missing history</option>
+      <option value="retry">Capacity retry</option>
+      <option value="sentinel">Last tick</option>
+      <option value="custom" hidden>External source</option>
+    </select>
+    <input type="file" id="file" hidden>
+    <button id="open"><svg viewBox="0 0 24 24"><path d="M3 19V5h7l3 3h7v3M3 19l3-8h16l-3 8Z"/></svg>File</button>
+    <button id="connect"><svg viewBox="0 0 24 24"><path d="M9 15l6-6M11 7l3-3a5 5 0 0 1 7 7l-3 3M13 17l-3 3a5 5 0 0 1-7-7l3-3"/></svg>URL</button>
+    <span id="mode"></span><span id="status"></span>
+  </header>
+
+  <dialog id="source">
+    <form>
+      <h2>Open a recording or live feed</h2>
+      <label for="address">HTTP or WebSocket URL</label>
+      <input type="url" required id="address" placeholder="ws://127.0.0.1:8080" pattern="(https?|wss?)://.+" autofocus>
+      <label><input type="checkbox" id="provisional"> Show tentative rounds before commitment</label>
+      <p>A retry retracts the entire tentative attempt.</p>
+      <div class="line"><button id="cancel" type="button">Cancel</button><button class="primary">Open source</button></div>
+    </form>
+  </dialog>
+  <div id="error" role="alert" hidden></div>
+  <div id="notice" role="status" hidden></div>
+  <section id="boundary">
+    <div class="position">
+      <h2>Round <span id="round">—</span></h2>
+      <div>Latest committed <b id="committed">—</b></div>
+      <div id="producer" hidden></div>
+    </div>
+    <div class="interval">
+      <div class="line clock"><span>F · Frontier <b id="f">—</b> ns</span><span>H · Exclusive <b id="h">—</b> ns</span></div>
+      <div class="ruler"><span id="break"></span><div id="band"></div><div id="clipped" hidden>Cut at E</div></div>
+      <div class="line time"><span>Width <b id="width">—</b> ns</span><span>Lookahead <b id="lookahead">—</b></span></div>
+    </div>
+    <div id="counts">
+      <div><b id="events">—</b> <span id="eventUnit">events</span></div>
+      <div><b id="messages">—</b> <span id="messageUnit">messages</span></div>
+      <div class="ecn"><b id="marks">—</b> ECN marks</div>
+      <div class="pfc"><b id="commands">—</b> XOFF / XON</div>
+    </div>
+  </section>
+
+  <main>
+    <section id="viewport" aria-label="Three-dimensional network fabric">
+      <div id="diagram"></div>
+      <div id="labels"></div>
+      <div class="topline">
+        <div><h2 id="shape"></h2><div id="metadata"></div></div>
+        <select id="detail" aria-label="Level of detail">
+          <option value="links">Directions</option>
+          <option value="groups">Tier groups</option>
+          <option value="wire" hidden>Wire groups</option>
+        </select>
+        <button id="home" title="Reset camera" aria-label="Reset camera"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+      </div>
+      <div id="empty"></div>
+      <div class="legend">
+        <span id="metric">Busy</span> 0% <i></i> 100%
+        <span class="keys"><span class="mark">◆</span> ECN <span class="off">●</span> XOFF <span class="on">●</span> XON <span class="pause">Ⅱ</span> Paused</span>
+      </div>
+    </section>
+
+    <aside>
+      <div class="line"><h2 id="title">Directed links</h2><div class="line">
+        <button id="less" aria-label="Previous rows" hidden>‹</button><span id="rowCount"></span>
+        <button id="more" aria-label="Next rows" hidden>›</button>
+      </div></div>
+      <p id="description"></p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th id="owner">Link</th><th>Busy</th><th>Wait · B</th><th class="ecn">ECN</th><th class="pfc">XOFF</th><th class="xon">XON</th><th title="Received pause mask by priority">Mask</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="noRows"></p>
+      </div>
+      <div id="inspect"></div>
+    </aside>
+  </main>
+
+  <section id="endpoint" hidden>
+    <div><h2 id="resultTitle">Final state</h2><span id="total"></span></div>
+    <div>Image <small id="imageBytes"></small><code id="image"></code></div>
+    <div>Summary <small id="resultBytes"></small><code id="result"></code></div>
+    <div>Display digest<code id="digest"></code></div>
+    <div>Endpoint E<b id="cut"></b></div>
+  </section>
+
+  <footer>
+    <div class="controls">
+      <button id="prev" aria-label="Previous round"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 9 12l10 7Z"/></svg></button>
+      <button id="play" class="primary" aria-label="Play"><svg viewBox="0 0 24 24"><path id="icon" d="M6 4 19 12 6 20Z"/></svg></button>
+      <button id="next" aria-label="Next round"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7L5 19Z"/></svg></button>
+      <select id="speed" aria-label="Playback speed"><option value="0.25">¼×</option><option value="1" selected>1×</option><option value="4">4×</option><option value="16">16×</option></select>
+      <button id="follow" hidden>Follow</button>
+    </div>
+    <div class="track">
+      <div class="line"><b>Events per round</b><span id="extent"></span></div>
+      <div class="scrub"><canvas id="hist"></canvas><input type="range" min="0" max="0" value="0" step="1" id="seek" aria-label="Display cursor"></div>
+    </div>
+  </footer>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
