@@ -5109,13 +5109,17 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             // class (P15) along the reverse route.
             let priority = usize::from(descriptor.priority);
             if pfc.xoff[priority] != 0 {
+                // A short queue pair never puts a full MTU on the wire, even on a retry.
+                let mtu = input.traffic.packet_size_bytes;
+                let data_size = match (input.traffic.kind, &input.traffic.termination) {
+                    (TrafficKind::Roce(_), Termination::Bytes(total)) => mtu.min(*total),
+                    _ => mtu,
+                };
                 for link_id in &descriptor.route {
                     max_frame_by_link_priority
                         .entry((*link_id, priority))
-                        .and_modify(|maximum| {
-                            *maximum = (*maximum).max(input.traffic.packet_size_bytes)
-                        })
-                        .or_insert(input.traffic.packet_size_bytes);
+                        .and_modify(|maximum| *maximum = (*maximum).max(data_size))
+                        .or_insert(data_size);
                 }
             }
             let feedback_priority = usize::from(descriptor.feedback_priority);
