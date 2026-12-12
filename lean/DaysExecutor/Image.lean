@@ -508,10 +508,11 @@ def ownedEventReference
     owner := .pendingEvent event.key }
 
 /--
-A retransmission timeout names an attempt or a pacing token. It never holds a wire
-packet, even when that payload happens to be resident for another reason
-(`executor/src/tcp_ledger.rs:17–36`, `cpu.rs:3840–3843`, `validate.rs:6460–6470`).
-`TxReady` still holds its own wakeup token independently of the selected packet.
+A retransmission timeout contributes no packet owner in the model. An imported
+timeout can name a payload even without an active arm or a live descriptor
+(`a4ca3b34:executor/src/scalar.rs:163–169`, `validate.rs:2380–2406,6673–6680`).
+`TxReady` holds its own wakeup token independently of the selected packet.
+The Scalar export rule for a shared ID is specified in `gatherResidents`.
 -/
 def eventPacketReferences (image : SimulationImage State) (event : Event) :
     List OwnedPacketReference :=

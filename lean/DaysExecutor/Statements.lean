@@ -109,9 +109,9 @@ def F2GlobalTimePrefixCorollary : Prop :=
       cut event ↔ TimePrefix emissions startPending horizon event cancelled
 
 /--
-F2 theorem statement from plan §8: round serializability over arbitrary per-LP consistent cuts,
-paired with the global-horizon time-prefix corollary, matching the two executor paths at
-`executor/src/scalar.rs:335-359` and `executor/src/safe_horizon.rs:241-365`.
+F2 pairs round serializability over per-LP consistent cuts with the global-horizon
+time-prefix corollary. The schedules follow `executor/src/scalar.rs:335-359` and
+`executor/src/safe_horizon.rs:241-365`. Both use Scalar's resident-packet projection.
 
 This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
 -/
@@ -125,6 +125,8 @@ def F2RoundSerializability
 F3 composes successful rounds through the inclusive stop. `SameMachineResult` compares
 each LP's modeled role state, counted descriptor store and the six `RunResultView` fields
 (summary, resident packets, observed packets, departures, arrivals and pending events).
+Both executions use Scalar (the oracle) for resident export. F3 does not establish
+that the Rust CPU or Metal implementation exports the same residents.
 The projection of `executor/src/scalar.rs::RunResult` excludes `DiagnosticPlanes` (Full TCP,
 AQM and mechanism records). It does not specify a byte encoding or checkpoint reconstruction.
 -/

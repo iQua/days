@@ -167,7 +167,7 @@ private local instance (k : NodeKind) (e : EventKind) : Decidable (roleSupports 
 
 /-- At the 5 ns stop in the two-host projection of
 `a4ca3b34:executor/tests/safe_horizon_rounds.rs:234–275`, move the wakeup to
-6 ns. Delivery at 4 ns consumes the last physical copy of packet 0. The
+6 ns. In Scalar, delivery at 4 ns consumes the last physical copy of packet 0. The
 pending owner survives and the observation keeps its CE bit. -/
 theorem delivered_before_wakeup (ce : Bool) :
     let source : NodeDescriptor := ⟨0, .host, 0⟩
@@ -203,6 +203,27 @@ theorem delivered_before_wakeup (ce : Bool) :
     unfold MachineWellFormed CanonicalPending DescriptorStoreCoherent DescriptorStoreSorted
       DescriptorListCoherent
     decide
+
+/-- Add an unarmed imported timeout to the same two-host cut. At 5 ns the
+modeled source holds IDs 0 and 2. Scalar exports only the queued packet 2
+for either CE value (`a4ca3b34:executor/src/scalar.rs:163–169,7432–7444,7602–7633`). -/
+theorem imported_timeout_after_delivery (ce : Bool) :
+    let arrived : Event := ⟨⟨4, 0, 0, 1⟩, 1, .remoteArrival, 0, ce⟩
+    let wake : Event := ⟨⟨6, 2, 0, 2⟩, 0, .txReady, 0, false⟩
+    let timeout : Event := ⟨⟨7, 1, 0, 3⟩, 0, .retransmissionTimeout, 0, false⟩
+    let p : PayloadId → PacketIdentity := fun id => ⟨id, 0, 1, .data⟩
+    let im := { image with
+      nodes := [⟨0, .host, 0⟩, ⟨1, .host, 1⟩], stopTimeNs := 5
+      initialEvents := [arrived, wake, timeout]
+      initialNextOriginSeq := fun n => if n = 0 then 4 else 0
+      packetIdentity := p, payloadBytes := fun _ => 1, initialCE := fun id => id == 0 && ce }
+    InitialKeysCanonical im ∧ InitialOriginSequencesReserved im ∧
+      pendingOwnedReferencesFor im 0 [wake, timeout] = [ownedEventReference im wake] ∧
+      gatherResidents im im.initialEvents [p 0, p 2, p 0] [2] [] [] =
+        [(p 0).toDescriptor ce, (p 2).toDescriptor false] ∧
+      gatherResidents im [wake, timeout] [p 0, p 2] [2] [] [] = [(p 2).toDescriptor false] := by
+  unfold InitialKeysCanonical InitialOriginSequencesReserved
+  cases ce <;> decide
 
 /-- The same non-TCP ID can be retained independently of a wakeup by an
 import pin or by a real placement. A pacer's payload also stays resident. -/
@@ -243,9 +264,9 @@ theorem twin_ready_at_cut :
       [retired, { retired with id := 51 }] := by
   decide
 
-/-- The sender exports the delayed control only when the original descriptor
+/-- Scalar exports the delayed control only when the original descriptor
 is available. A generated retry can still have a real wire placement
-(L7 scalar.rs:7473–7479,7562–7565 and cpu.rs:4312–4366). -/
+(L7 scalar.rs:7473–7479,7562–7565). -/
 theorem ready_needs_sender_and_import :
     let foreign := { tcpImage [] with tcpMss := fun _ => none }
     let generated := { tcpImage [] with tcpAttempt := fun _ => some ⟨0, false⟩ }

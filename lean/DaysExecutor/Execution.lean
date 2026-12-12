@@ -3,9 +3,8 @@ import DaysExecutor.WireEffects
 namespace DaysExecutor
 
 /--
-Semantic machine configuration shared by serial and round execution, corresponding to the complete
-state and pending-event result assembled at `executor/src/scalar.rs:575-602` and
-`executor/src/cpu.rs:3372-3433`.
+Semantic machine configuration shared by serial and round execution. Both executions use
+the Scalar oracle's resident-packet projection at the result boundary (`gatherResidents`).
 
 `nextOriginSeq`, `allocatedKeys`, and `emissions` are proof-only ghosts. The remaining fields
 model the role arenas, packet stores and `RunResultView`, excluding diagnostic planes.
@@ -1230,11 +1229,10 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hi
     exact ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl, by simp [hm]⟩
 
-/-- Only an imported TCP ID with its sender present supplies a wakeup
-descriptor. The event itself need not have been imported. A cross-partition
-readback pin represents a surviving wakeup, never a physical wire placement
-(L7 `7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`,
-`cpu.rs:2396–2403,4312–4366`). -/
+/-- Scalar exports a TCP wakeup descriptor only for an imported ID with its
+sender present. The event itself need not have been imported. A readback pin
+represents a surviving wakeup, never a physical wire placement
+(L7 `7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`). -/
 def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List PacketIdentity :=
   pending.filterMap fun e => do
     guard (e.kind == .txReady)
@@ -1294,12 +1292,16 @@ theorem residentIdentity_same_length (image : SimulationImage State)
       (residentIdentity image ready wire segments right).sizeBytes := by
   simp [residentIdentity, hl, hr, hf, hs]
 
-/-- Only queue, service, arrival and pacing placements retain a stored
-packet. A completion has its own in-service slot (validate.rs:7556–7569).
-An ordinary wakeup can outlive delivery without retaining the payload
-(`a4ca3b34:executor/src/scalar.rs:7432–7444,7602–7633`,
-`cpu.rs:3817–3829,3941–3951,4328–4341,4474–4484`). Pins contribute separately.
-TCP readback prefers a live copy, then a clear wakeup, then a sender seed. -/
+/-- Resident export follows Scalar (the oracle). Queue, service, arrival and
+non-TCP pacing placements retain a stored packet. A completion has its own
+in-service slot (validate.rs:7556–7569). Pins contribute separately. TCP
+readback prefers a live copy, then a clear wakeup, then a sender seed.
+
+After terminal delivery, neither an ordinary wakeup nor an imported timeout
+naming the same ID restores that packet (`a4ca3b34:executor/src/scalar.rs:7432–7444,7602–7633`).
+L9 owns two open Rust defects. CPU can retain the wakeup copy through the timeout
+(`cpu.rs:4328–4341,4474–4484`). Metal can retain it through the wakeup alone
+(`metal.rs:4945–4958`). -/
 def gatherResidents (image : SimulationImage State) (pending : List Event)
     (stored : List PacketIdentity) (held marked : List PayloadId)
     (segments : List TcpSegment) : List PacketDescriptor :=
@@ -1314,9 +1316,9 @@ def gatherResidents (image : SimulationImage State) (pending : List Event)
     (markedPayloads pending (marked ++ pins.filter image.initialCE))
     (ready.map (residentIdentity image ready wire segments) ++ segments.map TcpSegment.packet)
 
-/-- When all events naming an absent wire copy are wakeups or timeouts, the
-logical owner count is irrelevant. Only a pin, a TCP wakeup with its sender
-or an unacknowledged sender segment can export the ID. -/
+/-- In the Scalar projection, when only wakeups or timeouts name an absent
+wire copy, the logical owner count is irrelevant. Only a pin, a TCP wakeup
+with its sender or an unacknowledged sender segment can export the ID. -/
 theorem gatherResidents_wakeup_only_iff {image : SimulationImage State}
     (horacle : DescriptorOracleWellFormed image) {pending : List Event}
     (stored : List PacketIdentity) {held : List PayloadId} (marked : List PayloadId)
@@ -1412,8 +1414,9 @@ theorem perLPOwnedStoresEquivalent_implies_counted
     (hequivalent node hnode)
 
 /--
-Strong proof-state congruence for CPU/scalar replay. Public observations agree and every LP has
-the same exact owner multiset; `SameMachineResult` below intentionally forgets those tags.
+Strong proof-state congruence for round and serial replay. Both use the same Scalar
+projection and every LP has the same exact owner multiset. `SameMachineResult` forgets
+those tags.
 -/
 def SameMachineProvenance
     (image : SimulationImage State)
