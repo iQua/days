@@ -6,11 +6,12 @@ use days_executor::{
     run_cpu_with_observations, run_scalar_with_observations, validate,
 };
 
-fn request_then_compute() -> SimulationImage {
+fn request_then_compute(bytes: u64) -> SimulationImage {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         file.path(),
-        r#"
+        format!(
+            r#"
 seed = 21
 duration = 0.000002
 edges = [[0, 1]]
@@ -31,9 +32,9 @@ sources = [0, 1]
 
 [collective.traffic]
 initial_delay = 0.0
-size = 64
-arr_dist = { type = "Uniform", low = 1, high = 1 }
-pkt_size_dist = { type = "DiscreteUniform", low = 64, high = 64 }
+size = {bytes}
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 64, high = 64 }}
 
 [collective.traffic.roce]
 congestion_control = "none"
@@ -45,7 +46,8 @@ name = "work"
 hosts = [0, 1]
 duration_ns = 1000
 after = "request"
-"#,
+"#
+        ),
     )
     .unwrap();
     compile_config(file.path()).unwrap()
@@ -97,7 +99,7 @@ fn check(image: &SimulationImage, cut: Option<u64>, mode: ObservationMode) -> Ru
 #[test]
 fn armed_roce_deadlines_survive_the_last_two_nanoseconds() {
     for rto in [u64::MAX - 1, u64::MAX] {
-        let mut image = request_then_compute();
+        let mut image = request_then_compute(64);
         image.stop_time_ns = 0;
         let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
             unreachable!()
@@ -130,8 +132,30 @@ fn armed_roce_deadlines_survive_the_last_two_nanoseconds() {
 }
 
 #[test]
+fn advancing_ack_replaces_the_old_timeout_with_a_max_deadline() {
+    // The first of two data packets is acknowledged at 384 ns. The second is
+    // still outstanding, so the ACK removes the initial timer and installs one.
+    let mut image = request_then_compute(128);
+    image.stop_time_ns = 384;
+    let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    qp.rto_ns = u64::MAX - 384;
+    for (cut, expected) in [(Some(384), u64::MAX - 384), (None, u64::MAX)] {
+        let result = check(&image, cut, ObservationMode::Full);
+        let deadlines: Vec<_> = result
+            .pending_events
+            .iter()
+            .filter(|event| event.kind == EventKind::RetransmissionTimeout)
+            .map(|event| event.key.time_ns)
+            .collect();
+        assert_eq!(deadlines, [expected]);
+    }
+}
+
+#[test]
 fn simultaneous_completing_ack_and_duplicate_credit_their_own_successors() {
-    let image = request_then_compute();
+    let image = request_then_compute(64);
     let before = check(&image, Some(384), ObservationMode::Full);
     let arrivals: Vec<_> = before
         .pending_events
