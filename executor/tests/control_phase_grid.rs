@@ -248,6 +248,27 @@ fn the_horizon_scan_runs_on_the_whole_grid() {
     }
 }
 
+/// Each round-control block publishes only one error and one unfinished bit
+/// per warp. The second reduction needs exactly one block-wide barrier.
+#[test]
+fn cuda_round_control_reductions_use_one_block_barrier() {
+    assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
+    for name in ["days_round_control_sweep", "days_round_control"] {
+        let body = cuda_kernel(name);
+        assert_eq!(
+            body.matches("__syncthreads()").count(),
+            1,
+            "{name} must synchronize only between warp reductions"
+        );
+        let (publish, combine) = body.split_once("__syncthreads()").unwrap();
+        assert!(publish.contains("__shared__ ulong first_errors[32]"));
+        assert!(publish.contains("__shared__ uint unfinished_lanes[32]"));
+        for stage in [publish, combine] {
+            assert!(stage.contains("reduce_round_control_warp(first_error, unfinished);"));
+        }
+    }
+}
+
 /// `days_round_control`'s two Θ(·) scans — first errored LP, and any unfinished active LP — reduce
 /// under `min` and `OR`, so they are partition-free and split cleanly.
 #[test]

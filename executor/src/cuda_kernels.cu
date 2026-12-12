@@ -8010,6 +8010,17 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 }
 #endif
 
+// Both round-control launches use 32 whole warps. NONE is the unsigned
+// minimum's identity. The unfinished vote is independent of the winning LP.
+__device__ __forceinline__ void reduce_round_control_warp(ulong &first_error, uint &unfinished) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = uint(first_error >> 32);
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = high == best_high ? uint(first_error) : ~0u;
+    first_error = (ulong(best_high) << 32) | __reduce_min_sync(mask, low);
+    unfinished = __any_sync(mask, unfinished);
+}
+
 // T21 fix 1 — the round-control scans, on the whole grid.
 //
 // One active-worklist scan, two partition-free reductions. `days_round_reset` cleared every LP's
@@ -8023,8 +8034,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 // worklist was divided, and the active set needs no construction beyond the existing compaction.
 extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8058,25 +8069,21 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
             break;
         }
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride_lanes]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride_lanes];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, first_errors[0]);
-        store_round_partial(
-            stream_state,
-            params,
-            blockIdx.x,
-            1,
-            ulong(unfinished_lanes[0])
-        );
+        store_round_partial(stream_state, params, blockIdx.x, 0, first_error);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(unfinished));
     }
 }
 
@@ -8084,8 +8091,8 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
 // and nothing between the two dispatches writes a word it reads.
 extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8107,27 +8114,29 @@ extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
         );
         unfinished |= uint(load_round_partial(stream_state, params, block, 1) != 0);
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane != 0) {
         return;
     }
-    if (first_errors[0] != NONE) {
-        ulong state = first_errors[0] * LP_STATE_WORDS;
+    if (first_error != NONE) {
+        ulong state = first_error * LP_STATE_WORDS;
         control[C_ERROR] = lp_state[state + L_ERROR];
         control[C_ERROR_ARENA] = lp_state[state + L_ERROR_ARENA];
         control[C_ERROR_NODE] = lp_state[state + L_ERROR_NODE];
         control[C_ERROR_CAPACITY] = lp_state[state + L_ERROR_CAPACITY];
         control[C_ERROR_DEMAND] = lp_state[state + L_ERROR_DEMAND];
-    } else if (unfinished_lanes[0] != 0) {
+    } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
         control[C_CONTINUATION] = 2;
