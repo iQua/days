@@ -890,13 +890,8 @@ pub fn run_scalar_with_observations(
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let (transitions, pending_events) = run_scalar_events_with_pop(
-        image,
-        exclusive_horizon_ns,
-        observation_mode,
-        FutureEvents::pop_hot,
-        |_, _, _| {},
-    )?;
+    let (transitions, pending_events) =
+        run_scalar_event_loop::<true>(image, exclusive_horizon_ns, observation_mode, |_, _, _| {})?;
     Ok(transitions.finish(pending_events))
 }
 
@@ -907,11 +902,10 @@ pub fn run_scalar_with_event_count(
     exclusive_horizon_ns: Option<u64>,
 ) -> Result<(RunResult, u128), ExecutionError> {
     let mut count = 0;
-    let (transitions, pending_events) = run_scalar_events_with_pop(
+    let (transitions, pending_events) = run_scalar_event_loop::<true>(
         image,
         exclusive_horizon_ns,
         ObservationMode::Summary,
-        FutureEvents::pop_hot,
         |_, _, _| count += 1,
     )?;
     Ok((transitions.finish(pending_events), count))
@@ -924,22 +918,24 @@ pub(crate) fn run_scalar_events<'image>(
     observation_mode: ObservationMode,
     after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    run_scalar_events_with_pop(
+    run_scalar_event_loop::<false>(
         image,
         exclusive_horizon_ns,
         observation_mode,
-        FutureEvents::pop,
         after_dispatch,
     )
 }
 
 /// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
 /// the child events emitted by that dispatch before the loop drains them into the event queue.
-fn run_scalar_events_with_pop<'image>(
+///
+/// Select the pop at compile time. Passing the hot method as a function item to both
+/// ordinary loops leaves an out-of-line Fn shim on each dispatch. Capture keeps its
+/// original pop, shared with the round executors.
+fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
@@ -951,7 +947,12 @@ fn run_scalar_events_with_pop<'image>(
         key.time_ns <= image.stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
     }) {
-        let event = pop(&mut events)?.expect("peek_key established a pending event");
+        let event = if HOT_POP {
+            events.pop_hot()
+        } else {
+            events.pop()
+        }?
+        .expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
@@ -8244,6 +8245,16 @@ fn apply_generator_feedback(
 mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
+
+    #[test]
+    fn scalar_run_and_dispatch_count_use_the_inlined_pop() {
+        let source = include_str!("scalar.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        assert_eq!(source.matches("run_scalar_event_loop::<true>(").count(), 2);
+        assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
+    }
 
     /// The CPU executor builds one `TransitionState` per LP and stores it inline in every LP, so
     /// each byte here is a per-LP cost of every CPU run: on E1's 9,472 LPs the LP arrays grow by
