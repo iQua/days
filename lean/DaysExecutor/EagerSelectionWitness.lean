@@ -99,13 +99,8 @@ private theorem queueCounterexample_static :
           ownedRoleStateReferences, queueCounterexampleImage,
           queueCounterexampleStartPending, queueCounterexampleArrival,
           queueCounterexampleReady]
-  · intro node hnode event hevent horigin
-    simp [queueCounterexampleImage] at hnode
-    simp [queueCounterexampleImage, queueCounterexampleStartPending] at hevent
-    rcases hnode with rfl | rfl | rfl <;>
-      rcases hevent with rfl | rfl <;>
-      simp [queueCounterexampleImage, queueCounterexampleArrival,
-        queueCounterexampleReady] at horigin ⊢
+  · unfold InitialOriginSequencesReserved
+    decide
   · unfold PositiveLinkRates
     decide
   · intro link hlink
@@ -666,7 +661,7 @@ theorem queueCounterexample_initial_machine :
         hkeyCanonical event hevent
       exact
         ⟨by
-          apply hreserved origin horigin event hevent
+          apply hreserved.1 origin horigin event hevent
           exact heq.symm,
         origin, horigin, heq.symm⟩
     · intro event hevent

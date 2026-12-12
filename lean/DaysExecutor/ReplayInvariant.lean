@@ -313,6 +313,141 @@ theorem allocatedKeys_below_cursor_after
       exact hseq
     · exact ⟨node, hnode, horigin⟩
 
+/-- The first child uses the current origin cursor. Its payload decodes to
+that cursor, and allocation advances past it (executor/src/scalar.rs:6066–6088,
+6865–6894 and executor/src/event.rs:33–48). -/
+theorem AllocatesChildrenInOrder.pfc_cursor
+    {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
+    {result : TransitionResult State node.kind} {before after : MachineState State}
+    (halloc : AllocatesChildrenInOrder node result.children before after)
+    (hvalid : OutOfBandChildrenValid image node event result)
+    (hchild : child ∈ result.children) (hpfc : isPfcPayload image child.payload = true) :
+    node.kind = .switch ∧ child.key.originSeq = before.nextOriginSeq node.id ∧
+    child.payload = before.nextOriginSeq node.id * image.nodes.length + node.id ∧
+    child.payload % image.nodes.length = node.id ∧
+    child.payload / image.nodes.length = before.nextOriginSeq node.id ∧
+    before.nextOriginSeq node.id < after.nextOriginSeq node.id := by
+  have hremote := hvalid.2.2.2.1 child hchild hpfc
+  obtain ⟨header, hk⟩ : ∃ header, (image.packetIdentity child.payload).kind = .pfc header := by
+    cases hk : (image.packetIdentity child.payload).kind <;>
+      simp [isPfcPayload, hk, PacketKind.deliveryLane] at hpfc ⊢
+  have hc := hvalid.2.2.1 child (List.mem_filter.mpr
+    ⟨hchild, by simp [hremote, hk, PacketKind.deliveryLane]⟩)
+  simp only [OutOfBandChildValid, hk] at hc
+  obtain ⟨hh, _, _, _, hs, hlt, hid, _⟩ := hc
+  obtain ⟨tail, hlist⟩ := List.head?_eq_some_iff.mp hh
+  have hseq := halloc.1
+  rw [hlist] at hseq
+  have heq : child.key.originSeq = before.nextOriginSeq node.id := hseq.2.1
+  refine ⟨hs, heq, by rw [hid, heq], ?_, ?_, ?_⟩
+  · rw [hid, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hlt]
+  · rw [hid, Nat.add_comm, Nat.add_mul_div_right _ _ (Nat.zero_lt_of_lt hlt),
+      Nat.div_eq_of_lt hlt, Nat.zero_add, heq]
+  · rw [halloc.2.2.2.2.1, hlist, List.length_cons]
+    omega
+
+/-- All imports, plus PFC packet holders and every emitted frame, including
+frames already consumed. A timeout by itself is not a packet holder. -/
+def PfcReservedId (image : SimulationImage State) (machine : MachineState State)
+    (p : PayloadId) : Prop :=
+  p ∈ initialPayloadIds image ∨
+    (isPfcPayload image p = true ∧
+      ((∃ e ∈ machine.pending, e.kind ≠ .retransmissionTimeout ∧ e.payload = p) ∨
+       (∃ edge ∈ machine.emissions, edge.2.payload = p) ∨
+       (∃ owner ∈ image.nodes, p ∈ (machine.localState owner).wireCopies)))
+
+def PfcReservations (image : SimulationImage State) (machine : MachineState State) : Prop :=
+  ∀ node ∈ image.nodes, node.kind = .switch →
+    ∀ p, PfcReservedId image machine p → p % image.nodes.length = node.id →
+      p / image.nodes.length < machine.nextOriginSeq node.id
+
+theorem InitialMachine.pfcReservations
+    {image : SimulationImage State} {machine : MachineState State}
+    (h : InitialMachine image machine) (hr : InitialOriginSequencesReserved image) :
+    PfcReservations image machine := by
+  obtain ⟨hpend, _, _, _, _, hcursor, _, hem, hstate, _⟩ := h
+  intro node hn hs p hp hmod
+  rw [hcursor]
+  apply hr.2 node hn hs p _ hmod
+  rcases hp with hp | ⟨_, ⟨e, he, hk, rfl⟩ | ⟨edge, he, _⟩ | ⟨owner, ho, hw⟩⟩
+  · exact hp
+  · rw [hpend, canonicalizeEvents, mem_insertEvents_iff] at he
+    exact List.mem_append_left _ (List.mem_map.mpr ⟨e, List.mem_filter.mpr
+      ⟨he.resolve_right (by simp), by simp [hk]⟩, rfl⟩)
+  · simp [hem] at he
+  · apply List.mem_append_right
+    apply List.mem_flatMap.mpr
+    exact ⟨owner, ho, by simp [(hstate owner ho).1, hw]⟩
+
+/-- A live packet or a previously emitted frame cannot be assigned the new ID
+(executor/src/scalar.rs:6897–6904). No remote LP is read during allocation. -/
+theorem AllocatesChildrenInOrder.pfc_fresh
+    {image : SimulationImage State} {node : NodeDescriptor} {event child : Event}
+    {result : TransitionResult State node.kind} {before after : MachineState State}
+    (halloc : AllocatesChildrenInOrder node result.children before after)
+    (hvalid : OutOfBandChildrenValid image node event result)
+    (hnode : node ∈ image.nodes) (hr : PfcReservations image before)
+    (hchild : child ∈ result.children) (hpfc : isPfcPayload image child.payload = true) :
+    ¬ PfcReservedId image before child.payload := by
+  obtain ⟨hs, _, _, hmod, hdiv, _⟩ := halloc.pfc_cursor hvalid hchild hpfc
+  intro hused
+  exact Nat.ne_of_lt (hr node hnode hs _ hused hmod) hdiv
+
+theorem AvailableEventStep.preserves_pfcReservations
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {event : Event} {before after : MachineState State}
+    (h : AvailableEventStep image transition event before after)
+    (hu : UniqueNodeIds image) (hc : OutOfBandEmissionsMatch image transition)
+    (hr : PfcReservations image before) : PfcReservations image after := by
+  obtain ⟨_, node, hn, result, _, step, _, ha, happly, _, _, hpending, hem⟩ := h
+  have hv := hc node event _ result step
+  intro sw hsw hs p hp hmod
+  have keep (hprev : PfcReservedId image before p) :
+      p / image.nodes.length < after.nextOriginSeq sw.id := by
+    apply Nat.lt_of_lt_of_le (hr sw hsw hs p hprev hmod)
+    by_cases heq : sw.id = node.id
+    · rw [heq, ha.2.2.2.2.1]
+      exact Nat.le_add_right _ _
+    · rw [ha.2.2.2.2.2 sw.id heq]
+      exact Nat.le_refl _
+  have fresh (child : Event) (hchild : child ∈ result.children)
+      (hid : child.payload = p) (hframe : isPfcPayload image p = true) :
+      p / image.nodes.length < after.nextOriginSeq sw.id := by
+    subst p
+    obtain ⟨_, _, _, hm, hd, hl⟩ := ha.pfc_cursor hv hchild hframe
+    rw [hmod.symm.trans hm, hd]
+    exact hl
+  rcases hp with himp | ⟨hframe, ⟨e, he, hk, hid⟩ | ⟨edge, he, hid⟩ | ⟨owner, ho, hw⟩⟩
+  · exact keep (.inl himp)
+  · rw [hpending, mem_insertEvents_iff] at he
+    rcases he with he | he
+    · exact fresh e he hid hframe
+    · exact keep (.inr ⟨hframe, .inl ⟨e, mem_of_mem_dispatchResidue he, hk, hid⟩⟩)
+  · rw [hem, List.mem_append] at he
+    rcases he with he | he
+    · exact keep (.inr ⟨hframe, .inr (.inl ⟨edge, he, hid⟩)⟩)
+    obtain ⟨child, hm, rfl⟩ := List.mem_map.mp he
+    exact fresh child hm hid hframe
+  · by_cases heq : owner.id = node.id
+    · obtain rfl := node_eq_of_unique_ids hu ho hn heq
+      rw [happly.1] at hw
+      exact False.elim (Bool.noConfusion (hframe.symm.trans (hv.2.2.2.2 p hw)))
+    · rw [(happly.2.2.1 owner ho heq).1] at hw
+      exact keep (.inr ⟨hframe, .inr (.inr ⟨owner, ho, hw⟩)⟩)
+
+theorem ExecutionInOrder.pfcReservations
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {start finish : MachineState State} {events : List Event}
+    (run : ExecutionInOrder image transition start events finish)
+    (hu : UniqueNodeIds image) (hc : OutOfBandEmissionsMatch image transition)
+    (hi : InitialMachine image start) (hr : InitialOriginSequencesReserved image) :
+    PfcReservations image finish := by
+  have hs := hi.pfcReservations hr
+  clear hi
+  induction run with
+  | refl => exact hs
+  | step first _ ih => exact ih (first.preserves_pfcReservations hu hc hs)
+
 def storeOwnedReferences :
     List PacketStoreEntry → List OwnedPacketReference
   | [] => []

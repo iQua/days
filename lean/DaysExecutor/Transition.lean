@@ -403,8 +403,8 @@ theorem CertifiedBoundSoundness.coverage
 
 /--
 PAUSE names the admitted packet's ingress and class. RESUME names those of the selected
-packet, which may differ from the ready token (`executor/src/scalar.rs:2973–2986,3096–3125,
-5707–5751,6750–6774`).
+packet, which may differ from the ready token (`executor/src/scalar.rs:3013–3026,3136–3165,
+5747–5791,6790–6814`).
 -/
 def PfcTrigger (image : SimulationImage State) (controller : NodeId)
     (header : PfcHeader) (flow : FlowId) (trigger : PayloadId) : Prop :=
@@ -412,35 +412,60 @@ def PfcTrigger (image : SimulationImage State) (controller : NodeId)
     (image.packetIdentity trigger).flow = flow ∧
     image.pfcIngress controller trigger = some (header.controlledLink, header.priority)
 
+/-- A switch emits RESUME, then the selected packet's completion, then
+its arrival. The cursor advances in that order, even if the arrival will
+execute first (executor/src/scalar.rs:5906–5931,6066–6103). -/
+def resumeServicePair (controller : NodeId) (packet : PayloadId) : List Event → Bool
+  | [done, arrival] =>
+    done.kind == .txComplete && done.target == controller && done.payload == packet &&
+    arrival.kind == .remoteArrival && arrival.payload == packet
+  | _ => false
+
+/-- A PFC frame travels only as a control arrival. A receiving LP consumes
+it without enqueueing it (executor/src/scalar.rs:2983–2987,3271–3368,3394–3446). -/
+def isPfcPayload (image : SimulationImage State) (id : PayloadId) : Bool :=
+  match (image.packetIdentity id).kind.deliveryLane with
+  | some (.pfc _) => true
+  | _ => false
+
 /--
 The switch's fresh, 64-byte control frame has the triggering flow and the controller's
-per-node payload identity (`executor/src/event.rs:33–48`, `executor/src/scalar.rs:6812–6855`).
-PAUSE accompanies admission (3075–3125,3203–3224). RESUME accompanies service (5866–5891).
+per-node payload identity (`executor/src/event.rs:33–48`, `executor/src/scalar.rs:6852–6894`).
+PAUSE precedes the optional same-time local wakeup (3247–3262). RESUME precedes service
+(5906–5931). The ordering is on the handler's vector, before future-list sorting.
 A StageNotify instead transfers the very token of the host's expiring lead timer to the
-flow's target (2489–2600,4194–4197), with the full positive chunk
-(`executor/src/validate.rs:4028–4046,4357–4383`). Neither consumes service for its own payload.
+flow's target before releasing local successors (2533–2604), with the full positive chunk
+(`executor/src/validate.rs:4498–4546`). Neither consumes service for its own payload.
 -/
 def OutOfBandChildValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) (child : Event) : Prop :=
   let packet := image.packetIdentity child.payload
-  child.kind = .remoteArrival ∧ child.target ≠ node.id ∧ child.ecnMarked = false ∧
+  result.children.head? = some child ∧
+    child.kind = .remoteArrival ∧ child.target ≠ node.id ∧ child.ecnMarked = false ∧
     match packet.kind with
     | .pfc header =>
-        node.kind = .switch ∧ header.priority < 8 ∧ packet.sizeBytes = 64 ∧
+        node.kind = .switch ∧ node.id < image.nodes.length ∧
         child.payload = child.key.originSeq * image.nodes.length + node.id ∧
+        header.priority < 8 ∧ packet.sizeBytes = 64 ∧
         if header.pause then
           event.kind = .remoteArrival ∧ event.key.originNode = child.target ∧
           event.payload ∈ result.nextState.serviceQueue ∧
           (∀ record ∈ result.arrivals, record.arrival.disposition = .admitted) ∧
+          (result.children.tail = [] ∨
+            result.children.tail =
+              [⟨⟨event.key.timeNs, eventPhase .txReady, node.id, child.key.originSeq + 1⟩,
+                node.id, .txReady, event.payload, false⟩]) ∧
           result.decisions = [] ∧ PfcTrigger image node.id header packet.flow event.payload
         else
           event.kind = .txReady ∧
           ∃ decision ∈ result.decisions, result.decisions = [decision] ∧
             decision.packet ∈ result.nextState.committedService ∧
+            resumeServicePair node.id decision.packet result.children.tail = true ∧
             PfcTrigger image node.id header packet.flow decision.packet
     | .stageNotify =>
         node.kind = .host ∧ event.kind = .pacingTimer ∧ result.decisions = [] ∧
         child.payload = event.payload ∧ 0 < packet.sizeBytes ∧
+        (∀ successor ∈ result.children.tail, successor.target = node.id) ∧
         ⟨packet.flow, node.id, child.target, packet.sizeBytes⟩ ∈ image.notifyFlows
     | .data | .feedback | .rocePacingTimer => False
 
@@ -453,7 +478,7 @@ instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
 
 /--
 One handler generates at most one out-of-band arrival. An expiring notify token must be
-forwarded once (`executor/src/scalar.rs:2552–2565,3208–3210,5866–5868`).
+forwarded once (`executor/src/scalar.rs:2591–2604,3247–3262,5906–5931`).
 -/
 def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescriptor)
     (event : Event) (result : TransitionResult State node.kind) : Prop :=
@@ -464,7 +489,10 @@ def OutOfBandChildrenValid (image : SimulationImage State) (node : NodeDescripto
     (event.kind = .pacingTimer →
       (image.packetIdentity event.payload).kind.deliveryLane = some .stageNotify →
       ∃ child ∈ controls, child.payload = event.payload) ∧
-    ∀ child ∈ controls, OutOfBandChildValid image node event result child
+    (∀ child ∈ controls, OutOfBandChildValid image node event result child) ∧
+    (∀ child ∈ result.children, isPfcPayload image child.payload = true →
+      child.kind = .remoteArrival) ∧
+    ∀ p ∈ result.nextState.wireCopies, isPfcPayload image p = false
 
 instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
     (result : TransitionResult State node.kind) :
@@ -484,7 +512,7 @@ theorem outOfBandEmissionsMatch_of_service (image : SimulationImage State)
     OutOfBandEmissionsMatch image transition := by
   intro node event state result _
   have hnone : (result.children.filter fun _ => false) = [] := by simp
-  simp [OutOfBandChildrenValid, h, hnone]
+  simp [OutOfBandChildrenValid, isPfcPayload, h, hnone]
 
 /--
 Acquisitions, releases and Full observations agree on immutable attempt identity.

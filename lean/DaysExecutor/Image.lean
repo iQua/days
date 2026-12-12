@@ -631,14 +631,37 @@ theorem initialPacketStore_sorted_of_wellFormed
     DescriptorStoreSorted (image.initialPacketStore node.id) :=
   (hwellFormed.1 node hnode).1
 
-/--
-Every origin's prepared cursor lies above all of its initial event sequences, matching validation
-at `executor/src/validate.rs:1876-1927`.
--/
+/-- Imported packet IDs across all LPs, including pins and sender-only segments.
+An unowned timeout has no packet to reserve (executor/src/validate.rs:643–659,6673–6688).
+Repeated holds do not change the reservation. -/
+def initialPayloadIds (image : SimulationImage State) : List PayloadId :=
+  (image.initialEvents.filter fun e => e.kind != .retransmissionTimeout).map Event.payload ++
+    image.nodes.flatMap fun node =>
+      (image.initialPacketStore node.id).map (fun entry => entry.descriptor.id) ++
+      image.pinnedPayloads node.id ++
+      (stateAt? image node).toList.flatMap fun state =>
+        state.wireCopies ++ (image.tcpSegments node state).map (fun segment => segment.packet.id)
+
+/-- A switch shares its origin cursor with PFC payload allocation. Reservation uses
+the ID's residue, independent of the packet kind, its holder or the key of an imported
+event (executor/src/validate.rs:643–659,8659–8681). -/
+def SwitchPayloadsReserved (image : SimulationImage State) (cursor : NodeId → Nat)
+    (ids : List PayloadId) : Prop :=
+  ∀ node ∈ image.nodes, node.kind = .switch →
+    ∀ p ∈ ids, p % image.nodes.length = node.id → p / image.nodes.length < cursor node.id
+
+instance (image : SimulationImage State) (cursor : NodeId → Nat) (ids : List PayloadId) :
+    Decidable (SwitchPayloadsReserved image cursor ids) := by
+  unfold SwitchPayloadsReserved
+  infer_instance
+
+/-- Every event origin advances its sequence. In addition the switch cursor
+reserves imported payloads (executor/src/validate.rs:8659–8681). -/
 def InitialOriginSequencesReserved (image : SimulationImage State) : Prop :=
-  ∀ node ∈ image.nodes, ∀ event ∈ image.initialEvents,
+  (∀ node ∈ image.nodes, ∀ event ∈ image.initialEvents,
     event.key.originNode = node.id →
-    event.key.originSeq < image.initialNextOriginSeq node.id
+    event.key.originSeq < image.initialNextOriginSeq node.id) ∧
+  SwitchPayloadsReserved image image.initialNextOriginSeq (initialPayloadIds image)
 
 /--
 Every directed link has a positive serialization rate, mirroring the checked error at

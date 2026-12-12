@@ -146,6 +146,34 @@ theorem safeHorizonRounds_materializes_scalar
               hroundCopy event hfirst
           · exact hlaterWithin event hlater⟩
 
+/-- At every reachable exchange boundary, all imports and all earlier PFC
+frames remain below the allocating switch's cursor. Replay preserves this
+fact even when the exchange changes the order of remote emissions. -/
+theorem ReachablePostExchangeStart.pfcReservations
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    {finish : RoundState State}
+    (h : ReachablePostExchangeStart image transition finish)
+    (hsafety : ReplayAssumptions image transition)
+    (hreserved : InitialOriginSequencesReserved image)
+    (hcontrols : OutOfBandEmissionsMatch image transition) :
+    PfcReservations image finish.machine := by
+  obtain ⟨start, bounds, hi, hp, rounds⟩ := h
+  obtain ⟨_, _, run, replay, _⟩ := safeHorizonRounds_materializes_scalar image transition
+    hsafety start finish bounds ⟨start, [], hi, hp, .refl _⟩ rounds
+  have hr := run.pfcReservations hsafety.1 hcontrols hi hreserved
+  obtain ⟨hrole, _, _, _, _, _, hpending, hcursor, _, hemissions⟩ := replay
+  intro node hn hswitch p hused howner
+  rw [← hcursor]
+  apply hr node hn hswitch p _ howner
+  rcases hused with himp | ⟨hframe, hpacket⟩
+  · exact .inl himp
+  refine .inr ⟨hframe, ?_⟩
+  rw [hpending]
+  rcases hpacket with he | ⟨edge, he, hid⟩ | ⟨lp, hlp, hw⟩
+  · exact .inl he
+  · exact .inr (.inl ⟨edge, hemissions.mem_iff.mpr he, hid⟩)
+  · exact .inr (.inr ⟨lp, hlp, by rwa [hrole lp hlp]⟩)
+
 /-- Repeated safe-horizon rounds compose to the canonical scalar run through stop. -/
 theorem f3RunComposition_proved
     (image : SimulationImage State)

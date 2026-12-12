@@ -127,7 +127,8 @@ def orderedQueueImage : SimulationImage OrderedQueueStateFamily :=
               .pendingEvent orderedQueueReady.key] ]
       else
         []
-    initialNextOriginSeq := fun _ => 2
+    -- With one LP, this switch owns both imported payloads 12 and 21.
+    initialNextOriginSeq := fun _ => 22
     payloadBytes := fun _ => 1 }
 
 /-- Arrival admission and discipline ordering of the authoritative public queue. -/
@@ -176,7 +177,7 @@ def orderedQueueServiceChildren
             { timeNs := event.key.timeNs + 1
               phase := eventPhase .txComplete
               originNode := node.id
-              originSeq := 2 }
+              originSeq := 22 }
           target := node.id
           kind := .txComplete
           payload := packet },
@@ -184,7 +185,7 @@ def orderedQueueServiceChildren
             { timeNs := event.key.timeNs + 1
               phase := eventPhase .remoteArrival
               originNode := node.id
-              originSeq := 3 }
+              originSeq := 23 }
           target := node.id
           kind := .remoteArrival
           payload := packet } ]
@@ -315,13 +316,8 @@ private theorem orderedQueue_static :
           rcases howner with rfl | rfl <;> decide
         · simp at howner
           rcases howner with rfl | rfl <;> decide
-  · intro node hnode event hevent horigin
-    simp [orderedQueueImage, orderedQueueNode] at hnode
-    subst node
-    simp [orderedQueueImage] at hevent
-    rcases hevent with rfl | rfl <;>
-      simp [orderedQueueArrival, orderedQueueReady, orderedQueueImage] at horigin ⊢ <;>
-      omega
+  · unfold InitialOriginSequencesReserved
+    decide
   · unfold PositiveLinkRates
     simp [orderedQueueImage]
   · intro link hlink
@@ -694,7 +690,7 @@ def orderedQueueCompletion : Event :=
       { timeNs := 11
         phase := eventPhase .txComplete
         originNode := 0
-        originSeq := 2 }
+        originSeq := 22 }
     target := 0
     kind := .txComplete
     payload := 21 }
@@ -705,7 +701,7 @@ def orderedQueueRemote : Event :=
       { timeNs := 11
         phase := eventPhase .remoteArrival
         originNode := 0
-        originSeq := 3 }
+        originSeq := 23 }
     target := 0
     kind := .remoteArrival
     payload := 21 }
@@ -740,13 +736,13 @@ private inductive OrderedQueueReachableShape
   | initial
       (hpending : machine.pending = [orderedQueueArrival, orderedQueueReady])
       (hstate : machine.localState orderedQueueNode = orderedQueueInitialState)
-      (hcursor : machine.nextOriginSeq 0 = 2) :
+      (hcursor : machine.nextOriginSeq 0 = 22) :
       OrderedQueueReachableShape before machine
   | afterArrival
       (hpending : machine.pending = [orderedQueueReady])
       (hstate :
         machine.localState orderedQueueNode = orderedQueueAfterArrival before)
-      (hcursor : machine.nextOriginSeq 0 = 2) :
+      (hcursor : machine.nextOriginSeq 0 = 22) :
       OrderedQueueReachableShape before machine
   | afterReady
       (hpending : machine.pending = [orderedQueueRemote, orderedQueueCompletion])
@@ -1087,7 +1083,7 @@ private theorem orderedQueueTransition_enabledOnReachable
         orderedQueueReady hevent htarget hsupport rfl (by rw [hstate]; rfl) ?_ ?_ ?_ ?_
       · simp [orderedQueueReady]
       · rw [hstate]
-        have hcursorAtNode : machine.nextOriginSeq orderedQueueNode.id = 2 := by
+        have hcursorAtNode : machine.nextOriginSeq orderedQueueNode.id = 22 := by
           simpa [orderedQueueNode] using hcursor
         rw [hcursorAtNode]
         simp [orderedQueueAfterArrival, orderedQueueTransitionResult,
