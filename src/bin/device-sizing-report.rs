@@ -163,29 +163,113 @@ mod tests {
         }
     }
 
+    #[test]
+    fn both_planners_refuse_an_impossible_zero_plane_and_budget_the_last_valid_length() {
+        use days_executor::DeviceCapacityFloors;
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/ci/executor_smoke.toml");
+        let image = days::scenario::compile_config(&path).unwrap();
+        let last = isize::MAX as usize / size_of::<u64>();
+        let floors = |words| DeviceCapacityFloors {
+            worklist_entries_total: words,
+            ..Default::default()
+        };
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            use days_executor::{MetalConfig, MetalError, size_metal_plan_for_testing};
+            let plan = |words| {
+                size_metal_plan_for_testing(
+                    &image,
+                    None,
+                    MetalConfig {
+                        capacity_floors: floors(words),
+                        max_device_bytes: Some(1),
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                )
+            };
+            assert!(
+                matches!(plan(last + 1), Err(MetalError::Validation(reason)) if reason.contains("worklist"))
+            );
+            assert!(
+                matches!(plan(last), Err(MetalError::DeviceMemoryExceeded { planned_bytes, limit_bytes: 1 }) if planned_bytes > isize::MAX as usize)
+            );
+        }
+        #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+        {
+            use days_executor::{CudaConfig, CudaError, size_cuda_plan_for_testing};
+            let plan = |words| {
+                size_cuda_plan_for_testing(
+                    &image,
+                    None,
+                    CudaConfig {
+                        capacity_floors: floors(words),
+                        max_device_bytes: Some(1),
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                )
+            };
+            assert!(
+                matches!(plan(last + 1), Err(CudaError::Validation(reason)) if reason.contains("worklist"))
+            );
+            assert!(
+                matches!(plan(last), Err(CudaError::DeviceMemoryExceeded { planned_bytes, limit_bytes: 1 }) if planned_bytes > isize::MAX as usize)
+            );
+        }
+    }
+
     fn check(image: &days_executor::SimulationImage) {
         let report = size_default_device_plan(image).unwrap();
         #[cfg(all(feature = "metal", target_vendor = "apple"))]
         {
-            let actual = days_executor::size_metal_plan_for_testing(
-                image,
-                None,
-                Default::default(),
-                ObservationMode::Summary,
-            )
-            .unwrap();
+            use days_executor::{MetalConfig, MetalError, size_metal_plan_for_testing};
+            let plan = |limit| {
+                size_metal_plan_for_testing(
+                    image,
+                    None,
+                    MetalConfig {
+                        max_device_bytes: limit,
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                )
+            };
+            let actual = plan(None).unwrap();
             compare(&report, &actual, true, image.flows.is_empty());
+            let bytes = actual.total_device_bytes;
+            assert!(
+                matches!(plan(Some(bytes - 8)), Err(MetalError::DeviceMemoryExceeded { planned_bytes, limit_bytes }) if planned_bytes == bytes && limit_bytes == bytes - 8)
+            );
+            for cap in [bytes, bytes + 8] {
+                assert_eq!(plan(Some(cap)).unwrap(), actual);
+            }
         }
         #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
         {
-            let actual = days_executor::size_cuda_plan_for_testing(
-                image,
-                None,
-                Default::default(),
-                ObservationMode::Summary,
-            )
-            .unwrap();
+            use days_executor::{CudaConfig, CudaError, size_cuda_plan_for_testing};
+            let plan = |limit| {
+                size_cuda_plan_for_testing(
+                    image,
+                    None,
+                    CudaConfig {
+                        max_device_bytes: limit,
+                        ..Default::default()
+                    },
+                    ObservationMode::Summary,
+                )
+            };
+            let actual = plan(None).unwrap();
             compare(&report, &actual, false, image.flows.is_empty());
+            let bytes = actual.total_device_bytes;
+            assert!(
+                matches!(plan(Some(bytes - 8)), Err(CudaError::DeviceMemoryExceeded { planned_bytes, limit_bytes }) if planned_bytes == bytes && limit_bytes == bytes - 8)
+            );
+            for cap in [bytes, bytes + 8] {
+                assert_eq!(plan(Some(cap)).unwrap(), actual);
+            }
         }
     }
 }

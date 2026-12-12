@@ -19,22 +19,24 @@ use crate::{
     serialization_time_ns,
 };
 
-const NODE_WORDS: usize = 11;
-const GENERATOR_WORDS: usize = 43;
-const FLOW_WORDS: usize = 6;
-const LINK_WORDS: usize = 4;
-const ARENA_META_WORDS: usize = 4;
-const SUMMARY_COUNTERS: usize = 12;
-const LP_STATE_WORDS: usize = 7;
-const OBSERVATION_META_WORDS: usize = ARENA_META_WORDS * 3;
-const INBOUND_META_WORDS: usize = 2;
-const LP_STREAM_META_WORDS: usize = 4;
-const OUTBOUND_META_WORDS: usize = 2;
-const OUTBOUND_ENTRY_WORDS: usize = 2;
-const CHANNEL_BATCH_WORDS: usize = 4;
-const ACTIVE_STREAM_ENTRY_WORDS: usize = 5;
+pub(crate) const NODE_WORDS: usize = 11;
+pub(crate) const GENERATOR_WORDS: usize = 43;
+pub(crate) const FLOW_WORDS: usize = 6;
+pub(crate) const LINK_WORDS: usize = 4;
+pub(crate) const ARENA_META_WORDS: usize = 4;
+pub(crate) const SUMMARY_COUNTERS: usize = 12;
+pub(crate) const LP_STATE_WORDS: usize = 7;
+pub(crate) const OBSERVATION_META_WORDS: usize = ARENA_META_WORDS * 3;
+pub(crate) const INBOUND_META_WORDS: usize = 2;
+pub(crate) const LP_STREAM_META_WORDS: usize = 4;
+pub(crate) const OUTBOUND_META_WORDS: usize = 2;
+pub(crate) const OUTBOUND_ENTRY_WORDS: usize = 2;
+pub(crate) const CHANNEL_BATCH_WORDS: usize = 4;
+pub(crate) const ACTIVE_STREAM_ENTRY_WORDS: usize = 5;
 const CONTROL_WORDS: usize = 20;
 const PARAM_WORDS: usize = 35;
+pub(crate) const TCP_RECEIVER_WORDS: usize = 7;
+pub(crate) const TCP_RANGE_WORDS: usize = 2;
 const WORD_BYTES: usize = std::mem::size_of::<u64>();
 
 // The streams path reserves one extra fallback record per paced controller
@@ -810,21 +812,17 @@ pub fn size_default_device_plan(
     let generator_stream_event_slots = flow_count
         .checked_mul(2)
         .ok_or_else(|| sizing_error("generator stream slots overflow usize"))?;
-    let stream_record_words = channel_stream_event_slots
-        .checked_mul(CHANNEL_EVENT_WORDS)
-        .and_then(|words| {
-            service_stream_event_slots
-                .checked_mul(SERVICE_EVENT_WORDS)
-                .and_then(|service| words.checked_add(service))
-        })
-        .and_then(|words| {
-            generator_stream_event_slots
-                .checked_mul(GENERATOR_EVENT_WORDS)
-                .and_then(|generator| words.checked_add(generator))
-        })
-        .ok_or_else(|| sizing_error("stream record words overflow usize"))?;
+    let stream_record_words = stream_record_words(
+        channel_stream_event_slots,
+        service_stream_event_slots,
+        generator_stream_event_slots,
+    )
+    .ok_or_else(|| sizing_error("stream record words overflow usize"))?;
     let stream_state_words = stream_state_words(image)?.max(1);
-    let inbound_producer_words = inbound_producer_words(image, notify.as_ref());
+    let inbound_producer_words = inbound_producers(image, notify.as_ref(), true)
+        .iter()
+        .map(BTreeSet::len)
+        .sum();
 
     let words = PlanDimensions {
         control: CONTROL_WORDS,
@@ -1255,8 +1253,6 @@ fn packed_tcp_state_words(
     data_counts: &[usize],
     context: &CapacityContext,
 ) -> Result<usize, DeviceSizingError> {
-    const RECEIVER_WORDS: usize = 7;
-    const RANGE_WORDS: usize = 2;
     // T20i widened the per-flow ledger metadata row from 4 words to 6: a ring head and an
     // occupancy high-water mark. The whole addition is 2 words per flow — 4.19 MB at the 262,144
     // -flow frontier, against a 5.74 GB record arena.
@@ -1306,8 +1302,8 @@ fn packed_tcp_state_words(
     // The planners allocate the receiver, range and ledger regions as one buffer of at least one
     // word, then append the stage region (P16 G1) and the RoCE region (P15).
     let packed = [
-        checked_product(flow_count, RECEIVER_WORDS, "TCP receiver rows")?,
-        checked_product(receiver_range_slots, RANGE_WORDS, "TCP receive ranges")?,
+        checked_product(flow_count, TCP_RECEIVER_WORDS, "TCP receiver rows")?,
+        checked_product(receiver_range_slots, TCP_RANGE_WORDS, "TCP receive ranges")?,
         checked_product(flow_count, LEDGER_META_WORDS, "TCP ledger metadata")?,
         checked_product(
             ledger_record_slots,
@@ -2150,6 +2146,25 @@ fn derived_channel_stream_capacities(
         .collect())
 }
 
+pub(crate) fn stream_record_words(
+    channel_stream_event_slots: usize,
+    service_stream_event_slots: usize,
+    generator_stream_event_slots: usize,
+) -> Option<usize> {
+    channel_stream_event_slots
+        .checked_mul(CHANNEL_EVENT_WORDS)
+        .and_then(|words| {
+            service_stream_event_slots
+                .checked_mul(SERVICE_EVENT_WORDS)
+                .and_then(|service| words.checked_add(service))
+        })
+        .and_then(|words| {
+            generator_stream_event_slots
+                .checked_mul(GENERATOR_EVENT_WORDS)
+                .and_then(|generator| words.checked_add(generator))
+        })
+}
+
 fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
     let node_count = image.nodes.len();
     let channel_count = image.channels.len();
@@ -2224,7 +2239,11 @@ fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingErro
     })
 }
 
-fn inbound_producer_words(image: &SimulationImage, notify: Option<&NotifyCapacities>) -> usize {
+pub(crate) fn inbound_producers(
+    image: &SimulationImage,
+    notify: Option<&NotifyCapacities>,
+    include_pfc: bool,
+) -> Vec<BTreeSet<u64>> {
     let mut inbound = vec![BTreeSet::new(); image.nodes.len()];
     for flow in &image.flows {
         for (route, terminal) in [
@@ -2241,14 +2260,16 @@ fn inbound_producer_words(image: &SimulationImage, notify: Option<&NotifyCapacit
             }
         }
     }
-    for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
-        inbound[target].insert(producer);
+    if include_pfc {
+        for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
+            inbound[target].insert(producer);
+        }
     }
     // P16 H2: a stage notify's lane delivers from its source host to its target host.
     for (producer, target) in notify_lane_producers(image, notify) {
         inbound[target].insert(producer);
     }
-    inbound.iter().map(BTreeSet::len).sum()
+    inbound
 }
 
 fn event_arena_bytes(record_slots: usize, node_count: usize) -> Result<usize, DeviceSizingError> {
