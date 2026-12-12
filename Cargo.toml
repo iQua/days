@@ -14,7 +14,13 @@ edition = "2021"
 members = ["executor", "legacy", "validation", "xtask"]
 resolver = "2"
 
+[[bin]]
+name = "days-viz"
+path = "viz/recorder/main.rs"
+required-features = ["viz"]
+
 [features]
+viz = ["days-executor/viz"]
 test = ["days-executor/planner-test-hooks"]
 metal = ["days-executor/metal"]
 cuda = ["days-executor/cuda"]
