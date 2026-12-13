@@ -470,6 +470,9 @@ private def checkCompanionFifo
     (fifoRecords : List FifoLog.Record)
     (pfc : Option (List PfcLog.Row)) : Except String Unit := do
   FifoLog.checkRows fifoRecords pfc
+  -- These standalone companions start from zero. The L16 replay supplies the exact
+  -- cut for continuations. Here the last event of either log bounds the observed run.
+  let mut cut := (pfc.getD []).foldl (fun t r => max t r.key.timeNs) 0
   let mut fifoQueues : Std.HashSet QueueId := {}
   let mut fifoSenders : Std.HashSet Nat := {}
   let mut fifoEgress : Std.HashMap QueueId Nat := {}
@@ -481,8 +484,11 @@ private def checkCompanionFifo
   for rec in fifoRecords do
     match rec with
     | .fifo row =>
+      cut := max cut row.key.timeNs
       match row.kind with
       | .initial =>
+        require row.line (row.paused.isEmpty && row.readyTime.isNone)
+          "TailDrop FIFO companion requires an idle initial queue"
         fifoQueues := fifoQueues.insert row.id
         fifoSenders := fifoSenders.insert row.id.1
         if let (some egress, some prop) := (row.egress, row.propagation) then
@@ -510,7 +516,9 @@ private def checkCompanionFifo
                 sizeBytes := pkt.sizeBytes
                 priority := none
                 source := .fifoDepart }
-      | _ => pure ()
+      | .initialQueued | .initialInService =>
+        throw s!"line {row.line}: TailDrop FIFO companion cannot contain initial packets"
+    | .serviceQueue _ | .selection .. => throw "mixed service companion"
     | .boundary b =>
       let source ← match b.kind with
         | .externalDepart => pure DeliverySource.externalDepart
@@ -533,8 +541,10 @@ private def checkCompanionFifo
   for (qId, _) in queues do
     unless fifoQueues.contains qId do
       throw s!"TailDrop queue {qId} is missing from required FIFO companion certificate"
+  unless fifoQueues.size == queues.size do throw "unexpected FIFO queue in TailDrop companion"
   let mut tdByKey : Std.TreeMap DaysExecutor.EventKey ResolvedTimedRow := {}
   for res in resolvedTimed do
+    cut := max cut res.row.key.timeNs
     tdByKey := tdByKey.insert res.row.key res
   for rec in fifoRecords do
     if let .fifo frow := rec then
@@ -611,6 +621,12 @@ private def checkCompanionFifo
             d.priority.all (· = res.packetPriority))
           s!"dropped TailDrop arrival of payload {row.payload} disagrees with upstream FIFO transmission on {linkKind} {row.ingressLink}"
         usedByDrop := usedByDrop.insert key
+  -- Internal departures have no external_drop row. A due delivery to a switch still
+  -- needs either its admission or its drop, even if both TailDrop rows were omitted.
+  for (key, d) in fifoDeliveries do
+    if d.source == .fifoDepart && fifoSenders.contains d.receiver && d.arrivalTime ≤ cut then
+      unless usedByFifoEnqueue.contains key || usedByDrop.contains key do
+        throw s!"missing TailDrop arrival of payload {key.2} on link {key.1} at {d.arrivalTime} ns"
   -- Every external boundary targeting a TailDrop queue must match its exact disposition:
   -- `external_depart` by FIFO enqueue, `external_drop` by TailDrop drop.
   for b in externalBoundaries do
@@ -624,6 +640,67 @@ private def checkCompanionFifo
         require b.line (usedByDrop.contains key)
           s!"unused FIFO external_drop witness for payload {b.packet.payload}"
       | .checkpointArrival => pure ()
+
+/-- Admission is independent of the scheduling discipline. On non-FIFO fabrics the
+scheduler's own selection must match each drain, and the Full physical observations
+must account for each arrival (including drops) in both directions. -/
+private def checkCompanionService
+    (queues : Std.HashMap QueueId QueueState)
+    (resolved : List ResolvedTimedRow)
+    (upstream : Std.HashMap (Nat × Nat) UpstreamTxRow)
+    (records : List FifoLog.Record) : Except String Unit := do
+  let mut owners : Std.HashMap Nat Nat := {}
+  let mut ports : Std.HashMap QueueId (Nat × Nat × Nat) := {}
+  let mut selected : Std.TreeMap DaysExecutor.EventKey (QueueId × Nat) := {}
+  let mut sent : Std.HashMap (Nat × Nat) FifoLog.Boundary := {}
+  for record in records do
+    match record with
+    | .serviceQueue row =>
+      let link ← requireSome row.line "egress_link" row.egress
+      let delay ← requireSome row.line "propagation_ns" row.propagation
+      require row.line ((queues.get? row.id).any (·.monitor == row.monitor) &&
+        !ports.contains row.id && !owners.contains link && row.paused.isEmpty && row.readyTime.isNone)
+        "invalid initial TailDrop service queue"
+      ports := ports.insert row.id (link, row.rate, delay)
+      owners := owners.insert link row.id.1
+    | .selection key id payload =>
+      if selected.contains key then throw "duplicate TailDrop service key"
+      selected := selected.insert key (id, payload)
+    | .boundary b =>
+      let key := (b.link, b.packet.payload)
+      let some tx := upstream.get? key | throw s!"line {b.line}: unused TailDrop departure"
+      require b.line (!sent.contains key && b.sender == tx.key.originNode &&
+        b.time == tx.departureTimeNs && b.propagation == tx.propagationNs)
+        "inconsistent upstream TailDrop departure"
+      sent := sent.insert key b
+    | .fifo _ => throw "mixed service companion"
+  unless ports.size == queues.size do throw "missing TailDrop service queue"
+  let mut busy : Std.HashMap QueueId Nat := {}
+  let mut deadlines : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
+  for r in resolved do
+    let row := r.row
+    if row.isDrain then
+      require row.line (selected.get? row.key == some (row.id, row.payload))
+        "TailDrop drain disagrees with scheduler selection"
+      selected := selected.erase row.key
+      let some (link, rate, delay) := ports.get? row.id | throw "missing TailDrop service queue"
+      require row.line (busy.getD row.id 0 ≤ row.key.timeNs) "overlapping TailDrop service"
+      let due := row.key.timeNs + DaysExecutor.serializationTimeNs row.sizeBytes rate
+      busy := busy.insert row.id due
+      deadlines := deadlines.insert (link, row.payload) (due, delay)
+    else
+      let key := (row.ingressLink, row.payload)
+      let some b := sent.get? key | throw s!"line {row.line}: missing TailDrop departure"
+      let kind := if row.disposition == some .admit then FifoLog.BoundaryKind.externalDepart
+        else .externalDrop
+      require row.line (b.receiver == row.id && b.kind == kind && b.packet.flow == row.flow &&
+        b.packet.sizeBytes == row.sizeBytes && b.packet.priority == r.packetPriority)
+        "TailDrop arrival disagrees with physical transmission"
+      if let some owner := owners.get? row.ingressLink then
+        require row.line (owner == b.sender && deadlines.get? key == some (b.time, b.propagation))
+          "TailDrop arrival disagrees with switch serialization"
+      sent := sent.erase key
+  unless selected.isEmpty && sent.isEmpty do throw "unused TailDrop service witness"
 
 def checkRows
     (records : List Record)
@@ -919,10 +996,13 @@ def checkRows
     if ing.occupancyBytes + ing.drainedBytes != ing.admittedBytes then
       throw s!"PFC ingress byte conservation violated at {ingId}"
 
-  -- Companion certificate cross-checks (FIFO companion is mandatory).
+  -- The companion is mandatory for every discipline.
   let resolvedTimed := resolvedTimedRev.reverse
   if let some pfcRows := pfc then
     checkCompanionPfc queues ingresses resolvedTimed replayedIngressSteps pfcRows
-  checkCompanionFifo queues resolvedTimed upstreamTxs fifoRecords pfc
+  if fifoRecords.any (fun r => match r with | .serviceQueue _ => true | _ => false) then
+    checkCompanionService queues resolvedTimed upstreamByLinkPayload fifoRecords
+  else
+    checkCompanionFifo queues resolvedTimed upstreamTxs fifoRecords pfc
 
 end LeanGuard.Days.MechanismEventLog.TailDropLog

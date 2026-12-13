@@ -50,7 +50,7 @@ private theorem acquireOwnedReference_before
   | cons head tail =>
       have hlt := hbefore head List.mem_cons_self
       have hne : reference.descriptor.id ≠ head.descriptor.id := Nat.ne_of_lt hlt
-      have hle : descriptorLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
+      have hle : identityLE reference.descriptor head.descriptor := Nat.le_of_lt hlt
       simp [acquireOwnedReference, hne, hle]
 
 set_option linter.unusedSimpArgs false in
@@ -72,7 +72,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
       · have hacquiredNe : acquired.descriptor.id ≠ head.descriptor.id :=
           Nat.ne_of_lt ha
         have hacquiredLE :
-            descriptorLE acquired.descriptor head.descriptor :=
+            identityLE acquired.descriptor head.descriptor :=
           Nat.le_of_lt ha
         by_cases hreleased : head.descriptor.id = released.descriptor.id
         · have hreleasedAcquired :
@@ -115,7 +115,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
       · have hacquiredNe :
             acquired.descriptor.id ≠ head.descriptor.id := Nat.ne_of_gt ha
         have hacquiredNLE :
-            ¬ descriptorLE acquired.descriptor head.descriptor :=
+            ¬ identityLE acquired.descriptor head.descriptor :=
           Nat.not_le_of_gt ha
         by_cases hreleased : head.descriptor.id = released.descriptor.id
         · have hacquiredReleased :
@@ -130,7 +130,7 @@ theorem acquire_releaseOwnedReference_commutes_of_distinct_payload_sorted
                   ({ head with owners := head.owners.erase released.owner } :
                     PacketStoreEntry).descriptor.id := hacquiredNe
             have hmodifiedNLE :
-                ¬ descriptorLE acquired.descriptor
+                ¬ identityLE acquired.descriptor
                   ({ head with owners := head.owners.erase released.owner } :
                     PacketStoreEntry).descriptor := hacquiredNLE
             simp only [acquireOwnedReference, releaseOwnedReference,
@@ -147,10 +147,10 @@ theorem acquire_releaseOwnedReference_commutes_of_oracle
     (acquired released : OwnedPacketReference)
     (hacquired :
       acquired.descriptor =
-        image.packetDescriptor acquired.descriptor.id)
+        image.packetIdentity acquired.descriptor.id)
     (hreleased :
       released.descriptor =
-        image.packetDescriptor released.descriptor.id)
+        image.packetIdentity released.descriptor.id)
     (howner : acquired.owner ≠ released.owner)
     (store : List PacketStoreEntry)
     (hcoherent : DescriptorStoreCoherent image store)
@@ -174,7 +174,7 @@ private theorem ownedEventReference_oracle
     (horacle : DescriptorOracleWellFormed image)
     (event : Event) :
     (ownedEventReference image event).descriptor =
-      image.packetDescriptor
+      image.packetIdentity
         (ownedEventReference image event).descriptor.id := by
   simp only [ownedEventReference]
   rw [(horacle event.payload).1]
@@ -188,7 +188,7 @@ private theorem ownedRoleStateReferences_oracle
     (hreference :
       reference ∈ ownedRoleStateReferences image node state) :
     reference.descriptor =
-      image.packetDescriptor reference.descriptor.id := by
+      image.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -208,7 +208,7 @@ theorem machineOwnedReferencesFor_oracle
     (hreference :
       reference ∈ machineOwnedReferencesFor image machine node) :
     reference.descriptor =
-      image.packetDescriptor reference.descriptor.id := by
+      image.packetIdentity reference.descriptor.id := by
   unfold machineOwnedReferencesFor at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hpending | hstate
@@ -234,56 +234,22 @@ theorem structuralConsumptionsHeld_of_machineWellFormed
     (htarget : event.target = node.id)
     (nextState : RoleState State node.kind) :
     PacketReferencesHeld
-      (ownedEventReference image event ::
+      (eventPacketReferences image event ++
         stateReferenceConsumptions image node
           (machine.localState node) nextState)
       (machine.packetStore node) := by
-  rcases hwellFormed with ⟨_, _, _, _, _, hmatches, _⟩
-  have heventFiltered :
-      event ∈
-        machine.pending.filter
-          (fun candidate => candidate.target = node.id) := by
-    exact List.mem_filter.mpr
-      ⟨hevent, by simpa only [decide_eq_true_eq] using htarget⟩
-  have heventOwned :
-      ownedEventReference image event ∈
-        (machine.pending.filter
-          (fun candidate => candidate.target = node.id)).map
-            (ownedEventReference image) :=
-    List.mem_map_of_mem heventFiltered
-  let pendingReferences :=
-    (machine.pending.filter
-      (fun candidate => candidate.target = node.id)).map
-        (ownedEventReference image)
-  let stateReferences :=
-    ownedRoleStateReferences image node (machine.localState node)
-  let consumedStateReferences :=
-    stateReferenceConsumptions image node
-      (machine.localState node) nextState
-  have hconsumedSub :
-      consumedStateReferences.Sublist stateReferences := by
-    exact listBagDifference_sublist _ _
-  have hmatch := hmatches node hnode
+  have hsplit := pendingOwnedReferencesFor_split image node.id machine.pending event hevent htarget
+  have hsub := listBagDifference_sublist (ownedRoleStateReferences image node (machine.localState node))
+    (ownedRoleStateReferences image node nextState)
+  have hconsumed := (List.sublist_append_left (eventPacketReferences image event)
+    (pendingOwnedReferencesFor image node.id (machine.pending.erase event))).append hsub
+  have hmatch := hwellFormed.2.2.2.2.2.1 node hnode
+  have hperm := hsplit.append_right (ownedRoleStateReferences image node (machine.localState node))
   intro reference hreference
-  have hincluded :
-      (ownedEventReference image event :: consumedStateReferences).count reference ≤
-        (pendingReferences ++ stateReferences).count reference := by
-    exact cons_subbag_append _ _ _ _ _
-      (by simpa [pendingReferences] using heventOwned)
-      hconsumedSub
-  have hreferenceMachine :
-      reference ∈ pendingReferences ++ stateReferences := by
-    rcases List.mem_cons.mp hreference with heq | hstate
-    · subst reference
-      exact List.mem_append_left _
-        (by simpa [pendingReferences] using heventOwned)
-    · exact List.mem_append_right _ (hconsumedSub.subset hstate)
-  unfold machineOwnedReferencesFor at hmatch
-  change OwnedReferencesMatchStore
-    (pendingReferences ++ stateReferences)
-    (machine.packetStore node) at hmatch
-  rw [← hmatch.1 reference hreferenceMachine]
-  exact hincluded
+  rw [← hmatch.1 reference (hperm.symm.subset (hconsumed.subset hreference))]
+  unfold machineOwnedReferencesFor
+  rw [hperm.count_eq]
+  exact hconsumed.count_le reference
 
 /--
 In an observed inverted cross-LP pair, the smaller second event was already pending before the
@@ -312,6 +278,6 @@ theorem right_mem_before_of_inverted_steps
     exact False.elim
       (EventKey.lt_irrefl right.key
         (EventKey.lt_trans hkey hforward))
-  · exact List.mem_of_mem_erase hremaining
+  · exact mem_of_mem_dispatchResidue hremaining
 
 end DaysExecutor

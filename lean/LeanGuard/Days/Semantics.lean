@@ -189,140 +189,59 @@ structure Packet where
 def packetClass (packet : Packet) (classCount : Nat) : Nat :=
   packet.flow % classCount
 
-namespace Drr
+/-- First *eligible* packet per class, preserving physical FIFO order through a pause. -/
+private def classHeads (count : Nat) (eligible : List Packet) : Array (Option Packet) :=
+  eligible.foldr (fun p heads => heads.setIfInBounds (packetClass p count) (some p))
+    (Array.replicate count none)
 
-structure State where
-  classCount : Nat
-  quanta : Std.HashMap Nat Nat
-  deficits : Std.HashMap Nat Nat := ∅
-  queues : Std.HashMap Nat (List Packet) := ∅
-  currentClass : Nat := 0
-  waiting : Nat := 0
-  deriving Repr
+/-- Shreedhar–Varghese DRR. The first visit able to pay a head is determined
+by its shortfall in quanta and the cursor. Across a wrap a paused class keeps
+its credit and a class that can already pay its head gets no further grant.
+The selected class loses any residual credit only on physical drain. -/
+def Drr.schedule (line : Nat) (quanta deficits : List Nat) (cursor : Nat)
+    (waiting eligible : List Packet) : Except String (Packet × Nat × List Nat × Nat) := do
+  let n := quanta.length
+  require line (cursor < n && deficits.length == n && quanta.all (· > 0)) "invalid DRR state"
+  let heads := classHeads n eligible
+  let quanta := quanta.toArray
+  let credit := deficits.toArray
+  let mut first : Option (Nat × Packet) := none
+  for i in [:n] do
+    let some p := heads[i]! | continue
+    let grants := (p.sizeBytes - credit[i]! + quanta[i]! - 1) / quanta[i]!
+    let wraps := max grants (if i < cursor then 1 else 0)
+    let visit := wraps * n + i
+    if first.all (fun (best, _) => visit < best) then first := some (visit, p)
+  let some (visit, p) := first | throw s!"line {line}: DRR schedule with no eligible packet"
+  let wraps := visit / n
+  let selected := visit % n
+  let mut after := credit
+  for i in [:n] do
+    let some head := heads[i]! | continue
+    if credit[i]! < head.sizeBytes then
+      let available := credit[i]! + wraps * quanta[i]!
+      require line (available < 2^64) "DRR deficit overflow before service"
+      after := after.set! i available
+  let nonempty := waiting.any (fun q => q.id != p.id && packetClass q n == selected)
+  after := after.set! selected (if nonempty then after[selected]! - p.sizeBytes else 0)
+  return (p, selected, after.toList, visit - cursor)
 
-def queue (state : State) (classId : Nat) : List Packet :=
-  state.queues.getD classId []
-
-def deficit (state : State) (classId : Nat) : Nat :=
-  state.deficits.getD classId 0
-
-def enqueue (state : State) (packet : Packet) : State :=
-  let classId := packetClass packet state.classCount
-  { state with
-    queues := state.queues.insert classId (queue state classId ++ [packet])
-    waiting := state.waiting + 1 }
-
-def addRoundQuanta (state : State) : State :=
-  let classes := List.range state.classCount
-  classes.foldl
-    (fun state classId =>
-      if (queue state classId).isEmpty then
-        { state with deficits := state.deficits.insert classId 0 }
-      else
-        let quantum := state.quanta.getD classId 0
-        { state with
-          deficits := state.deficits.insert classId (deficit state classId + quantum) })
-    state
-
-def advance (state : State) : State :=
-  let next := state.currentClass + 1
-  if next < state.classCount then
-    { state with currentClass := next }
-  else
-    addRoundQuanta { state with currentClass := 0 }
-
-def headEligible (state : State) : Bool :=
-  match queue state state.currentClass with
-  | [] => false
-  | packet :: _ => packet.sizeBytes ≤ deficit state state.currentClass
-
-def scanIneligible (lineNo : Nat) (state : State) : Except String State := do
-  require lineNo (!headEligible state) "DRR scan skipped an eligible head"
-  pure (advance state)
-
-def scan (lineNo steps : Nat) (state : State) : Except String State :=
-  match steps with
-  | 0 => pure state
-  | steps + 1 => do
-      let state ← scanIneligible lineNo state
-      scan lineNo steps state
-
-def schedule (lineNo scanSteps : Nat) (state : State) : Except String (State × Packet) := do
-  require lineNo (state.classCount > 0) "class_count must be > 0"
-  require lineNo (state.waiting > 0) "schedule on empty DRR"
-  let state ← scan lineNo scanSteps state
-  let classId := state.currentClass
-  match queue state classId with
-  | [] => throw s!"line {lineNo}: DRR scan ended on an empty class"
-  | packet :: rest => do
-      let available := deficit state classId
-      require lineNo (packet.sizeBytes ≤ available) "DRR head exceeds deficit"
-      let state :=
-        { state with
-          deficits := state.deficits.insert classId (available - packet.sizeBytes)
-          queues := state.queues.insert classId rest
-          waiting := state.waiting - 1 }
-      pure (state, packet)
-
-end Drr
-
-namespace Wrr
-
-structure State where
-  classCount : Nat
-  weights : Std.HashMap Nat Nat
-  sent : Std.HashMap Nat Nat := ∅
-  queues : Std.HashMap Nat (List Packet) := ∅
-  currentClass : Nat := 0
-  waiting : Nat := 0
-  deriving Repr
-
-def queue (state : State) (classId : Nat) : List Packet :=
-  state.queues.getD classId []
-
-def enqueue (state : State) (packet : Packet) : State :=
-  let classId := packetClass packet state.classCount
-  { state with
-    queues := state.queues.insert classId (queue state classId ++ [packet])
-    waiting := state.waiting + 1 }
-
-def advance (state : State) : State :=
-  let classId := state.currentClass
-  { state with
-    sent := state.sent.insert classId 0
-    currentClass := (classId + 1) % state.classCount }
-
-def scheduleLoop (lineNo : Nat) : Nat → State → Except String (State × Packet)
-  | 0, _ => throw s!"line {lineNo}: WRR scan exhausted"
-  | fuel + 1, state => do
-      let classId := state.currentClass
-      let weight ←
-        match state.weights.get? classId with
-        | none => throw s!"line {lineNo}: missing WRR weight for class {classId}"
-        | some weight => pure weight
-      require lineNo (weight > 0) s!"WRR weight must be > 0 for class {classId}"
-      match queue state classId with
-      | packet :: rest =>
-          let count := state.sent.getD classId 0
-          if count < weight then
-            pure
-              ({ state with
-                  sent := state.sent.insert classId (count + 1)
-                  queues := state.queues.insert classId rest
-                  waiting := state.waiting - 1 },
-                packet)
-          else
-            scheduleLoop lineNo fuel (advance state)
-      | [] => scheduleLoop lineNo fuel (advance state)
-
-def schedule (lineNo : Nat) (state : State) : Except String (State × Packet) := do
-  require lineNo (state.classCount > 0) "class_count must be > 0"
-  require lineNo (state.waiting > 0) "schedule on empty WRR"
-  -- Every class is inspected at most once to reset its round state and once more to select
-  -- from a nonempty class, matching the scalar executor's cyclic scan.
-  scheduleLoop lineNo (2 * state.classCount) state
-
-end Wrr
+/-- WRR visits classes cyclically, resetting the packet quota on leaving a
+class. Even if every quota has been spent, one more cycle suffices. -/
+def Wrr.schedule (line : Nat) (weights counts : List Nat) (cursor : Nat)
+    (eligible : List Packet) : Except String (Packet × Nat × List Nat) := do
+  let n := weights.length
+  require line (cursor < n && counts.length == n && weights.all (· > 0)) "invalid WRR state"
+  let heads := classHeads n eligible
+  let weights := weights.toArray
+  let mut sent := counts.toArray
+  for offset in [:2*n] do
+    let i := (cursor + offset) % n
+    if let some p := heads[i]! then
+      if sent[i]! < weights[i]! then
+        return (p, i, (sent.set! i (sent[i]! + 1)).toList)
+    sent := sent.set! i 0
+  throw s!"line {line}: WRR schedule with no eligible packet"
 
 /-!
 Days AGO's exact Weighted Fair Queueing (P16 L2), after Demers, Keshav and Shenker. Virtual time
@@ -349,15 +268,21 @@ def initial (classCount : Nat) : State :=
     finishTimes := List.replicate classCount 0
     activePackets := List.replicate classCount 0 }
 
-def activeWeightSum (weights activePackets : List Nat) : Nat :=
-  (weights.zip activePackets).foldl
-    (fun sum (weight, active) => if active = 0 then sum else sum + weight) 0
-
-/-- Virtual time at `timeNs`, advanced over the active weight sum (which must be positive). -/
-def advance (rateBps : Nat) (weights : List Nat) (state : State) (timeNs : Nat) : Rat :=
-  let weightSum := activeWeightSum weights state.activePackets
-  state.virtualTime +
-    (((timeNs - state.lastUpdatedNs) * rateBps : Nat) : Rat) / ((1_000_000_000 * weightSum : Nat) : Rat)
+/-- Parekh–Gallager GPS clock. Integrate through fluid departures in finish
+order. A class contributes its weight up to its last finish, independently
+of which packets have physically departed. Stop when no fluid work remains. -/
+def advance (rateBps : Nat) (weights : List Nat) (state : State) (timeNs : Nat) : Rat := Id.run do
+  let active := (state.finishTimes.zip weights).filter (fun (f, _) => state.virtualTime < f)
+  let mut total := active.foldl (fun sum (_, w) => sum + w) 0
+  let mut work := (((timeNs - state.lastUpdatedNs) * rateBps : Nat) : Rat) / 1_000_000_000
+  let mut v := state.virtualTime
+  for (finish, weight) in active.mergeSort (fun a b => a.1 ≤ b.1) do
+    let cost := (finish - v) * total
+    if work ≤ cost then return v + work / total
+    v := finish
+    work := work - cost
+    total := total - weight
+  return v
 
 /--
 Admit a packet of `classId` at `timeNs`: an idle scheduler resets virtual time and every class's
@@ -384,9 +309,9 @@ def enqueue (lineNo rateBps : Nat) (weights : List Nat) (state : State)
       start, finish)
 
 /--
-Complete the service of a packet of `classId` at `timeNs`: virtual time advances over the active
-set that still holds the packet, then the class loses it; a scheduler left idle resets its virtual
-time and that class's finish tag to zero.
+Complete the service of a packet of `classId` at `timeNs`: update the fluid clock and
+decrement the physical count. An idle scheduler resets its virtual time
+and that class's finish tag to zero.
 -/
 def complete (lineNo rateBps : Nat) (weights : List Nat) (state : State)
     (classId timeNs : Nat) : Except String State := do

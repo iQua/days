@@ -86,9 +86,10 @@ fn both_directions_and_safe_windows_use_the_edge_in_input_order() {
 fn uniform_edges_and_display_keep_the_original_image() {
     let original = lower(GRAPH).unwrap();
     let frozen = image_fnv::fingerprint(&original);
+    // Updated for P21's `TcpCubic::w_est_scaled` field (+53 bytes in `{:#?}`).
     assert_eq!(
         (frozen.debug_bytes, frozen.debug_fnv1a64),
-        (15_010, 0xc93ed13c1e023013)
+        (15_063, 0x595a5fc084099930)
     );
     let rows = "edge_attributes = [{propagation_ns=4000000}, {propagation_ns=4000000, rate_bps=1000000000}]";
     for text in [format!("{GRAPH}{rows}"), format!("{NODES}\n{GRAPH}")] {

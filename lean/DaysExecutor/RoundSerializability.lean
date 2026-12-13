@@ -10,7 +10,7 @@ ghosts, so a later round can be replayed from it.
 theorem roundSerializabilityOverCut_strong
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    AcceptedModel image transition →
+    ReplayAssumptions image transition →
     ∀ bounds cut start drainedEvents finish,
       SafeHorizonRound image transition bounds cut
         start drainedEvents finish →
@@ -19,13 +19,9 @@ theorem roundSerializabilityOverCut_strong
           start.machine serialOrder serialFinish ∧
         (∀ event, event ∈ serialOrder ↔ event ∈ drainedEvents) ∧
         StrongMachineReplay image serialFinish finish.machine := by
-  intro haccepted bounds cut start drainedEvents finish hround
-  rcases haccepted with
-    ⟨⟨hunique, _, _, _, _, _, _, _, _, horacle, _, _, _, _, _, _, _⟩,
-      _, haxioms, _⟩
-  rcases haxioms with
-    ⟨hdeterministic, _, hgenerated, hadvance, _, _, _, _, _,
-      hdescriptors, hobservations⟩
+  intro hsafety bounds cut start drainedEvents finish hround
+  obtain ⟨hunique, horacle, hdeterministic, hgenerated, hadvance, hdescriptors,
+    hobservations⟩ := hsafety
   rcases hround with
     ⟨hstart, _, _, _, afterDrain, hdrain, roundEmissions, _,
       hcut, hexchange, hfinish⟩
@@ -75,16 +71,16 @@ theorem roundSerializabilityOverCut_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
     RoundSerializabilityOverCut image transition := by
-  intro haccepted _ bounds cut start drainedEvents finish _ hround
+  intro hsafety bounds cut start drainedEvents finish hround
   obtain ⟨serialOrder, serialFinish, hserial, hmembership, hreplay⟩ :=
-    roundSerializabilityOverCut_strong image transition haccepted
+    roundSerializabilityOverCut_strong image transition hsafety
       bounds cut start drainedEvents finish hround
   exact ⟨serialOrder, serialFinish, hserial, hmembership,
     strongMachineReplay_implies_result image serialFinish finish.machine hreplay⟩
 
 theorem f2GlobalTimePrefixCorollary_core :
     F2GlobalTimePrefixCorollary := by
-  intro emissions startPending drainedEvents bounds horizon cut
+  intro emissions startPending drainedEvents bounds horizon cut cancelled
       hconstant hdrained event
   subst bounds
   rw [hdrained.2.2 event]

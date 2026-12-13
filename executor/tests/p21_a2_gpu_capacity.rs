@@ -33,13 +33,26 @@ fn rate_source_at_max_stop_counts_the_zero_tick() {
         rate_denominator: 1,
         credit_quanta: 0,
     });
+    assert!(
+        validate(&image, Backend::Metal)
+            .unwrap_err()
+            .to_string()
+            .contains("service and timer horizon")
+    );
+    // Keep the full-domain sizing check independent of execution admission.
+    let full = days_executor::size_default_device_plan(&image).unwrap();
+    image.stop_time_ns -= 10 * image.links[0].delay_ns(1).unwrap() + 1;
     validate(&image, Backend::Metal).unwrap();
+    assert_eq!(
+        days_executor::size_default_device_plan(&image).unwrap(),
+        full
+    );
     let mode = ObservationMode::Summary;
     let mut scalar = run_scalar_with_observations(&image, None, mode).unwrap();
     scalar.diagnostics = None;
     assert_eq!(scalar.summary.received_packets, 10);
     let metal = run_metal_with_observations(&image, None, MetalConfig::default(), mode)
-        .expect("the finite source must finish even though 2^64 pacing ticks are available");
+        .expect("the finite source must finish at the admission boundary");
     assert_eq!(metal.result, scalar);
 }
 

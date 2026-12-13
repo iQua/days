@@ -1,13 +1,15 @@
-//! Exact, fixed-width TCP congestion-control semantics.
+//! Days TCP v1 — RFC 5681 startup, RFC 6582 NewReno and loss-based RFC 9438 CUBIC.
 //!
-//! The legacy simulator represents Reno's congestion-avoidance credit and all CUBIC state with
-//! `f64`.  The executor deliberately does not: elapsed time is integral nanoseconds, while CUBIC
-//! windows are decimal fixed point with [`CUBIC_WINDOW_SCALE`] nanosegments per segment.  Every
-//! division rounds toward zero.  `K` is the floor of the exact nonnegative cube root.  These rules
-//! define the byte-replayable executor lattice; they are a documented numerical divergence from
-//! the real-valued RFC equations and from legacy `f64` trajectories near lattice boundaries.
-
-use num_bigint::BigUint;
+//! Windows use bytes (Reno) or decimal nanosegments (CUBIC). Convert bytes before
+//! applying ratios, truncate each division and cubic magnitude toward zero, and
+//! floor K in ns. Both senders use Reno startup, switching at equality. This
+//! closed-loop model has data ready until the last send and no application pauses.
+//! It uses the RFC 6582 full-ACK option 2, rearms on every advancing ACK and
+//! leaves optional Limited Transmit off. The first two duplicates grant no credit.
+//!
+//! Sequence numbers are byte offsets. A nonzero recovery high is the *exclusive*
+//! end of the flight at fast retransmit or timeout. Equality ends recovery but
+//! only progress beyond that point releases the next fast retransmit.
 
 /// Number of fixed-point CUBIC window units in one MSS-sized segment.
 pub const CUBIC_WINDOW_SCALE: u64 = 1_000_000_000;
@@ -15,10 +17,10 @@ pub const CUBIC_WINDOW_SCALE: u64 = 1_000_000_000;
 #[cfg(test)]
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const CUBIC_MAX_SEGMENTS: u64 = 2_000_000;
-const CUBIC_MAX_WINDOW_SCALED: u64 = CUBIC_MAX_SEGMENTS * CUBIC_WINDOW_SCALE;
+pub(crate) const CUBIC_MAX_WINDOW_SCALED: u64 = CUBIC_MAX_SEGMENTS * CUBIC_WINDOW_SCALE;
 const INITIAL_SSTHRESH_BYTES: u64 = 65_535;
-const MIN_RTO_NS: u64 = 1_000_000_000;
-const MAX_RTO_NS: u64 = 60_000_000_000;
+pub(crate) const MIN_RTO_NS: u64 = 1_000_000_000;
+pub(crate) const MAX_RTO_NS: u64 = 60_000_000_000;
 const RTO_CLOCK_GRANULARITY_NS: u64 = 1_000_000;
 
 /// Observable sender phase shared by Reno and CUBIC.
@@ -28,6 +30,14 @@ pub enum TcpPhase {
     SlowStart = 0,
     CongestionAvoidance = 1,
     FastRecovery = 2,
+}
+
+const fn initial_phase(window: u64, threshold: u64) -> TcpPhase {
+    if window < threshold {
+        TcpPhase::SlowStart
+    } else {
+        TcpPhase::CongestionAvoidance
+    }
 }
 
 /// Fixed-width Reno state.
@@ -63,7 +73,10 @@ pub struct TcpCubic {
     pub duplicate_acks: u64,
     pub recovery_high_sequence: u64,
     pub w_max_scaled: u64,
+    /// Unadjusted cwnd_prior, distinct from the fast-convergence peak W_max.
     pub w_last_max_scaled: u64,
+    /// RFC 9438 Figure 4, zero outside an active epoch.
+    pub w_est_scaled: u64,
     pub epoch_start_ns: u64,
     pub srtt_ns: u64,
     pub k_ns: u64,
@@ -93,7 +106,7 @@ impl TcpCongestionControl {
             mss_bytes,
             cwnd_bytes: mss_bytes.saturating_mul(2),
             ssthresh_bytes: INITIAL_SSTHRESH_BYTES,
-            phase: TcpPhase::SlowStart,
+            phase: initial_phase(mss_bytes.saturating_mul(2), INITIAL_SSTHRESH_BYTES),
             duplicate_acks: 0,
             recovery_high_sequence: 0,
             ca_credit: 0,
@@ -108,11 +121,12 @@ impl TcpCongestionControl {
             mss_bytes,
             cwnd_scaled: CUBIC_WINDOW_SCALE,
             ssthresh_scaled: threshold,
-            phase: TcpPhase::SlowStart,
+            phase: initial_phase(CUBIC_WINDOW_SCALE, threshold),
             duplicate_acks: 0,
             recovery_high_sequence: 0,
             w_max_scaled: 0,
             w_last_max_scaled: 0,
+            w_est_scaled: 0,
             epoch_start_ns: u64::MAX,
             srtt_ns: 0,
             k_ns: 0,
@@ -162,10 +176,11 @@ impl TcpCongestionControl {
         }
     }
 
+    /// Trace credit is in bytes for Reno and W_est nanosegments for CUBIC.
     pub const fn ca_credit(self) -> u64 {
         match self {
             Self::Reno(state) => state.ca_credit,
-            Self::Cubic(_) => 0,
+            Self::Cubic(state) => state.w_est_scaled,
         }
     }
 
@@ -235,25 +250,23 @@ impl TcpCongestionControl {
         acknowledged_bytes: u64,
         now_ns: u64,
         rtt_sample_ns: u64,
-        flight_size_bytes: u64,
+        _flight_size_bytes: u64,
         acknowledgment: u64,
     ) {
         match self {
             Self::Reno(state) => state.on_new_ack(acknowledged_bytes, acknowledgment),
-            Self::Cubic(state) => state.on_new_ack(
-                acknowledged_bytes,
-                now_ns,
-                rtt_sample_ns,
-                flight_size_bytes,
-                acknowledgment,
-            ),
+            Self::Cubic(state) => {
+                state.on_new_ack(acknowledged_bytes, now_ns, rtt_sample_ns, acknowledgment)
+            }
+        }
+        let high = self.recovery_high_sequence();
+        if high != 0 && acknowledgment > high {
+            self.set_recovery_high_sequence(0);
         }
     }
 
-    /// Counts a duplicate ACK and enters fast recovery exactly on the third one.
-    ///
-    /// The `true` return is the fast-retransmit signal. Later duplicate ACKs only inflate the
-    /// recovery window and return `false`.
+    /// Signal fast retransmit only for the third duplicate outside a guarded
+    /// flight. The sender installs next_sequence as the new high on entry.
     pub fn on_duplicate_ack(&mut self, flight_size_bytes: u64, now_ns: u64) -> bool {
         let duplicate_acks = match self {
             Self::Reno(state) => {
@@ -265,26 +278,24 @@ impl TcpCongestionControl {
                 state.duplicate_acks
             }
         };
-        if duplicate_acks == 3 {
+        if self.phase() == TcpPhase::FastRecovery {
+            self.on_more_duplicate_ack();
+        } else if duplicate_acks == 3 && self.recovery_high_sequence() == 0 {
             self.on_fast_retransmit(flight_size_bytes, now_ns);
-            true
-        } else {
-            if duplicate_acks > 3 {
-                self.on_more_duplicate_ack();
-            }
-            false
+            return true;
         }
+        false
     }
 
     /// Enters fast recovery after a fast-retransmit loss signal.
-    pub fn on_fast_retransmit(&mut self, flight_size_bytes: u64, now_ns: u64) {
+    pub fn on_fast_retransmit(&mut self, flight_size_bytes: u64, _now_ns: u64) {
         match self {
             Self::Reno(state) => state.on_fast_retransmit(flight_size_bytes),
-            Self::Cubic(state) => state.on_fast_retransmit(flight_size_bytes, now_ns),
+            Self::Cubic(state) => state.on_fast_retransmit(flight_size_bytes),
         }
     }
 
-    /// Applies recovery-window inflation for the fourth and later duplicate ACKs.
+    /// Inflate on every duplicate in recovery, including after a partial ACK.
     pub fn on_more_duplicate_ack(&mut self) {
         match self {
             Self::Reno(state) => state.on_more_duplicate_ack(),
@@ -297,7 +308,8 @@ impl TcpCongestionControl {
         self.on_fast_retransmit(flight_size_bytes, now_ns);
     }
 
-    /// Completes fast recovery after a full cumulative ACK.
+    /// Explicit exit without an ACK timestamp. The next CUBIC ACK starts its
+    /// epoch. A full cumulative ACK normally goes through `on_new_ack`.
     pub fn on_recovery_exit(&mut self) {
         match self {
             Self::Reno(state) => state.on_recovery_exit(),
@@ -305,7 +317,8 @@ impl TcpCongestionControl {
         }
     }
 
-    /// Applies an RFC-style retransmission timeout reduction.
+    /// Apply the loss window. As on fast retransmit, the sender also records
+    /// its exclusive next_sequence via set_recovery_high_sequence.
     pub fn on_timeout(&mut self, flight_size_bytes: u64, _now_ns: u64) {
         match self {
             Self::Reno(state) => state.on_timeout(flight_size_bytes),
@@ -318,9 +331,9 @@ impl TcpCongestionControl {
         if let Self::Cubic(state) = self {
             state.phase = TcpPhase::CongestionAvoidance;
             state.w_max_scaled = w_max_scaled.min(CUBIC_MAX_WINDOW_SCALED);
-            state.cwnd_scaled = state.w_max_scaled.max(CUBIC_WINDOW_SCALE);
-            state.epoch_start_ns = epoch_start_ns;
-            state.k_ns = cubic_k_ns(state.w_max_scaled);
+            state.w_last_max_scaled = state.w_max_scaled;
+            state.cwnd_scaled = mul_ratio(state.w_max_scaled, 7, 10).max(CUBIC_WINDOW_SCALE);
+            state.start_epoch(epoch_start_ns);
         }
     }
 
@@ -362,9 +375,8 @@ impl TcpReno {
                 {
                     self.on_recovery_exit();
                 } else {
-                    // NewReno partial ACK: deflate to the threshold and retain one segment of
-                    // recovery headroom for the next retransmission.
-                    self.cwnd_bytes = self.ssthresh_bytes.saturating_add(self.mss_bytes);
+                    self.cwnd_bytes =
+                        partial_window(self.cwnd_bytes, acknowledged_bytes, self.mss_bytes);
                 }
             }
         }
@@ -390,7 +402,6 @@ impl TcpReno {
         self.cwnd_bytes = self.ssthresh_bytes.max(self.mss_bytes);
         self.phase = TcpPhase::CongestionAvoidance;
         self.duplicate_acks = 0;
-        self.recovery_high_sequence = 0;
         self.ca_credit = 0;
     }
 
@@ -400,9 +411,19 @@ impl TcpReno {
         self.cwnd_bytes = self.mss_bytes;
         self.phase = TcpPhase::SlowStart;
         self.duplicate_acks = 0;
-        self.recovery_high_sequence = 0;
         self.ca_credit = 0;
     }
+}
+
+// Subtract only the net deflation so a cumulative ACK larger than the
+// inflated window cannot underflow. Retain one segment for progress.
+fn partial_window(window: u64, acked: u64, segment: u64) -> u64 {
+    let debit = if acked >= segment {
+        acked - segment
+    } else {
+        acked
+    };
+    window.saturating_sub(debit).max(segment)
 }
 
 impl TcpCubic {
@@ -411,106 +432,108 @@ impl TcpCubic {
         acknowledged_bytes: u64,
         now_ns: u64,
         rtt_sample_ns: u64,
-        _flight_size_bytes: u64,
         acknowledgment: u64,
     ) {
         self.duplicate_acks = 0;
-        self.update_srtt(rtt_sample_ns);
+        let sample = rtt_sample_ns.max(1);
+        self.srtt_ns = if self.srtt_ns == 0 {
+            sample
+        } else {
+            ((u128::from(self.srtt_ns) * 7 + u128::from(sample)) / 8) as u64
+        };
+        let acked = bytes_to_scaled_const(acknowledged_bytes, self.mss_bytes);
         match self.phase {
             TcpPhase::SlowStart => {
-                let acknowledged_segments = acknowledged_bytes.div_ceil(self.mss_bytes);
-                self.cwnd_scaled = self
-                    .cwnd_scaled
-                    .saturating_add(acknowledged_segments.saturating_mul(CUBIC_WINDOW_SCALE))
-                    .min(CUBIC_MAX_WINDOW_SCALED);
+                self.cwnd_scaled =
+                    (self.cwnd_scaled + acked.min(CUBIC_WINDOW_SCALE)).min(CUBIC_MAX_WINDOW_SCALED);
                 if self.cwnd_scaled >= self.ssthresh_scaled {
                     self.phase = TcpPhase::CongestionAvoidance;
-                    self.epoch_start_ns = now_ns;
-                    if self.w_max_scaled == 0 {
-                        self.w_max_scaled = self.cwnd_scaled;
-                        self.k_ns = 0;
-                    }
+                    self.start_epoch(now_ns);
                 }
             }
-            TcpPhase::CongestionAvoidance => self.update_cubic_window(now_ns),
+            TcpPhase::CongestionAvoidance => self.update_cubic_window(now_ns, acked),
             TcpPhase::FastRecovery => {
                 if self.recovery_high_sequence != 0 && acknowledgment >= self.recovery_high_sequence
                 {
                     self.on_recovery_exit();
+                    self.start_epoch(now_ns);
+                } else {
+                    self.cwnd_scaled = partial_window(self.cwnd_scaled, acked, CUBIC_WINDOW_SCALE);
                 }
             }
         }
     }
 
-    fn update_srtt(&mut self, sample_ns: u64) {
-        let sample_ns = sample_ns.max(1);
-        if self.srtt_ns == 0 {
-            self.srtt_ns = sample_ns;
-        } else {
-            self.srtt_ns = ((u128::from(self.srtt_ns) * 7 + u128::from(sample_ns)) / 8)
-                .min(u128::from(u64::MAX)) as u64;
-        }
-    }
-
-    fn ensure_epoch(&mut self, now_ns: u64) {
-        if self.epoch_start_ns == u64::MAX {
-            self.epoch_start_ns = now_ns;
-            if self.w_max_scaled == 0 {
-                self.w_max_scaled = self.cwnd_scaled;
-                self.k_ns = 0;
-            } else {
-                self.k_ns = cubic_k_ns(self.w_max_scaled);
-            }
-        }
-    }
-
-    fn update_cubic_window(&mut self, now_ns: u64) {
-        self.ensure_epoch(now_ns);
-        let elapsed_ns = now_ns.saturating_sub(self.epoch_start_ns);
-        let cubic_now = cubic_window_scaled(self.w_max_scaled, self.k_ns, elapsed_ns);
-        let friendly =
-            tcp_friendly_window_scaled(self.w_max_scaled, elapsed_ns, self.srtt_ns.max(1));
-
-        if cubic_now < friendly {
-            self.cwnd_scaled = friendly.min(CUBIC_MAX_WINDOW_SCALED);
-            return;
-        }
-
-        let target = cubic_window_scaled(
-            self.w_max_scaled,
-            self.k_ns,
-            elapsed_ns.saturating_add(self.srtt_ns.max(1)),
-        );
-        self.cwnd_scaled = cubic_ack_step(self.cwnd_scaled, target)
-            .clamp(CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED);
-    }
-
-    fn on_fast_retransmit(&mut self, flight_size_bytes: u64, now_ns: u64) {
-        let previous_max = self.w_last_max_scaled;
-        let current = self.cwnd_scaled;
-        if previous_max > 0 && current < previous_max {
-            self.w_last_max_scaled = current;
-            self.w_max_scaled = mul_ratio(current, 17, 20);
-        } else {
-            self.w_last_max_scaled = current;
-            self.w_max_scaled = current;
-        }
-
-        let flight_scaled = bytes_to_scaled(flight_size_bytes, self.mss_bytes);
-        let reduced = mul_ratio(flight_scaled, 7, 10).max(CUBIC_WINDOW_SCALE);
-        self.ssthresh_scaled = reduced.max(2 * CUBIC_WINDOW_SCALE);
-        self.cwnd_scaled = reduced.min(CUBIC_MAX_WINDOW_SCALED);
-        self.phase = TcpPhase::FastRecovery;
+    fn start_epoch(&mut self, now_ns: u64) {
         self.epoch_start_ns = now_ns;
-        self.k_ns = cubic_k_ns(self.w_max_scaled);
+        if self.w_max_scaled == 0 {
+            // First avoidance interval, or first after a timeout (RFC 9438 §§4.8, 4.10).
+            self.w_max_scaled = self.cwnd_scaled;
+        }
+        if self.w_last_max_scaled == 0 {
+            self.w_last_max_scaled = self.cwnd_scaled;
+        }
+        self.w_est_scaled = self.cwnd_scaled;
+        self.k_ns = cubic_k_ns(self.w_max_scaled.saturating_sub(self.cwnd_scaled));
+    }
+
+    fn update_cubic_window(&mut self, now_ns: u64, acked: u64) {
+        if self.epoch_start_ns == u64::MAX {
+            self.start_epoch(now_ns);
+        }
+        let elapsed = now_ns.saturating_sub(self.epoch_start_ns);
+        let cwnd = self.cwnd_scaled;
+        // Update the estimate on *every* new ACK, even in the cubic region.
+        let (num, den) = if self.w_est_scaled < self.w_last_max_scaled {
+            (9, 17)
+        } else {
+            (1, 1)
+        };
+        let growth = mul_ratio(acked, num * CUBIC_WINDOW_SCALE, den * cwnd);
+        self.w_est_scaled = self
+            .w_est_scaled
+            .saturating_add(growth)
+            .min(CUBIC_MAX_WINDOW_SCALED);
+        if cubic_window_scaled(self.w_max_scaled, self.k_ns, elapsed) < self.w_est_scaled {
+            self.cwnd_scaled = cwnd.max(self.w_est_scaled);
+        } else {
+            let target = cubic_window_scaled(
+                self.w_max_scaled,
+                self.k_ns,
+                elapsed.saturating_add(self.srtt_ns),
+            )
+            .clamp(cwnd, cwnd + cwnd / 2);
+            self.cwnd_scaled = (cwnd + mul_ratio(target - cwnd, CUBIC_WINDOW_SCALE, cwnd))
+                .min(CUBIC_MAX_WINDOW_SCALED);
+        }
+    }
+
+    fn reduce(&mut self, flight_size_bytes: u64) {
+        let flight = bytes_to_scaled(flight_size_bytes, self.mss_bytes);
+        self.ssthresh_scaled = mul_ratio(flight, 7, 10).max(2 * CUBIC_WINDOW_SCALE);
+        self.w_last_max_scaled = self.cwnd_scaled;
+        self.epoch_start_ns = u64::MAX;
+        self.k_ns = 0;
+        self.w_est_scaled = 0;
+    }
+
+    fn on_fast_retransmit(&mut self, flight_size_bytes: u64) {
+        self.reduce(flight_size_bytes);
+        self.w_max_scaled = if self.cwnd_scaled < self.w_max_scaled {
+            mul_ratio(self.cwnd_scaled, 17, 20)
+        } else {
+            self.cwnd_scaled
+        };
+        // RFC 9438 Figure 5 sets the loss window. RFC 5681 §3.2 adds three
+        // temporary segments until NewReno deflates on the full ACK.
+        self.cwnd_scaled =
+            (self.ssthresh_scaled + 3 * CUBIC_WINDOW_SCALE).min(CUBIC_MAX_WINDOW_SCALED);
+        self.phase = TcpPhase::FastRecovery;
     }
 
     fn on_more_duplicate_ack(&mut self) {
         if self.phase == TcpPhase::FastRecovery {
-            self.cwnd_scaled = self
-                .cwnd_scaled
-                .saturating_add(CUBIC_WINDOW_SCALE)
-                .min(CUBIC_MAX_WINDOW_SCALED);
+            self.cwnd_scaled = (self.cwnd_scaled + CUBIC_WINDOW_SCALE).min(CUBIC_MAX_WINDOW_SCALED);
         }
     }
 
@@ -520,21 +543,14 @@ impl TcpCubic {
             .clamp(CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED);
         self.phase = TcpPhase::CongestionAvoidance;
         self.duplicate_acks = 0;
-        self.recovery_high_sequence = 0;
     }
 
     fn on_timeout(&mut self, flight_size_bytes: u64) {
-        let flight_scaled = bytes_to_scaled(flight_size_bytes, self.mss_bytes);
-        self.ssthresh_scaled =
-            mul_ratio(flight_scaled, 7, 10).clamp(2 * CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED);
+        self.reduce(flight_size_bytes);
         self.cwnd_scaled = CUBIC_WINDOW_SCALE;
         self.w_max_scaled = 0;
-        self.w_last_max_scaled = 0;
-        self.epoch_start_ns = u64::MAX;
-        self.k_ns = 0;
         self.phase = TcpPhase::SlowStart;
         self.duplicate_acks = 0;
-        self.recovery_high_sequence = 0;
     }
 }
 
@@ -592,35 +608,21 @@ fn mul_ratio(value: u64, numerator: u64, denominator: u64) -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
-fn cubic_k_ns(w_max_scaled: u64) -> u64 {
-    if w_max_scaled == 0 {
-        return 0;
-    }
-    // K^3 = Wmax * (1-beta) / C seconds^3 = Wmax * 3/4 seconds^3.
-    // Wmax is scaled by S and K is in ns, so the exact radicand is
-    // Wmax_scaled * 3 * 10^27 / (4*S) = Wmax_scaled * 3 * 10^18 / 4.
-    let radicand = (BigUint::from(w_max_scaled)
-        * BigUint::from(3_u8)
-        * BigUint::from(1_000_000_000_000_000_000_u64))
-        / BigUint::from(4_u8);
-    floor_cube_root(&radicand)
-}
+// S = 1e9 nanosegments, C = 2/5. K is zero if the loss floor or fast
+// convergence has already put the epoch window at or above the peak.
+const CUBIC_DIVISOR: u128 = 2_500_000_000_000_000_000;
 
-fn floor_cube_root(value: &BigUint) -> u64 {
-    if *value == BigUint::from(0_u8) {
+fn cubic_k_ns(gap_scaled: u64) -> u64 {
+    if gap_scaled == 0 {
         return 0;
     }
-    let mut low = 0_u64;
-    let mut high = 1_u64;
-    while cube(high) <= *value && high <= u64::MAX / 2 {
-        high *= 2;
-    }
-    if cube(high) <= *value {
-        return u64::MAX;
-    }
+    let radicand = u128::from(gap_scaled) * CUBIC_DIVISOR;
+    // The two-million-segment bound gives K³ <= 5e33 < 2^114.
+    let mut low = 0;
+    let mut high = 1_u64 << 38;
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        if cube(middle) <= *value {
+        if u128::from(middle).pow(3) <= radicand {
             low = middle;
         } else {
             high = middle;
@@ -629,21 +631,11 @@ fn floor_cube_root(value: &BigUint) -> u64 {
     low
 }
 
-fn cube(value: u64) -> BigUint {
-    let value = BigUint::from(value);
-    &value * &value * value
-}
-
 fn cubic_window_scaled(w_max_scaled: u64, k_ns: u64, elapsed_ns: u64) -> u64 {
-    let negative = elapsed_ns < k_ns;
-    let distance = elapsed_ns.abs_diff(k_ns);
-    // C*(d_ns/1e9)^3*S, with C=2/5 and S=1e9, is
-    // 2*d_ns^3/(5*10^18) scaled segments. BigUint is transient only.
-    let distance = BigUint::from(distance);
-    let magnitude =
-        distance.pow(3_u32) * BigUint::from(2_u8) / BigUint::from(5_000_000_000_000_000_000_u64);
-    let magnitude = big_to_u64_saturating(&magnitude);
-    if negative {
+    // An overflowing cube already exceeds the entire fixed-point window range.
+    let magnitude = u128::from(elapsed_ns.abs_diff(k_ns)).saturating_pow(3) / CUBIC_DIVISOR;
+    let magnitude = magnitude.min(u128::from(u64::MAX)) as u64;
+    if elapsed_ns < k_ns {
         w_max_scaled
             .saturating_sub(magnitude)
             .max(CUBIC_WINDOW_SCALE)
@@ -651,39 +643,6 @@ fn cubic_window_scaled(w_max_scaled: u64, k_ns: u64, elapsed_ns: u64) -> u64 {
         w_max_scaled
             .saturating_add(magnitude)
             .clamp(CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED)
-    }
-}
-
-fn tcp_friendly_window_scaled(w_max_scaled: u64, elapsed_ns: u64, rtt_ns: u64) -> u64 {
-    // W_est = beta*Wmax + 3*(1-beta)/(1+beta) * t/RTT = 7/10*Wmax + 9/17*t/RTT.
-    let base = mul_ratio(w_max_scaled, 7, 10);
-    let growth =
-        (BigUint::from(CUBIC_WINDOW_SCALE) * BigUint::from(9_u8) * BigUint::from(elapsed_ns))
-            / (BigUint::from(17_u8) * BigUint::from(rtt_ns.max(1)));
-    base.saturating_add(big_to_u64_saturating(&growth))
-        .clamp(CUBIC_WINDOW_SCALE, CUBIC_MAX_WINDOW_SCALED)
-}
-
-fn cubic_ack_step(cwnd_scaled: u64, target_scaled: u64) -> u64 {
-    if target_scaled >= cwnd_scaled {
-        let increment = (u128::from(target_scaled - cwnd_scaled) * u128::from(CUBIC_WINDOW_SCALE)
-            / u128::from(cwnd_scaled.max(CUBIC_WINDOW_SCALE)))
-        .min(u128::from(u64::MAX)) as u64;
-        cwnd_scaled.saturating_add(increment)
-    } else {
-        let decrement = (u128::from(cwnd_scaled - target_scaled) * u128::from(CUBIC_WINDOW_SCALE)
-            / u128::from(cwnd_scaled.max(CUBIC_WINDOW_SCALE)))
-        .min(u128::from(u64::MAX)) as u64;
-        cwnd_scaled.saturating_sub(decrement)
-    }
-}
-
-fn big_to_u64_saturating(value: &BigUint) -> u64 {
-    let digits = value.to_u64_digits();
-    match digits.as_slice() {
-        [] => 0,
-        [only] => *only,
-        _ => u64::MAX,
     }
 }
 
@@ -695,8 +654,9 @@ mod tests {
 
     #[test]
     fn exact_cubic_k_is_floored() {
-        let k = cubic_k_ns(100 * CUBIC_WINDOW_SCALE);
-        let radicand = BigUint::from(75_u8) * BigUint::from(NANOS_PER_SECOND).pow(3_u32);
+        let k = cubic_k_ns(30 * CUBIC_WINDOW_SCALE);
+        let radicand = 75 * u128::from(NANOS_PER_SECOND).pow(3);
+        let cube = |v: u64| u128::from(v).pow(3);
         assert!(cube(k) <= radicand);
         assert!(cube(k + 1) > radicand);
     }

@@ -39,12 +39,13 @@ fn check(name: &str, expected: ImageFingerprint) {
 
 #[test]
 fn imbalanced_four_rank_inkling_image() {
+    // Updated at P21 L8 (RC-20: 12 cells cap at actual 512 B forward frame).
     check(
         "inkling",
         ImageFingerprint {
             flows: 3_788,
-            debug_bytes: 16_915_906,
-            debug_fnv1a64: 0x9f33_6026_c69f_c8f1,
+            debug_bytes: 16_915_894,
+            debug_fnv1a64: 0xd671_07b9_f990_ca2f,
         },
     );
 }

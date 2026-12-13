@@ -3,8 +3,33 @@ use days_executor::partition::{PartitionPolicy, PartitionedConfig};
 use days_executor::viz::{self, Record, VizObserver};
 
 fn final_tick() -> SimulationImage {
-    let mut model = image(u64::MAX, u64::MAX - 1, 1);
+    // Under P21's service-and-timer horizon rule, a 1 ns link send caps stop_time_ns at u64::MAX - 1.
+    let mut refused = image(u64::MAX, u64::MAX - 1, 1);
+    add_sink_owned_egress(&mut refused);
+    assert!(
+        validate(&refused, Backend::Scalar)
+            .unwrap_err()
+            .to_string()
+            .contains("service and timer horizon")
+    );
+    let mut model = image(u64::MAX - 1, u64::MAX - 2, 1);
     add_sink_owned_egress(&mut model);
+    validate(&model, Backend::Scalar).unwrap();
+    validate(&model, Backend::Cpu { workers: 2 }).unwrap();
+    model
+}
+
+fn last_tick_arrival() -> SimulationImage {
+    // A packet whose only placement is its destination arrival has zero remaining service bound,
+    // so stop_time_ns = u64::MAX remains admissible under P21 and still exercises h = 2^64.
+    let mut model = in_flight_image(0);
+    model.stop_time_ns = u64::MAX;
+    model.host_states[0].in_service = None;
+    model.host_states[0].departed_packets = 1;
+    model
+        .initial_events
+        .retain(|event| event.kind == EventKind::RemoteArrival);
+    model.initial_events[0].key.time_ns = u64::MAX;
     validate(&model, Backend::Scalar).unwrap();
     validate(&model, Backend::Cpu { workers: 2 }).unwrap();
     model
@@ -14,6 +39,8 @@ fn final_tick() -> SimulationImage {
 fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
     let model = final_tick();
     let oracle = days_executor::run_scalar(&model, None).unwrap();
+    let arrival = last_tick_arrival();
+    let arrival_oracle = days_executor::run_scalar(&arrival, None).unwrap();
     for (granularity, straggler_threshold_events) in [
         (ChunkGranularity::Static, None),
         (ChunkGranularity::Static, Some(0)),
@@ -37,7 +64,7 @@ fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
         };
         assert_eq!(
             (first.f, first.h, first.events, first.messages),
-            (u64::MAX - 1, u128::from(u64::MAX), 2, 1)
+            (u64::MAX - 2, u128::from(u64::MAX - 1), 2, 1)
         );
         assert_eq!((first.rows[0].busy, first.rows[0].wait), (1, 0));
         assert!(first.last_drain <= first.completed);
@@ -46,12 +73,32 @@ fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
         };
         assert_eq!(
             (last.f, last.h, last.events, last.messages),
-            (u64::MAX, 1 << 64, 2, 0)
+            (u64::MAX - 1, u128::from(u64::MAX), 2, 0)
         );
         assert!(last.rows.iter().all(|row| *row == viz::Sample::default()));
         let expected = last.digest;
         assert!(
             matches!(rx.try_recv(),Some(Record::End{rounds:2,digest,..}) if *digest == expected)
+        );
+        assert!(rx.try_recv().is_none());
+
+        let (tap, mut rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
+        let run = viz::run_cpu(&arrival, None, config, Some(&mut tap)).unwrap();
+        assert_eq!(run.result, arrival_oracle);
+        assert_eq!(run.totals.rounds, 1);
+        tap.confirm(&run.result);
+        assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
+        let Some(Record::Round(last)) = rx.try_recv() else {
+            panic!("missing u64::MAX arrival round")
+        };
+        assert_eq!(
+            (last.f, last.h, last.events, last.messages),
+            (u64::MAX, 1 << 64, 1, 0)
+        );
+        let expected = last.digest;
+        assert!(
+            matches!(rx.try_recv(), Some(Record::End { rounds: 1, digest, .. }) if *digest == expected)
         );
         assert!(rx.try_recv().is_none());
     }
@@ -61,7 +108,7 @@ fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
 fn partition_roots_and_real_maximum_send_survive_the_boundary() {
     let model = final_tick();
     let config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
-    for cut in [Some(u64::MAX), None] {
+    for cut in [Some(u64::MAX - 1), None] {
         let (tap, mut rx) = VizObserver::channel(vec![vec![0, 1]], 4);
         let mut tap = tap.with_host_headroom(1 << 20);
         let run = viz::run_partitioned(&model, cut, &config, Some(&mut tap)).unwrap();
@@ -79,19 +126,34 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
         let source = first
             .partitions
             .iter()
-            .position(|rank| rank.sent == Some(u64::MAX))
+            .position(|rank| rank.sent == Some(u64::MAX - 1))
             .unwrap();
-        assert_eq!(first.partitions[source].local, Some(u64::MAX - 1));
+        assert_eq!(first.partitions[source].local, Some(u64::MAX - 2));
         assert_eq!(first.partitions[1 - source].local, None);
         if cut.is_none() {
             let Some(Record::Round(last)) = rx.try_recv() else {
                 panic!("missing last round")
             };
-            assert_eq!(last.partitions[1 - source].local, Some(u64::MAX));
-            assert_eq!(last.h, 1 << 64);
+            assert_eq!(last.partitions[1 - source].local, Some(u64::MAX - 1));
+            assert_eq!(last.h, u128::from(u64::MAX));
         }
         assert!(matches!(rx.try_recv(), Some(Record::End { .. })));
     }
+    let arrival = last_tick_arrival();
+    let (tap, mut rx) = VizObserver::channel(vec![vec![0, 1]], 4);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    let run = viz::run_partitioned(&arrival, None, &config, Some(&mut tap)).unwrap();
+    tap.confirm_partitioned(&arrival, &run.result);
+    assert_eq!(
+        run.result.into_run_result(&arrival).unwrap(),
+        days_executor::run_scalar(&arrival, None).unwrap()
+    );
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    let Some(Record::Round(last)) = rx.try_recv() else {
+        panic!("missing u64::MAX partitioned arrival round")
+    };
+    assert_eq!((last.f, last.h), (u64::MAX, 1 << 64));
+    assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 1, .. })));
 }
 
 #[test]

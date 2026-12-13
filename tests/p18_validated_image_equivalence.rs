@@ -8,7 +8,7 @@
 //! checks the agreement on the lowered corpus, for both devices: the same verdict, and the same
 //! error when both reject. Every corpus image is device-valid, so a second test mutates a lowered
 //! image into each class of device-only refusal (a zero-delay channel, a queue over `u32::MAX`
-//! packets, an over-wide WFQ weight sum, a non-canonical WFQ checkpoint): Scalar accepts each, and
+//! packets, or WFQ on a fresh image or checkpoint). Scalar accepts each, and
 //! both paths must refuse it with the same error (review M1: without the device refusals in
 //! `ValidatedImage::new`, the corpus test alone stayed green).
 //!
@@ -62,9 +62,19 @@ fn scenarios() -> Vec<PathBuf> {
 
 #[test]
 fn validating_once_for_a_device_matches_scalar_then_device() {
+    const EXPECTED_LEGACY_SKIPS: &[&str] = &[
+        "leanguard_aqm.toml",
+        "leanguard_cubic.toml",
+        "leanguard_dcqcn.toml",
+        "leanguard_drr.toml",
+        "leanguard_pfc.toml",
+        "leanguard_wfq.toml",
+    ];
     let mut checked = 0;
+    let mut skipped = Vec::new();
     for path in scenarios() {
         let Ok(image) = compile_config(&path) else {
+            skipped.push(path.file_name().unwrap().to_string_lossy().into_owned());
             continue;
         };
         for device in [Backend::Cuda, Backend::Metal] {
@@ -75,7 +85,11 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
         }
     }
     println!("record=p18_validated_image_equivalence images_times_devices={checked}");
-    assert!(checked >= 40, "the corpus lowers: {checked} checks");
+    assert_eq!(
+        skipped, EXPECTED_LEGACY_SKIPS,
+        "unexpected lowering skip in validation corpus"
+    );
+    assert_eq!(checked, 102, "all 51 current scenarios on both devices");
 }
 
 /// A lowered image mutated into each device-only refusal class, with the class's name.
@@ -86,9 +100,8 @@ fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     zero_delay.channels[0].min_delay_ns = 0;
     let mut wide_queue = image.clone();
     wide_queue.switch_states[0].queues[0].queue_capacity_packets = u64::from(u32::MAX) + 1;
-    let mut wide_weights = image.clone();
-    wide_weights.switch_states[0].queues[0].scheduler =
-        SchedulerKind::weighted_fair_queue(vec![18_446_744_074]);
+    let mut wfq = image.clone();
+    wfq.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
     let mut noncanonical = image;
     let mut state = WfqSchedulerState::new(vec![1]);
     state.finish_times[0] = ExactRational::new_raw(BigUint::from(2_u8), BigUint::from(2_u8));
@@ -96,7 +109,7 @@ fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     vec![
         ("zero-delay channel", zero_delay),
         ("queue over u32::MAX", wide_queue),
-        ("WFQ weight sum", wide_weights),
+        ("fresh WFQ queue", wfq),
         ("non-canonical WFQ checkpoint", noncanonical),
     ]
 }

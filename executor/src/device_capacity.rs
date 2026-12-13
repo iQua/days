@@ -570,6 +570,7 @@ impl TcpCapacityFloors {
             .then(|| base.max(self.receiver_ranges.get(&base).copied().unwrap_or(0)))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn planned_receiver(&self, flow: FlowId) -> usize {
         let base =
             Self::recorded_base(&self.receiver_base_by_flow, flow).expect("planned receiver");
@@ -588,6 +589,7 @@ impl TcpCapacityFloors {
             .then(|| base.max(self.ledger_floor(flow)))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn planned_ledger(&self, flow: FlowId) -> usize {
         let base = Self::recorded_base(&self.ledger_base_by_flow, flow).expect("planned ledger");
         base.max(self.ledger_floor(flow))
@@ -1167,7 +1169,14 @@ mod tests {
         }
 
         let faults = [(2, 13), (0, 9), (2, 27), (3, 10)];
-        assert_eq!(replay(&faults), replay(&faults));
+        let mut floors = replay(&faults);
+        assert_eq!(floors, replay(&faults));
+        let final_capacities: Vec<usize> = [8, 8, 12, 8]
+            .into_iter()
+            .enumerate()
+            .map(|(stream, base)| floors.channel(stream, base).unwrap())
+            .collect();
+        assert_eq!(final_capacities, [18, 8, 54, 20]);
     }
 
     #[test]

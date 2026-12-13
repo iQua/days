@@ -26,8 +26,7 @@ const FIXTURES: &[&str] = &[
     "configs/p17/nocc_gbn_lossy.toml",
     "configs/p16/rail_mini_roce.toml",
     "configs/p16/rail_mini_tcp_allgather.toml",
-    // WFQ queue tags: a foreign switch's queue is not seeded, so it gets none.
-    "configs/leanguard/sched_wfq.toml",
+    "configs/leanguard/sched_drr.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[
@@ -42,8 +41,7 @@ fn lower(relative: &str) -> SimulationImage {
 }
 
 /// A mid-run checkpoint of `image`, at the first of 1/16, 1/64, 1/4 and 1/2 of its stop time
-/// with a packet queued or in service at a switch (the last otherwise), so the planner has queues
-/// (and WFQ queue tags) to seed.
+/// with a packet queued or in service at a switch (the last otherwise), so the planner has queues to seed.
 fn checkpoint(image: &SimulationImage) -> SimulationImage {
     let busy = |result: &RunResult| {
         result.switch_states.iter().any(|switch| {
@@ -241,6 +239,28 @@ fn check_partition(
         assert_eq!(
             part.stream_capacity[stream], expected,
             "{label}: flow {flow} generator"
+        );
+    }
+}
+
+#[test]
+fn partition_planner_refuses_wfq_including_busy_checkpoints() {
+    let fresh = lower("configs/leanguard/sched_wfq.toml");
+    for image in [checkpoint(&fresh), fresh] {
+        let map = PartitionMap::compute(&image, 2, MAPS[0], None).unwrap();
+        let error = cuda_partition_plan_report_for_testing(
+            &image,
+            None,
+            CudaConfig::default(),
+            ObservationMode::Full,
+            Some((&map, 0)),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("WFQ requires exact unbounded arithmetic"),
+            "{error}"
         );
     }
 }

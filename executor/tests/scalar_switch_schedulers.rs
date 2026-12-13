@@ -1,3 +1,8 @@
+#[path = "support/byte_overflow.rs"]
+mod byte_overflow;
+#[path = "support/wfq.rs"]
+mod wfq;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -14,12 +19,10 @@ use days_executor::{
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use days_executor::RunResult;
 #[cfg(feature = "cuda")]
-use days_executor::{CudaConfig, CudaError, run_cuda_with_observations};
+use days_executor::{CudaConfig, run_cuda_with_observations};
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
-use days_executor::{MetalConfig, MetalError, run_metal_with_observations};
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+use days_executor::{MetalConfig, run_metal_with_observations};
 use num_bigint::BigUint;
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use num_rational::Ratio;
 
 const SOURCE: NodeId = NodeId(0);
@@ -398,7 +401,7 @@ fn drr_accumulates_exact_byte_quanta_across_wraps() {
     else {
         panic!("fixture must retain DRR state");
     };
-    assert_eq!(state.deficits_bytes, [1, 0]);
+    assert_eq!(state.deficits_bytes, [0, 0]);
     assert_eq!(state.current_class, 0);
 }
 
@@ -752,37 +755,14 @@ fn drr_trace_scan_steps_are_wider_than_u64() {
 #[test]
 fn byte_capacity_overflow_drops_before_unneeded_post_sum() {
     let mut image = image(SchedulerKind::Fifo, &[(0, 0, u64::MAX, 0), (1, 1, 1, 0)], 4);
-    image.links[0].rate_bps = u64::MAX;
-    image.links[1].rate_bps = u64::MAX;
-    image.channels[0] = RemoteChannel::for_packet_link(image.links[0], 1).unwrap();
-    image.channels[1] = RemoteChannel::for_packet_link(image.links[1], 1).unwrap();
-    let queue = &mut image.switch_states[0].queues[0];
-    queue.drop_mark = DropMarkPolicy::EcnRamp(EcnRampPolicy {
+    image.switch_states[0].queues[0].drop_mark = DropMarkPolicy::EcnRamp(EcnRampPolicy {
         capacity_bytes: u64::MAX,
         kmin_bytes: u64::MAX,
         kmax_bytes: u64::MAX,
         pmax_numerator: 1,
         pmax_denominator: 1,
     });
-    queue.queue.push_back(PayloadId(0));
-    queue.tx_ready_pending = true;
-
-    image
-        .initial_events
-        .retain(|event| event.payload == PayloadId(3));
-    image.initial_events.push(Event {
-        key: EventKey {
-            time_ns: 1,
-            phase: event_phase(EventKind::TxReady),
-            origin_node: SWITCH,
-            origin_seq: 0,
-        },
-        target: SWITCH,
-        kind: EventKind::TxReady,
-        payload: PayloadId(0),
-    });
-    image.initial_events.sort_unstable_by_key(|event| event.key);
-    image.switch_states[0].next_origin_seq = 1;
+    let image = byte_overflow::full_queue(image);
 
     validate(&image, Backend::Scalar).expect("the exact byte-capacity boundary must validate");
     let result = run_scalar_with_observations(&image, Some(1), ObservationMode::Full)
@@ -852,7 +832,6 @@ fn adversarial_drr_wrr_images() -> [SimulationImage; 3] {
     else {
         unreachable!()
     };
-    state.deficits_bytes = vec![0, 6, 0];
     state.current_class = 2;
 
     let mut drr_skip = image(
@@ -939,7 +918,6 @@ fn cpu_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
     }
 }
 
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn wfq_multilimb_checkpoint() -> (SimulationImage, Ratio<BigUint>) {
     let mut checkpoint = image(
         SchedulerKind::weighted_fair_queue(vec![1_000_000_000, 2_000_000_000]),
@@ -971,10 +949,9 @@ fn wfq_multilimb_checkpoint() -> (SimulationImage, Ratio<BigUint>) {
     (checkpoint, expected_finish)
 }
 
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn wfq_overflow_checkpoint() -> SimulationImage {
     let mut checkpoint = image(
-        SchedulerKind::weighted_fair_queue(vec![1]),
+        SchedulerKind::weighted_fair_queue(vec![3]),
         &[(0, 0, 1, 0)],
         4,
     );
@@ -993,17 +970,27 @@ fn wfq_overflow_checkpoint() -> SimulationImage {
     else {
         unreachable!()
     };
-    let maximum = Ratio::from_integer((BigUint::from(1_u8) << 320_usize) - 1_u8);
-    state.virtual_time = maximum.clone();
-    state.finish_times[0] = maximum.clone();
-    state.packet_finish_times.insert(payload, maximum);
+    // V + 8/3 needs 321 numerator bits before the next fluid finish.
+    // At V == finish the fluid queue would already have gone idle.
+    let start = BigUint::from(1_u8) << 319_usize;
+    let finish = Ratio::from_integer(&start + 8_u8);
+    state.virtual_time = Ratio::from_integer(start);
+    state.finish_times[0] = finish.clone();
+    state.packet_finish_times.insert(payload, finish);
     checkpoint
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn metal_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
+fn metal_matches_sp_and_refuses_wfq() {
     for image in adversarial_scheduler_images() {
+        if matches!(
+            image.switch_states[0].queues[0].scheduler,
+            SchedulerKind::WeightedFairQueue(_)
+        ) {
+            wfq::assert_host_only(&image);
+            continue;
+        }
         for horizon in [Some(1), None] {
             let expected =
                 run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
@@ -1113,69 +1100,17 @@ fn metal_wrr_restores_the_maximum_legal_counter() {
     assert_eq!(state.current_class, 0);
 }
 
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-#[test]
-fn metal_wfq_overflow_faults_instead_of_wrapping() {
-    let image = wfq_overflow_checkpoint();
-    validate(&image, Backend::Metal).expect("320-bit checkpoint must pass Metal pre-screening");
-    for streams_enabled in [true, false] {
-        assert_eq!(
-            run_metal_with_observations(
-                &image,
-                None,
-                MetalConfig {
-                    streams_enabled,
-                    ..MetalConfig::default()
-                },
-                ObservationMode::Full,
-            )
-            .expect_err("the exact reduced virtual time needs 321 bits"),
-            MetalError::WfqArithmeticOverflow { node: SWITCH }
-        );
-    }
-}
-
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-#[test]
-fn metal_wfq_multilimb_cross_cancel_and_comparison_match_scalar() {
-    let (image, expected_finish) = wfq_multilimb_checkpoint();
-    validate(&image, Backend::Metal).expect("320-bit multi-limb checkpoint must validate");
-    let scalar_prefix =
-        run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
-    let SchedulerKind::WeightedFairQueue(state) =
-        &scalar_prefix.switch_states[0].queues[0].scheduler
-    else {
-        unreachable!()
-    };
-    assert_eq!(state.finish_times[0], expected_finish);
-    assert!(state.finish_times[0].numer().bits() >= 319);
-    assert!(state.finish_times[0].denom().bits() >= 315);
-    for horizon in [Some(2), None] {
-        let expected =
-            run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
-        for streams_enabled in [true, false] {
-            for round_threads_per_threadgroup in [32, 256] {
-                let actual = run_metal_with_observations(
-                    &image,
-                    horizon,
-                    MetalConfig {
-                        streams_enabled,
-                        round_threads_per_threadgroup,
-                        ..MetalConfig::default()
-                    },
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                assert_device_full_result_eq(&actual.result, &expected);
-            }
-        }
-    }
-}
-
 #[cfg(feature = "cuda")]
 #[test]
-fn cuda_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
+fn cuda_matches_sp_and_refuses_wfq() {
     for image in adversarial_scheduler_images() {
+        if matches!(
+            image.switch_states[0].queues[0].scheduler,
+            SchedulerKind::WeightedFairQueue(_)
+        ) {
+            wfq::assert_host_only(&image);
+            continue;
+        }
         for horizon in [Some(1), None] {
             let expected =
                 run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
@@ -1285,61 +1220,188 @@ fn cuda_wrr_restores_the_maximum_legal_counter() {
     assert_eq!(state.current_class, 0);
 }
 
-#[cfg(feature = "cuda")]
 #[test]
-fn cuda_wfq_overflow_faults_instead_of_wrapping() {
-    let image = wfq_overflow_checkpoint();
-    validate(&image, Backend::Cuda).expect("320-bit checkpoint must pass CUDA pre-screening");
-    for streams_enabled in [true, false] {
-        assert_eq!(
-            run_cuda_with_observations(
-                &image,
-                None,
-                CudaConfig {
-                    streams_enabled,
-                    ..CudaConfig::default()
-                },
-                ObservationMode::Full,
-            )
-            .expect_err("the exact reduced virtual time needs 321 bits"),
-            CudaError::WfqArithmeticOverflow { node: SWITCH }
-        );
-    }
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn cuda_wfq_multilimb_cross_cancel_and_comparison_match_scalar() {
+fn wfq_wide_checkpoints_run_exactly_on_hosts_and_are_refused_on_devices() {
     let (image, expected_finish) = wfq_multilimb_checkpoint();
-    validate(&image, Backend::Cuda).expect("320-bit multi-limb checkpoint must validate");
-    let scalar_prefix =
-        run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
-    let SchedulerKind::WeightedFairQueue(state) =
-        &scalar_prefix.switch_states[0].queues[0].scheduler
+    let prefix = run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
+    let SchedulerKind::WeightedFairQueue(state) = &prefix.switch_states[0].queues[0].scheduler
     else {
         unreachable!()
     };
     assert_eq!(state.finish_times[0], expected_finish);
     assert!(state.finish_times[0].numer().bits() >= 319);
     assert!(state.finish_times[0].denom().bits() >= 315);
-    for horizon in [Some(2), None] {
-        let expected =
-            run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
-        for streams_enabled in [true, false] {
-            for round_threads_per_block in [32, 256] {
-                let actual = run_cuda_with_observations(
-                    &image,
-                    horizon,
-                    CudaConfig {
-                        streams_enabled,
-                        round_threads_per_block,
-                        ..CudaConfig::default()
+    for checkpoint in [image, wfq_overflow_checkpoint()] {
+        wfq::assert_host_only(&checkpoint);
+        for horizon in [Some(2), None] {
+            let scalar =
+                run_scalar_with_observations(&checkpoint, horizon, ObservationMode::Full).unwrap();
+            let cpu = run_cpu_with_observations(
+                &checkpoint,
+                horizon,
+                CpuConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_eq!(cpu.result, scalar);
+        }
+    }
+}
+
+#[test]
+fn drr_checkpoint_bounds_credit_by_the_waiting_class() {
+    use days_executor::{RunImage, ValidatedImage};
+
+    let mut input = image(
+        SchedulerKind::deficit_round_robin(vec![u64::MAX - 1, 3, 1]),
+        &[(0, 0, 1, 0), (1, 0, 2, 0), (2, 1, 1, 0)],
+        8,
+    );
+    let prefix = run_scalar_with_observations(&input, Some(1), ObservationMode::Full).unwrap();
+    input.host_states = prefix.host_states;
+    input.switch_states = prefix.switch_states;
+    input.initial_packets = prefix.resident_packets;
+    input.initial_events = prefix.pending_events;
+    let SchedulerKind::DeficitRoundRobin(state) = &input.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    // Class 0 is in the middle of its visit. Its next grant would overflow now,
+    // but it must serve the two-byte waiter before it could receive that grant.
+    assert_eq!(state.deficits_bytes, [u64::MAX - 2, 3, 0]);
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        validate(&input, backend).unwrap();
+        let cached = RunImage::from(ValidatedImage::new(input.clone(), backend).unwrap());
+        cached.validate_for(backend).unwrap();
+        for (class, deficit) in [(1, 4), (2, 1)] {
+            let mut invalid = input.clone();
+            let SchedulerKind::DeficitRoundRobin(state) =
+                &mut invalid.switch_states[0].queues[0].scheduler
+            else {
+                unreachable!()
+            };
+            state.deficits_bytes[class] = deficit;
+            let error = validate(&invalid, backend).unwrap_err();
+            assert!(error.to_string().contains("DRR class"), "{error}");
+            assert_eq!(ValidatedImage::new(invalid, backend).unwrap_err(), error);
+        }
+    }
+    assert_eq!(switch_departures(&input), [0, 3, 6].map(PayloadId));
+}
+
+#[test]
+fn wfq_crosses_virtual_departures_after_physical_completion_and_restart() {
+    // The first two classes finish virtually at 6 and 11 ns (both are off
+    // the wire by 5 ns). In bytes V(12) = 2 + 1/3. At 70 the queue is idle.
+    for (weights, sizes, arrival, virtual_bits, finish) in [
+        ([1, 2, 3, 1], [1, 4, 60], 12, "56/3", "80/3"),
+        // Two equal finishes at 2 bytes, both depart at 8 ns. V(10) = 4.
+        ([1, 2, 1, 1], [2, 4, 60], 10, "32", "40"),
+    ] {
+        let mut input = image(
+            SchedulerKind::weighted_fair_queue(weights.to_vec()),
+            &[
+                (0, 0, sizes[0], 0),
+                (1, 1, sizes[1], 0),
+                (2, 2, sizes[2], 0),
+                (3, 3, 1, arrival),
+                (4, 0, 1, 70),
+            ],
+            80,
+        );
+        let full = run_scalar_with_observations(&input, None, ObservationMode::Full).unwrap();
+        for cut in [0, 7, arrival + 1, 71] {
+            let prefix =
+                run_scalar_with_observations(&input, Some(cut), ObservationMode::Full).unwrap();
+            let SchedulerKind::WeightedFairQueue(state) =
+                &prefix.switch_states[0].queues[0].scheduler
+            else {
+                unreachable!()
+            };
+            if cut == 7 {
+                assert_eq!(state.active_packets, [0, 0, 1, 0]);
+                assert!(state.finish_times[0] > state.virtual_time);
+            } else if cut == arrival + 1 {
+                assert_eq!(state.virtual_time.to_string(), virtual_bits);
+                assert_eq!(state.finish_times[3].to_string(), finish);
+            } else if cut == 71 {
+                assert_eq!(state.virtual_time.to_string(), "0");
+                assert_eq!(state.finish_times[0].to_string(), "8");
+            }
+            for workers in [1, 2] {
+                let cpu = run_cpu_with_observations(
+                    &input,
+                    Some(cut),
+                    CpuConfig {
+                        workers,
+                        ..Default::default()
                     },
                     ObservationMode::Full,
                 )
                 .unwrap();
-                assert_device_full_result_eq(&actual.result, &expected);
+                assert_eq!(cpu.result, prefix);
             }
+            wfq::assert_host_only(&input);
+            input.host_states = prefix.host_states;
+            input.switch_states = prefix.switch_states;
+            input.initial_packets = prefix.resident_packets;
+            input.initial_events = prefix.pending_events;
         }
+        let resumed = run_scalar_with_observations(&input, None, ObservationMode::Full).unwrap();
+        assert_eq!(resumed.switch_states, full.switch_states);
+        assert_eq!(resumed.host_states, full.host_states);
+        assert_eq!(resumed.resident_packets, full.resident_packets);
+        assert_eq!(resumed.pending_events, full.pending_events);
     }
+}
+
+#[test]
+fn scheduler_state_stays_within_the_existing_queue_budget() {
+    assert!(size_of::<days_executor::DrrSchedulerState>() <= 56);
+    assert!(size_of::<days_executor::WfqSchedulerState>() <= 152);
+    assert!(size_of::<SchedulerKind>() <= 152);
+    assert!(size_of::<SwitchQueueState>() <= 496);
+}
+
+#[test]
+fn wfq_multilimb_virtual_departure_redistributes_the_exact_remainder() {
+    let mut input = image(
+        SchedulerKind::weighted_fair_queue(vec![1, 1, 1]),
+        &[(0, 0, 3, 0), (1, 1, 10, 0), (2, 2, 1, 2)],
+        32,
+    );
+    let prefix = run_scalar_with_observations(&input, Some(1), ObservationMode::Full).unwrap();
+    input.host_states = prefix.host_states;
+    input.switch_states = prefix.switch_states;
+    input.initial_packets = prefix.resident_packets;
+    input.initial_events = prefix.pending_events;
+
+    // By 2 ns the link supplies 16 bits. Class 0 consumes 1 + epsilon
+    // and finishes virtually, so the remaining class reaches 15 - epsilon.
+    let d = (BigUint::from(1_u8) << 310_usize) - 1_u8;
+    let first = Ratio::new(&d + 1_u8, d.clone());
+    let SchedulerKind::WeightedFairQueue(state) = &mut input.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    state.finish_times[0] = first.clone();
+    state.packet_finish_times.insert(PayloadId(0), first);
+    let scalar = run_scalar_with_observations(&input, Some(3), ObservationMode::Full).unwrap();
+    let SchedulerKind::WeightedFairQueue(state) = &scalar.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    assert_eq!(state.virtual_time, Ratio::new(&d * 15_u8 - 1_u8, d.clone()));
+    assert_eq!(state.finish_times[2], Ratio::new(&d * 23_u8 - 1_u8, d));
+    wfq::assert_host_only(&input);
+    let cpu =
+        run_cpu_with_observations(&input, Some(3), CpuConfig::default(), ObservationMode::Full)
+            .unwrap();
+    assert_eq!(cpu.result, scalar);
 }

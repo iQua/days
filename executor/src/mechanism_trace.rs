@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::{
-    CollectiveAlgorithm, CollectivePhase, DcqcnTransitionRecord, EventKey, EventKind,
-    ExactRational, FlowId, GeneratorStatus, LinkId, NodeId, NodeKind, PacketDescriptor, PayloadId,
-    SchedulerKind, SimulationImage, SwitchQueueState, WfqSchedulerState,
+    CollectiveAlgorithm, CollectivePhase, DcqcnController, DcqcnTransitionRecord, EventKey,
+    EventKind, ExactRational, FlowId, GeneratorStatus, LinkId, NodeId, NodeKind, PacketDescriptor,
+    PayloadId, SchedulerKind, SimulationImage, SwitchQueueState, WfqSchedulerState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,8 +131,8 @@ pub enum WfqTransitionKind {
     /// A service start (`TxReady`, phase 2): the scheduler state is unchanged, and the served
     /// packet is the waiting packet with the least finish tag among those PFC does not pause.
     Select,
-    /// A service completion (`TxComplete`, phase 1): virtual time advances, the packet's class
-    /// leaves the active set when it was the class's last packet, and an idle scheduler resets.
+    /// A service completion (`TxComplete`, phase 1): advance through fluid departures,
+    /// retire the physical packet and reset virtual time on physical idle.
     Complete,
 }
 
@@ -142,9 +142,10 @@ pub enum WfqTransitionKind {
 pub struct WfqReplayState {
     pub virtual_time: ExactRational,
     pub last_updated_ns: u64,
-    /// Each class's last finish tag.
+    /// During a busy period a class contributes weight exactly while its last
+    /// finish tag exceeds virtual time. Equal virtual departures leave together.
     pub finish_times: Vec<ExactRational>,
-    /// Each class's queued plus in-service packets.
+    /// Physical counts (waiting plus in service), used for the idle reset.
     pub active_packets: Vec<u64>,
 }
 
@@ -675,7 +676,7 @@ enum Carrier {
 
 /// A seeded all-to-all's matrix parameters, `;`-separated:
 /// `seed;matrix;group;transpose;experts;topk;tokens;bytes_per_copy;skew`.
-fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
+pub fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     format!(
         "{};{};{};{};{};{};{};{};{}",
         matrix.seed,
@@ -693,7 +694,7 @@ fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     )
 }
 
-const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
+pub const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     match policy {
         crate::CollectiveChunkPolicy::EqualRemainderLast => "equal_remainder_last",
         crate::CollectiveChunkPolicy::UniformFloor => "uniform_floor",
@@ -701,7 +702,7 @@ const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     }
 }
 
-const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
+pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
     match policy {
         crate::CollectiveChannelPolicy::RingNext => "ring_next",
         crate::CollectiveChannelPolicy::Channels => "channels",
@@ -719,14 +720,14 @@ const fn collective_stage_kind(kind: CollectiveStageKind) -> &'static str {
     }
 }
 
-const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
+pub(crate) const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
     match cause {
         CollectiveActivationCause::LocalCompletion => "local_completion",
         CollectiveActivationCause::InboundArrival => "inbound_arrival",
     }
 }
 
-const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
+pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     match algorithm {
         CollectiveAlgorithm::RingAllReduce => "ring_allreduce",
         CollectiveAlgorithm::AllGather => "allgather",
@@ -736,7 +737,7 @@ const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     }
 }
 
-const fn collective_phase(phase: CollectivePhase) -> &'static str {
+pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
     match phase {
         CollectivePhase::ReduceScatter => "reduce_scatter",
         CollectivePhase::AllGather => "allgather",
@@ -803,11 +804,10 @@ pub fn dcqcn_transitions_csv(
         "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,bound_ns,frozen,alpha_ticks,increase_fires,decrease_cuts,initial_rate_bps,minimum_rate_bps,maximum_rate_bps,additive_rate_bps,hyper_rate_bps,g_q63,alpha_interval_ns,decrease_interval_ns,increase_interval_ns,fast_recovery_steps,clamp_target_rate,before_alpha_q63,before_current_rate_bps,before_target_rate_bps,before_next_alpha_ns,before_next_decrease_ns,before_next_increase_ns,before_stage,before_armed,before_alpha_pending,before_decrease_pending,before_increase_armed,after_alpha_q63,after_current_rate_bps,after_target_rate_bps,after_next_alpha_ns,after_next_decrease_ns,after_next_increase_ns,after_stage,after_armed,after_alpha_pending,after_decrease_pending,after_increase_armed\n",
     );
     for record in records {
-        let config = record.before.config;
-        debug_assert_eq!(config, record.after.config);
+        debug_assert_eq!(record.before.config, record.after.config);
         write!(
             csv,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{}",
             record.key.time_ns,
             record.key.phase,
             record.key.origin_node.0,
@@ -820,40 +820,53 @@ pub fn dcqcn_transitions_csv(
             record.advance.alpha_ticks,
             record.advance.increase_fires,
             record.advance.decrease_cuts,
-            config.initial_rate_bps,
-            config.minimum_rate_bps,
-            config.maximum_rate_bps,
-            config.additive_rate_bps,
-            config.hyper_rate_bps,
-            config.g_q63,
-            config.alpha_interval_ns,
-            config.decrease_interval_ns,
-            config.increase_interval_ns,
-            config.fast_recovery_steps,
-            bit(config.clamp_target_rate),
         )
         .expect("writing to String cannot fail");
-        for state in [record.before, record.after] {
-            write!(
-                csv,
-                ",{},{},{},{},{},{},{},{},{},{},{}",
-                state.alpha_q63,
-                state.current_rate_bps,
-                state.target_rate_bps,
-                state.next_alpha_ns,
-                state.next_decrease_ns,
-                state.next_increase_ns,
-                state.stage,
-                bit(state.armed),
-                bit(state.alpha_pending),
-                bit(state.decrease_pending),
-                bit(state.increase_armed),
-            )
-            .expect("writing to String cannot fail");
-        }
+        write_dcqcn_controller(&mut csv, &record.before);
+        write_dcqcn_state(&mut csv, &record.after);
         csv.push('\n');
     }
     Ok(csv)
+}
+
+pub(crate) fn write_dcqcn_controller(csv: &mut String, state: &DcqcnController) {
+    let config = &state.config;
+    write!(
+        csv,
+        ",{},{},{},{},{},{},{},{},{},{},{}",
+        config.initial_rate_bps,
+        config.minimum_rate_bps,
+        config.maximum_rate_bps,
+        config.additive_rate_bps,
+        config.hyper_rate_bps,
+        config.g_q63,
+        config.alpha_interval_ns,
+        config.decrease_interval_ns,
+        config.increase_interval_ns,
+        config.fast_recovery_steps,
+        bit(config.clamp_target_rate),
+    )
+    .expect("writing to String cannot fail");
+    write_dcqcn_state(csv, state);
+}
+
+fn write_dcqcn_state(csv: &mut String, state: &DcqcnController) {
+    write!(
+        csv,
+        ",{},{},{},{},{},{},{},{},{},{},{}",
+        state.alpha_q63,
+        state.current_rate_bps,
+        state.target_rate_bps,
+        state.next_alpha_ns,
+        state.next_decrease_ns,
+        state.next_increase_ns,
+        state.stage,
+        bit(state.armed),
+        bit(state.alpha_pending),
+        bit(state.decrease_pending),
+        bit(state.increase_armed),
+    )
+    .expect("writing to String cannot fail");
 }
 
 /// The sender transitions of RoCE queue pairs, one row per event in `EventKey` order (pinned
@@ -1020,7 +1033,7 @@ pub fn roce_receiver_transitions_csv(
     Ok(csv)
 }
 
-fn optional_u64(value: Option<u64>) -> String {
+pub(crate) fn optional_u64(value: Option<u64>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
 }
 
@@ -1621,6 +1634,8 @@ pub fn wfq_transitions_csv(
 /// pending at the checkpoint can instead carry its initial event key when its departure predates
 /// the observed run. An unmonitored checkpoint queue also declares each resident packet's
 /// flow-derived priority independently of the zero placeholder used on its timed rows.
+/// On a non-FIFO fabric the same companion instead supplies TailDrop with the selected
+/// payloads and physical delivery witnesses, without asserting FIFO order.
 pub fn fifo_transitions_csv(
     result: &crate::RunResult,
     image: &SimulationImage,
@@ -1733,6 +1748,52 @@ pub fn fifo_transitions_csv(
         }
         for &payload in &queue.queue {
             initial("initial_queued", payload, None)?;
+        }
+    }
+    // The compiler uses one discipline throughout the fabric. Keep the standalone
+    // FIFO projection (including its external boundaries) on mixed image fixtures.
+    let service_only = fifo_links.is_empty();
+    if service_only {
+        for (node, queue_id, queue) in image_switch_queues(image) {
+            let Some(egress) = queue.egress_link else {
+                continue;
+            };
+            let link = links
+                .get(&egress)
+                .ok_or(SchedulerTraceError::InitialState { node, queue_id })?;
+            egress_to_queue.insert(egress, (node, queue_id));
+            writeln!(
+                csv,
+                ",,,,{},{},{queue_id},{},{},,,,,,,{},,,,{},",
+                queue.scheduler.label(),
+                node.0,
+                link.rate_bps,
+                bit(queue.pfc.is_some()),
+                egress.0,
+                link.propagation_ns
+            )
+            .expect("writing to String cannot fail");
+        }
+        for record in &diagnostics.mechanism_transitions {
+            use MechanismTransitionRecord as M;
+            let (node, queue_id, payload) = match record {
+                M::Drr(r) => (r.node, r.queue_id, r.selected_payload),
+                M::Wrr(r) => (r.node, r.queue_id, r.selected_payload),
+                M::Wfq(r) if r.kind == WfqTransitionKind::Select => {
+                    (r.node, r.queue_id, r.packet.payload)
+                }
+                M::Sp(r) if r.kind == SpTransitionKind::Schedule => {
+                    (r.node, r.queue_id, r.packet.payload)
+                }
+                _ => continue,
+            };
+            let key = record.key();
+            writeln!(
+                csv,
+                "{},{},{},{},select,{},{queue_id},,,{},,,,,,,,,,,",
+                key.time_ns, key.phase, key.origin_node.0, key.origin_seq, node.0, payload.0
+            )
+            .expect("writing to String cannot fail");
         }
     }
     // Serialization takes positive time, so a payload's successive physical departures are
@@ -1852,11 +1913,8 @@ pub fn fifo_transitions_csv(
         )
         .expect("writing to String cannot fail");
     }
-    // Also record external departures (hosts or non-FIFO switches) for packets dropped on arrival
-    // at a FIFO switch queue as a distinct `external_drop` boundary row kind, so standalone FIFO
-    // checking still requires every `external_depart` to be enqueued while companion TailDrop
-    // checks bind every dropped arrival to an independent departure witness without changing the
-    // hot simulation path.
+    // Full arrival dispositions cover the drops absent from the scheduler logs and,
+    // on non-FIFO fabrics, the admissions absent from the FIFO projection.
     let mut initial_switch_egress: BTreeMap<PayloadId, LinkId> = BTreeMap::new();
     for (_, _, queue) in image_switch_queues(image) {
         if let Some(egress) = queue.egress_link {
@@ -1879,9 +1937,11 @@ pub fn fifo_transitions_csv(
         let count = arrival_counts.entry(arrival.payload).or_insert(0);
         let arrival_index = *count;
         *count += 1;
-        if arrival.disposition != crate::ArrivalDisposition::Dropped {
-            continue;
-        }
+        let kind = match arrival.disposition {
+            crate::ArrivalDisposition::Dropped => "external_drop",
+            crate::ArrivalDisposition::Admitted if service_only => "external_depart",
+            _ => continue,
+        };
         let payload = arrival.payload;
         let packet = result
             .observed_packets
@@ -1932,7 +1992,7 @@ pub fn fifo_transitions_csv(
             Some(time) => {
                 writeln!(
                     boundary,
-                    "{time},,{},,external_drop,{},{},,,{},{},{},{},,,,,{},,{},",
+                    "{time},,{},,{kind},{},{},,,{},{},{},{},,,,,{},,{},",
                     link.source.0,
                     receiver_node.0,
                     receiver_queue,
@@ -1974,24 +2034,64 @@ pub fn fifo_transitions_csv(
 /// payload. A queue that starts non-empty (a run resumed from a checkpoint) opens with an
 /// `initial_in_service` row for the packet it is transmitting, with the time of its pending
 /// `TxComplete`, and an `initial_queued` row per waiting packet in queue order; their event-key
-/// columns are empty.
+/// columns are empty. On monitored images the last two fields are the physical
+/// PFC class and bit rate. Only effective changes in the pause set affect eligibility.
 pub fn sp_transitions_csv(
     records: &[MechanismTransitionRecord],
     image: &SimulationImage,
 ) -> Result<String, SchedulerTraceError> {
+    let monitored: BTreeMap<_, _> = image_switch_queues(image)
+        .filter(|(_, _, q)| {
+            q.pfc.is_some() && matches!(q.scheduler, SchedulerKind::StaticPriority { .. })
+        })
+        .filter_map(|(node, slot, q)| {
+            let link = image.links.get(q.egress_link?.0 as usize)?;
+            Some(((node, slot), link))
+        })
+        .collect();
     let records = canonical(
         "SP",
         records
             .iter()
-            .filter_map(|record| match record {
-                MechanismTransitionRecord::Sp(record) => Some((record.key, *record)),
+            .filter_map(|r| match r {
+                MechanismTransitionRecord::Sp(_) => Some((r.key(), r)),
+                MechanismTransitionRecord::PfcControl(c)
+                    if monitored.contains_key(&(c.node, c.queue_id))
+                        && c.before_controllers.is_empty() != c.after_controllers.is_empty() =>
+                {
+                    Some((r.key(), r))
+                }
                 _ => None,
             })
             .collect(),
     )?;
     let mut csv = String::from(
-        "time_ns,event_phase,origin_node,origin_seq,kind,scheduler_id,class_count,packet_id,flow_id,class_id,priority,size_bytes,departure_time_ns,node_id,queue_id\n",
+        "time_ns,event_phase,origin_node,origin_seq,kind,scheduler_id,class_count,packet_id,flow_id,class_id,priority,size_bytes,departure_time_ns,node_id,queue_id",
     );
+    if !monitored.is_empty() {
+        csv.push_str(",pfc_priority,rate_bps");
+    }
+    csv.push('\n');
+    let start = |csv: &mut String, key: Option<EventKey>, kind: &str, node: NodeId, slot: u64| {
+        if let Some(k) = key {
+            write!(
+                csv,
+                "{},{},{},{}",
+                k.time_ns, k.phase, k.origin_node.0, k.origin_seq
+            )
+            .expect("writing to String cannot fail");
+        } else {
+            csv.push_str(",,,");
+        }
+        let id = (u128::from(node.0) << 32) + u128::from(slot);
+        write!(csv, ",{kind},{id}").expect("writing to String cannot fail");
+    };
+    let pause = |csv: &mut String, key, kind: &str, node, slot, class| {
+        start(csv, key, kind, node, slot);
+        let rate = monitored[&(node, slot)].rate_bps;
+        writeln!(csv, ",,,,,,,,{},{slot},{class},{rate}", node.0)
+            .expect("writing to String cannot fail");
+    };
     let row = |csv: &mut String,
                key: Option<EventKey>,
                kind: &str,
@@ -2002,19 +2102,10 @@ pub fn sp_transitions_csv(
                class_id: u64,
                priority: u64,
                departure_time_ns: Option<u64>| {
-        let key = key.map_or_else(
-            || ",,,".to_owned(),
-            |key| {
-                format!(
-                    "{},{},{},{}",
-                    key.time_ns, key.phase, key.origin_node.0, key.origin_seq
-                )
-            },
-        );
-        let scheduler_id = (u128::from(node.0) << 32) + u128::from(queue_id);
-        writeln!(
+        start(csv, key, kind, node, queue_id);
+        write!(
             csv,
-            "{key},{kind},{scheduler_id},{priorities},{},{},{class_id},{priority},{},{},{},{queue_id}",
+            ",{priorities},{},{},{class_id},{priority},{},{},{},{queue_id}",
             packet.payload.0,
             packet.flow.0,
             packet.size_bytes,
@@ -2022,11 +2113,29 @@ pub fn sp_transitions_csv(
             node.0,
         )
         .expect("writing to String cannot fail");
+        if let Some(link) = monitored.get(&(node, queue_id)) {
+            // A switch egress belongs to only one direction of this flow's path.
+            let flow = &image.flows[packet.flow.0 as usize];
+            let pfc = if flow.feedback_priority != flow.priority
+                && flow.reverse_route.contains(&link.id)
+            {
+                flow.feedback_priority
+            } else {
+                flow.priority
+            };
+            write!(csv, ",{pfc},{}", link.rate_bps).expect("writing to String cannot fail");
+        } else if !monitored.is_empty() {
+            csv.push_str(",,");
+        }
+        csv.push('\n');
     };
     for (node, queue_id, queue) in image_switch_queues(image) {
         let SchedulerKind::StaticPriority { priorities } = &queue.scheduler else {
             continue;
         };
+        for priority in paused_priorities(queue) {
+            pause(&mut csv, None, "initial_pause", node, queue_id, priority);
+        }
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
         let class_count = u64::try_from(priorities.len()).unwrap_or(u64::MAX);
         let class_of = |packet: &PacketDescriptor| {
@@ -2083,6 +2192,21 @@ pub fn sp_transitions_csv(
         }
     }
     for record in records {
+        let record = match record {
+            MechanismTransitionRecord::Sp(record) => record,
+            MechanismTransitionRecord::PfcControl(c) => {
+                pause(
+                    &mut csv,
+                    Some(c.key),
+                    control(c.action),
+                    c.node,
+                    c.queue_id,
+                    c.priority,
+                );
+                continue;
+            }
+            _ => unreachable!("SP filter is closed"),
+        };
         let kind = match record.kind {
             SpTransitionKind::Enqueue => "enqueue",
             SpTransitionKind::Schedule => "schedule",
@@ -2105,15 +2229,15 @@ pub fn sp_transitions_csv(
 }
 
 /// An exact rational in lowest terms, `numerator/denominator`.
-fn rational(value: &ExactRational) -> String {
+pub(crate) fn rational(value: &ExactRational) -> String {
     format!("{}/{}", value.numer(), value.denom())
 }
 
-fn rationals(values: &[ExactRational]) -> String {
+pub(crate) fn rationals(values: &[ExactRational]) -> String {
     values.iter().map(rational).collect::<Vec<_>>().join(";")
 }
 
-const fn status(status: GeneratorStatus) -> &'static str {
+pub(crate) const fn status(status: GeneratorStatus) -> &'static str {
     match status {
         GeneratorStatus::Scheduled => "scheduled",
         GeneratorStatus::Blocked => "blocked",
@@ -2144,7 +2268,7 @@ fn optional_control(action: Option<PfcControlAction>) -> &'static str {
     action.map_or("", control)
 }
 
-fn naturals(values: &[u64]) -> String {
+pub(crate) fn naturals(values: &[u64]) -> String {
     values
         .iter()
         .map(u64::to_string)

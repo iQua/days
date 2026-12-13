@@ -9,13 +9,13 @@ prints one `RunSummaryV1` JSON document.
 
 ## Build and run
 
-A bare `lake build` builds only the default targets (`DaysExecutor` and `legacy_dcqcn_check`), so name
-the checkers the runner may select:
+A bare `lake build` builds only the default targets (`DaysExecutor` and `legacy_dcqcn_check`), so
+build every checker the runner may select with the script CI uses:
 
 ```bash
-cd lean && lake build legacy_dcqcn_check legacy_pfc_check legacy_cubic_check \
-  legacy_drr_check legacy_wfq_check legacy_aqm_check legacy_aqm_dcqcn_check days_tcp_check && cd ..
+bash lean/scripts/build-all-executables.sh
 cargo build -p days-legacy --features dcqcn,l2_pfc,lean --bin days-legacy
+rm -rf logs/dcqcn_simple
 cargo run --bin leanguard-run -- \
   --config configs/dcqcn_simple.toml \
   --legacy-runner target/debug/days-legacy \
@@ -49,19 +49,74 @@ cargo run --bin leanguard-run -- \
 
 ## Discovery and checker selection
 
-The runner prefers `<log_path>/traces.json`, then scans for nonempty PFC, AQM,
-DCQCN, WFQ, DRR, CUBIC, and TCP event files. It selects `legacy_pfc_check`,
-`legacy_aqm_check`, `legacy_dcqcn_check`, `legacy_wfq_check`, `legacy_drr_check`,
-`legacy_cubic_check`, or `days_tcp_check`. When both AQM and DCQCN exist it also
-runs `legacy_aqm_dcqcn_check`.
+The runner recognizes seven trace files and selects one checker for each: `pfc_events.csv`
+(`legacy_pfc_check`), `aqm_events.csv` (`legacy_aqm_check`), `dcqcn_events.csv`
+(`legacy_dcqcn_check`), `wfq_events.csv` (`legacy_wfq_check`), `drr_events.csv`
+(`legacy_drr_check`), `cubic_events.csv` (`legacy_cubic_check`) and `tcp_events.csv`
+(`days_tcp_check`). When both AQM and DCQCN traces are selected it also runs
+`legacy_aqm_dcqcn_check`.
+
+- If `<log_path>/traces.json` exists, it decides the selection. It must be a valid version 1
+  manifest, and every recognized trace it lists must exist. Traces it does not list are ignored,
+  even if they are present.
+- Only when there is no manifest does the runner scan for the seven names. It skips a missing or
+  zero-byte file, because the legacy engine creates empty files for protocols that did not run.
+- Every selected trace must hold a header and at least one data row. A header-only trace is
+  refused before any checker runs.
+- At least one trace must be selected. A run that selects nothing is refused rather than accepted.
+
+A malformed or unsupported manifest, a missing listed trace, a header-only trace and an empty
+selection all end the run with exit code 2 and a `days_error` message, for example
+`No checkable trace CSVs under <log_path>` or `No data rows in <log_path>/aqm_events.csv`.
+
+## Output directory
+
+Simulate-and-check requires an empty output directory. If `log_path` exists and holds any file,
+the runner refuses the run before the simulator starts, with exit code 2 and `days_error` set to
+`Cannot prepare <log_path>: log_path must be empty for simulate-and-check`. A trace left by an
+earlier run therefore cannot stand in for one this run did not write, and the simulator's own
+outputs (`sources.csv`, `switches.csv`, `sinks.csv`, `pfc.csv` with `l2_pfc`, and
+`tcp_metrics.csv` with `legacy_e5_metrics = true`) cannot overwrite or extend an earlier run's
+files. A `log_path` that does not exist yet, or is an empty directory, is accepted. To simulate the
+same scenario again, remove its log directory first, for example `rm -rf logs/dcqcn_simple`.
+
+Check-only accepts a non-empty `log_path` and reads it as it is, so it can re-check a directory
+that a simulate-and-check run filled. It writes nothing there except, with `--coverage` and no
+`--coverage-dir`, the coverage reports under `<log_path>/coverage`.
+
+The runner holds a lock on `log_path` from before discovery until the last checker exits:
+simulate-and-check takes it exclusively and check-only takes it shared. A run that cannot take
+the lock, because another invocation is writing the same directory, exits with code 2. The lock
+is advisory and binds only `leanguard-run` invocations.
+
+With `--coverage`, each invocation writes its coverage reports to a new `run-<random>` directory
+under the coverage root (`--coverage-dir`, or `<log_path>/coverage`), so a report from another run
+is never read.
 
 ## Output and exit codes
 
 `RunSummaryV1` includes version/mode, config and log paths, determinism status,
 simulator status/error, trace-discovery mode/list, checker results, optional
-coverage, and final `accept`.
+coverage, and final `accept`. With `--coverage`, the runner reads each checker's coverage
+report. A report is either a bare list of coverpoints or an object with `cover` and, optionally,
+`checker`, `accept` and `stats` (the checker's count of the rows it read, `rows`, and replayed,
+`processed_rows`). A checker that exits 0 counts as an error instead of an acceptance if its report is missing or
+unreadable, names another checker, disagrees with the exit status, or has `stats` with
+`processed_rows = 0` or `processed_rows` different from `rows`; such a result carries no
+`coverage` and no `stats`. Only a report that passes these checks has its coverpoints and `stats`
+copied into the checker result. A report without `stats` is accepted without the row
+check, and a checker whose binary is missing (`missing_checker`) has no report.
+
+`accept` is true only when at least one checker ran and every checker accepted.
 
 - `0`: `accept=true`.
-- `1`: the simulation/checking workflow completed but did not accept.
+- `1`: the workflow completed but did not accept: the simulator failed, or a checker rejected
+  or could not run. A rejecting checker's own diagnostic is kept in its result.
 - `2`: input/refusal/discovery failure, such as invalid config, refused
-  multithreading, or no trace in check-only mode.
+  multithreading, a non-empty `log_path` in simulate-and-check, a locked log directory, an
+  invalid manifest, a header-only trace, or no checkable trace.
+
+The runner passes no other options to the checkers. A legacy WFQ or PFC trace from a scenario
+with a nonzero `time_quantum_ns`, or with PFC timing that needs the checker's clock options, must
+be checked by calling the checker directly; see
+[LeanGuard](/docs/verification/leanguard#legacy-certificate-semantics).

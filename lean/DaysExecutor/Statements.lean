@@ -39,9 +39,8 @@ def F1RemoteLowerBound
 
 /--
 Post-exchange boundary reached by zero or more actual safe-horizon rounds from an initial machine.
-This is plan §4.2's execution-boundary scope. The T12 halt countermodel showed that
-`PostExchangeStart` alone also admits arbitrary well-formed but unreachable machines on which
-round serializability is false.
+Unlike `PostExchangeStart`, this predicate supplies an execution prefix. F3 constructs one
+from its initial machine, while F2 only needs the successful round being replayed.
 -/
 def ReachablePostExchangeStart
     (image : SimulationImage State)
@@ -66,20 +65,30 @@ def ReachablePostExchangeStartAfterRound
     SafeHorizonRound image transition bounds cut start drainedEvents finish →
     ReachablePostExchangeStart image transition finish
 
-/--
-General cut-form serializability obligation behind F2: per-LP sequential half-open drains plus one
-complete exchange equal least-key serial execution restricted to the same drained consistent cut,
-mirroring `executor/src/scalar.rs:335-359` against `executor/src/safe_horizon.rs:241-365`.
-Following plan §4.2, its start is a post-exchange boundary of an actual execution rather than an
-arbitrary well-formed state admitted by the T12 halt countermodel.
--/
+/-- The safety conditions used in serialization. A successful round already
+supplies valid bounds, local effects, steps and exchange. Progress on other
+inputs, a particular scheduler and handlers beyond the stop are unnecessary. -/
+def ReplayAssumptions (image : SimulationImage State) (transition : TransitionRelation State) :
+    Prop :=
+  UniqueNodeIds image ∧ DescriptorOracleWellFormed image ∧
+    TransitionDeterministic transition ∧ GeneratedEventsRoleCorrect image transition ∧
+    ChildrenAdvanceParent transition ∧ TransitionDescriptorEffectsCoherent image transition ∧
+    TransitionObservationsUseEventKey transition
+
+theorem AcceptedModel.replayAssumptions
+    {image : SimulationImage State} {transition : TransitionRelation State}
+    (h : AcceptedModel image transition) : ReplayAssumptions image transition := by
+  obtain ⟨⟨hu, _, _, _, _, _, _, _, _, hd, _⟩, _,
+    ⟨hdet, _, hroles, ha, _, _, _, _, _, hc, ho⟩, _⟩ := h
+  exact ⟨hu, hd, hdet, hroles, ha, hc, ho⟩
+
+/-- F2 replays an actual successful drain and exchange at any post-exchange
+start. It makes no progress claim from arbitrary machine states. -/
 def RoundSerializabilityOverCut
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  AcceptedModel image transition →
-    CompleteActualServiceStartDiscipline transition →
+  ReplayAssumptions image transition →
     ∀ bounds cut start drainedEvents finish,
-      ReachablePostExchangeStart image transition start →
       SafeHorizonRound image transition bounds cut start drainedEvents finish →
       ∃ serialOrder serialFinish,
         CanonicalSerialRestricted image transition cut
@@ -88,23 +97,21 @@ def RoundSerializabilityOverCut
         SameMachineResult image serialFinish finish.machine
 
 /--
-F2 constant-instance corollary statement: a drained consistent cut under
-`B_j = (H,0,0,0)` is exactly the reachable global time prefix below `H`, recovering Rust's V1
-statement at `executor/src/safe_horizon.rs:264-271,392-395`.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+Under `B_j = (H,0,0,0)` the cut is the reachable global time prefix below `H`
+excluding the exact events cancelled during the drain (`executor/src/safe_horizon.rs:437–464`).
+The empty cancellation list recovers the ordinary time prefix.
 -/
 def F2GlobalTimePrefixCorollary : Prop :=
-  ∀ emissions startPending drainedEvents bounds horizon cut,
+  ∀ emissions startPending drainedEvents bounds horizon cut cancelled,
     IsConstantBoundFamily bounds horizon →
-    DrainedConsistentCut emissions startPending drainedEvents bounds cut →
+    DrainedConsistentCut emissions startPending drainedEvents bounds cut cancelled →
     ∀ event,
-      cut event ↔ TimePrefix emissions startPending horizon event
+      cut event ↔ TimePrefix emissions startPending horizon event cancelled
 
 /--
-F2 theorem statement from plan §8: round serializability over arbitrary per-LP consistent cuts,
-paired with the global-horizon time-prefix corollary, matching the two executor paths at
-`executor/src/scalar.rs:335-359` and `executor/src/safe_horizon.rs:241-365`.
+F2 pairs round serializability over per-LP consistent cuts with the global-horizon
+time-prefix corollary. The schedules follow `executor/src/scalar.rs:335-359` and
+`executor/src/safe_horizon.rs:241-365`. Both use Scalar's resident-packet projection.
 
 This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
 -/
@@ -115,18 +122,18 @@ def F2RoundSerializability
     F2GlobalTimePrefixCorollary
 
 /--
-F3 theorem statement from plan §8: repeated valid progressive rounds compose to the canonical
-least-key serial run through the image's inclusive stop, preserving every normalized `RunResult`
-field from `executor/src/scalar.rs:64-78,322-360` and
-`executor/src/safe_horizon.rs:231-365`.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+F3 composes successful rounds through the inclusive stop. `SameMachineResult` compares
+each LP's modeled role state, counted descriptor store and the six `RunResultView` fields
+(summary, resident packets, observed packets, departures, arrivals and pending events).
+Both executions use Scalar (the oracle) for resident export. F3 does not establish
+that the Rust CPU or Metal implementation exports the same residents.
+The projection of `executor/src/scalar.rs::RunResult` excludes `DiagnosticPlanes` (Full TCP,
+AQM and mechanism records). It does not specify a byte encoding or checkpoint reconstruction.
 -/
 def F3RunComposition
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  AcceptedModel image transition →
-    CompleteActualServiceStartDiscipline transition →
+  ReplayAssumptions image transition →
     ∀ start bounds finish,
       InitialMachine image start.machine →
       PostExchangeStart image start →
@@ -138,21 +145,24 @@ def F3RunComposition
         SameMachineResult image serialFinish finish.machine
 
 /--
-F4 theorem statement from plan §8: F2/F3 are scoped to state-dependent choices made only at the
-actual `TxReady` service start, whose committed packet has exactly one completion and one arrival
-child and cannot be duplicated, partially erased, or replaced before matching completion. The
-concrete eager-selection, private-payload, erasure, and multiplicity witnesses isolate why each
-clause is required. The Rust decision and completion handlers are
-`executor/src/scalar.rs:863-940,1091-1200`.
-
-The executable witness data is already constructed in T11; its Lean proof is deferred to T12.
+The service contract ties an actual commitment to the unique decision made at `TxReady`
+and its completion and service arrival (executor/src/scalar.rs:2757–2824,5851–5891).
+F2 and F3 compare two schedules of the same transition relation. The eager witness
+distinguishes *different* policies. The remaining witnesses refute incomplete service
+contracts. None establishes that this contract is necessary for serialization.
 -/
 def F4DecisionPointScope
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
-  (CompleteActualServiceStartDiscipline transition →
+  (CompleteActualServiceStartDiscipline image transition →
       F2RoundSerializability image transition ∧
-      F3RunComposition image transition) ∧
+      F3RunComposition image transition ∧
+      ∀ node event state result,
+        transition node event state result →
+        ∀ packet, SelectionIntroduced state result.nextState packet →
+          event.kind = .txReady ∧
+          result.decisions.map ServiceDecision.packet = [packet] ∧
+          ServiceDecisionChildrenMatch image result) ∧
     ReachableEagerSelectionCountermodel ∧
     PrivatePayloadSmugglerCountermodel ∧
     CommittedServiceErasurePreemptorCountermodel ∧
@@ -256,8 +266,8 @@ actual emission trace.
 
 The scope is necessary. Without well-formed co-pendingness, arbitrary machines permit equal-key,
 different-payload arrivals that no concrete executor can contain, and a proposed reversal may put
-a child before the step that creates it. This is the F5 analogue of F2's reachable-start premise:
-the theorem covers executor states and actual emissions rather than malformed countermodels.
+a child before the step that creates it. The theorem covers well-formed states and the actual
+emissions of the steps being swapped.
 -/
 def IndependentStepsCommute
     (image : SimulationImage State)

@@ -169,20 +169,27 @@ fn assemble_observed_metal() {
             "viz_reset(lp_state, node, params, control);",
         ),
         ("kernel void days_round_finalize(", reduce.as_str()),
-        (
-            "// T24: the host omits the sweep only for streams + Summary.",
-            "threadgroup ulong2 partial[32];\n    viz_finalize(lp_state, params, control, scheduler, lane, partial);",
-        ),
     ] {
         let index = unique_site(&source, site);
         source.insert_str(index, &format!("{addition}\n    "));
     }
-    let args = "const device ulong *lp_state [[buffer(18)]],\n    const device ulong *stream_state [[buffer(25)]],\n    uint lane [[thread_index_in_threadgroup]]";
     let start = unique_site(&source, "kernel void days_round_finalize(");
+    let args = "const device ulong *lp_state [[buffer(18)]],\n    const device ulong *stream_state [[buffer(25)]],\n    uint lane [[thread_index_in_threadgroup]]";
     let index = start + unique_site(&source[start..], args);
     source.replace_range(
         index..index + "const ".len(),
         "const device ulong *scheduler [[buffer(27)]],\n    ",
+    );
+    // All lanes participate in `viz_finalize`'s threadgroup reduction before lane zero
+    // clears `C_CONTINUATION`, preserving the P21 race fix without stalling the barrier.
+    let early = "if (fast && lane != 0) {\n        return;\n    }\n    ";
+    let early_index = start + unique_site(&source[start..], early);
+    source.replace_range(early_index..early_index + early.len(), "");
+    let fast_publish = "if (fast) {\n        control[C_CONTINUATION] = 0;\n        control[C_ROUNDS] += 1;\n        return;\n    }";
+    let fast_index = start + unique_site(&source[start..], fast_publish);
+    source.replace_range(
+        fast_index..fast_index + fast_publish.len(),
+        "threadgroup ulong2 partial[32];\n    viz_finalize(lp_state, params, control, scheduler, lane, partial);\n    if (fast) {\n        if (lane == 0) {\n            control[C_CONTINUATION] = 0;\n            control[C_ROUNDS] += 1;\n        }\n        return;\n    }",
     );
     if env::var_os("CARGO_FEATURE_METAL_TEST_HOOKS").is_some() {
         source.insert_str(

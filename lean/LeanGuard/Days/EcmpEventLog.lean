@@ -1,5 +1,5 @@
 import DaysExecutor.Event
-import LeanGuard.Days.MechanismEventLog
+import LeanGuard.Shared.Witness
 import LeanGuard.Days.SplitMix
 
 namespace LeanGuard.Days.MechanismEventLog.EcmpLog
@@ -10,6 +10,7 @@ open LeanGuard.Days
 def u64Bound : Nat := 2 ^ 64
 
 inductive Policy
+  | shortestPath
   | fatTreeEcmp
   | simAiEcmp
   deriving DecidableEq, Repr
@@ -32,6 +33,7 @@ def parseEndpoint (s : String) : Except String Endpoint :=
     throw s!"invalid physical endpoint: '{s}'"
 
 inductive TopologyParams
+  | graph (switches : Nat)
   | fatTree (k : Nat)
   | spectrumX (gpus gpusPerServer nicsPerAsw asws psws : Nat)
   deriving DecidableEq, Repr
@@ -395,12 +397,14 @@ private def parseManifestRow (line : Nat) (idx : Std.HashMap String Nat) (fields
     match ← read "kind" with
     | "config" =>
       let policy : Policy ← match ← read "policy" with
+        | "shortest_path" => pure Policy.shortestPath
         | "fat_tree_ecmp" => pure Policy.fatTreeEcmp
         | "simai_ecmp" => pure Policy.simAiEcmp
         | other => throw s!"invalid ECMP policy: '{other}'"
       let seed ← parseU64 idx fields "seed"
       let topoStr ← read "topology_params"
       let topology : TopologyParams ← match policy with
+        | Policy.shortestPath => pure (.graph (← parseU64Token topoStr))
         | Policy.fatTreeEcmp =>
           let k ← parseU64Token topoStr
           pure (TopologyParams.fatTree k)
@@ -426,7 +430,7 @@ private def parseManifestRow (line : Nat) (idx : Std.HashMap String Nat) (fields
           line })
     | "flow" =>
       let flowId ← parseU64 idx fields "flow_id"
-      let routed ← parseBit (← read "routed")
+      let routed ← Witness.bit (← read "routed")
       let keyKind ← read "flow_key_kind"
       let srcHost ← parseU64 idx fields "flow_src"
       let dstHost ← parseU64 idx fields "flow_dst"
@@ -646,15 +650,24 @@ private def verifyFabric (m : Manifest) : Except String VerifiedFabric := do
   let mut hostAttach : Std.HashMap Nat Nat := {}
   let mut hostLp : Std.HashMap Nat Nat := {}
   let mut lpOwner : Std.HashMap Nat Endpoint := {}
+  let mut expectedEdges : Std.HashSet (Endpoint × Endpoint) := {}
   for h in m.hosts do
     require h.line (!hostAttach.contains h.hostId) s!"duplicate host declaration {h.hostId}"
     require h.line (!lpOwner.contains h.hostLp) s!"duplicate LP id {h.hostLp}"
     hostAttach := hostAttach.insert h.hostId h.switchId
     hostLp := hostLp.insert h.hostId h.hostLp
     lpOwner := lpOwner.insert h.hostLp (.host h.hostId)
+    expectedEdges := expectedEdges.insert (.host h.hostId, .switch h.switchId)
+    expectedEdges := expectedEdges.insert (.switch h.switchId, .host h.hostId)
 
-  let mut expectedEdges : Std.HashSet (Endpoint × Endpoint) := {}
   match m.policy, m.topology with
+  | .shortestPath, .graph count =>
+    for h in m.hosts do
+      require h.line (h.switchId < count) s!"unknown attachment switch {h.switchId}"
+    for l in m.links do
+      if let (.switch u, .switch v) := (l.src, l.dst) then
+        require l.line (u % 2^32 < count && v % 2^32 < count) "switch outside declared graph"
+        expectedEdges := expectedEdges.insert (l.src, l.dst) |>.insert (l.dst, l.src)
   | .fatTreeEcmp, .fatTree k =>
     if k < 2 || k % 2 != 0 then
       throw s!"FatTreeEcmp requires even k >= 2, got {k}"
@@ -664,8 +677,6 @@ private def verifyFabric (m : Manifest) : Except String VerifiedFabric := do
     for h in m.hosts do
       require h.line (h.switchId < numLayer)
         s!"FatTree host {h.hostId} attaches to non-edge switch {h.switchId}"
-      expectedEdges := expectedEdges.insert (.host h.hostId, .switch h.switchId)
-      expectedEdges := expectedEdges.insert (.switch h.switchId, .host h.hostId)
     for e in List.range numLayer do
       let pod := e / halfK
       for g in List.range halfK do
@@ -698,8 +709,6 @@ private def verifyFabric (m : Manifest) : Except String VerifiedFabric := do
       let expAsw := railAswOf gps npa g
       if sw != expAsw then
         throw s!"SpectrumX GPU {g} attached to switch {sw}, expected ASW {expAsw}"
-      expectedEdges := expectedEdges.insert (.host g, .switch expAsw)
-      expectedEdges := expectedEdges.insert (.switch expAsw, .host g)
     for a in List.range asws do
       for p in List.range psws do
         expectedEdges := expectedEdges.insert (.switch a, .switch (asws + p))
@@ -816,11 +825,272 @@ private def pickCandidate (cands : Array Nat) (index : Nat) (label : String) : E
   | some sw => pure sw
   | none => throw s!"candidate index {index} out of bounds for {label} (size {cands.size})"
 
+/-- ShortestPath breaks equal-distance ties by the binary heap's pop order.
+When removing the root, promote the smaller child (right on a tie), stopping
+only at a strictly greater distance. New distances never decrease, so each
+push simply appends. -/
+private def popNearest (heap : Array (Nat × Nat)) : Array (Nat × Nat) := Id.run do
+  let last := heap.back!
+  let mut h := heap.pop
+  if h.isEmpty then return h
+  let mut i := 0
+  for _ in [:h.size] do
+    let l := 2 * i + 1
+    let r := l + 1
+    if l ≥ h.size then break
+    let child := if r < h.size && h[r]!.1 ≤ h[l]!.1 then r else l
+    if last.1 < h[child]!.1 then break
+    h := h.set! i h[child]!
+    i := child
+  return h.set! i last
+
+/-- Uniform link costs make the first discovery shortest. Search the canonical
+switch graph in descending neighbour order. Store reversed paths so children
+share the tail back to their source. Torus duplicates use tagged ports and
+never enter the search from the untagged attachment. -/
+private def shortestPaths (adj : Std.HashMap Nat (List Nat)) (src : Nat) :
+    Std.HashMap Nat (List Nat) := Id.run do
+  let mut paths := (∅ : Std.HashMap Nat (List Nat)).insert src [src]
+  let mut heap := #[(0, src)]
+  for _ in [:adj.size] do
+    if heap.isEmpty then break
+    let (d, u) := heap[0]!
+    heap := popNearest heap
+    let path := paths[u]!
+    for v in adj.getD u [] do
+      if !paths.contains v then
+        paths := paths.insert v (v :: path)
+        heap := heap.push (d + 1, v)
+  return paths
+
+/-- Canonical ordering key mirroring Rust's `TrafficKey::cmp` (`src/scenario/compile.rs:619-625`). -/
+def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
+  let (termTag, termVal) := match t.termination with
+    | .bytes b => (0, b)
+    | .durationNs d => (1, d)
+  let (kindTag, kindWords) := match t.kind with
+    | .constant => (0, [])
+    | .tcpReno => (1, [])
+    | .tcpCubic => (2, [])
+    | .dcqcn d => (3, d.seedWords)
+    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+      (4, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+      (5, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+  [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
+
+def Pairing.ordTag : Pairing → Nat
+  | .random => 0
+  | .switchOffsetHalf => 1
+  | .sameSwitchNext => 2
+
+private def flowSetOrdKey (fc prio : Nat) (t : TrafficInputs) (p : Pairing) : List Nat :=
+  [fc, prio] ++ t.ordKey ++ [p.ordTag]
+
+-- Exact `rand 0.10.2` 64-bit `SmallRng` (`Xoshiro256PlusPlus`), `IncreasingUniform` shuffle,
+-- and Floyd 2-sample mirroring `src/scenario/compile.rs:5843-5867` and `src/topos/build.rs:132-284`.
+private def rotl64 (x r : UInt64) : UInt64 :=
+  (x <<< r) ||| (x >>> (64 - r))
+
+private structure Xoshiro256 where
+  s0 : UInt64
+  s1 : UInt64
+  s2 : UInt64
+  s3 : UInt64
+
+private def Xoshiro256.seedFromU64 (seed : Nat) : Xoshiro256 :=
+  let a1 := SplitMix.wrap (seed + SplitMix.golden)
+  let a2 := SplitMix.wrap (a1 + SplitMix.golden)
+  let a3 := SplitMix.wrap (a2 + SplitMix.golden)
+  let a4 := SplitMix.wrap (a3 + SplitMix.golden)
+  ⟨UInt64.ofNat (SplitMix.finish a1), UInt64.ofNat (SplitMix.finish a2),
+   UInt64.ofNat (SplitMix.finish a3), UInt64.ofNat (SplitMix.finish a4)⟩
+
+private def Xoshiro256.nextU64 (r : Xoshiro256) : UInt64 × Xoshiro256 :=
+  let res := rotl64 (r.s0 + r.s3) 23 + r.s0
+  let t := r.s1 <<< 17
+  let s2 := r.s2 ^^^ r.s0
+  let s3 := r.s3 ^^^ r.s1
+  let s1 := r.s1 ^^^ s2
+  let s0 := r.s0 ^^^ s3
+  let s2 := s2 ^^^ t
+  let s3 := rotl64 s3 45
+  (res, ⟨s0, s1, s2, s3⟩)
+
+private def Xoshiro256.nextU32 (r : Xoshiro256) : Nat × Xoshiro256 :=
+  let (v, r') := r.nextU64
+  ((v >>> 32).toNat, r')
+
+private def randomRangeU32 (r : Xoshiro256) (bound : Nat) : Nat × Xoshiro256 :=
+  let (raw, r) := r.nextU32
+  if bound == 0 || bound == 2 ^ 32 then (raw, r)
+  else
+    let prod := raw * bound
+    let result := prod / 2 ^ 32
+    let lo := prod % 2 ^ 32
+    let negRange := (2 ^ 32 - bound) % 2 ^ 32
+    if lo > negRange then
+      let (raw2, r) := r.nextU32
+      let newHi := (raw2 * bound) / 2 ^ 32
+      (if lo + newHi ≥ 2 ^ 32 then result + 1 else result, r)
+    else
+      (result, r)
+
+private def calcBoundU32 (m : Nat) : Nat × Nat := Id.run do
+  let mut prod := m
+  let mut cur := m + 1
+  for _ in [:16] do
+    if prod * cur < 2 ^ 32 then
+      prod := prod * cur
+      cur := cur + 1
+    else
+      break
+  return (prod, cur - m)
+
+private def sampleCanonicalFlowPairs (hostIds : Array Nat) (distinctSource : Bool)
+    (rng : Xoshiro256) (count : Nat) : Except String (Array (Nat × Nat) × Xoshiro256) := do
+  let len := hostIds.size
+  if len < 2 then throw "flow sets require at least two configured host attachments"
+  if len ≥ 2 ^ 32 then throw "flow-set host count exceeds u32"
+  let mut r := rng
+  if !distinctSource then
+    let mut pairs : Array (Nat × Nat) := #[]
+    for _ in [:count] do
+      let (t0, r1) := randomRangeU32 r (len - 1)
+      let (t1, r2) := randomRangeU32 r1 len
+      r := r2
+      let i0 := if t0 == t1 then len - 1 else t0
+      pairs := pairs.push (hostIds[i0]!, hostIds[t1]!)
+    return (pairs, r)
+  if count > len then
+    throw s!"flow count {count} exceeds the {len} distinct source hosts available"
+  let mut sources := hostIds
+  let mut n : Nat := 0
+  let mut chunk : Nat := 0
+  let mut rem : Nat := 1
+  for i in [:len] do
+    let nextN := n + 1
+    if rem == 0 then
+      let (bound, cnt) := calcBoundU32 nextN
+      let (c, r') := randomRangeU32 r bound
+      r := r'
+      chunk := c
+      rem := cnt - 1
+    else
+      rem := rem - 1
+    let idx := if rem == 0 then chunk else chunk % nextN
+    if rem != 0 then chunk := chunk / nextN
+    n := nextN
+    let tmp := sources[i]!
+    sources := sources.set! i sources[idx]!
+    sources := sources.set! idx tmp
+  let offset := len / 2
+  let mut pairs : Array (Nat × Nat) := #[]
+  for i in [:count] do
+    pairs := pairs.push (sources[i]!, sources[(i + offset) % len]!)
+  return (pairs, r)
+
+#guard (Xoshiro256.seedFromU64 0).nextU64.1 == 5987356902031041503
+#guard match sampleCanonicalFlowPairs (Array.range 16) true (Xoshiro256.seedFromU64 21008) 1 with
+  | .ok (pairs, _) => pairs == #[(7, 3)]
+  | .error _ => false
+
+private def checkFlowSets (m : Manifest) : Except String Unit := do
+  -- Verify canonical flow-key section ordering: Explicit (0) <= SetMember (1) <= Stage (2).
+  let mut sec : Nat := 0
+  let mut setFlows : Array FlowDecl := #[]
+  for f in m.flows do
+    let s := match f.key with
+      | .explicit .. => 0
+      | .setMember .. => 1
+      | .collectiveStage .. | .nonRouted => 2
+    require f.line (s ≥ sec) s!"manifest flow {f.flowId} out of canonical key-kind order"
+    sec := s
+    if s == 1 then setFlows := setFlows.push f
+  if setFlows.isEmpty then return
+  if m.hosts.length < 2 then
+    throw "flow sets require at least two configured host attachments"
+  -- Build sorted host list and attachment grid `[switch rank][rack ordinal]`.
+  let allHosts := (m.hosts.map (·.hostId)).toArray.qsort (· < ·)
+  let mut bySwitch : Std.HashMap Nat (Array Nat) := {}
+  for h in m.hosts do
+    bySwitch := bySwitch.insert h.switchId ((bySwitch.getD h.switchId #[]).push h.hostId)
+  let switchIds := (bySwitch.toList.map (·.1)).toArray.qsort (· < ·)
+  let grid := switchIds.map fun sw => (bySwitch.getD sw #[]).qsort (· < ·)
+  let distinctSource := grid.any (·.size > 1)
+  let mut rng := Xoshiro256.seedFromU64 m.seed
+  let mut prevKey : Option (List Nat) := none
+  let mut prevDup : Nat := 0
+  let mut idx : Nat := 0
+  while idx < setFlows.size do
+    let some f0 := setFlows[idx]? | break
+    let .setMember fc prio pairing dupOrd memOrd := f0.key
+      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
+    require f0.line (fc > 0 && memOrd == 0)
+      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
+    let some t0 := f0.traffic
+      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
+    let key := flowSetOrdKey fc prio t0 pairing
+    if prevKey == some key then
+      require f0.line (dupOrd == prevDup + 1)
+        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
+    else
+      require f0.line (prevKey.all (· < key) && dupOrd == 0)
+        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
+    prevKey := some key
+    prevDup := dupOrd
+    require f0.line (idx + fc ≤ setFlows.size)
+      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
+    let pairs : Array (Nat × Nat) ← match pairing with
+      | .random =>
+        let (ps, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng fc
+        rng := rng'
+        pure ps
+      | .switchOffsetHalf | .sameSwitchNext =>
+        let ordinals := grid[0]!.size
+        unless grid.all (·.size == ordinals) do
+          throw "structural pairing requires the same host count on every attachment switch"
+        let switches := grid.size
+        unless fc ≤ switches * ordinals do
+          throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
+        if pairing == .switchOffsetHalf && switches % 2 != 0 then
+          throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
+        if pairing == .sameSwitchNext && ordinals < 2 then
+          throw "SameSwitchNext requires at least two hosts per attachment switch"
+        let mut pos : Std.HashMap Nat (Nat × Nat) := {}
+        for sw in [:switches] do
+          let rack := grid[sw]!
+          for ord in [:ordinals] do
+            pos := pos.insert rack[ord]! (sw, ord)
+        let mut ps : Array (Nat × Nat) := #[]
+        for mIdx in [:fc] do
+          let src := allHosts[mIdx]!
+          let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
+          let dst := match pairing with
+            | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
+            | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
+            | .random => src
+          ps := ps.push (src, dst)
+        pure ps
+    for mIdx in [:fc] do
+      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
+      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
+        | throw s!"manifest line {fm.line}: expected set_member"
+      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
+        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
+        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
+      let (expSrc, expDst) := pairs[mIdx]!
+      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
+        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
+    idx := idx + fc
+
 private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
     Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat)) := do
+  checkFlowSets m
   let mut routes : Std.HashMap Nat ExpectedFlowRoutes := {}
   let mut distCache : Std.HashMap Endpoint (Std.HashMap Endpoint Nat) := {}
   let mut simaiOrdinals : Std.HashMap (Nat × Nat) Nat := {}
+  let mut bySource : Std.HashMap Nat (List (FlowDecl × Nat)) := ∅
   let mut expectedFlowId : Nat := 0
   for f in m.flows do
     require f.line (f.flowId = expectedFlowId)
@@ -832,6 +1102,9 @@ private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
       | throw s!"manifest line {f.line}: flow {f.flowId} unknown source host {f.srcHost}"
     let some dstSw := fabric.hostAttach.get? f.dstHost
       | throw s!"manifest line {f.line}: flow {f.flowId} unknown destination host {f.dstHost}"
+    if m.policy == .shortestPath then
+      bySource := bySource.insert srcSw ((f, dstSw) :: bySource.getD srcSw [])
+      continue
     let dstTerm : Endpoint := .host f.dstHost
     let fwdDist : Std.HashMap Endpoint Nat ← match distCache.get? dstTerm with
       | some dm => pure dm
@@ -919,7 +1192,104 @@ private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
     let forwardHops ← materializeHops fabric f.srcHost f.dstHost fwdSwitches
     let reverseHops ← materializeHops fabric f.dstHost f.srcHost revSwitches
     routes := routes.insert f.flowId { srcHost := f.srcHost, dstHost := f.dstHost, forwardHops, reverseHops }
+  -- Sort once independent of manifest order. Retain one search tree at a time.
+  let mut adj : Std.HashMap Nat (List Nat) := ∅
+  if !bySource.isEmpty then
+    for (ep, neighbours) in fabric.fwdAdj do
+      if let .switch u := ep then
+        let vs := neighbours.filterMap fun
+          | .host _ => none
+          | .switch v => some v
+        adj := adj.insert u (vs.mergeSort (· ≥ ·))
+  for (src, requests) in bySource do
+    let paths := shortestPaths adj src
+    for (f, dst) in requests do
+      let some rev := paths.get? dst | throw s!"flow {f.flowId} has no path from {src} to {dst}"
+      let forwardHops ← materializeHops fabric f.srcHost f.dstHost rev.reverse
+      let reverseHops ← materializeHops fabric f.dstHost f.srcHost rev
+      routes := routes.insert f.flowId ⟨f.srcHost, f.dstHost, forwardHops, reverseHops⟩
   pure (routes, distCache)
+
+structure RunFlow where
+  source : Nat
+  target : Nat
+  priority : Nat
+  feedback : Nat
+  route : List Nat
+  reverse : List Nat
+
+structure RunLink where
+  source : Nat
+  target : Nat
+  rate : Nat
+  delay : Nat
+
+structure Network where
+  manifest : Manifest
+  owners : Std.HashMap Nat Endpoint
+  flows : Std.HashMap Nat RunFlow
+  links : Std.HashMap Nat RunLink
+
+private def checkPriorities (decl : FlowDecl) (f : RunFlow) : Except String Unit := do
+  -- Collective manifests declare the traffic kind but omit the data class.
+  let priority := match decl.key with
+    | .explicit p _ | .setMember _ p .. => p
+    | _ => f.priority
+  let feedback := match decl.traffic.map (·.kind) with
+    | some (.dcqcn d) | some (.roceDcqcn d ..) => d.cnpPriority
+    | some (.roceLineRate p ..) => p
+    | _ => priority
+  require decl.line (priority < 8 && f.priority == priority && f.feedback == feedback)
+    s!"flow {decl.flowId} priority mismatch"
+
+/-- Join all lowered routes to the input graph before checking any service,
+including flows with no transmissions before the cut. -/
+def checkRoutes (csv rawFlows rawLinks : String) (seed : Nat) : Except String Network := do
+  let manifest ← parseManifestCsv csv
+  unless manifest.seed == seed do throw "routing manifest seed mismatch"
+  let fabric ← verifyFabric manifest
+  let (routes, _) ← computeFlowRoutes manifest fabric
+  let runFlows ← Witness.rows rawFlows
+      "flow_id,source,target,priority,feedback_priority,route,reverse_route" fun _ get => do
+    let n := fun name => do Witness.u64 (← get name)
+    return (← n "flow_id", RunFlow.mk (← n "source") (← n "target") (← n "priority")
+      (← n "feedback_priority") (← Witness.ids (← get "route")) (← Witness.ids (← get "reverse_route")))
+  unless runFlows.length == manifest.flows.length do throw "routing manifest flow count mismatch"
+  let mut flows : Std.HashMap Nat RunFlow := ∅
+  let mut lanes : Std.HashSet (Nat × Nat) := ∅
+  for (id, f) in runFlows, decl in manifest.flows do
+    require decl.line (id == decl.flowId && fabric.hostLp.get? decl.srcHost == some f.source &&
+        fabric.hostLp.get? decl.dstHost == some f.target) s!"flow {id} endpoint mismatch"
+    checkPriorities decl f
+    if let some path := routes.get? id then
+      require decl.line (f.route == path.forwardHops.toList.map (·.linkId) &&
+          f.reverse == path.reverseHops.toList.map (·.linkId)) s!"flow {id} route mismatch"
+    else
+      require decl.line (f.route.isEmpty && f.reverse.isEmpty) s!"unexpected route for flow {id}"
+      if f.source != f.target then lanes := lanes.insert (f.source, f.target)
+    flows := flows.insert id f
+
+  let runLinks ← Witness.rows rawLinks "link_id,source,target,rate_bps,propagation_ns" fun line get => do
+    let n := fun name => do Witness.u64 (← get name)
+    return (line, ← n "link_id", RunLink.mk (← n "source") (← n "target") (← n "rate_bps")
+      (← n "propagation_ns"))
+  let mut links : Std.HashMap Nat RunLink := ∅
+  let expected := manifest.links.length + lanes.size
+  for (line, id, link) in runLinks do
+    require line (id == links.size && link.rate > 0) s!"invalid link {id} or rate"
+    if let some l := fabric.linkById.get? id then
+      -- A physical link terminates at the opposite port. A packet's
+      -- destination LP is instead selected by the *next* hop.
+      let some opposite := fabric.linkByEndpoints.get? (l.dst, l.src)
+        | throw s!"missing opposite port for link {id}"
+      require line (link.source == l.sendingLp && link.target == opposite.sendingLp)
+        s!"link {id} endpoint mismatch"
+    else
+      require line (lanes.contains (link.source, link.target)) s!"unknown virtual lane {id}"
+      lanes := lanes.erase (link.source, link.target)
+    links := links.insert id link
+  unless links.size == expected && lanes.isEmpty do throw "routing manifest link count mismatch"
+  return { manifest, owners := fabric.lpOwner, flows, links }
 
 private structure TxCompleteObligation where
   senderLp : Nat
@@ -1049,8 +1419,9 @@ def checkRows (manifest : Manifest) (records : List EventRecord) : Except String
     payloadMaxHop := payloadMaxHop.insert row.payload hopIdx
     payloadHopStartKey := payloadHopStartKey.insert (row.payload, hopIdx) row.key
 
-    require row.line (row.txCompleteTimeNs ≥ row.key.timeNs && row.remoteArrivalTimeNs ≥ row.txCompleteTimeNs)
-      s!"tx_start child timestamps are non-monotone for payload {row.payload}"
+    require row.line (row.txCompleteTimeNs > row.key.timeNs && row.remoteArrivalTimeNs ≥ row.txCompleteTimeNs)
+      s!"expected positive serialization and nonnegative propagation for payload {row.payload}"
+    require row.line (row.txCompleteSeq > row.key.originSeq) "tx_complete_seq must follow tx_start"
     require row.line (row.remoteArrivalSeq = row.txCompleteSeq + 1)
       s!"tx_start remote_arrival_seq {row.remoteArrivalSeq} != tx_complete_seq + 1 ({row.txCompleteSeq + 1})"
 

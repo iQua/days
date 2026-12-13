@@ -258,7 +258,7 @@ mod pipe {
     use std::process::{Child, Stdio};
     use std::time::Duration;
 
-    // 421 rounds fit in the observer ring and exceed the OS pipe capacity.
+    // 408 rounds (P21 RFC 9438 CUBIC) fit in the observer ring and exceed the OS pipe capacity.
     const ARGS: &[&str] = &[
         "record",
         "--live",
@@ -436,7 +436,7 @@ mod pipe {
                 rest = &mut rest[n..];
                 count += 1;
             }
-            assert_eq!(count, 423);
+            assert_eq!(count, 410);
             bytes
         }
         let child = stalled(Stdio::piped());

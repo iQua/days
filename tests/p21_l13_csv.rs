@@ -3,7 +3,8 @@ use std::fs;
 use std::path::Path;
 
 use assert_cmd::Command;
-use predicates::str::contains;
+use predicates::prelude::PredicateBooleanExt;
+use predicates::str::{contains, starts_with};
 
 const MECHANISMS: &str = "days_mechanisms_check";
 const ROCE: &str = "days_roce_check";
@@ -37,8 +38,8 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
             .map(|line| format!("{line},{}\n", line.split(',').next().unwrap()))
             .collect();
         run(&probe, duplicate)
-            .failure()
-            .stderr(contains("line 1: duplicate column"));
+            .code(2)
+            .stderr(contains("line 1: duplicate column").and(starts_with("REJECT:").not()));
         // Rust decodes quotes and the initial BOM, then trims Unicode whitespace.
         // The invalid first field must never disappear into an ignored extension.
         let first = header.split_once(',').unwrap().0;
@@ -53,28 +54,39 @@ fn check(binary: &str, args: &[&str], empty_allowed: &[&str]) {
             format!("\u{a0}{first}\u{a0}"),
         ] {
             run(&probe, format!("{alias},{header}\n{rows}"))
-                .failure()
-                .stderr(contains("line 1: unsupported CSV header"));
+                .code(2)
+                .stderr(
+                    contains("line 1: unsupported CSV header").and(starts_with("REJECT:").not()),
+                );
         }
         // Even an empty auxiliary must have a complete schema. A bad row must not mask this error.
         let (short, missing) = header.rsplit_once(',').unwrap();
         for data in ["", "not-a-row"] {
             run(&probe, format!("{short}\n{data}"))
-                .failure()
-                .stderr(contains(format!(": {missing}")));
+                .code(2)
+                .stderr(contains(format!(": {missing}")).and(starts_with("REJECT:").not()));
         }
+        // A malformed data row is a parse error (exit 2 without REJECT:).
+        let bad_row = header
+            .split(',')
+            .map(|_| "NOT_A_VALID_FIELD")
+            .collect::<Vec<_>>()
+            .join(",");
+        run(&probe, format!("{header}\n{bad_row}\n"))
+            .code(2)
+            .stderr(starts_with("REJECT:").not());
         let only_header = run(&probe, format!("{header}\r\n  \n"));
         if empty_allowed.contains(path) {
             only_header.success().stdout("ACCEPT\n");
         } else if path.ends_with(".fifo.csv") {
             // The companion can parse, but the TailDrop queues must be accounted for.
             only_header
-                .failure()
+                .code(1)
                 .stderr(contains("missing from required FIFO companion"));
         } else {
-            only_header
-                .failure()
-                .stderr(contains("expected at least one data row"));
+            only_header.code(2).stderr(
+                contains("expected at least one data row").and(starts_with("REJECT:").not()),
+            );
         }
     }
 }
@@ -99,8 +111,8 @@ fn disguised_ecn_column_cannot_hide_an_invalid_mark() {
             .arg("/dev/stdin")
             .write_stdin(format!("{header},ecn_after\n{rows}"))
             .assert()
-            .failure()
-            .stderr(contains("line 1: unsupported CSV header"));
+            .code(2)
+            .stderr(contains("line 1: unsupported CSV header").and(starts_with("REJECT:").not()));
     }
 }
 
@@ -271,6 +283,25 @@ fn cubic_preserves_optional_columns_and_reordering_but_rejects_duplicate_extensi
         .arg("/dev/stdin")
         .write_stdin(reordered.replace("extra,", "extra, extra ,"))
         .assert()
-        .failure()
-        .stderr(contains("duplicate column: extra"));
+        .code(2)
+        .stderr(contains("duplicate column: extra").and(starts_with("REJECT:").not()));
+}
+
+#[test]
+fn witness_schema_and_unknown_mechanism_exit_two_on_parse_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("run.csv"), "bad_header\n").unwrap();
+    fs::write(dir.path().join("events.csv"), "bad_header\n").unwrap();
+    fs::write(dir.path().join("packets.csv"), "bad_header\n").unwrap();
+    checker("days_witness_schema")
+        .arg(dir.path())
+        .assert()
+        .code(2)
+        .stderr(starts_with("REJECT:").not());
+
+    checker(MECHANISMS)
+        .args(["unknown", "lean/fixtures/days/p10c/drr_executor_accept.csv"])
+        .assert()
+        .code(2)
+        .stderr(contains("invalid mechanism: unknown").and(starts_with("REJECT:").not()));
 }

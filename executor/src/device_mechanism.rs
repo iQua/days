@@ -971,10 +971,12 @@ pub(crate) fn roce_transition_bound(
     roce: crate::RoceGenerator,
 ) -> usize {
     let stop = image.stop_time_ns;
-    let pacing = crate::validate::roce_grid_ticks(image, generator, roce);
+    let Ok(pacing) = u64::try_from(crate::validate::roce_grid_ticks(image, generator, roce)) else {
+        return usize::MAX;
+    };
     // P18 window-throttle F2: a window-parked pacer that feedback restarts ticks off the grid.
     let restarts = crate::validate::roce_restart_ticks(roce, pacing);
-    let timeouts = stop.checked_div(roce.rto_ns).map_or(0, |fires| fires + 1);
+    let timeouts = crate::validate::ticks_from(0, stop, roce.rto_ns);
     let hops = image
         .flows
         .get(generator.flow.0 as usize)
@@ -985,10 +987,7 @@ pub(crate) fn roce_transition_bound(
         .saturating_mul(2)
         .saturating_mul(1_u64.saturating_add(hops.saturating_mul(3)));
     usize::try_from(
-        pacing
-            .saturating_add(restarts)
-            .saturating_add(timeouts)
-            .saturating_add(packet_transitions),
+        u128::from(pacing) + u128::from(restarts) + timeouts + u128::from(packet_transitions),
     )
     .unwrap_or(usize::MAX)
 }

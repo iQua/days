@@ -47,7 +47,9 @@ fn observed(
 
 #[test]
 fn whole_round_survives_a_wave_boundary_on_both_exchange_paths() {
-    let image = uneven_multi_lp_backlog_image();
+    let raw = uneven_multi_lp_backlog_image();
+    admission::reject_ready(&raw);
+    let image = admission::after_ready(raw, 1);
     for streams_enabled in [true, false] {
         let config = MetalConfig {
             streams_enabled,
@@ -68,12 +70,12 @@ fn whole_round_survives_a_wave_boundary_on_both_exchange_paths() {
         };
         assert_eq!(
             (r.round, r.f, r.h, r.events, r.messages),
-            (0, 0, 40, 99, 50)
+            (0, 1, 40, 96, 47)
         );
         assert_eq!(
             r.rows,
             [viz::Sample {
-                busy: 40,
+                busy: 39,
                 ..Default::default()
             }]
         );
@@ -129,7 +131,7 @@ fn capacity_retry_restarts_the_prefix_and_confirms_only_the_winner() {
 
 #[test]
 fn a_held_reader_gets_a_terminal_snapshot_and_a_zero_cut_has_no_phantom_rows() {
-    let image = rich_mid_state_image();
+    let image = admission::after_ready(rich_mid_state_image(), 6);
     let all = observed(&image, None, MetalConfig::default(), vec![], 128);
     let slow = observed(&image, None, MetalConfig::default(), vec![], 1);
     let [
@@ -250,7 +252,7 @@ fn admission_respects_the_ordinary_plan_and_the_last_byte() {
 
 #[test]
 fn windows_survive_continuation_retries_held_reader_zero_cut_and_fault() {
-    let image = uneven_multi_lp_backlog_image();
+    let image = admission::after_ready(uneven_multi_lp_backlog_image(), 1);
     let expected = days_executor::run_scalar(&image, None).unwrap();
     for streams_enabled in [true, false] {
         let config = MetalConfig {
@@ -265,8 +267,8 @@ fn windows_survive_continuation_retries_held_reader_zero_cut_and_fault() {
             Record::Window(w),
             Record::End {
                 rounds: 1,
-                events_total: 99,
-                messages_total: 50,
+                events_total: 96,
+                messages_total: 47,
                 digest,
                 ..
             },
@@ -276,7 +278,7 @@ fn windows_survive_continuation_retries_held_reader_zero_cut_and_fault() {
         };
         assert_eq!(
             (w.first, w.next, w.f, w.h, w.events, w.messages),
-            (0, 1, 0, 40, 99, 50)
+            (0, 1, 1, 40, 96, 47)
         );
         assert_eq!(w.rows[0].completed_bytes, expected.summary.departed_bytes);
         assert_eq!(*digest, w.digest);
@@ -322,7 +324,7 @@ fn windows_survive_continuation_retries_held_reader_zero_cut_and_fault() {
 
     // Held reader with 1 slot still delivers reserved Finish and exact bytes;
     // zero cut emits no phantom window.
-    let rich = rich_mid_state_image();
+    let rich = admission::after_ready(rich_mid_state_image(), 6);
     let rich_scalar = days_executor::run_scalar(&rich, None).unwrap();
     let slow = observed_mode(&rich, None, MetalConfig::default(), vec![], 1, true);
     assert_eq!(sum(&slow), rich_scalar.summary.departed_bytes);

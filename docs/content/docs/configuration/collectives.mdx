@@ -80,7 +80,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
 | `flow_count` | The rank count. At least 2 for `RingAllReduce`, exactly 2 for `SendRecv`, at least 1 otherwise. |
 | `sources`, `sinks` | The ranks in order. A ring algorithm takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). `AllToAll` takes `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
-| `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Several channels need `chunk = "UniformFloor"`. |
+| `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Any `channels` list that emits stages, even a single ring, needs `chunk = "UniformFloor"`. |
 | `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). `SendRecv` takes neither. See [Stages and messages](#stages-and-messages). |
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
@@ -89,7 +89,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"` or `"TCPCubic"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). |
 | `traffic.dcqcn`, `traffic.roce` | RoCE only. `traffic.roce` is required; `traffic.dcqcn` is required under its default `congestion_control = "dcqcn"` and refused with `congestion_control = "none"`. The same tables as a RoCE queue-pair [flow](/docs/configuration/flows), with the same defaults and limits. `retransmit_timeout_ns = 0` is accepted; see [RoCE stages](#roce-stages). |
 
-Lowering rejects `first_flow_id`, `graph`, `routing`, and `paths`: flow identity comes from the collective stage key, and routes come from the topology.
+Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
 `[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days AGO table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days AGO accepts without reading are the legacy engine's twelve root keys (listed on [Overview](/docs/configuration/overview#root-keys)). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
@@ -182,7 +182,9 @@ sinks = [1, 2, 3, 0]
 
 ### Endpoints
 
-For a ring algorithm with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct. If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts.
+For a ring algorithm with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out lower to the same image, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
+
+P21 change: earlier releases treated an explicit empty `sources` or `sinks` list as omitted. Omit the key instead.
 
 With `channels`, the collective runs several rings over the same ranks at once, as SimAI's NCCL ring channels do. Each channel is a ring order of all the `sources`, and `sinks` is omitted:
 
@@ -214,7 +216,7 @@ Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`,
 
 The two chunk policies differ in how `S` is divided:
 
-- `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the ring moves exactly `S` bytes per phase.
+- `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the distinct chunks sum to exactly `S`. Each chunk crosses `n - 1` stages in a phase, so the messages of one phase carry `(n - 1) * S` bytes in total, before packet headers, ACKs and retransmissions. The three-rank `chain.toml` above, with `S = 9001`, sends 18,002 message bytes in each of its reduce-scatter and all-gather phases.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
 A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Because a message must carry at least one byte, `S` must be at least `n` except for seeded all-to-all. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. A `UniformFloor` ring needs `floor(floor(S / n) / c) >= 1`; otherwise lowering fails with "AllGather of 7 bytes over 4 ranks and 2 channels sends empty messages; every message must carry a byte".
@@ -312,7 +314,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-`configs/p15/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. Scalar and CPU at 2 workers both end it with `result_bytes=208285 result_fnv1a64=b9462a2b3cbe0b26`.
+`configs/p15/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. Scalar and CPU at 2 workers both end it with `result_bytes=208284 result_fnv1a64=1eb29ae4dadc5fa1`.
 
 `configs/p17/nocc_ring_lossless.toml` runs the same ring without congestion control: `[collective.traffic.roce]` gains `congestion_control = "none"` and the `[collective.traffic.dcqcn]` table is removed, so each stage paces at its 1 Gbps host link, one 1,000-byte packet per 8,000 ns.
 
@@ -323,7 +325,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=191797 result_fnv1a64=cbc00d7c900ec7a9`.
+Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=191797 result_fnv1a64=fa4afba26d904ea6`.
 
 A RoCE stage differs from a TCP stage in four points:
 
@@ -361,6 +363,8 @@ The dependency columns name the stage's predecessors and its progress through th
 - `cause_origin_ns`, `cause_delay_ns`: on a local completion caused by a compute timer, the time the timer was armed and its duration.
 
 Four columns bind each row to the flows it names: `cause_kind` (`tcp`, `roce`, `compute`, or `notify`: what carries the cause), `cause_collective_id` (the collective of a notify cause), and the two delivery hosts `target_node` (the host the row's own stage delivers to; a compute stage's own host) and `cause_target_node` (the host the cause is delivered to). A column that does not apply to a row is 0. The LeanGuard checker `days_collective_check` checks these traces; see [LeanGuard](/docs/verification/leanguard).
+
+`collective_transitions_csv` refuses a run in which a compute stage joins inbound predecessors of two transports (a TCP and a RoCE predecessor) with `CollectiveTraceError::MixedInboundTransports` (`compute stage ... has inbound predecessors of different transports`), because each row has one carrier. Such runs are certified from producer witnesses instead (`days_collective_check witnesses`; see [Replay from producer witnesses](/docs/verification/leanguard#replay-from-producer-witnesses)).
 
 ### Backends
 

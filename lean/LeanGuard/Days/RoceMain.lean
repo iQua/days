@@ -1,3 +1,4 @@
+import LeanGuard.Days.TransportMain
 import LeanGuard.Days.DcqcnEventLog
 import LeanGuard.Days.RoceEventLog
 import LeanGuard.Days.RoceStages
@@ -5,7 +6,8 @@ import LeanGuard.Days.RoceStages
 open LeanGuard.Days.RoceEventLog
 
 def usage : String :=
-  "usage: days_roce_check receiver <roce_receiver.csv>\n" ++
+  "usage: days_roce_check witnesses <directory>\n" ++
+  "       days_roce_check receiver <roce_receiver.csv>\n" ++
   "       days_roce_check sender <roce_sender.csv> <dcqcn.csv> --pfc <pfc.csv> [--horizon-ns <ns>] [<stop_time_ns>]\n" ++
   "       days_roce_check trace <roce_sender.csv> <roce_receiver.csv> <dcqcn.csv> --pfc <pfc.csv> [--horizon-ns <ns>] [--collective <collective.csv>] [<stop_time_ns>]\n" ++
   "  <dcqcn.csv> is the dcqcn_transitions_csv of the same run: each queue pair's controller\n" ++
@@ -65,11 +67,18 @@ def report (result : Except String Unit) : IO UInt32 :=
       IO.eprintln s!"REJECT: {error}"
       pure 1
 
+def parseError (error : String) : IO UInt32 := do
+  IO.eprintln error
+  pure 2
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["witnesses", dir] => LeanGuard.Days.Transport.checkDirectory dir
   | ["receiver", path] =>
       let content ← IO.FS.readFile path
-      report (parseReceiverCsv content >>= checkReceiverRows)
+      match parseReceiverCsv content with
+      | .error error => parseError error
+      | .ok rows => report (checkReceiverRows rows)
   | "sender" :: senderPath :: dcqcnPath :: rest =>
       match parseOptions rest with
       | none =>
@@ -83,11 +92,19 @@ def main (args : List String) : IO UInt32 := do
           let sender ← IO.FS.readFile senderPath
           let dcqcn ← IO.FS.readFile dcqcnPath
           let pfc ← readPfc options.pfc
-          report do
+          let parsed := do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
             let dcqcnRows ← inRole "dcqcn"
               (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
-            checkSenderRows options.stop options.horizon senderRows dcqcnRows (← pfc)
+            let pfcRows ← pfc
+            pure (senderRows, dcqcnRows, pfcRows)
+          match parsed with
+          | .error error => parseError error
+          | .ok (senderRows, dcqcnRows, pfcRows) =>
+              report do
+                unless dcqcnRows.isEmpty do
+                  inRole "dcqcn" (LeanGuard.Days.DcqcnEventLog.checkRows dcqcnRows)
+                checkSenderRows options.stop options.horizon senderRows dcqcnRows pfcRows
   | "trace" :: senderPath :: receiverPath :: dcqcnPath :: rest =>
       match parseOptions rest with
       | none =>
@@ -102,17 +119,25 @@ def main (args : List String) : IO UInt32 := do
             match options.collective with
             | none => pure none
             | some path => some <$> IO.FS.readFile path
-          report do
+          let parsed := do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
             let receiverRows ← inRole "receiver" (parseReceiverCsv receiver)
             let dcqcnRows ← inRole "dcqcn"
               (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
-            checkTrace options.stop options.horizon senderRows receiverRows dcqcnRows (← pfc)
-            if let some content := collective then
-              let collectiveRows ←
-                inRole "collective"
-                  (LeanGuard.Days.CollectiveEventLog.parseCsv content (allowEmpty := true))
-              LeanGuard.Days.RoceStages.checkStages options.horizon collectiveRows senderRows
+            let pfcRows ← pfc
+            let stages ← collective.mapM fun content => inRole "collective"
+              (LeanGuard.Days.CollectiveEventLog.parseCsv content (allowEmpty := true))
+            pure (senderRows, receiverRows, dcqcnRows, pfcRows, stages)
+          match parsed with
+          | .error error => parseError error
+          | .ok (senderRows, receiverRows, dcqcnRows, pfcRows, stages) =>
+              report do
+                unless dcqcnRows.isEmpty do
+                  inRole "dcqcn" (LeanGuard.Days.DcqcnEventLog.checkRows dcqcnRows)
+                let stop := options.stop.orElse (fun _ => stages.bind fun rs => rs.head?.map (·.stopTimeNs))
+                checkTrace stop options.horizon senderRows receiverRows dcqcnRows pfcRows
+                if let some rows := stages then
+                  LeanGuard.Days.RoceStages.checkStages stop options.horizon rows senderRows receiverRows
   | _ =>
       IO.eprintln usage
       pure 2

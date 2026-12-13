@@ -267,16 +267,13 @@ mod tests {
 
     #[test]
     fn mixed_import_retries_at_shutdown_and_before_the_next_round() {
-        let mut image = crate::stage_sizing::tests::local_request_reply_image();
-        let start = u64::MAX - 1_054;
-        image.stop_time_ns = u64::MAX;
-        image.initial_events[0].key.time_ns = start;
-        image.host_states[0].generators[0]
-            .next_emission
-            .departure_time_ns = start;
+        use crate::partition::frame::tests::{REQUEST_REPLY_NS, late_request_reply};
+
+        let image = late_request_reply(crate::Backend::Cuda, REQUEST_REPLY_NS);
+        let start = image.initial_events[0].key.time_ns;
         // The first cut imports the CPU request at shutdown. The other two exercise
-        // ordinary import, then the CUDA reply at MAX, pending and drained respectively.
-        for cut in [Some(start + 1), Some(u64::MAX), None] {
+        // ordinary import, then the CUDA reply at the stop, pending and drained.
+        for cut in [Some(start + 1), Some(image.stop_time_ns), None] {
             let mut config =
                 PartitionedConfig::cpu(2, PartitionPolicy::Lpt, crate::CpuConfig::default());
             config.round_records = true;

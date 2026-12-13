@@ -79,7 +79,7 @@ theorem consecutive_local_steps_key_lt
   rcases hrightMiddle with hchild | hold
   · exact hadvance node left (before.machine.localState node)
       result htransition right (List.mem_filter.mp hchild).1
-  · have hrightBefore := List.mem_of_mem_erase hold
+  · have hrightBefore := mem_of_mem_dispatchResidue hold
     have hle :=
       hleftLeast.2.2 right hrightBefore
         hrightEligible
@@ -88,7 +88,7 @@ theorem consecutive_local_steps_key_lt
     have hbeforePendingNodup :=
       (List.nodup_append.mp huniverse).1
     have hrightNeLeft : right ≠ left :=
-      (hbeforePendingNodup.mem_erase_iff.mp hold).1
+      (hbeforePendingNodup.mem_erase_iff.mp (mem_erase_of_mem_dispatchResidue hold)).1
     apply hrightNeLeft
     apply event_eq_of_canonical_key_eq scalarBefore.pending
       hscalarWellFormed.1

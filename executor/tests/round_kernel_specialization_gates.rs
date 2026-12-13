@@ -34,7 +34,7 @@ fn cuda_source() -> String {
 /// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
 /// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
 /// (the parked bitsets) and P18 f2park (out-of-line CUDA floor-rule helpers) added to the kernels.
-const LANE_B_FUNCTIONS: [&str; 53] = [
+const LANE_B_FUNCTIONS: [&str; 52] = [
     "compute_timer",
     "dcqcn_alpha_through",
     "dcqcn_cnp_arrival",
@@ -88,7 +88,6 @@ const LANE_B_FUNCTIONS: [&str; 53] = [
     "stage_prerequisites",
     "stage_release",
     "stage_unreleased",
-    "wfq_remove_at",
 ];
 
 /// Plane reads that exist only for Lane B: the PFC region offset, the DCQCN receiver marker and the

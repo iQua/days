@@ -248,6 +248,27 @@ fn the_horizon_scan_runs_on_the_whole_grid() {
     }
 }
 
+/// Each round-control block publishes only one error and one unfinished bit
+/// per warp. The second reduction needs exactly one block-wide barrier.
+#[test]
+fn cuda_round_control_reductions_use_one_block_barrier() {
+    assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
+    for name in ["days_round_control_sweep", "days_round_control"] {
+        let body = cuda_kernel(name);
+        assert_eq!(
+            body.matches("__syncthreads()").count(),
+            1,
+            "{name} must synchronize only between warp reductions"
+        );
+        let (publish, combine) = body.split_once("__syncthreads()").unwrap();
+        assert!(publish.contains("__shared__ ulong first_errors[32]"));
+        assert!(publish.contains("__shared__ uint unfinished_lanes[32]"));
+        for stage in [publish, combine] {
+            assert!(stage.contains("reduce_round_control_warp(first_error, unfinished);"));
+        }
+    }
+}
+
 /// `days_round_control`'s two Θ(·) scans — first errored LP, and any unfinished active LP — reduce
 /// under `min` and `OR`, so they are partition-free and split cleanly.
 #[test]
@@ -269,6 +290,34 @@ fn the_round_control_scan_runs_on_the_whole_grid() {
             combine.contains("load_round_partial("),
             "{backend} `days_round_control` reads the partials the sweep published",
         );
+    }
+}
+
+/// The combine reads all 128 rows. A block with no input must overwrite both words
+/// without entering the reduction, including when the previous round had an error.
+#[test]
+fn empty_cuda_control_blocks_publish_identities_before_the_first_barrier() {
+    for (name, count, identity) in [
+        ("days_horizon_sweep", "OWNED_LP_COUNT", "0"),
+        ("days_round_control_sweep", "control[C_ACTIVE]", "NONE"),
+    ] {
+        let (before_barrier, _) = cuda_kernel(name).split_once("__syncthreads()").unwrap();
+        let (guard, empty) = before_barrier
+            .split_once(&format!("if (block_first >= {count}) {{"))
+            .unwrap_or_else(|| panic!("{name} must skip the reduction for empty blocks"));
+        assert!(guard.contains("ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);"));
+        assert!(
+            guard.contains("return;"),
+            "{name} must honor the entry guard first"
+        );
+        let (stores, rest) = empty.split_once("return;").unwrap();
+        assert!(stores.contains("if (lane == 0) {"));
+        for (word, value) in [(0, identity), (1, "0")] {
+            assert!(stores.contains(&format!(
+                "store_round_partial(stream_state, params, blockIdx.x, {word}, {value});"
+            )));
+        }
+        assert!(rest.contains("block_first + ulong(threadIdx.x)"));
     }
 }
 
@@ -551,4 +600,24 @@ fn sweep_partials_and_compaction_counts_are_sized_exactly() {
         METAL_BACKEND.contains("CONTROL_SWEEP_BLOCKS"),
         "the Metal sweep grid is that constant",
     );
+}
+
+/// A fixed horizon block consists of 32 whole warps. The only block-wide
+/// synchronization needed is between publishing and reading their winners.
+#[test]
+fn cuda_horizon_reductions_use_one_block_barrier() {
+    assert!(CUDA_BACKEND.contains("const LANES: usize = 1_024;"));
+    for name in ["days_horizon_sweep", "days_horizon"] {
+        let body = cuda_kernel(name);
+        assert_eq!(
+            body.matches("__syncthreads()").count(),
+            1,
+            "{name} must synchronize only between warp reductions"
+        );
+        let (publish, combine) = body.split_once("__syncthreads()").unwrap();
+        assert!(publish.contains("__shared__ ulong minima[32]"));
+        assert!(publish.contains("__shared__ uint validity[32]"));
+        assert!(publish.contains("reduce_horizon_warp(minimum, valid);"));
+        assert!(combine.contains("reduce_horizon_warp(minimum, valid);"));
+    }
 }

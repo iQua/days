@@ -518,9 +518,6 @@ fn decode_device_error(control: &[u64]) -> CudaError {
             node: identity.map(NodeId).unwrap_or(NodeId(0)),
             capacity,
         },
-        100 => CudaError::WfqArithmeticOverflow {
-            node: identity.map(NodeId).unwrap_or(NodeId(0)),
-        },
         // The channel-order diagnostic shares the channel capacity identity slot, which carries
         // an immutable stream index rather than an LP after targeted retry plumbing.
         ERROR_CHANNEL_ORDER => CudaError::DeviceExecution {
@@ -719,19 +716,22 @@ fn decode_control(words: &[u64]) -> Result<TcpCongestionControl, CudaError> {
             recovery_high_sequence: words[6],
             ca_credit: words[7],
         })),
-        1 => Ok(TcpCongestionControl::Cubic(TcpCubic {
-            mss_bytes: words[1],
-            cwnd_scaled: words[2],
-            ssthresh_scaled: words[3],
-            phase: decode_tcp_phase(words[4])?,
-            duplicate_acks: words[5],
-            recovery_high_sequence: words[6],
-            w_max_scaled: words[7],
-            w_last_max_scaled: words[8],
-            epoch_start_ns: words[9],
-            srtt_ns: words[10],
-            k_ns: words[11],
-        })),
+        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
+            Ok(TcpCongestionControl::Cubic(TcpCubic {
+                mss_bytes: words[1],
+                cwnd_scaled: words[2],
+                ssthresh_scaled: words[3],
+                phase: decode_tcp_phase(words[4])?,
+                duplicate_acks: words[5],
+                recovery_high_sequence: words[6],
+                w_max_scaled: words[7],
+                w_last_max_scaled: words[8],
+                w_est_scaled: tag - 1,
+                epoch_start_ns: words[9],
+                srtt_ns: words[10],
+                k_ns: words[11],
+            }))
+        }
         _ => Err(CudaError::DeviceExecution {
             code: 97,
             node: None,
@@ -817,9 +817,6 @@ pub enum CudaError {
     RoundLimitExceeded {
         capacity: usize,
     },
-    WfqArithmeticOverflow {
-        node: NodeId,
-    },
     /// The host refused to launch the plain round kernel: the plan about to be uploaded holds DCQCN
     /// or PFC state, which the plain kernel compiles out
     /// (`device_mechanism::plain_round_kernel_refusal`). Only a round-kernel selection error (or a
@@ -893,10 +890,6 @@ impl fmt::Display for CudaError {
                 formatter,
                 "CUDA bounded graph waves exhausted their capacity of {capacity} rounds before \
                  termination"
-            ),
-            Self::WfqArithmeticOverflow { node } => write!(
-                formatter,
-                "CUDA WFQ arithmetic at LP {node:?} exceeds the exact 320-bit device limit; use Scalar or Cpu for this image"
             ),
             Self::MechanismsKernelRequired { node } => {
                 write!(
@@ -2545,7 +2538,9 @@ fn encode_control(control: TcpCongestionControl, words: &mut [u64]) {
             words[7] = state.ca_credit;
         }
         TcpCongestionControl::Cubic(state) => {
-            words[0] = 1;
+            // Zero identifies Reno. The bounded CUBIC estimate plus one
+            // retains the 12-word controller and 43-word generator stride.
+            words[0] = state.w_est_scaled + 1;
             words[1] = state.mss_bytes;
             words[2] = state.cwnd_scaled;
             words[3] = state.ssthresh_scaled;
@@ -3333,12 +3328,8 @@ impl CudaPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::planner_capacity::scheduler_words(
-                image,
-                &queue_caps,
-                max_controllers,
-            )
-            .map_err(CudaError::Validation)?,
+            scheduler: crate::planner_capacity::scheduler_words(image, max_controllers)
+                .map_err(CudaError::Validation)?,
         };
         let exchange = partition
             .map(|owner| owner.exchange_layout(image, &streams.state.channel_caps))
@@ -3535,7 +3526,7 @@ impl CudaPlan {
         }
 
         let mut scheduler_state =
-            prepare_device_schedulers(image, &queue_meta).map_err(CudaError::Validation)?;
+            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
         let pfc_offset = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
@@ -6004,14 +5995,8 @@ impl CudaBuffers {
                         switch_queue.queue = queue.iter().map(|packet| packet.id).collect();
                         switch_queue.in_service = service.map(|packet| packet.id);
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
-                        restore_device_scheduler(
-                            lp,
-                            image.seed,
-                            &queue_meta,
-                            &scheduler_state,
-                            switch_queue,
-                        )
-                        .map_err(CudaError::Validation)?;
+                        restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
+                            .map_err(CudaError::Validation)?;
                         if params[PARAM_PFC_OFFSET] != NONE {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,
@@ -7653,20 +7638,20 @@ mod tests {
         assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
 
-        // Single initial event at u64::MAX must still yield Some(u64::MAX), not None (R = 1).
-        let mut max_time = local.clone();
-        max_time.stop_time_ns = u64::MAX;
-        max_time.initial_events[0].key.time_ns = u64::MAX;
-        max_time.host_states[0].generators[0]
-            .next_emission
-            .departure_time_ns = u64::MAX;
-        crate::validate(&max_time, crate::Backend::Cuda).expect("valid u64::MAX event image");
-        let max_time_plan = build(
-            &max_time,
-            super::CudaConfig::default(),
-            crate::ObservationMode::Summary,
-        );
-        assert_eq!(max_time_plan.round_capacity, 3);
+        // One event at the inclusive endpoint still yields three rounds
+        // of capacity, including a terminal reply exactly at MAX.
+        for endpoint in [
+            crate::partition::frame::tests::late_request_reply(crate::Backend::Cuda, 0),
+            crate::partition::frame::tests::terminal_reply_at_max(),
+        ] {
+            crate::validate(&endpoint, crate::Backend::Cuda).unwrap();
+            let plan = build(
+                &endpoint,
+                super::CudaConfig::default(),
+                crate::ObservationMode::Summary,
+            );
+            assert_eq!(plan.round_capacity, 3);
+        }
 
         // Finished TCP sender with an explicit round cap contributes zero TCP allowance.
         let mut finished_tcp = tcp;

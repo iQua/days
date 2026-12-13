@@ -42,7 +42,7 @@ const PLAIN_CELLS: [&str; 6] = [
     "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml",
 ];
 
-const DISCIPLINES: [&str; 5] = ["FIFO", "SP", "WFQ", "DRR", "WRR"];
+const DISCIPLINES: [&str; 4] = ["FIFO", "SP", "DRR", "WRR"];
 
 fn lower(relative: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
@@ -54,7 +54,7 @@ fn fixture(name: &str) -> SimulationImage {
 }
 
 /// A three-source incast under `discipline`, without PFC or DCQCN: every scheduler path whose PFC
-/// branch the plain build compiles out (DRR and WRR class scans, WFQ removal, SP) runs.
+/// branch the plain build compiles out (DRR and WRR class scans, SP) runs.
 fn scheduler_image(discipline: &str) -> SimulationImage {
     let directory = tempfile::TempDir::new().expect("temporary directory");
     let path = directory.path().join("plain_incast.toml");
@@ -229,6 +229,16 @@ fn evaluation_cells_and_plain_scheduler_images_select_the_plain_round_kernel() {
             RoundKernel::for_image(&lower(relative)),
             RoundKernel::Plain,
             "{relative}"
+        );
+    }
+    let wfq = scheduler_image("WFQ");
+    for device in [Backend::Metal, Backend::Cuda] {
+        let error = validate(&wfq, device).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("WFQ requires exact unbounded arithmetic"),
+            "{error}"
         );
     }
     for discipline in DISCIPLINES {

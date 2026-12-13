@@ -1,0 +1,122 @@
+import DaysExecutor.Transition
+
+namespace DaysExecutor
+
+/-- A received copy brings its own bit. A ready token names a wakeup, so it
+does not contribute its payload's CE to the packet the scheduler selects
+(executor/src/scalar.rs:2763–2782,5515–5558). -/
+def incomingMark (event : Event) (before : RoleState State kind) (p : PayloadId) : Bool :=
+  before.marked.contains p || (event.payload == p && event.ecnMarked)
+
+/-- Only a data packet admitted to the receiving switch may acquire CE.
+This constrains the effect of the AQM decision, independently of which
+policy chooses it (executor/src/scalar.rs:3019–3062,3150–3205,6883–6889). -/
+def MarkableAdmission (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (result : TransitionResult State node.kind) (p : PayloadId) : Prop :=
+  node.kind = .switch ∧ event.kind = .remoteArrival ∧ event.payload = p ∧
+    (image.packetIdentity p).kind = .data ∧ p ∈ result.nextState.serviceQueue ∧
+    (∀ record ∈ result.arrivals, record.arrival.disposition = .admitted)
+
+/-- A completion and a service arrival carry the selected packet's snapshot.
+PFC, StageNotify and feedback have no local data mark. A timer never inherits
+one, even when it shares a payload ID with a marked wire attempt
+(executor/src/scalar.rs:2794–2823,5859–5891, cpu.rs:1199–1202,1236–1239). -/
+def emittedMark (before : RoleState State kind) (child : Event) : Bool :=
+  (child.kind == .remoteArrival || child.kind == .txComplete) &&
+    before.marked.contains child.payload
+
+/-- One local contribution to the Full observation map, before the global
+payload-wise OR (executor/src/scalar.rs:7240–7290,7341–7347, cpu.rs:4428–4441).
+A simultaneous upstream completion can still have the pre-hop snapshot. -/
+def observedMark (event : Event) (before after : RoleState State kind)
+    (p : PayloadId) : Bool :=
+  incomingMark event before p || after.marked.contains p
+
+/-- Check the packet path at the point a handler result is applied. A mark
+can be removed from local state only when the wire copy leaves that LP. -/
+def WireEffectsValid (image : SimulationImage State) (node : NodeDescriptor)
+    (event : Event) (before : RoleState State node.kind)
+    (result : TransitionResult State node.kind) : Prop :=
+  EventMarkValid image event ∧
+    (event.kind = .txComplete → event.ecnMarked = before.marked.contains event.payload) ∧
+    LocalMarksValid image before ∧
+    LocalMarksValid image result.nextState ∧
+    (∀ p ∈ result.nextState.wireCopies, incomingMark event before p = true →
+      p ∈ result.nextState.marked) ∧
+    (∀ p ∈ result.nextState.marked, incomingMark event before p = true ∨
+      MarkableAdmission image node event result p) ∧
+    (∀ child ∈ result.children, child.ecnMarked = emittedMark before child) ∧
+    (∀ packet ∈ result.observedPackets,
+      packet.ecnMarked = observedMark event before result.nextState packet.id)
+
+instance (image : SimulationImage State) (node : NodeDescriptor) (event : Event)
+    (before : RoleState State node.kind) (result : TransitionResult State node.kind) :
+    Decidable (WireEffectsValid image node event before result) := by
+  unfold WireEffectsValid EventMarkValid LocalMarksValid MarkableAdmission
+  infer_instance
+
+/-- The default unmarked case used by the existing concrete scheduler instances. -/
+theorem WireEffectsValid.unmarked {image : SimulationImage State} {node : NodeDescriptor}
+    {event : Event} {before : RoleState State node.kind} {result : TransitionResult State node.kind}
+    (he : event.ecnMarked = false) (hb : before.marked = []) (ha : result.nextState.marked = [])
+    (hc : ∀ child ∈ result.children, child.ecnMarked = false)
+    (ho : ∀ packet ∈ result.observedPackets, packet.ecnMarked = false) :
+    WireEffectsValid image node event before result := by
+  simp [WireEffectsValid, EventMarkValid, LocalMarksValid, incomingMark, emittedMark, observedMark,
+    he, hb, ha]
+  exact ⟨hc, ho⟩
+
+namespace WireEffectsValid
+
+variable {image : SimulationImage State} {node : NodeDescriptor} {event : Event}
+    {before : RoleState State node.kind} {result : TransitionResult State node.kind}
+    {p : PayloadId}
+
+/-- Any resident copy retains its bit across a queue mutation or commitment.
+The same holds for a just-received copy that enters the queue. -/
+theorem retained (h : WireEffectsValid image node event before result)
+    (hmem : p ∈ result.nextState.wireCopies)
+    (hce : p ∈ before.marked ∨ event.payload = p ∧ event.ecnMarked = true) :
+    p ∈ result.nextState.marked := by
+  apply h.2.2.2.2.1 p hmem
+  simpa [incomingMark] using hce
+
+theorem new_mark (h : WireEffectsValid image node event before result)
+    (hmem : p ∈ result.nextState.marked) (hf : incomingMark event before p = false) :
+    MarkableAdmission image node event result p :=
+  (h.2.2.2.2.2.1 p hmem).resolve_left (by simp [hf])
+
+/-- A new transmission attempt cannot copy CE from a sender seed. TCP and RoCE
+allocate new IDs even for retransmissions (scalar.rs:4774–4795,4897–4913,7067–7087). -/
+theorem fresh_unmarked (h : WireEffectsValid image node event before result)
+    (hf : p ∉ before.marked) (hne : event.payload ≠ p) :
+    p ∉ result.nextState.marked ∧
+      ∀ packet ∈ result.observedPackets, packet.id = p → packet.ecnMarked = false := by
+  have incoming : incomingMark event before p = false := by simp [incomingMark, hf, hne]
+  have clear : p ∉ result.nextState.marked :=
+    fun hm => hne (h.new_mark hm incoming).2.2.1
+  refine ⟨clear, ?_⟩
+  intro packet hm hp
+  rw [h.2.2.2.2.2.2.2 packet hm, observedMark, hp, incoming]
+  simp [clear]
+
+/-- The selected wire copy, independent of the ready token, controls both outputs. -/
+theorem service_snapshot (h : WireEffectsValid image node event before result)
+    {child : Event} (hc : child ∈ result.children)
+    (hk : child.kind = .txComplete ∨ child.kind = .remoteArrival) :
+    child.ecnMarked = true ↔ child.payload ∈ before.marked := by
+  rw [h.2.2.2.2.2.2.1 child hc]
+  rcases hk with hk | hk <;> simp [emittedMark, hk]
+
+/-- Even after a terminal delivery releases the last owner, a Full observation
+of the received payload must retain the received mark. -/
+theorem delivery_marked (h : WireEffectsValid image node event before result)
+    (he : event.ecnMarked = true) {packet : PacketDescriptor}
+    (hm : packet ∈ result.observedPackets) (hid : packet.id = event.payload) :
+    packet.ecnMarked = true := by
+  rw [h.2.2.2.2.2.2.2 packet hm]
+  simp [observedMark, incomingMark, he, hid]
+
+end WireEffectsValid
+
+end DaysExecutor

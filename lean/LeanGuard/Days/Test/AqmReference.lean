@@ -64,30 +64,28 @@ def decisionReference : Decision := fun row =>
   else
     .enqueue
 
-/-- Groups the rows by payload with a sort (stable by canonical position) and reports, among the
-rows whose kind differs from their payload's first row, the one earliest in canonical order. -/
+/-- Sort by packet and canonical position, then report the earliest bad transition. -/
 def checkPacketKindsReference (rows : List Row) : Except String Unit := do
   let indexed := rows.toArray.mapIdx fun index row => (index, row)
   let sorted := indexed.qsort fun (i, a) (j, b) =>
     a.payloadId < b.payloadId || (a.payloadId = b.payloadId && i < j)
-  let mut violation : Option (Nat × Row × Row) := none
-  let mut groupFirst : Option Row := none
+  let mut violation : Option (Nat × String) := none
+  let mut firstLine := 0
+  let mut previous : Option Row := none
   for (index, row) in sorted do
-    match groupFirst with
-    | some first =>
-        if first.payloadId = row.payloadId then
-          if first.packetKind ≠ row.packetKind then
-            match violation with
-            | some (earliest, _, _) =>
-                if index < earliest then violation := some (index, row, first)
-            | none => violation := some (index, row, first)
-        else
-          groupFirst := some row
-    | none => groupFirst := some row
-  match violation with
-  | none => pure ()
-  | some (_, row, first) =>
-      throw s!"line {row.srcLine}: {kindChangeMessage row first.packetKind first.srcLine}"
+    if let some last := previous.filter (·.payloadId == row.payloadId) then
+      let error :=
+        if row.packetKind != last.packetKind then kindChangeMessage row last.packetKind firstLine
+        else if row.packetSizeBytes != last.packetSizeBytes then "payload size changed between hops"
+        else if last.action == .drop then "forwarded a dropped packet"
+        else if last.ecnAfter && !row.ecnBefore then "lost CE between hops"
+        else ""
+      if !error.isEmpty && violation.all (index < ·.1) then
+        violation := some (index, s!"line {row.srcLine}: {error}")
+    else
+      firstLine := row.srcLine
+    previous := some row
+  if let some (_, msg) := violation then throw msg
 
 def checkRowsReference (rows : List Row) : Except String Unit := do
   let rows ← canonicalize rows

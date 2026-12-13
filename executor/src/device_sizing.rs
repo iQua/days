@@ -475,7 +475,7 @@ pub(crate) fn roce_data_packet_estimate(
     .div_ceil(mtu);
     let resend = (generator.bytes_emitted.saturating_sub(roce.snd_una)).div_ceil(mtu);
     let ticks = crate::validate::roce_grid_ticks(image, generator, roce);
-    usize::try_from(fresh.saturating_add(resend).saturating_add(1).min(ticks)).unwrap_or(usize::MAX)
+    usize::try_from((u128::from(fresh) + u128::from(resend) + 1).min(ticks)).unwrap_or(usize::MAX)
 }
 
 pub(crate) fn rate_device_work(
@@ -491,10 +491,11 @@ pub(crate) fn rate_device_work(
     {
         return Ok(RateDeviceWork::default());
     }
-    let available_ticks = BigUint::from(
-        1 + (image.stop_time_ns - generator.next_emission.departure_time_ns)
-            / rate.pacing_interval_ns,
-    );
+    let available_ticks = BigUint::from(crate::validate::ticks_from(
+        generator.next_emission.departure_time_ns,
+        image.stop_time_ns,
+        rate.pacing_interval_ns,
+    ));
     let credit = BigUint::from(rate.credit_quanta);
     let tick =
         BigUint::from(rate.rate_numerator_bits_per_second) * BigUint::from(rate.pacing_interval_ns);
@@ -850,8 +851,7 @@ pub fn size_default_device_plan(
         inbound: inbound_producer_words,
         stream_state: stream_state_words,
         stream_records: stream_record_words,
-        scheduler: device_scheduler_word_count(image, &queue_capacities)
-            .map_err(DeviceSizingError)?,
+        scheduler: device_scheduler_word_count(image).map_err(DeviceSizingError)?,
     }
     .plane_words(image)?;
     // Both planners allocate `tcp_state` for every image (P16 G2: an image without TCP still
