@@ -32,7 +32,9 @@ fn summary(cmd: &mut assert_cmd::Command, code: i32) -> Value {
 }
 
 const RECORD_CALL: &str = r#"
-    printf '%s %s\n' "${0##*/}" "$*" >> calls
+    printf '%s %s' "${0##*/}" "$#" >> calls
+    for arg in "$@"; do printf ' [%s]' "$arg" >> calls; done
+    printf '\n' >> calls
     echo ACCEPT
 "#;
 
@@ -82,9 +84,9 @@ fn leanguard_run_subprocess_uses_manifest_and_runs_checkers() {
     );
     assert_eq!(
         fs::read_to_string(dir.join("calls")).unwrap(),
-        "legacy_aqm_check logs/aqm_events.csv\n\
-         legacy_dcqcn_check logs/dcqcn_events.csv\n\
-         legacy_aqm_dcqcn_check logs/aqm_events.csv logs/dcqcn_events.csv\n"
+        "legacy_aqm_check 1 [logs/aqm_events.csv]\n\
+         legacy_dcqcn_check 1 [logs/dcqcn_events.csv]\n\
+         legacy_aqm_dcqcn_check 2 [logs/aqm_events.csv] [logs/dcqcn_events.csv]\n"
     );
 }
 
@@ -105,7 +107,7 @@ fn leanguard_run_scan_fallback_discovers_executor_tcp_trace() {
     assert_eq!(checker_names(&run), ["days_tcp_check"]);
     assert_eq!(
         fs::read_to_string(dir.join("calls")).unwrap(),
-        "days_tcp_check logs/tcp_events.csv\n"
+        "days_tcp_check 1 [logs/tcp_events.csv]\n"
     );
 }
 
@@ -121,19 +123,51 @@ fn simulation_cannot_mix_fresh_rows_with_stale_traces_or_manifest() {
     )
     .unwrap();
     fs::write(logs.join("tcp_events.csv"), "kind\nack\n").unwrap();
+    fs::write(logs.join("sources.csv"), "keep-sources").unwrap();
     fs::write(logs.join("other.txt"), "keep").unwrap();
     script(&dir.join("legacy_aqm_check"), "echo ACCEPT");
     script(
         &dir.join("emit"),
-        "printf 'kind\\nenqueue\\n' > logs/aqm_events.csv",
+        "touch ran\nprintf 'overwritten' > logs/sources.csv\nprintf 'kind\\nenqueue\\n' > logs/aqm_events.csv",
     );
+    let refused = summary(runner(dir).args(["--legacy-runner", "./emit"]), 2);
+    assert_eq!(refused["days"], "error");
+    assert_eq!(refused["checker_results"], json!([]));
+    assert!(
+        refused["days_error"]
+            .as_str()
+            .unwrap()
+            .contains("log_path must be empty")
+    );
+    assert!(!dir.join("ran").exists());
+    assert_eq!(
+        fs::read_to_string(logs.join("sources.csv")).unwrap(),
+        "keep-sources"
+    );
+    assert_eq!(fs::read_to_string(logs.join("other.txt")).unwrap(), "keep");
+    assert!(logs.join("traces.json").is_file());
+    assert!(logs.join("tcp_events.csv").is_file());
+
+    // Even a directory containing only simulator summary CSVs (no traces) is refused.
+    fs::remove_file(logs.join("traces.json")).unwrap();
+    fs::remove_file(logs.join("tcp_events.csv")).unwrap();
+    fs::remove_file(logs.join("other.txt")).unwrap();
+    let refused_summary_only = summary(runner(dir).args(["--legacy-runner", "./emit"]), 2);
+    assert_eq!(refused_summary_only["days"], "error");
+    assert!(!dir.join("ran").exists());
+    assert_eq!(
+        fs::read_to_string(logs.join("sources.csv")).unwrap(),
+        "keep-sources"
+    );
+
+    // An empty existing directory succeeds and check-only replays the fresh traces.
+    fs::remove_file(logs.join("sources.csv")).unwrap();
     let run = summary(runner(dir).args(["--legacy-runner", "./emit"]), 0);
     assert_eq!(
         run["trace_discovery"],
         json!({"mode":"scan_fallback","traces":["aqm_events.csv"]})
     );
     assert_eq!(run["checker_results"][0]["checker"], "legacy_aqm_check");
-    assert_eq!(fs::read_to_string(logs.join("other.txt")).unwrap(), "keep");
     let replay = summary(runner(dir).args(["--mode", "check-only"]), 0);
     assert_eq!(replay["trace_discovery"], run["trace_discovery"]);
 }

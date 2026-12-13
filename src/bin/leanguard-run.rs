@@ -362,35 +362,15 @@ fn prepare_outputs(log_path: &Path, mode: Mode) -> io::Result<fs::File> {
     let lock = fs::File::open(log_path)?;
     lock.try_lock()?;
 
-    // log_path can be ".". Only move files this runner might discover.
-    // Preserve old evidence without trusting timestamps or deleting user data.
-    let mut previous = None;
-    for name in TRACES
-        .iter()
-        .map(|&(name, _)| name)
-        .chain([trace_manifest::TRACE_MANIFEST_FILENAME])
-    {
-        let path = log_path.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-            Ok(meta) if meta.is_dir() => {
-                return Err(io::Error::other(format!(
-                    "{} is a directory",
-                    path.display()
-                )));
-            }
-            Ok(_) => {}
-        }
-        if previous.is_none() {
-            let dir = log_path.join(format!(
-                ".leanguard-previous-{:016x}",
-                rand::random::<u64>()
-            ));
-            fs::create_dir(&dir)?;
-            previous = Some(dir);
-        }
-        fs::rename(&path, previous.as_ref().unwrap().join(name))?;
+    // The legacy simulator truncates summary CSVs (sources.csv, switches.csv,
+    // sinks.csv, pfc.csv) and appends to tcp_metrics.csv. Refuse any non-empty
+    // directory so simulate-and-check can neither overwrite existing files nor
+    // mix fresh traces with stale ones.
+    if fs::read_dir(log_path)?.next().transpose()?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "log_path must be empty for simulate-and-check",
+        ));
     }
     Ok(lock)
 }
