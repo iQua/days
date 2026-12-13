@@ -8,7 +8,7 @@ use days_executor::CpuConfig;
 use days_executor::viz::{self, Record as Tap, VizObserver, VizReceiver};
 
 use super::wire::{
-    Body, Dict, Encoder, End, Gap, Header, Invalidate, Record, Round, Sample, Snapshot, State,
+    self, Body, Dict, Encoder, End, Gap, Header, Record, Round, Sample, Snapshot, State,
 };
 use super::{Backend, Source, prepare};
 
@@ -67,9 +67,11 @@ impl Source {
                 tap.confirm(&cpu.result);
             }
             drop(tap);
-            let output = writer.join().map_err(|_| "live writer panicked")?;
+            let output = writer.join();
             result.map_err(|e| e.to_string())?;
             output
+                .map_err(|_| "live writer panicked")?
+                .map_err(|e| e.to_string())
         })
     }
 }
@@ -105,135 +107,205 @@ fn mark(stage: &str, instant: Instant) {
     eprintln!("record=days_viz_timing stage={stage} unix_ns={ns}");
 }
 
+const BATCH_TARGET: usize = 64 << 10;
+
+// Errors stay allocation-free on the writer. Format them after the CPU returns.
+#[derive(Debug, thiserror::Error)]
+enum WriteError {
+    #[error(transparent)]
+    Wire(#[from] wire::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Feed(&'static str),
+}
+
+#[derive(Default)]
+struct Batch {
+    encoder: Encoder,
+    bytes: Vec<u8>,
+    run_id: u64,
+    next: u64,
+    sent: u64,
+}
+
+impl Batch {
+    // The DICT has already been validated and handed off. Keep room for
+    // the record crossing 64 KiB or the largest indivisible GAP + SNAPSHOT.
+    fn reserve(&mut self) -> Result<(Vec<Sample>, Vec<State>), wire::Error> {
+        let n = self.encoder.prefix().rows.len();
+        self.bytes
+            .try_reserve_exact(BATCH_TARGET + 52 + 96 + 80 * n)
+            .map_err(|_| wire::Error::Resource("live batch"))?;
+        Ok((wire::reserved(n)?, wire::reserved(n)?))
+    }
+
+    // Encode immediately, returning ownership of the row scratch to the caller.
+    fn append(&mut self, attempt: u32, body: Body) -> Result<Body, wire::Error> {
+        let header = Header {
+            flags: u8::from(!matches!(body, Body::End(_))),
+            attempt,
+            run_id: self.run_id,
+            seq: self.next,
+        };
+        let record = Record { header, body };
+        self.encoder.append(&record, &mut self.bytes)?;
+        self.next += 1;
+        Ok(record.body)
+    }
+
+    fn invalidate(
+        &mut self,
+        reason: u32,
+        emit: &mut impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), WriteError> {
+        if self.sent != 0 {
+            // The DICT buffer alone is large enough for this terminal control.
+            self.encoder
+                .invalidate(self.sent, reason, &mut self.bytes)?;
+            emit(&self.bytes)?;
+        }
+        Err(WriteError::Feed("CPU attempt invalidated"))
+    }
+
+    fn flush(
+        &mut self,
+        rx: &VizReceiver,
+        emit: &mut impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), WriteError> {
+        // The next transport handoff must see discard even if the FIFO
+        // INVALIDATE is behind pages of already completed rounds.
+        if let Some((_, reason)) = rx.discarded() {
+            return self.invalidate(reason, emit);
+        }
+        if !self.bytes.is_empty() {
+            emit(&self.bytes)?;
+            self.sent = self.next;
+            self.bytes.clear();
+        }
+        Ok(())
+    }
+}
+
 fn drain(
     mut rx: VizReceiver,
     dict: Dict,
     run_id: u64,
     timing: bool,
     mut emit: impl FnMut(&[u8]) -> io::Result<()>,
-) -> Result<(), String> {
-    let mut dict = Some(dict);
-    let mut encoder = Encoder::default();
-    let mut seq = 0;
-    let mut pending = Vec::new();
-    let mut round_bytes = 0;
-    let mut batch = Vec::new();
-    let mut started = Instant::now();
-    // Assign sequence numbers only at handoff. INVALIDATE cancels any
-    // buffered rounds without creating a hole in the transport sequence.
-    let mut flush = |pending: &mut Vec<(u32, Body)>| {
-        if pending.is_empty() {
-            return Ok::<_, String>(());
-        }
-        batch.clear();
-        for (attempt, body) in pending.drain(..) {
-            let flags = u8::from(!matches!(body, Body::End(_)));
-            let header = Header {
-                flags,
-                attempt,
-                run_id,
-                seq,
-            };
-            encoder
-                .append(&Record { header, body }, &mut batch)
-                .map_err(|e| e.to_string())?;
-            seq += 1;
-        }
-        emit(&batch).map_err(|e| e.to_string())
+) -> Result<(), WriteError> {
+    let mut batch = Batch {
+        run_id,
+        ..Default::default()
     };
+    let mut dict = Some(dict);
+    let mut rows = Vec::new();
+    let mut states = Vec::new();
+    let mut started = Instant::now();
     loop {
+        if let Some((_, reason)) = rx.discarded() {
+            return batch.invalidate(reason, &mut emit);
+        }
         let Some(record) = rx.try_recv() else {
-            flush(&mut pending)?;
+            batch.flush(&rx, &mut emit)?;
             if rx.is_closed() {
                 break;
             }
             rx.idle();
             continue;
         };
-        if pending.is_empty() {
+        if batch.bytes.is_empty() {
             started = Instant::now();
-            round_bytes = 0;
         }
         match record {
             Tap::Start { attempt } => {
-                pending.push((
-                    *attempt,
-                    Body::Dict(dict.take().ok_or("duplicate CPU start")?),
-                ));
+                let d = dict.take().ok_or(WriteError::Feed("duplicate CPU start"))?;
+                batch.append(*attempt, Body::Dict(d))?;
+                batch.flush(&rx, &mut emit)?;
+                let Ok(buffers) = batch.reserve() else {
+                    return batch.invalidate(rx.discarded().map_or(3, |(_, r)| r), &mut emit);
+                };
+                (rows, states) = buffers;
+                continue;
             }
             Tap::Round(r) => {
                 if timing && r.round == 0 {
                     mark("first_round", r.completed);
                 }
-                round_bytes += 88 + 32 * r.rows.len();
-                // CPU k=0. The encoder checks the tap's digest and all budgets.
-                let rows = r
-                    .rows
-                    .iter()
-                    .map(|s| Sample {
-                        busy: s.busy,
-                        wait: s.wait,
-                        marks: s.marks,
-                        xoff: s.xoff,
-                        xon: s.xon,
-                        paused: s.paused,
-                    })
-                    .collect();
-                pending.push((
-                    r.attempt,
-                    Body::Round(Round {
-                        round: r.round,
-                        f: r.f,
-                        h: r.h,
-                        events: r.events,
-                        messages: r.messages,
-                        digest: r.digest,
-                        rows,
-                        partitions: Vec::new(),
-                    }),
-                ));
+                rows.clear();
+                if r.rows.len() > rows.capacity() {
+                    return batch.invalidate(3, &mut emit);
+                }
+                rows.extend(r.rows.iter().map(|s| Sample {
+                    busy: s.busy,
+                    wait: s.wait,
+                    marks: s.marks,
+                    xoff: s.xoff,
+                    xon: s.xon,
+                    paused: s.paused,
+                }));
+                let round = Round {
+                    round: r.round,
+                    f: r.f,
+                    h: r.h,
+                    events: r.events,
+                    messages: r.messages,
+                    digest: r.digest,
+                    rows,
+                    partitions: Vec::new(),
+                };
+                let Body::Round(encoded) = batch.append(r.attempt, Body::Round(round))? else {
+                    unreachable!()
+                };
+                rows = encoded.rows;
+                // Do not wait for another round. Flush on the first empty poll.
+                if r.round != 0
+                    && batch.bytes.len() < BATCH_TARGET
+                    && started.elapsed() < Duration::from_millis(2)
+                {
+                    continue;
+                }
             }
             Tap::Gap {
                 attempt,
                 first,
                 snapshot: s,
             } => {
-                pending.push((
+                states.clear();
+                if s.rows.len() > states.capacity() {
+                    return batch.invalidate(3, &mut emit);
+                }
+                states.extend(s.rows.iter().map(|r| State {
+                    busy_total: r.busy_total,
+                    wait: r.wait,
+                    paused: r.paused,
+                    marks_total: r.marks_total,
+                    xoff_total: r.xoff_total,
+                    xon_total: r.xon_total,
+                }));
+                batch.append(
                     *attempt,
                     Body::Gap(Gap {
                         first: *first,
                         next: s.resume,
                         reason: 1,
                     }),
-                ));
-                let rows = s
-                    .rows
-                    .iter()
-                    .map(|r| State {
-                        busy_total: r.busy_total,
-                        wait: r.wait,
-                        paused: r.paused,
-                        marks_total: r.marks_total,
-                        xoff_total: r.xoff_total,
-                        xon_total: r.xon_total,
-                    })
-                    .collect();
-                pending.push((
-                    *attempt,
-                    Body::Snapshot(Snapshot {
-                        resume: s.resume,
-                        prev_h: s.prev_h,
-                        events_total: s.events_total,
-                        messages_total: s.messages_total,
-                        digest: s.digest,
-                        rows,
-                    }),
-                ));
+                )?;
+                let snapshot = Snapshot {
+                    resume: s.resume,
+                    prev_h: s.prev_h,
+                    events_total: s.events_total,
+                    messages_total: s.messages_total,
+                    digest: s.digest,
+                    rows: states,
+                };
+                let Body::Snapshot(encoded) = batch.append(*attempt, Body::Snapshot(snapshot))?
+                else {
+                    unreachable!()
+                };
+                states = encoded.rows;
             }
-            Tap::Invalidate { attempt, reason } => {
-                pending.clear();
-                pending.push((*attempt, Body::Invalidate(Invalidate { reason: *reason })));
-            }
+            Tap::Invalidate { reason, .. } => return batch.invalidate(*reason, &mut emit),
             Tap::End {
                 attempt,
                 rounds,
@@ -243,7 +315,7 @@ fn drain(
                 result_bytes,
                 result_fnv,
             } => {
-                pending.push((
+                batch.append(
                     *attempt,
                     Body::End(End {
                         rounds: *rounds,
@@ -253,22 +325,15 @@ fn drain(
                         result_bytes: *result_bytes,
                         result_fnv: *result_fnv,
                     }),
-                ));
+                )?;
             }
         }
-        // Send controls and the first round immediately. Coalesce only
-        // ready rounds, never wait on the next round to finish a batch.
-        if !matches!(record, Tap::Round(r) if r.round != 0)
-            || round_bytes >= 64 << 10
-            || started.elapsed() >= Duration::from_millis(2)
-        {
-            flush(&mut pending)?;
-        }
+        batch.flush(&rx, &mut emit)?;
     }
     if dict.is_some() {
-        return Err(REFUSED.into());
+        return Err(WriteError::Feed(REFUSED));
     }
-    encoder.finish().map_err(|e| e.to_string())
+    Ok(batch.encoder.finish()?)
 }
 
 #[cfg(test)]
@@ -304,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn discarded_cpu_attempt_sends_invalidate_without_end() {
+    fn discard_before_any_handoff_sends_nothing() {
         let path = Path::new("viz/recorder/pulse.toml");
         let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1)).unwrap();
         let (tap, rx) = VizObserver::channel(vec![], 4);
@@ -328,15 +393,7 @@ mod tests {
             Ok(())
         });
         assert!(status.is_err() && decoder.finish().is_err());
-        assert!(records.iter().all(|r| r.header.flags == 1));
-        assert_eq!(records.len(), 3, "discard all unsent rounds");
-        assert!(matches!(records[0].body, Body::Dict(_)));
-        assert!(matches!(records[1].body, Body::Round(_)));
-        assert!(matches!(
-            records.last().unwrap().body,
-            Body::Invalidate(Invalidate { reason: 2 })
-        ));
-        assert!(!records.iter().any(|r| matches!(r.body, Body::End(_))));
+        assert!(records.is_empty());
     }
 
     #[test]
@@ -376,3 +433,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod review;

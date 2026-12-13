@@ -1,0 +1,79 @@
+# Days replay fixture. Deliberately low ECN and PFC thresholds make short bursts visible.
+seed = 7
+duration = 0.005
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 24
+gpus_per_server = 2
+nics_per_asw = 4
+psws = 4
+gpu_type = "H100"
+nic_rate_bps = 400000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2880000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+ecn_by_rate = [
+    { rate_bps = 400000000000, kmin_bytes = 9_000, kmax_bytes = 18_000, pmax = 1.0 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 27_000, 0, 0, 0, 0], xon = [0, 0, 0, 9_000, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 27_000, 0, 0, 0, 0], xon = [0, 0, 0, 9_000, 0, 0, 0, 0] },
+]
+headroom_by_rate = [
+    { rate_bps = 400000000000, bytes = 75000 },
+]
+
+# One MoE prefill layer. The seeded dispatch matrix is transposed for combine.
+[workload.template]
+kind = "moe_inference"
+batch = 24
+prompt_length = 16
+decode_steps = 0
+hidden = 2304
+experts = 96
+top_k = 8
+activation_bytes = 2
+parallelism = { tp = 1, ep = 24 }
+expert_routing = "imbalanced"
+imbalanced = { seed = 7, zipf = 1 }
+layers = [{ first = 0, count = 1, kind = "moe" }]
+compute_ns.prefill = { dense = 3000, attention_router = 2000, expert = 3000, combine = 100, final = 1000 }
+
+[workload.template.transport]
+flow_type = "RoCE"
+priority = 3
+
+[workload.template.transport.traffic]
+initial_delay = 0.0
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[workload.template.transport.traffic.dcqcn]
+max_rate_gbps = 400.0
+pacing_interval_ns = 180
+
+[workload.template.transport.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 3
+ack_size_bytes = 60
+window_bytes = 236000
+variable_window = true

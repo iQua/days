@@ -1,5 +1,5 @@
 //! Optional DICT suffix. Names and positions are display metadata only.
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use super::{Error, Hardware, Input, Result, check};
 
@@ -100,7 +100,10 @@ impl Placement {
             hardware.len() == self.nodes.len(),
             "placement count mismatch",
         )?;
-        let mut names = BTreeSet::new();
+        let mut names = HashSet::new();
+        names
+            .try_reserve(self.nodes.len())
+            .map_err(|_| Error::Resource("placement names"))?;
         let mut size = 2;
         for (hw, node) in hardware.iter().zip(&self.nodes) {
             let n = node.name.len();

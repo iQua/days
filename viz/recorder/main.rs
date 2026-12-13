@@ -1,5 +1,7 @@
 //! Record committed runs, stream tentative CPU rounds or replay a recording.
 
+#[cfg(unix)]
+mod pipe;
 #[path = "../../src/viz/mod.rs"]
 pub mod viz;
 mod websocket;
@@ -14,6 +16,8 @@ use std::time::{Duration, Instant};
 use clap::{Parser, ValueEnum};
 use viz::wire::{Body, Decoder};
 use viz::{Backend, Source};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Engine {
@@ -34,7 +38,7 @@ struct RunOptions {
     #[arg(long, requires = "live")]
     tap_pages: Option<NonZeroUsize>,
     /// CPU worker count (default 1).
-    #[arg(long)]
+    #[arg(long, value_parser = parse_workers)]
     workers: Option<NonZeroUsize>,
     /// Optional exclusive cut in nanoseconds.
     #[arg(long)]
@@ -42,6 +46,17 @@ struct RunOptions {
     /// Group directions by tier, keeping this flow's paths as singletons.
     #[arg(long)]
     focus_flow: Option<u64>,
+}
+
+fn parse_workers(value: &str) -> std::result::Result<NonZeroUsize, &'static str> {
+    let workers = value
+        .parse::<NonZeroUsize>()
+        .map_err(|_| "expected a positive integer")?;
+    // Static CPU workers each own one outbox vector per owner. Check the
+    // minimum layout before opening a listener, even if the tap is refused.
+    let outboxes = workers.get().saturating_mul(workers.get());
+    std::alloc::Layout::array::<Vec<()>>(outboxes).map_err(|_| "CPU worker layout is too large")?;
+    Ok(workers)
 }
 
 impl RunOptions {
@@ -115,13 +130,16 @@ fn run(cmd: Command) -> Result<()> {
             let source = options.source(backend)?;
             let run_id = rand::random();
             let Some(out) = out else {
+                #[cfg(unix)]
+                let mut stdout = pipe::Stdout::new()?;
+                #[cfg(not(unix))]
                 let mut stdout = io::stdout();
                 source.stream(
                     &config,
                     options.exclusive_horizon_ns,
                     options.focus_flow,
                     run_id,
-                    |frame| {
+                    move |frame| {
                         stdout.write_all(frame)?;
                         stdout.flush()
                     },
@@ -181,7 +199,7 @@ fn run(cmd: Command) -> Result<()> {
             for client in listener.incoming() {
                 let result = (|| -> Result<()> {
                     let mut socket = client?;
-                    let timeout = Some(Duration::from_secs(5));
+                    let timeout = Some(IO_TIMEOUT);
                     socket.set_read_timeout(timeout)?;
                     socket.set_write_timeout(timeout)?;
                     socket.set_nodelay(true)?;

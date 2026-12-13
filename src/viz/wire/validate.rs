@@ -66,7 +66,7 @@ impl Dict {
         )
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<usize> {
         let counts = self.counts();
         if counts.iter().sum::<usize>() > MAX_TABLES {
             return Err(Error::Resource("dictionary tables"));
@@ -93,7 +93,8 @@ impl Dict {
         }
         ordered(&self.lps, |lp| lp.id)?;
         check(self.k as usize <= self.lps.len(), "too many partitions")?;
-        let mut owners = vec![false; self.k as usize];
+        let mut owners = reserved(self.k as usize)?;
+        owners.resize(self.k as usize, false);
         for lp in &self.lps {
             check(
                 (lp.hw as usize) < self.hardware.len() && lp.partition < self.k.max(1),
@@ -121,7 +122,8 @@ impl Dict {
             )?;
         }
         if self.mode == 1 {
-            let mut used = vec![false; self.links.len()];
+            let mut used = reserved(self.links.len())?;
+            used.resize(self.links.len(), false);
             for g in &self.groups {
                 check(!g.is_empty(), "empty group")?;
                 ordered(g, |i| *i)?;
@@ -159,7 +161,8 @@ impl Dict {
             .placement
             .as_ref()
             .map_or(Ok(0), |p| p.checked_size(&self.hardware))?;
-        if 116 + table_bytes(counts, members) + 4 * hops as u64 + suffix > MAX_RECORD as u64 {
+        let bytes = 116 + table_bytes(counts, members) + 4 * hops as u64 + suffix;
+        if bytes > MAX_RECORD as u64 {
             return Err(Error::Resource("16 MiB record"));
         }
         ordered(&self.stages, |s| s.flow)?;
@@ -183,11 +186,11 @@ impl Dict {
                 _ => return Err(Error::Invalid("unknown role")),
             }
         }
-        Ok(())
+        Ok(bytes as usize)
     }
 
     // Compute D0 and row limits together, once per validated dictionary.
-    fn projection(&self) -> (u64, Vec<u64>) {
+    fn projection(&self) -> Result<(u64, Vec<u64>)> {
         let n = if self.mode == 0 {
             self.links.len()
         } else {
@@ -198,7 +201,7 @@ impl Dict {
         hash = feed(hash, &self.end.to_le_bytes());
         hash = feed(hash, &[self.mode]);
         hash = feed(hash, &(n as u32).to_le_bytes());
-        let mut limits = Vec::with_capacity(n);
+        let mut limits = reserved(n)?;
         for i in 0..n {
             let singleton = [i as u32];
             let members = self
@@ -214,7 +217,7 @@ impl Dict {
             }
             limits.push(max);
         }
-        (hash, limits)
+        Ok((hash, limits))
     }
 }
 
@@ -245,7 +248,8 @@ impl Stream {
         check(self.ended, "missing END")
     }
 
-    pub(super) fn accept(&mut self, r: &Record) -> Result<()> {
+    /// Return the validated frame size so an encoder can reserve before writing.
+    pub(super) fn accept(&mut self, r: &Record) -> Result<usize> {
         check(!self.ended, "bytes after END")?;
         let h = r.header;
         let end = matches!(r.body, Body::End(_));
@@ -275,9 +279,9 @@ impl Stream {
         )?;
 
         let p = &self.prefix;
-        match &r.body {
+        let bytes = match &r.body {
             Body::Dict(d) => {
-                d.validate()?;
+                let bytes = d.validate()?;
                 let id = Identity {
                     image_bytes: d.image_bytes,
                     image_fnv: d.image_fnv,
@@ -292,15 +296,21 @@ impl Stream {
                 self.identity = id;
                 self.invalidated = false;
                 self.k = d.k as usize;
-                let (digest, limits) = d.projection();
+                let (digest, limits) = d.projection()?;
+                let mut rows = reserved(limits.len())?;
+                rows.resize(limits.len(), State::default());
                 self.prefix = Snapshot {
                     digest,
-                    rows: vec![State::default(); limits.len()],
+                    rows,
                     ..Default::default()
                 };
                 self.limits = limits;
+                bytes
             }
-            Body::Round(round) => self.round(round)?,
+            Body::Round(round) => {
+                self.round(round)?;
+                88 + 32 * (round.rows.len() + self.k)
+            }
             Body::Gap(g) => {
                 check(g.first == p.resume && g.next > g.first, "invalid gap")?;
                 check(
@@ -308,6 +318,7 @@ impl Stream {
                     "invalid gap reason",
                 )?;
                 self.gap = Some(g.next);
+                52
             }
             Body::Snapshot(s) => {
                 if s.rows.len() > (MAX_RECORD - 96) / 80 {
@@ -320,11 +331,14 @@ impl Stream {
                 if let Some(next) = self.gap {
                     check(s.resume == next, "wrong resume")?;
                     self.anchor(s)?;
-                    self.prefix.clone_from(s);
+                    let mut rows = std::mem::take(&mut self.prefix.rows);
+                    rows.copy_from_slice(&s.rows);
+                    self.prefix = Snapshot { rows, ..*s };
                     self.gap = None;
                 } else {
                     check(s == p, "periodic snapshot mismatch")?;
                 }
+                96 + 80 * s.rows.len()
             }
             Body::Invalidate(i) => {
                 check(
@@ -335,6 +349,7 @@ impl Stream {
                 self.prefix = Snapshot::default();
                 self.limits = Vec::new();
                 self.k = 0;
+                36
             }
             Body::End(e) => {
                 check(
@@ -346,10 +361,20 @@ impl Stream {
                     "inconsistent END",
                 )?;
                 self.ended = true;
+                96
             }
-        }
+        };
         self.header = Some(h);
-        Ok(())
+        Ok(bytes)
+    }
+
+    // Only terminal INVALIDATE can follow a rollback. Its validation is
+    // independent of the prefix and clears the whole attempt.
+    pub(super) fn discard(&mut self, sent: u64) -> Result<Header> {
+        let h = self.header.as_mut().ok_or(Error::Invalid("missing DICT"))?;
+        check(sent > 0 && sent - 1 <= h.seq, "invalid discard sequence")?;
+        h.seq = sent - 1;
+        Ok(Header { seq: sent, ..*h })
     }
 
     fn round(&mut self, r: &Round) -> Result<()> {

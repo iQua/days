@@ -23,6 +23,13 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+pub(super) fn reserved<T>(count: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(count)
+        .map_err(|_| Error::Resource("buffer allocation"))?;
+    Ok(v)
+}
+
 fn check(ok: bool, reason: &'static str) -> Result<()> {
     if ok {
         Ok(())
@@ -505,7 +512,10 @@ impl Encoder {
     }
 
     pub(super) fn append(&mut self, record: &Record, bytes: &mut Vec<u8>) -> Result<()> {
-        self.0.accept(record)?;
+        let len = self.0.accept(record)?;
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::Resource("encoded batch"))?;
         let start = bytes.len();
         bytes.extend_from_slice(b"DVIZ\x01\0\0\0\0\0\0\0");
         let h = record.header;
@@ -514,11 +524,25 @@ impl Encoder {
         bytes.extend(h.run_id.to_le_bytes());
         bytes.extend(h.seq.to_le_bytes());
         let tag = record.body.write(bytes);
-        let len = bytes.len() - start;
+        debug_assert_eq!(bytes.len() - start, len);
         debug_assert!(len <= MAX_RECORD);
         bytes[start + 6] = tag;
         bytes[start + 8..start + 12].copy_from_slice(&(len as u32).to_le_bytes());
         Ok(())
+    }
+
+    /// Throw away the unhanded tail. The caller closes this CPU stream
+    /// immediately after handing off the terminal control.
+    pub(super) fn invalidate(&mut self, sent: u64, reason: u32, bytes: &mut Vec<u8>) -> Result<()> {
+        bytes.clear();
+        let header = self.0.discard(sent)?;
+        self.append(
+            &Record {
+                header,
+                body: Body::Invalidate(Invalidate { reason }),
+            },
+            bytes,
+        )
     }
 
     pub fn prefix(&self) -> &Snapshot {

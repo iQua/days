@@ -185,15 +185,25 @@ impl Source {
             // A CPU run has one attempt. Keep it private until the validated END.
             let mut saved = Vec::new();
             self.stream(path, cut, focus, run_id, |frame| {
+                if frame[6] == 6 {
+                    // Terminal INVALIDATE discards all private staging.
+                    saved = Vec::new();
+                    return Ok(());
+                }
                 if frame.len() > RECORDING_LIMIT - saved.len() {
-                    return Err(std::io::Error::other("live recording exceeds 64 MiB"));
+                    saved = Vec::new();
+                    return Err(std::io::ErrorKind::FileTooLarge.into());
                 }
                 let required = saved.len() + frame.len();
                 if required > saved.capacity() {
                     // The limit is a power of two. Cap growth as well as length.
-                    saved
+                    if saved
                         .try_reserve_exact(required.next_power_of_two() - saved.len())
-                        .map_err(std::io::Error::other)?;
+                        .is_err()
+                    {
+                        saved = Vec::new();
+                        return Err(std::io::ErrorKind::OutOfMemory.into());
+                    }
                 }
                 saved.extend_from_slice(frame);
                 Ok(())
