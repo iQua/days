@@ -12,6 +12,33 @@ pub struct WindowSample {
     pub paused: u8,
 }
 
+impl WindowSample {
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.completed_bytes += other.completed_bytes;
+        self.wait = self.wait.max(other.wait);
+        self.waiting = self.waiting.max(other.waiting);
+        self.in_service |= other.in_service;
+        self.paused |= other.paused;
+    }
+}
+
+pub(crate) fn window_due(last: &mut Option<Instant>, now: Instant) -> bool {
+    let due = last.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(33));
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
+pub(crate) fn window_deltas(rows: &mut [WindowSample], previous: &mut [u128]) -> Option<()> {
+    for (row, prev) in rows.iter_mut().zip(previous) {
+        let total = row.completed_bytes;
+        row.completed_bytes = total.checked_sub(*prev)?;
+        *prev = total;
+    }
+    Some(())
+}
+
 #[derive(Clone, Debug)]
 pub struct WindowRecord {
     pub attempt: u32,
@@ -41,11 +68,7 @@ pub fn window_digest(
     skipped: u64,
     rows: &[WindowSample],
 ) -> u64 {
-    let mut add = |bytes: &[u8]| {
-        for &b in bytes {
-            seed = (seed ^ u64::from(b)).wrapping_mul(0x100000001b3);
-        }
-    };
+    let mut add = |bytes: &[u8]| seed = super::feed::feed(seed, bytes);
     add(&first.to_le_bytes());
     add(&next.to_le_bytes());
     add(&f.to_le_bytes());
@@ -162,14 +185,8 @@ impl Windows<'_> {
         workers: usize,
         observer: &'a mut VizObserver,
     ) -> Option<Windows<'a>> {
-        let n = image.host_states.len().checked_add(
-            image
-                .switch_states
-                .iter()
-                .filter(|s| s.queues.first().is_some_and(|q| q.egress_link.is_some()))
-                .count(),
-        )?;
-        let mut bytes = Storage(observer.storage(n, 0)?);
+        let n = super::egress_links(image).count();
+        let mut bytes = Storage(observer.storage_for(n, 0, 0)?.1);
         bytes.add::<LinkId>(n)?;
         bytes.add::<u128>(n)?;
         bytes.add::<(Vec<Reply<Samples>>, usize, usize)>(1)?;
@@ -180,13 +197,7 @@ impl Windows<'_> {
         }
         let mut links = Vec::new();
         links.try_reserve_exact(n).ok()?;
-        links.extend(image.host_states.iter().map(|h| h.egress_link));
-        links.extend(
-            image
-                .switch_states
-                .iter()
-                .filter_map(|s| s.queues.first()?.egress_link),
-        );
+        links.extend(super::egress_links(image));
         links.sort_unstable();
         let previous = filled(n, 0)?;
         let mut owners = Vec::new();
@@ -243,24 +254,14 @@ impl Windows<'_> {
                     let Ok(i) = self.links.binary_search(&link) else {
                         continue;
                     };
-                    let row = &mut rows[self.observer.group(i)];
-                    row.completed_bytes += s.completed_bytes;
-                    row.wait = row.wait.max(s.wait);
-                    row.waiting = row.waiting.max(s.waiting);
-                    row.paused |= s.paused;
-                    row.in_service |= s.in_service;
+                    rows[self.observer.group(i)].merge(s);
                     count += 1;
                 }
             });
         }
-        if count != self.links.len() {
+        if count != self.links.len() || window_deltas(&mut rows, &mut self.previous).is_none() {
             self.observer.invalidate(3);
             return;
-        }
-        for (row, previous) in rows.iter_mut().zip(&mut self.previous) {
-            let total = row.completed_bytes;
-            row.completed_bytes -= *previous;
-            *previous = total;
         }
         let w = &mut self.pending;
         self.observer.publish_window(WindowRecord {
@@ -281,12 +282,7 @@ impl Collect for &mut Windows<'_> {
         Owner(self.owners.clone(), worker)
     }
     fn request(&mut self, now: Instant) -> bool {
-        self.requested = self
-            .last
-            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(33));
-        if self.requested {
-            self.last = Some(now);
-        }
+        self.requested = window_due(&mut self.last, now);
         self.requested
     }
     fn merged(&mut self, round: u64, f: u64, h: u128, events: u64, messages: u64) {

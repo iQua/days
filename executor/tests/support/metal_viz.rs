@@ -1,16 +1,20 @@
 use super::*;
 use days_executor::viz::{self, Record, VizObserver};
 
-fn observed(
+fn observed_mode(
     image: &SimulationImage,
     cut: Option<u64>,
     config: MetalConfig,
     groups: Vec<Vec<u32>>,
     slots: usize,
+    windows: bool,
 ) -> Vec<Record> {
     let off = run_metal(image, cut, config).unwrap();
     let (tap, mut rx) = VizObserver::with_slots(groups, slots);
     let mut tap = tap.with_host_headroom(1 << 20);
+    if windows {
+        tap = tap.with_windows();
+    }
     let on = viz::run_metal(image, cut, config, Some(&mut tap)).unwrap();
     assert_eq!(on.result, days_executor::run_scalar(image, cut).unwrap());
     assert_eq!(off.result, on.result);
@@ -29,6 +33,16 @@ fn observed(
     let records = std::iter::from_fn(|| rx.try_recv().cloned()).collect();
     assert!(rx.is_closed());
     records
+}
+
+fn observed(
+    image: &SimulationImage,
+    cut: Option<u64>,
+    config: MetalConfig,
+    groups: Vec<Vec<u32>>,
+    slots: usize,
+) -> Vec<Record> {
+    observed_mode(image, cut, config, groups, slots, false)
 }
 
 #[test]
@@ -232,4 +246,115 @@ fn admission_respects_the_ordinary_plan_and_the_last_byte() {
         ),
         "{records:?}"
     );
+}
+
+#[test]
+fn windows_survive_continuation_retries_held_reader_zero_cut_and_fault() {
+    let image = uneven_multi_lp_backlog_image();
+    let expected = days_executor::run_scalar(&image, None).unwrap();
+    for streams_enabled in [true, false] {
+        let config = MetalConfig {
+            streams_enabled,
+            max_transitions_per_lp_per_round: 1,
+            rounds_per_command_buffer: 1,
+            ..Default::default()
+        };
+        let records = observed_mode(&image, None, config, vec![vec![0, 1, 2, 3, 4, 5]], 1, true);
+        let [
+            Record::Start { attempt: 0 },
+            Record::Window(w),
+            Record::End {
+                rounds: 1,
+                events_total: 99,
+                messages_total: 50,
+                digest,
+                ..
+            },
+        ] = records.as_slice()
+        else {
+            panic!("{records:?}")
+        };
+        assert_eq!(
+            (w.first, w.next, w.f, w.h, w.events, w.messages),
+            (0, 1, 0, 40, 99, 50)
+        );
+        assert_eq!(w.rows[0].completed_bytes, expected.summary.departed_bytes);
+        assert_eq!(*digest, w.digest);
+    }
+
+    // Capacity retry restarts attempt 1 cleanly and confirms only the winner.
+    let gen = generator_image(GeneratorTermination::Bytes(4));
+    let plain = observed_mode(&gen, None, MetalConfig::default(), vec![], 64, true);
+    let retry = observed_mode(
+        &gen,
+        None,
+        MetalConfig {
+            max_channel_events_per_stream: Some(0),
+            ..Default::default()
+        },
+        vec![],
+        64,
+        true,
+    );
+    let [
+        Record::Start { attempt: 0 },
+        Record::Invalidate {
+            attempt: 0,
+            reason: 1,
+        },
+        Record::Start { attempt: 1 },
+        rest @ ..,
+    ] = retry.as_slice()
+    else {
+        panic!("{retry:?}")
+    };
+    let sum = |slice: &[Record]| -> u128 {
+        slice
+            .iter()
+            .filter_map(|r| match r {
+                Record::Window(w) => Some(w.rows.iter().map(|s| s.completed_bytes).sum::<u128>()),
+                _ => None,
+            })
+            .sum()
+    };
+    assert_eq!(sum(rest), sum(&plain));
+    assert!(matches!(rest.last(), Some(Record::End { attempt: 1, .. })));
+
+    // Held reader with 1 slot still delivers reserved Finish and exact bytes;
+    // zero cut emits no phantom window.
+    let rich = rich_mid_state_image();
+    let rich_scalar = days_executor::run_scalar(&rich, None).unwrap();
+    let slow = observed_mode(&rich, None, MetalConfig::default(), vec![], 1, true);
+    assert_eq!(sum(&slow), rich_scalar.summary.departed_bytes);
+    assert!(matches!(slow.last(), Some(Record::End { .. })));
+    let empty = observed_mode(&rich, Some(0), MetalConfig::default(), vec![], 1, true);
+    assert!(matches!(
+        empty.as_slice(),
+        [Record::Start { .. }, Record::End { rounds: 0, .. }]
+    ));
+
+    // Zero grant refuses cleanly; max_rounds fault invalidates with reason 2 without END.
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_windows();
+    let res = viz::run_metal(&gen, None, MetalConfig::default(), Some(&mut tap)).unwrap();
+    tap.confirm(&res.result);
+    assert!(rx.try_recv().is_none() && rx.is_closed());
+
+    let fault_cfg = MetalConfig {
+        max_rounds: Some(1),
+        ..Default::default()
+    };
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+    assert!(viz::run_metal(&gen, None, fault_cfg, Some(&mut tap)).is_err());
+    assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
+    assert!(matches!(rx.try_recv(), Some(Record::Window(_))));
+    assert!(matches!(
+        rx.try_recv(),
+        Some(Record::Invalidate {
+            attempt: 0,
+            reason: 2
+        })
+    ));
+    assert!(rx.try_recv().is_none() && rx.is_closed());
 }

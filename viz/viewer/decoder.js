@@ -24,7 +24,7 @@ function ordered(rows, key) {
 function dictionary(d) {
   check(d.image_bytes > 0n && d.end <= d.stop + 1n, 'BadImage')
   check(d.time_unit === 1 && d.size_unit === 1 && d.rate_unit === 1, 'BadUnits')
-  check(d.version === 2 ? d.backend === 2 && d.k === 0 : d.backend <= 5, 'BadBackend')
+  check(d.version === 2 ? (d.backend === 2 || d.backend === 3) && d.k === 0 : d.backend <= 5, 'BadBackend')
   check(d.mode === Number(d.n_groups > 0), 'BadMode')
   let previous
   for (const hw of d.hardware) {
@@ -207,8 +207,8 @@ export class Decoder {
         value: feed(0xcbf29ce484222325n, this.buffer, headerSize, r.length - headerSize),
       })
       // Retain only scalar identity and clock fields across an invalidation.
-      const { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead } = r
-      this.identity = { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead }
+      const { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead, backend } = r
+      this.identity = { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead, backend }
       this.prefix = initial(r)
       this.rows = this.prefix.rows.length
       this.k = r.k

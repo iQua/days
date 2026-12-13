@@ -116,12 +116,6 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "Preserve the original Metal driver and library when compiled out",
     },
     AllowedFeatureGate {
-        path: "metal/viz.rs",
-        predicate: r#"feature = "metal-test-hooks""#,
-        count: 1,
-        purpose: "Keep the observed shader's test instrumentation in sync with the ordinary library",
-    },
-    AllowedFeatureGate {
         path: "viz.rs",
         predicate: r#"all(feature = "metal", target_vendor = "apple")"#,
         count: 2,

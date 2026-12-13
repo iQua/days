@@ -9,6 +9,8 @@
 mod feed;
 mod window;
 pub use window::{WindowRecord, WindowSample, window_digest};
+#[allow(unused_imports)]
+pub(crate) use window::{window_deltas, window_due};
 mod storage;
 pub use feed::*;
 use storage::{Storage, boxed};
@@ -470,6 +472,28 @@ pub(crate) struct Rank<'a, 'b> {
     fold: Option<&'a mut Fold<'b>>,
 }
 
+pub(crate) fn egress_links(image: &SimulationImage) -> impl Iterator<Item = LinkId> + '_ {
+    image.host_states.iter().map(|h| h.egress_link).chain(
+        image
+            .switch_states
+            .iter()
+            .filter_map(|s| s.queues.first()?.egress_link),
+    )
+}
+
+pub(crate) fn queued_bytes(
+    image: &SimulationImage,
+    queue: &std::collections::VecDeque<crate::PayloadId>,
+) -> Option<u64> {
+    queue.iter().try_fold(0u64, |sum, id| {
+        let pos = image
+            .initial_packets
+            .binary_search_by_key(id, |p| p.id)
+            .ok()?;
+        sum.checked_add(image.initial_packets[pos].size_bytes)
+    })
+}
+
 fn filled<T: Clone>(n: usize, value: T) -> Option<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).ok()?;
@@ -528,13 +552,7 @@ impl<'a> Session<'a> {
                     )
                 }
             };
-            let wait = queue.iter().try_fold(0u64, |sum, id| {
-                let pos = image
-                    .initial_packets
-                    .binary_search_by_key(id, |p| p.id)
-                    .ok()?;
-                sum.checked_add(image.initial_packets[pos].size_bytes)
-            })?;
+            let wait = queued_bytes(image, queue)?;
             senders.push((
                 link,
                 node.id,

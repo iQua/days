@@ -106,7 +106,10 @@ export function addRound(prefix, r) {
 // WINDOW totals cover every round, even when the writer coalesced scheduled cuts.
 export function addWindow(d, p, r) {
   const span = r.next - r.first
-  check(r.first === p.resume && span > 0n && (r.first !== 0n || span === 1n), 'BadWindow')
+  check(
+    r.first === p.resume && span > 0n && (d.backend !== 2 || r.first !== 0n || span === 1n),
+    'BadWindow',
+  )
   check(r.f >= p.prev_h && r.f < r.h && r.h <= d.end, 'BadHorizon')
   const last = r.f + (span - 1n) * d.lookahead
   const earliest = min(d.end, last + d.lookahead)

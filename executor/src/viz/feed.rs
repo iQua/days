@@ -118,8 +118,8 @@ struct Ring {
     slots: OnceLock<Vec<Slot>>,
     published: AtomicUsize,
     returned: AtomicUsize,
-    // Single attempt. Zero means no discard. Otherwise the high word is
-    // the attempt and the low word the nonzero v1 reason.
+    // Latest discarded attempt. Zero means no discard. Otherwise the high word
+    // is the attempt and the low word the nonzero v1 reason.
     discard: AtomicU64,
     closed: AtomicBool,
 }
@@ -150,6 +150,13 @@ impl Cursor {
             },
             Self { ring, next: 0 },
         )
+    }
+
+    fn discard(&self, attempt: u32, reason: u32) {
+        self.ring.discard.store(
+            (u64::from(attempt) << 32) | u64::from(reason),
+            Ordering::Release,
+        );
     }
 
     fn send(&mut self, record: Record) -> bool {
@@ -208,10 +215,11 @@ pub struct VizReceiver {
 }
 
 impl VizReceiver {
-    /// Return the discarded attempt and reason, even with unread rounds queued.
-    /// Check just before each transport handoff. On discard, drop unsent updates
-    /// and invalidate any visible attempt at the next outgoing sequence number.
-    /// This signal persists and does not consume the queued [Record::Invalidate].
+    /// Return the latest discarded attempt and reason, even with unread records
+    /// queued. Check before each transport handoff. For a terminal reason (2/3),
+    /// drop unsent updates and invalidate any visible attempt. For retry (1),
+    /// retract any visible attempt `<= discarded`, skip remaining records up to
+    /// that attempt, and continue with the replacement Start.
     /// Refusal before Start and normal completion both leave it unset.
     pub fn discarded(&self) -> Option<(u32, u32)> {
         let value = self.inbox.ring.discard.load(Ordering::Acquire);
@@ -284,7 +292,7 @@ impl VizReceiver {
 pub struct VizObserver {
     output: Option<Cursor>,
     pub(super) headroom: usize,
-    pub(super) windows: bool,
+    pub(crate) windows: bool,
     pool: Pool,
     groups: Vec<Vec<u32>>,
     group_of: Vec<usize>,
@@ -308,7 +316,7 @@ fn filled<T: Default + Clone>(len: usize) -> Option<Vec<T>> {
 const FNV_PRIME: u64 = 0x100000001b3;
 
 #[inline]
-fn feed(mut hash: u64, bytes: &[u8]) -> u64 {
+pub(super) fn feed(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash = (hash ^ u64::from(b)).wrapping_mul(FNV_PRIME);
     }
@@ -367,9 +375,9 @@ impl VizObserver {
         self
     }
 
-    /// Sample the CPU owners at the first merge, approximately 30 Hz and Finish.
+    /// Sample owners at the first safe cut, approximately 30 Hz and Finish.
     /// Each page holds 64 windows. Exact per-round collection remains the default
-    /// for existing executor clients. Windows require an unpartitioned CPU run.
+    /// for existing executor clients. Windows require an unpartitioned CPU or Metal run.
     pub fn with_windows(mut self) -> Self {
         self.windows = true;
         self
@@ -386,10 +394,6 @@ impl VizObserver {
         if self.output.is_none() {
             return false;
         }
-        if self.attempt.is_some() {
-            self.invalidate(3);
-            return false;
-        }
         if self.prepare(links, lookahead, end, k, 0).is_none() {
             self.invalidate(3);
             return false;
@@ -398,11 +402,12 @@ impl VizObserver {
         self.send(Record::Start { attempt })
     }
 
-    pub(super) fn storage(&self, links: usize, k: usize) -> Option<usize> {
-        self.storage_for(links, k, 0)
-    }
-
-    fn storage_for(&self, links: usize, k: usize, retries: usize) -> Option<usize> {
+    pub(crate) fn storage_for(
+        &self,
+        links: usize,
+        k: usize,
+        retries: usize,
+    ) -> Option<(usize, usize)> {
         let slots = self.output.as_ref()?.ring.capacity as usize;
         let rows = if self.groups.is_empty() {
             links
@@ -440,26 +445,25 @@ impl VizObserver {
         if !self.groups.is_empty() {
             bytes.add::<usize>(links)?;
         }
-        Some(bytes.0)
+        Some((rows, bytes.0))
     }
 
-    fn prepare(
+    pub(crate) fn prepare(
         &mut self,
         links: &[LinkId],
         lookahead: u64,
         end: u128,
         k: usize,
         retries: usize,
-    ) -> Option<()> {
+    ) -> Option<u64> {
+        if self.attempt.is_some() {
+            return None;
+        }
         let grouped = !self.groups.is_empty();
-        let rows = if grouped {
-            self.groups.len()
-        } else {
-            links.len()
-        };
+        let (rows, bytes) = self.storage_for(links.len(), k, retries)?;
         let ring = &self.output.as_ref()?.ring;
         let capacity = ring.capacity as usize;
-        if self.storage_for(links.len(), k, retries)? > self.headroom {
+        if bytes > self.headroom {
             return None;
         }
         if end > 1 << 64 || !links.windows(2).all(|pair| pair[0] < pair[1]) {
@@ -535,7 +539,7 @@ impl VizObserver {
         }
         ring.slots.set(slots).ok()?;
         self.groups = Vec::new();
-        Some(())
+        Some(hash)
     }
 
     fn send(&mut self, record: Record) -> bool {
@@ -666,7 +670,7 @@ impl VizObserver {
         self.scratch = row.rows;
     }
 
-    pub(super) fn window_buffer(&mut self, terminal: bool) -> Option<Vec<WindowSample>> {
+    pub(crate) fn window_buffer(&mut self, terminal: bool) -> Option<Vec<WindowSample>> {
         let tx = self.output.as_ref()?;
         if self.pool.windows.len() <= 1 {
             self.pool.reclaim(&tx.ring);
@@ -677,11 +681,13 @@ impl VizObserver {
         self.pool.windows.pop()
     }
 
-    pub(super) fn group(&self, i: usize) -> usize {
+    pub(crate) fn group(&self, i: usize) -> usize {
         self.group_of.get(i).copied().unwrap_or(i)
     }
 
-    pub(super) fn publish_window(&mut self, mut w: WindowRecord) {
+    pub(crate) fn publish_window(&mut self, mut w: WindowRecord) {
+        let Some(attempt) = self.attempt else { return };
+        w.attempt = attempt;
         let p = &mut self.prefix;
         w.digest = super::window_digest(
             p.digest, w.first, w.next, w.f, w.h, w.events, w.messages, w.skipped, &w.rows,
@@ -695,8 +701,7 @@ impl VizObserver {
 
     pub(crate) fn invalidate(&mut self, reason: u32) {
         if let (Some(attempt), Some(mut tx)) = (self.attempt.take(), self.output.take()) {
-            let discard = (u64::from(attempt) << 32) | u64::from(reason);
-            tx.ring.discard.store(discard, Ordering::Release);
+            tx.discard(attempt, reason);
             tx.send(Record::Invalidate { attempt, reason });
         }
         self.pool = Pool::default();

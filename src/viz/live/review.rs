@@ -41,7 +41,7 @@ unsafe impl GlobalAlloc for FailOnce {
 }
 
 fn allocation_probe(path: &str, after: usize, bytes: usize, windows: bool) {
-    let (image, dict) = prepare(Path::new(path), None, None, Backend::Cpu(16)).unwrap();
+    let (image, dict) = prepare(Path::new(path), None, None, Backend::Cpu(16), true).unwrap();
     let (tap, rx) = VizObserver::channel(vec![], 16);
     let mut tap = tap.with_host_headroom(BUDGET);
     if windows {
@@ -54,7 +54,7 @@ fn allocation_probe(path: &str, after: usize, bytes: usize, windows: bool) {
             if after == 0 {
                 FAIL_SIZE.set(bytes);
             }
-            let result = drain(rx, dict, 1, windows, false, |batch| {
+            let result = drain(rx, dict, 1, windows, false, false, |batch| {
                 assert_eq!(batch[4], 1 + u8::from(windows));
                 if batch[6] == 6 {
                     invalidation = Some((
@@ -116,7 +116,7 @@ fn window_reserve_failure_invalidates_and_success_reuses_storage() {
 fn snapshot_and_encoding_reserve_failures_preserve_summary() {
     allocation_probe(RAIL, 1, ROWS * size_of::<State>(), false);
     // Rail's DICT is larger than the batch target and is reused for all batches.
-    let (_, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(16)).unwrap();
+    let (_, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(16), true).unwrap();
     let mut batch = Batch::default();
     batch.append(0, Body::Dict(dict)).unwrap();
     allocation_probe(RAIL, 0, batch.bytes.len(), false);
@@ -142,7 +142,7 @@ fn blocked_writer_discards_the_backlog_at_sequence_two() {
 }
 
 fn blocked_writer(windows: bool) {
-    let (image, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(1)).unwrap();
+    let (image, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(1), true).unwrap();
     let config = CpuConfig {
         workers: 1,
         fault_injection: Some(CpuFaultInjection {
@@ -169,7 +169,7 @@ fn blocked_writer(windows: bool) {
             let reader = scope.spawn(move || {
                 let mut frames = Vec::new();
                 ready.wait();
-                let status = drain(rx, dict, 1, windows, false, |mut batch| {
+                let status = drain(rx, dict, 1, windows, false, false, |mut batch| {
                     while !batch.is_empty() {
                         let len = u32::from_le_bytes(batch[8..12].try_into().unwrap()) as usize;
                         let seq = u64::from_le_bytes(batch[24..32].try_into().unwrap());
@@ -241,8 +241,8 @@ fn check_window_recording(fixture: &str) {
     let scalar = run_scalar(&days::scenario::compile_config(fixture).unwrap(), None).unwrap();
     let expected = super::super::fingerprint(&scalar).unwrap();
     let recording = Source::Live {
+        backend: Backend::Cpu(2),
         windows: true,
-        workers: 2,
         pages: 1,
         tap_headroom_bytes: BUDGET,
     }

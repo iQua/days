@@ -5,39 +5,12 @@ use super::*;
 impl VizObserver {
     pub(crate) fn metal_storage(&self, links: usize, retries: usize) -> Option<(usize, usize)> {
         u32::try_from(retries).ok()?;
-        let rows = if self.groups.is_empty() {
-            links
-        } else {
-            self.groups.len()
-        };
-        let bytes = self.storage_for(links, 0, retries)?;
+        let (rows, bytes) = self.storage_for(links, 0, retries)?;
         Some((rows, bytes.checked_add(2 * size_of::<usize>())?))
     }
 
     pub(crate) fn metal_budget(&self) -> Option<usize> {
         (!self.output.as_ref()?.ring.closed.load(Ordering::Acquire)).then_some(self.headroom)
-    }
-
-    pub(crate) fn metal_prepare(
-        &mut self,
-        links: &[LinkId],
-        lookahead: u64,
-        end: u128,
-        retries: usize,
-    ) -> Option<u64> {
-        if self.attempt.is_some() {
-            return None;
-        }
-        self.prepare(links, lookahead, end, 0, retries)?;
-        Some(self.prefix.digest)
-    }
-
-    pub(crate) fn metal_row(&self, link: usize) -> usize {
-        if self.group_of.is_empty() {
-            link
-        } else {
-            self.group_of[link]
-        }
     }
 
     pub(crate) fn metal_start(&mut self, attempt: u32) -> bool {
@@ -49,6 +22,9 @@ impl VizObserver {
         let Some(attempt) = self.attempt.take() else {
             return;
         };
+        if let Some(tx) = self.output.as_ref() {
+            tx.discard(attempt, 1);
+        }
         if !self.send(Record::Invalidate { attempt, reason: 1 }) {
             return;
         }

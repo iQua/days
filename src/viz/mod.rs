@@ -70,8 +70,8 @@ pub enum Source {
     Offline(Backend),
     /// Sampled v2 windows or exact v1 rounds. Zero headroom closes either feed.
     Live {
+        backend: Backend,
         windows: bool,
-        workers: usize,
         pages: usize,
         tap_headroom_bytes: usize,
     },
@@ -195,6 +195,7 @@ fn prepare(
     cut: Option<u64>,
     focus: Option<u64>,
     backend: Backend,
+    live: bool,
 ) -> Result<(days_executor::ValidatedImage, wire::Dict), String> {
     let validation = match backend {
         Backend::Metal => days_executor::Backend::Metal,
@@ -206,10 +207,10 @@ fn prepare(
         .map_err(|e| format!("cannot lower {}: {e}", path.display()))?;
     let end = (u128::from(image.stop_time_ns) + 1).min(cut.map_or(1u128 << 64, u128::from));
     let fp = fingerprint(&*image)?;
-    let windows = if matches!(backend, Backend::Cpu(_)) {
-        2
-    } else {
-        1
+    let windows = match backend {
+        Backend::Cpu(_) => 2,
+        Backend::Metal if live => 3,
+        _ => 1,
     };
     let d = dictionary::dictionary(&config, &image, windows, end, fp.bytes, fp.hash, focus)?;
     Ok((image, d))
@@ -228,7 +229,7 @@ impl Source {
                 .stage_live(path, cut, focus, run_id, Ok)
                 .map(|(bytes, _)| bytes);
         };
-        let (image, d) = prepare(path, cut, focus, *backend)?;
+        let (image, d) = prepare(path, cut, focus, *backend, false)?;
         let full_event_limit = witness::full_event_limit(&image)?;
         let (run, attempt) = backend.run(&image, cut)?;
         let mut header = Header {

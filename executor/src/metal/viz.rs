@@ -1,14 +1,12 @@
-//! Direct Metal Summary observation. Only the observed pipelines read the
-//! suffix of the LP plane. Keep that allocation alive until the final wave
-//! retires and release it before any gather or capacity replan.
+//! Direct Metal Summary observation. Exact v1 uses the build-assembled observed
+//! library and an extended LP plane. Coarse v2 reuses the ordinary pipelines
+//! with a standalone Summary finalize kernel and four trailing control words.
 use super::*;
-use crate::viz::VizObserver;
+use crate::viz::{VizObserver, WindowRecord, WindowSample};
 use objc2_metal::MTLResource;
 
-#[path = "source.rs"]
-mod source;
-
 static OBSERVED: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
+static WINDOW_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
 
 pub(super) fn compile(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -17,13 +15,9 @@ pub(super) fn compile(
     if !observed {
         return compile_library(device, false);
     }
-    let source = source::observed(include_str!("../metal_kernels.metal").to_owned())?;
-    #[cfg(feature = "metal-test-hooks")]
-    let source = format!(
-        "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n#define DAYS_MERGE_AUDIT 1\n{source}"
-    );
+    let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
     device
-        .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
+        .newLibraryWithSource_options_error(&NSString::from_str(source), None)
         .map_err(|error| {
             MetalError::Unavailable(format!("observed MSL: {}", error.localizedDescription()))
         })
@@ -44,6 +38,35 @@ fn observed() -> Result<Arc<DirectMetal>, MetalError> {
     Ok(direct)
 }
 
+fn window_direct() -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = WINDOW_DIRECT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(direct) = cached.as_ref() {
+        return Ok(direct.clone());
+    }
+    let ordinary = MetalExecutor::new()?.direct;
+    let library = ordinary
+        .device
+        .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
+        .map_err(|error| {
+            MetalError::Unavailable(format!("window MSL: {}", error.localizedDescription()))
+        })?;
+    let finalize = create_pipeline(&ordinary.device, &library, MetalKernel::Finalize)?;
+    let mut pipelines = ordinary.pipelines.clone();
+    pipelines[MetalKernel::Finalize as usize] = finalize;
+    let direct = DirectMetal {
+        device: ordinary.device.clone(),
+        queue: ordinary.queue.clone(),
+        initialization_timings: ordinary.initialization_timings,
+        pipelines,
+    };
+    direct.check_limits(None, None)?;
+    let direct = Arc::new(direct);
+    *cached = Some(direct.clone());
+    Ok(direct)
+}
+
 pub(crate) fn run(
     image: &SimulationImage,
     cut: Option<u64>,
@@ -52,10 +75,11 @@ pub(crate) fn run(
 ) -> Result<MetalRun, MetalError> {
     let mut session = Session {
         tap,
-        cut,
         attempt: 0,
         seed: 0,
         shape: None,
+        senders: Vec::new(),
+        previous: Vec::new(),
         success: false,
     };
     if session.tap.metal_budget().unwrap_or(0) == 0 {
@@ -83,10 +107,11 @@ pub(crate) fn run(
 
 struct Session<'a> {
     tap: &'a mut VizObserver,
-    cut: Option<u64>,
     attempt: u32,
     seed: u64,
     shape: Option<Shape>,
+    senders: Vec<u32>,
+    previous: Vec<u128>,
     success: bool,
 }
 
@@ -103,11 +128,16 @@ const OWNER: usize = 11;
 const HEADER: usize = 6;
 const ROW: usize = 4;
 const SLOTS: usize = MAX_ENCODED_PAIRS_PER_WAVE;
+const PARAM_LOOKAHEAD: usize = 9;
+const CONTROL_HORIZON_LO: usize = 5;
+const CONTROL_TARGET: usize = CONTROL_STORAGE_WORDS;
+const CONTROL_FIRST_FRONTIER: usize = CONTROL_STORAGE_WORDS + 1;
+const CONTROL_MESSAGES_LO: usize = CONTROL_STORAGE_WORDS + 2;
+const CONTROL_VIZ_WORDS: usize = CONTROL_STORAGE_WORDS + 4;
 
 // Relative to the first word after the simulation's LP array, see viz.metal.
-// Offsets use u64 words. The lookup table contains one sender per direction
-// and one independent contribution for each downstream controller.
-#[derive(Clone, Copy)]
+// In window mode only `links`, `rows`, `prefix_words`, `words` and `host` apply.
+#[derive(Clone, Copy, Default)]
 struct Shape {
     links: usize,
     rows: usize,
@@ -115,9 +145,13 @@ struct Shape {
     ranges: usize,
     slots: usize,
     stride: usize,
-    lp_words: usize,
+    prefix_words: usize,
     words: usize,
     host: usize,
+}
+
+fn u128_at(words: &[u64], i: usize) -> u128 {
+    u128::from(words[i]) | (u128::from(words[i + 1]) << 64)
 }
 
 fn ingresses<'a>(
@@ -136,28 +170,31 @@ fn ingresses<'a>(
 
 impl Shape {
     fn new(image: &SimulationImage, tap: &VizObserver, retries: usize) -> Option<Self> {
-        let n = image.nodes.len();
-        let mut monitors = 0usize;
-        let mut links = image.host_states.len();
-        for node in &image.nodes {
-            monitors = monitors.checked_add(ingresses(image, node).len())?;
-            if node.kind == NodeKind::Switch
-                && image.switch_states[node.state_slot as usize]
-                    .queues
-                    .first()
-                    .is_some_and(|q| q.egress_link.is_some())
-            {
-                links = links.checked_add(1)?;
-            }
-        }
+        let links = crate::viz::egress_links(image).count();
         let (rows, mut host) = tap.metal_storage(links, retries)?;
-        // The sorted link list lives only during setup. Budget it alongside
-        // all slots and the complete shared allocation, on every attempt.
+        // Budget the temporary sorted link list alongside persistent host state.
         host = host.checked_add(
             std::alloc::Layout::array::<crate::LinkId>(links)
                 .ok()?
                 .size(),
         )?;
+        if tap.windows {
+            host = host.checked_add(std::alloc::Layout::array::<u32>(links).ok()?.size())?;
+            host = host.checked_add(std::alloc::Layout::array::<u128>(rows).ok()?.size())?;
+            return Some(Self {
+                links,
+                rows,
+                prefix_words: CONTROL_STORAGE_WORDS,
+                words: CONTROL_VIZ_WORDS,
+                host,
+                ..Default::default()
+            });
+        }
+        let n = image.nodes.len();
+        let mut monitors = 0usize;
+        for node in &image.nodes {
+            monitors = monitors.checked_add(ingresses(image, node).len())?;
+        }
         let commands = 3usize.checked_add(n.checked_mul(OWNER)?)?;
         let ranges = commands.checked_add(monitors.checked_mul(2)?)?;
         let slots = ranges
@@ -166,8 +203,8 @@ impl Shape {
             .checked_add(links)?
             .checked_add(monitors)?;
         let stride = HEADER.checked_add(rows.checked_mul(ROW)?)?;
-        let lp_words = n.max(1).checked_mul(LP_STATE_WORDS)?;
-        let words = lp_words
+        let prefix_words = n.max(1).checked_mul(LP_STATE_WORDS)?;
+        let words = prefix_words
             .checked_add(slots)?
             .checked_add(stride.checked_mul(SLOTS)?)?;
         std::alloc::Layout::array::<u64>(words).ok()?;
@@ -178,7 +215,7 @@ impl Shape {
             ranges,
             slots,
             stride,
-            lp_words,
+            prefix_words,
             words,
             host,
         })
@@ -188,6 +225,7 @@ impl Shape {
 impl Session<'_> {
     fn retry(&mut self) {
         if self.tap.metal_budget().is_some() {
+            self.previous.fill(0);
             self.tap.metal_retry(self.seed);
             self.attempt += 1;
         }
@@ -206,8 +244,9 @@ impl Session<'_> {
             Some(shape) => shape,
             None => Shape::new(image, self.tap, config.max_capacity_retries)?,
         };
+        let target = if self.tap.windows { 0 } else { LP };
         let length = shape.words.checked_mul(8)?;
-        if length > device.maxBufferLength() || shape.lp_words != buffers.planes[LP].words {
+        if length > device.maxBufferLength() || shape.prefix_words != buffers.planes[target].words {
             return None;
         }
         let bytes = device
@@ -234,47 +273,43 @@ impl Session<'_> {
             return None;
         }
         let mut links = Vec::new();
-        links.try_reserve_exact(shape.links).ok()?;
-        for node in buffers.planes[2]
-            .as_slice()
-            .as_chunks::<NODE_WORDS>()
-            .0
-            .iter()
-            .take(image.nodes.len())
-        {
-            if node[1] != NONE {
-                links.push(crate::LinkId(node[1]));
-            }
+        if self.shape.is_none() || !self.tap.windows {
+            links.try_reserve_exact(shape.links).ok()?;
+            links.extend(crate::viz::egress_links(image));
+            links.sort_unstable();
         }
-        if links.len() != shape.links {
-            return None;
-        }
-        links.sort_unstable();
         if self.shape.is_none() {
-            let l = image
-                .channels
-                .iter()
-                .map(|c| c.min_delay_ns)
-                .min()
-                .unwrap_or(0);
-            let end =
-                (u128::from(image.stop_time_ns) + 1).min(self.cut.map_or(1 << 64, u128::from));
+            let l = buffers.planes[1].word(PARAM_LOOKAHEAD);
+            let end = u128_at(buffers.planes[0].as_slice(), CONTROL_RUN_END_LO);
             self.seed = self
                 .tap
-                .metal_prepare(&links, l, end, config.max_capacity_retries)?;
+                .prepare(&links, l, end, 0, config.max_capacity_retries)?;
+            if self.tap.windows {
+                self.senders.try_reserve_exact(links.len()).ok()?;
+                for &link in &links {
+                    self.senders
+                        .push(u32::try_from(image.links[link.0 as usize].source.0).ok()?);
+                }
+                self.previous.try_reserve_exact(shape.rows).ok()?;
+                self.previous.resize(shape.rows, 0);
+            }
             self.shape = Some(shape);
         }
         // SAFETY: fresh, unbound, CPU-visible buffer exclusively held here.
         let storage = unsafe {
             std::slice::from_raw_parts_mut(plane.raw.contents().cast::<u64>().as_ptr(), plane.words)
         };
-        initialize(
-            &mut storage[shape.lp_words..],
-            shape,
-            image,
-            &links,
-            self.tap,
-        )?;
+        if self.tap.windows {
+            storage[..shape.prefix_words].copy_from_slice(buffers.planes[0].as_slice());
+        } else {
+            initialize(
+                &mut storage[shape.prefix_words..],
+                shape,
+                image,
+                &links,
+                self.tap,
+            )?;
+        }
         Some((shape, plane))
     }
 }
@@ -289,7 +324,7 @@ fn initialize(
     tap: &VizObserver,
 ) -> Option<()> {
     base[..3].copy_from_slice(&[s.rows as u64, s.ranges as u64, s.slots as u64]);
-    let row = |id| Some(s.ranges + tap.metal_row(links.binary_search(&id).ok()?));
+    let row = |id| Some(s.ranges + tap.group(links.binary_search(&id).ok()?));
     let mut command = s.commands;
     for (i, node) in image.nodes.iter().enumerate() {
         let owner = 3 + i * OWNER;
@@ -307,13 +342,7 @@ fn initialize(
                 (&q.queue, limit)
             }
         };
-        base[owner + 2] = queue.iter().try_fold(0u64, |total, id| {
-            let pos = image
-                .initial_packets
-                .binary_search_by_key(id, |p| p.id)
-                .ok()?;
-            total.checked_add(image.initial_packets[pos].size_bytes)
-        })?;
+        base[owner + 2] = crate::viz::queued_bytes(image, queue)?;
         base[owner + 3] = limit;
         base[owner + 8] = command as u64;
         for ingress in ingresses(image, node) {
@@ -328,7 +357,7 @@ fn initialize(
         }
     }
     for i in 0..s.links {
-        base[s.ranges + tap.metal_row(i)] += 1;
+        base[s.ranges + tap.group(i)] += 1;
     }
     let mut end = s.ranges + s.rows + 1;
     for count in &mut base[s.ranges..=s.ranges + s.rows] {
@@ -404,8 +433,13 @@ impl Driver<'_, '_> {
         let prepared = self.session.as_mut().and_then(|session| {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
-                self.pipelines = Some(
+                let direct = if session.tap.windows {
+                    window_direct()
+                } else {
                     observed()
+                };
+                self.pipelines = Some(
+                    direct
                         .map_err(|e| {
                             eprintln!("Metal visualization unavailable: {e}");
                         })
@@ -427,24 +461,40 @@ impl Driver<'_, '_> {
             return Ok((buffers, timing, direct));
         };
         let direct = self.pipelines.as_deref().unwrap();
-        std::mem::swap(&mut plane, &mut buffers.planes[LP]);
-        let reader = Reader {
-            tap: session.tap,
-            shape,
-            next: 0,
-            total: 0,
-            completed: 0,
-            last: None,
+        let target = if session.tap.windows { 0 } else { LP };
+        std::mem::swap(&mut plane, &mut buffers.planes[target]);
+        let timing = if session.tap.windows {
+            let reader = WindowReader {
+                tap: session.tap,
+                senders: &session.senders,
+                previous: &mut session.previous,
+                next: 0,
+                events: 0,
+                messages: 0,
+                last: None,
+                missed_at: None,
+                skipped: 0,
+            };
+            direct.run(&buffers, config, kernel, high_water, reader)?
+        } else {
+            let reader = Reader {
+                tap: session.tap,
+                shape,
+                next: 0,
+                total: 0,
+                completed: 0,
+                last: None,
+            };
+            direct.run(&buffers, config, kernel, high_water, reader)?
         };
-        let timing = direct.run(&buffers, config, kernel, high_water, reader)?;
-        std::mem::swap(&mut plane, &mut buffers.planes[LP]);
+        std::mem::swap(&mut plane, &mut buffers.planes[target]);
         // SAFETY: all commands retired at the normal last wait. Copy just the
         // simulation prefix back to its untouched ordinary plane for screening.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 plane.raw.contents().cast::<u64>().as_ptr(),
-                buffers.planes[LP].raw.contents().cast::<u64>().as_ptr(),
-                shape.lp_words,
+                buffers.planes[target].raw.contents().cast::<u64>().as_ptr(),
+                shape.prefix_words,
             );
         }
         Ok((buffers, timing, direct))
@@ -455,6 +505,155 @@ pub(super) trait Wave {
     fn completed(&mut self, _buffers: &MetalBuffers, _start: Instant) {}
 }
 impl Wave for () {}
+
+fn host_wait(queue_meta: &[u64], base: usize, queue_records: &[u64]) -> u128 {
+    let count = queue_meta[base + 3] as usize;
+    if count == 0 {
+        return 0;
+    }
+    let offset = queue_meta[base] as usize;
+    let cap = (queue_meta[base + 1] as usize).max(1);
+    let mut pos = queue_meta[base + 2] as usize;
+    let mut bytes = 0u128;
+    for _ in 0..count {
+        bytes += u128::from(queue_records[(offset + pos) * EVENT_WORDS + 9]);
+        pos += 1;
+        if pos == cap {
+            pos = 0;
+        }
+    }
+    bytes
+}
+
+fn paused_mask(lp: usize, pfc_offset: u64, scheduler: &[u64]) -> u8 {
+    if pfc_offset == NONE {
+        return 0;
+    }
+    let row = scheduler[pfc_offset as usize + lp];
+    if row == NONE {
+        return 0;
+    }
+    let row = row as usize;
+    let words = scheduler[row + 2] as usize;
+    let base = scheduler[row + 3] as usize;
+    (0..8).fold(0u8, |mask, p| {
+        let slice = &scheduler[base + p * words..base + (p + 1) * words];
+        mask | (u8::from(slice.iter().any(|&w| w != 0)) << p)
+    })
+}
+
+fn lp_events(lp: &[u64]) -> u128 {
+    lp.as_chunks::<LP_STATE_WORDS>()
+        .0
+        .iter()
+        .map(|row| u128::from(row[1]))
+        .sum()
+}
+
+struct WindowReader<'a> {
+    tap: &'a mut VizObserver,
+    senders: &'a [u32],
+    previous: &'a mut [u128],
+    next: u64,
+    events: u128,
+    messages: u128,
+    last: Option<Instant>,
+    missed_at: Option<u64>,
+    skipped: u64,
+}
+
+impl Wave for WindowReader<'_> {
+    fn completed(&mut self, buffers: &MetalBuffers, _start: Instant) {
+        let control = buffers.planes[0].as_slice();
+        let done = control[CONTROL_DONE] != 0;
+        let error = control[CONTROL_ERROR] != 0;
+        let continuation = control[CONTROL_CONTINUATION] != 0;
+        let rounds = control[CONTROL_ROUNDS];
+        if error || continuation || rounds <= self.next || self.tap.metal_budget().is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if !crate::viz::window_due(&mut self.last, now) && !done {
+            return;
+        }
+        if self.missed_at.is_some_and(|at| rounds > at) {
+            self.skipped += 1;
+            self.missed_at = None;
+        }
+        let Some(mut rows) = self.tap.window_buffer(done) else {
+            self.missed_at = Some(rounds);
+            return;
+        };
+        let events =
+            lp_events(&buffers.planes[LP].as_slice()[..buffers.node_count * LP_STATE_WORDS]);
+        let messages = u128_at(control, CONTROL_MESSAGES_LO);
+        let (Some(delta_events), Some(delta_messages)) = (
+            events.checked_sub(self.events),
+            messages.checked_sub(self.messages),
+        ) else {
+            self.tap.invalidate(3);
+            return;
+        };
+        let f = control[CONTROL_FIRST_FRONTIER];
+        let h = u128_at(control, CONTROL_HORIZON_LO);
+        let node_state = buffers.planes[2].as_slice();
+        let queue_meta = buffers.planes[9].as_slice();
+        let queue_records = buffers.planes[10].as_slice();
+        let summary = buffers.planes[14].as_slice();
+        let scheduler = buffers.planes[27].as_slice();
+        let pfc_offset = buffers.planes[1].word(PARAM_PFC_OFFSET);
+        rows.fill(WindowSample::default());
+        for (i, &lp) in self.senders.iter().enumerate() {
+            let lp = lp as usize;
+            let nbase = lp * NODE_WORDS;
+            let qbase = lp * QUEUE_META_WORDS;
+            let wait = if node_state[nbase] == NodeKind::Host as u64 {
+                host_wait(queue_meta, qbase, queue_records)
+            } else {
+                u128::from(queue_meta[qbase + 4])
+            };
+            rows[self.tap.group(i)].merge(WindowSample {
+                completed_bytes: u128_at(summary, lp * SUMMARY_COUNTERS * 2 + 6),
+                wait,
+                waiting: queue_meta[qbase + 3],
+                in_service: u8::from(node_state[nbase + 4] != 0),
+                paused: paused_mask(lp, pfc_offset, scheduler),
+            });
+        }
+        if crate::viz::window_deltas(&mut rows, self.previous).is_none() {
+            self.tap.invalidate(3);
+            return;
+        }
+        self.tap.publish_window(WindowRecord {
+            attempt: 0,
+            first: self.next,
+            next: rounds,
+            f,
+            h,
+            events: delta_events,
+            messages: delta_messages,
+            skipped: std::mem::take(&mut self.skipped),
+            digest: 0,
+            rows,
+            completed: now,
+        });
+        self.next = rounds;
+        self.events = events;
+        self.messages = messages;
+        self.missed_at = None;
+        if !done {
+            // SAFETY: wave completed at waitUntilCompleted; no command buffer is active.
+            unsafe {
+                *buffers.planes[0]
+                    .raw
+                    .contents()
+                    .cast::<u64>()
+                    .as_ptr()
+                    .add(CONTROL_TARGET) = rounds;
+            }
+        }
+    }
+}
 
 struct Reader<'a> {
     tap: &'a mut VizObserver,
@@ -469,15 +668,10 @@ impl Wave for Reader<'_> {
         let end = Instant::now();
         let rounds = buffers.planes[0].word(CONTROL_ROUNDS);
         let s = self.shape;
-        let (lp, base) = buffers.planes[LP].as_slice().split_at(s.lp_words);
+        let (lp, base) = buffers.planes[LP].as_slice().split_at(s.prefix_words);
         // Include work from unfinished LPs. An empty continuation can
         // finalize a round in a later wave than its last productive drain.
-        let total = lp
-            .as_chunks::<LP_STATE_WORDS>()
-            .0
-            .iter()
-            .map(|row| u128::from(row[1]))
-            .sum();
+        let total = lp_events(lp);
         if total < self.total
             || !(self.next..=self.next.saturating_add(SLOTS as u64)).contains(&rounds)
         {

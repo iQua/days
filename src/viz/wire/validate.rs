@@ -234,6 +234,7 @@ struct Identity {
 pub(super) struct Stream {
     header: Option<Header>,
     identity: Identity,
+    backend: u8,
     pub(super) windows: bool,
     completed: Vec<u128>,
     pub(super) prefix: Snapshot,
@@ -299,8 +300,8 @@ impl Stream {
         let bytes = match &r.body {
             Body::Dict(d) => {
                 check(
-                    !self.windows || (d.backend == 2 && d.k == 0),
-                    "WINDOW requires CPU",
+                    !self.windows || (matches!(d.backend, 2 | 3) && d.k == 0),
+                    "WINDOW requires CPU or Metal",
                 )?;
                 let bytes = d.validate()?;
                 let id = Identity {
@@ -315,6 +316,7 @@ impl Stream {
                     "changed retry image or clock",
                 )?;
                 self.identity = id;
+                self.backend = d.backend;
                 self.invalidated = false;
                 self.k = d.k as usize;
                 let (digest, limits) = d.projection(self.windows)?;
@@ -416,7 +418,9 @@ impl Stream {
     fn window(&mut self, w: &Window) -> Result<()> {
         let p = &mut self.prefix;
         check(
-            w.first == p.resume && w.first < w.next && (w.first != 0 || w.next == 1),
+            w.first == p.resume
+                && w.first < w.next
+                && (self.backend != 2 || w.first != 0 || w.next == 1),
             "invalid WINDOW range",
         )?;
         let span = w.next - w.first;

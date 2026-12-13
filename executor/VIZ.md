@@ -136,8 +136,8 @@ and worker reply storage, against both the grant and a host memory
 snapshot. The snapshot cannot reserve pages against concurrent workloads.
 Failed setup releases staging before ordinary execution.
 
-For a direct CPU run, `tap.with_windows()` requests samples at the first
-round, roughly every 33 ms and at Finish. A Window carries completed-byte
+For a direct CPU or Metal run, `tap.with_windows()` requests samples at the first
+safe round or wave boundary, roughly every 33 ms and at Finish. A Window carries completed-byte
 deltas and queue, service and pause gauges at its right edge. A full ring
 extends the pending window and counts missed cuts. Finish has a reserved
 slot. Exact per-round observation remains the library default and is the

@@ -65,20 +65,24 @@ fn parse_workers(value: &str) -> std::result::Result<NonZeroUsize, &'static str>
 impl RunOptions {
     fn source(&self, engine: Engine) -> Result<Source> {
         let workers = self.workers.map_or(1, NonZeroUsize::get);
+        if self.workers.is_some() && !matches!(engine, Engine::Cpu) {
+            return Err("--workers is only valid for CPU".into());
+        }
         if self.live {
-            if !matches!(engine, Engine::Cpu) {
-                return Err("--live requires the CPU backend".into());
-            }
+            let backend = match engine {
+                Engine::Cpu => Backend::Cpu(workers),
+                Engine::Metal => Backend::Metal,
+                Engine::Scalar => return Err("--live requires the CPU or Metal backend".into()),
+            };
             return Ok(Source::Live {
+                backend,
                 windows: !self.exact,
-                workers,
                 pages: self.tap_pages.map_or(4, NonZeroUsize::get),
                 tap_headroom_bytes: self.tap_headroom_bytes.unwrap_or(0),
             });
         }
         Ok(Source::Offline(match engine {
             Engine::Cpu => Backend::Cpu(workers),
-            _ if self.workers.is_some() => return Err("--workers is only valid for CPU".into()),
             Engine::Scalar => Backend::Scalar,
             Engine::Metal => Backend::Metal,
         }))
@@ -98,10 +102,12 @@ enum Command {
         #[command(flatten)]
         options: RunOptions,
     },
-    /// Replay a committed .dvz or start a fresh live CPU run per loopback client.
+    /// Replay a committed .dvz or start a fresh live run per loopback client.
     Serve {
         /// A recording for replay, or a TOML scenario with --live.
         file: PathBuf,
+        #[arg(long, requires = "live")]
+        backend: Option<Engine>,
         #[arg(long)]
         port: u16,
         /// Replay rounds per second. By default use the recorded simulation clock.
@@ -193,10 +199,10 @@ fn run(cmd: Command) -> Result<()> {
                 )?)?
             };
             staged.persist(&out)?;
-            let windows = if matches!(backend, Engine::Cpu) {
-                "cpu"
-            } else {
-                "scalar"
+            let windows = match backend {
+                Engine::Cpu => "cpu",
+                Engine::Metal if options.live => "metal",
+                _ => "scalar",
             };
             let status = writeln!(
                 stdout,
@@ -211,6 +217,7 @@ fn run(cmd: Command) -> Result<()> {
         }
         Command::Serve {
             file,
+            backend,
             port,
             pace,
             options,
@@ -249,7 +256,7 @@ fn run(cmd: Command) -> Result<()> {
                         let mut output = socket.try_clone()?;
                         #[cfg(unix)]
                         output.set_nonblocking(true)?;
-                        if let Err(error) = options.source(Engine::Cpu)?.stream(
+                        if let Err(error) = options.source(backend.unwrap_or(Engine::Cpu))?.stream(
                             &file,
                             options.exclusive_horizon_ns,
                             options.focus_flow,
