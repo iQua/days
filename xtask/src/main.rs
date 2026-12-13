@@ -106,8 +106,8 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"feature = "viz""#,
-        count: 17,
-        purpose: "Direct Metal observation, pipeline selection, finalize override, retry and wave completion",
+        count: 15,
+        purpose: "Direct Metal observation, pipeline selection, retry and wave completion",
     },
     AllowedFeatureGate {
         path: "metal.rs",

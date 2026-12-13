@@ -6,7 +6,7 @@ use crate::viz::{VizObserver, WindowRecord, WindowSample};
 use objc2_metal::MTLResource;
 
 static OBSERVED: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
-static WINDOW_FINALIZE: Mutex<Option<MetalPipeline>> = Mutex::new(None);
+static WINDOW_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
 
 pub(super) fn compile(
     device: &ProtocolObject<dyn MTLDevice>,
@@ -38,29 +38,39 @@ fn observed() -> Result<Arc<DirectMetal>, MetalError> {
     Ok(direct)
 }
 
-fn window_finalize(device: &ProtocolObject<dyn MTLDevice>) -> Result<MetalPipeline, MetalError> {
-    let mut cached = WINDOW_FINALIZE
+fn window_direct() -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = WINDOW_DIRECT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(pipeline) = cached.as_ref() {
-        return Ok(pipeline.clone());
+    if let Some(direct) = cached.as_ref() {
+        return Ok(direct.clone());
     }
-    let library = device
+    let ordinary = MetalExecutor::new()?.direct;
+    let library = ordinary
+        .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
         .map_err(|error| {
             MetalError::Unavailable(format!("window MSL: {}", error.localizedDescription()))
         })?;
-    let pipeline = create_pipeline(device, &library, MetalKernel::Finalize)?;
+    let finalize = create_pipeline(&ordinary.device, &library, MetalKernel::Finalize)?;
     MetalKernel::Finalize.check_limits(
         PipelineLimits {
-            max_total_threads: pipeline.maxTotalThreadsPerThreadgroup(),
-            static_threadgroup_memory: pipeline.staticThreadgroupMemoryLength(),
-            device_threadgroup_memory: device.maxThreadgroupMemoryLength(),
+            max_total_threads: finalize.maxTotalThreadsPerThreadgroup(),
+            static_threadgroup_memory: finalize.staticThreadgroupMemoryLength(),
+            device_threadgroup_memory: ordinary.device.maxThreadgroupMemoryLength(),
         },
         None,
     )?;
-    *cached = Some(pipeline.clone());
-    Ok(pipeline)
+    let mut pipelines = ordinary.pipelines.clone();
+    pipelines[MetalKernel::Finalize as usize] = finalize;
+    let direct = Arc::new(DirectMetal {
+        device: ordinary.device.clone(),
+        queue: ordinary.queue.clone(),
+        initialization_timings: ordinary.initialization_timings,
+        pipelines,
+    });
+    *cached = Some(direct.clone());
+    Ok(direct)
 }
 
 pub(crate) fn run(
@@ -433,7 +443,7 @@ impl Driver<'_, '_> {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
                 let direct = if session.tap.windows {
-                    MetalExecutor::new().map(|e| e.direct)
+                    window_direct()
                 } else {
                     observed()
                 };
@@ -445,40 +455,26 @@ impl Driver<'_, '_> {
                         .ok()?,
                 );
             }
-            let finalize = if session.tap.windows {
-                Some(
-                    window_finalize(self.device)
-                        .map_err(|e| {
-                            eprintln!("Metal visualization unavailable: {e}");
-                        })
-                        .ok()?,
-                )
-            } else {
-                None
-            };
             session
                 .tap
                 .metal_start(session.attempt)
-                .then_some((session, allocation, finalize))
+                .then_some((session, allocation))
         });
-        let Some((session, (shape, mut plane), finalize)) = prepared else {
+        let Some((session, (shape, mut plane))) = prepared else {
             if let Some(session) = self.session.take() {
                 session.tap.invalidate(3);
-                if !session.tap.windows || self.pipelines.is_none() {
-                    self.pipelines = Some(MetalExecutor::new()?.direct);
-                }
+                self.pipelines = Some(MetalExecutor::new()?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
             let timing = direct.run(&buffers, config, kernel, high_water, ())?;
             return Ok((buffers, timing, direct));
         };
         let direct = self.pipelines.as_deref().unwrap();
-        let target = if finalize.is_some() { 0 } else { LP };
+        let target = if session.tap.windows { 0 } else { LP };
         std::mem::swap(&mut plane, &mut buffers.planes[target]);
-        let timing = if let Some(finalize) = finalize {
+        let timing = if session.tap.windows {
             let reader = WindowReader {
                 tap: session.tap,
-                finalize,
                 senders: &session.senders,
                 previous: &mut session.previous,
                 next: 0,
@@ -515,9 +511,6 @@ impl Driver<'_, '_> {
 }
 
 pub(super) trait Wave {
-    fn finalize(&self) -> Option<MetalPipeline> {
-        None
-    }
     fn completed(&mut self, _buffers: &MetalBuffers, _start: Instant) {}
 }
 impl Wave for () {}
@@ -560,7 +553,6 @@ fn paused_mask(lp: usize, pfc_offset: u64, scheduler: &[u64]) -> u8 {
 
 struct WindowReader<'a> {
     tap: &'a mut VizObserver,
-    finalize: MetalPipeline,
     senders: &'a [(u32, u32)],
     previous: &'a mut [u128],
     next: u64,
@@ -572,10 +564,6 @@ struct WindowReader<'a> {
 }
 
 impl Wave for WindowReader<'_> {
-    fn finalize(&self) -> Option<MetalPipeline> {
-        Some(self.finalize.clone())
-    }
-
     fn completed(&mut self, buffers: &MetalBuffers, _start: Instant) {
         let control = buffers.planes[0].as_slice();
         let done = control[CONTROL_DONE] != 0;
