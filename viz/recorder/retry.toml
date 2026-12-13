@@ -1,0 +1,37 @@
+# Derived from viz/recorder/pulse.toml with a 10 MB flow at 750 ns packet
+# spacing. On Metal with stock capacities, host 0 exceeds its initial
+# 2,048-packet queue near 6.15 ms, triggering one real capacity retry
+# (INVALIDATE reason 1) before attempt 1 completes and matches Scalar.
+seed = 1000
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.010
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 500, kmax_bytes = 500, pmax = 1 }
+
+[link]
+mode = "Pfc"
+propagation_ns = 50
+
+[link.pfc]
+host_links = true
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
+xoff = [900, 0, 0, 0, 0, 0, 0, 0]
+xon = [100, 0, 0, 0, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 1]]
+priority = 0
+
+[flow.traffic]
+initial_delay = 0.0
+size = 10000000
+arr_dist = { type = "Uniform", low = 0.00000075, high = 0.00000075 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
