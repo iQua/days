@@ -460,8 +460,7 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
           match sends with
           | .ringNext =>
               row.channel = 0 && (chunk = .equalRemainderLast || chunk = .uniformFloor)
-          | .channels =>
-              chunk = .uniformFloor || (row.channel = 0 && chunk = .equalRemainderLast)
+          | .channels => chunk = .uniformFloor
           | _ => false
   | _, _ => false
 
@@ -508,7 +507,7 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
       "seeded collective declared total does not equal tokens * topk * bytes_per_copy"
   let owner := Collective.stageOwner algorithm phase row.groupSize row.rank row.step
   match algorithm.isRing, row.chunkPolicy, row.channelPolicy with
-  | true, some .equalRemainderLast, some .ringNext =>
+  | true, some .equalRemainderLast, _ =>
       let expectedBounds := Collective.chunkBounds row.declaredTotalBytes row.groupSize owner
       require row.srcLine
         (row.chunkOffsetBytes = expectedBounds.1 && row.chunkBytes = expectedBounds.2)
@@ -1057,15 +1056,11 @@ def cycleOrder (n : Nat) (next : Std.HashMap Nat Nat) :
 def singleCycle (n : Nat) (next : Std.HashMap Nat Nat) : Bool :=
   (cycleOrder n next).isSome
 
-/-- Expected `(chunk_offset_bytes, chunk_bytes)` for `owner` on a channel ring. -/
+/-- Expected `(chunk_offset_bytes, chunk_bytes)` for `owner` on a `UniformFloor` channel ring. -/
 def channelOwnerChunk (row : Row) (algorithm : Collective.Algorithm) (channels owner : Nat) :
     Nat × Nat :=
-  match row.chunkPolicy with
-  | some .uniformFloor =>
-      let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
-        channels
-      ((owner * channels + row.channel) * bytes, bytes)
-  | _ => Collective.chunkBounds row.declaredTotalBytes row.groupSize owner
+  let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize channels
+  ((owner * channels + row.channel) * bytes, bytes)
 
 /-- Verify chunk owner rotation on every channel-ring row, using the reconstructed cycle order
 (`ringOrders`) when available, exact root/2-rank identities otherwise, and a single-cycle check on
@@ -1101,14 +1096,8 @@ def checkChannelOwners
           (row.chunkOffsetBytes = bounds.1 && row.chunkBytes = bounds.2)
           "channel ring chunk owner does not follow the ring rotation"
     | none =>
-        let owner := match row.chunkPolicy with
-          | some .uniformFloor =>
-              let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes
-                row.groupSize c
-              (row.chunkOffsetBytes / max bytes 1) / max c 1
-          | _ =>
-              let base := row.declaredTotalBytes / max row.groupSize 1
-              min (row.chunkOffsetBytes / max base 1) (row.groupSize - 1)
+        let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize c
+        let owner := (row.chunkOffsetBytes / max bytes 1) / max c 1
         let bounds := channelOwnerChunk row algorithm c owner
         require row.srcLine
           (owner < row.groupSize && owner != row.rank &&
@@ -1303,13 +1292,9 @@ def localPredecessorTotal (row : Row) : Option Nat :=
       if isRoot row then some row.causeTotalBytes
       else if row.chunkPolicy = some .equalRemainderLast then
         let position := localPredecessorPosition row phase
-        if row.channelPolicy = some .ringNext then
-          let owner :=
-            Collective.stageOwner algorithm position.phase row.groupSize position.rank position.step
-          some (Collective.chunkBounds row.declaredTotalBytes row.groupSize owner).2
-        else if position.step = 1 && position.phase = algorithm.firstPhase then
-          some (Collective.chunkBounds row.declaredTotalBytes row.groupSize row.rank).2
-        else some row.causeTotalBytes
+        let owner :=
+          Collective.stageOwner algorithm position.phase row.groupSize position.rank position.step
+        some (Collective.chunkBounds row.declaredTotalBytes row.groupSize owner).2
       else some row.chunkBytes
   | _, _, _ => some row.causeTotalBytes
 
@@ -1642,19 +1627,13 @@ def checkCoverage (rows : List Row) : Except String Unit := do
     require row.srcLine (tally.stages = expected)
       s!"incomplete collective progress coverage for collective_id={row.collectiveId}: expected {expected}, found {tally.stages}"
     if let (some algorithm, some .channels) := (row.algorithm, row.channelPolicy) then
-      match row.chunkPolicy with
-      | some .uniformFloor =>
-          let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
-            tally.channels
-          let slot := row.chunkOffsetBytes / max bytes 1
-          require row.srcLine
-            (row.chunkBytes = bytes && row.chunkOffsetBytes % max bytes 1 = 0 &&
-              slot % tally.channels = row.channel && slot < row.groupSize * tally.channels)
-            "collective chunk does not match its chunk policy"
-      | some .equalRemainderLast =>
-          require row.srcLine (tally.channels = 1)
-            "collective chunk or channel policy is inconsistent with its algorithm"
-      | _ => pure ()
+      let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
+        tally.channels
+      let slot := row.chunkOffsetBytes / max bytes 1
+      require row.srcLine
+        (row.chunkBytes = bytes && row.chunkOffsetBytes % max bytes 1 = 0 &&
+          slot % tally.channels = row.channel && slot < row.groupSize * tally.channels)
+        "collective chunk does not match its chunk policy"
     let final ← requireSome row.srcLine "final collective stage progress"
       (index.finals.get? (stageId row))
     require row.srcLine
