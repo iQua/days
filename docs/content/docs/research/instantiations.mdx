@@ -25,7 +25,14 @@ The Lean build (`lean/lakefile.lean`) currently carries:
   DCQCN, PFC, CUBIC, DRR, WFQ, AQM/ECN.
 - **Days AGO families** (full `EventKey`): TCP (`days_tcp_check`), Static
   Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms (rate,
-  PFC, DRR, WRR, and WFQ), AQM, DCQCN, collectives, and RoCE queue pairs.
+  PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
+- **Days AGO witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
+  `days_collective_check witnesses` read every table of one Scalar run together with the
+  compiler's input-only lowering tables, re-derive routes, sources, transports and collectives
+  from those inputs, and accept runs that start or stop at a checkpoint
+  ([LeanGuard](/docs/verification/leanguard#replay-from-producer-witnesses)).
+- **Tools**: the differential checkers `days_aqm_diff` and `days_collective_diff`, and
+  `days_witness_schema`, a structural check of a witness directory.
 - **Cross-check**: `legacy_aqm_dcqcn_check` ties the legacy AQM and DCQCN
   vocabularies together.
 
@@ -33,8 +40,9 @@ Backend capability boundaries apply to generation, not checking. Device
 runs do not return the diagnostic planes that hold transition records, so
 every Days AGO certificate family is produced by Scalar or CPU runs. PFC,
 DCQCN, RoCE queue pairs, and collective and compute stages also run on Metal
-and CUDA, byte-identical to Scalar, as does the ECN ramp; RED and RED_ECN were
-removed from Days AGO in P16 and are refused at lowering.
+and CUDA, byte-identical to Scalar, as does the ECN ramp; WFQ runs only on
+Scalar and CPU; RED and RED_ECN were removed from Days AGO in P16 and are
+refused at lowering.
 
 ## Summary table (legacy families)
 
@@ -74,8 +82,11 @@ exactly once. Days AGO computes WFQ in exact rational arithmetic, and its
 certificate family is the `wfq` mode of `days_mechanisms_check`: one row
 per enqueue, service start and completion, with virtual time and finish
 tags as exact rationals normalized by the link rate. The checker replays
-the same Demers-Keshav-Shenker rules as `legacy_wfq_check` (the idle resets
-included), tracks the waiting packets itself, and requires each service
+Demers-Keshav-Shenker fair queueing with an exact GPS clock: a class
+contributes its weight until virtual time reaches its last finish tag, even
+after its last packet has left, and the clock advances through each such
+fluid departure in turn. It keeps the idle resets, tracks the waiting
+packets itself, and requires each service
 start to serve the least finish tag among the packets whose PFC priority
 is not paused. A packet's PFC class is fixed at its enqueue, and the paused
 set is joined to the run's PFC certificate.
@@ -94,6 +105,9 @@ The order in which classes become active does not change that sequence.
 Demonstrates the design generalizes to end-host congestion-control update
 rules: per-endpoint parameters frozen and consistent; the logged post-state
 snapshot matches the replayed update rule; time monotone per endpoint under
-canonical order. The exact engine's TCP (Reno and CUBIC in fixed-point
-integer arithmetic) is covered by the exact TCP certificate family under
-the full `EventKey`.
+canonical order. The exact engine's TCP is covered by the exact TCP
+certificate family under the full `EventKey`: `days_tcp_check` replays the
+Days TCP v1 profile (Reno with NewReno recovery per RFC 6582, and CUBIC per
+RFC 9438, in fixed-point integer arithmetic; see
+[Flows](/docs/configuration/flows#days-tcp-v1)), and witness replay checks
+the sender's segments, ACKs and RFC 6298 timer around it.

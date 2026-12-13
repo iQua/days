@@ -71,15 +71,16 @@ reference transition.
 | `legacy_wfq_check` | legacy WFQ (Days AGO WFQ: `days_mechanisms_check wfq`) |
 | `legacy_aqm_check` | legacy AQM |
 | `legacy_aqm_dcqcn_check` | legacy cross-layer AQM to DCQCN causality |
-| `days_tcp_check` | Days AGO TCP (Reno and CUBIC) |
+| `days_tcp_check` | Days AGO TCP (the Days TCP v1 profile: Reno with NewReno recovery, and CUBIC) |
 | `days_sp_check` | Days AGO Static Priority |
-| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`) |
+| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
 | `days_aqm_check` | Days AGO AQM |
 | `days_dcqcn_check` | Days AGO DCQCN |
-| `days_collective_check` | Days AGO collective progress |
-| `days_roce_check` | Days AGO RoCE queue pairs (receiver, sender joined with DCQCN, cross-role) |
+| `days_collective_check` | Days AGO collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |
+| `days_roce_check` | Days AGO RoCE queue pairs (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
 | `days_collective_diff` | test only: the collective checker against its retained list-scan reference |
 | `days_aqm_diff` | test only: the Days AGO AQM checker against its retained list-scan reference |
+| `days_witness_schema` | structural check of a witness directory (`run`, `events`, `packets`); no protocol claim |
 
 ## Checker cost
 

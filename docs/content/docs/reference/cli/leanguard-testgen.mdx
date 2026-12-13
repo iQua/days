@@ -44,7 +44,9 @@ Run random mutations for a fixed budget.
 cargo run --bin leanguard-testgen -- replay <case_dir>
 ```
 
-Re-run a saved failing (or interesting) case directory.
+Re-run a saved failing (or interesting) case directory. Replay deletes and recreates the case's
+`logs/` directory before it calls `leanguard-run`, because the runner refuses a non-empty
+`log_path`.
 
 ### `minimize`
 
