@@ -35,11 +35,14 @@ protocols are compiled state machines over an immutable image.
 Trace replay is not the only mechanized story. The `lean/DaysExecutor*`
 development proves five theorems about the execution machinery itself: the
 validity of the shipped horizon policy, serializability of each round and
-of whole runs, the service-start discipline those equalities require (with
-executable countermodels showing each clause necessary), and the
-intra-round reordering license that lets device backends batch work. An
-audit driver checks that every declaration these theorems reach rests only
-on Lean's three standard axioms.
+of whole runs under a service-start discipline (with countermodels that
+refute incomplete versions of it; they do not show the discipline is
+necessary), and the intra-round reordering license that lets device
+backends batch work. An audit driver checks that every declaration these
+theorems reach rests only on Lean's three standard axioms. The theorems are
+about the modelled handlers: that the Rust handlers implement the model is
+tested, not proved; see
+[Executor proof surface](/docs/verification/design#executor-proof-surface).
 
 ## Trace certificates: workflow and trust boundary
 

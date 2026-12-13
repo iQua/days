@@ -87,10 +87,80 @@ generated mutants in CI; see [Continuous integration](/docs/verification/leangua
 
 ## Executor proof surface
 
-`lean/DaysExecutor.lean` imports the mechanized executor model. It covers the image and transition
-relations, exact `EventKey` order, safe-horizon construction, serial and round execution,
-decision-point scope, and intra-round reordering. `lean/DaysExecutorAxiomAudit.lean` audits the five
-exported theorem families (`F1` through `F5`) and their transitive axiom use.
+`lean/DaysExecutor.lean` imports the mechanized executor model, the 40 modules of
+`lean/DaysExecutor/`. It covers the image and transition relations, exact `EventKey` order,
+safe-horizon construction, serial and round execution, decision-point scope, and intra-round
+reordering. Five exported theorems state its results (`lean/DaysExecutor/Statements.lean` and
+`Proofs.lean`):
+
+| Theorem | What it states |
+|---|---|
+| `f1RemoteLowerBound_proved` (F1) | The horizon Rust computes, `min(stop, G + L)` for frontier `G` and lookahead `L`, is valid at every post-exchange round start: no event not yet seen at a round's start can arrive at an LP below that LP's bound, and no outbox envelope lies below it. |
+| `f2RoundSerializability_proved` (F2) | A successful round, its drain and its exchange, has the same result as one canonical serial execution of the same events. With one global horizon `H`, the round's events are exactly the events before `H`, less the timers that the round's own feedback cancelled. |
+| `f3RunComposition_proved` (F3) | Successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
+| `f4DecisionPointScope_proved` (F4) | Under the service contract (a packet starts service only at a `TxReady` event, as the single decision of that event, with exactly its completion and arrival as children), F2 and F3 hold. Four further results are counterexamples: one separates an eager selection policy, and three refute incomplete service contracts. |
+| `f5IntraRoundReordering_proved` (F5) | Under an explicit commutation premise, any order of a round's events that keeps each packet's causal order and each node's per-queue-type order has the same result. |
+
+The model includes the transitions the Rust executor takes that change pending events and packet
+state outside ordinary service:
+
+- **Timer cancellation.** A feedback event that supersedes an armed TCP or RoCE retransmission
+  timeout removes that timeout from the pending events (the least matching key) and may arm a new
+  one, as Rust cancels and re-arms. An imported timeout that no sender arms is kept.
+- **ECN marking.** A packet's identity (its attempt, flow, size and kind) is separate from its
+  CE bit. CE can be set only when a switch admits a data packet, it stays with the live copy of the
+  packet, and a retransmission keeps its own identity.
+- **Out-of-band children.** PFC PAUSE and RESUME frames and stage notifies are typed separately
+  from service children: at most one per dispatch, delivered after the exact lane delay. The model
+  lets the egress LPs of one physical switch share a reverse link, as PFC controllers do.
+
+What the proof establishes, and what it does not:
+
+- **It is conditional on the modelled handlers.** F2 and F3 assume seven replay conditions, which
+  the accepted-model package implies: unique LP identifiers, a well-formed descriptor oracle,
+  deterministic transitions, children with valid roles and targets, children whose keys follow
+  their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
+  prove that two schedules of the modelled transition relation agree. They do not prove that the
+  Rust handlers implement that relation. The correspondence is recorded transition by transition
+  as Rust source citations in the Lean comments and is tested by the byte-identity tests and the
+  LeanGuard certificates, not proved.
+- **The compared result is a projection.** It covers each LP's modelled state, its descriptor
+  store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
+  arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism
+  records), the byte encoding of a result, or the reconstruction of a checkpoint.
+- **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
+  Scalar is the oracle. The proof does not show that the CPU or Metal backend exports the same
+  resident packets, or that a saved state can be loaded again.
+- **F4's premise can be met.** `f4_fifo_service_witness` gives an accepted FIFO model that
+  satisfies the service contract and runs a real service commitment, so F4 does not hold only
+  vacuously.
+
+`lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
+`native_decide` and project axioms, requires every module under `lean/DaysExecutor/` to be
+imported, and prints every non-private theorem with the axioms it depends on. Every audited
+declaration may use only Lean's three standard axioms, `propext`, `Classical.choice` and
+`Quot.sound`. After `lake build DaysExecutor`, run it from the repository root:
+
+```bash
+bash lean/scripts/audit-days-executor-axioms.sh
+```
+
+Its summary lines on the current tree:
+
+```text
+PASS forbidden-token scan
+MODULE_COUNT modules=40
+ROOT_COUNT root=DaysExecutor.f1RemoteLowerBound_proved declarations=670
+ROOT_COUNT root=DaysExecutor.f2RoundSerializability_proved declarations=842
+ROOT_COUNT root=DaysExecutor.f3RunComposition_proved declarations=870
+ROOT_COUNT root=DaysExecutor.f4DecisionPointScope_proved declarations=1341
+ROOT_COUNT root=DaysExecutor.f5IntraRoundReordering_proved declarations=1005
+FIVE_ROOT_UNION declarations=1412
+KIND_COUNTS theorem=1375 def=1459 inductive=65 constructor=118 recursor=65 axiom=0 opaque=0 quotient=0 missing=0
+THEOREM_ROOT_COUNT roots=1024
+AXIOM_UNION [propext, Classical.choice, Quot.sound]
+PASS audited_declarations=3082
+```
 
 This proof surface and trace replay answer different questions: the former reasons about the
 executor model, while a certificate checker validates one concrete observed transition sequence.
