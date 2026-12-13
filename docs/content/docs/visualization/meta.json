@@ -1,0 +1,6 @@
+{
+  "title": "Visualization",
+  "pages": ["index", "architecture"],
+  "index": "Overview",
+  "architecture": "Architecture"
+}
