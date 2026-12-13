@@ -362,6 +362,7 @@ dependencies = [
  "petgraph",
  "predicates",
  "rand",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

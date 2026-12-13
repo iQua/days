@@ -1,0 +1,184 @@
+[
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "dict",
+    "flags": 0,
+    "length": 648,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "0",
+    "image_bytes": "12861",
+    "image_fnv": "0x6dfa3be9433b4b91",
+    "stop": "100000000",
+    "end": "100000001",
+    "lookahead": "1000000",
+    "time_unit": 1,
+    "size_unit": 1,
+    "rate_unit": 1,
+    "mode": 0,
+    "backend": 5,
+    "n_hw": 4,
+    "n_lp": 6,
+    "n_links": 6,
+    "n_groups": 0,
+    "n_routes": 1,
+    "n_stages": 0,
+    "k": 2,
+    "hardware": [
+      {"id":"0","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"0","kind":1,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":1,"tier":0,"has_server":0,"server":"0"}
+    ],
+    "lps": [
+      {"id":"0","hw":0,"partition":0},
+      {"id":"1","hw":1,"partition":1},
+      {"id":"2","hw":2,"partition":1},
+      {"id":"3","hw":2,"partition":1},
+      {"id":"4","hw":3,"partition":0},
+      {"id":"5","hw":3,"partition":1}
+    ],
+    "links": [
+      {"id":"0","sender":0,"to":2,"rate":"8000000","propagation":"0","limit":"0","limit_unit":0},
+      {"id":"1","sender":1,"to":3,"rate":"8000000","propagation":"0","limit":"0","limit_unit":0},
+      {"id":"2","sender":2,"to":0,"rate":"8000000","propagation":"0","limit":"100","limit_unit":1},
+      {"id":"3","sender":3,"to":3,"rate":"8000000","propagation":"0","limit":"100","limit_unit":1},
+      {"id":"4","sender":4,"to":1,"rate":"8000000","propagation":"0","limit":"100","limit_unit":1},
+      {"id":"5","sender":5,"to":2,"rate":"8000000","propagation":"0","limit":"100","limit_unit":1}
+    ],
+    "groups": [],
+    "routes": [
+      {"flow":"0","source":0,"target":1,"priority":0,"feedback_priority":0,"nf":3,"nr":3,"forward":[0,3,4],"reverse":[1,5,2]}
+    ],
+    "stages": []
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 0,
+    "length": 344,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "1",
+    "round": "0",
+    "f": "0",
+    "h": "1000000",
+    "events": "2",
+    "messages": "1",
+    "digest": "0x519a23b4e4b79a9a",
+    "rows": [
+      {"busy":"1000000","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0}
+    ],
+    "partitions": [
+      {"local":"0","sent":"1000000","events":"2","valid":3},
+      {"local":"0","sent":"0","events":"0","valid":0}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 0,
+    "length": 344,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "2",
+    "round": "1",
+    "f": "1000000",
+    "h": "2000000",
+    "events": "3",
+    "messages": "1",
+    "digest": "0xd322261ee0f34ad1",
+    "rows": [
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"1000000","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0}
+    ],
+    "partitions": [
+      {"local":"1000000","sent":"0","events":"1","valid":1},
+      {"local":"1000000","sent":"2000000","events":"2","valid":3}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 0,
+    "length": 344,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "3",
+    "round": "2",
+    "f": "2000000",
+    "h": "3000000",
+    "events": "3",
+    "messages": "1",
+    "digest": "0xb092fd9c8be6f5d9",
+    "rows": [
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"1000000","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0}
+    ],
+    "partitions": [
+      {"local":"2000000","sent":"3000000","events":"2","valid":3},
+      {"local":"2000000","sent":"0","events":"1","valid":1}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 0,
+    "length": 344,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "4",
+    "round": "3",
+    "f": "3000000",
+    "h": "4000000",
+    "events": "2",
+    "messages": "0",
+    "digest": "0x00643e47f6f11c85",
+    "rows": [
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0},
+      {"busy":"0","wait":"0","marks":0,"xoff":0,"xon":0,"paused":0}
+    ],
+    "partitions": [
+      {"local":"3000000","sent":"0","events":"1","valid":1},
+      {"local":"3000000","sent":"0","events":"1","valid":1}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "end",
+    "flags": 0,
+    "length": 96,
+    "attempt": 0,
+    "run_id": "1",
+    "seq": "5",
+    "rounds": "4",
+    "events_total": "10",
+    "messages_total": "3",
+    "digest": "0x00643e47f6f11c85",
+    "result_bytes": "8457",
+    "result_fnv": "0xb24c34a0a7255cbd"
+  }
+]

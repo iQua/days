@@ -1,0 +1,75 @@
+[
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "dict",
+    "flags": 0,
+    "length": 156,
+    "attempt": 0,
+    "run_id": "1311768467463790320",
+    "seq": "0",
+    "image_bytes": "1",
+    "image_fnv": "0xaf63e44c8601fa24",
+    "stop": "18446744073709551615",
+    "end": "18446744073709551616",
+    "lookahead": "0",
+    "time_unit": 1,
+    "size_unit": 1,
+    "rate_unit": 1,
+    "mode": 0,
+    "backend": 0,
+    "n_hw": 1,
+    "n_lp": 1,
+    "n_links": 0,
+    "n_groups": 0,
+    "n_routes": 0,
+    "n_stages": 0,
+    "k": 1,
+    "hardware": [
+      {"id":"0","kind":1,"tier":0,"has_server":0,"server":"0"}
+    ],
+    "lps": [
+      {"id":"0","hw":0,"partition":0}
+    ],
+    "links": [],
+    "groups": [],
+    "routes": [],
+    "stages": []
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 0,
+    "length": 120,
+    "attempt": 0,
+    "run_id": "1311768467463790320",
+    "seq": "1",
+    "round": "0",
+    "f": "18446744073709551615",
+    "h": "18446744073709551616",
+    "events": "1",
+    "messages": "0",
+    "digest": "0x003598b9853e8526",
+    "rows": [],
+    "partitions": [
+      {"local":"18446744073709551615","sent":"0","events":"1","valid":1}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "end",
+    "flags": 0,
+    "length": 96,
+    "attempt": 0,
+    "run_id": "1311768467463790320",
+    "seq": "2",
+    "rounds": "1",
+    "events_total": "1",
+    "messages_total": "0",
+    "digest": "0x003598b9853e8526",
+    "result_bytes": "1",
+    "result_fnv": "0xaf63ee4c86020b22"
+  }
+]

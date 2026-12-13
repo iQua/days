@@ -301,3 +301,22 @@ fn stageless_image_retains_at_most_main_generator_size_per_flow() {
          headroom): a per-flow image type grew"
     );
 }
+
+#[test]
+fn custom_graph_image_retains_no_display_or_edge_side_tables() {
+    let text = include_str!("../configs/ci/executor_smoke.toml");
+    let retained = |input: &str| {
+        let path = write_scenario("custom_graph", input.to_owned());
+        let baseline = LIVE_BYTES.with(Cell::get);
+        let image = compile_config_with_route_workers(&path, RouteWorkers::serial()).unwrap();
+        let bytes = LIVE_BYTES.with(Cell::get) - baseline;
+        drop(image);
+        bytes
+    };
+    let plain = retained(text);
+    let attributed = format!(
+        "nodes = [{{id=1, name='London', lat=51.5, lon=0}}]\n{text}\n[link]\n\
+         edge_attributes = [{{propagation_ns=7}}, {{propagation_ns=9, rate_bps=1000000}}]"
+    );
+    assert_eq!(retained(&attributed), plain);
+}
