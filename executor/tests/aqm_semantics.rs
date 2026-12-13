@@ -553,6 +553,68 @@ fn ramp_step_marks_at_its_byte_boundary_and_capacity_drop_takes_precedence() {
     );
 }
 
+#[cfg(feature = "viz")]
+#[test]
+fn viz_counts_the_admission_decision_even_when_ce_is_already_set() {
+    use days_executor::viz::{self, Record, Sample, VizObserver};
+
+    let mut image = aqm_image(ramp(2, 2, 2, 1, 1), &[1, 1, 1, 1]);
+    for packet in &mut image.initial_packets {
+        packet.ecn_marked = true;
+    }
+    validate(&image, Backend::Scalar).unwrap();
+    validate(&image, Backend::Cpu { workers: 2 }).unwrap();
+    let cut = Some(5);
+    let full = run_scalar_with_observations(&image, cut, ObservationMode::Full).unwrap();
+    let decisions = &diagnostics(&full).aqm_transitions;
+    assert!(decisions.iter().all(|d| d.ecn_before));
+    assert_eq!(
+        decisions
+            .iter()
+            .filter(|d| d.action == AqmTransitionAction::Mark)
+            .map(|d| (d.key.time_ns, d.payload))
+            .collect::<Vec<_>>(),
+        [(3, payload(2))]
+    );
+
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    let config = CpuConfig {
+        workers: 2,
+        ..Default::default()
+    };
+    let run = viz::run_cpu(&image, cut, config, Some(&mut tap)).unwrap();
+    assert_eq!(run.result, days_executor::run_scalar(&image, cut).unwrap());
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    // The host sends one byte per ns. The switch spends 100 ns on the first
+    // byte, queues two more, and drops the fourth. Only the third earns a mark.
+    for (f, wait) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 2)] {
+        let Some(Record::Round(round)) = rx.try_recv() else {
+            panic!("missing admission round at {f}")
+        };
+        assert_eq!((round.f, round.h), (f, u128::from(f + 1)));
+        assert_eq!(
+            round.rows,
+            [
+                Sample {
+                    busy: u64::from(f < 4),
+                    wait: 3u64.saturating_sub(f),
+                    ..Default::default()
+                },
+                Sample {
+                    busy: u64::from(f > 0),
+                    wait,
+                    marks: u32::from(f == 3),
+                    ..Default::default()
+                },
+                Sample::default(),
+            ]
+        );
+    }
+    assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 5, .. })));
+}
+
 #[test]
 fn ramp_step_uses_exact_post_enqueue_bytes() {
     let mut image = aqm_image(ramp(8, 5, 5, 1, 1), &[1, 2, 3]);

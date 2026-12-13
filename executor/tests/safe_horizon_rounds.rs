@@ -4052,3 +4052,7 @@ fn exhausted_packet_only_routes_keep_their_channels() {
     wrong_target.channels[0].target = NodeId(3);
     admission::reject(&wrong_target, "no possible route-selected packet emission");
 }
+
+#[cfg(feature = "viz")]
+#[path = "support/viz.rs"]
+mod viz_tests;

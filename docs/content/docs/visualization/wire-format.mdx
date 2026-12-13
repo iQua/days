@@ -1,0 +1,210 @@
+---
+title: Wire Formats v1 and v2
+description: Byte-level reference for DVIZ records, the optional placement block, the display digest and the reader's validation rules.
+---
+
+**Scope: Days AGO.** Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
+
+## Framing
+
+- All integers are unsigned little-endian. `uN` is an N-bit integer, `zN` is exactly N zero bytes, and `x[n]` is exactly `n` consecutive entries. There is no alignment, delimiter, checksum or extra count.
+- A `u128` is stored as the low `u64` followed by the high `u64`. Let `T = 2^64`, one tick after the last representable event time. An exclusive time is valid in `[0, T]`.
+- A file is a concatenation of records. Each WebSocket binary message carries one or more whole, consecutive records with the same bytes. Concatenating the message payloads reproduces the file. Text messages are not allowed. A file reader may receive records split at any byte and exposes nothing from a partial record.
+- Readers keep every `u64` and `u128` as an exact integer. The browser uses `BigInt` and subtracts wide timestamps before converting to a display fraction.
+
+## Stream grammar in v1
+
+One file or one connection describes a single run ID. Attempts are numbered from zero and increase on each whole-window restart.
+
+```text
+stream   = failed* winner
+failed   = provisional-DICT updates INVALIDATE
+winner   = DICT updates END
+updates  = (ROUND | SNAPSHOT | GAP SNAPSHOT)*
+```
+
+- `seq` counts emitted records from zero and advances by one across INVALIDATE and dictionary replacement. A missing sequence number is an error. Only END may carry `seq = 2^64 − 1`.
+- `round` counts semantic rounds within the attempt, from zero. Only a GAP can skip rounds. A ROUND index must be below `2^64 − 1`.
+- A live attempt sets the provisional flag on DICT and on every update. INVALIDATE always has the flag set. END never has it. Attempts never interleave, and a confirmed attempt cannot be invalidated.
+- A retry starts with a new DICT, a strictly larger attempt number, the same run ID, the same `image_bytes`, `image_fnv`, `stop`, `end` and `lookahead`, and round zero.
+- A committed recording contains one unflagged DICT, unflagged updates and END. Its attempt number may be above zero. A late joiner receives DICT, then `GAP [0, n)` with reason 3, then a SNAPSHOT at `n`.
+
+## Common header (32 bytes)
+
+| Offset | Field | Type | Value |
+|---:|---|---|---|
+| 0 | magic | 4 bytes | ASCII `DVIZ` (`44 56 49 5a`) |
+| 4 | version | u16 | 1 |
+| 6 | tag | u8 | 1 DICT, 2 ROUND, 3 GAP, 4 SNAPSHOT, 5 END, 6 INVALIDATE |
+| 7 | flags | u8 | Bit 0 is provisional. Other bits are zero. |
+| 8 | length | u32 | Total record bytes, including this header |
+| 12 | attempt | u32 | Attempt number |
+| 16 | run_id | u64 | Stable across the retries and feeds of one run |
+| 24 | seq | u64 | Record sequence number |
+
+## DICT (tag 1)
+
+```text
+image_bytes:u64  image_fnv:u64  stop:u64  end:u128  lookahead:u64
+time_unit:u8  size_unit:u8  rate_unit:u8  mode:u8  backend:u8  z3
+n_hw:u32  n_lp:u32  n_links:u32  n_groups:u32  n_routes:u32  n_stages:u32  k:u32
+Hardware[n_hw]  LP[n_lp]  Link[n_links]  Group[n_groups]  Route[n_routes]  Stage[n_stages]
+Placement (optional, consumes the remaining DICT bytes)
+
+Hardware = id:u64  kind:u8  tier:u8  has_server:u8  z5  server:u64
+LP       = id:u64  hw:u32  partition:u32
+Link     = id:u64  sender:u32  to:u32  rate:u64  propagation:u64  limit:u64  limit_unit:u8  z7
+Group    = count:u32  member:u32[count]
+Route    = flow:u64  source:u32  target:u32  priority:u8  feedback_priority:u8  z2
+           nf:u32  nr:u32  forward:u32[nf]  reverse:u32[nr]
+Stage    = flow:u64  op:u64  role:u8  algorithm:u8  phase:u8  z1
+           rank:u32  channel:u32  step:u32  stream:u32
+```
+
+The size without placement is `116 + 24 n_hw + 16 n_lp + 48 n_links + Σ(4 + 4 count) + Σ(28 + 4 (nf + nr)) + 36 n_stages` bytes, summing over groups and routes respectively.
+
+**Scalar fields.**
+
+- `image_bytes` and `image_fnv` identify the starting image (see [Checks](#checks)); `image_bytes` must be positive. `stop` is the configured stop, inclusive. `end` is `E`, at most `stop + 1`. `lookahead` is `L`; 0 means the image has no channels. A channel with zero delay is rejected.
+- The three unit codes must be 1: nanoseconds, bytes and bits per second.
+- `mode` 0 sends one row per directed link and requires `n_groups = 0`. `mode` 1 sends one row per group; it requires at least one group, every group nonempty, and the groups must cover every directed link exactly once. `R`, the row count, is `n_links` or `n_groups` accordingly.
+- `backend` names the run that supplied the round windows: 0 synthetic conformance data, 1 round Scalar, 2 CPU, 3 Metal, 4 CUDA, 5 partitioned.
+- `k` is the number of partitions that report rows. `k = 0` omits partition rows and requires `partition = 0` on every LP. Otherwise `k ≤ n_lp`.
+
+**Tables.** All table indexes are zero-based `u32` and must be in range. IDs are the simulator's semantic IDs, even with holes. Tables are sorted by key with no duplicates. Route hops keep traversal order. The dictionary is immutable within an attempt.
+
+| Table | Key | Rules |
+|---|---|---|
+| Hardware | `(kind, id)` | Kind 0 is an end host, kind 1 a switch (including WAN routers and overlay forwarding nodes). Tier 0 means unspecified and is required for hosts. A switch tier is 0, 1 (access or leaf) or 2 (spine); 1 and 2 are used only when known. `has_server` is 0 or 1 and only hosts with known server membership set it; `server` is zero otherwise. |
+| LP | `NodeId` | `hw` indexes Hardware. All egress LPs of one switch share its hardware entry. With `k > 0`, `partition < k` and every partition owns at least one LP. |
+| Link | `LinkId` | One entry per packet egress direction, including idle ones. `sender` indexes the owning LP and `to` indexes the receiving hardware. `rate > 0`. `limit_unit` is 0 for unbounded (limit 0), 1 for a TailDrop packet capacity or 2 for an ECN-ramp byte capacity. Finite limits are positive. A link whose sender is a host must have `limit_unit = 0`. |
+| Group | First member's `LinkId` | Members are strictly increasing Link indexes. |
+| Route | `FlowId` | `source` and `target` index LPs. Both priorities are 0 to 7. `forward` and `reverse` list Link indexes in traversal order. A nonempty forward path starts with a link whose `sender` is exactly the `source` LP; each later link's sender LP is on the hardware the previous link reached; the last link reaches the hardware of the `target` LP. The reverse path follows the same rule from `target` to `source`. Either path may be empty. Delay-only notifications and compute have two empty paths. A missing route means unreported, not idle. |
+| Stage | Generator `FlowId` | The flow must have a Route entry. Role 0 is a collective, with algorithm 0 to 4 (RingAllReduce, AllGather, ReduceScatter, AllToAll, SendRecv), phase 0 to 3 (ReduceScatter, AllGather, AllToAll, SendRecv) and a one-based `step` (at least 1). Role 1 is compute: its route has two empty paths, and algorithm, phase, channel and step are zero. Other roles are rejected. `stream` is the issue stream. Stages are labels only. |
+
+### Optional placement block
+
+When bytes remain inside the DICT after the Stage table, they hold exactly one placement block. Without the block, the DICT is byte-for-byte the original format. Readers that predate the block reject an extended DICT.
+
+```text
+Placement = version:u8  system:u8  Node[n_hw]
+Node      = name_len:u8  name:byte[name_len]  coordinates(system)
+0 none    = (empty)
+1 geo     = lat:f64  lon:f64
+2 xyz     = x:f64  y:f64  z:f64
+```
+
+- `version` is 1. `system` is 0 (names only), 1 (geographic) or 2 (Cartesian), for the whole table.
+- Entry `i` describes `Hardware[i]`. There is no index, tag or padding.
+- A name is 1 to 255 bytes of strict UTF-8 without U+0000, unique by exact bytes within its hardware kind. A host and a switch may share a name and a location. Case, accents and Unicode normalization are significant.
+- Each `f64` is little-endian IEEE 754 binary64. NaN and infinities are rejected. Latitude comes first, north positive, in [−90, 90]; longitude second, east positive, in [−180, 180]; bounds are inclusive and nothing is wrapped or clamped. Cartesian coordinates accept any finite value in arbitrary scene units.
+- The block adds `2 + Σ(1 + name_len + 8a)` bytes, with `a` = 0, 2 or 3 for systems 0, 1 and 2.
+- A short block, an unknown version or system, a suffix that begins with zero, a second block or a trailing byte is rejected. A failed block is never treated as absent.
+
+Placement comes from scenario metadata outside the simulation image. It does not enter the image fingerprint, the display digest or the Summary. See [WAN overlays](/docs/visualization/wan-overlays).
+
+## ROUND (tag 2)
+
+```text
+round:u64  f:u64  h:u128  events:u64  messages:u64  digest:u64
+Sample[R]  Partition[k]
+
+Sample    = busy:u64  wait:u64  marks:u32  xoff:u32  xon:u32  paused:u8  z3
+Partition = local:u64  sent:u64  events:u64  valid:u8  z7
+```
+
+A ROUND is `88 + 32 R + 32 k` bytes. Sample `i` describes Link `i` or Group `i` according to `mode`; rows are never omitted.
+
+- `round` is the next expected round. `events > 0`. `F < H ≤ E`, `H` must equal `min(E, F + L)` (or `E` without channels), and `F` is at least the previous `H`. Without channels, `messages` is zero.
+- `events` counts dispatched semantic transitions. `messages` counts each child event sent to a different LP once, in the round that produced it.
+- `busy ≤ H − F` in every row. The meaning of each Sample field is on the [overview](/docs/visualization#what-it-shows).
+- `digest` is the running display digest after this round.
+- Partition `i` is rank `i`. `valid` bit 0 means `local` is present and bit 1 means `sent` is present; `valid` has no other bits, and an absent value must be written as zero. `local` is the least pending time among the rank's LPs before the drain, and the minimum over present values equals `F`. A rank is active when bit 0 is set and `local < H`. A rank has positive events exactly when it is active, so a rank with no `local` has zero events. The rank events sum to `events`. `sent` is the least arrival time among records the rank sent to other ranks during the drain. A present `sent` requires `k > 1`, positive rank events, positive `messages` and `sent ≥ H`.
+
+## GAP, SNAPSHOT, END and INVALIDATE
+
+```text
+GAP         (tag 3, 52 B)      first:u64  next:u64  reason:u32
+SNAPSHOT    (tag 4, 96+80R B)  resume:u64  prev_h:u128  events_total:u128  messages_total:u128
+                               digest:u64  State[R]
+State                          busy_total:u128  wait:u64  paused:u8  z7
+                               marks_total:u128  xoff_total:u128  xon_total:u128
+END         (tag 5, 96 B)      rounds:u64  events_total:u128  messages_total:u128
+                               digest:u64  result_bytes:u64  result_fnv:u64
+INVALIDATE  (tag 6, 36 B)      reason:u32
+```
+
+A reader keeps a recovery state: the number of rounds `n`, the previous `H`, cumulative events and messages, per-row totals and current gauges, and the running digest.
+
+- **GAP** marks rounds `[first, next)` as missing. `first = n` and `next > first`. Reasons: 1 backpressure, 2 intentional decimation, 3 late join (only with `first = 0`). The next record must be a SNAPSHOT with `resume = next`.
+- **SNAPSHOT** is the state after rounds `[0, resume)` of this attempt, with `resume > 0`. `prev_h` is `H` of round `resume − 1`. Each State sums `busy` and the three counts and copies the last `wait` and `paused`. For groups, `busy_total` sums the per-round maxima. Without a preceding GAP, a snapshot must equal the locally accumulated state exactly.
+- **END** requires `rounds = n`, matching event and message totals, the matching display digest and `result_bytes > 0`. The producer writes the successful Summary fingerprint into `result_bytes` and `result_fnv`; readers cannot check those two values against the run. Nothing follows END. A run with no rounds is DICT then END with zero totals and the seed digest.
+- **INVALIDATE** discards the whole visible attempt. Reasons: 1 capacity restart, 2 execution or readback failure, 3 recording failure.
+
+**Snapshot bounds after a gap.** With `q = next − first` and `ΔH = prev_h − old_H` (old `H` is zero when joining before the first round): totals and horizons must not decrease, `prev_h ≤ E` and `ΔH ≥ q`. With finite `L`, `ΔH ≥ (q − 1) L + (1 if prev_h = E else L)`. Without channels, `q = 1`, `first = 0`, `prev_h = E` and no messages. Each row's busy increase is at most `ΔH` and, with finite `L`, at most `q L`. Each of `marks_total`, `xoff_total` and `xon_total` grows by at most `q (2^32 − 1)` per row. Global events grow by at least `q` and at most `q (2^64 − 1)`; global messages grow by at most `q (2^64 − 1)`. These checks bound the anchor; they cannot verify the missing rounds.
+
+## Checks
+
+Days AGO uses FNV-1a-64: for each byte `b`, `h = (h XOR b) × 0x100000001b3 mod 2^64`, starting from `0xcbf29ce484222325`, with no final mixing.
+
+1. **Starting image.** `image_bytes` and `image_fnv` are the byte count and FNV-1a-64 of the UTF-8 text of `format!("{image:#?}")` for the validated starting `SimulationImage`, without a trailing newline.
+2. **Display digest.** The seed `D0` and each round hash a canonical projection, with the widths shown and no padding:
+
+   ```text
+   D0 = feed(basis, "DVIZ1" || lookahead:u64 || end:u128 || mode:u8 || R:u32)
+   for each row in dictionary order:
+       D0 = feed(D0, member_count:u32 || member_LinkId:u64[member_count])
+
+   D[r+1] = feed(D[r], round:u64 || f:u64 || h:u128 || events:u64 || messages:u64)
+   for each Sample in row order:
+       D[r+1] = feed(D[r+1], busy:u64 || wait:u64 || marks:u32 || xoff:u32 || xon:u32 || paused:u8)
+   ```
+
+   In link mode each row is a single-member list. The digest excludes padding, partition rows, placement, the backend, run and attempt identifiers, routes, stages and all control records. A SNAPSHOT at `n` and END after `n` rounds carry `D[n]`. After a GAP, a reader verifies forward from the snapshot's digest.
+3. **Final result.** `result_bytes` and `result_fnv` fingerprint `format!("{result:#?}")` of the successful Summary result at `E`. For a sliced partitioned result, the value is `PartitionedResult::fingerprint(image)`, written as bytes then hash.
+
+A matching digest or fingerprint is a check, not a proof of equality. These renderings depend on the producer revision, so compare checks only between runs of the same revision.
+
+## Reader validation
+
+Both readers reject, before exposing the offending data:
+
+- bad magic, another version, unknown tags, flags, units or codes, nonzero reserved bytes, and bytes after END;
+- inconsistent counts, sizes, references, order, times, totals or digests, and stale data from a discarded attempt;
+- any violation of the field rules above, including a zero `image_bytes` or `result_bytes`, `end > stop + 1`, a mode and group table that disagree, a route path that does not connect its endpoints, a collective `step` of zero, a partition row whose activity disagrees with its events, a replacement DICT that changes `image_bytes`, `image_fnv`, `stop`, `end` or `lookahead`, a `seq` of `2^64 − 1` on any record other than END, and a ROUND index of `2^64 − 1`;
+- a ROUND in which more ranks report a send than there are messages;
+- a ROUND in which the sum of `xoff + xon` over all rows exceeds `messages`, or a SNAPSHOT in which the increase of those totals exceeds the increase in `messages_total`;
+- a `wait` above the byte limit of a direction with `limit_unit = 2`, or, for a group whose members all have byte limits, above the largest member limit.
+
+Reader resource limits are separate from these errors: at most 16 MiB per record, 262,144 dictionary table entries and 1,048,576 route hops. The browser reports a malformed stream as `WireError` and a local limit as `ResourceError`.
+
+## Golden streams
+
+`viz/golden/` holds six binary streams, each with a JSON file of the decoded records. Both readers must reproduce every field. The JSON writes `u64` and `u128` values as decimal strings and hashes as `0x` followed by 16 lowercase hex digits.
+
+| Stream | Bytes | Contents | D0 | END digest |
+|---|---:|---|---|---|
+| `single.bin` | 2,120 | One packet, two CPU partitions | `b0c579c564e18679` | `00643e47f6f11c85` |
+| `pulse.bin` | 2,144 | CPU windows with ECN marks and PFC commands | `4636da3017512429` | `623272bdb5dd355f` |
+| `recovery.bin` | 1,932 | The pulse run with rounds 1 to 3 replaced by a GAP and SNAPSHOT | `4636da3017512429` | `623272bdb5dd355f` |
+| `retry.bin` | 2,020 | Constructed: an invalidated attempt, then a winner with groups | `cbbc858c6f8bf0ba` | `4419c97674d54aa0` |
+| `sentinel.bin` | 372 | Constructed: a round at the last representable tick, `H = E = 2^64` | `45e9c231b683d40e` | `003598b9853e8526` |
+| `geo.bin` | 2,510 | A four-router WAN with a 134-byte geographic placement block | `b3f9b2df55dd65c3` | `ed4cfaa6dab342e0` |
+
+`retry.bin` is a protocol trace with a discarded attempt, so it is not a valid committed recording. `viz/recorder/pulse.toml` is the scenario behind `pulse.bin`; [Recording and replay](/docs/visualization/recorder#check-a-recording-against-a-golden-stream) shows how to reproduce it.
+
+## Sampled windows in v2
+
+All records carry version 2. DICT, INVALIDATE and END keep their v1 layouts and attempt rules. DICT requires CPU (`backend = 2`) or Metal (`backend = 3`) and `k = 0`. The only update is WINDOW (tag 7), with `120 + 48 × R` bytes including the common header. A zero-round run has no updates.
+
+```text
+first:u64 next:u64 f:u64 h:u128 events:u128 messages:u128 skipped:u64 digest:u64
+Row[R]
+Row = completed_bytes:u128 wait:u128 waiting:u64 in_service:u8 paused:u8 z6
+```
+
+Windows cover consecutive nonempty round ranges `[first, next)` starting at `first = 0` (CPU begins with `[0, 1)`; Metal's first wave may cover multiple rounds). The first round starts at `f` and the last ends at `h`. Counts include all covered rounds. `skipped` counts intermediate sample cuts lost to a full ring. The next publication still covers every completed byte. END confirms the total number of rounds.
+
+Each row gives a byte delta and the final waiting bytes, waiting packets, service bit and pause mask. Groups sum the delta, take independent queue maxima and combine bits with OR. Unsampled decisions and service durations are unavailable.
+
+Use the v1 display seed calculation with the five ASCII bytes `DVIZ2`. For each window, continue FNV-1a over the little-endian payload fields in order through `skipped`, followed by each row without its six padding bytes. Exclude the header and digest field. END repeats the final digest. Sampling depends on wall time, so matching simulations can have different window digests.

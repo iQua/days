@@ -1,0 +1,33 @@
+seed = 1000
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.001
+
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 500, kmax_bytes = 500, pmax = 1 }
+
+[link]
+mode = "Pfc"
+propagation_ns = 50
+
+[link.pfc]
+host_links = true
+buffer_capacity = [100000, 0, 0, 0, 0, 0, 0, 0]
+xoff = [900, 0, 0, 0, 0, 0, 0, 0]
+xon = [100, 0, 0, 0, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 1]]
+priority = 0
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000
+arr_dist = { type = "Uniform", low = 0.0000001, high = 0.0000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }

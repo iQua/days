@@ -2403,3 +2403,7 @@ fn p21_a2_gpu_ignored_pacing_timer_preserves_its_resident_packet() {
     assert_eq!(drained.summary.received_packets, 1);
     assert!(drained.pending_events.is_empty());
 }
+
+#[cfg(feature = "viz")]
+#[path = "support/metal_viz.rs"]
+mod metal_viz;

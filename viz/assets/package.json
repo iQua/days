@@ -1,0 +1,12 @@
+{
+  "name": "days-assets",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "manifest": "node src/validate.mjs --write",
+    "test": "node --test src/*.test.mjs && node src/validate.mjs"
+  },
+  "devDependencies": {
+    "three": "0.186.0"
+  }
+}

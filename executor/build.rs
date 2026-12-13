@@ -11,6 +11,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src/cuda_round_lps_per_warp.inc");
     println!("cargo:rerun-if-changed=src/cuda_exchange_merge_body.inc");
 
+    if env::var_os("CARGO_FEATURE_METAL").is_some() && env::var_os("CARGO_FEATURE_VIZ").is_some() {
+        assemble_observed_metal();
+    }
+
     if env::var_os("CARGO_FEATURE_CUDA").is_none() {
         return;
     }
@@ -114,4 +118,94 @@ fn require_success(nvcc: &OsString, operation: &str, output: Output) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn assemble_observed_metal() {
+    println!("cargo:rerun-if-changed=src/metal_kernels.metal");
+    println!("cargo:rerun-if-changed=src/metal/viz.metal");
+    println!("cargo:rerun-if-changed=src/metal/reduce.metal");
+    let manifest_dir = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").expect("Cargo provides CARGO_MANIFEST_DIR"),
+    );
+    let read = |rel: &str| {
+        fs::read_to_string(manifest_dir.join(rel))
+            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"))
+    };
+    let mut source = read("src/metal_kernels.metal");
+    let viz = read("src/metal/viz.metal");
+    let reduce = read("src/metal/reduce.metal");
+    for (site, addition) in [
+        ("inline bool source_queue_insert(", viz.as_str()),
+        (
+            "bool control = DAYS_MECHANISMS && roce_control_kind(record[PK_KIND]);",
+            "viz_enqueue(viz_owner(error, node, params), record[PK_SIZE]);",
+        ),
+        (
+            "stream_state[batch] = written + 1;",
+            "viz_owner(error, node, params).messages += 1;",
+        ),
+        (
+            "remote_meta[base + 3] = index + 1;",
+            "viz_owner(error, node, params).messages += 1;",
+        ),
+        (
+            "frame[PK_META_2] = pause;",
+            "viz_command(error, node, params, scheduler_state, ingress, pause);",
+        ),
+        (
+            "if (DAYS_MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(",
+            "viz_service(viz_owner(error, node, params), event[E_TIME], departure_time, selected[PK_SIZE]);",
+        ),
+        (
+            "event[PK_KIND] |= PK_ECN_FLAG;",
+            "viz_owner(error, node, params).marks += 1;",
+        ),
+        (
+            "queue_meta[queue_base + 4] = queued_bytes + event[PK_SIZE];",
+            "viz_enqueue(viz_owner(error, node, params), event[PK_SIZE]);",
+        ),
+        (
+            "lp_state[state + L_ERROR_DEMAND] = 0;",
+            "viz_reset(lp_state, node, params, control);",
+        ),
+        ("kernel void days_round_finalize(", reduce.as_str()),
+    ] {
+        let index = unique_site(&source, site);
+        source.insert_str(index, &format!("{addition}\n    "));
+    }
+    let start = unique_site(&source, "kernel void days_round_finalize(");
+    let args = "const device ulong *lp_state [[buffer(18)]],\n    const device ulong *stream_state [[buffer(25)]],\n    uint lane [[thread_index_in_threadgroup]]";
+    let index = start + unique_site(&source[start..], args);
+    source.replace_range(
+        index..index + "const ".len(),
+        "const device ulong *scheduler [[buffer(27)]],\n    ",
+    );
+    // All lanes participate in `viz_finalize`'s threadgroup reduction before lane zero
+    // clears `C_CONTINUATION`, preserving the P21 race fix without stalling the barrier.
+    let early = "if (fast && lane != 0) {\n        return;\n    }\n    ";
+    let early_index = start + unique_site(&source[start..], early);
+    source.replace_range(early_index..early_index + early.len(), "");
+    let fast_publish = "if (fast) {\n        control[C_CONTINUATION] = 0;\n        control[C_ROUNDS] += 1;\n        return;\n    }";
+    let fast_index = start + unique_site(&source[start..], fast_publish);
+    source.replace_range(
+        fast_index..fast_index + fast_publish.len(),
+        "threadgroup ulong2 partial[32];\n    viz_finalize(lp_state, params, control, scheduler, lane, partial);\n    if (fast) {\n        if (lane == 0) {\n            control[C_CONTINUATION] = 0;\n            control[C_ROUNDS] += 1;\n        }\n        return;\n    }",
+    );
+    if env::var_os("CARGO_FEATURE_METAL_TEST_HOOKS").is_some() {
+        source.insert_str(
+            0,
+            "#define DAYS_DOMINANT_ARENA_HIGH_WATER 1\n#define DAYS_RESUME_SCAN_COUNT 1\n#define DAYS_MERGE_AUDIT 1\n",
+        );
+    }
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
+    fs::write(out_dir.join("observed_metal_kernels.metal"), source)
+        .expect("observed Metal shader source must be written");
+}
+
+fn unique_site(source: &str, site: &str) -> usize {
+    let mut matches = source.match_indices(site);
+    match (matches.next(), matches.next()) {
+        (Some((index, _)), None) => index,
+        _ => panic!("observed Metal site missing or ambiguous: {site}"),
+    }
 }
