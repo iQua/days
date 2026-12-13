@@ -6,7 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use days::scenario::compile_config;
 use days_executor::{
-    CaptureRequest, ObservationMode, collective_transitions_csv, fifo_transitions_csv,
+    CaptureRequest, ObservationMode, aqm_transitions_csv, collective_transitions_csv,
+    dcqcn_cnp_arrivals_csv, dcqcn_transitions_csv, fifo_transitions_csv,
     run_scalar_with_certificate_capture, run_scalar_with_observations, sp_transitions_csv,
     taildrop_transitions_csv,
 };
@@ -182,4 +183,151 @@ fn testgen_replay_should_request_checker_coverpoints() {
             .is_some_and(|v| v.iter().any(|point| point == "taildrop_enqueue")),
         "{summary}"
     );
+}
+
+#[test]
+fn fresh_aqm_producer_trace_emits_coverage_and_rejects_mutation() {
+    let image = compile_config("configs/leanguard/aqm_roce_acks_ramp.toml").unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let diagnostics = result.diagnostics.as_ref().unwrap();
+    let csv = aqm_transitions_csv(
+        &diagnostics.aqm_transitions,
+        &result.observed_packets,
+        image.seed,
+    )
+    .unwrap();
+    let dir = tempdir().unwrap();
+    let csv_path = dir.path().join("aqm.csv");
+    let cov_path = dir.path().join("aqm_cov.json");
+    fs::write(&csv_path, &csv).unwrap();
+
+    Command::new("lean/.lake/build/bin/days_aqm_check")
+        .arg("--coverage-out")
+        .arg(&cov_path)
+        .arg(&csv_path)
+        .assert()
+        .success()
+        .stdout("ACCEPT\n");
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cov_path).unwrap()).unwrap();
+    assert_eq!(report["checker"], "days_aqm_check");
+    assert_eq!(report["accept"], true);
+    let rows = csv.lines().count() - 1;
+    assert_eq!(report["stats"]["rows"], rows);
+    assert_eq!(report["stats"]["processed_rows"], rows);
+    let cover: Vec<&str> = report["cover"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for expected in [
+        "below_kmin",
+        "inside_ramp_mark",
+        "inside_ramp_pass",
+        "at_or_above_kmax",
+        "byte_cap_drop",
+        "non_data_at_or_above_kmin",
+        "ce_already_set",
+        "multihop_payload",
+    ] {
+        assert!(cover.contains(&expected), "missing {expected} in {cover:?}");
+    }
+
+    let mutated = csv.replacen(",mark\n", ",enqueue\n", 1);
+    assert_ne!(mutated, csv);
+    let bad_path = dir.path().join("aqm_bad.csv");
+    let bad_cov = dir.path().join("aqm_bad_cov.json");
+    fs::write(&bad_path, mutated).unwrap();
+    Command::new("lean/.lake/build/bin/days_aqm_check")
+        .arg("--coverage-out")
+        .arg(&bad_cov)
+        .arg(&bad_path)
+        .assert()
+        .code(1);
+    let bad_report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&bad_cov).unwrap()).unwrap();
+    assert_eq!(bad_report["checker"], "days_aqm_check");
+    assert_eq!(bad_report["accept"], false);
+    assert!(bad_report["error"].as_str().is_some_and(|e| !e.is_empty()));
+}
+
+#[test]
+fn fresh_dcqcn_producer_trace_emits_coverage_in_single_and_trace_modes() {
+    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    let diagnostics = result.diagnostics.as_ref().unwrap();
+    let dcqcn_csv = dcqcn_transitions_csv(&diagnostics.mechanism_transitions).unwrap();
+    let cnp_csv = dcqcn_cnp_arrivals_csv(&result.arrivals, &result.observed_packets);
+    let dir = tempdir().unwrap();
+    let dcqcn_path = dir.path().join("dcqcn.csv");
+    let cnp_path = dir.path().join("cnp.csv");
+    fs::write(&dcqcn_path, &dcqcn_csv).unwrap();
+    fs::write(&cnp_path, &cnp_csv).unwrap();
+    let rows = dcqcn_csv.lines().count() - 1;
+
+    let single_cov = dir.path().join("dcqcn_single.json");
+    Command::new("lean/.lake/build/bin/days_dcqcn_check")
+        .arg("--coverage-out")
+        .arg(&single_cov)
+        .arg(&dcqcn_path)
+        .assert()
+        .success()
+        .stdout("ACCEPT\n");
+    let single: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&single_cov).unwrap()).unwrap();
+    assert_eq!(single["checker"], "days_dcqcn_check");
+    assert_eq!(single["accept"], true);
+    assert_eq!(single["stats"]["rows"], rows);
+    assert_eq!(single["stats"]["processed_rows"], rows);
+
+    let trace_cov = dir.path().join("dcqcn_trace.json");
+    Command::new("lean/.lake/build/bin/days_dcqcn_check")
+        .arg("trace")
+        .arg(&dcqcn_path)
+        .arg(&cnp_path)
+        .arg("--coverage-out")
+        .arg(&trace_cov)
+        .assert()
+        .success()
+        .stdout("ACCEPT\n");
+    let traced: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&trace_cov).unwrap()).unwrap();
+    assert_eq!(traced, single);
+    let cover: Vec<&str> = traced["cover"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for expected in [
+        "first_feedback_arm",
+        "feedback_decrease_opened",
+        "alpha_increase",
+        "alpha_decay",
+        "decrease_cut",
+        "decrease_keeps_target",
+        "freeze_armed",
+        "tick_idle",
+        "tick_rate_update",
+    ] {
+        assert!(cover.contains(&expected), "missing {expected} in {cover:?}");
+    }
+
+    let mutated = dcqcn_csv.replacen(",feedback,", ",tick,", 1);
+    assert_ne!(mutated, dcqcn_csv);
+    let bad_path = dir.path().join("dcqcn_bad.csv");
+    let bad_cov = dir.path().join("dcqcn_bad.json");
+    fs::write(&bad_path, mutated).unwrap();
+    Command::new("lean/.lake/build/bin/days_dcqcn_check")
+        .arg("--coverage-out")
+        .arg(&bad_cov)
+        .arg(&bad_path)
+        .assert()
+        .code(1);
+    let bad_report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&bad_cov).unwrap()).unwrap();
+    assert_eq!(bad_report["checker"], "days_dcqcn_check");
+    assert_eq!(bad_report["accept"], false);
+    assert!(bad_report["error"].as_str().is_some_and(|e| !e.is_empty()));
 }

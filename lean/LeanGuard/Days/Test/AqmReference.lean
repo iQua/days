@@ -19,20 +19,25 @@ open LeanGuard.Days.Semantics
 def sameQueue (first second : Row) : Bool :=
   first.nodeId = second.nodeId && first.queueId = second.queueId
 
-def checkContinuityReference (rows : List Row) : Except String Unit := do
-  let rec go (seed : Option Nat) (previous : List Row) : List Row → Except String Unit
-    | [] => pure ()
-    | row :: rest => do
-        if let some first := seed then
-          require row.srcLine (row.seed = first) "the seed differs from the run's first row"
-        match previous.find? (sameQueue · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine (sameConfig prior row)
-              s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-        go (some (seed.getD row.seed)) (row :: previous.filter (fun prior => !sameQueue prior row))
-          rest
-  go none [] rows
+def firstContinuityViolationReference (rows : List Row) : Option (Nat × String) :=
+  let rec go (index : Nat) (seed : Option Nat) (previous : List Row) :
+      List Row → Option (Nat × String)
+    | [] => none
+    | row :: rest =>
+        let check : Except String Unit := do
+          if let some first := seed then
+            require row.srcLine (row.seed = first) "the seed differs from the run's first row"
+          match previous.find? (sameQueue · row) with
+          | none => pure ()
+          | some prior =>
+              require row.srcLine (sameConfig prior row)
+                s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+        match check with
+        | .error msg => some (index, msg)
+        | .ok _ =>
+            go (index + 1) (some (seed.getD row.seed))
+              (row :: previous.filter (fun prior => !sameQueue prior row)) rest
+  go 0 none [] rows
 
 /-- The executor's data kinds (`PacketKind::is_data`), written out independently of `dataKind`. -/
 def dataKindsReference : List String := ["data", "tcp_data", "roce_data"]
@@ -64,8 +69,17 @@ def decisionReference : Decision := fun row =>
   else
     .enqueue
 
+def firstRowViolationReference (rows : List Row) : Option (Nat × String) :=
+  let rec go (index : Nat) : List Row → Option (Nat × String)
+    | [] => none
+    | row :: rest =>
+        match checkRow decisionReference row with
+        | .error msg => some (index, msg)
+        | .ok _ => go (index + 1) rest
+  go 0 rows
+
 /-- Sort by packet and canonical position, then report the earliest bad transition. -/
-def checkPacketKindsReference (rows : List Row) : Except String Unit := do
+def firstPacketKindsViolationReference (rows : List Row) : Option (Nat × String) := Id.run do
   let indexed := rows.toArray.mapIdx fun index row => (index, row)
   let sorted := indexed.qsort fun (i, a) (j, b) =>
     a.payloadId < b.payloadId || (a.payloadId = b.payloadId && i < j)
@@ -85,13 +99,23 @@ def checkPacketKindsReference (rows : List Row) : Except String Unit := do
     else
       firstLine := row.srcLine
     previous := some row
-  if let some (_, msg) := violation then throw msg
+  return violation
+
+private def earlierViolation (a b : Option (Nat × Nat × String)) :
+    Option (Nat × Nat × String) :=
+  match a, b with
+  | none, other => other
+  | some _, none => a
+  | some (i, p, _), some (j, q, _) =>
+      if i < j || (i = j && p ≤ q) then a else b
 
 def checkRowsReference (rows : List Row) : Except String Unit := do
   let rows ← canonicalize rows
-  for row in rows do
-    checkRow decisionReference row
-  checkContinuityReference rows
-  checkPacketKindsReference rows
+  let rowErr := (firstRowViolationReference rows).map fun (i, msg) => (i, 0, msg)
+  let contErr := (firstContinuityViolationReference rows).map fun (i, msg) => (i, 1, msg)
+  let kindErr := (firstPacketKindsViolationReference rows).map fun (i, msg) => (i, 2, msg)
+  match earlierViolation (earlierViolation rowErr contErr) kindErr with
+  | none => pure ()
+  | some (_, _, msg) => throw msg
 
 end LeanGuard.Days.AqmEventLog

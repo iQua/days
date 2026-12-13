@@ -1,6 +1,9 @@
 import DaysExecutor.Event
 import LeanGuard.Days.Semantics
+import LeanGuard.Shared.Check
+import LeanGuard.Shared.Coverage
 import LeanGuard.Shared.Csv
+import LeanGuard.Shared.TraceSpec
 
 namespace LeanGuard.Days.AqmEventLog
 
@@ -153,47 +156,163 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
 def sameConfig (first second : Row) : Bool :=
   first.config = second.config
 
-/-- Each queue's rows continue its configuration, and every row names the run's one seed. One pass
-in canonical order keeps each queue's most recent row in a hash map, so each row is compared with
-the same prior row in O(1) expected. -/
-def checkContinuity (rows : List Row) : Except String Unit := do
-  let mut last : Std.HashMap (Nat × Nat) Row := ∅
-  let mut seed : Option Nat := none
-  for row in rows do
-    match seed with
-    | none => seed := some row.seed
-    | some first =>
-        require row.srcLine (row.seed = first) "the seed differs from the run's first row"
-    match last.get? (row.nodeId, row.queueId) with
-    | none => pure ()
-    | some prior =>
-        require row.srcLine (sameConfig prior row)
-          s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-    last := last.insert (row.nodeId, row.queueId) row
-
 def kindChangeMessage (row : Row) (firstKind : String) (firstLine : Nat) : String :=
   s!"packet kind of payload {row.payloadId} changes between its rows: {firstKind} at line {firstLine}, {row.packetKind} here"
 
-/-- Other hops may set CE between observations. No hop can clear it, change a
-packet's identity or forward it after a drop. -/
-def checkPacketKinds (rows : List Row) : Except String Unit := do
-  let mut seen : Std.HashMap Nat (Nat × Row) := ∅
-  for row in rows do
-    let (first, prior) := seen.getD row.payloadId (row.srcLine, row)
-    if first != row.srcLine then
-      require row.srcLine (prior.packetKind == row.packetKind)
-        (kindChangeMessage row prior.packetKind first)
-      require row.srcLine (prior.packetSizeBytes == row.packetSizeBytes)
-        "payload size changed between hops"
-      require row.srcLine (prior.action != .drop) "forwarded a dropped packet"
-      require row.srcLine (!prior.ecnAfter || row.ecnBefore) "lost CE between hops"
-    seen := seen.insert row.payloadId (first, row)
+structure ReplayState where
+  lastKey : Option DaysExecutor.EventKey := none
+  seed : Option Nat := none
+  lastQueue : Std.HashMap (Nat × Nat) Row := ∅
+  seenPayloads : Std.HashMap Nat (Nat × Row) := ∅
+deriving Repr
 
-def checkRows (rows : List Row) : Except String Unit := do
-  let rows ← canonicalize rows
-  for row in rows do
-    checkRow decision row
-  checkContinuity rows
-  checkPacketKinds rows
+/-- Single-pass replay step: verifies key monotonicity, the row's ECN ramp decision, run-wide
+seed and per-queue config continuity, and per-payload identity/size/drop/CE monotonicity. -/
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (decide (previous < key row)) "duplicate canonical event key"
+  checkRow decision row
+  let seed ←
+    match state.seed with
+    | none => pure (some row.seed)
+    | some first =>
+        require row.srcLine (row.seed = first) "the seed differs from the run's first row"
+        pure (some first)
+  match state.lastQueue.get? (row.nodeId, row.queueId) with
+  | none => pure ()
+  | some prior =>
+      require row.srcLine (sameConfig prior row)
+        s!"AQM config does not continue the prior config for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+  let lastQueue := state.lastQueue.insert (row.nodeId, row.queueId) row
+  let seenPayloads ←
+    match state.seenPayloads.get? row.payloadId with
+    | none => pure (state.seenPayloads.insert row.payloadId (row.srcLine, row))
+    | some (first, prior) =>
+        require row.srcLine (prior.packetKind == row.packetKind)
+          (kindChangeMessage row prior.packetKind first)
+        require row.srcLine (prior.packetSizeBytes == row.packetSizeBytes)
+          "payload size changed between hops"
+        require row.srcLine (prior.action != .drop) "forwarded a dropped packet"
+        require row.srcLine (!prior.ecnAfter || row.ecnBefore) "lost CE between hops"
+        pure (state.seenPayloads.insert row.payloadId (first, row))
+  pure { lastKey := some (key row), seed, lastQueue, seenPayloads }
+
+/-- Observational semantic coverpoints for the Days ECN byte ramp (`Aqm.rampDecision`) and
+multi-hop payload continuity. Purely observational; never alters replay state or verdicts. -/
+def recordCover (coverage : CoverageState) (state : ReplayState) (row : Row) : CoverageState :=
+  let coverage := covTick coverage
+  if !row.config.wellFormed then
+    coverage
+  else
+    let coverage :=
+      if state.seenPayloads.contains row.payloadId then
+        covHit coverage "multihop_payload"
+      else
+        coverage
+    let coverage := if row.ecnBefore then covHit coverage "ce_already_set" else coverage
+    let depth := row.queuedBytesBefore + row.packetSizeBytes
+    if !Aqm.queueByteSumRepresentable row.queuedBytesBefore row.packetSizeBytes then
+      covHit coverage "byte_overflow_drop"
+    else if row.capacityBytes < depth then
+      covHit coverage "byte_cap_drop"
+    else
+      let coverage :=
+        if depth = row.capacityBytes then covHit coverage "at_capacity_admit" else coverage
+      if !row.isData then
+        if depth < row.kminBytes then covHit coverage "non_data_below_kmin"
+        else covHit coverage "non_data_at_or_above_kmin"
+      else if depth < row.kminBytes then
+        covHit coverage "below_kmin"
+      else if row.kmaxBytes ≤ depth then
+        let coverage := covHit coverage "at_or_above_kmax"
+        if depth = row.kmaxBytes then covHit coverage "at_kmax_boundary" else coverage
+      else
+        let coverage :=
+          if depth = row.kminBytes then covHit coverage "at_kmin_ramp_boundary" else coverage
+        let u := Aqm.draw (Aqm.queueKey row.seed row.nodeId row.queueId) row.payloadId
+        let span := row.pmaxDenominator * (row.kmaxBytes - row.kminBytes)
+        if (u * span) / LeanGuard.Days.SplitMix.modulus <
+            row.pmaxNumerator * (depth - row.kminBytes) then
+          covHit coverage "inside_ramp_mark"
+        else
+          covHit coverage "inside_ramp_pass"
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (state : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage state row
+
+def replayCanonicalRowsWithCoverage (rows : List Row) (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState}
+    {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec traceSpec.init rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (coverage : CoverageState) :
+    Except.mapError Prod.fst
+        ((replayCanonicalRowsWithCoverage rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows coverage
+
+def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+  match canonicalize rows with
+  | .error error => .error (error, {})
+  | .ok sorted =>
+      match replayCanonicalRowsWithCoverage sorted {} with
+      | .error error => .error error
+      | .ok (_, coverage) => .ok coverage
+
+def checkRows (rows : List Row) : Except String Unit :=
+  match canonicalize rows with
+  | .error error => .error error
+  | .ok sorted =>
+      match TraceSpec.replayM traceSpec traceSpec.init sorted with
+      | .error error => .error error
+      | .ok _ => .ok ()
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
+    checkRowsWithCoverage rows = .ok coverage →
+      ∃ sorted state,
+        canonicalize rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalize rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun⟩
+
+theorem checkRowsWithCoverage_agrees (rows : List Row) :
+    Except.mapError Prod.fst ((checkRowsWithCoverage rows).map (fun _ => ())) =
+      checkRows rows := by
+  unfold checkRowsWithCoverage checkRows
+  cases hcanon : canonicalize rows with
+  | error error => rfl
+  | ok sorted =>
+      have hagrees := replayCanonicalRowsWithCoverage_agrees sorted {}
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error err =>
+          simp [hrun, Except.map, Except.mapError] at hagrees ⊢
+          simp [← hagrees]
+      | ok pair =>
+          simp [hrun, Except.map, Except.mapError] at hagrees ⊢
+          simp [← hagrees]
 
 end LeanGuard.Days.AqmEventLog
