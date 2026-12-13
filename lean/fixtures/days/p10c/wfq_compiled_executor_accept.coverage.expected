@@ -1,0 +1,1 @@
+{"checker":"days_mechanisms_check:wfq","accept":true,"cover":["class_count_ge_2","complete_drains_idle","complete_nonempty","enqueue_start_from_prev_finish","enqueue_start_from_virtual_time","enqueue_when_idle","fluid_advance_piecewise","select_multi_eligible","select_single_eligible"],"stats":{"rows":108,"processed_rows":108}}

@@ -1,0 +1,1 @@
+{"checker":"days_mechanisms_check:drr","accept":true,"cover":["class_count_ge_2","deficit_exact_zero_nonempty","deficit_positive_remaining","deficit_reset_on_drain","multi_class_eligible","other_class_accumulates_deficit","scan_advance_no_wrap","scan_steps_zero","single_wrap_grant"],"stats":{"rows":36,"processed_rows":36}}

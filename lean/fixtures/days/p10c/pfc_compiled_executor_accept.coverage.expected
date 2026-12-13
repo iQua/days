@@ -1,0 +1,1 @@
+{"checker":"days_mechanisms_check:pfc","accept":true,"cover":["admit_below_xoff","admit_while_asserted","control_pause","control_resume","drain_above_xon","drain_while_unasserted","occ_eq_xoff","occ_eq_xon","pause_assert","resume_assert"],"stats":{"rows":104,"processed_rows":104}}

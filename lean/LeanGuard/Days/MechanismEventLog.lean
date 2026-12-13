@@ -1,6 +1,8 @@
 import DaysExecutor.Image
 import LeanGuard.Days.Semantics
+import LeanGuard.Shared.Coverage
 import LeanGuard.Shared.Csv
+import LeanGuard.Shared.TraceSpec
 
 namespace LeanGuard.Days.MechanismEventLog
 
@@ -296,16 +298,6 @@ def requireSome (line : Nat) (name : String) : Option α → Except String α
   | some value => pure value
   | none => throw s!"line {line}: missing required field: {name}"
 
-def sameMonitor (first second : Row) : Bool :=
-  first.kind = .threshold && second.kind = .threshold &&
-    first.nodeId = second.nodeId && first.queueId = second.queueId &&
-    first.controlledLink = second.controlledLink && first.priority = second.priority
-
-def sameControlledQueue (first second : Row) : Bool :=
-  first.kind = .control && second.kind = .control &&
-    first.nodeId = second.nodeId && first.queueId = second.queueId &&
-    first.controlledLink = second.controlledLink && first.priority = second.priority
-
 def strictlyIncreasing : List Nat → Bool
   | [] | [_] => true
   | first :: second :: rest => first < second && strictlyIncreasing (second :: rest)
@@ -383,40 +375,178 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
   check sorted
   pure sorted
 
-def checkRows (rows : List Row) (complete : Bool := false) : Except String Unit := do
-  let rows ← canonicalize rows
-  let rec continuity (previous : List Row) : List Row → Except String Unit
-    | [] => pure ()
-    | row :: rest => do
-        match previous.find? (sameMonitor · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine
-              (prior.xonBytes = row.xonBytes && prior.xoffBytes = row.xoffBytes &&
-                prior.bufferCapacityBytes = row.bufferCapacityBytes)
-              s!"PFC threshold config discontinuity for monitor (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
-            require row.srcLine
-              (prior.afterOccupancyBytes = row.beforeOccupancyBytes &&
-                prior.afterAsserted = row.beforeAsserted)
-              s!"PFC threshold state discontinuity for monitor (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
-        match previous.find? (sameControlledQueue · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine (prior.afterControllers = row.beforeControllers)
-              s!"PFC controller-set discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
-        continuity (row :: previous.filter (fun prior =>
-          !sameMonitor prior row && !sameControlledQueue prior row)) rest
-  continuity [] rows
-  for row in rows do checkRow row
-  if complete then
-    let mut pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := ∅
-    for row in rows do
-      if let some action := row.controlAction then
+structure MonitorState where
+  xonBytes : Option Nat
+  xoffBytes : Option Nat
+  bufferCapacityBytes : Option Nat
+  afterOccupancyBytes : Option Nat
+  afterAsserted : Option Bool
+deriving DecidableEq, Repr
+
+structure ReplayState where
+  monitors : Std.HashMap (Nat × Nat × Nat × Nat) MonitorState := {}
+  queues : Std.HashMap (Nat × Nat × Nat × Nat) (List Nat) := {}
+  pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := {}
+  lastKey : Option DaysExecutor.EventKey := none
+deriving Repr
+
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (decide (previous < row.key)) "global key went backwards"
+  let id := (row.nodeId, row.queueId, row.controlledLink, row.priority)
+  match row.kind with
+  | .threshold =>
+      if let some prior := state.monitors.get? id then
+        require row.srcLine
+          (prior.xonBytes = row.xonBytes && prior.xoffBytes = row.xoffBytes &&
+            prior.bufferCapacityBytes = row.bufferCapacityBytes)
+          s!"PFC threshold config discontinuity for monitor (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
+        require row.srcLine
+          (prior.afterOccupancyBytes = row.beforeOccupancyBytes &&
+            prior.afterAsserted = row.beforeAsserted)
+          s!"PFC threshold state discontinuity for monitor (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
+  | .control =>
+      if let some priorControllers := state.queues.get? id then
+        require row.srcLine (priorControllers = row.beforeControllers)
+          s!"PFC controller-set discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId}, controlled_link={row.controlledLink}, priority={row.priority})"
+  checkRow row
+  let pending :=
+    match row.controlAction with
+    | none => state.pending
+    | some action =>
         let key := (row.controller.getD row.nodeId, row.controlledLink, row.priority, action == .pause)
-        let count := pending.getD key 0
-        if row.kind == .threshold then pending := pending.insert key (count + 1)
-        else if count > 0 then pending := pending.insert key (count - 1)
-    unless pending.toList.all (·.2 == 0) do throw "missing PFC control delivery"
+        let count := state.pending.getD key 0
+        if row.kind == .threshold then state.pending.insert key (count + 1)
+        else if count > 0 then state.pending.insert key (count - 1)
+        else state.pending
+  match row.kind with
+  | .threshold =>
+      let monitor : MonitorState :=
+        { xonBytes := row.xonBytes
+          xoffBytes := row.xoffBytes
+          bufferCapacityBytes := row.bufferCapacityBytes
+          afterOccupancyBytes := row.afterOccupancyBytes
+          afterAsserted := row.afterAsserted }
+      pure { state with monitors := state.monitors.insert id monitor, pending, lastKey := some row.key }
+  | .control =>
+      pure { state with queues := state.queues.insert id row.afterControllers, pending, lastKey := some row.key }
+
+def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
+  let coverage := covSeen (covTick coverage) row.priority
+  let coverage := if coverage.seen.size ≥ 2 then covHit coverage "multi_priority_seen" else coverage
+  match row.kind with
+  | .threshold =>
+      match row.occupancyAction, row.beforeAsserted, row.afterOccupancyBytes, row.xonBytes, row.xoffBytes with
+      | some .admit, some false, some occ, _, some xoff =>
+          if xoff ≤ occ then
+            let coverage := covHit coverage "pause_assert"
+            if occ = xoff then covHit coverage "occ_eq_xoff"
+            else covHit coverage "occ_gt_xoff"
+          else
+            covHit coverage "admit_below_xoff"
+      | some .admit, some true, _, _, _ =>
+          covHit coverage "admit_while_asserted"
+      | some .drain, some false, _, _, _ =>
+          covHit coverage "drain_while_unasserted"
+      | some .drain, some true, some occ, some xon, _ =>
+          if occ ≤ xon then
+            let coverage := covHit coverage "resume_assert"
+            if occ = xon then covHit coverage "occ_eq_xon"
+            else covHit coverage "occ_lt_xon"
+          else
+            covHit coverage "drain_above_xon"
+      | _, _, _, _, _ => coverage
+  | .control =>
+      match row.controlAction with
+      | some .pause =>
+          let coverage := covHit coverage "control_pause"
+          if row.afterControllers.length ≥ 2 then
+            covHit coverage "multi_controller_pause"
+          else
+            coverage
+      | some .resume =>
+          let coverage := covHit coverage "control_resume"
+          if !row.afterControllers.isEmpty then
+            covHit coverage "control_resume_still_paused"
+          else
+            coverage
+      | none => coverage
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (_ : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage row
+
+def replayCanonicalRowsWithCoverage (rows : List Row) (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState}
+    {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec traceSpec.init rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (coverage : CoverageState) :
+    Except.mapError Prod.fst ((replayCanonicalRowsWithCoverage rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows coverage
+
+def checkPending (state : ReplayState) : Except String Unit := do
+  unless state.pending.toList.all (·.2 == 0) do throw "missing PFC control delivery"
+
+def checkRowsWithCoverage (rows : List Row) (complete : Bool := false) : CheckOutcome :=
+  match canonicalize rows with
+  | .error error => .error (error, {})
+  | .ok sorted =>
+      match replayCanonicalRowsWithCoverage sorted {} with
+      | .error error => .error error
+      | .ok (state, coverage) =>
+          if complete then
+            match checkPending state with
+            | .error error => .error (error, coverage)
+            | .ok _ => .ok coverage
+          else
+            .ok coverage
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {complete : Bool} {coverage : CoverageState} :
+    checkRowsWithCoverage rows complete = .ok coverage →
+      ∃ sorted state,
+        canonicalize rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state ∧
+        (complete = false ∨ checkPending state = .ok ()) := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalize rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          cases complete with
+          | false =>
+              exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun, Or.inl rfl⟩
+          | true =>
+              simp at h
+              cases hpend : checkPending state with
+              | error error => simp [hpend] at h
+              | ok _ =>
+                  exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun, Or.inr hpend⟩
+
+def checkRows (rows : List Row) (complete : Bool := false) : Except String Unit :=
+  match checkRowsWithCoverage rows complete with
+  | .ok _ => pure ()
+  | .error (error, _) => throw error
 
 def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Row) :=
   parseCsvRows content
@@ -429,24 +559,24 @@ def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (Li
 
 /-- The standalone file claims a complete run. Partial companions need the
 event inventory to distinguish an omitted delivery from an in-flight frame. -/
+def checkCompleteWithCoverage (rows : List Row) : CheckOutcome := checkRowsWithCoverage rows true
+
 def checkComplete (rows : List Row) : Except String Unit := checkRows rows true
 
 end PfcLog
 
 /-- A service-only CSV cannot establish eligibility. It can still rule out
 duplicate candidates and a retired packet reappearing at this switch. -/
-private def checkCandidates (rows : List α)
-    (fields : α → Nat × Nat × List Packet × Nat) : Except String Unit := do
-  let mut retired : Std.HashSet (Nat × Nat) := ∅
-  for row in rows do
-    let (line, node, packets, selected) := fields row
-    let mut seen : Std.HashSet Nat := ∅
-    for p in packets do
-      require line (0 < p.sizeBytes && p.sizeBytes < 2^64) "invalid scheduler packet size"
-      require line (!seen.contains p.id) s!"duplicate scheduler candidate {p.id}"
-      require line (!retired.contains (node, p.id)) s!"retired scheduler payload {p.id}"
-      seen := seen.insert p.id
-    retired := retired.insert (node, selected)
+private def checkRowCandidates (retired : Std.HashSet (Nat × Nat))
+    (line node : Nat) (packets : List Packet) (selected : Nat) :
+    Except String (Std.HashSet (Nat × Nat)) := do
+  let mut seen : Std.HashSet Nat := ∅
+  for p in packets do
+    require line (0 < p.sizeBytes && p.sizeBytes < 2^64) "invalid scheduler packet size"
+    require line (!seen.contains p.id) s!"duplicate scheduler candidate {p.id}"
+    require line (!retired.contains (node, p.id)) s!"retired scheduler payload {p.id}"
+    seen := seen.insert p.id
+  pure (retired.insert (node, selected))
 
 namespace DrrLog
 
@@ -492,9 +622,6 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def sameQueue (first second : Row) : Bool :=
-  first.nodeId = second.nodeId && first.queueId = second.queueId
-
 def checkRow (row : Row) : Except String Unit := do
   require row.srcLine (row.key.phase = 2) "DRR service certificate must have phase 2"
   require row.srcLine (row.classCount > 0) "DRR class count must be positive"
@@ -525,25 +652,127 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
   check sorted
   pure sorted
 
-def checkRows (rows : List Row) : Except String Unit := do
-  let rows ← canonicalize rows
-  let rec continuity (previous : List Row) : List Row → Except String Unit
-    | [] => pure ()
-    | row :: rest => do
-        match previous.find? (sameQueue · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine
-              (prior.classCount = row.classCount && prior.quantaBytes = row.quantaBytes)
-              s!"DRR config discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-            require row.srcLine
-              (prior.afterDeficitsBytes = row.beforeDeficitsBytes &&
-                prior.afterCurrentClass = row.beforeCurrentClass)
-              s!"DRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-        continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
-  continuity [] rows
-  checkCandidates rows fun r => (r.srcLine, r.nodeId, r.eligiblePackets, r.selectedPayload)
-  for row in rows do checkRow row
+structure QueueState where
+  classCount : Nat
+  quantaBytes : List Nat
+  afterDeficitsBytes : List Nat
+  afterCurrentClass : Nat
+deriving DecidableEq, Repr
+
+structure ReplayState where
+  queues : Std.HashMap (Nat × Nat) QueueState := {}
+  retired : Std.HashSet (Nat × Nat) := ∅
+  lastKey : Option DaysExecutor.EventKey := none
+deriving Repr
+
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (decide (previous < row.key)) "global key went backwards"
+  let id := (row.nodeId, row.queueId)
+  if let some prior := state.queues.get? id then
+    require row.srcLine
+      (prior.classCount = row.classCount && prior.quantaBytes = row.quantaBytes)
+      s!"DRR config discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+    require row.srcLine
+      (prior.afterDeficitsBytes = row.beforeDeficitsBytes &&
+        prior.afterCurrentClass = row.beforeCurrentClass)
+      s!"DRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+  let retired ← checkRowCandidates state.retired row.srcLine row.nodeId row.eligiblePackets
+    row.selectedPayload
+  checkRow row
+  let next : QueueState :=
+    { classCount := row.classCount
+      quantaBytes := row.quantaBytes
+      afterDeficitsBytes := row.afterDeficitsBytes
+      afterCurrentClass := row.afterCurrentClass }
+  pure { queues := state.queues.insert id next, retired, lastKey := some row.key }
+
+def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
+  let coverage := covTick coverage
+  let coverage := if row.classCount ≥ 2 then covHit coverage "class_count_ge_2" else coverage
+  if row.classCount = 0 then coverage
+  else
+    let eligClasses := row.eligiblePackets.foldl
+      (fun (seen : Std.HashSet Nat) p => seen.insert (packetClass p row.classCount)) ∅
+    let coverage :=
+      if eligClasses.size ≥ 2 then covHit coverage "multi_class_eligible" else coverage
+    let wraps := (row.beforeCurrentClass + row.scanSteps) / row.classCount
+    let coverage :=
+      if row.scanSteps = 0 then covHit coverage "scan_steps_zero"
+      else if wraps = 0 then covHit coverage "scan_advance_no_wrap"
+      else if wraps = 1 then covHit coverage "single_wrap_grant"
+      else covHit coverage "multi_wrap_grant"
+    let selected := row.afterCurrentClass
+    let nonempty := row.eligiblePackets.any fun q =>
+      q.id != row.selectedPayload && packetClass q row.classCount == selected
+    let selectedAfter := row.afterDeficitsBytes.getD selected 0
+    let coverage :=
+      if !nonempty then covHit coverage "deficit_reset_on_drain"
+      else if selectedAfter = 0 then covHit coverage "deficit_exact_zero_nonempty"
+      else covHit coverage "deficit_positive_remaining"
+    let otherAccumulated :=
+      (List.range row.classCount).any fun i =>
+        i != selected &&
+          row.beforeDeficitsBytes.getD i 0 < row.afterDeficitsBytes.getD i 0
+    if otherAccumulated then covHit coverage "other_class_accumulates_deficit" else coverage
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (_ : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage row
+
+def replayCanonicalRowsWithCoverage (rows : List Row) (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState}
+    {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec traceSpec.init rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (coverage : CoverageState) :
+    Except.mapError Prod.fst ((replayCanonicalRowsWithCoverage rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows coverage
+
+def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+  match canonicalize rows with
+  | .error error => .error (error, {})
+  | .ok sorted =>
+      match replayCanonicalRowsWithCoverage sorted {} with
+      | .error error => .error error
+      | .ok (_, coverage) => .ok coverage
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
+    checkRowsWithCoverage rows = .ok coverage →
+      ∃ sorted state,
+        canonicalize rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalize rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun⟩
+
+def checkRows (rows : List Row) : Except String Unit :=
+  match checkRowsWithCoverage rows with
+  | .ok _ => pure ()
+  | .error (error, _) => throw error
 
 def parseCsv (content : String) : Except String (List Row) :=
   parseCsvRows content
@@ -596,9 +825,6 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def sameQueue (first second : Row) : Bool :=
-  first.nodeId = second.nodeId && first.queueId = second.queueId
-
 def checkRow (row : Row) : Except String Unit := do
   require row.srcLine (row.key.phase = 2) "WRR service certificate must have phase 2"
   require row.srcLine (row.classCount > 0) "WRR class count must be positive"
@@ -624,25 +850,130 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
   check sorted
   pure sorted
 
-def checkRows (rows : List Row) : Except String Unit := do
-  let rows ← canonicalize rows
-  let rec continuity (previous : List Row) : List Row → Except String Unit
-    | [] => pure ()
-    | row :: rest => do
-        match previous.find? (sameQueue · row) with
-        | none => pure ()
-        | some prior =>
-            require row.srcLine
-              (prior.classCount = row.classCount && prior.weights = row.weights)
-              s!"WRR config discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-            require row.srcLine
-              (prior.afterPacketsSent = row.beforePacketsSent &&
-                prior.afterCurrentClass = row.beforeCurrentClass)
-              s!"WRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
-        continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
-  continuity [] rows
-  checkCandidates rows fun r => (r.srcLine, r.nodeId, r.eligiblePackets, r.selectedPayload)
-  for row in rows do checkRow row
+structure QueueState where
+  classCount : Nat
+  weights : List Nat
+  afterPacketsSent : List Nat
+  afterCurrentClass : Nat
+deriving DecidableEq, Repr
+
+structure ReplayState where
+  queues : Std.HashMap (Nat × Nat) QueueState := {}
+  retired : Std.HashSet (Nat × Nat) := ∅
+  lastKey : Option DaysExecutor.EventKey := none
+deriving Repr
+
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (decide (previous < row.key)) "global key went backwards"
+  let id := (row.nodeId, row.queueId)
+  if let some prior := state.queues.get? id then
+    require row.srcLine
+      (prior.classCount = row.classCount && prior.weights = row.weights)
+      s!"WRR config discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+    require row.srcLine
+      (prior.afterPacketsSent = row.beforePacketsSent &&
+        prior.afterCurrentClass = row.beforeCurrentClass)
+      s!"WRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
+  let retired ← checkRowCandidates state.retired row.srcLine row.nodeId row.eligiblePackets
+    row.selectedPayload
+  checkRow row
+  let next : QueueState :=
+    { classCount := row.classCount
+      weights := row.weights
+      afterPacketsSent := row.afterPacketsSent
+      afterCurrentClass := row.afterCurrentClass }
+  pure { queues := state.queues.insert id next, retired, lastKey := some row.key }
+
+def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
+  let coverage := covTick coverage
+  let coverage := if row.classCount ≥ 2 then covHit coverage "class_count_ge_2" else coverage
+  if row.classCount = 0 then coverage
+  else
+    let eligClasses := row.eligiblePackets.foldl
+      (fun (seen : Std.HashSet Nat) p => seen.insert (packetClass p row.classCount)) ∅
+    let coverage :=
+      if eligClasses.size ≥ 2 then covHit coverage "multi_class_eligible" else coverage
+    let bc := row.beforeCurrentClass
+    let ac := row.afterCurrentClass
+    let bSentBc := row.beforePacketsSent.getD bc 0
+    let wBc := row.weights.getD bc 0
+    let bSentAc := row.beforePacketsSent.getD ac 0
+    let wAc := row.weights.getD ac 0
+    let aSentAc := row.afterPacketsSent.getD ac 0
+    let coverage :=
+      if bc = ac && bSentBc < wBc then covHit coverage "stay_on_cursor" else coverage
+    let coverage :=
+      if wAc > 0 && aSentAc = wAc then covHit coverage "quota_exhausted_on_serve" else coverage
+    let wrapped := wAc > 0 && bSentAc ≥ wAc
+    let coverage := if wrapped then covHit coverage "full_cycle_wrap_reset" else coverage
+    let coverage :=
+      if bc != ac && wBc > 0 && bSentBc ≥ wBc then
+        covHit coverage "advance_after_quota_exhausted"
+      else coverage
+    let baseOffset := (ac + row.classCount - bc % row.classCount) % row.classCount
+    let offset := if wrapped then baseOffset + row.classCount else baseOffset
+    let skippedEmpty := (List.range offset).any fun k =>
+      !eligClasses.contains ((bc + k) % row.classCount)
+    if skippedEmpty then covHit coverage "skip_empty_class" else coverage
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (_ : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage row
+
+def replayCanonicalRowsWithCoverage (rows : List Row) (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState}
+    {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec traceSpec.init rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (coverage : CoverageState) :
+    Except.mapError Prod.fst ((replayCanonicalRowsWithCoverage rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows coverage
+
+def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+  match canonicalize rows with
+  | .error error => .error (error, {})
+  | .ok sorted =>
+      match replayCanonicalRowsWithCoverage sorted {} with
+      | .error error => .error error
+      | .ok (_, coverage) => .ok coverage
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
+    checkRowsWithCoverage rows = .ok coverage →
+      ∃ sorted state,
+        canonicalize rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalize rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun⟩
+
+def checkRows (rows : List Row) : Except String Unit :=
+  match checkRowsWithCoverage rows with
+  | .ok _ => pure ()
+  | .error (error, _) => throw error
 
 def parseCsv (content : String) : Except String (List Row) :=
   parseCsvRows content
@@ -1097,10 +1428,133 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
   check sorted
   pure sorted
 
-/-- Replays `rows`, joining every queue with a PFC monitor to `pfc`, the run's PFC certificate. -/
-def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String Unit := do
+structure ReplayState where
+  monitors : Std.HashMap (Nat × Nat) Bool := {}
+  replay : Replay := {}
+  controls : List PfcLog.Row := []
+  lastKey : Option DaysExecutor.EventKey := none
+
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (decide (previous < row.key)) "global key went backwards"
+  let (due, later) := state.controls.span (fun control => decide (control.key < row.key))
+  let replay ← due.foldlM (applyControl state.monitors) state.replay
+  let replay ← checkRow state.monitors replay row
+  pure { state with replay, controls := later, lastKey := some row.key }
+
+/-- Classify the Parekh–Gallager fluid-clock integration step: returns `(crossed, exhausted)`
+where `crossed` is the number of fluid departures crossed and `exhausted` is true when all
+active fluid work drains (`total` reaches 0). -/
+def fluidAdvanceSummary (rateBps : Nat) (weights : List Nat) (state : Wfq.State) (timeNs : Nat) :
+    Nat × Bool := Id.run do
+  let active := (state.finishTimes.zip weights).filter (fun (f, _) => state.virtualTime < f)
+  let mut total := active.foldl (fun sum (_, w) => sum + w) 0
+  let mut work := (((timeNs - state.lastUpdatedNs) * rateBps : Nat) : Rat) / 1_000_000_000
+  let mut v := state.virtualTime
+  let mut crossed := 0
+  for (finish, weight) in active.mergeSort (fun a b => a.1 ≤ b.1) do
+    let cost := (finish - v) * total
+    if work ≤ cost then return (crossed, false)
+    v := finish
+    work := work - cost
+    total := total - weight
+    crossed := crossed + 1
+  return (crossed, !active.isEmpty)
+
+def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
+  let coverage := covTick coverage
+  let coverage := if row.weights.length ≥ 2 then covHit coverage "class_count_ge_2" else coverage
+  match row.kind with
+  | .initial => coverage
+  | .enqueue =>
+      let idle := row.before.activePackets.all (· = 0)
+      if idle then
+        covHit coverage "enqueue_when_idle"
+      else
+        let n := row.weights.length
+        let coverage :=
+          match row.flow with
+          | some flow =>
+              if n > 0 then
+                let prevFinish := row.before.finishTimes.getD (flow % n) 0
+                if row.after.virtualTime < prevFinish then
+                  covHit coverage "enqueue_start_from_prev_finish"
+                else
+                  covHit coverage "enqueue_start_from_virtual_time"
+              else coverage
+          | none => coverage
+        let (crossed, exhausted) :=
+          fluidAdvanceSummary row.rateBps row.weights row.before row.key.timeNs
+        let coverage :=
+          if (crossed ≥ 1 && !exhausted) || crossed ≥ 2 then
+            covHit coverage "fluid_advance_piecewise"
+          else coverage
+        if exhausted then covHit coverage "fluid_advance_exhausted" else coverage
+  | .select =>
+      let coverage :=
+        if !row.pausedPriorities.isEmpty then covHit coverage "select_with_pfc_pause" else coverage
+      let eligible := row.queuedPackets.filter fun p => !row.pausedPriorities.contains p.pfcPriority
+      let coverage :=
+        if eligible.length = 1 then covHit coverage "select_single_eligible"
+        else if eligible.length ≥ 2 then covHit coverage "select_multi_eligible"
+        else coverage
+      match eligible with
+      | [] => coverage
+      | first :: rest =>
+          let minFinish :=
+            rest.foldl (fun best p => if p.finish < best then p.finish else best) first.finish
+          let tieCount := (eligible.filter (·.finish = minFinish)).length
+          let coverage :=
+            if tieCount ≥ 2 then covHit coverage "select_finish_tag_tie" else coverage
+          let skippedPaused := row.queuedPackets.any fun p =>
+            row.pausedPriorities.contains p.pfcPriority && p.finish < minFinish
+          if skippedPaused then covHit coverage "select_pfc_skips_lower_tag" else coverage
+  | .complete =>
+      let (crossed, exhausted) :=
+        fluidAdvanceSummary row.rateBps row.weights row.before row.key.timeNs
+      let coverage :=
+        if (crossed ≥ 1 && !exhausted) || crossed ≥ 2 then
+          covHit coverage "fluid_advance_piecewise"
+        else coverage
+      let coverage :=
+        if exhausted then covHit coverage "fluid_advance_exhausted" else coverage
+      if row.after.activePackets.all (· = 0) then
+        covHit coverage "complete_drains_idle"
+      else
+        covHit coverage "complete_nonempty"
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (_ : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage row
+
+def replayCanonicalRowsWithCoverage (start : ReplayState) (rows : List Row)
+    (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage start rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {start : ReplayState} {rows : List Row}
+    {coverage : CoverageState} {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage start rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec start rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (start : ReplayState) (rows : List Row)
+    (coverage : CoverageState) :
+    Except.mapError Prod.fst
+        ((replayCanonicalRowsWithCoverage start rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec start rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage start rows coverage
+
+def startState (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String ReplayState := do
   let initial := rows.filter (·.kind = .initial)
-  let events ← canonicalize (rows.filter (·.kind != .initial))
   let monitors ← rows.foldlM
     (fun (monitors : Std.HashMap (Nat × Nat) Bool) row => do
       let id := (row.nodeId, row.queueId)
@@ -1119,19 +1573,66 @@ def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String
         let sorted ← PfcLog.canonicalize pfcRows
         pure (sorted.filter (·.kind = .control))
   let replay ← initial.foldlM checkInitial {}
-  let endTime := (pfc.getD []).foldl (fun t row => max t row.key.timeNs)
+  pure { monitors, replay, controls }
+
+def endTime (events : List Row) (pfc : Option (List PfcLog.Row)) : Nat :=
+  (pfc.getD []).foldl (fun t row => max t row.key.timeNs)
     ((events.getLast?.map (·.key.timeNs)).getD 0)
-  let rec go (replay : Replay) (controls : List PfcLog.Row) : List Row → Except String Unit
-    | [] => do
-        for (_, queue) in replay.queues do
-          if let some deadline := queue.deadline then
-            if deadline ≤ endTime then throw s!"WFQ missing departure at {deadline} ns"
-    | row :: rest => do
-        let (due, later) := controls.span (fun control => decide (control.key < row.key))
-        let replay ← due.foldlM (applyControl monitors) replay
-        let replay ← checkRow monitors replay row
-        go replay later rest
-  go replay controls events
+
+def checkDeadlines (state : ReplayState) (cut : Nat) : Except String Unit := do
+  for (_, queue) in state.replay.queues do
+    if let some deadline := queue.deadline then
+      if deadline ≤ cut then throw s!"WFQ missing departure at {deadline} ns"
+
+/-- Replays `rows`, joining every queue with a PFC monitor to `pfc`, the run's PFC certificate. -/
+def checkRowsWithCoverage (rows : List Row) (pfc : Option (List PfcLog.Row) := none) :
+    CheckOutcome :=
+  match canonicalize (rows.filter (·.kind != .initial)) with
+  | .error error => .error (error, {})
+  | .ok events =>
+      match startState rows pfc with
+      | .error error => .error (error, {})
+      | .ok start =>
+          match replayCanonicalRowsWithCoverage start events {} with
+          | .error error => .error error
+          | .ok (state, coverage) =>
+              match checkDeadlines state (endTime events pfc) with
+              | .error error => .error (error, coverage)
+              | .ok _ => .ok coverage
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {pfc : Option (List PfcLog.Row)}
+    {coverage : CoverageState} :
+    checkRowsWithCoverage rows pfc = .ok coverage →
+      ∃ events start state,
+        canonicalize (rows.filter (·.kind != .initial)) = .ok events ∧
+        startState rows pfc = .ok start ∧
+        TraceSpec.Replay traceSpec start events state ∧
+        checkDeadlines state (endTime events pfc) = .ok () := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalize (rows.filter (·.kind != .initial)) with
+  | error error => simp [hcanon] at h
+  | ok events =>
+      simp [hcanon] at h
+      cases hstart : startState rows pfc with
+      | error error => simp [hstart] at h
+      | ok start =>
+          simp [hstart] at h
+          cases hrun : replayCanonicalRowsWithCoverage start events {} with
+          | error error => simp [hrun] at h
+          | ok pair =>
+              rcases pair with ⟨state, coverage'⟩
+              simp [hrun] at h
+              cases hdead : checkDeadlines state (endTime events pfc) with
+              | error error => simp [hdead] at h
+              | ok _ =>
+                  exact ⟨events, start, state, rfl, rfl,
+                    replayCanonicalRowsWithCoverage_sound hrun, hdead⟩
+
+def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String Unit :=
+  match checkRowsWithCoverage rows pfc with
+  | .ok _ => pure ()
+  | .error (error, _) => throw error
 
 def parseCsv (content : String) : Except String (List Row) :=
   parseCsvRows content

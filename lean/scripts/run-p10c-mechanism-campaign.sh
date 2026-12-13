@@ -39,6 +39,27 @@ for mechanism in rate pfc drr wrr wfq fifo; do
     else
       echo "ok: $(basename "$csv")"
     fi
+
+    cov_expected="${csv%.csv}.coverage.expected"
+    if [[ -f "$cov_expected" ]]; then
+      coverage="$(mktemp -p "$lean_dir")"
+      checked=$((checked + 1))
+      set +e
+      "$checker" --coverage-out "$coverage" "$mechanism" "$csv" ${companion[@]+"${companion[@]}"} >/dev/null 2>&1
+      cov_exit=$?
+      set -e
+      expected_coverage="$(<"$cov_expected")"
+      actual_coverage="$(<"$coverage")"
+      if [[ "$cov_exit" != "$expected_exit" || "$expected_coverage" != "$actual_coverage" ]]; then
+        echo "coverage fixture failed: $(basename "$csv")" >&2
+        echo "expected coverage: $expected_coverage" >&2
+        echo "actual coverage:   $actual_coverage" >&2
+        failures=$((failures + 1))
+      else
+        echo "ok: $(basename "$csv") coverage"
+      fi
+      rm -f "$coverage"
+    fi
   done
 done
 
