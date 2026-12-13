@@ -5,6 +5,7 @@ import { hit as cameraHit, navigation, viewFor } from './navigation.js'
 import { installSites, callouts } from './sites.js'
 import { Descent } from './descent.js'
 import { Flight } from './flight.js'
+import { pickMesh } from './picking.js'
 import { layout } from './layout.js'
 import { worldPlan, dial, place } from './world.js'
 import { projection } from './store.js'
@@ -147,6 +148,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   const renderer = new T.WebGLRenderer({
     powerPreference: 'high-performance',
     antialias: true,
+    stencil: true,
     logarithmicDepthBuffer: true,
   })
   renderer.toneMapping = T.ACESFilmicToneMapping
@@ -178,8 +180,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     animate = true,
     last = 0,
     ready = false
-  const ray = new T.Raycaster(),
-    ndc = new T.Vector2()
+  const ndc = new T.Vector2()
   function resize() {
     width = root.clientWidth
     height = root.clientHeight
@@ -228,7 +229,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
-    if (active) graphic.highlight(active)
+    if (active) graphic.highlight(active, focus)
     ready = plan.kind !== 'globe'
     if (!ready) {
       const now = plan
@@ -289,101 +290,8 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   function pick(x, y) {
     if (!plan) return
     ndc.set((x / width) * 2 - 1, 1 - (y / height) * 2)
-    ray.setFromCamera(ndc, camera)
-    const r = ray.ray
-    r.origin.copy(flight.eye)
-    let nearest = Infinity,
-      hit
-    const a = new V(),
-      b = new V(),
-      point = new V()
-    const pixel = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height
-    const test = (pos, size, type, index, row) => {
-      const distance = pos.distanceTo(r.origin)
-      if (distance > nearest || r.distanceToPoint(pos) > size + pixel * distance * 5) return
-      if (plan.kind === 'globe' && r.origin.dot(pos) < 9960) return
-      nearest = distance
-      hit = { type, index, row }
-    }
-    if (plan.sites) {
-      for (const site of plan.sites) {
-        if (r.origin.distanceTo(site.point) > 6) continue
-        for (const e of site.ports)
-          if (e.bay && !e.neutral) test(e.bay, Math.min(0.163, e.pitch * 0.48), 'link', e.index, e.row)
-      }
-      if (hit) return hitFor({ ...hit, panel: true })
-    }
-    // Intersect the flat dial face. A sphere would overlap adjacent ports
-    // and could give the label and the lower queue bars different owners.
-    for (const pod of plan.pods) {
-      const normal = a.set(Math.sin(pod.angle), 0, Math.cos(pod.angle))
-      const facing = r.direction.dot(normal)
-      if (facing >= 0) continue
-      const distance = (pod.radius + dial.face - r.origin.dot(normal)) / facing
-      if (distance < 0 || distance >= Math.min(nearest, 40)) continue
-      r.at(distance, point)
-      if (point.y < 3.28 || point.y > 6.08) continue
-      const x = point.x * normal.z - point.z * normal.x
-      const port = (x > 0 ? pod.tx : pod.rx).find(p => Math.abs(x - p.x) <= p.pitch / 2)
-      if (port) {
-        nearest = distance
-        hit = { type: 'link', index: port.index, row: port.row, panel: true }
-      }
-    }
-    if (hit) return hitFor(hit)
-    if (plan.sites) {
-      const localRay = new T.Ray(),
-        box = new T.Box3(),
-        inverse = new T.Matrix4()
-      for (const site of plan.sites) {
-        if (r.origin.distanceToSquared(site.point) > 100) {
-          test(site.point, 0.8, 'node', site.index)
-          continue
-        }
-        for (const hw of site.members) {
-          const f = plan.devices[hw],
-            { min, max } = models[f.id].lods[0].bounds
-          box.min.fromArray(min)
-          box.max.fromArray(max)
-          localRay.copy(r).applyMatrix4(inverse.copy(f.matrix).invert())
-          if (!localRay.intersectBox(box, point)) continue
-          const distance = point.applyMatrix4(f.matrix).distanceTo(r.origin)
-          if (distance < nearest) {
-            nearest = distance
-            hit = { type: 'node', index: hw }
-          }
-        }
-      }
-    } else
-      for (let i = 0; i < plan.positions.length; i++)
-        test(
-          a.fromArray(plan.positions[i]),
-          plan.units?.[i]?.index === i ? 3 : plan.pods.length ? 0.52 : 1.52,
-          'node',
-          i,
-        )
-    if (hit) return hitFor(hit)
-    for (const edge of plan.edges) {
-      if (edge.visible === false) continue
-      const { points } = edge
-      a.fromArray(points[0])
-      if (edge.gpu && a.distanceTo(r.origin) > 65) continue
-      for (let i = 1; i < points.length; i++) {
-        b.fromArray(points[i])
-        const dist = r.distanceSqToSegment(a, b, null, point)
-        const range = point.distanceTo(r.origin)
-        if (range < nearest && dist < (pixel * range * 4) ** 2) {
-          if (plan.kind !== 'globe' || r.origin.dot(point) >= 100 * point.length()) {
-            nearest = range
-            hit = edge.peak
-              ? { type: 'row', index: edge.row }
-              : { type: 'link', index: edge.index, row: edge.row }
-          }
-        }
-        a.copy(b)
-      }
-    }
-    return hitFor(hit)
+    const item = pickMesh(layer, camera, ndc, uniforms.viewport.value, plan, renderer.getPixelRatio())
+    if (item) return hitFor({ ...item })
   }
   canvas.addEventListener('pointermove', e => {
     if (e.pointerType === 'mouse' && !e.buttons) pointer = [e.clientX, e.clientY]
@@ -426,7 +334,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     if (focus === item) return
     focus = item
     active = focusFor(dict, groups, item)
-    graphic?.highlight(active)
+    graphic?.highlight(active, focus)
   }
   function render(now) {
     if (updated) {

@@ -14,6 +14,7 @@ import { landingRig, onCable } from './landing-rig.js'
 import { generate } from './generate.js'
 
 const tick = 1 / 60
+const margin = 0.005
 
 // Read all eight corners of all twenty queue blocks from the actual draw
 // instances. Neither a camera aim point nor a zero-radius dial is enough.
@@ -42,7 +43,7 @@ function sweep(options, podIndex = 0) {
   decoder.push(options.real ? readFileSync(recording) : Buffer.concat(generate({ ...options, rounds: 1 })))
   decoder.finish()
   const [dict, round] = records
-  const { plan, views, flight, probe, home, firstHit } = landingRig(dict, podIndex)
+  const { plan, views, flight, probe, home, firstHit } = landingRig(dict, podIndex, margin)
   const { camera } = flight
   const tour = plan.sites ? new Tour(flight, dict, plan, views.sight) : new Descent(flight, views)
   if (options.slice) {
@@ -58,12 +59,16 @@ function sweep(options, podIndex = 0) {
         ? [new V(...pointAt(views.strip.points, 0.5))]
         : [views.device.bounds.getCenter(new V())]
   let frames = 0
+  const lastEye = flight.eye.clone()
   const name = JSON.stringify({ ...options, podIndex })
   function check(points) {
     const { inside, visible } = probe(flight, points)
     if (inside || !visible)
       assert.fail(name + ' frame ' + frames + ' ' + JSON.stringify({ eye: flight.eye, inside, visible }))
-    if (plan.sites) assert.ok(flight.eye.length() > tour.globe.radius)
+    if (plan.sites) assert.ok(flight.eye.length() > tour.globe.radius + margin)
+    const crossing = firstHit(lastEye, flight.eye)
+    if (crossing) assert.fail(name + ' crossing at frame ' + frames + ' ' + JSON.stringify(crossing))
+    lastEye.copy(flight.eye)
     frames++
   }
 
@@ -209,12 +214,13 @@ test('crowded geographic tour can skip from the first site into a narrow landing
   const records = []
   new Decoder(d => records.push(d)).push(await pulseHost([0, 0.1, -0.1, 10]))
   const dict = records[0]
-  const { flight, plan, views, firstHit } = landingRig(dict)
+  const { flight, plan, views, firstHit, probe } = landingRig(dict, 0, margin)
   const tour = new Tour(flight, dict, plan, views.sight)
   tour.start()
   while (tour.running) {
     const arrived = tour.current
     tour.skip()
+    assert.ok(!probe(flight).inside)
     assert.equal(firstHit(flight.eye, plan.devices[arrived].bounds.getCenter(new V()))?.hw, arrived)
   }
   assert.equal(tour.step, 4)

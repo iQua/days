@@ -1,6 +1,6 @@
 import { Box3, MathUtils, Vector3 as V } from 'three'
 import { globeApproach, sitePose } from './tour.js'
-import { fit, viewOrientation } from './flight.js'
+import { fit, stages, viewOrientation } from './flight.js'
 import { sightlines } from './sight.js'
 import { dial } from './world.js'
 import { focusFor, pointAt } from './fabric.js'
@@ -33,7 +33,7 @@ export function viewFor(item, plan, views, dict, groups) {
 // Keep each automatic landing open to the sky. A crossing can then climb
 // out, clear the roofs between its endpoints and settle into the next aisle.
 // Only flight planning visits the boxes, never the animation loop.
-function overflight(solids, margin) {
+function overflight(solids, margin, sight) {
   function clear(eye) {
     for (const { min, max } of solids)
       if (eye.x >= min.x && eye.x <= max.x && eye.z >= min.z && eye.z <= max.z)
@@ -41,12 +41,11 @@ function overflight(solids, margin) {
     return eye
   }
   function approach(a, b) {
-    const start = a.eye,
-      end = b.eye
+    const { start, end, move, progress } = stages(a, b, sight)
     const rotation = viewOrientation(b)
-    const from = start.distanceTo(a.target),
-      to = end.distanceTo(b.target)
-    const sweep = new Box3().setFromPoints([start, end])
+    const from = a.eye.distanceTo(a.target),
+      to = b.eye.distanceTo(b.target)
+    const sweep = new Box3().setFromPoints([start, end]).expandByScalar(margin)
     let roof = -Infinity
     for (const { min, max } of solids)
       if (sweep.max.x >= min.x && sweep.min.x <= max.x && sweep.max.z >= min.z && sweep.min.z <= max.z)
@@ -56,13 +55,20 @@ function overflight(solids, margin) {
     const length = Math.max(margin, start.distanceTo(end) + lift + drop)
     const takeoff = lift / length,
       landing = 1 - drop / length
-    return t => {
+    function travel(t) {
       const u = MathUtils.smoothstep(t, takeoff, landing)
       const eye = new V().lerpVectors(start, end, u)
       eye.y +=
         (1 - u) * lift * MathUtils.smoothstep(t, 0, takeoff) +
         u * drop * (1 - MathUtils.smoothstep(t, landing, 1))
-      if (!a.orientation) return { eye, target: new V().lerpVectors(a.target, b.target, u) }
+      return eye
+    }
+    return t => {
+      const eye = move(t, travel)
+      if (!a.orientation) {
+        const u = MathUtils.smoothstep(progress(t), takeoff, landing)
+        return { eye, target: new V().lerpVectors(a.target, b.target, u) }
+      }
       // Opposite port normals cancel at mid-flight. Turn the whole camera
       // frame, retaining the interpolated orbit range for manual takeover.
       const orientation = a.orientation.clone().slerp(rotation, t)
@@ -82,7 +88,11 @@ export function navigation(plan, fleet, platforms, camera) {
   const bounds = new Box3()
   for (const box of solids) bounds.union(box)
   const size = bounds.getSize(new V())
-  const { clear, approach } = overflight(solids, Math.max(camera.near * 4, size.length() * 0.001))
+  const { clear, approach } = overflight(
+    solids,
+    Math.max(0.02, camera.near * 4, size.length() * 0.001),
+    sight,
+  )
 
   function overview() {
     const target = center(bounds)
@@ -220,5 +230,5 @@ function globe(plan, camera, sight) {
     const accept = eye => Math.max(eye.dot(a), eye.dot(b)) > radius * radius
     return along(e, point => sight.land(point, point.clone().normalize(), range, { accept }))
   }
-  return { overview, region, sight, approach: globeApproach(plan), node, edge }
+  return { overview, region, sight, approach: globeApproach(plan, sight), node, edge }
 }

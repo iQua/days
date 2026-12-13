@@ -31,6 +31,25 @@ export function viewOrientation({ eye, target }, roll = 0) {
   return new Quaternion().setFromEuler(new Euler(-pitch(axis), yaw(axis), roll, 'YXZ'))
 }
 
+// Keep the first and last movement on the viewing normals. Callers plan
+// the middle leg between these two open shafts, in sky or globe space.
+export function stages(a, b, sight) {
+  const span = a.eye.distanceTo(b.eye)
+  const start = sight?.retreat(a, span) ?? a.eye
+  const end = sight?.retreat(b, span) ?? b.eye
+  const leave = start === a.eye ? 0 : 0.035
+  const arrive = end === b.eye ? 1 : 0.965
+  function progress(t) {
+    return MathUtils.clamp((t - leave) / (arrive - leave), 0, 1)
+  }
+  function move(t, travel) {
+    if (t < leave) return new V().lerpVectors(a.eye, start, MathUtils.smoothstep(t, 0, leave))
+    if (t > arrive) return new V().lerpVectors(end, b.eye, MathUtils.smoothstep(t, arrive, 1))
+    return travel(progress(t))
+  }
+  return { start, end, move, progress }
+}
+
 function valid(eye, target) {
   const r2 = eye.distanceToSquared(target)
   return r2 > 0 && Number.isFinite(r2)

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { foreground } from './picking.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { metal } from './atmosphere.js'
 import { place } from './world.js'
@@ -17,6 +18,7 @@ export function installPlatforms(layer, plan) {
   const batches = new Map()
   const block = new T.BoxGeometry()
   const housing = new RoundedBoxGeometry(1, 1, 1, 1, 0.044)
+  const dialFace = foreground(metal())
   const body = metal(),
     lit = new T.MeshBasicMaterial({ toneMapped: false })
   const drum = new T.CylinderGeometry(1, 1, 1, 64)
@@ -30,7 +32,7 @@ export function installPlatforms(layer, plan) {
     solid = { bounds: new T.Box3(), parts: [] }
     solids.push(solid)
   }
-  function add(geometry, material, xyz, yaw, w, h, l, tint) {
+  function add(geometry, material, xyz, yaw, w, h, l, tint, item) {
     const key = geometry.id + '-' + material.id
     if (!batches.has(key)) batches.set(key, { geometry, material, parts: [] })
     v.position.fromArray(xyz)
@@ -44,11 +46,11 @@ export function installPlatforms(layer, plan) {
       // Preserve the openings around the leaf and spine front panels.
       solid.parts.push({ localBox: geometry.boundingBox, matrix })
     }
-    batches.get(key).parts.push([matrix, tint])
+    batches.get(key).parts.push([matrix, tint, item])
   }
-  function part(p, x, y, z, w, h, l, tint, light = false) {
+  function part(p, x, y, z, w, h, l, tint, light = false, item) {
     const shape = !light && Math.min(w, h, l) > 0.155 && Math.max(w, h, l) > 1.58 ? housing : block
-    add(shape, light ? lit : body, place(p, x, y, z), p.angle, w, h, l, tint)
+    add(shape, item ? dialFace : light ? lit : body, place(p, x, y, z), p.angle, w, h, l, tint, item)
   }
   function disc(r, y, h, tint, light = false) {
     add(drum, light ? lit : body, [0, y, 0], 0, r, h, r, tint)
@@ -109,7 +111,14 @@ export function installPlatforms(layer, plan) {
       // Recessed transceiver cages with independent gauge windows.
       part(p, s * 1.42, 4.55, 1.93, 1.79, 3.36, 0.3, steel)
       part(p, s * 1.42, 4.55, 2.06, 1.62, 3.19, 0.16, dark)
-      part(p, s * 1.42, 4.54, 2.157, 1.35, 2.53, 0.04, 0x2d475d)
+      // Partition the actual gauge window hit by its measured slots.
+      const bank = s > 0 ? p.tx : p.rx
+      const meter = point => {
+        const x = point.x * Math.cos(p.angle) - point.z * Math.sin(p.angle)
+        const slot = bank.find(q => Math.abs(q.x - x) <= q.pitch / 2)
+        if (slot) return { type: 'link', index: slot.index, row: slot.row, panel: true }
+      }
+      part(p, s * 1.42, 4.54, 2.157, 1.35, 2.53, 0.04, 0x2d475d, false, meter)
       for (const x of [0.63, 2.21]) part(p, s * x, 4.57, 2.146, 0.022, 2.53, 0.025, s > 0 ? gold : blue, true)
       for (let j = 0; j < 9; j++) part(p, s * 1.42 - 0.6, 3.62 + j * 0.222, 2.191, 0.039, 0.122, 0.021, steel)
       for (const z of [2.05, 2.16]) part(p, s * 3.39, 2.47, z, 1.09, 0.08, 0.08, gold, true)
@@ -230,6 +239,7 @@ export function installPlatforms(layer, plan) {
   }
   for (const { geometry, material, parts } of batches.values()) {
     const mesh = new T.InstancedMesh(geometry, material, parts.length)
+    mesh.userData.items = parts.map(part => part[2])
     parts.forEach(([m, tint], i) => {
       mesh.setMatrixAt(i, m)
       mesh.setColorAt(i, color.set(tint))

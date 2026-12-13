@@ -1,4 +1,6 @@
 import * as T from 'three'
+import { foreground } from './picking.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { colors, signalColors, signals, utilization } from './fabric.js'
 import { dial, signalSites, place } from './world.js'
 
@@ -50,6 +52,9 @@ function strips(layer, edges, uniforms, globe, dense) {
     depthWrite: false,
     side: T.DoubleSide,
     forceSinglePass: true,
+    stencilWrite: true,
+    stencilFunc: T.EqualStencilFunc,
+    stencilRef: 0,
     blending: T.AdditiveBlending,
     uniforms: { ...uniforms, ramp: { value: palette } },
     vertexShader: `
@@ -131,6 +136,7 @@ function strips(layer, edges, uniforms, globe, dense) {
    }`,
   })
   const mesh = new T.Mesh(geo, mat)
+  mesh.userData.edges = edges
   mesh.renderOrder = 2
   mesh.frustumCulled = false
   layer.add(mesh)
@@ -139,15 +145,18 @@ function strips(layer, edges, uniforms, globe, dense) {
 function indicators(layer, geometry, n) {
   const mesh = new T.InstancedMesh(geometry, new T.MeshBasicMaterial({ toneMapped: false }), n)
   mesh.frustumCulled = false
+  foreground(mesh.material)
+  mesh.userData.items = []
   layer.add(mesh)
   return mesh
 }
 const obj = new T.Object3D()
-function show(mesh, xyz, color, w, h, l, yaw = 0) {
+function show(mesh, item, xyz, color, w, h, l, yaw = 0) {
   obj.position.fromArray(xyz)
   obj.rotation.y = yaw
   obj.scale.set(w, h, l)
   obj.updateMatrix()
+  mesh.userData.items[mesh.count] = item
   mesh.setColorAt(mesh.count, color)
   mesh.setMatrixAt(mesh.count++, obj.matrix)
 }
@@ -183,8 +192,32 @@ function markerSites(e, devices) {
   return sites
 }
 
+// A smooth spline can miss the centre of a short socket lead entirely.
+// The selected filament follows the actual polyline, including every bend.
+function filament(e) {
+  const segments = []
+  const up = new T.Vector3(0, 1, 0)
+  const radius = e.geo ? 0.009 : 0.066
+  let a = new T.Vector3(...e.points[0])
+  for (const xyz of e.points.slice(1)) {
+    const b = new T.Vector3(...xyz)
+    const delta = b.clone().sub(a)
+    if (!delta.lengthSq()) continue
+    const span = new T.CylinderGeometry(radius, radius, delta.length(), 8)
+    span.applyQuaternion(new T.Quaternion().setFromUnitVectors(up, delta.normalize()))
+    span.translate(...a.lerp(b, 0.5))
+    segments.push(span)
+    a = b
+  }
+  return mergeGeometries(segments)
+}
+
 export function network(layer, d, plan, uniforms) {
   const { edges } = plan
+  for (const e of edges) {
+    e.item = e.peak ? { type: 'row', index: e.row } : { type: 'link', index: e.index, row: e.row }
+    if (e.port) e.meter = { ...e.item, panel: true }
+  }
   const globe = plan.kind === 'globe'
   const state = strips(layer, edges, uniforms, globe, plan.kind === 'torus' || plan.kind === 'dragonfly')
   const visibility = globe && new Float32Array(plan.positions.length)
@@ -194,22 +227,33 @@ export function network(layer, d, plan, uniforms) {
   const phase = new Float64Array(meters.length)
   const indices = meters.map(e => markerSites(e, plan.devices))
   let path
-  function highlight(active) {
+  function highlight(active, focus) {
     if (path) {
       path.removeFromParent()
       for (const m of path.children) m.geometry.dispose()
       path.children[0]?.material.dispose()
       path = null
     }
-    if (!active?.links.size || active.links.size > 32) return
+    if (!active?.links.size) return
+    const strip = focus?.type === 'row' && edges.find(e => e.peak && e.row === focus.index)
+    if (!strip && active.links.size > 32) return
+    // The selected direction has a physical core, exactly following
+    // the straight spans of the wire. Neighbour glows are additive.
+    const core = strip || (active.links.size === 1 && focus?.type !== 'node' && !focus?.panel)
     path = new T.Group()
     const mat = new T.MeshBasicMaterial({
       color: 0xb9ffef,
       toneMapped: false,
       transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
+      opacity: core ? 0.78 : 0.48,
+      depthWrite: !!core,
     })
+    if (core) foreground(mat)
+    else {
+      mat.stencilWrite = true
+      mat.stencilFunc = T.EqualStencilFunc
+      mat.stencilRef = 0
+    }
     if (globe)
       mat.onBeforeCompile = shader => {
         shader.vertexShader =
@@ -223,21 +267,24 @@ export function network(layer, d, plan, uniforms) {
           'varying float fade;\n' +
           shader.fragmentShader.replace(
             '#include <color_fragment>',
-            '#include <color_fragment>\ndiffuseColor.a*=fade;',
+            '#include <color_fragment>\nif(fade<=0.) discard; diffuseColor.a*=fade;',
           )
       }
     for (const e of edges)
-      if (active.links.has(e.index)) {
-        const curve = new T.CatmullRomCurve3(e.points.map(v => new T.Vector3(...v)))
-        const tube = new T.TubeGeometry(
-          curve,
-          Math.max(e.points.length * 2, 24),
-          e.geo ? 0.009 : 0.066,
-          8,
-          false,
-        )
+      if (strip ? e === strip : active.links.has(e.index)) {
+        const tube = core
+          ? filament(e)
+          : new T.TubeGeometry(
+              new T.CatmullRomCurve3(e.points.map(v => new T.Vector3(...v))),
+              Math.max(e.points.length * 2, 24),
+              e.geo ? 0.009 : 0.066,
+              8,
+              false,
+            )
         const mesh = new T.Mesh(tube, mat)
-        if (globe) mesh.userData.edge = e
+        if (!core) mesh.renderOrder = 1
+        mesh.userData.edge = e
+        mesh.userData.item = e.item
         path.add(mesh)
       }
     layer.add(path)
@@ -280,7 +327,7 @@ export function network(layer, d, plan, uniforms) {
       const values = signals(r)
       if (e.peak) {
         for (let k = 0; k < values.length; k++) {
-          show(blocks, sites[k], values[k] ? ink[k] : palette[0], 0.2, values[k] ? 0.32 : 0.07, 0.2)
+          show(blocks, e.item, sites[k], values[k] ? ink[k] : palette[0], 0.2, values[k] ? 0.32 : 0.07, 0.2)
         }
         continue
       }
@@ -293,6 +340,7 @@ export function network(layer, d, plan, uniforms) {
           const pos = place(e.pod, e.port.x, dial.first + dial.step * k, dial.depth)
           show(
             blocks,
+            e.meter,
             pos,
             fill ? (rx ? palette[2] : ink[0]) : palette[0],
             e.port.pitch * 0.82,
@@ -305,7 +353,7 @@ export function network(layer, d, plan, uniforms) {
       if (!outgoing && !e.geo && values[0]) {
         const [x, y, z] = sites[0]
         const h = values[0] * 1.1
-        show(blocks, [x, y + h / 2, z], ink[0], 0.065, h, 0.055)
+        show(blocks, e.item, [x, y + h / 2, z], ink[0], 0.065, h, 0.055)
       }
       for (let k = 1; k < 5; k++)
         if (values[k]) {
@@ -313,7 +361,7 @@ export function network(layer, d, plan, uniforms) {
           const [x, y, z] = sites[k]
           const size = e.geo ? 0.015 : 0.18
           const pos = e.geo ? sites[k] : [x, y + size * (k + 1), z]
-          show(events, pos, ink[k], size, size * 1.3, size)
+          show(events, e.item, pos, ink[k], size, size * 1.3, size)
         }
     }
     if (globe && path) {

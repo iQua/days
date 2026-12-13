@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { foreground } from './picking.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { metal } from './atmosphere.js'
 import { utilization } from './fabric.js'
@@ -66,8 +67,8 @@ export function installSites(layer, d, plan, label) {
   const models = new Map()
   function detail(site) {
     const shell = metal(),
-      surface = metal(),
-      lights = new T.MeshBasicMaterial({ toneMapped: false })
+      surface = foreground(metal()),
+      lights = foreground(new T.MeshBasicMaterial({ toneMapped: false }))
     shell.color.set(0x132e53)
     const g = new T.Group()
     g.matrixAutoUpdate = false
@@ -77,15 +78,16 @@ export function installSites(layer, d, plan, label) {
       fittings = []
     const dummy = new T.Object3D(),
       color = new T.Color()
-    function part(x, y, z, w, h, l, tint, glow = false) {
+    function part(x, y, z, w, h, l, tint, glow = false, item) {
       dummy.position.set(x, y, z)
       dummy.scale.set(w, h, l)
       dummy.updateMatrix()
       const destination = glow ? fittings : parts
-      destination.push([dummy.matrix.clone(), tint])
+      destination.push([dummy.matrix.clone(), tint, item])
     }
     function batch(geometry, material, parts) {
       const mesh = new T.InstancedMesh(geometry, material, parts.length)
+      mesh.userData.items = parts.map(part => part[2])
       parts.forEach(([m, c], i) => {
         mesh.setMatrixAt(i, m)
         mesh.setColorAt(i, color.set(c))
@@ -120,17 +122,19 @@ export function installSites(layer, d, plan, label) {
     part(0, 0.331, 0.615, 1.48, 0.006, 0.022, ice, true)
     const bays = site.ports.map(e => {
       const x = e.bayX
-      part(x, 0.203, 0.699, pitch * 0.96, 0.217, 0.025, edge)
-      part(x, 0.203, 0.714, pitch * 0.9, 0.205, 0.013, dark)
+      const item = e.neutral ? undefined : { type: 'link', index: e.index, row: e.row, panel: true }
+      part(x, 0.203, 0.699, pitch * 0.96, 0.217, 0.025, edge, false, item)
+      part(x, 0.203, 0.714, pitch * 0.9, 0.205, 0.013, dark, false, item)
       const caption = label(g, [x, 0.271, 0.724], 'L' + d.links[e.index].id, Math.min(0.042, pitch * 0.25))
       caption.color = e.neutral ? 0x8798b4 : 0xcbf9ff
-      return { e, x }
+      return { e, x, item }
     })
     batch(rounded, surface, parts)
     batch(cube, lights, fittings)
     const shelf = site.access.filter(e => !e.neutral)
     const bars = new T.InstancedMesh(cube, lights, n * 12 + shelf.length)
     bars.frustumCulled = false
+    bars.userData.items = []
     g.add(bars)
     const labels = g.children.filter(o => o.isTroikaText)
     const materials = [shell, surface, lights]
@@ -139,7 +143,7 @@ export function installSites(layer, d, plan, label) {
       for (const mat of materials) mat.opacity = opacity
       for (const t of labels) t.fillOpacity = opacity
       bars.count = 0
-      for (const { e, x } of bays) {
+      for (const { e, x, item } of bays) {
         if (e.neutral || !rows) continue
         const r = rows[e.row],
           link = d.links[e.index]
@@ -154,6 +158,7 @@ export function installSites(layer, d, plan, label) {
           dummy.scale.set(pitch * (queue ? 0.65 : 0.34 * fill), 0.0063 * (fill || 0.2), 0.005)
           dummy.updateMatrix()
           bars.setMatrixAt(bars.count, dummy.matrix)
+          bars.userData.items[bars.count] = item
           bars.setColorAt(bars.count++, color.set(fill ? (queue ? warm : ice) : edge))
         }
       }
@@ -171,6 +176,7 @@ export function installSites(layer, d, plan, label) {
           dummy.scale.set(span * level, 0.019, 0.007)
           dummy.updateMatrix()
           bars.setMatrixAt(bars.count, dummy.matrix)
+          bars.userData.items[bars.count] = { type: 'link', index: e.index, row: e.row }
           bars.setColorAt(bars.count++, color.set(warm))
         })
       bars.instanceMatrix.needsUpdate = true

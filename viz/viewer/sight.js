@@ -1,5 +1,10 @@
 import { Box3, Ray, Vector3 as V } from 'three'
 
+// Keep the camera outside each oriented box with a world-space cushion.
+// sqrt(3) covers the projection of the local padding onto any world axis.
+const margin = 0.006
+const padding = Math.sqrt(3) * margin
+
 // Keep the world boxes for rejection only. In particular the world box of
 // a rotated row of racks fills in the service aisle between adjacent rows.
 function index(items) {
@@ -27,16 +32,103 @@ export function sightlines(plan, fleet, platforms = []) {
   for (const site of plan.sites ?? []) {
     const localBox = new Box3(new V(-0.76, 0.06, 0.49), new V(0.76, 0.334, 0.7205))
     solids.push({ localBox, matrix: site.frame, bounds: localBox.clone().applyMatrix4(site.frame) })
+    // The site plinth supports the hardware. It obstructs movement but
+    // is the ground itself when tracing a tour's geographic focus.
+    const base = new Box3(new V(-1.13, 0.0045, -1.13), new V(1.13, 0.0795, 1.13))
+    solids.push({
+      localBox: base,
+      matrix: site.frame,
+      bounds: base.clone().applyMatrix4(site.frame),
+      floor: true,
+    })
   }
   const root = index(solids)
   const center = plan.devices
     .reduce((sum, d) => sum.add(d.bounds.getCenter(new V())), new V())
     .divideScalar(plan.devices.length)
   const radius = plan.sites ? Math.hypot(...plan.positions[0]) : 0
+  const altitude = eye => (radius ? eye.length() : eye.y)
+  let ceiling = root.bounds.max.y
+  if (radius) {
+    ceiling = radius
+    for (const {
+      bounds: { min, max },
+    } of solids) {
+      const limit = key => Math.max(Math.abs(min[key]), Math.abs(max[key]))
+      ceiling = Math.max(ceiling, Math.hypot(limit('x'), limit('y'), limit('z')))
+    }
+  }
+  ceiling += 2 * padding
   const ray = new Ray(),
     local = new Ray()
   const point = new V(),
     span = new Box3()
+  let lengthSq
+
+  function obstructs(body) {
+    body.inverse ??= body.matrix.clone().invert()
+    body.padded ??= body.localBox
+      .clone()
+      .expandByVector(new V(margin, margin, margin).divide(new V().setFromMatrixScale(body.matrix)))
+    local.copy(ray).applyMatrix4(body.inverse)
+    return (
+      body.padded.containsPoint(local.origin) ||
+      (local.intersectBox(body.padded, point) &&
+        point.applyMatrix4(body.matrix).distanceToSquared(ray.origin) <= lengthSq)
+    )
+  }
+  function blocked(node) {
+    node.sweep ??= node.bounds.clone().expandByScalar(padding)
+    if (!node.sweep.intersectsBox(span) || !ray.intersectsBox(node.sweep)) return false
+    if (node.items) return node.items.some(blocked)
+    if (node.parts) return node.parts.some(obstructs)
+    return obstructs(node)
+  }
+  function passage(from, to) {
+    lengthSq = from.distanceToSquared(to)
+    ray.origin.copy(from)
+    ray.direction.subVectors(to, from).normalize()
+    if (radius) {
+      const nearest = Math.max(0, Math.min(Math.sqrt(lengthSq), -ray.direction.dot(from)))
+      if (ray.at(nearest, point).lengthSq() <= (radius + margin) ** 2) return false
+    }
+    span.makeEmpty().expandByPoint(from).expandByPoint(to)
+    return !blocked(root)
+  }
+  function open(eye) {
+    if (altitude(eye) >= ceiling) return true
+    return passage(eye, radius ? eye.clone().setLength(ceiling) : eye.clone().setY(ceiling))
+  }
+  // Withdraw along the service normal. A neighbouring rack may cap the
+  // available distance. Check both the withdrawal and the shaft above it.
+  function retreat({ eye, target }, distance) {
+    const normal = new V().subVectors(eye, target)
+    const range = Math.min(0.25 * normal.length(), 0.2 * distance, 1)
+    normal.normalize()
+    const stop = new V()
+    for (let step = range; step > 1e-5; step *= 0.5) {
+      stop.copy(eye).addScaledVector(normal, step)
+      if (passage(eye, stop) && open(stop)) return stop
+    }
+    // Free flight and bookmarks can begin beneath a chassis. Try a longer
+    // withdrawal first, then look for a clear path to a neighbouring aisle.
+    if (!open(eye)) {
+      const up = radius ? eye.clone().normalize() : new V(0, 1, 0)
+      const tangent = new V()
+        .crossVectors(up, Math.abs(up.x) < 0.9 ? new V(1, 0, 0) : new V(0, 0, 1))
+        .normalize()
+      const limit = root.bounds.getSize(new V()).length()
+      for (let i = -1; i < 8; i++) {
+        const axis = i < 0 ? normal : tangent.clone().applyAxisAngle(up, (i * Math.PI) / 4)
+        for (let step = 0.02; step < limit; step *= 1.5) {
+          stop.copy(eye).addScaledVector(axis, step)
+          if (!passage(eye, stop)) break
+          if (open(stop)) return stop
+        }
+      }
+    }
+    return eye
+  }
   function intersection(body, exit = false) {
     body.inverse ??= body.matrix.clone().invert()
     local.copy(ray).applyMatrix4(body.inverse)
@@ -57,7 +149,7 @@ export function sightlines(plan, fleet, platforms = []) {
   }
   let near, far
   function trace(node) {
-    if (!node.bounds.intersectsBox(span) || !ray.intersectsBox(node.bounds)) return
+    if (node.floor || !node.bounds.intersectsBox(span) || !ray.intersectsBox(node.bounds)) return
     if (node.items) {
       for (const child of node.items) trace(child)
     } else if (node.parts) {
@@ -99,9 +191,9 @@ export function sightlines(plan, fleet, platforms = []) {
       const minRange = near + 1e-4
       let range = distance < far ? distance : far - Math.min(0.06 * far, (far - near) / 2)
       const eye = target.clone().addScaledVector(direction, range)
-      // The final descent is vertical. Keep the sightline and move in
-      // until there is room to descend through a gap in the roofs.
-      while (!radius && root.bounds.max.y > eye.y && !clear(eye.clone().setY(root.bounds.max.y + 1), eye)) {
+      // Keep the sightline and move in until the landing has an open
+      // shaft for a vertical or radial descent.
+      while (!open(eye)) {
         range *= 0.8
         if (range <= minRange) return
         eye.copy(target).addScaledVector(direction, range)
@@ -137,5 +229,5 @@ export function sightlines(plan, fleet, platforms = []) {
     }
     return best
   }
-  return { land, clear }
+  return { land, clear, ceiling, retreat }
 }

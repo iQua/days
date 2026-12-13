@@ -27,7 +27,7 @@ export function onCable(points, target) {
   return false
 }
 
-export function landingRig(dict, podIndex = 0) {
+export function landingRig(dict, podIndex = 0, clearance = 0) {
   const groups = projection(dict, false)
   const plan = worldPlan(dict, groups, layout(dict))
   const fleet = equipment(plan, dict, models)
@@ -39,7 +39,7 @@ export function landingRig(dict, podIndex = 0) {
   }
   const layer = new Group()
   const platforms = installPlatforms(layer, plan)
-  const probe = cameraProbe(layer, fleet, models)
+  const probe = cameraProbe(layer, fleet, models, clearance ? plan.sites : undefined, clearance)
   const firstHit = raycast(layer, fleet, models, plan.sites)
   const camera = new PerspectiveCamera(44, 1440 / 900, 1e-5, 1e11)
   const views = navigation(plan, fleet, platforms, camera)
@@ -72,5 +72,5 @@ export function landingRig(dict, podIndex = 0) {
     assert.equal(flight.path, null)
     assert.ok([...flight.eye, ...flight.target, ...camera.quaternion].every(Number.isFinite))
   }
-  return { plan, views, firstHit, flight, probe, home, land }
+  return { plan, views, firstHit, flight, probe, home, land, layer, fleet }
 }

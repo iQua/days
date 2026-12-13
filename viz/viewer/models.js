@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { foreground } from './picking.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { activity, detailLevels } from './hardware.js'
@@ -64,18 +65,20 @@ export async function library() {
 
 function batch(group, parts, capacity) {
   const state = new T.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
+  const items = []
   const meshes = parts.map(({ geometry, material }) => {
-    const mesh = new T.InstancedMesh(geometry, material, capacity)
+    const mesh = new T.InstancedMesh(geometry, foreground(material), capacity)
     mesh.instanceColor = state
     mesh.frustumCulled = false
     mesh.userData.shared = true
+    mesh.userData.items = items
     group.add(mesh)
     return mesh
   })
   // Each primitive in the LOD sees the same compacted instances.
   const transform = meshes[0].instanceMatrix
   for (const mesh of meshes) mesh.instanceMatrix = transform
-  return { meshes, state, transform, count: 0 }
+  return { meshes, state, transform, items, count: 0 }
 }
 
 export function mount(group, models, fleet) {
@@ -96,6 +99,7 @@ export function mount(group, models, fleet) {
     f.diameter = Math.max(size.x, size.y, size.z)
     f.radius = 0.53 * size.length()
     f.levels = batches.get(f.id)
+    if (f.hw != null) f.item = { type: 'node', index: f.hw }
   }
   const levels = [...batches.values()].flat()
   return (camera, eye, height, rows, span) => {
@@ -113,6 +117,7 @@ export function mount(group, models, fleet) {
       for (const { level, low, high } of detailLevels(pixels)) {
         const b = f.levels[level]
         f.matrix.toArray(b.transform.array, b.count * 16)
+        b.items[b.count] = f.item
         b.state.setXYZ(b.count++, low, high, load)
       }
     }
