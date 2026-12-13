@@ -323,18 +323,24 @@ The legacy checkers replay the frozen legacy simulator (`legacy/`). Each one rec
 decision a row records from the row's inputs and the queue's fixed settings, rather than accepting
 the recorded decision:
 
-- **DRR** (`legacy_drr_check`): the scan stops at the first nonempty class whose deficit, with the
-  quanta added on each visit, can pay for its head packet. The logged number of scan steps must
-  equal that count, and classes found empty are reset when the scan wraps.
+- **DRR** (`legacy_drr_check`): a class whose deficit already pays for its head is served with no
+  scan. Otherwise each wrap of the scan credits every nonempty class one quantum, and the scan
+  stops at the earliest visit at which a nonempty class's deficit pays for its head; the logged
+  number of scan steps must equal that count. On a wrap, empty classes have their deficit reset
+  to zero.
 - **WFQ** (`legacy_wfq_check`): a departure time follows from the logged frame size and the
   queue's fixed link rate, with the legacy simulator's rounding of start and finish times. A
   departure the rate cannot reach, such as 1,000 bytes in 0 ns at 8 Mb/s, is rejected.
 - **AQM** (`legacy_aqm_check`): a queue's capacity (0 for unlimited), its unit and its drop
   policy with its thresholds stay fixed for the run; the average queue length and the random draws
   are observations.
-- **PFC** (`legacy_pfc_check`): a PAUSE sent at or above XOFF is a threshold PAUSE, and a PAUSE
-  below XOFF must be a refresh whose timer is due. A refresh timer that is overdue before the last
-  logged event is rejected.
+- **PFC** (`legacy_pfc_check`): the checker replays the refresh timers. A new timed PAUSE starts
+  a refresh timer, a repeated threshold PAUSE does not postpone one, and a RESUME leaves already
+  queued callbacks. A PAUSE below XOFF must be a refresh whose timer is due; a due refresh can
+  also occur at or above XOFF. A refresh timer that is overdue strictly before the last logged
+  event is rejected. When `--pause-clock-ns` supplies a launch clock for a new timed PAUSE, the
+  replay uses that simulator time, which can change the order of events logged at one time,
+  including a RESUME at the same instant.
 - **DCQCN** (`legacy_dcqcn_check`, `legacy_aqm_dcqcn_check`): rates and `alpha` are checked
   against their declared integer bounds before the floating-point comparison, so a rate one above
   the declared maximum is rejected even where binary64 cannot tell the two apart (above `2^53`).
@@ -676,10 +682,11 @@ Remaining gaps:
 - Ungated roots in the collective certificate: see the Send/Recv and all-to-all rows above.
 - The AQM certificate's packet kind is writer-trusted: see the ECN row above.
 
-The Days collective, DCQCN, RoCE and AQM checkers are linear in the row count, except the
-collective checker's TCP replay, which keeps a per-flow frontier in an ordered map and is
-n log n: per-flow, per-queue and per-stage state lives in hash maps, and no check searches
-earlier rows per row.
+The replay passes of the Days collective, DCQCN, RoCE and AQM checkers are linear in the row
+count, except the collective checker's TCP replay, which keeps a per-flow frontier in an ordered
+map and is n log n: per-flow, per-queue and per-stage replay state lives in hash maps. The AQM and
+collective checkers sort their rows first (n log n), and `days_roce_check` checks its PFC companion
+with the Days PFC rules, whose continuity check searches earlier rows.
 Where P16 replaced such a search, the old list-scan functions stayed in a test-only module
 (`lean/LeanGuard/Days/Test/`), and three `lean-fixtures` steps keep the two in agreement:
 

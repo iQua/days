@@ -15,7 +15,9 @@ The repository deliberately keeps two schemas separate.
 
 The legacy engine writes protocol-specific traces when built with Cargo feature `lean`. Its DCQCN,
 PFC, CUBIC, AQM, DRR, and WFQ rows use the canonical key `(time_ns, event_id)`. Their checkers sort
-by that key and reject duplicates before replay. Rows use explicit integer units such as `time_ns`,
+by that key and reject duplicates before replay; the legacy PFC checker then replays on the
+simulator clock, so a launch clock given with `--pause-clock-ns` can move a timed PAUSE, and
+events logged at the same time, relative to the logged order. Rows use explicit integer units such as `time_ns`,
 `*_bps`, and `*_ppb`, even though the legacy simulator contains floating-point time and protocol
 state internally.
 
@@ -69,7 +71,7 @@ reference transition.
 | `legacy_aqm_dcqcn_check` | legacy cross-layer AQM to DCQCN causality |
 | `days_tcp_check` | Days AGO TCP (Reno and CUBIC) |
 | `days_sp_check` | Days AGO Static Priority |
-| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, or WFQ transitions |
+| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`) |
 | `days_aqm_check` | Days AGO AQM |
 | `days_dcqcn_check` | Days AGO DCQCN |
 | `days_collective_check` | Days AGO collective progress |
@@ -79,10 +81,13 @@ reference transition.
 
 ## Checker cost
 
-A Days AGO trace can run to tens of thousands of rows, so the Days checkers keep their replay
-state in hash maps keyed by flow, queue or stage and never search earlier rows per row: the RoCE,
-DCQCN, collective and AQM checkers are linear in the row count, except the collective checker's
-TCP replay, which keeps a per-flow frontier in an ordered map and is n log n. Where P16 replaced a scan, the old functions
+A Days AGO trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
+collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
+search earlier rows per row; those passes are linear in the row count, except the collective
+checker's TCP replay, which keeps a per-flow frontier in an ordered map and is n log n. The whole
+checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
+order (n log n), and `days_roce_check` checks its PFC companion with the Days PFC rules, whose
+continuity check searches the earlier rows of the PFC log. Where P16 replaced a scan, the old functions
 stayed in a test-only module and a differential harness runs both on every fixture and on
 generated mutants in CI; see [Continuous integration](/docs/verification/leanguard#continuous-integration).
 
