@@ -50,4 +50,10 @@ npm test
 Validated 27 GLBs, 3773452 bytes
 ```
 
-Rebuilding the models needs Blender 5.3.1, Node 26.3.0 and three.js 0.186.0. `viz/assets/README.md` gives the Blender export command, the manifest step, the geometry checks (no coplanar overlaps between materials, one connected assembly, backing behind each socket) and the preview renders. A rebuild is expected to leave `viz/assets/out` unchanged.
+The reference export used Blender 5.3.1 and Node 26.3.0; three.js is pinned at 0.186.0 in `package.json`. `viz/assets/README.md` gives the Blender export command, the manifest step and the preview renders. A rebuild is expected to leave `viz/assets/out` unchanged.
+
+The geometry checks run on the decoded triangles of every model and level:
+
+- Partial coplanar overlaps are rejected only between different materials facing the same way. Shared edges and opposing faces at flush joints are valid.
+- The solid parts must form one connected assembly. Raised planar markings, such as legends, are allowed as separate single planes. The contact tolerance is 0.2 µm.
+- At LOD0 and LOD1, a ray through each socket's lower lip must hit backing at the rear of the cage. LOD2 has no individual cages and skips this check.
