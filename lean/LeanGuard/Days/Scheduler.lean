@@ -97,4 +97,18 @@ def State.complete (s : State) (line rate time : Nat) (p : Packet) : Except Stri
   let clock ← Wfq.complete line rate weights clock (packetClass p weights.length) time
   return .wfq weights clock (tags.erase p.id)
 
+-- The last eligible packet of class 1 drains. The paused class keeps
+-- its grant until its own queue empties, even across a wrap.
+#guard match Drr.schedule 1 [1500, 1500] [1300, 0] 1
+    [⟨0, 0, 500⟩, ⟨1, 1, 1000⟩] [⟨1, 1, 1000⟩] with
+  | .ok (p, 1, [1300, 0], 2) => p.id == 1
+  | _ => false
+
+-- At 8 Gb/s, class 0 has physically departed at 100 ns but contributes
+-- fluid weight until 300 ns. A 250-byte arrival at 250 ns beats tag 2800.
+#guard match Wfq.enqueue 1 8000000000 [1, 1, 1, 1]
+    ⟨800 / 3, 100, [800, 2400, 2800, 0], [0, 1, 1, 0]⟩ 3 250 250 with
+  | .ok (_, start, finish) => start == 2000 / 3 && finish == 8000 / 3
+  | _ => false
+
 end LeanGuard.Days.Scheduler
