@@ -1,0 +1,1 @@
+{"checker":"days_mechanisms_check:wrr","accept":true,"cover":["advance_after_quota_exhausted","class_count_ge_2","full_cycle_wrap_reset","multi_class_eligible","quota_exhausted_on_serve","skip_empty_class","stay_on_cursor"],"stats":{"rows":36,"processed_rows":36}}

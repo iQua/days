@@ -6,9 +6,10 @@ use std::os::unix::fs::PermissionsExt;
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use days::scenario::compile_config;
 use days_executor::{
-    CaptureRequest, ObservationMode, collective_transitions_csv, fifo_transitions_csv,
-    run_scalar_with_certificate_capture, run_scalar_with_observations, sp_transitions_csv,
-    taildrop_transitions_csv,
+    CaptureRequest, ObservationMode, collective_transitions_csv, drr_transitions_csv,
+    fifo_transitions_csv, pfc_transitions_csv, run_scalar_with_certificate_capture,
+    run_scalar_with_observations, sp_transitions_csv, taildrop_transitions_csv,
+    wfq_transitions_csv, wrr_transitions_csv,
 };
 use tempfile::tempdir;
 
@@ -182,4 +183,111 @@ fn testgen_replay_should_request_checker_coverpoints() {
             .is_some_and(|v| v.iter().any(|point| point == "taildrop_enqueue")),
         "{summary}"
     );
+}
+
+#[test]
+fn mechanism_checkers_emit_coverage_on_fresh_producer_traces() {
+    let dir = tempdir().unwrap();
+
+    let run_cov = |args: &[&str], csv: &str, name: &str, expected_code: i32| -> serde_json::Value {
+        let out = dir.path().join(format!("{name}.coverage.json"));
+        let mut cmd = Command::new("lean/.lake/build/bin/days_mechanisms_check");
+        cmd.args(args)
+            .arg("--coverage-out")
+            .arg(&out)
+            .write_stdin(csv.to_owned())
+            .assert()
+            .code(expected_code);
+        serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap()
+    };
+
+    // PFC fresh trace.
+    let pfc_img = compile_config("configs/leanguard/pfc_switch.toml").unwrap();
+    let pfc_res = run_scalar_with_observations(&pfc_img, None, ObservationMode::Full).unwrap();
+    let pfc_csv = pfc_transitions_csv(&pfc_res.diagnostics.unwrap().mechanism_transitions).unwrap();
+    let cov = run_cov(&["pfc", "/dev/stdin"], &pfc_csv, "pfc", 0);
+    assert_eq!(cov["checker"], "days_mechanisms_check:pfc");
+    assert_eq!(cov["accept"], true);
+    assert_eq!(cov["stats"]["rows"], cov["stats"]["processed_rows"]);
+    let points: Vec<&str> = cov["cover"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(points.contains(&"pause_assert"));
+    assert!(points.contains(&"resume_assert"));
+    assert!(points.contains(&"control_pause"));
+    assert!(points.contains(&"control_resume"));
+
+    // DRR fresh trace (including a multi-wrap scenario where packet size exceeds quantum).
+    let drr_cfg = dir.path().join("drr_multi_wrap.toml");
+    let drr_src = fs::read_to_string("configs/leanguard/sched_drr.toml")
+        .unwrap()
+        .replace(
+            "pkt_size_dist = { type = \"Uniform\", low = 1000, high = 1000 }",
+            "pkt_size_dist = { type = \"Uniform\", low = 2000, high = 2000 }",
+        );
+    fs::write(&drr_cfg, drr_src).unwrap();
+    let drr_img = compile_config(&drr_cfg).unwrap();
+    let drr_res = run_scalar_with_observations(&drr_img, None, ObservationMode::Full).unwrap();
+    let drr_csv = drr_transitions_csv(&drr_res.diagnostics.unwrap().mechanism_transitions).unwrap();
+    let cov = run_cov(&["drr", "/dev/stdin"], &drr_csv, "drr", 0);
+    assert_eq!(cov["checker"], "days_mechanisms_check:drr");
+    assert_eq!(cov["accept"], true);
+    assert_eq!(cov["stats"]["rows"], cov["stats"]["processed_rows"]);
+    assert!(
+        cov["cover"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "multi_wrap_grant"),
+        "{cov}"
+    );
+
+    // WRR fresh trace.
+    let wrr_img = compile_config("configs/leanguard/sched_wrr.toml").unwrap();
+    let wrr_res = run_scalar_with_observations(&wrr_img, None, ObservationMode::Full).unwrap();
+    let wrr_csv = wrr_transitions_csv(&wrr_res.diagnostics.unwrap().mechanism_transitions).unwrap();
+    let cov = run_cov(&["wrr", "/dev/stdin"], &wrr_csv, "wrr", 0);
+    assert_eq!(cov["checker"], "days_mechanisms_check:wrr");
+    assert_eq!(cov["accept"], true);
+    assert_eq!(cov["stats"]["rows"], cov["stats"]["processed_rows"]);
+    assert_eq!(cov["cover"].as_array().unwrap().len(), 7);
+
+    // WFQ fresh trace with PFC companion.
+    let wfq_img = compile_config("configs/leanguard/wfq_pfc.toml").unwrap();
+    let wfq_res = run_scalar_with_observations(&wfq_img, None, ObservationMode::Full).unwrap();
+    let records = &wfq_res.diagnostics.unwrap().mechanism_transitions;
+    let wfq_csv = wfq_transitions_csv(records, &wfq_img).unwrap();
+    let wfq_pfc_path = dir.path().join("wfq.pfc.csv");
+    fs::write(&wfq_pfc_path, pfc_transitions_csv(records).unwrap()).unwrap();
+    let cov = run_cov(
+        &["wfq", "/dev/stdin", wfq_pfc_path.to_str().unwrap()],
+        &wfq_csv,
+        "wfq_pfc",
+        0,
+    );
+    assert_eq!(cov["checker"], "days_mechanisms_check:wfq");
+    assert_eq!(cov["accept"], true);
+    assert_eq!(cov["stats"]["rows"], cov["stats"]["processed_rows"]);
+    assert_eq!(cov["cover"].as_array().unwrap().len(), 13);
+
+    // Mutated trace emits reject coverage report with exit 1.
+    let bad_pfc = pfc_csv.replacen(",pause,,", ",,,", 1);
+    let rej = run_cov(&["pfc", "/dev/stdin"], &bad_pfc, "pfc_reject", 1);
+    assert_eq!(rej["checker"], "days_mechanisms_check:pfc");
+    assert_eq!(rej["accept"], false);
+    assert!(rej["error"].as_str().is_some_and(|e| !e.is_empty()));
+
+    // Unsupported mechanism rejects --coverage-out with exit 2.
+    Command::new("lean/.lake/build/bin/days_mechanisms_check")
+        .args([
+            "rate",
+            "lean/fixtures/days/p10c/rate_executor_accept.csv",
+            "--coverage-out",
+        ])
+        .arg(dir.path().join("rate.coverage.json"))
+        .assert()
+        .code(2);
 }
