@@ -14,8 +14,13 @@ use days_executor::{CudaConfig, ObservationMode, cuda_device_count, run_scalar_w
 
 #[test]
 fn concurrent_runs_with_reversed_ordinals_match_scalar() {
-    if cuda_device_count().expect("CUDA device count") < 2 {
-        eprintln!("requires two CUDA devices");
+    let devices = cuda_device_count().expect("CUDA device count");
+    if devices < 2 {
+        println!("record=p18_partition_cuda_concurrent_skip devices={devices} required=2");
+        assert!(
+            std::env::var_os("DAYS_REQUIRE_MULTI_GPU").is_none(),
+            "DAYS_REQUIRE_MULTI_GPU is set, but only {devices} CUDA device(s) are available"
+        );
         return;
     }
     let image = Arc::new(

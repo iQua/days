@@ -225,6 +225,16 @@ fn assert_rounds_equal(
     run: &PartitionedRun,
     audited: bool,
 ) {
+    assert_eq!(
+        reference.rounds.len(),
+        run.rounds.len(),
+        "{label}: round record count"
+    );
+    assert_eq!(
+        run.rounds.len() as u64,
+        run.totals.rounds,
+        "{label}: round records match total rounds"
+    );
     for (expected, actual) in reference.rounds.iter().zip(&run.rounds) {
         assert_eq!(
             (expected.frontier_ns, expected.exclusive_horizon_ns),
