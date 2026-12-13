@@ -173,12 +173,13 @@ Days AGO checkers:
   [--collective <path/to/collective.csv>] [<stop_time_ns>]
 ```
 
-`days_roce_check` reads one sender format: the full P16 sender schema, every column the
-executor's `roce_sender_transitions_csv` writes (`class_paused`, `data_class`, the window columns,
-`maximum_rate_bps` and `initial_rate_bps` included), plus P17's column 46, `congestion_control`
-(qp-schema Amendment 7: `dcqcn` or `none`, the same on every row of a pair). It rejects a log that
-lacks any of them and names the missing columns (`sender log lacks P16 sender schema column(s):
-congestion_control`). No older sender layout is read; the committed fixtures are all in this
+`days_roce_check` reads one sender format: all 48 columns the executor's
+`roce_sender_transitions_csv` writes (`class_paused`, `data_class`, the window columns,
+`maximum_rate_bps` and `initial_rate_bps` included). Column 46 is `congestion_control`
+(`dcqcn` or `none`, the same on every row of a pair), and the last two are `after_grid_anchor_ns`
+and `controller_due_ns`. It rejects a log that lacks any of them and names the missing columns
+(`REJECT: sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns,
+controller_due_ns`). No older sender layout is read; the committed fixtures are all in this
 format.
 
 `days_roce_check` certifies RoCE queue pairs from the executor's `roce_receiver_transitions_csv`,

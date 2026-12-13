@@ -89,7 +89,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `traffic.tcp` | TCP only. `cc_algorithm = "TCPReno"` or `"TCPCubic"`, with the same limits as a TCP [flow](/docs/configuration/flows#tcp). |
 | `traffic.dcqcn`, `traffic.roce` | RoCE only. `traffic.roce` is required; `traffic.dcqcn` is required under its default `congestion_control = "dcqcn"` and refused with `congestion_control = "none"`. The same tables as a RoCE queue-pair [flow](/docs/configuration/flows), with the same defaults and limits. `retransmit_timeout_ns = 0` is accepted; see [RoCE stages](#roce-stages). |
 
-Lowering rejects `first_flow_id`, `graph`, `routing`, and `paths`: flow identity comes from the collective stage key, and routes come from the topology.
+Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
 `[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days AGO table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days AGO accepts without reading are the legacy engine's twelve root keys (listed on [Overview](/docs/configuration/overview#root-keys)). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 

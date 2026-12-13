@@ -14,15 +14,17 @@ edges = [[0, 1], [0, 2]]
 hosts = [0, 1, 2]
 ```
 
-Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. A custom graph cannot contain two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0").
+Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Days AGO refuses a custom graph that contains two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0"). The legacy runtime accepts both.
 
-`edges` and `hosts` cannot be combined with `[topology]`, even as empty arrays:
+`edges` and `hosts` cannot be combined with `[topology]`, even as empty arrays. Days AGO refuses the combination with:
 
 ```text
 Invalid topology configuration: `edges` and `hosts` cannot be combined with `[topology]`
 ```
 
-P21 change: earlier releases ignored `edges` and `hosts` beside a `[topology]` table. Remove them.
+The legacy runtime refuses it too ("custom graph keys cannot accompany `[topology]`").
+
+P21 change (Days AGO): earlier releases of Days AGO ignored `edges` and `hosts` beside a `[topology]` table. Remove them.
 
 ## FatTree
 
@@ -35,7 +37,7 @@ k = 8
 hosts_per_edge = 4
 ```
 
-`k` must be positive and even. `hosts_per_edge` defaults to `1` and must fall in `1..=k/2`. The builder creates `k²/2` edge switches, the same number of aggregation switches, and `k²/4` core switches. It attaches `hosts_per_edge` hosts to every edge switch. Switch, cable and host counts that overflow are refused as configuration errors before the graph is built.
+`k` must be positive and even. `hosts_per_edge` defaults to `1` and must fall in `1..=k/2`. The builder creates `k²/2` edge switches, the same number of aggregation switches, and `k²/4` core switches. It attaches `hosts_per_edge` hosts to every edge switch. Days AGO refuses switch, cable and host counts that overflow as configuration errors before the graph is built.
 
 ## Torus
 
@@ -48,7 +50,7 @@ dim = 2
 n = 3
 ```
 
-`dim` must be 1, 2, or 3 ("Unsupported torus dimension: 4"). `n` must be positive. Every one of the `n^dim` torus nodes also serves as a host attachment. Each node links to its successor along every axis, wrapping around, so the torus has `dim * n^dim` cables. With `n = 2`, both cables of an axis join the same two nodes, and both are kept as separate links; with `n = 1`, each axis is a loop at the single node. Node and cable counts that do not fit in 32 bits are refused as configuration errors before anything is allocated.
+`dim` must be 1, 2, or 3 ("Unsupported torus dimension: 4"). `n` must be positive. Every one of the `n^dim` torus nodes also serves as a host attachment. Each node links to its successor along every axis, wrapping around, so the torus has `dim * n^dim` cables. In Days AGO, with `n = 2`, both cables of an axis join the same two nodes, and both are kept as separate links; with `n = 1`, each axis is a loop at the single node. Days AGO refuses node and cable counts that do not fit in 32 bits as configuration errors before anything is allocated.
 
 ## Dragonfly
 
