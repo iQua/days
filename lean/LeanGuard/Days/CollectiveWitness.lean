@@ -1,9 +1,11 @@
 import LeanGuard.Days.CollectiveEventLog
+import LeanGuard.Days.EcmpEventLog
 import LeanGuard.Days.TransportMain
 
 namespace LeanGuard.Days.CollectiveWitness
 
 open LeanGuard.Shared Witness LeanGuard.Days Collective CollectiveEventLog Transport
+open LeanGuard.Days.MechanismEventLog
 
 /-! Replays collective lowering evidence (`routing.csv`, `groups.csv`, `messages.csv`, `rail.csv`)
 together with the L16 runtime witnesses and L18 transport replay. Reconstructs every stage, chunk,
@@ -52,6 +54,7 @@ private structure GroupDecl where
   algorithm : Option Algorithm
   chunk : Option ChunkPolicy
   transport : String
+  issue : Option Nat
   startNs : Nat
   durationNs : Nat
   totalBytes : Nat
@@ -59,12 +62,6 @@ private structure GroupDecl where
   seeded : Option SeededMatrix.Params
   pairBytes : Array Nat
 deriving Inhabited
-
-private structure RoutingInfo where
-  policy : String
-  topoParams : String
-  hostToLp : Std.HashMap Nat Nat
-  flows : Std.HashMap Nat (Bool × String × Nat × Nat × String)
 
 private inductive StagePos where
   | collective (groupId : Nat) (phase : Phase) (channel rank step : Nat)
@@ -150,36 +147,6 @@ private def parseRail (csv : String) : Except String (Option Rail) := do
   | [r] => pure (some r)
   | _ => throw "rail.csv must have at most one row"
 
-private def parseRouting (csv : String) : Except String RoutingInfo := do
-  let header := "kind,policy,seed,topology_params,host_id,host_lp,switch_id,link_id,src_endpoint,dst_endpoint,sending_lp,flow_id,routed,flow_key_kind,flow_src,flow_dst,key_fields,traffic_fields"
-  let items ← rows csv header fun line get => do
-    let kind ← get "kind"
-    match kind with
-    | "config" => return (0, ← get "policy", ← get "topology_params", "", 0, 0, false, 0, 0, line)
-    | "host" => return (1, "", "", "", ← u64 (← get "host_id"), ← u64 (← get "host_lp"), false, 0, 0, line)
-    | "flow" =>
-      return (2, ← get "flow_key_kind", "", ← get "traffic_fields", ← u64 (← get "flow_id"), 0,
-        ← bit (← get "routed"), ← u64 (← get "flow_src"), ← u64 (← get "flow_dst"), line)
-    | "link" => return (3, "", "", "", 0, 0, false, 0, 0, line)
-    | other => throw s!"unknown routing row kind: '{other}'"
-  let mut config : Option (String × String) := none
-  let mut hostToLp : Std.HashMap Nat Nat := ∅
-  let mut seenLp : Std.HashSet Nat := ∅
-  let mut flows : Std.HashMap Nat (Bool × String × Nat × Nat × String) := ∅
-  for (tag, pol, topo, traffic, a, b, routed, src, dst, line) in items do
-    if tag == 0 then
-      require line config.isNone "duplicate routing config row"
-      config := some (pol, topo)
-    else if tag == 1 then
-      require line (!hostToLp.contains a && !seenLp.contains b) "duplicate host attachment"
-      hostToLp := hostToLp.insert a b
-      seenLp := seenLp.insert b
-    else if tag == 2 then
-      require line (!flows.contains a) "duplicate routing flow row"
-      flows := flows.insert a (routed, pol, src, dst, traffic)
-  let some (policy, topoParams) := config | throw "missing routing config row"
-  return ⟨policy, topoParams, hostToLp, flows⟩
-
 private def ringPhases : Algorithm → List Phase
   | .ringAllReduce => [.reduceScatter, .allGather]
   | .reduceScatter => [.reduceScatter]
@@ -218,7 +185,7 @@ private def GroupDecl.ringChunk (g : GroupDecl) (alg : Algorithm) (phase : Phase
     ((owner * c + ch) * bytes, bytes)
   | _ => Collective.chunkBounds g.totalBytes n owner
 
-private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Rail) :
+private def parseGroups (csv : String) (hostToLp : Std.HashMap Nat Nat) (rail : Option Rail) :
     Except String (Array GroupDecl × Std.HashMap String Nat) := do
   let header := "group_kind,group_id,name_hex,after_hex,hosts,sinks,channels,algorithm,chunk,transport,issue,stream,start_ns,duration_ns,total_bytes,mtu,seeded"
   let mut groups : Array GroupDecl := #[]
@@ -240,7 +207,7 @@ private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Ra
     let alg ← parseOpt parseAlgorithm (← get "algorithm")
     let chunk ← parseOpt parseChunkPolicy (← get "chunk")
     let transport ← get "transport"
-    let _ ← parseOpt u64 (← get "issue")
+    let issue ← parseOpt u64 (← get "issue")
     let _ ← u64 (← get "stream")
     let startNs ← u64 (← get "start_ns")
     let durationNs ← u64 (← get "duration_ns")
@@ -251,7 +218,7 @@ private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Ra
     let mut hostRank : Std.HashMap Nat Nat := ∅
     for idx in [0:hosts.size] do
       let h := hosts[idx]!
-      require line (routing.hostToLp.contains h && !hostRank.contains h)
+      require line (hostToLp.contains h && !hostRank.contains h)
         s!"unknown or duplicate group host {h}"
       hostRank := hostRank.insert h idx
     let n := hosts.size
@@ -261,8 +228,8 @@ private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Ra
     match kind with
     | .compute =>
       require line (name.isSome && sinks.isEmpty && chRaw.isEmpty && alg.isNone && chunk.isNone &&
-        transport == "compute" && startNs == 0 && durationNs > 0 && totalBytes == 0 && mtu == 0 &&
-        seeded.isNone) "invalid compute group declaration"
+        transport == "compute" && issue.isNone && startNs == 0 && durationNs > 0 &&
+        totalBytes == 0 && mtu == 0 && seeded.isNone) "invalid compute group declaration"
     | .collective | .folded =>
       let some a := alg | throw "collective group missing algorithm"
       let some cp := chunk | throw "collective group missing chunk policy"
@@ -328,7 +295,7 @@ private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Ra
         require line (!isLocalRing && durationNs == 0)
           "unfolded single-server ring or nonzero collective duration"
     return GroupDecl.mk line kind gid name after hosts hostRank sinks channels positions
-      alg chunk transport startNs durationNs totalBytes mtu seeded pairBytes
+      alg chunk transport issue startNs durationNs totalBytes mtu seeded pairBytes
   for g in raw do
     match g.kind with
     | .collective =>
@@ -546,7 +513,102 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
 private def sortAsc (xs : List Nat) : List Nat :=
   (xs.toArray.qsort (· < ·)).toList
 
-private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedStage) :
+private def phaseOrd : Phase → Nat
+  | .reduceScatter => 0
+  | .allGather => 1
+  | .allToAll => 2
+  | .sendRecv => 3
+
+private def algOrd : Algorithm → Nat
+  | .ringAllReduce => 0
+  | .allGather => 1
+  | .reduceScatter => 2
+  | .allToAll => 3
+  | .sendRecv => 4
+
+private def chunkOrd : ChunkPolicy → Nat
+  | .equalRemainderLast => 0
+  | .uniformFloor => 1
+  | .seeded => 2
+
+private def posOrdKey : StagePos → List Nat
+  | .collective gid ph ch rank step => [0, gid, phaseOrd ph, ch, rank, step]
+  | .compute gid rank => [1, gid, 0, 0, rank, 0]
+
+private def seededOrdKey (p : SeededMatrix.Params) : List Nat :=
+  [p.seed, p.matrix, p.group, if p.transpose then 1 else 0, p.experts, p.topk,
+    p.tokens, p.bytesPerCopy, match p.skew with | .uniform => 0 | .zipf1 => 1]
+
+private def cmpOpt [Ord α] : Option α → Option α → Ordering
+  | none, none => .eq
+  | none, some _ => .lt
+  | some _, none => .gt
+  | some a, some b => compare a b
+
+private def cmpList [Ord α] : List α → List α → Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | a :: as, b :: bs => match compare a b with | .eq => cmpList as bs | o => o
+
+private def cmpCollectiveKey (g1 g2 : GroupDecl)
+    (prio1 prio2 : Option Nat) (tr1 tr2 : Option EcmpLog.TrafficInputs) : Option Ordering :=
+  let step (o : Ordering) (k : Unit → Option Ordering) : Option Ordering :=
+    if o == .eq then k () else some o
+  step (cmpOpt g1.issue g2.issue) fun _ =>
+  step (compare (g1.algorithm.map algOrd |>.getD 0) (g2.algorithm.map algOrd |>.getD 0)) fun _ =>
+  step (compare g1.hosts.size g2.hosts.size) fun _ =>
+  step (cmpList g1.hosts.toList g2.hosts.toList) fun _ =>
+  step (cmpList g1.sinks g2.sinks) fun _ =>
+  match prio1, prio2 with
+  | some p1, some p2 =>
+    step (compare p1 p2) fun _ =>
+    let trafficCmp : Option Ordering := match tr1, tr2 with
+      | some t1, some t2 => some (cmpList t1.ordKey t2.ordKey)
+      | _, _ =>
+        match compare g1.startNs g2.startNs with
+        | .eq =>
+          if g1.transport == "tcp" && g2.transport == "tcp" then
+            match cmpList [g1.mtu, g1.totalBytes] [g2.mtu, g2.totalBytes] with
+            | .eq => none
+            | o => some o
+          else none
+        | o => some o
+    match trafficCmp with
+    | none => none
+    | some o =>
+      step o fun _ =>
+      step (cmpOpt g1.name g2.name) fun _ =>
+      let afterCmp : Option Ordering :=
+        if g1.after == g2.after then some .eq
+        else if g1.after.length != 1 && g2.after.length != 1 then
+          some (if g1.after.isEmpty then .lt
+                else if g2.after.isEmpty then .gt
+                else cmpList g1.after g2.after)
+        else none
+      match afterCmp with
+      | none => none
+      | some o =>
+        step o fun _ =>
+        let hasShape (g : GroupDecl) := !g.channels.isEmpty || g.seeded.isSome
+        step (compare (if hasShape g1 then 1 else 0) (if hasShape g2 then 1 else 0)) fun _ =>
+        let chCmp :=
+          let c1 := g1.channels.toList.map Array.toList
+          let c2 := g2.channels.toList.map Array.toList
+          let rec go : List (List Nat) → List (List Nat) → Ordering
+            | [], [] => .eq | [], _ :: _ => .lt | _ :: _, [] => .gt
+            | a :: as, b :: bs => match cmpList a b with | .eq => go as bs | o => o
+          go c1 c2
+        step chCmp fun _ =>
+        let seedCmp := match g1.seeded, g2.seeded with
+          | none, none => .eq | none, some _ => .lt | some _, none => .gt
+          | some s1, some s2 => cmpList (seededOrdKey s1) (seededOrdKey s2)
+        step seedCmp fun _ =>
+        some (compare (g1.chunk.map chunkOrd |>.getD 0) (g2.chunk.map chunkOrd |>.getD 0))
+  | _, _ => none
+
+private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedStage)
+    (totalFlows : Nat) :
     Except String (Std.HashMap StagePos Nat × Std.HashMap Nat DerivedStage) := do
   let header := "flow_id,group_kind,group_id,rank,phase,channel,step,src,dst,carrier,offset_bytes,chunk_bytes,lead_ns,lane_ns"
   let entries ← rows csv header fun line get => do
@@ -568,10 +630,16 @@ private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedS
       ← u64 (← get "lead_ns"), ← u64 (← get "lane_ns"))
   let mut posToFlow : Std.HashMap StagePos Nat := ∅
   let mut flowToStage : Std.HashMap Nat DerivedStage := ∅
-  let mut prevFlow : Option Nat := none
+  let mut expectedFlow : Nat := totalFlows - derived.size
+  let mut prevPosKey : Option (List Nat) := none
   for (line, flow, pos, src, dst, car, off, chunk, lead, lane) in entries do
-    require line (prevFlow.all (· < flow)) "messages.csv flow_ids must be strictly ascending"
-    prevFlow := some flow
+    require line (flow == expectedFlow)
+      s!"messages.csv flow_id {flow} disagrees with canonical suffix position {expectedFlow}"
+    expectedFlow := expectedFlow + 1
+    let key := posOrdKey pos
+    require line (prevPosKey.all (fun p => cmpList p key == .lt))
+      s!"messages.csv stage order disagrees with canonical FlowKey order at flow {flow}"
+    prevPosKey := some key
     require line (!posToFlow.contains pos) "duplicate stage position in messages.csv"
     let some s := derived.get? pos | throw s!"line {line}: unexpected stage in messages.csv"
     require line (src == s.srcPhys && dst == s.dstPhys && car == s.carrier &&
@@ -579,7 +647,7 @@ private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedS
       s!"messages.csv disagrees with derived stage for flow {flow}"
     posToFlow := posToFlow.insert pos flow
     flowToStage := flowToStage.insert flow s
-  unless posToFlow.size == derived.size do
+  unless posToFlow.size == derived.size && expectedFlow == totalFlows do
     throw s!"messages.csv missing derived stages: expected {derived.size}, found {posToFlow.size}"
   return (posToFlow, flowToStage)
 
@@ -600,7 +668,7 @@ private def parseInitialStages (csv : String) : Except String (Std.HashMap Nat S
       init := init.insert flow b
   return init
 
-private def checkNotifyChannels (csv : String) (routing : RoutingInfo)
+private def checkNotifyChannels (csv : String) (hostToLp : Std.HashMap Nat Nat)
     (lanes : Std.HashMap (Nat × Nat) Nat) : Except String Unit := do
   let header := "channel_id,source,target,link_id,kind,min_delay_ns"
   let entries ← rows csv header fun _ get => do
@@ -609,8 +677,8 @@ private def checkNotifyChannels (csv : String) (routing : RoutingInfo)
   for (src, dst, kind, delay) in entries do
     if kind == "remote_arrival" then pairs := pairs.insert (src, dst, delay)
   for ((srcPhys, dstPhys), lane) in lanes do
-    let some srcLp := routing.hostToLp.get? srcPhys | throw "missing notify source LP"
-    let some dstLp := routing.hostToLp.get? dstPhys | throw "missing notify target LP"
+    let some srcLp := hostToLp.get? srcPhys | throw "missing notify source LP"
+    let some dstLp := hostToLp.get? dstPhys | throw "missing notify target LP"
     unless pairs.contains (srcLp, dstLp, lane) do
       throw s!"missing notify channel ({srcLp} -> {dstLp}, min_delay_ns={lane}) in channels.csv"
 
@@ -628,7 +696,7 @@ private def expectedTimerSender (s : DerivedStage) (phase : TimerPhase) : Sender
       d, p, 0, 0, 0, 0, 0⟩
 
 private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap Nat DerivedStage)
-    (routing : RoutingInfo) : Except String Unit := do
+    (hostToLp : Std.HashMap Nat Nat) : Except String Unit := do
   -- Index initial events by flow for compute/notify stages.
   let mut initByFlow : Std.HashMap Nat (List Event) := ∅
   for e in t.initial do
@@ -639,8 +707,8 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
   let mut allocatedPackets := 0
   let mut senderRowCount := 0
   for (f, s) in flowToStage do
-    let some srcLp := routing.hostToLp.get? s.srcPhys | throw "missing host LP"
-    let some dstLp := routing.hostToLp.get? s.dstPhys | throw "missing target LP"
+    let some srcLp := hostToLp.get? s.srcPhys | throw "missing host LP"
+    let some dstLp := hostToLp.get? s.dstPhys | throw "missing target LP"
     let isRoot := s.localDeps.isEmpty && s.inboundDeps.isEmpty
     let evs := initByFlow.getD f []
     if s.carrier == "tcp" || s.carrier == "roce" then
@@ -801,21 +869,55 @@ private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap 
   unless actualSenderRows == senderRowCount && actualPackets == allocatedPackets do
     throw "extra compute or notify sender observation or packet"
 
-def check (t : Trace) (routingCsv groupsCsv messagesCsv railCsv channelsCsv stagesCsv : String) :
-    Except String Unit := do
+def check (t : Trace) (routingCsv flowsCsv linksCsv groupsCsv messagesCsv railCsv channelsCsv
+    stagesCsv : String) : Except String Unit := do
   let rail ← parseRail railCsv
-  let routing ← parseRouting routingCsv
-  if routing.policy == "simai_ecmp" then
+  let net ← EcmpLog.checkRoutes routingCsv flowsCsv linksCsv t.run.seed
+  let hostToLp := Std.HashMap.ofList (net.manifest.hosts.map fun h => (h.hostId, h.hostLp))
+  let manifestFlows := net.manifest.flows.toArray
+  if net.manifest.policy == .simAiEcmp then
     let some r := rail | throw "simai_ecmp requires rail.csv"
-    match routing.topoParams.splitOn ";" with
-    | [_, gps, _, _, _] =>
-      unless (← u64 gps) == r.gpusPerServer do
+    match net.manifest.topology with
+    | .spectrumX _ gps _ _ _ =>
+      unless gps == r.gpusPerServer do
         throw "rail.csv gpus_per_server disagrees with routing.csv"
     | _ => throw "invalid SpectrumX topology_params in routing.csv"
-  let (groups, named) ← parseGroups groupsCsv routing rail
+  let (groups, named) ← parseGroups groupsCsv hostToLp rail
   let (derived, lanes) ← deriveStages groups named rail
-  let (posToFlow, flowToStage) ← bindMessages messagesCsv derived
-  checkNotifyChannels channelsCsv routing lanes
+  unless derived.size ≤ manifestFlows.size do
+    throw s!"derived stages {derived.size} exceed routing manifest flows {manifestFlows.size}"
+  let (posToFlow, flowToStage) ← bindMessages messagesCsv derived manifestFlows.size
+  -- Verify collective groups are sorted in canonical CollectiveKey order (leading with `issue`)
+  -- and derive per-group duplicate ordinals for routing.csv `collective_stage` keys.
+  let mut groupPrio : Std.HashMap Nat Nat := ∅
+  let mut groupTraffic : Std.HashMap Nat EcmpLog.TrafficInputs := ∅
+  let mut groupSize : Std.HashMap Nat Nat := ∅
+  for (f, s) in flowToStage do
+    if let .collective gid _ _ _ _ := s.pos then
+      if !groupPrio.contains gid then
+        if let some src := t.sources.get? f then
+          groupPrio := groupPrio.insert gid src.priority
+      if !groupTraffic.contains gid then
+        if let some decl := manifestFlows[f]? then
+          if let some tr := decl.traffic then
+            groupTraffic := groupTraffic.insert gid tr
+  let mut prevColl : Option GroupDecl := none
+  let mut groupDup : Std.HashMap Nat (Option Nat) := ∅
+  let mut curDup : Option Nat := some 0
+  for g in groups do
+    if g.kind != .collective then continue
+    groupSize := groupSize.insert g.id g.hosts.size
+    if let some prev := prevColl then
+      match cmpCollectiveKey prev g (groupPrio.get? prev.id) (groupPrio.get? g.id)
+          (groupTraffic.get? prev.id) (groupTraffic.get? g.id) with
+      | some .gt =>
+        throw s!"collective group {g.id} precedes group {prev.id} in canonical issue/key order"
+      | some .eq => curDup := curDup.map (· + 1)
+      | some .lt => curDup := some 0
+      | none => curDup := none
+    groupDup := groupDup.insert g.id curDup
+    prevColl := some g
+  checkNotifyChannels channelsCsv hostToLp lanes
   let initStages ← parseInitialStages stagesCsv
   unless initStages.size == flowToStage.size do
     throw s!"stages.csv initial count {initStages.size} disagrees with derived stages {flowToStage.size}"
@@ -824,26 +926,41 @@ def check (t : Trace) (routingCsv groupsCsv messagesCsv railCsv channelsCsv stag
     if !flowToStage.contains f then
       unless src.kind != "compute" && src.kind != "notify" do
         throw s!"undeclared {src.kind} flow {f} missing from messages.csv"
-      if let some (_, keyKind, _, _, _) := routing.flows.get? f then
-        unless keyKind != "collective_stage" && keyKind != "non_routed" do
+      if let some decl := manifestFlows[f]? then
+        match decl.key with
+        | .collectiveStage .. | .nonRouted =>
           throw s!"undeclared stage flow {f} in routing.csv"
+        | _ =>
+          if src.kind == "tcp" then
+            let some tr := decl.traffic | throw s!"missing TCP traffic declaration for flow {f}"
+            unless src.first == tr.initialDelayNs do
+              throw s!"TCP flow {f} first_ns {src.first} disagrees with routing.csv initial_delay {tr.initialDelayNs}"
   -- Verify every derived stage against routing.csv, sources.csv, and initial stages.csv.
   for (f, s) in flowToStage do
-    let some srcLp := routing.hostToLp.get? s.srcPhys | throw "missing host LP"
-    let some dstLp := routing.hostToLp.get? s.dstPhys | throw "missing target LP"
-    let some (routed, keyKind, rSrc, rDst, traffic) := routing.flows.get? f
-      | throw s!"flow {f} missing from routing.csv"
+    let some srcLp := hostToLp.get? s.srcPhys | throw "missing host LP"
+    let some dstLp := hostToLp.get? s.dstPhys | throw "missing target LP"
+    let some decl := manifestFlows[f]? | throw s!"flow {f} missing from routing.csv"
     let expectRouted := s.carrier == "tcp" || s.carrier == "roce"
-    let expectKeyKind := if expectRouted then "collective_stage" else "non_routed"
-    unless routed == expectRouted && keyKind == expectKeyKind && rSrc == s.srcPhys && rDst == s.dstPhys do
+    unless decl.routed == expectRouted && decl.srcHost == s.srcPhys && decl.dstHost == s.dstPhys do
       throw s!"routing.csv disagrees with derived stage for flow {f}"
     if expectRouted then
-      match traffic.splitOn ";" with
-      | initDelay :: _ :: pktSize :: "bytes" :: declTotal :: _ =>
-        unless (← u64 initDelay) == s.startNs && (← u64 pktSize) == s.mtu &&
-            (← u64 declTotal) == s.totalBytes do
-          throw s!"routing.csv traffic fields disagree with groups.csv for flow {f}"
-      | _ => throw s!"invalid routing.csv traffic_fields for flow {f}"
+      let .collective gid ph ch rank step := s.pos
+        | throw s!"routed flow {f} is not a collective stage"
+      let .collectiveStage fc dupOrd rPh rCh rRank rStep := decl.key
+        | throw s!"routing.csv flow {f} missing collective_stage key_fields"
+      let expFc := groupSize.getD gid 0
+      let expDup := groupDup.getD gid none
+      unless fc == expFc && expDup.all (· == dupOrd) && rPh == phaseOrd ph &&
+          rCh == ch && rRank == rank && rStep == step do
+        throw s!"routing.csv collective_stage key_fields disagree with groups.csv for flow {f}"
+      let some tr := decl.traffic | throw s!"routing.csv flow {f} missing traffic_fields"
+      let .bytes declTotal := tr.termination | throw s!"routing.csv flow {f} must be byte-terminated"
+      unless tr.initialDelayNs == s.startNs && tr.packetSizeBytes == s.mtu &&
+          declTotal == s.totalBytes do
+        throw s!"routing.csv traffic fields disagree with groups.csv for flow {f}"
+    else
+      unless decl.key == .nonRouted do
+        throw s!"routing.csv non-routed stage flow {f} must have non_routed key_kind"
     let some src := t.sources.get? f | throw s!"flow {f} missing from sources.csv"
     unless src.node == srcLp && src.target == dstLp && src.kind == s.carrier do
       throw s!"sources.csv endpoints or carrier disagree with derived stage for flow {f}"
@@ -856,8 +973,10 @@ def check (t : Trace) (routingCsv groupsCsv messagesCsv railCsv channelsCsv stag
           src.size == s.chunk && src.total == s.chunk do
         throw s!"sources.csv notify timing or size disagrees with lowering for flow {f}"
     | _ =>
-      unless src.size == s.mtu && src.total == s.chunk do
-        throw s!"sources.csv transport mtu or chunk disagrees with lowering for flow {f}"
+      let expFirst := if s.localDeps.isEmpty && s.inboundDeps.isEmpty then s.startNs else 0
+      unless src.size == s.mtu && src.total == s.chunk &&
+          (s.carrier != "tcp" || src.first == expFirst) do
+        throw s!"sources.csv transport mtu, chunk or start disagrees with lowering for flow {f}"
     let some b := initStages.get? f | throw s!"flow {f} missing from initial stages.csv"
     let resolveList := fun (ps : List StagePos) => do
       let mapped ← ps.mapM fun p =>
@@ -876,7 +995,7 @@ def check (t : Trace) (routingCsv groupsCsv messagesCsv railCsv channelsCsv stag
           expLocal, expInbound, s.inboundBytes, 0, 0, expLocal.isEmpty && expInbound.isEmpty⟩
     unless b == expectedB do
       throw s!"initial stages.csv disagrees with derived DAG for flow {f}"
-  checkComputeAndNotifyRuntime t flowToStage routing
+  checkComputeAndNotifyRuntime t flowToStage hostToLp
 
 /-- Check lowering witnesses (`routing`, `groups`, `messages`, `rail`) together with L16 runtime
 witnesses and L18 transport replay in `dir`. -/
@@ -886,12 +1005,14 @@ def checkDirectory (dir : String) : IO UInt32 := do
   | .error error => IO.eprintln s!"REJECT: {error}"; return 1
   | .ok t =>
     let routing ← read "routing"
+    let flows ← read "flows"
+    let links ← read "links"
     let groups ← read "groups"
     let messages ← read "messages"
     let rail ← read "rail"
     let channels ← read "channels"
     let stages ← read "stages"
-    match check t routing groups messages rail channels stages with
+    match check t routing flows links groups messages rail channels stages with
     | .ok _ => IO.println "ACCEPT"; return 0
     | .error error => IO.eprintln s!"REJECT: {error}"; return 1
 

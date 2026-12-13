@@ -863,8 +863,230 @@ private def shortestPaths (adj : Std.HashMap Nat (List Nat)) (src : Nat) :
         heap := heap.push (d + 1, v)
   return paths
 
+/-- Canonical ordering key mirroring Rust's `TrafficKey::cmp` (`src/scenario/compile.rs:619-625`). -/
+def TrafficInputs.ordKey (t : TrafficInputs) : List Nat :=
+  let (termTag, termVal) := match t.termination with
+    | .bytes b => (0, b)
+    | .durationNs d => (1, d)
+  let (kindTag, kindWords) := match t.kind with
+    | .constant => (0, [])
+    | .tcpReno => (1, [])
+    | .tcpCubic => (2, [])
+    | .dcqcn d => (3, d.seedWords)
+    | .roceDcqcn d rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+      (4, d.seedWords ++ [rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+    | .roceLineRate fbPrio rto ackEvery nackInt dupAck ackSize winBytes varWin =>
+      (5, [fbPrio, rto, ackEvery, nackInt, dupAck, ackSize, winBytes, varWin])
+  [t.initialDelayNs, t.intervalNs, t.packetSizeBytes, termTag, termVal, kindTag] ++ kindWords
+
+def Pairing.ordTag : Pairing → Nat
+  | .random => 0
+  | .switchOffsetHalf => 1
+  | .sameSwitchNext => 2
+
+private def flowSetOrdKey (fc prio : Nat) (t : TrafficInputs) (p : Pairing) : List Nat :=
+  [fc, prio] ++ t.ordKey ++ [p.ordTag]
+
+-- Exact `rand 0.10.2` 64-bit `SmallRng` (`Xoshiro256PlusPlus`), `IncreasingUniform` shuffle,
+-- and Floyd 2-sample mirroring `src/scenario/compile.rs:5843-5867` and `src/topos/build.rs:132-284`.
+private def rotl64 (x r : UInt64) : UInt64 :=
+  (x <<< r) ||| (x >>> (64 - r))
+
+private structure Xoshiro256 where
+  s0 : UInt64
+  s1 : UInt64
+  s2 : UInt64
+  s3 : UInt64
+
+private def Xoshiro256.seedFromU64 (seed : Nat) : Xoshiro256 :=
+  let a1 := SplitMix.wrap (seed + SplitMix.golden)
+  let a2 := SplitMix.wrap (a1 + SplitMix.golden)
+  let a3 := SplitMix.wrap (a2 + SplitMix.golden)
+  let a4 := SplitMix.wrap (a3 + SplitMix.golden)
+  ⟨UInt64.ofNat (SplitMix.finish a1), UInt64.ofNat (SplitMix.finish a2),
+   UInt64.ofNat (SplitMix.finish a3), UInt64.ofNat (SplitMix.finish a4)⟩
+
+private def Xoshiro256.nextU64 (r : Xoshiro256) : UInt64 × Xoshiro256 :=
+  let res := rotl64 (r.s0 + r.s3) 23 + r.s0
+  let t := r.s1 <<< 17
+  let s2 := r.s2 ^^^ r.s0
+  let s3 := r.s3 ^^^ r.s1
+  let s1 := r.s1 ^^^ s2
+  let s0 := r.s0 ^^^ s3
+  let s2 := s2 ^^^ t
+  let s3 := rotl64 s3 45
+  (res, ⟨s0, s1, s2, s3⟩)
+
+private def Xoshiro256.nextU32 (r : Xoshiro256) : Nat × Xoshiro256 :=
+  let (v, r') := r.nextU64
+  ((v >>> 32).toNat, r')
+
+private def randomRangeU32 (r : Xoshiro256) (bound : Nat) : Nat × Xoshiro256 :=
+  let (raw, r) := r.nextU32
+  if bound == 0 || bound == 2 ^ 32 then (raw, r)
+  else
+    let prod := raw * bound
+    let result := prod / 2 ^ 32
+    let lo := prod % 2 ^ 32
+    let negRange := (2 ^ 32 - bound) % 2 ^ 32
+    if lo > negRange then
+      let (raw2, r) := r.nextU32
+      let newHi := (raw2 * bound) / 2 ^ 32
+      (if lo + newHi ≥ 2 ^ 32 then result + 1 else result, r)
+    else
+      (result, r)
+
+private def calcBoundU32 (m : Nat) : Nat × Nat := Id.run do
+  let mut prod := m
+  let mut cur := m + 1
+  for _ in [:16] do
+    if prod * cur < 2 ^ 32 then
+      prod := prod * cur
+      cur := cur + 1
+    else
+      break
+  return (prod, cur - m)
+
+private def sampleCanonicalFlowPairs (hostIds : Array Nat) (distinctSource : Bool)
+    (rng : Xoshiro256) (count : Nat) : Except String (Array (Nat × Nat) × Xoshiro256) := do
+  let len := hostIds.size
+  if len < 2 then throw "flow sets require at least two configured host attachments"
+  if len ≥ 2 ^ 32 then throw "flow-set host count exceeds u32"
+  let mut r := rng
+  if !distinctSource then
+    let mut pairs : Array (Nat × Nat) := #[]
+    for _ in [:count] do
+      let (t0, r1) := randomRangeU32 r (len - 1)
+      let (t1, r2) := randomRangeU32 r1 len
+      r := r2
+      let i0 := if t0 == t1 then len - 1 else t0
+      pairs := pairs.push (hostIds[i0]!, hostIds[t1]!)
+    return (pairs, r)
+  if count > len then
+    throw s!"flow count {count} exceeds the {len} distinct source hosts available"
+  let mut sources := hostIds
+  let mut n : Nat := 0
+  let mut chunk : Nat := 0
+  let mut rem : Nat := 1
+  for i in [:len] do
+    let nextN := n + 1
+    if rem == 0 then
+      let (bound, cnt) := calcBoundU32 nextN
+      let (c, r') := randomRangeU32 r bound
+      r := r'
+      chunk := c
+      rem := cnt - 1
+    else
+      rem := rem - 1
+    let idx := if rem == 0 then chunk else chunk % nextN
+    if rem != 0 then chunk := chunk / nextN
+    n := nextN
+    let tmp := sources[i]!
+    sources := sources.set! i sources[idx]!
+    sources := sources.set! idx tmp
+  let offset := len / 2
+  let mut pairs : Array (Nat × Nat) := #[]
+  for i in [:count] do
+    pairs := pairs.push (sources[i]!, sources[(i + offset) % len]!)
+  return (pairs, r)
+
+#guard (Xoshiro256.seedFromU64 0).nextU64.1 == 5987356902031041503
+#guard match sampleCanonicalFlowPairs (Array.range 16) true (Xoshiro256.seedFromU64 21008) 1 with
+  | .ok (pairs, _) => pairs == #[(7, 3)]
+  | .error _ => false
+
+private def checkFlowSets (m : Manifest) : Except String Unit := do
+  -- Verify canonical flow-key section ordering: Explicit (0) <= SetMember (1) <= Stage (2).
+  let mut sec : Nat := 0
+  let mut setFlows : Array FlowDecl := #[]
+  for f in m.flows do
+    let s := match f.key with
+      | .explicit .. => 0
+      | .setMember .. => 1
+      | .collectiveStage .. | .nonRouted => 2
+    require f.line (s ≥ sec) s!"manifest flow {f.flowId} out of canonical key-kind order"
+    sec := s
+    if s == 1 then setFlows := setFlows.push f
+  if setFlows.isEmpty then return
+  if m.hosts.length < 2 then
+    throw "flow sets require at least two configured host attachments"
+  -- Build sorted host list and attachment grid `[switch rank][rack ordinal]`.
+  let allHosts := (m.hosts.map (·.hostId)).toArray.qsort (· < ·)
+  let mut bySwitch : Std.HashMap Nat (Array Nat) := {}
+  for h in m.hosts do
+    bySwitch := bySwitch.insert h.switchId ((bySwitch.getD h.switchId #[]).push h.hostId)
+  let switchIds := (bySwitch.toList.map (·.1)).toArray.qsort (· < ·)
+  let grid := switchIds.map fun sw => (bySwitch.getD sw #[]).qsort (· < ·)
+  let distinctSource := grid.any (·.size > 1)
+  let mut rng := Xoshiro256.seedFromU64 m.seed
+  let mut prevKey : Option (List Nat) := none
+  let mut prevDup : Nat := 0
+  let mut idx : Nat := 0
+  while idx < setFlows.size do
+    let some f0 := setFlows[idx]? | break
+    let .setMember fc prio pairing dupOrd memOrd := f0.key
+      | throw s!"manifest line {f0.line}: unexpected flow key in set_member section"
+    require f0.line (fc > 0 && memOrd == 0)
+      s!"manifest flow {f0.flowId}: invalid flow_set start (flow_count={fc}, member_ordinal={memOrd})"
+    let some t0 := f0.traffic
+      | throw s!"manifest line {f0.line}: flow {f0.flowId} missing traffic_fields"
+    let key := flowSetOrdKey fc prio t0 pairing
+    if prevKey == some key then
+      require f0.line (dupOrd == prevDup + 1)
+        s!"manifest flow {f0.flowId}: duplicate flow_set ordinal mismatch"
+    else
+      require f0.line (prevKey.all (· < key) && dupOrd == 0)
+        s!"manifest flow {f0.flowId}: flow_sets out of canonical order"
+    prevKey := some key
+    prevDup := dupOrd
+    require f0.line (idx + fc ≤ setFlows.size)
+      s!"manifest flow {f0.flowId}: truncated flow_set (expected {fc} members)"
+    let pairs : Array (Nat × Nat) ← match pairing with
+      | .random =>
+        let (ps, rng') ← sampleCanonicalFlowPairs allHosts distinctSource rng fc
+        rng := rng'
+        pure ps
+      | .switchOffsetHalf | .sameSwitchNext =>
+        let ordinals := grid[0]!.size
+        unless grid.all (·.size == ordinals) do
+          throw "structural pairing requires the same host count on every attachment switch"
+        let switches := grid.size
+        unless fc ≤ switches * ordinals do
+          throw s!"structural flow-set count {fc} exceeds {switches * ordinals} host attachments"
+        if pairing == .switchOffsetHalf && switches % 2 != 0 then
+          throw s!"SwitchOffsetHalf requires an even switch count, got {switches}"
+        if pairing == .sameSwitchNext && ordinals < 2 then
+          throw "SameSwitchNext requires at least two hosts per attachment switch"
+        let mut pos : Std.HashMap Nat (Nat × Nat) := {}
+        for sw in [:switches] do
+          let rack := grid[sw]!
+          for ord in [:ordinals] do
+            pos := pos.insert rack[ord]! (sw, ord)
+        let mut ps : Array (Nat × Nat) := #[]
+        for mIdx in [:fc] do
+          let src := allHosts[mIdx]!
+          let some (sw, ord) := pos.get? src | throw s!"missing host {src} in attachment grid"
+          let dst := match pairing with
+            | .switchOffsetHalf => grid[(sw + switches / 2) % switches]![ord]!
+            | .sameSwitchNext => grid[sw]![(ord + 1) % ordinals]!
+            | .random => src
+          ps := ps.push (src, dst)
+        pure ps
+    for mIdx in [:fc] do
+      let some fm := setFlows[idx + mIdx]? | throw "set_member index out of bounds"
+      let .setMember fc' prio' pairing' dupOrd' memOrd' := fm.key
+        | throw s!"manifest line {fm.line}: expected set_member"
+      require fm.line (fc' == fc && prio' == prio && pairing' == pairing &&
+        dupOrd' == dupOrd && memOrd' == mIdx && fm.traffic == some t0)
+        s!"manifest flow {fm.flowId}: set_member metadata mismatch at member {mIdx}"
+      let (expSrc, expDst) := pairs[mIdx]!
+      require fm.line (fm.srcHost == expSrc && fm.dstHost == expDst)
+        s!"manifest flow {fm.flowId}: set_member endpoints ({fm.srcHost} -> {fm.dstHost}) disagree with derived ({expSrc} -> {expDst})"
+    idx := idx + fc
+
 private def computeFlowRoutes (m : Manifest) (fabric : VerifiedFabric) :
     Except String (Std.HashMap Nat ExpectedFlowRoutes × Std.HashMap Endpoint (Std.HashMap Endpoint Nat)) := do
+  checkFlowSets m
   let mut routes : Std.HashMap Nat ExpectedFlowRoutes := {}
   let mut distCache : Std.HashMap Endpoint (Std.HashMap Endpoint Nat) := {}
   let mut simaiOrdinals : Std.HashMap (Nat × Nat) Nat := {}

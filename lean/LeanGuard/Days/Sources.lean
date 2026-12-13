@@ -1,5 +1,6 @@
 import LeanGuard.Days.EcmpEventLog
 import LeanGuard.Days.MechanismEventLog
+import LeanGuard.Days.Roce.Semantics
 import LeanGuard.Shared.Witness
 
 /-! Replay ordinary data generators from the input grid. Closed-loop and stage
@@ -27,7 +28,7 @@ private structure Source where
   rate : Option Rate.State
 
 private def declarations (net : Network) (csv : String) :
-    Except String (Std.HashMap Nat String × Std.HashMap Nat Source) := do
+    Except String (Std.HashMap Nat String × Std.HashMap Nat Source × Std.HashMap Nat (Nat × Nat)) := do
   let flows := net.manifest.flows.toArray
   let records ← rows csv sourceHeader
       fun _ get => do
@@ -46,7 +47,43 @@ private def declarations (net : Network) (csv : String) :
       | some (.roceDcqcn ..) | some (.roceLineRate ..) => "roce"
       | some (.dcqcn _) => if feedback.isEmpty then "rate" else "dcqcn"
     unless kind == expected do throw "source kind disagrees with routing manifest"
-    unless kind == "constant" || kind == "rate" do return (id, kind, none)
+    if kind == "tcp" then
+      let some t := decl.traffic | throw "missing TCP traffic declaration"
+      let .bytes limit := t.termination | throw "TCP source must be byte-terminated"
+      let expAlg := match t.kind with | .tcpReno => "Reno" | .tcpCubic => "CUBIC" | _ => ""
+      let first ← n "first_ns"
+      let size ← n "packet_size_bytes"
+      let lim ← n "limit"
+      let fb ← u64 feedback
+      let isStage := match decl.key with | .collectiveStage .. => true | _ => false
+      unless (← get "interval_ns").isEmpty && (← get "termination") == "bytes" &&
+          size > 0 && size == t.packetSizeBytes && lim > 0 && fb > 0 &&
+          (← get "algorithm") == expAlg && (← get "rate_numerator_bps").isEmpty &&
+          (← get "rate_denominator").isEmpty &&
+          (if isStage then first == 0 || first == t.initialDelayNs
+           else lim == limit && first == t.initialDelayNs) do
+        throw s!"TCP source {id} disagrees with routing manifest"
+      return (id, kind, none, if isStage then none else some (node, first))
+    if kind == "roce" then
+      if let some t := decl.traffic then
+        if let .roceLineRate .. := t.kind then
+          let .bytes limit := t.termination | throw "NoCC RoCE source must be byte-terminated"
+          let some hostLinkId := f.route.head? | throw s!"missing host link for NoCC RoCE flow {id}"
+          let some hostLink := net.links.get? hostLinkId | throw s!"unknown host link {hostLinkId}"
+          let interval ← n "interval_ns"
+          let size ← n "packet_size_bytes"
+          let lim ← n "limit"
+          let rate ← n "rate_numerator_bps"
+          let den ← n "rate_denominator"
+          let isStage := match decl.key with | .collectiveStage .. => true | _ => false
+          unless hostLink.source == node && hostLink.rate ≥ 3 && rate == hostLink.rate &&
+              den == 1 && size > 0 && size == t.packetSizeBytes &&
+              interval == Roce.noccPacingIntervalNs size hostLink.rate &&
+              (← get "termination") == "bytes" && lim > 0 && (isStage || lim == limit) &&
+              (← get "algorithm") == "none" && feedback.isEmpty do
+            throw s!"NoCC RoCE source {id} disagrees with host link rate or MTU"
+      return (id, kind, none, none)
+    unless kind == "constant" || kind == "rate" do return (id, kind, none, none)
     let some t := decl.traffic | throw "missing traffic declaration"
     let (mode, limit) := match t.termination with
       | .bytes b => ("bytes", b)
@@ -72,15 +109,17 @@ private def declarations (net : Network) (csv : String) :
     else
       unless (← get "rate_numerator_bps").isEmpty && (← get "rate_denominator").isEmpty do
         throw "unexpected rate on constant source"
-    return (id, kind, some (Source.mk node first interval size (mode == "duration_ns") limit rate))
+    return (id, kind, some (Source.mk node first interval size (mode == "duration_ns") limit rate), none)
   let mut kinds := ∅
   let mut inputs := ∅
-  for (id, kind, input) in records do
+  let mut tcpStarts := ∅
+  for (id, kind, input, tcpStart) in records do
     if kinds.contains id then throw s!"duplicate source {id}"
     kinds := kinds.insert id kind
     if let some g := input then inputs := inputs.insert id g
+    if let some ts := tcpStart then tcpStarts := tcpStarts.insert id ts
   unless kinds.size == net.flows.size do throw "missing source declaration"
-  return (kinds, inputs)
+  return (kinds, inputs, tcpStarts)
 
 private structure Sender where
   count : Nat
@@ -148,7 +187,30 @@ inventory then requires either its dispatch or its presence beyond the cut. -/
 def check (net : Network) (run : Run) (fresh : Bool) (sources senders : String)
     (events : List EventRow) (packets : Std.HashMap Nat Witness.Packet) :
     Except String (Std.HashMap Nat String) := do
-  let (kinds, inputs) ← declarations net sources
+  let (kinds, inputs, tcpStarts) ← declarations net sources
+  if fresh && !tcpStarts.isEmpty then
+    let initRows ← rows senders senderHeader fun _ get => do
+      if (← stamp (← get "at")) == .initial then
+        let id ← u64 (← get "flow_id")
+        if tcpStarts.contains id then
+          return some (id, (← u64 (← get "node_id"), ← u64 (← get "next_time_ns"),
+            ← u64 (← get "next_payload"), ← get "status"))
+      return none
+    let initTcp := Std.HashMap.ofList (initRows.filterMap id)
+    let mut pendingStart : Std.HashMap Nat (Nat × Nat × Nat × Nat) := ∅
+    for row in events do
+      if row.stamp == .initial && row.action == "pending" && row.event.kind == "packet_arrival" then
+        if let some p := packets.get? row.event.payload then
+          if tcpStarts.contains p.flow then
+            pendingStart := pendingStart.insert p.flow
+              (row.event.target, row.event.key.origin, row.event.key.time, row.event.payload)
+    for (id, (node, first)) in tcpStarts do
+      let some (owner, nextTime, nextPayload, st) := initTcp.get? id
+        | throw s!"missing initial TCP sender {id}"
+      unless owner == node && st == "scheduled" && nextTime == first &&
+          pendingStart.get? id == some (node, node, first, nextPayload) &&
+          (packets.get? nextPayload).any (fun p => p.flow == id && p.kind == "tcp_data" && p.sentTime == some first) do
+        throw s!"fresh TCP flow {id} at node {node} disagrees with declared initial_delay {first}"
   if inputs.isEmpty then return kinds
   let history ← snapshots senders inputs run.dispatches
   let mut current : Std.HashMap Nat Sender := ∅

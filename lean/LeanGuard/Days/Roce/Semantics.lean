@@ -242,6 +242,16 @@ def boundary (config : SenderConfig) (psn : Nat) : Bool :=
 def onGrid (config : SenderConfig) (anchorNs timeNs : Nat) : Bool :=
   anchorNs ≤ timeNs && (timeNs - anchorNs) % config.pacingIntervalNs = 0
 
+/-- P17 lane nocc (ruling R2a): line-rate pacing interval `ceil(8 * MTU * 10^9 / rate)`. -/
+def noccPacingIntervalNs (mtuBytes rateBps : Nat) : Nat :=
+  (mtuBytes * creditScale + rateBps - 1) / rateBps
+
+/-- NoCC pacing interval derivation: rate >= 3 bit/s and interval = ceil(8 * MTU * 10^9 / rate). -/
+def validNoccInterval (config : SenderConfig) : Bool :=
+  config.congestionControl = .dcqcn ||
+    (config.initialRateBps ≥ 3 &&
+      config.pacingIntervalNs = noccPacingIntervalNs config.mtuBytes config.initialRateBps)
+
 def validSenderConfig (config : SenderConfig) : Bool :=
   config.mtuBytes > 0 &&
     config.mtuBytes < 2 ^ 32 && -- The ACK/NACK echoes the packet size in a u32.

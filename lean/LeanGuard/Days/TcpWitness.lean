@@ -97,8 +97,10 @@ private structure Flow where
 private def initial (src : Source) (start : Option (Event × Packet)) : Except String Flow := do
   let ctrl := initialSnapshot (← parseAlgorithm src.algorithm) src.size
   let some (e, p) := start
-    | return ⟨{ control := ctrl }, ⟨0, 0, "blocked", 0, 0, 0, 0, 0, 0, 0⟩, ∅⟩
+    | if src.first != 0 then throw s!"gated TCP flow {src.flow} must declare first_ns = 0"
+      return ⟨{ control := ctrl }, ⟨0, 0, "blocked", 0, 0, 0, 0, 0, 0, 0⟩, ∅⟩
   unless e.kind == "packet_arrival" && e.key.origin == src.node && e.target == src.node &&
+      e.key.time == src.first &&
       p.stamp == .initial && p.kind == "tcp_data" && p.bytes == min src.size src.total &&
       p.sequence == some 0 && p.sentTime == some e.key.time && p.retransmission == some false do
     throw s!"invalid first segment for flow {src.flow}"

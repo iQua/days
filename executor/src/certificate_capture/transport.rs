@@ -128,7 +128,7 @@ impl TransportWitnesses {
     }
 
     // first_ns and interval_ns project the input generator. For a notify these hold lane
-    // latency and sender lead. TCP starts are PacketArrival events or stage activations.
+    // latency and sender lead. For TCP, first_ns holds the declared start (0 for a gated stage).
     fn source(&mut self, node: u64, g: &FlowGeneratorState, stage: Option<CollectiveStage>) {
         let out = &mut self.sources;
         write!(out, "{node},{},{},", g.flow.0, source_kind(g, stage)).unwrap();
@@ -148,7 +148,8 @@ impl TransportWitnesses {
             FlowGeneratorKind::Tcp(t) => {
                 writeln!(
                     out,
-                    ",,{},bytes,{},,,{},{}",
+                    "{},,{},bytes,{},,,{},{}",
+                    g.next_emission.departure_time_ns,
                     t.mss_bytes,
                     t.total_bytes,
                     t.ack_size_bytes,
