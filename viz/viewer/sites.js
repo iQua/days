@@ -52,7 +52,6 @@ export function installSites(layer, d, plan, label) {
   const far = near + 8
   for (const site of sites) {
     site.point = new V(...site.position)
-    site.frame = basis(site.position).setPosition(site.point)
     site.lens = site.frame.clone().multiply(new T.Matrix4().makeTranslation(0, 0.655, 0))
   }
   const dark = 0x0b1b30,
@@ -115,22 +114,18 @@ export function installSites(layer, d, plan, label) {
     )
     name.rotation.x = -Math.PI / 2
     const n = site.ports.length
-    const pitch = 1.36 / Math.max(2, n)
+    const pitch = site.ports[0]?.pitch
     part(0, 0.195, 0.602, 1.49, 0.265, 0.188, dark)
     part(0, 0.317, 0.605, 1.52, 0.029, 0.215, edge)
     part(0, 0.331, 0.615, 1.48, 0.006, 0.022, ice, true)
-    const bays = site.ports
-      .toSorted((a, b) => a.tx - b.tx)
-      .map((e, i) => {
-        const x = pitch * (i - (n - 1) * 0.5)
-        part(x, 0.203, 0.699, pitch * 0.96, 0.217, 0.025, edge)
-        part(x, 0.203, 0.714, pitch * 0.9, 0.205, 0.013, dark)
-        e.bay = new V(x, 0.2, 0.721).applyMatrix4(site.frame)
-        e.pitch = pitch
-        const caption = label(g, [x, 0.271, 0.724], 'L' + d.links[e.index].id, Math.min(0.042, pitch * 0.25))
-        caption.color = e.neutral ? 0x8798b4 : 0xcbf9ff
-        return { e, x }
-      })
+    const bays = site.ports.map(e => {
+      const x = e.bayX
+      part(x, 0.203, 0.699, pitch * 0.96, 0.217, 0.025, edge)
+      part(x, 0.203, 0.714, pitch * 0.9, 0.205, 0.013, dark)
+      const caption = label(g, [x, 0.271, 0.724], 'L' + d.links[e.index].id, Math.min(0.042, pitch * 0.25))
+      caption.color = e.neutral ? 0x8798b4 : 0xcbf9ff
+      return { e, x }
+    })
     batch(rounded, surface, parts)
     batch(cube, lights, fittings)
     const shelf = site.access.filter(e => !e.neutral)

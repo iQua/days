@@ -1,8 +1,9 @@
 import { Box3, MathUtils, Vector3 as V } from 'three'
 import { globeApproach, sitePose } from './tour.js'
 import { fit, viewOrientation } from './flight.js'
+import { sightlines } from './sight.js'
 import { dial } from './world.js'
-import { pointAt } from './fabric.js'
+import { focusFor, pointAt } from './fabric.js'
 
 const up = new V(0, 1, 0)
 const front = device => new V(0, 0, 1).transformDirection(device.matrix)
@@ -11,6 +12,22 @@ const center = box => box.getCenter(new V())
 export function hit({ eye, target }) {
   const direction = eye.clone().sub(target)
   return { point: target, distance: direction.length(), direction: direction.normalize() }
+}
+
+// Picking and menu navigation share the same mapping. A cable and its
+// meter have the same link ID but different geometry and face normals.
+export function viewFor(item, plan, views, dict, groups) {
+  const { type, index } = item
+  if (type === 'node') return views.node(index)
+  if (type === 'link' || type === 'row') {
+    const link = type === 'link' ? index : groups[index].length === 1 ? groups[index][0] : null
+    const edge = plan.edges.find(e => (link == null ? e.peak && e.row === index : e.index === link))
+    // Mixed peaks without a reserved strip stay in the inspector.
+    if (edge) return views.edge(edge, item.panel)
+    return
+  }
+  const { nodes, links } = focusFor(dict, groups, item)
+  return views.selection?.(nodes, links)
 }
 
 // Keep each automatic landing open to the sky. A crossing can then climb
@@ -59,8 +76,9 @@ function overflight(solids, margin) {
 
 export function navigation(plan, fleet, platforms, camera) {
   if (!fleet.length) return { overview: () => ({ eye: new V(0, 0, 1), target: new V() }) }
-  if (plan.sites) return globe(plan, camera)
-  const solids = platforms.concat(fleet.map(d => d.bounds))
+  const sight = sightlines(plan, fleet, platforms)
+  if (plan.sites) return globe(plan, camera, sight)
+  const solids = [...platforms, ...fleet].map(d => d.bounds)
   const bounds = new Box3()
   for (const box of solids) bounds.union(box)
   const size = bounds.getSize(new V())
@@ -90,47 +108,88 @@ export function navigation(plan, fleet, platforms, camera) {
     return { eye: clear(eye), target }
   }
 
-  function frame(target, normal, radius, scale = 1, tilt = 0.32) {
-    const offset = normal
-      .clone()
-      .addScaledVector(up, tilt)
-      .setLength(fit(camera, radius) * scale)
-    return { eye: clear(offset.add(target)), target }
-  }
-  function node(i, scale, pan = 0) {
+  function node(i, scale = 1, pan = 0) {
     const device = plan.devices[i]
-    return frame(
-      center(device.bounds),
-      front(device).applyAxisAngle(up, pan),
-      device.dimensions.length() * 0.6,
-      scale,
-    )
+    const normal = front(device).applyAxisAngle(up, pan)
+    return sight.land(center(device.bounds), normal, fit(camera, device.dimensions.length() * 0.6) * scale, {
+      device,
+      face: front(device),
+    })
   }
   function meter(e, scale, pan = 0) {
-    const normal = front(plan.devices[e.pod.index]).applyAxisAngle(up, pan)
-    return frame(new V(...e.port.point), normal, (dial.top - dial.bottom) * 0.69, scale, 0.065)
+    const face = front(plan.devices[e.pod.index])
+    const normal = face.clone().applyAxisAngle(up, pan).addScaledVector(up, 0.065).normalize()
+    return sight.land(new V(...e.port.point), normal, fit(camera, (dial.top - dial.bottom) * 0.69) * scale, {
+      face,
+    })
   }
-  function edge(e) {
-    if (e.port) return meter(e, 1.32)
-    const target = new V(...pointAt(e.points, 0.5))
+  function edge(e, panel) {
+    if (panel && e.port) return meter(e, 1.32)
     const box = new Box3().setFromPoints(e.points.map(p => new V(...p)))
-    const normal = e.peak ? new V(0, 1, 0.25) : front(plan.devices[e.source])
-    return frame(target, normal, box.getSize(new V()).length() * 0.64)
+    const range = fit(camera, box.getSize(new V()).length() * 0.64)
+    const normal = e.peak ? new V(0, 1, 0.25).normalize() : front(plan.devices[e.source])
+    return along(e, point => sight.land(point, normal, range))
   }
-  function selection(nodes) {
+  function selection(nodes, links) {
     const box = new Box3()
     for (const i of nodes) box.union(plan.devices[i].bounds)
-    if (!box.isEmpty()) return frame(center(box), new V(0.3, 0, 1), box.getSize(new V()).length() * 0.55)
+    if (box.isEmpty()) return
+    // Frame the whole route around an exposed point on one of its
+    // actual cables. Its bounding-box centre can be empty space.
+    const routes = plan.edges.filter(e => links.has(e.index))
+    const mid = center(box)
+    routes.sort(
+      (a, b) =>
+        new V(...pointAt(a.points, 0.5)).distanceToSquared(mid) -
+        new V(...pointAt(b.points, 0.5)).distanceToSquared(mid),
+    )
+    const radius = box.getSize(new V()).length() * 0.55
+    for (const e of routes) {
+      const pose = along(e, point =>
+        sight.land(point, new V(0.3, 0.6, 1).normalize(), fit(camera, radius + point.distanceTo(mid))),
+      )
+      if (pose) return pose
+    }
   }
   const port = plan.edges.find(e => e.port?.tx)
   const device = port
     ? plan.devices[port.source]
     : plan.devices.reduce((a, b) => (b.bounds.max.z > a.bounds.max.z ? b : a))
-  const subject = (scale, pan) => (port ? meter(port, scale, pan) : node(device.hw, scale, pan))
-  return { overview, approach, node, edge, selection, port, device, subject }
+  // A grouped recording can have no individual TX. Descend along an
+  // already clear line to an aggregate, without singling out a member.
+  const home = overview()
+  const midpoint = e => new V(...pointAt(e.points, 0.5))
+  const strip =
+    !port &&
+    plan.edges
+      .filter(e => e.peak)
+      .sort((a, b) => midpoint(b).y - midpoint(a).y)
+      .find(e => sight.clear(home.eye, midpoint(e)))
+  function subject(scale, pan) {
+    if (port) return meter(port, scale, pan)
+    if (!strip) return node(device.hw, scale, pan)
+    const point = midpoint(strip)
+    const normal = home.eye.clone().sub(point).normalize()
+    const radius = point.distanceTo(new V(...strip.points[0]))
+    return sight.land(point, normal, fit(camera, radius * 1.3) * scale)
+  }
+  return { overview, approach, node, edge, selection, port, strip, device, subject }
 }
 
-function globe(plan, camera) {
+// Prefer the middle of a cable, then move along the same rendered
+// polyline if that section passes through a housing or behind the limb.
+function along(e, frame) {
+  for (const fraction of [0.5, 0.4, 0.6, 0.25, 0.75, 0.15, 0.85, 0.05, 0.95]) {
+    const pose = frame(new V(...pointAt(e.points, fraction)))
+    if (pose) return pose
+  }
+  for (const p of e.points) {
+    const pose = frame(new V(...p))
+    if (pose) return pose
+  }
+}
+
+function globe(plan, camera, sight) {
   const axis = plan.positions.reduce((v, p) => v.add(new V(...p)), new V())
   if (!axis.lengthSq()) axis.z = 1
   axis.normalize()
@@ -145,19 +204,21 @@ function globe(plan, camera) {
     }
   }
   function node(i) {
-    return sitePose(plan.positions[i], plan.devices[i], camera)
+    const device = plan.devices[i]
+    return sitePose(plan.positions[i], device, camera, sight)
   }
   function edge(e, bay) {
     const device = plan.devices[e.source]
     if (bay && e.bay) {
-      const { eye, target } = node(e.source)
       const range = fit(camera, Math.max(e.pitch, device.dimensions.y * 2) * 0.56)
-      return { eye: eye.sub(target).setLength(range).add(e.bay), target: e.bay }
+      return sight.land(e.bay, e.bayNormal, range, { face: e.bayNormal })
     }
-    const target = new V(...pointAt(e.points, 0.5))
     const span = new V(...e.points[0]).distanceTo(new V(...e.points.at(-1)))
     const range = fit(camera, Math.max(device.dimensions.length(), span) * 0.55)
-    return { eye: target.clone().setLength(target.length() + range), target }
+    const a = new V(...plan.positions[e.source])
+    const b = new V(...plan.positions[e.target])
+    const accept = eye => Math.max(eye.dot(a), eye.dot(b)) > radius * radius
+    return along(e, point => sight.land(point, point.clone().normalize(), range, { accept }))
   }
-  return { overview, region, approach: globeApproach(plan), node, edge }
+  return { overview, region, sight, approach: globeApproach(plan), node, edge }
 }

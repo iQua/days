@@ -49,6 +49,7 @@ export function equipment(plan, d, models) {
     const box = envelopes.get(id)
     const matrix = frame.scale(new Vector3(x, y, z))
     const device = { id, hw, matrix, point: new Vector3().setFromMatrixPosition(matrix), rows: [], fanout: 1 }
+    device.localBox = box
     device.bounds = box.clone().applyMatrix4(matrix)
     device.dimensions = box.getSize(new Vector3()).multiply(new Vector3(x, y, z))
     if (hw != null) devices[hw] = device
@@ -183,6 +184,20 @@ export function equipment(plan, d, models) {
     } else {
       e.points = [...head, ...e.points.slice(1, -1), ...tail]
     }
+  }
+  // Port consoles exist in site space even before their near LOD is
+  // mounted. A host may face away from its router, the panel never does.
+  for (const site of plan.sites ?? []) {
+    site.frame = basis(site.position).setPosition(...site.position)
+    site.ports.sort((a, b) => a.tx - b.tx)
+    const pitch = 1.36 / Math.max(2, site.ports.length)
+    const normal = new Vector3(0, 0, 1).transformDirection(site.frame)
+    site.ports.forEach((e, i) => {
+      e.pitch = pitch
+      e.bayX = pitch * (i - (site.ports.length - 1) * 0.5)
+      e.bay = new Vector3(e.bayX, 0.2, 0.721).applyMatrix4(site.frame)
+      e.bayNormal = normal
+    })
   }
   plan.devices = devices
   return fleet

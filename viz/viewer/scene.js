@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { Text, configureTextBuilder } from 'troika-three-text'
 import { Tour } from './tour.js'
-import { hit as cameraHit, navigation } from './navigation.js'
+import { hit as cameraHit, navigation, viewFor } from './navigation.js'
 import { installSites, callouts } from './sites.js'
 import { Descent } from './descent.js'
 import { Flight } from './flight.js'
@@ -220,8 +220,12 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
       flight.approach = views.approach
     }
     const e = views.port
-    portItem = e ? { type: 'link', index: e.index, row: e.row } : null
-    tour = !fleet.length ? null : plan.sites ? new Tour(flight, dict, plan) : new Descent(flight, views)
+    portItem = e ? { type: 'link', index: e.index, row: e.row, panel: true } : null
+    tour = !fleet.length
+      ? null
+      : plan.sites
+        ? new Tour(flight, dict, plan, views.sight)
+        : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
     if (active) graphic.highlight(active)
@@ -279,20 +283,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   }
   function hitFor(item) {
     if (!plan || !item) return
-    let { type, index } = item
-    if (type === 'node') return { item, ...cameraHit(views.node(index)) }
-    if (type === 'link' || type === 'row') {
-      const link = type === 'link' ? index : groups[index].length === 1 ? groups[index][0] : null
-      const edge = plan.edges.find(e => (link == null ? e.peak && e.row === index : e.index === link))
-      if (!edge) {
-        // Mixed peaks have no physical centre. Keep the view, isolate the
-        // contributing directions, and show the row's exact values on HUD.
-        return
-      }
-      const view = views.edge(edge, item.bay)
-      return { item, ...cameraHit(view) }
-    }
-    const view = views.selection?.(focusFor(dict, groups, item).nodes)
+    const view = viewFor(item, plan, views, dict, groups)
     if (view) return { item, ...cameraHit(view) }
   }
   function pick(x, y) {
@@ -320,7 +311,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         for (const e of site.ports)
           if (e.bay && !e.neutral) test(e.bay, Math.min(0.163, e.pitch * 0.48), 'link', e.index, e.row)
       }
-      if (hit) return hitFor({ ...hit, bay: true })
+      if (hit) return hitFor({ ...hit, panel: true })
     }
     // Intersect the flat dial face. A sphere would overlap adjacent ports
     // and could give the label and the lower queue bars different owners.
@@ -336,7 +327,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
       const port = (x > 0 ? pod.tx : pod.rx).find(p => Math.abs(x - p.x) <= p.pitch / 2)
       if (port) {
         nearest = distance
-        hit = { type: 'link', index: port.index, row: port.row }
+        hit = { type: 'link', index: port.index, row: port.row, panel: true }
       }
     }
     if (hit) return hitFor(hit)
@@ -450,9 +441,10 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         const step = tour.time < 9 ? 0 : tour.time < 15 ? 1 : tour.time < 26 ? 2 : tour.time < 31 ? 1 : 0
         if (step !== lastStep) {
           lastStep = step
-          const index = views.device.hw
-          const node = { type: 'node', index }
-          choose(step === 0 ? null : step === 2 && portItem ? portItem : node)
+          const item = views.strip
+            ? { type: 'row', index: views.strip.row }
+            : { type: 'node', index: views.device.hw }
+          choose(step === 0 ? null : step === 2 && portItem ? portItem : item)
         }
       }
       if (tour instanceof Tour && tour.step !== lastStep) {
@@ -517,8 +509,13 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     lastStep = null
     if (links) tour.follow(links)
     else tour.start()
+    if (!tour.running) return stopTour()
     $('travel').hidden = false
-    $('tourStatus').textContent = portItem ? 'Port approach' : 'Device approach'
+    $('tourStatus').textContent = portItem
+      ? 'Port approach'
+      : views.strip
+        ? 'Group approach'
+        : 'Device approach'
     $('tourPause').textContent = 'Pause tour'
     $('skip').hidden = tour instanceof Descent
     root.dataset.touring = 'true'

@@ -25,10 +25,10 @@ export function installPlatforms(layer, plan) {
   // Collect the same transformed parts we instance, keeping each deck,
   // gateway and tower separate so the space above an aisle stays open.
   const solids = []
-  let bounds
+  let solid
   function beginSolid() {
-    bounds = new T.Box3()
-    solids.push(bounds)
+    solid = { bounds: new T.Box3(), parts: [] }
+    solids.push(solid)
   }
   function add(geometry, material, xyz, yaw, w, h, l, tint) {
     const key = geometry.id + '-' + material.id
@@ -37,11 +37,14 @@ export function installPlatforms(layer, plan) {
     v.rotation.set(0, yaw, 0)
     v.scale.set(w, h, l)
     v.updateMatrix()
-    if (bounds && geometry.type !== 'TorusGeometry') {
+    const matrix = v.matrix.clone()
+    if (solid && geometry.type !== 'TorusGeometry') {
       if (!geometry.boundingBox) geometry.computeBoundingBox()
-      bounds.union(geometry.boundingBox.clone().applyMatrix4(v.matrix))
+      solid.bounds.union(geometry.boundingBox.clone().applyMatrix4(matrix))
+      // Preserve the openings around the leaf and spine front panels.
+      solid.parts.push({ localBox: geometry.boundingBox, matrix })
     }
-    batches.get(key).parts.push([v.matrix.clone(), tint])
+    batches.get(key).parts.push([matrix, tint])
   }
   function part(p, x, y, z, w, h, l, tint, light = false) {
     const shape = !light && Math.min(w, h, l) > 0.155 && Math.max(w, h, l) > 1.58 ? housing : block
@@ -181,7 +184,7 @@ export function installPlatforms(layer, plan) {
       part(p, 0, 23.07, 3.34, 5.84, 0.25, 0.06, gold, true)
       for (let x = -2; x <= 2; x++) part(p, x, 24.19, 0, 0.48, 0.12, 4, edge)
     }
-    bounds = null
+    solid = null
     // Ground contact under the platforms, and low reflected light along
     // the deck. Analytic falloff keeps both crisp without baked maps.
     const shadows = new T.InstancedMesh(

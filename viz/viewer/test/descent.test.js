@@ -1,23 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Group, Matrix4, PerspectiveCamera, Vector3 as V } from 'three'
+import { Group, Matrix4, Vector3 as V } from 'three'
 import { Decoder } from '../decoder.js'
 import { Descent } from '../descent.js'
-import { Flight } from '../flight.js'
 import { Tour } from '../tour.js'
-import { installPlatforms } from '../assets.js'
 import { network } from '../geometry.js'
-import { equipment } from '../hardware.js'
-import { layout } from '../layout.js'
-import { navigation, hit } from '../navigation.js'
-import { manifest } from '../server.js'
-import { projection } from '../store.js'
-import { worldPlan } from '../world.js'
-import { cameraProbe } from './camera-probe.js'
+import { focusFor, pointAt } from '../fabric.js'
+import { hit } from '../navigation.js'
+import { recording } from '../server.js'
+import { pulseHost } from './landing-view.js'
+import { landingRig, onCable } from './landing-rig.js'
 import { generate } from './generate.js'
 
-const { models } = JSON.parse(readFileSync(manifest))
 const tick = 1 / 60
 
 // Read all eight corners of all twenty queue blocks from the actual draw
@@ -44,32 +39,12 @@ function meter(dict, plan, round, edge) {
 function sweep(options, podIndex = 0) {
   const records = []
   const decoder = new Decoder(record => records.push(record))
-  decoder.push(Buffer.concat(generate({ ...options, rounds: 1 })))
+  decoder.push(options.real ? readFileSync(recording) : Buffer.concat(generate({ ...options, rounds: 1 })))
   decoder.finish()
   const [dict, round] = records
-  const plan = worldPlan(dict, projection(dict, false), layout(dict))
-  const fleet = equipment(plan, dict, models)
-  if (podIndex) {
-    // The first measured link need not belong to the camera-facing pod.
-    const i = plan.edges.findIndex(e => e.port?.tx && e.pod === plan.pods[podIndex])
-    assert.ok(i >= 0)
-    plan.edges.unshift(...plan.edges.splice(i, 1))
-  }
-  const layer = new Group()
-  const platforms = installPlatforms(layer, plan)
-  const probe = cameraProbe(layer, fleet, models)
-  const win = new EventTarget()
-  win.location = { hash: '' }
-  win.history = { replaceState() {} }
-  const canvas = new EventTarget()
-  canvas.style = {}
-  canvas.ownerDocument = { defaultView: win, body: { dataset: {} } }
-  const camera = new PerspectiveCamera(44, 1440 / 900, 1e-5, 1e11)
-  const flight = new Flight(camera, canvas, {})
-  const views = navigation(plan, fleet, platforms, camera)
-  const home = views.overview()
-  flight.home(home.eye, home.target, views.approach)
-  const tour = plan.sites ? new Tour(flight, dict, plan) : new Descent(flight, views)
+  const { plan, views, flight, probe, home, firstHit } = landingRig(dict, podIndex)
+  const { camera } = flight
+  const tour = plan.sites ? new Tour(flight, dict, plan, views.sight) : new Descent(flight, views)
   if (options.slice) {
     assert.equal(plan.pods.length, options.leaves ?? 16)
     assert.equal(plan.spines.length, options.spines ?? 8)
@@ -79,7 +54,9 @@ function sweep(options, podIndex = 0) {
     ? meter(dict, plan, round, views.port)
     : plan.sites
       ? null
-      : [views.device.bounds.getCenter(new V())]
+      : views.strip
+        ? [new V(...pointAt(views.strip.points, 0.5))]
+        : [views.device.bounds.getCenter(new V())]
   let frames = 0
   const name = JSON.stringify({ ...options, podIndex })
   function check(points) {
@@ -90,17 +67,47 @@ function sweep(options, podIndex = 0) {
     frames++
   }
 
+  const links = new Map(plan.edges.map(edge => [edge.index, edge]))
+  function checkArrival(i) {
+    const center = plan.devices[i].bounds.getCenter(new V())
+    assert.equal(firstHit(flight.eye, center)?.hw, i, name + ' blocked arrival ' + i)
+    assert.ok(probe(flight, [center]).visible)
+  }
+
   function play() {
     let nearest = Infinity
     const start = frames
     while (true) {
       assert.ok(tour.focus, name + ' lost the globe at frame ' + frames)
       check(targets ?? [tour.focus])
+      if (tour.link != null && (tour.index || tour.time >= tour.intro)) {
+        assert.ok(onCable(links.get(tour.link).points, tour.focus), 'lost the selected cable')
+      }
+      const blocker = firstHit(flight.eye, tour.focus)
+      const owner = plan.sites ? tour.focusDevice : views.port || views.strip ? null : views.device.hw
+      if (owner == null ? blocker : blocker?.hw !== owner)
+        assert.fail(
+          name +
+            ' frame ' +
+            frames +
+            ' ' +
+            JSON.stringify({
+              blocker,
+              owner,
+              eye: flight.eye,
+              point: tour.focus,
+              link: tour.link,
+              step: tour.step,
+            }),
+        )
       nearest = Math.min(nearest, flight.eye.distanceTo(tour.focus))
       if (frames - start > Math.ceil(tour.duration * 60) + 2) assert.fail('tour did not finish')
       if (!tour.running) return nearest
       const previous = camera.quaternion.clone()
+      const current = tour.current
+      const step = tour.step
       tour.update(tick)
+      if (plan.sites && (!tour.running || step !== tour.step)) checkArrival(current)
       const degrees = (previous.angleTo(camera.quaternion) * 180) / Math.PI
       if (degrees > 5) assert.fail(name + ' tour turned ' + degrees + '° at frame ' + frames)
     }
@@ -112,9 +119,12 @@ function sweep(options, podIndex = 0) {
     assert.ok(flight.eye.distanceTo(home.eye) < 1e-8)
     assert.ok(flight.target.distanceTo(home.target) < 1e-8)
   } else {
-    for (const path of [dict.routes[0].forward, dict.routes[0].reverse]) {
-      tour.follow(path)
-      play()
+    for (const route of dict.routes) {
+      for (const path of [route.forward, route.reverse]) {
+        if (!path.length) continue
+        tour.follow(path)
+        play()
+      }
     }
   }
 
@@ -133,14 +143,22 @@ function sweep(options, podIndex = 0) {
   if (views.port) {
     for (const i of [0, Math.floor(plan.pods.length / 2), plan.pods.length - 1]) {
       const e = plan.edges.find(e => e.port?.tx && e.pod === plan.pods[i])
-      fly(views.edge(e))
+      fly(views.edge(e, true))
     }
   }
   for (const i of [0, Math.floor(plan.devices.length / 2), plan.devices.length - 1]) fly(views.node(i))
   fly(views.edge(plan.edges[0]))
-  if (views.selection) fly(views.selection(new Set(dict.routes[0].forward.map(i => dict.links[i].to))))
+  if (views.selection) {
+    for (const type of ['route', 'reverse']) {
+      const route = focusFor(dict, dict.groups, { type, index: 0 })
+      fly(views.selection(route.nodes, route.links))
+      assert.ok([...route.links].some(i => onCable(links.get(i).points, flight.target)))
+      assert.equal(firstHit(flight.eye, flight.target), null)
+    }
+  }
   if (views.region) fly(views.region())
   fly(home)
+  flight.dispose()
   return frames
 }
 
@@ -161,6 +179,7 @@ test('the measured TX can be on a rotated or opposite gateway', () => {
 })
 
 for (const topology of [
+  'clos',
   'torus',
   'dragonfly',
   'xyz',
@@ -177,3 +196,27 @@ for (const topology of [
       console.log(topology, sweep({ topology }), 'frames')
     },
   )
+
+test(
+  'all recorded Abilene routes keep their actual cable in view in both directions at 60 Hz',
+  { skip: !recording },
+  () => {
+    console.log('real Abilene', sweep({ real: true }), 'frames')
+  },
+)
+
+test('crowded geographic tour can skip from the first site into a narrow landing', async () => {
+  const records = []
+  new Decoder(d => records.push(d)).push(await pulseHost([0, 0.1, -0.1, 10]))
+  const dict = records[0]
+  const { flight, plan, views, firstHit } = landingRig(dict)
+  const tour = new Tour(flight, dict, plan, views.sight)
+  tour.start()
+  while (tour.running) {
+    const arrived = tour.current
+    tour.skip()
+    assert.equal(firstHit(flight.eye, plan.devices[arrived].bounds.getCenter(new V()))?.hw, arrived)
+  }
+  assert.equal(tour.step, 4)
+  flight.dispose()
+})

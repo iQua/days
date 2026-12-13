@@ -1,4 +1,5 @@
 import { MathUtils, Quaternion, Ray, Sphere, Vector3 as V } from 'three'
+import { sightlines } from './sight.js'
 import { fit, viewOrientation } from './flight.js'
 
 const vector = xyz => new V().fromArray(xyz)
@@ -6,7 +7,7 @@ const ease = t => MathUtils.smoothstep(t, 0, 1)
 const bearing = p => Math.atan2(p.x, p.z)
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
 
-export function sitePose(xyz, device, camera) {
+export function sitePose(xyz, device, camera, sight) {
   // Fit the sphere enclosing the oriented hardware, not its world-axis
   // extents, which would make identical routers change scale by longitude.
   const target = device.bounds.getCenter(new V())
@@ -19,6 +20,7 @@ export function sitePose(xyz, device, camera) {
   if (inset < -1e-8 * device.dimensions.z) front.negate()
   const up = base.normalize()
   const offset = front.addScaledVector(up, 0.47).addScaledVector(right, 0.23).setLength(range)
+  if (sight) return sight.land(target, offset.normalize(), range, { device })
   return { eye: target.clone().add(offset), target }
 }
 
@@ -68,7 +70,7 @@ function orbit(a, b) {
   return { axis: axis.normalize(), angle }
 }
 
-function crossing(a, b, cable, radius, startHeight, endHeight) {
+function crossing(a, b, cable, radius, startHeight, endHeight, sight, source, destination, fallback) {
   const { axis, angle } = orbit(a, b)
   // Sample by length, including both socket leads, independently of the
   // spacing of subdivisions in the rendered cable.
@@ -84,7 +86,7 @@ function crossing(a, b, cable, radius, startHeight, endHeight) {
   }
   const yaw = wrap(bearing(b) - bearing(a))
   const rise = Math.min(0.47 * radius, a.distanceTo(b) * 0.24)
-  return t => {
+  function pose(t) {
     let target, focus
     if (points) {
       focus = track(t)
@@ -113,6 +115,43 @@ function crossing(a, b, cable, radius, startHeight, endHeight) {
       .addScaledVector(east, h * 0.16)
     if (pan) offset.applyAxisAngle(new V(0, 1, 0), pan)
     return { eye: offset.add(target), target, focus }
+  }
+
+  function visibleCable(eye, t) {
+    const step = Math.min(1 / 64, 0.1 / total)
+    for (let i = 0; i <= 64; i++) {
+      for (const at of [t - i * step, t + i * step]) {
+        if (at < 0 || at > 1) continue
+        const p = track(at)
+        if (sight.clear(eye, p)) return p
+      }
+    }
+  }
+
+  // Choose both stops before interpolating. A route can arrive at a
+  // lower shelf directly under another device, even at the same site.
+  function correction(t, device) {
+    const { eye, target } = pose(t)
+    const range = eye.distanceTo(target)
+    const axis = eye.clone().sub(target).normalize()
+    const accept = points ? candidate => visibleCable(candidate, t) : undefined
+    let stop = sight.land(target, axis, range, { device, accept })
+    if (!stop && points) stop = sight.land(target, axis, range, { device })
+    stop ??= fallback(device.hw)
+    return stop?.eye.sub(eye)
+  }
+  const start = correction(0, source)
+  const end = correction(1, destination)
+  if (!start || !end) return
+  return t => {
+    const frame = pose(t)
+    frame.eye.addScaledVector(start, 1 - ease(t * 2)).addScaledVector(end, ease(2 * t - 1))
+    if (points && !sight.clear(frame.eye, frame.focus)) {
+      // A connector can be recessed into its housing. Track the nearest
+      // visible part of the same cable on the way into or out of the port.
+      frame.focus = visibleCable(frame.eye, t) ?? frame.focus
+    }
+    return frame
   }
 }
 
@@ -191,7 +230,8 @@ export class Tour {
   index = 0
   duration = 0
 
-  constructor(flight, dict, plan) {
+  constructor(flight, dict, plan, sight = sightlines(plan, plan.devices)) {
+    this.sight = sight
     this.plan = plan
     this.flight = flight
     this.dict = dict
@@ -206,7 +246,19 @@ export class Tour {
     const radius = this.globe.radius
     const height = i =>
       Math.max(radius * (cable ? 0.09 : 0.16), fit(this.flight.camera, devices[i].dimensions.length()))
-    return crossing(this.centers[from], this.centers[to], cable, radius, height(from), height(to))
+    const fallback = i => sitePose(this.plan.positions[i], devices[i], this.flight.camera, this.sight)
+    return crossing(
+      this.centers[from],
+      this.centers[to],
+      cable,
+      radius,
+      height(from),
+      height(to),
+      this.sight,
+      devices[from],
+      devices[to],
+      fallback,
+    )
   }
 
   get current() {
@@ -248,6 +300,7 @@ export class Tour {
 
   begin(legs, initial, intro, outro) {
     this.stop()
+    this.near = null
     this.legs = legs
     this.index = 0
     this.duration = 0
@@ -258,7 +311,9 @@ export class Tour {
     this.time = 0
     this.running = true
     this.frame = this.crossing(legs[0])
+    if (!this.frame) return this.stop()
     this.entry = entry(initial, this.frame(0), this.globe)
+    this.departure = this.centers.findIndex(p => p.distanceTo(initial.target) < 1e-5)
     this.update(0)
   }
 
@@ -272,6 +327,33 @@ export class Tour {
     this.paused = false
     this.update(this.span - this.time)
     this.paused = paused && this.running
+  }
+
+  trackGround(pose, at, sample, from, to) {
+    const { eye, focus } = pose
+    // At a station the destination is its chassis, not the ground below
+    // the platform. Keep the departure in view until the flight moves on.
+    for (const i of at < 0.5 ? [from, to] : [to, from]) {
+      const device = this.plan.devices[i]
+      if (!device || focus.distanceTo(this.centers[i]) > device.dimensions.length()) continue
+      if (!this.sight.clear(eye, this.centers[i], device)) continue
+      pose.focus = this.centers[i]
+      this.focusDevice = i
+      return
+    }
+    if (this.sight.clear(eye, focus)) return
+    // During transit another station can cross the ground track. Frame
+    // the closest exposed part of that same track, in either direction.
+    for (let delta = 0.001; delta < 1; delta *= 1.5) {
+      for (const t of [at + delta, at - delta]) {
+        if (t < 0 || t > 1) continue
+        const p = sample(t).focus
+        if (this.sight.clear(eye, p)) {
+          pose.focus = p
+          return
+        }
+      }
+    }
   }
 
   update(dt) {
@@ -289,6 +371,7 @@ export class Tour {
         continue
       }
       this.frame ??= this.crossing(leg)
+      if (!this.frame) return this.stop()
       const t = this.time - intro
       let pose
       if (t < 0) pose = this.entry(ease(this.time / intro))
@@ -296,14 +379,28 @@ export class Tour {
       else if (this.outro) {
         // Descend logarithmically, tilting up toward the front panel.
         const q = ease((t - leg.seconds) / 7)
-        const near = sitePose(this.plan.positions[leg.to], this.plan.devices[leg.to], this.flight.camera)
+        const near = (this.near ??= sitePose(
+          this.plan.positions[leg.to],
+          this.plan.devices[leg.to],
+          this.flight.camera,
+          this.sight,
+        ))
+        if (!near) return this.stop()
         const far = this.frame(1)
         const a = far.eye.sub(far.target),
-          b = near.eye.sub(near.target)
+          b = near.eye.clone().sub(near.target)
         const distance = a.length() * (b.length() / a.length()) ** q
         const eye = a.normalize().lerp(b.normalize(), q).setLength(distance).add(near.target)
         pose = { eye, target: near.target, focus: this.centers[leg.to] }
       } else pose = this.frame(1)
+      this.focusDevice = undefined
+      if (t < 0 || leg.link == null) {
+        const at = t < 0 ? ease(this.time / intro) : leg.seconds ? ease(t / leg.seconds) : 1
+        const sample = t < 0 ? this.entry : this.frame
+        const from = t < 0 ? this.departure : leg.from
+        const to = t < 0 ? leg.from : leg.to
+        this.trackGround(pose, at, sample, from, to)
+      }
       this.focus = pose.focus
       this.flight.pose(pose.eye, pose.target, pose.orientation)
       if (this.time >= this.span - 1e-9) this.stop()

@@ -16,6 +16,7 @@ export class Descent {
     const entry = subject(2.8, -0.17)
     const near = subject(1, -0.11)
     const exit = subject(3.6, 0.055)
+    if (!entry || !near || !exit) return this.stop()
     this.focus = near.target
     this.legs = [
       [0, 13, approach(home, entry)],
