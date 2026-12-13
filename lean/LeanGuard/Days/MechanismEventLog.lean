@@ -1,4 +1,4 @@
-import DaysExecutor.Event
+import DaysExecutor.Image
 import LeanGuard.Days.Semantics
 import LeanGuard.Shared.Csv
 
@@ -26,11 +26,7 @@ def parseNatList (value : String) : Except String (List Nat) := do
   else
     value.splitOn ";" |>.mapM parseNat
 
-structure Packet where
-  id : Nat
-  flow : Nat
-  sizeBytes : Nat
-deriving DecidableEq, Repr
+abbrev Packet := Semantics.Packet
 
 def parsePacket (value : String) : Except String Packet := do
   match value.splitOn ":" with
@@ -43,12 +39,6 @@ def parsePackets (value : String) : Except String (List Packet) := do
     pure []
   else
     value.splitOn ";" |>.mapM parsePacket
-
-def indexedMap (values : List Nat) : Std.HashMap Nat Nat :=
-  (values.foldl
-    (fun (entry : Nat × Std.HashMap Nat Nat) value =>
-      (entry.1 + 1, entry.2.insert entry.1 value))
-    (0, {})).2
 
 namespace RateLog
 
@@ -134,6 +124,9 @@ def checkRow (row : Row) : Except String Unit := do
   require row.srcLine (row.key.phase = 1) "rate pacing certificate must have phase 1"
   require row.srcLine (row.pacingIntervalNs > 0) "pacing interval must be positive"
   require row.srcLine (row.packetSizeBytes > 0) "packet size must be positive"
+  require row.srcLine (row.key.timeNs ≤ row.stopTimeNs) "rate tick after stop"
+  require row.srcLine (row.rateNumeratorBitsPerSecond > 0 && row.rateDenominator > 0 &&
+    Nat.gcd row.rateNumeratorBitsPerSecond row.rateDenominator == 1) "invalid rational rate"
   require row.srcLine (row.totalBytes > row.beforeBytesEmitted) "rate tick is already finished"
   require row.srcLine
     (row.beforeStatus = .scheduled || row.beforeStatus = .blocked)
@@ -152,6 +145,8 @@ def checkRow (row : Row) : Except String Unit := do
       emittedBytes := row.beforeBytesEmitted
       creditQuanta := row.beforeCreditQuanta }
   let expected := Rate.tick before row.currentPacketSizeBytes row.key.timeNs row.stopTimeNs
+  require row.srcLine ((row.beforeStatus == .scheduled) == (expected.emittedBytes > 0))
+    "rate status disagrees with available credit"
   let emittedPacket := if expected.emittedBytes = 0 then 0 else 1
   require row.srcLine
     (row.afterPacketsEmitted = row.beforePacketsEmitted + emittedPacket)
@@ -332,6 +327,9 @@ def checkThreshold (row : Row) : Except String Unit := do
     (row.controller.isNone && row.beforeControllers.isEmpty && row.afterControllers.isEmpty)
     "PFC threshold row contains control-arrival state"
   require row.srcLine (xon < xoff && xoff ≤ capacity) "invalid PFC threshold configuration"
+  require row.srcLine (amount > 0 && beforeOccupancy ≤ capacity &&
+    (if beforeAsserted then xon < beforeOccupancy else beforeOccupancy < xoff))
+    "invalid PFC occupancy or assertion before transition"
   let occupancy ←
     match occupancyAction with
     | .admit => pure (beforeOccupancy + amount)
@@ -420,7 +418,31 @@ def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (Li
      "control_action", "before_controllers", "after_controllers"]
     parseRow (allowEmpty := allowEmpty)
 
+/-- The standalone file claims a complete run. Partial companions need the
+event inventory to distinguish an omitted delivery from an in-flight frame. -/
+def checkComplete (rows : List Row) : Except String Unit := do
+  checkRows rows
+  let mut pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := ∅
+  for row in ← canonicalize rows do
+    if let some action := row.controlAction then
+      let key := (row.controller.getD row.nodeId, row.controlledLink, row.priority, action == .pause)
+      let count := pending.getD key 0
+      if row.kind == .threshold then pending := pending.insert key (count + 1)
+      else if count > 0 then pending := pending.insert key (count - 1)
+  unless pending.toList.all (·.2 == 0) do throw "missing PFC control delivery"
+
 end PfcLog
+
+/-- A service-only CSV cannot establish eligibility. It can still rule out
+duplicate candidates and a retired packet reappearing at this switch. -/
+private def checkCandidates (line node : Nat) (packets : List Packet)
+    (retired : Std.HashSet (Nat × Nat)) : Except String Unit := do
+  let mut seen : Std.HashSet Nat := ∅
+  for p in packets do
+    require line (0 < p.sizeBytes && p.sizeBytes < 2^64) "invalid scheduler packet size"
+    require line (!seen.contains p.id) s!"duplicate scheduler candidate {p.id}"
+    require line (!retired.contains (node, p.id)) s!"retired scheduler payload {p.id}"
+    seen := seen.insert p.id
 
 namespace DrrLog
 
@@ -478,22 +500,16 @@ def checkRow (row : Row) : Except String Unit := do
       row.afterDeficitsBytes.length = row.classCount)
     "DRR state vector length mismatch"
   require row.srcLine (row.quantaBytes.all (· > 0)) "DRR quanta must be positive"
-  let initial : Drr.State :=
-    { classCount := row.classCount
-      quanta := indexedMap row.quantaBytes
-      deficits := indexedMap row.beforeDeficitsBytes
-      currentClass := row.beforeCurrentClass }
-  let initial := row.eligiblePackets.foldl
-    (fun state packet => Drr.enqueue state
-      { id := packet.id, flow := packet.flow, sizeBytes := packet.sizeBytes }) initial
-  match Drr.schedule row.srcLine row.scanSteps initial with
-  | .error error => throw error
-  | .ok (after, selected) =>
-      require row.srcLine (selected.id = row.selectedPayload) "DRR selected payload mismatch"
-      let deficits := (List.range row.classCount).map (Drr.deficit after)
-      require row.srcLine
-        (deficits = row.afterDeficitsBytes && after.currentClass = row.afterCurrentClass)
-        "DRR after-state mismatch"
+  require row.srcLine (row.beforeDeficitsBytes.all (· < 2^64) && row.quantaBytes.all (· < 2^64))
+    "DRR input exceeds u64"
+  -- Service-only traces assume no hidden paused backlog. The witness checker
+  -- passes both physical and eligible lists, including any paused waiters.
+  let (packet, cursor, deficits, scans) ← Drr.schedule row.srcLine row.quantaBytes
+    row.beforeDeficitsBytes row.beforeCurrentClass row.eligiblePackets row.eligiblePackets
+  require row.srcLine (packet.id = row.selectedPayload) "DRR selected payload mismatch"
+  require row.srcLine (scans = row.scanSteps) "DRR scan count mismatch"
+  require row.srcLine (deficits = row.afterDeficitsBytes && cursor = row.afterCurrentClass)
+    "DRR after-state mismatch"
 
 def canonicalize (rows : List Row) : Except String (List Row) := do
   let sorted := rows.toArray.qsort (fun a b => decide (a.key < b.key)) |>.toList
@@ -522,6 +538,10 @@ def checkRows (rows : List Row) : Except String Unit := do
               s!"DRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
         continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
   continuity [] rows
+  let mut retired := ∅
+  for row in rows do
+    checkCandidates row.srcLine row.nodeId row.eligiblePackets retired
+    retired := retired.insert (row.nodeId, row.selectedPayload)
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
@@ -578,9 +598,6 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
 def sameQueue (first second : Row) : Bool :=
   first.nodeId = second.nodeId && first.queueId = second.queueId
 
-def sent (state : Wrr.State) (classId : Nat) : Nat :=
-  state.sent.getD classId 0
-
 def checkRow (row : Row) : Except String Unit := do
   require row.srcLine (row.key.phase = 2) "WRR service certificate must have phase 2"
   require row.srcLine (row.classCount > 0) "WRR class count must be positive"
@@ -590,22 +607,11 @@ def checkRow (row : Row) : Except String Unit := do
       row.afterPacketsSent.length = row.classCount)
     "WRR state vector length mismatch"
   require row.srcLine (row.weights.all (· > 0)) "WRR weights must be positive"
-  let initial : Wrr.State :=
-    { classCount := row.classCount
-      weights := indexedMap row.weights
-      sent := indexedMap row.beforePacketsSent
-      currentClass := row.beforeCurrentClass }
-  let initial := row.eligiblePackets.foldl
-    (fun state packet => Wrr.enqueue state
-      { id := packet.id, flow := packet.flow, sizeBytes := packet.sizeBytes }) initial
-  match Wrr.schedule row.srcLine initial with
-  | .error error => throw error
-  | .ok (after, selected) =>
-      require row.srcLine (selected.id = row.selectedPayload) "WRR selected payload mismatch"
-      let packetsSent := (List.range row.classCount).map (sent after)
-      require row.srcLine
-        (packetsSent = row.afterPacketsSent && after.currentClass = row.afterCurrentClass)
-        "WRR after-state mismatch"
+  let (packet, cursor, sent) ← Wrr.schedule row.srcLine row.weights row.beforePacketsSent
+    row.beforeCurrentClass row.eligiblePackets
+  require row.srcLine (packet.id = row.selectedPayload) "WRR selected payload mismatch"
+  require row.srcLine (sent = row.afterPacketsSent && cursor = row.afterCurrentClass)
+    "WRR after-state mismatch"
 
 def canonicalize (rows : List Row) : Except String (List Row) := do
   let sorted := rows.toArray.qsort (fun a b => decide (a.key < b.key)) |>.toList
@@ -634,6 +640,10 @@ def checkRows (rows : List Row) : Except String Unit := do
               s!"WRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
         continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
   continuity [] rows
+  let mut retired := ∅
+  for row in rows do
+    checkCandidates row.srcLine row.nodeId row.eligiblePackets retired
+    retired := retired.insert (row.nodeId, row.selectedPayload)
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
@@ -818,6 +828,9 @@ structure QueueReplay where
   waiting : Std.HashMap Nat Tagged := {}
   inService : Option (Nat × Tagged) := none
   enqueued : Nat := 0
+  retired : Std.HashSet Nat := ∅
+  -- The standalone initial row can name a busy packet without its start.
+  deadline : Option Nat := none
 
 /-- One PFC priority's pause state at a queue: its controller set, or paused by a set the run
 starts with and the PFC certificate has not yet named. -/
@@ -888,6 +901,7 @@ def step (pauses : Std.HashMap (Nat × Nat × Nat) PauseState) (queue : QueueRep
   let payload ← requireField row "payload" row.payload
   let flow ← requireField row "flow_id" row.flow
   let sizeBytes ← requireField row "size_bytes" row.sizeBytes
+  require row.srcLine (0 < sizeBytes && sizeBytes < 2^64) "invalid WFQ packet size"
   match row.kind with
   | .initial => throw s!"line {row.srcLine}: a second initial row for {queueLabel row}"
   | .enqueue => do
@@ -895,6 +909,7 @@ def step (pauses : Std.HashMap (Nat × Nat × Nat) PauseState) (queue : QueueRep
         "WFQ enqueue row lists queued packets or paused priorities"
       let pfcPriority ← requireField row "pfc_priority" row.pfcPriority
       checkClass row queue.pfcMonitor pfcPriority
+      require row.srcLine (!queue.retired.contains payload) s!"retired WFQ payload {payload}"
       require row.srcLine
         (!queue.waiting.contains payload && (queue.inService.map (·.1) != some payload))
         s!"WFQ payload {payload} is enqueued twice"
@@ -941,7 +956,8 @@ def step (pauses : Std.HashMap (Nat × Nat × Nat) PauseState) (queue : QueueRep
       pure
         { queue with
           waiting := queue.waiting.erase payload
-          inService := some (payload, tagged) }
+          inService := some (payload, tagged)
+          deadline := some (row.key.timeNs + DaysExecutor.serializationTimeNs sizeBytes row.rateBps) }
   | .complete => do
       require row.srcLine
         (row.virtualStart.isNone && row.pfcPriority.isNone && row.queuedPackets.isEmpty &&
@@ -956,10 +972,12 @@ def step (pauses : Std.HashMap (Nat × Nat × Nat) PauseState) (queue : QueueRep
       require row.srcLine
         (tagged.flow = flow && tagged.sizeBytes = sizeBytes && some tagged.finish = row.finish)
         "WFQ completed packet differs from its enqueue"
+      require row.srcLine (queue.deadline.all (· == row.key.timeNs)) "WFQ serialization deadline mismatch"
       let after ←
         Wfq.complete row.srcLine row.rateBps row.weights queue.state classId row.key.timeNs
       require row.srcLine (row.after = after) "WFQ complete after-state mismatch"
-      pure { queue with state := after, inService := none }
+      pure { queue with state := after, inService := none, deadline := none,
+                         retired := queue.retired.insert payload }
 
 def checkShape (row : Row) : Except String Unit := do
   require row.srcLine (row.key.phase = phase row.kind || row.kind = .initial)
@@ -1103,8 +1121,13 @@ def checkRows (rows : List Row) (pfc : Option (List PfcLog.Row)) : Except String
         let sorted ← PfcLog.canonicalize pfcRows
         pure (sorted.filter (·.kind = .control))
   let replay ← initial.foldlM checkInitial {}
+  let endTime := (pfc.getD []).foldl (fun t row => max t row.key.timeNs)
+    ((events.getLast?.map (·.key.timeNs)).getD 0)
   let rec go (replay : Replay) (controls : List PfcLog.Row) : List Row → Except String Unit
-    | [] => pure ()
+    | [] => do
+        for (_, queue) in replay.queues do
+          if let some deadline := queue.deadline then
+            if deadline ≤ endTime then throw s!"WFQ missing departure at {deadline} ns"
     | row :: rest => do
         let (due, later) := controls.span (fun control => decide (control.key < row.key))
         let replay ← due.foldlM (applyControl monitors) replay
