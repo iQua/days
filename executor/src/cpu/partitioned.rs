@@ -315,18 +315,18 @@ impl<'image> Runner<'_, 'image> {
             if u128::from(frontier_ns) >= self.task.run_end {
                 break;
             }
-            let lookahead_end = self
-                .task
-                .minimum_lookahead_ns
-                .map_or(TIME_AFTER_U64_MAX, |delay| {
-                    (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
-                });
+            let lookahead = self.task.minimum_lookahead_ns;
+            let lookahead_end = lookahead.map_or(TIME_AFTER_U64_MAX, |delay| {
+                (u128::from(frontier_ns) + u128::from(delay)).min(TIME_AFTER_U64_MAX)
+            });
             let exclusive_horizon_ns = self.task.run_end.min(lookahead_end);
             for (worker, command) in self.commands.iter().enumerate() {
-                #[rustfmt::skip]
-                send_command(command,
+                send_command(
+                    command,
                     OwnedWorkerCommand::RunRound {
-                        exclusive_horizon_ns, #[cfg(feature = "viz")] sample: false,
+                        exclusive_horizon_ns,
+                        #[cfg(feature = "viz")]
+                        sample: false,
                         expected_inbound_batches: expected[worker],
                     },
                 )
