@@ -1,0 +1,898 @@
+import LeanGuard.Days.CollectiveEventLog
+import LeanGuard.Days.TransportMain
+
+namespace LeanGuard.Days.CollectiveWitness
+
+open LeanGuard.Shared Witness LeanGuard.Days Collective CollectiveEventLog Transport
+
+/-! Replays collective lowering evidence (`routing.csv`, `groups.csv`, `messages.csv`, `rail.csv`)
+together with the L16 runtime witnesses and L18 transport replay. Reconstructs every stage, chunk,
+channel rotation, seeded matrix pair, NVLink delay/lane/lead, folded ring duration, and resolved
+local/inbound dependency set from `groups.csv` + `rail.csv` + `routing.csv`, then verifies both
+lowering tables and runtime execution (including ungated root starts and compute/notify timers). -/
+
+private structure Rail where
+  gpusPerServer : Nat
+  nvlinkRateBps : Nat
+  nvlinkDelayNs : Nat
+deriving BEq, Repr
+
+private def ceilDiv (num den : Nat) : Nat :=
+  (num + den - 1) / den
+
+private def sameServer (r : Rail) (a b : Nat) : Bool :=
+  a != b && a / r.gpusPerServer == b / r.gpusPerServer
+
+private def nvlinkMessageDelay (r : Rail) (bytes concurrency mtu : Nat) : Option Nat :=
+  if bytes == 0 || concurrency == 0 || mtu == 0 then none
+  else
+    let scale := 8 * 1000000000
+    let total := 2 * r.nvlinkDelayNs +
+      ceilDiv (bytes * concurrency * scale) r.nvlinkRateBps +
+      ceilDiv (min bytes mtu * scale) r.nvlinkRateBps
+    if total ≤ Collective.maxU64 then some total else none
+
+private inductive GroupKind where
+  | collective
+  | compute
+  | folded
+deriving DecidableEq, Repr, Inhabited
+
+private structure GroupDecl where
+  line : Nat
+  kind : GroupKind
+  id : Nat
+  name : Option String
+  after : List String
+  hosts : Array Nat
+  hostRank : Std.HashMap Nat Nat
+  sinks : List Nat
+  channels : Array (Array Nat)
+  positions : Array (Array Nat)
+  algorithm : Option Algorithm
+  chunk : Option ChunkPolicy
+  transport : String
+  startNs : Nat
+  durationNs : Nat
+  totalBytes : Nat
+  mtu : Nat
+  seeded : Option SeededMatrix.Params
+  pairBytes : Array Nat
+deriving Inhabited
+
+private structure RoutingInfo where
+  policy : String
+  topoParams : String
+  hostToLp : Std.HashMap Nat Nat
+  flows : Std.HashMap Nat (Bool × String × Nat × Nat × String)
+
+private inductive StagePos where
+  | collective (groupId : Nat) (phase : Phase) (channel rank step : Nat)
+  | compute (groupId rank : Nat)
+deriving DecidableEq, Hashable, Repr
+
+instance : Inhabited StagePos := ⟨.compute 0 0⟩
+
+private structure DerivedStage where
+  pos : StagePos
+  srcPhys : Nat
+  dstPhys : Nat
+  carrier : String
+  offset : Nat
+  chunk : Nat
+  lead : Nat
+  lane : Nat
+  startNs : Nat
+  totalBytes : Nat
+  mtu : Nat
+  localDeps : List StagePos
+  inboundDeps : List StagePos
+  inboundBytes : Nat
+deriving Inhabited
+
+private structure StageBoundary where
+  nodeId : Nat
+  groupKind : String
+  groupId : Nat
+  rank : Nat
+  phase : Option Phase
+  channel : Nat
+  step : Nat
+  offset : Nat
+  chunk : Nat
+  localPreds : List Nat
+  inboundPreds : List Nat
+  inboundRequired : Nat
+  localCompleted : Nat
+  inboundBytes : Nat
+  activated : Bool
+deriving BEq
+
+private inductive TimerPhase where
+  | gated
+  | stopped (deadline : Nat)
+  | armed (deadline payload : Nat)
+  | inFlight (arrival payload : Nat)
+  | done (deadline payload : Nat)
+
+private def isLowerHexChar (c : Char) : Bool :=
+  ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
+
+private def parseHexOpt (s : String) : Except String (Option String) := do
+  if s.isEmpty then return none
+  if !s.startsWith "0x" then throw s!"invalid hex name: '{s}'"
+  let body := (s.drop 2).toList
+  if body.length % 2 != 0 || !body.all isLowerHexChar then
+    throw s!"invalid hex name: '{s}'"
+  return some s
+
+private def parseHexList (s : String) : Except String (List String) := do
+  if s.isEmpty then return []
+  (s.splitOn ";").mapM fun item => do
+    let some h ← parseHexOpt item | throw "empty dependency name in after_hex"
+    return h
+
+private def parseChannels (s : String) : Except String (List (List Nat)) := do
+  if s.isEmpty then return []
+  (s.splitOn "|").mapM fun ring => do
+    if ring.isEmpty then throw "empty channel ring"
+    (ring.splitOn ";").mapM u64
+
+private def parseRail (csv : String) : Except String (Option Rail) := do
+  let list ← rows csv "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns" fun line get => do
+    let g ← u64 (← get "gpus_per_server")
+    let r ← u64 (← get "nvlink_rate_bps")
+    let d ← u64 (← get "nvlink_delay_ns")
+    require line (g > 0 && r > 0 && d > 0) "rail parameters must be positive"
+    return Rail.mk g r d
+  match list with
+  | [] => pure none
+  | [r] => pure (some r)
+  | _ => throw "rail.csv must have at most one row"
+
+private def parseRouting (csv : String) : Except String RoutingInfo := do
+  let header := "kind,policy,seed,topology_params,host_id,host_lp,switch_id,link_id,src_endpoint,dst_endpoint,sending_lp,flow_id,routed,flow_key_kind,flow_src,flow_dst,key_fields,traffic_fields"
+  let items ← rows csv header fun line get => do
+    let kind ← get "kind"
+    match kind with
+    | "config" => return (0, ← get "policy", ← get "topology_params", "", 0, 0, false, 0, 0, line)
+    | "host" => return (1, "", "", "", ← u64 (← get "host_id"), ← u64 (← get "host_lp"), false, 0, 0, line)
+    | "flow" =>
+      return (2, ← get "flow_key_kind", "", ← get "traffic_fields", ← u64 (← get "flow_id"), 0,
+        ← bit (← get "routed"), ← u64 (← get "flow_src"), ← u64 (← get "flow_dst"), line)
+    | "link" => return (3, "", "", "", 0, 0, false, 0, 0, line)
+    | other => throw s!"unknown routing row kind: '{other}'"
+  let mut config : Option (String × String) := none
+  let mut hostToLp : Std.HashMap Nat Nat := ∅
+  let mut seenLp : Std.HashSet Nat := ∅
+  let mut flows : Std.HashMap Nat (Bool × String × Nat × Nat × String) := ∅
+  for (tag, pol, topo, traffic, a, b, routed, src, dst, line) in items do
+    if tag == 0 then
+      require line config.isNone "duplicate routing config row"
+      config := some (pol, topo)
+    else if tag == 1 then
+      require line (!hostToLp.contains a && !seenLp.contains b) "duplicate host attachment"
+      hostToLp := hostToLp.insert a b
+      seenLp := seenLp.insert b
+    else if tag == 2 then
+      require line (!flows.contains a) "duplicate routing flow row"
+      flows := flows.insert a (routed, pol, src, dst, traffic)
+  let some (policy, topoParams) := config | throw "missing routing config row"
+  return ⟨policy, topoParams, hostToLp, flows⟩
+
+private def ringPhases : Algorithm → List Phase
+  | .ringAllReduce => [.reduceScatter, .allGather]
+  | .reduceScatter => [.reduceScatter]
+  | _ => [.allGather]
+
+private def GroupDecl.numChannels (g : GroupDecl) : Nat :=
+  max 1 g.channels.size
+
+private def GroupDecl.posOf (g : GroupDecl) (ch rank : Nat) : Nat :=
+  match g.positions[ch]? with
+  | some p => p.getD rank rank
+  | none => rank
+
+private def GroupDecl.rankAt (g : GroupDecl) (ch pos : Nat) : Nat :=
+  match g.channels[ch]? with
+  | some ring => ring.getD pos pos
+  | none => pos
+
+private def GroupDecl.prevRank (g : GroupDecl) (ch rank : Nat) : Nat :=
+  let n := g.hosts.size
+  g.rankAt ch ((g.posOf ch rank + n - 1) % n)
+
+private def GroupDecl.nextRank (g : GroupDecl) (ch rank : Nat) : Nat :=
+  let n := g.hosts.size
+  g.rankAt ch ((g.posOf ch rank + 1) % n)
+
+private def GroupDecl.ringChunk (g : GroupDecl) (alg : Algorithm) (phase : Phase)
+    (ch rank step : Nat) : Nat × Nat :=
+  let n := g.hosts.size
+  let ownerPos := (g.posOf ch rank + n - step + Collective.ownerOffset alg phase) % n
+  let owner := g.rankAt ch ownerPos
+  match g.chunk with
+  | some .uniformFloor =>
+    let c := g.numChannels
+    let bytes := g.totalBytes / n / c
+    ((owner * c + ch) * bytes, bytes)
+  | _ => Collective.chunkBounds g.totalBytes n owner
+
+private def parseGroups (csv : String) (routing : RoutingInfo) (rail : Option Rail) :
+    Except String (Array GroupDecl × Std.HashMap String Nat) := do
+  let header := "group_kind,group_id,name_hex,after_hex,hosts,sinks,channels,algorithm,chunk,transport,issue,stream,start_ns,duration_ns,total_bytes,mtu,seeded"
+  let mut groups : Array GroupDecl := #[]
+  let mut named : Std.HashMap String Nat := ∅
+  let mut nextColl := 0
+  let mut nextComp := 0
+  let raw ← rows csv header fun line get => do
+    let kind ← match ← get "group_kind" with
+      | "collective" => pure GroupKind.collective
+      | "compute" => pure GroupKind.compute
+      | "folded" => pure GroupKind.folded
+      | other => throw s!"invalid group kind: '{other}'"
+    let gid ← u64 (← get "group_id")
+    let name ← parseHexOpt (← get "name_hex")
+    let after ← parseHexList (← get "after_hex")
+    let hosts := (← ids (← get "hosts")).toArray
+    let sinks ← ids (← get "sinks")
+    let chRaw ← parseChannels (← get "channels")
+    let alg ← parseOpt parseAlgorithm (← get "algorithm")
+    let chunk ← parseOpt parseChunkPolicy (← get "chunk")
+    let transport ← get "transport"
+    let _ ← parseOpt u64 (← get "issue")
+    let _ ← u64 (← get "stream")
+    let startNs ← u64 (← get "start_ns")
+    let durationNs ← u64 (← get "duration_ns")
+    let totalBytes ← u64 (← get "total_bytes")
+    let mtu ← u64 (← get "mtu")
+    let seeded ← parseSeededMatrix (← get "seeded")
+    require line (!hosts.isEmpty) "group must have at least one host"
+    let mut hostRank : Std.HashMap Nat Nat := ∅
+    for idx in [0:hosts.size] do
+      let h := hosts[idx]!
+      require line (routing.hostToLp.contains h && !hostRank.contains h)
+        s!"unknown or duplicate group host {h}"
+      hostRank := hostRank.insert h idx
+    let n := hosts.size
+    let mut channels : Array (Array Nat) := #[]
+    let mut positions : Array (Array Nat) := #[]
+    let mut pairBytes : Array Nat := #[]
+    match kind with
+    | .compute =>
+      require line (name.isSome && sinks.isEmpty && chRaw.isEmpty && alg.isNone && chunk.isNone &&
+        transport == "compute" && startNs == 0 && durationNs > 0 && totalBytes == 0 && mtu == 0 &&
+        seeded.isNone) "invalid compute group declaration"
+    | .collective | .folded =>
+      let some a := alg | throw "collective group missing algorithm"
+      let some cp := chunk | throw "collective group missing chunk policy"
+      require line ((transport == "tcp" || transport == "roce") && totalBytes > 0 && mtu > 0)
+        "invalid collective transport, total, or mtu"
+      require line ((cp == .seeded) == seeded.isSome) "seeded parameters mismatch chunk policy"
+      if a == .sendRecv then
+        require line (n == 2 && sinks.isEmpty && chRaw.isEmpty && cp == .equalRemainderLast)
+          "invalid send_recv group"
+      else if a == .allToAll then
+        require line (sinks.isEmpty && chRaw.isEmpty && (cp == .uniformFloor || cp == .seeded))
+          "invalid all_to_all group"
+        if let some params := seeded then
+          let copies := params.tokens * params.topk
+          require line (copies ≤ Collective.maxU64 && copies * params.bytesPerCopy == totalBytes)
+            "seeded total disagrees with tokens * topk * bytes_per_copy"
+          let some matrix := SeededMatrix.bytes params n
+            | throw "invalid seeded matrix parameters"
+          pairBytes := matrix
+        else if n > 1 then
+          require line (totalBytes ≥ n && totalBytes / n > 0) "uniform all_to_all sends empty pair"
+          pairBytes := Array.ofFn (n := n * n) fun idx =>
+            let r := idx.val / n
+            let t := idx.val % n
+            if r == t then 0 else totalBytes / n
+      else
+        require line (cp == .equalRemainderLast || cp == .uniformFloor) "invalid ring chunk policy"
+        if !chRaw.isEmpty then
+          require line (sinks.isEmpty && (kind == .folded || cp == .uniformFloor))
+            "invalid ring channels or chunk policy"
+          for ring in chRaw do
+            require line (ring.length == n) "channel ring length disagrees with group size"
+            let mut pos := Array.replicate n n
+            let arr := ring.toArray
+            for p in [0:n] do
+              let r := arr[p]!
+              require line (r < n && pos[r]! == n) "channel ring is not a permutation of ranks"
+              pos := pos.set! r p
+            channels := channels.push arr
+            positions := positions.push pos
+        else if n > 1 then
+          let expectedSinks := (List.range n).map fun i => hosts[(i + 1) % n]!
+          require line (sinks == expectedSinks) "ring sinks must rotate hosts by one"
+        let chCount := max 1 chRaw.length
+        if n > 1 then
+          let msg := if cp == .uniformFloor then totalBytes / n / chCount else totalBytes / n
+          require line (totalBytes ≥ n && msg > 0) "ring sends empty chunk"
+      let isLocalRing := a.isRing && n > 1 &&
+        (rail.map fun r => (List.range (n - 1)).all fun i => sameServer r hosts[0]! hosts[i + 1]!).getD false
+      if kind == .folded then
+        let some r := rail | throw "folded ring requires rail.csv"
+        require line isLocalRing "folded group is not a single-server ring"
+        let c := if chRaw.isEmpty then n else chRaw.length
+        let steps := if a == .ringAllReduce then 2 * (n - 1) else n - 1
+        let some stepDelay := nvlinkMessageDelay r (totalBytes / n / c) c mtu
+          | throw "invalid folded ring NVLink delay"
+        let work := steps * stepDelay
+        let expectedDur := if after.isEmpty then startNs + work else work
+        require line (work ≤ Collective.maxU64 && expectedDur ≤ Collective.maxU64 &&
+          durationNs == expectedDur)
+          s!"folded ring duration {durationNs} disagrees with derived {expectedDur}"
+      else
+        require line (!isLocalRing && durationNs == 0)
+          "unfolded single-server ring or nonzero collective duration"
+    return GroupDecl.mk line kind gid name after hosts hostRank sinks channels positions
+      alg chunk transport startNs durationNs totalBytes mtu seeded pairBytes
+  for g in raw do
+    match g.kind with
+    | .collective =>
+      require g.line (g.id == nextColl) "collective group_id must be dense from zero"
+      nextColl := nextColl + 1
+    | .compute | .folded =>
+      require g.line (g.id == nextComp) "compute/folded group_id must be dense from zero"
+      nextComp := nextComp + 1
+    if let some nm := g.name then
+      require g.line (!named.contains nm) "duplicate group name in groups.csv"
+      named := named.insert nm groups.size
+    groups := groups.push g
+  -- Validate `after` references, host-matching, compute-gate rule, and DAG acyclicity.
+  for g in groups do
+    let starts := if g.algorithm == some .sendRecv then #[g.hosts[0]!] else g.hosts
+    let mut seenAfter : Std.HashSet String := ∅
+    let mut followsCompute := false
+    let mut predGroups : Array GroupDecl := #[]
+    for dep in g.after do
+      require g.line (!seenAfter.contains dep) "duplicate dependency in after_hex"
+      seenAfter := seenAfter.insert dep
+      let some idx := named.get? dep | throw s!"line {g.line}: unknown dependency in after_hex"
+      let pred := groups[idx]!
+      if pred.kind == .compute then followsCompute := true
+      else if pred.kind == .collective then
+        require g.line (pred.hosts.size > 1) "dependency on single-host collective"
+      require g.line (starts.any fun h => pred.hostRank.contains h)
+        "after dependency shares no start host with dependent group"
+      predGroups := predGroups.push pred
+    if !g.after.isEmpty then
+      require g.line (starts.all fun h => predGroups.any fun p => p.hostRank.contains h)
+        "dependent start host has no matching after dependency"
+      if g.kind != .compute then
+        require g.line followsCompute "gated collective must follow at least one compute group"
+  -- Acyclicity check (iterative DFS over groups).
+  let mut color : Array Nat := Array.replicate groups.size 0
+  for start in [0:groups.size] do
+    if color[start]! != 0 then continue
+    let mut stack : List (Nat × List String) := [(start, groups[start]!.after)]
+    color := color.set! start 1
+    while !stack.isEmpty do
+      match stack with
+      | [] => break
+      | (u, []) :: rest =>
+        color := color.set! u 2
+        stack := rest
+      | (u, dep :: more) :: rest =>
+        let v := named.getD dep 0
+        if color[v]! == 1 then throw s!"line {groups[u]!.line}: cycle in groups.csv dependencies"
+        else if color[v]! == 0 then
+          color := color.set! v 1
+          stack := (v, groups[v]!.after) :: (u, more) :: rest
+        else
+          stack := (u, more) :: rest
+  return (groups, named)
+
+private def collectDeps (groups : Array GroupDecl) (named : Std.HashMap String Nat)
+    (after : List String) (host : Nat) (fuel : Nat) :
+    Except String (List StagePos × List StagePos × Nat) := do
+  let rec follow (deps : List String) (skip direct : List String) (fuel : Nat)
+      (locSet inbSet : Std.HashSet StagePos) (loc inb : List StagePos) (bytes : Nat) :
+      Except String (Std.HashSet StagePos × Std.HashSet StagePos × List StagePos × List StagePos × Nat) := do
+    let mut ls := locSet
+    let mut is := inbSet
+    let mut l := loc
+    let mut ib := inb
+    let mut b := bytes
+    for name in deps do
+      if skip.contains name then continue
+      let some idx := named.get? name | throw "unknown group in dependency expansion"
+      let pred := groups[idx]!
+      let some r := pred.hostRank.get? host | continue
+      match pred.kind with
+      | .compute | .folded =>
+        let pos := StagePos.compute pred.id r
+        if !ls.contains pos then
+          ls := ls.insert pos
+          l := pos :: l
+      | .collective =>
+        let some alg := pred.algorithm | throw "missing algorithm"
+        let n := pred.hosts.size
+        match alg with
+        | .sendRecv =>
+          let pos := StagePos.collective pred.id .sendRecv 0 0 1
+          if r == 0 then
+            if !ls.contains pos then ls := ls.insert pos; l := pos :: l
+          else
+            if !is.contains pos then is := is.insert pos; ib := pos :: ib; b := b + pred.totalBytes
+        | .allToAll =>
+          let mut sends := false
+          for s in [1:n] do
+            let target := (r + s) % n
+            if pred.pairBytes.getD (r * n + target) 0 > 0 then
+              sends := true
+              let pos := StagePos.collective pred.id .allToAll 0 r s
+              if !ls.contains pos then ls := ls.insert pos; l := pos :: l
+          for s in [1:n] do
+            let src := (r + n - s) % n
+            let sz := pred.pairBytes.getD (src * n + r) 0
+            if sz > 0 then
+              let pos := StagePos.collective pred.id .allToAll 0 src s
+              if !is.contains pos then is := is.insert pos; ib := pos :: ib; b := b + sz
+          if !sends then
+            match fuel with
+            | 0 => throw "dependency depth exceeded"
+            | fuel' + 1 =>
+              let (ls', is', l', ib', b') ← follow pred.after direct direct fuel' ls is l ib b
+              ls := ls'; is := is'; l := l'; ib := ib'; b := b'
+        | _ =>
+          let phase := alg.lastPhase
+          let lastStep := n - 1
+          for ch in [0:pred.numChannels] do
+            let locPos := StagePos.collective pred.id phase ch r lastStep
+            if !ls.contains locPos then ls := ls.insert locPos; l := locPos :: l
+            let prev := pred.prevRank ch r
+            let inbPos := StagePos.collective pred.id phase ch prev lastStep
+            if !is.contains inbPos then
+              is := is.insert inbPos
+              ib := inbPos :: ib
+              b := b + (pred.ringChunk alg phase ch prev lastStep).2
+    return (ls, is, l, ib, b)
+  let (_, _, l, ib, b) ← follow after [] after fuel ∅ ∅ [] [] 0
+  if b > Collective.maxU64 then throw "inbound dependency bytes exceed u64"
+  return (l, ib, b)
+
+private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String Nat)
+    (rail : Option Rail) :
+    Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
+  let mut stages : Array DerivedStage := #[]
+  let mut a2aPeers : Std.HashMap (Nat × Nat) Nat := ∅
+  let fuel := groups.size + 1
+  for g in groups do
+    match g.kind with
+    | .compute | .folded =>
+      for r in [0:g.hosts.size] do
+        let h := g.hosts[r]!
+        let (loc, inb, b) ← collectDeps groups named g.after h fuel
+        stages := stages.push ⟨StagePos.compute g.id r, h, h, "compute", 0, 0, g.durationNs, 0,
+          0, 0, 0, loc, inb, b⟩
+    | .collective =>
+      let n := g.hosts.size
+      if n ≤ 1 || g.totalBytes == 0 then continue
+      let some alg := g.algorithm | throw "missing algorithm"
+      let carrierFor := fun src dst =>
+        if (rail.map (sameServer · src dst)).getD false then "notify" else g.transport
+      match alg with
+      | .allToAll =>
+        for r in [0:n] do
+          let src := g.hosts[r]!
+          let (loc, inb, b) ← collectDeps groups named g.after src fuel
+          for s in [1:n] do
+            let dst := g.hosts[(r + s) % n]!
+            let sz := g.pairBytes.getD (r * n + (r + s) % n) 0
+            if sz == 0 then continue
+            let car := carrierFor src dst
+            if car == "notify" then
+              a2aPeers := a2aPeers.insert (g.id, r) (a2aPeers.getD (g.id, r) 0 + 1)
+            stages := stages.push ⟨StagePos.collective g.id .allToAll 0 r s, src, dst, car,
+              0, sz, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
+      | .sendRecv =>
+        let src := g.hosts[0]!
+        let dst := g.hosts[1]!
+        let (loc, inb, b) ← collectDeps groups named g.after src fuel
+        stages := stages.push ⟨StagePos.collective g.id .sendRecv 0 0 1, src, dst,
+          carrierFor src dst, 0, g.totalBytes, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
+      | _ =>
+        let phases := ringPhases alg
+        let mut prevPhase : Option Phase := none
+        for phase in phases do
+          for ch in [0:g.numChannels] do
+            for r in [0:n] do
+              let src := g.hosts[r]!
+              let prev := g.prevRank ch r
+              let dst := g.hosts[g.nextRank ch r]!
+              let car := carrierFor src dst
+              for s in [1:n] do
+                let (off, sz) := g.ringChunk alg phase ch r s
+                let (loc, inb, b) ←
+                  if s > 1 then
+                    pure ([StagePos.collective g.id phase ch r (s - 1)],
+                      [StagePos.collective g.id phase ch prev (s - 1)], sz)
+                  else if let some first := prevPhase then
+                    pure ([StagePos.collective g.id first ch r (n - 1)],
+                      [StagePos.collective g.id first ch prev (n - 1)], sz)
+                  else
+                    collectDeps groups named g.after src fuel
+                stages := stages.push ⟨StagePos.collective g.id phase ch r s, src, dst, car,
+                  off, sz, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
+          prevPhase := some phase
+  -- Derive NVLink notify delays, per-pair minimum lanes, and sender leads.
+  let mut lanes : Std.HashMap (Nat × Nat) Nat := ∅
+  let mut delays : Array Nat := Array.replicate stages.size 0
+  for i in [0:stages.size] do
+    let s := stages[i]!
+    if s.carrier == "notify" then
+      let some r := rail | throw "notify stage requires rail.csv"
+      let conc := match s.pos with
+        | .collective gid .allToAll _ rank _ => a2aPeers.getD (gid, rank) 1
+        | _ => 1
+      let some d := nvlinkMessageDelay r s.chunk conc s.mtu | throw "NVLink message delay overflow"
+      if d < 2 then throw "NVLink message delay must be at least 2 ns"
+      delays := delays.set! i d
+      let pair := (s.srcPhys, s.dstPhys)
+      let lane := d - 1
+      lanes := lanes.insert pair (match lanes.get? pair with | some cur => min cur lane | none => lane)
+  let mut map : Std.HashMap StagePos DerivedStage := ∅
+  for i in [0:stages.size] do
+    let mut s := stages[i]!
+    if s.carrier == "notify" then
+      let lane := lanes.getD (s.srcPhys, s.dstPhys) 0
+      s := { s with lead := delays[i]! - lane, lane }
+    map := map.insert s.pos s
+  return (map, lanes)
+
+private def sortAsc (xs : List Nat) : List Nat :=
+  (xs.toArray.qsort (· < ·)).toList
+
+private def bindMessages (csv : String) (derived : Std.HashMap StagePos DerivedStage) :
+    Except String (Std.HashMap StagePos Nat × Std.HashMap Nat DerivedStage) := do
+  let header := "flow_id,group_kind,group_id,rank,phase,channel,step,src,dst,carrier,offset_bytes,chunk_bytes,lead_ns,lane_ns"
+  let entries ← rows csv header fun line get => do
+    let flow ← u64 (← get "flow_id")
+    let kind ← get "group_kind"
+    let gid ← u64 (← get "group_id")
+    let rank ← u64 (← get "rank")
+    let phase ← parseOpt parsePhase (← get "phase")
+    let ch ← u64 (← get "channel")
+    let step ← u64 (← get "step")
+    let pos ← match kind, phase with
+      | "collective", some ph => pure (StagePos.collective gid ph ch rank step)
+      | "compute", none =>
+        require line (ch == 0 && step == 0) "compute message carries ring position"
+        pure (StagePos.compute gid rank)
+      | _, _ => throw "invalid message group_kind or phase"
+    return (line, flow, pos, ← u64 (← get "src"), ← u64 (← get "dst"), ← get "carrier",
+      ← u64 (← get "offset_bytes"), ← u64 (← get "chunk_bytes"),
+      ← u64 (← get "lead_ns"), ← u64 (← get "lane_ns"))
+  let mut posToFlow : Std.HashMap StagePos Nat := ∅
+  let mut flowToStage : Std.HashMap Nat DerivedStage := ∅
+  let mut prevFlow : Option Nat := none
+  for (line, flow, pos, src, dst, car, off, chunk, lead, lane) in entries do
+    require line (prevFlow.all (· < flow)) "messages.csv flow_ids must be strictly ascending"
+    prevFlow := some flow
+    require line (!posToFlow.contains pos) "duplicate stage position in messages.csv"
+    let some s := derived.get? pos | throw s!"line {line}: unexpected stage in messages.csv"
+    require line (src == s.srcPhys && dst == s.dstPhys && car == s.carrier &&
+      off == s.offset && chunk == s.chunk && lead == s.lead && lane == s.lane)
+      s!"messages.csv disagrees with derived stage for flow {flow}"
+    posToFlow := posToFlow.insert pos flow
+    flowToStage := flowToStage.insert flow s
+  unless posToFlow.size == derived.size do
+    throw s!"messages.csv missing derived stages: expected {derived.size}, found {posToFlow.size}"
+  return (posToFlow, flowToStage)
+
+private def parseInitialStages (csv : String) : Except String (Std.HashMap Nat StageBoundary) := do
+  let header := "at,node_id,flow_id,group_kind,group_id,rank,phase,channel,step,offset_bytes,chunk_bytes,local,inbound,inbound_required,local_completed,inbound_bytes,activated"
+  let entries ← rows csv header fun _ get => do
+    return (← stamp (← get "at"), ← u64 (← get "flow_id"),
+      StageBoundary.mk (← u64 (← get "node_id")) (← get "group_kind") (← u64 (← get "group_id"))
+        (← u64 (← get "rank")) (← parseOpt parsePhase (← get "phase")) (← u64 (← get "channel"))
+        (← u64 (← get "step")) (← u64 (← get "offset_bytes")) (← u64 (← get "chunk_bytes"))
+        (← ids (← get "local")) (← ids (← get "inbound")) (← u64 (← get "inbound_required"))
+        (← u64 (← get "local_completed")) (← u64 (← get "inbound_bytes"))
+        (← bit (← get "activated")))
+  let mut init : Std.HashMap Nat StageBoundary := ∅
+  for (at_, flow, b) in entries do
+    if at_ == .initial then
+      if init.contains flow then throw s!"duplicate initial stage {flow}"
+      init := init.insert flow b
+  return init
+
+private def checkNotifyChannels (csv : String) (routing : RoutingInfo)
+    (lanes : Std.HashMap (Nat × Nat) Nat) : Except String Unit := do
+  let header := "channel_id,source,target,link_id,kind,min_delay_ns"
+  let entries ← rows csv header fun _ get => do
+    return (← u64 (← get "source"), ← u64 (← get "target"), ← get "kind", ← u64 (← get "min_delay_ns"))
+  let mut pairs : Std.HashSet (Nat × Nat × Nat) := ∅
+  for (src, dst, kind, delay) in entries do
+    if kind == "remote_arrival" then pairs := pairs.insert (src, dst, delay)
+  for ((srcPhys, dstPhys), lane) in lanes do
+    let some srcLp := routing.hostToLp.get? srcPhys | throw "missing notify source LP"
+    let some dstLp := routing.hostToLp.get? dstPhys | throw "missing notify target LP"
+    unless pairs.contains (srcLp, dstLp, lane) do
+      throw s!"missing notify channel ({srcLp} -> {dstLp}, min_delay_ns={lane}) in channels.csv"
+
+private def expectedTimerSender (s : DerivedStage) (phase : TimerPhase) : Sender :=
+  let isNotify := s.carrier == "notify"
+  match phase with
+  | .gated => ⟨0, 0, "blocked", 0, 0, 0, 0, 0, 0, 0⟩
+  | .stopped d => ⟨0, 0, "stopped", d, 0, 0, 0, 0, 0, 0⟩
+  | .armed d p => ⟨0, 0, "scheduled", d, p, 0, 0, 0, 0, 0⟩
+  | .inFlight _ p =>
+    ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
+      0, p, 0, 0, 0, 0, 0⟩
+  | .done d p =>
+    ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
+      d, p, 0, 0, 0, 0, 0⟩
+
+private def checkComputeAndNotifyRuntime (t : Trace) (flowToStage : Std.HashMap Nat DerivedStage)
+    (routing : RoutingInfo) : Except String Unit := do
+  -- Index initial events by flow for compute/notify stages.
+  let mut initByFlow : Std.HashMap Nat (List Event) := ∅
+  for e in t.initial do
+    if let some p := t.packets.get? e.payload then
+      if flowToStage.contains p.flow then
+        initByFlow := initByFlow.insert p.flow (e :: initByFlow.getD p.flow [])
+  let mut timers : Std.HashMap Nat (DerivedStage × Nat × Nat × TimerPhase × Nat) := ∅
+  let mut allocatedPackets := 0
+  let mut senderRowCount := 0
+  for (f, s) in flowToStage do
+    let some srcLp := routing.hostToLp.get? s.srcPhys | throw "missing host LP"
+    let some dstLp := routing.hostToLp.get? s.dstPhys | throw "missing target LP"
+    let isRoot := s.localDeps.isEmpty && s.inboundDeps.isEmpty
+    let evs := initByFlow.getD f []
+    if s.carrier == "tcp" || s.carrier == "roce" then
+      let some initSender := t.senders.get? (.initial, f) | throw s!"missing initial sender {f}"
+      let some src := t.sources.get? f | throw s!"missing source {f}"
+      if isRoot then
+        let [e] := evs | throw s!"ungated {s.carrier} root {f} must have exactly one initial event"
+        let some p := t.packets.get? e.payload | throw "missing root initial packet"
+        if s.carrier == "tcp" then
+          unless e.kind == "packet_arrival" && e.key.time == s.startNs && e.key.phase == 0 &&
+              e.target == srcLp && e.key.origin == srcLp && p.sentTime == some s.startNs &&
+              initSender.nextTime == s.startNs && initSender.status == "scheduled" do
+            throw s!"ungated TCP root {f} start time disagrees with groups.csv start_ns={s.startNs}"
+        else
+          unless e.kind == "pacing_timer" && e.key.time == s.startNs && e.key.phase == 1 &&
+              e.target == srcLp && e.key.origin == srcLp && src.first == s.startNs &&
+              initSender.nextTime == s.startNs do
+            throw s!"ungated RoCE root {f} start time disagrees with groups.csv start_ns={s.startNs}"
+      else
+        unless evs.isEmpty && initSender.status == "blocked" && initSender.nextTime == 0 &&
+            (s.carrier != "roce" || src.first == 0) do
+          throw s!"gated {s.carrier} stage {f} must start blocked without initial event"
+      continue
+    -- Compute or StageNotify stage.
+    let isNotify := s.carrier == "notify"
+    let phase ← if !isRoot then
+        unless evs.isEmpty do throw s!"gated {s.carrier} stage {f} has initial event"
+        pure TimerPhase.gated
+      else
+        let deadline := if isNotify then s.startNs + s.lead else s.lead
+        unless deadline ≤ Collective.maxU64 do throw s!"root {s.carrier} deadline overflow"
+        if deadline > t.run.stop then
+          unless evs.isEmpty do throw s!"stopped root {s.carrier} stage {f} has initial event"
+          pure (TimerPhase.stopped deadline)
+        else
+          let [e] := evs | throw s!"root {s.carrier} stage {f} missing initial pacing_timer"
+          let some p := t.packets.get? e.payload | throw s!"missing initial packet for {f}"
+          let expectedKind := if isNotify then "stage_notify" else "data"
+          let expectedBytes := if isNotify then s.chunk else 0
+          unless e.kind == "pacing_timer" && e.key.time == deadline && e.key.phase == 1 &&
+              e.key.origin == srcLp && e.target == srcLp && p.stamp == .initial &&
+              p.flow == f && p.kind == expectedKind && p.bytes == expectedBytes && !p.ce do
+            throw s!"root {s.carrier} stage {f} initial timer disagrees with lowering"
+          allocatedPackets := allocatedPackets + 1
+          pure (TimerPhase.armed deadline e.payload)
+    unless t.senders.get? (.initial, f) == some (expectedTimerSender s phase) do
+      throw s!"initial {s.carrier} sender mismatch for flow {f}"
+    timers := timers.insert f (s, srcLp, dstLp, phase, 0)
+    senderRowCount := senderRowCount + 2
+  -- Index progress dispatches targeting compute/notify stages.
+  let mut progressByStep : Std.HashMap Nat (List Nat) := ∅
+  for (stepId, f) in t.progress do
+    if timers.contains f then
+      progressByStep := progressByStep.insert stepId (f :: progressByStep.getD stepId [])
+  -- Replay compute/notify stages across all dispatches.
+  for step in t.steps do
+    let e := step.row.event
+    let now := e.key.time
+    let label := Stamp.step step.id
+    let line := step.row.line
+    for p in step.enqueued do
+      require line (!timers.contains p.flow) "compute or notify stage must not enqueue wire packets"
+    let mut expectedChildren : Std.HashMap Nat (List Event) := ∅
+    for c in step.children do
+      if let some p := t.packets.get? c.payload then
+        if timers.contains p.flow then
+          expectedChildren := expectedChildren.insert p.flow (c :: expectedChildren.getD p.flow [])
+    -- Handle stage progress / activation on compute/notify stages.
+    for f in progressByStep.getD step.id [] do
+      let some (s, srcLp, dstLp, phase, firedAt) := timers.get? f | throw "missing timer state"
+      let isNotify := s.carrier == "notify"
+      let .gated := phase | throw s!"line {line}: progress on already-activated {s.carrier} {f}"
+      let nextPhase ← if t.activated.contains (step.id, f) then
+          let deadline := now + s.lead
+          require line (deadline ≤ Collective.maxU64) "compute/notify deadline exceeds u64"
+          if deadline > t.run.stop then
+            require line ((expectedChildren.getD f []).isEmpty)
+              "stopped compute/notify emitted pacing_timer"
+            pure (TimerPhase.stopped deadline)
+          else
+            let [c] := expectedChildren.getD f []
+              | throw s!"line {line}: activated {s.carrier} {f} must emit one pacing_timer"
+            expectedChildren := expectedChildren.erase f
+            let some p := t.packets.get? c.payload | throw "missing timer packet"
+            let expectedKind := if isNotify then "stage_notify" else "data"
+            let expectedBytes := if isNotify then s.chunk else 0
+            require line (c.kind == "pacing_timer" && c.key.time == deadline && c.key.phase == 1 &&
+              c.key.origin == srcLp && c.target == srcLp && p.stamp == label && p.flow == f &&
+              p.kind == expectedKind && p.bytes == expectedBytes && !p.ce)
+              s!"activated {s.carrier} {f} pacing_timer disagrees with lead"
+            allocatedPackets := allocatedPackets + 1
+            pure (TimerPhase.armed deadline c.payload)
+        else
+          pure TimerPhase.gated
+      require line (t.senders.get? (label, f) == some (expectedTimerSender s nextPhase))
+        s!"{s.carrier} sender mismatch at progress dispatch for flow {f}"
+      timers := timers.insert f (s, srcLp, dstLp, nextPhase, firedAt)
+      senderRowCount := senderRowCount + 1
+    -- Handle timer firing or notify delivery of this dispatch itself.
+    if let some pkt := step.packet then
+      if let some (s, srcLp, dstLp, phase, _) := timers.get? pkt.flow then
+        let f := pkt.flow
+        let isNotify := s.carrier == "notify"
+        if e.kind == "pacing_timer" then
+          let .armed deadline payload := phase
+            | throw s!"line {line}: unexpected pacing_timer for {s.carrier} {f}"
+          require line (now == deadline && e.payload == payload && e.key.origin == srcLp &&
+            e.target == srcLp && step.row.disposition.isEmpty)
+            s!"{s.carrier} {f} pacing_timer does not match armed deadline or host"
+          let nextPhase ← if isNotify then
+              let arrival := now + s.lane
+              require line (arrival ≤ Collective.maxU64) "notify arrival exceeds u64"
+              let [c] := expectedChildren.getD f []
+                | throw s!"line {line}: notify {f} must emit one remote_arrival"
+              expectedChildren := expectedChildren.erase f
+              require line (c.kind == "remote_arrival" && c.key.time == arrival &&
+                c.key.phase == 0 && c.key.origin == srcLp && c.target == dstLp &&
+                c.payload == payload && c.hop.isNone)
+                s!"notify {f} remote_arrival disagrees with lane={s.lane}"
+              pure (TimerPhase.inFlight arrival payload)
+            else
+              pure (TimerPhase.done deadline payload)
+          let expectedSnd : Sender := ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0,
+            "finished", deadline, payload, 0, 0, 0, 0, 0⟩
+          require line (t.senders.get? (label, f) == some expectedSnd)
+            s!"{s.carrier} {f} post-timer sender mismatch"
+          timers := timers.insert f (s, srcLp, dstLp, nextPhase, deadline)
+          senderRowCount := senderRowCount + 1
+        else if e.kind == "remote_arrival" && isNotify then
+          let .inFlight arrival payload := phase
+            | throw s!"line {line}: unexpected remote_arrival for notify {f}"
+          require line (now == arrival && e.payload == payload && e.key.origin == srcLp &&
+            e.target == dstLp && e.hop.isNone && step.row.disposition.isEmpty)
+            s!"notify {f} remote_arrival disagrees with expected lane delivery"
+          let firedAt := arrival - s.lane
+          timers := timers.insert f (s, srcLp, dstLp, TimerPhase.done firedAt payload, firedAt)
+        else
+          throw s!"line {line}: unexpected event {e.kind} for {s.carrier} {f}"
+    require line expectedChildren.isEmpty "unexpected child event for compute or notify stage"
+  -- Verify final boundary senders, residency, and exact counts.
+  for (f, (s, _, _, phase, firedAt)) in timers do
+    let expectedFinal := match phase with
+      | .inFlight _ p =>
+        let isNotify := s.carrier == "notify"
+        ⟨if isNotify then 1 else 0, if isNotify then s.chunk else 0, "finished",
+          firedAt, p, 0, 0, 0, 0, 0⟩
+      | other => expectedTimerSender s other
+    unless t.senders.get? (.final, f) == some expectedFinal do
+      throw s!"final {s.carrier} sender mismatch for flow {f}"
+    match phase with
+    | .armed _ p | .inFlight _ p =>
+      unless t.resident.contains p do throw s!"live {s.carrier} packet {p} missing at cut"
+    | .done _ p =>
+      unless !t.resident.contains p do throw s!"completed {s.carrier} packet {p} still resident"
+    | _ => pure ()
+  let actualSenderRows := t.senders.fold (fun n k _ => if timers.contains k.2 then n + 1 else n) 0
+  let actualPackets := t.packets.fold (fun n _ p => if p.kind != "pfc" && timers.contains p.flow then n + 1 else n) 0
+  unless actualSenderRows == senderRowCount && actualPackets == allocatedPackets do
+    throw "extra compute or notify sender observation or packet"
+
+def check (t : Trace) (routingCsv groupsCsv messagesCsv railCsv channelsCsv stagesCsv : String) :
+    Except String Unit := do
+  let rail ← parseRail railCsv
+  let routing ← parseRouting routingCsv
+  if routing.policy == "simai_ecmp" then
+    let some r := rail | throw "simai_ecmp requires rail.csv"
+    match routing.topoParams.splitOn ";" with
+    | [_, gps, _, _, _] =>
+      unless (← u64 gps) == r.gpusPerServer do
+        throw "rail.csv gpus_per_server disagrees with routing.csv"
+    | _ => throw "invalid SpectrumX topology_params in routing.csv"
+  let (groups, named) ← parseGroups groupsCsv routing rail
+  let (derived, lanes) ← deriveStages groups named rail
+  let (posToFlow, flowToStage) ← bindMessages messagesCsv derived
+  checkNotifyChannels channelsCsv routing lanes
+  let initStages ← parseInitialStages stagesCsv
+  unless initStages.size == flowToStage.size do
+    throw s!"stages.csv initial count {initStages.size} disagrees with derived stages {flowToStage.size}"
+  -- Verify every non-stage flow has no compute/notify carrier and is not a collective stage in routing.csv.
+  for (f, src) in t.sources do
+    if !flowToStage.contains f then
+      unless src.kind != "compute" && src.kind != "notify" do
+        throw s!"undeclared {src.kind} flow {f} missing from messages.csv"
+      if let some (_, keyKind, _, _, _) := routing.flows.get? f then
+        unless keyKind != "collective_stage" && keyKind != "non_routed" do
+          throw s!"undeclared stage flow {f} in routing.csv"
+  -- Verify every derived stage against routing.csv, sources.csv, and initial stages.csv.
+  for (f, s) in flowToStage do
+    let some srcLp := routing.hostToLp.get? s.srcPhys | throw "missing host LP"
+    let some dstLp := routing.hostToLp.get? s.dstPhys | throw "missing target LP"
+    let some (routed, keyKind, rSrc, rDst, traffic) := routing.flows.get? f
+      | throw s!"flow {f} missing from routing.csv"
+    let expectRouted := s.carrier == "tcp" || s.carrier == "roce"
+    let expectKeyKind := if expectRouted then "collective_stage" else "non_routed"
+    unless routed == expectRouted && keyKind == expectKeyKind && rSrc == s.srcPhys && rDst == s.dstPhys do
+      throw s!"routing.csv disagrees with derived stage for flow {f}"
+    if expectRouted then
+      match traffic.splitOn ";" with
+      | initDelay :: _ :: pktSize :: "bytes" :: declTotal :: _ =>
+        unless (← u64 initDelay) == s.startNs && (← u64 pktSize) == s.mtu &&
+            (← u64 declTotal) == s.totalBytes do
+          throw s!"routing.csv traffic fields disagree with groups.csv for flow {f}"
+      | _ => throw s!"invalid routing.csv traffic_fields for flow {f}"
+    let some src := t.sources.get? f | throw s!"flow {f} missing from sources.csv"
+    unless src.node == srcLp && src.target == dstLp && src.kind == s.carrier do
+      throw s!"sources.csv endpoints or carrier disagree with derived stage for flow {f}"
+    match s.carrier with
+    | "compute" =>
+      unless src.first == 0 && src.interval == s.lead && src.size == 0 && src.total == 0 do
+        throw s!"sources.csv compute timing disagrees with lowering for flow {f}"
+    | "notify" =>
+      unless src.first == s.lane && src.interval == s.lead &&
+          src.size == s.chunk && src.total == s.chunk do
+        throw s!"sources.csv notify timing or size disagrees with lowering for flow {f}"
+    | _ =>
+      unless src.size == s.mtu && src.total == s.chunk do
+        throw s!"sources.csv transport mtu or chunk disagrees with lowering for flow {f}"
+    let some b := initStages.get? f | throw s!"flow {f} missing from initial stages.csv"
+    let resolveList := fun (ps : List StagePos) => do
+      let mapped ← ps.mapM fun p =>
+        match posToFlow.get? p with
+        | some id => pure id
+        | none => throw s!"missing dependency stage flow for flow {f}"
+      return sortAsc mapped
+    let expLocal ← resolveList s.localDeps
+    let expInbound ← resolveList s.inboundDeps
+    let expectedB : StageBoundary := match s.pos with
+      | .collective gid ph ch r step =>
+        ⟨srcLp, "collective", gid, r, some ph, ch, step, s.offset, s.chunk,
+          expLocal, expInbound, s.inboundBytes, 0, 0, expLocal.isEmpty && expInbound.isEmpty⟩
+      | .compute gid r =>
+        ⟨srcLp, "compute", gid, r, none, 0, 0, 0, 0,
+          expLocal, expInbound, s.inboundBytes, 0, 0, expLocal.isEmpty && expInbound.isEmpty⟩
+    unless b == expectedB do
+      throw s!"initial stages.csv disagrees with derived DAG for flow {f}"
+  checkComputeAndNotifyRuntime t flowToStage routing
+
+/-- Check lowering witnesses (`routing`, `groups`, `messages`, `rail`) together with L16 runtime
+witnesses and L18 transport replay in `dir`. -/
+def checkDirectory (dir : String) : IO UInt32 := do
+  let read := fun (stem : String) => IO.FS.readFile (System.FilePath.mk dir / (stem ++ ".csv"))
+  match ← Transport.readAndCheck dir with
+  | .error error => IO.eprintln s!"REJECT: {error}"; return 1
+  | .ok t =>
+    let routing ← read "routing"
+    let groups ← read "groups"
+    let messages ← read "messages"
+    let rail ← read "rail"
+    let channels ← read "channels"
+    let stages ← read "stages"
+    match check t routing groups messages rail channels stages with
+    | .ok _ => IO.println "ACCEPT"; return 0
+    | .error error => IO.eprintln s!"REJECT: {error}"; return 1
+
+end LeanGuard.Days.CollectiveWitness
