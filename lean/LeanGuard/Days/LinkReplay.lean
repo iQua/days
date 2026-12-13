@@ -47,6 +47,9 @@ private def eligible (net : Network) (packets : Packets) (ps : Pauses) (id : Nat
   let f ← lookup net.flows p.flow "flow"
   return (ps.getD (id, priority p f) {}).controllers.isEmpty
 
+private def candidates (packets : Packets) (xs : List Position) :=
+  xs.mapM fun (i, _) => return candidate (← lookup packets i "candidate")
+
 private def select (net : Network) (packets : Packets) (ps : Pauses)
     (id line : Nat) (q : Queue) : Except String (Queue × Option Position) := do
   match q.scheduler with
@@ -57,9 +60,7 @@ private def select (net : Network) (packets : Packets) (ps : Pauses)
     return ({q with ready := false, busy := pos, waiting}, pos)
   let allowed ← q.waiting.filterM (eligible net packets ps id)
   if allowed.isEmpty then return ({q with ready := false}, none)
-  let candidates := fun (xs : List Position) => xs.mapM fun (i, _) => do
-    return candidate (← lookup packets i "candidate")
-  let (scheduler, chosen) ← q.scheduler.select line (← candidates q.waiting) (← candidates allowed)
+  let (scheduler, chosen) ← q.scheduler.select line (← candidates packets q.waiting) (← candidates packets allowed)
   let some pos := allowed.find? (·.1 == chosen) | throw "selected an ineligible packet"
   return ({q with ready := false, scheduler, busy := some pos, waiting := q.waiting.erase pos}, some pos)
 
@@ -75,19 +76,20 @@ private def insertHost (packets : Packets) (times : Std.HashMap Nat Nat) (p : Pa
     i := i + 1
   return {q with waiting := q.waiting.insertIdx i (p.payload, 0)}
 
-private def admit (packets : Packets) (q : Queue) (p : Packet) (seed line id hop time rate : Nat)
+private def admit (packets : Packets) (q : Queue) (p : Packet) (seed line id hop time rate depth : Nat)
     (m : Option Monitor) : Except String (Queue × Semantics.Aqm.Action) := do
   if m.any (fun x => x.xoff > 0 && x.occupancy + p.bytes > x.capacity) then return (q, .drop)
-  let waiting ← q.waiting.mapM fun (i, _) => do return candidate (← lookup packets i "queue packet")
-  let depth := waiting.foldl (fun n a => n + a.sizeBytes) 0
   let action := match q.ramp with
     | some ramp => Semantics.Aqm.rampDecision ramp (isData p) depth p.bytes
         (Semantics.Aqm.draw (Semantics.Aqm.queueKey seed id 0) p.payload)
-    | none => if (q.capacity > 0 && waiting.length ≥ q.capacity) ||
+    | none => if (q.capacity > 0 && q.waiting.length ≥ q.capacity) ||
         depth + p.bytes ≥ 2^64 then .drop else .enqueue
   if action == .drop then return (q, action)
-  let (scheduler, i) ← q.scheduler.enqueue line rate time (candidate p) waiting
-  return ({q with scheduler, waiting := q.waiting.insertIdx i (p.payload, hop)}, action)
+  match q.scheduler with
+  | .sp .. | .wfq .. =>
+    let (scheduler, i) ← q.scheduler.enqueue line rate time (candidate p) (← candidates packets q.waiting)
+    return ({q with scheduler, waiting := q.waiting.insertIdx i (p.payload, hop)}, action)
+  | _ => return ({q with waiting := q.waiting ++ [(p.payload, hop)]}, action)
 
 /-- Change occupancy at admission or service, and derive the only possible
 out-of-band control descriptor and its delivery from the upstream link. -/
@@ -326,6 +328,10 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
   let mut qs := initial.queues
   let mut ps := initial.pauses
   let mut ms := initial.monitors
+  let mut depths : Std.HashMap Nat Nat := ∅
+  for (id, q) in qs do
+    depths := depths.insert id (← q.waiting.foldlM (fun n (i, _) =>
+      return n + (← lookup packets i "queue packet").bytes) 0)
   let state ← if qs.any (fun _ q => q.pfc && q.scheduler == .hostFifo) then
       pacers sources senders roce else pure ∅
   let count := ns.size
@@ -363,6 +369,7 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
       q := next
       if let some (pid, hop) := chosen then
         let p ← lookup packets pid "selected packet"
+        if !n.host then depths := depths.insert id (depths.getD id 0 - p.bytes)
         if q.pfc && !n.host then
           let f ← lookup net.flows p.flow "flow"
           let some ingress := (route p f)[hop - 1]? | throw "missing ingress"
@@ -388,13 +395,14 @@ def replay (net : Network) (cs : Channels) (run : Run) (fresh : Bool)
         else
           require line (path[hop + 1]? == some q.link) "arrival at wrong egress"
           let (next, action) ← admit packets q p run.seed line id (hop + 1) now link.rate
-            (ms.get? (id, ingress, prio))
+            (depths.getD id 0) (ms.get? (id, ingress, prio))
           q := next
           n := {n with arrived := n.arrived + 1}
           if action == .drop then
             disposition := "dropped"
             n := {n with dropped := n.dropped + 1}
           else
+            depths := depths.insert id (depths.getD id 0 + p.bytes)
             disposition := "admitted"
             if action == .mark then marked := marked.insert p.payload
             let (updated, control) ← monitor ms cs id ingress prio n.origin count now line p true created

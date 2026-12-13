@@ -383,7 +383,7 @@ def canonicalize (rows : List Row) : Except String (List Row) := do
   check sorted
   pure sorted
 
-def checkRows (rows : List Row) : Except String Unit := do
+def checkRows (rows : List Row) (complete : Bool := false) : Except String Unit := do
   let rows ← canonicalize rows
   let rec continuity (previous : List Row) : List Row → Except String Unit
     | [] => pure ()
@@ -408,6 +408,15 @@ def checkRows (rows : List Row) : Except String Unit := do
           !sameMonitor prior row && !sameControlledQueue prior row)) rest
   continuity [] rows
   for row in rows do checkRow row
+  if complete then
+    let mut pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := ∅
+    for row in rows do
+      if let some action := row.controlAction then
+        let key := (row.controller.getD row.nodeId, row.controlledLink, row.priority, action == .pause)
+        let count := pending.getD key 0
+        if row.kind == .threshold then pending := pending.insert key (count + 1)
+        else if count > 0 then pending := pending.insert key (count - 1)
+    unless pending.toList.all (·.2 == 0) do throw "missing PFC control delivery"
 
 def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Row) :=
   parseCsvRows content
@@ -420,29 +429,24 @@ def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (Li
 
 /-- The standalone file claims a complete run. Partial companions need the
 event inventory to distinguish an omitted delivery from an in-flight frame. -/
-def checkComplete (rows : List Row) : Except String Unit := do
-  checkRows rows
-  let mut pending : Std.HashMap (Nat × Nat × Nat × Bool) Nat := ∅
-  for row in ← canonicalize rows do
-    if let some action := row.controlAction then
-      let key := (row.controller.getD row.nodeId, row.controlledLink, row.priority, action == .pause)
-      let count := pending.getD key 0
-      if row.kind == .threshold then pending := pending.insert key (count + 1)
-      else if count > 0 then pending := pending.insert key (count - 1)
-  unless pending.toList.all (·.2 == 0) do throw "missing PFC control delivery"
+def checkComplete (rows : List Row) : Except String Unit := checkRows rows true
 
 end PfcLog
 
 /-- A service-only CSV cannot establish eligibility. It can still rule out
 duplicate candidates and a retired packet reappearing at this switch. -/
-private def checkCandidates (line node : Nat) (packets : List Packet)
-    (retired : Std.HashSet (Nat × Nat)) : Except String Unit := do
-  let mut seen : Std.HashSet Nat := ∅
-  for p in packets do
-    require line (0 < p.sizeBytes && p.sizeBytes < 2^64) "invalid scheduler packet size"
-    require line (!seen.contains p.id) s!"duplicate scheduler candidate {p.id}"
-    require line (!retired.contains (node, p.id)) s!"retired scheduler payload {p.id}"
-    seen := seen.insert p.id
+private def checkCandidates (rows : List α)
+    (fields : α → Nat × Nat × List Packet × Nat) : Except String Unit := do
+  let mut retired : Std.HashSet (Nat × Nat) := ∅
+  for row in rows do
+    let (line, node, packets, selected) := fields row
+    let mut seen : Std.HashSet Nat := ∅
+    for p in packets do
+      require line (0 < p.sizeBytes && p.sizeBytes < 2^64) "invalid scheduler packet size"
+      require line (!seen.contains p.id) s!"duplicate scheduler candidate {p.id}"
+      require line (!retired.contains (node, p.id)) s!"retired scheduler payload {p.id}"
+      seen := seen.insert p.id
+    retired := retired.insert (node, selected)
 
 namespace DrrLog
 
@@ -538,10 +542,7 @@ def checkRows (rows : List Row) : Except String Unit := do
               s!"DRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
         continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
   continuity [] rows
-  let mut retired := ∅
-  for row in rows do
-    checkCandidates row.srcLine row.nodeId row.eligiblePackets retired
-    retired := retired.insert (row.nodeId, row.selectedPayload)
+  checkCandidates rows fun r => (r.srcLine, r.nodeId, r.eligiblePackets, r.selectedPayload)
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
@@ -640,10 +641,7 @@ def checkRows (rows : List Row) : Except String Unit := do
               s!"WRR state discontinuity for queue (node_id={row.nodeId}, queue_id={row.queueId})"
         continuity (row :: previous.filter (fun prior => !sameQueue prior row)) rest
   continuity [] rows
-  let mut retired := ∅
-  for row in rows do
-    checkCandidates row.srcLine row.nodeId row.eligiblePackets retired
-    retired := retired.insert (row.nodeId, row.selectedPayload)
+  checkCandidates rows fun r => (r.srcLine, r.nodeId, r.eligiblePackets, r.selectedPayload)
   for row in rows do checkRow row
 
 def parseCsv (content : String) : Except String (List Row) :=
