@@ -320,10 +320,10 @@ pub(super) fn placement(config: &str, hardware: &[Hardware]) -> Result<Option<Pl
         nodes.push(point);
     }
     if located > 0 && located != nodes.len() {
-        eprintln!(
+        super::diagnostic(format_args!(
             "days-viz: coordinates supplied for {located}/{} hardware entries, omitting positions",
             nodes.len()
-        );
+        ));
         system = 0;
         for node in &mut nodes {
             *node = PlacementNode {

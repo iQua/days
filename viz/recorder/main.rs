@@ -17,8 +17,6 @@ use clap::{Parser, ValueEnum};
 use viz::wire::{Body, Decoder};
 use viz::{Backend, Source};
 
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Engine {
     Scalar,
@@ -109,8 +107,14 @@ enum Command {
 }
 
 fn main() -> std::process::ExitCode {
+    // Keep stderr nonblocking even after a failed live command restores fd 1.
+    // A producer and its diagnostics may share a single open pipe or socket.
+    #[cfg(unix)]
+    let stderr = io::stderr();
+    #[cfg(unix)]
+    let _stderr_flags = pipe::Nonblocking::new(&stderr).ok();
     if let Err(e) = run(Command::parse()) {
-        eprintln!("days-viz: {e}");
+        viz::diagnostic(format_args!("days-viz: {e}"));
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
@@ -129,6 +133,10 @@ fn run(cmd: Command) -> Result<()> {
             let backend = backend.unwrap_or(Engine::Cpu);
             let source = options.source(backend)?;
             let run_id = rand::random();
+            #[cfg(unix)]
+            let output = io::stdout();
+            #[cfg(unix)]
+            let _stdout_flags = pipe::Nonblocking::new(&output)?;
             let Some(out) = out else {
                 #[cfg(unix)]
                 let mut stdout = pipe::Stdout::new()?;
@@ -164,11 +172,12 @@ fn run(cmd: Command) -> Result<()> {
             } else {
                 "scalar"
             };
-            println!(
+            writeln!(
+                io::stdout(),
                 "record=days_viz run_id={run_id} endpoint={backend:?} windows={windows} bytes={} out={}",
                 bytes.len(),
                 out.display()
-            );
+            )?;
         }
         Command::Serve {
             file,
@@ -195,11 +204,11 @@ fn run(cmd: Command) -> Result<()> {
                 Some(replay(&bytes, pace)?)
             };
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-            eprintln!("Serving ws://{}", listener.local_addr()?);
+            viz::diagnostic(format_args!("Serving ws://{}", listener.local_addr()?));
             for client in listener.incoming() {
                 let result = (|| -> Result<()> {
                     let mut socket = client?;
-                    let timeout = Some(IO_TIMEOUT);
+                    let timeout = Some(viz::LIVE_TIMEOUT);
                     socket.set_read_timeout(timeout)?;
                     socket.set_write_timeout(timeout)?;
                     socket.set_nodelay(true)?;
@@ -207,19 +216,24 @@ fn run(cmd: Command) -> Result<()> {
                     if let Some(frames) = &frames {
                         send(&mut socket, frames)?;
                     } else {
-                        options.source(Engine::Cpu)?.stream(
+                        let mut output = socket.try_clone()?;
+                        if let Err(error) = options.source(Engine::Cpu)?.stream(
                             &file,
                             options.exclusive_horizon_ns,
                             options.focus_flow,
                             rand::random(),
-                            |frame| websocket::binary(&mut socket, frame),
-                        )?;
+                            move |frame| websocket::binary(&mut output, frame),
+                        ) {
+                            // A timed-out writer must never finish the attempt later.
+                            let _ = socket.shutdown(std::net::Shutdown::Both);
+                            return Err(error.into());
+                        }
                     }
                     websocket::close(&mut socket)?;
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    eprintln!("connection closed: {e}");
+                    viz::diagnostic(format_args!("connection closed: {e}"));
                 }
             }
         }

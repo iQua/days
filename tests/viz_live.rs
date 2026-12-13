@@ -147,7 +147,10 @@ mod pipe {
     use super::*;
     use rustix::fs::{OFlags, fcntl_getfl};
     use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     use std::process::{Child, Stdio};
+    use std::time::Duration;
 
     // 421 rounds fit in the observer ring and exceed the OS pipe capacity.
     const ARGS: &[&str] = &[
@@ -168,6 +171,87 @@ mod pipe {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap()
+    }
+
+    fn rail() -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_days-viz"));
+        cmd.args([
+            "record",
+            "--live",
+            "viz/recorder/rail.toml",
+            "--workers",
+            "16",
+            "--tap-pages",
+            "16",
+            "--tap-headroom-bytes",
+            "16777216",
+        ])
+        .env("DAYS_VIZ_TIMING", "1")
+        .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[test]
+    fn unread_socket_stdout_exits_before_first_read() {
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        let child = rail()
+            .stdout(OwnedFd::from(writer.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        let result = bounded_exit(child, 9);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{message}");
+        assert!(message.contains("stage=cpu_return"), "{message}");
+        assert!(!fcntl_getfl(&writer).unwrap().contains(OFlags::NONBLOCK));
+        drop(writer);
+        let mut prefix = Vec::new();
+        reader.read_to_end(&mut prefix).unwrap();
+        assert!(prefix.starts_with(b"DVIZ"));
+    }
+
+    #[test]
+    fn unread_merged_stderr_exits_before_first_read_without_text() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let child = rail()
+            .env_remove("DAYS_VIZ_TIMING")
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        let result = bounded_exit(child, 9);
+        assert_eq!(result.status.code(), Some(1));
+        let mut prefix = Vec::new();
+        reader.read_to_end(&mut prefix).unwrap();
+        assert!(prefix.starts_with(b"DVIZ"));
+        assert!(!prefix.windows(9).any(|w| w == b"days-viz:"));
+    }
+
+    #[test]
+    fn slow_reader_cannot_renew_the_post_cpu_deadline() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let child = rail().stdout(writer).spawn().unwrap();
+        // Make enough space for another write every half second, far too
+        // little to drain the recording. Stop as soon as the recorder exits.
+        let (stop, done) = std::sync::mpsc::channel::<()>();
+        let drain = std::thread::spawn(move || {
+            let mut reads = 0;
+            let mut buf = [0; 8192];
+            while done.recv_timeout(Duration::from_millis(500))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                if reader.read(&mut buf).unwrap() == 0 {
+                    break;
+                }
+                reads += 1;
+            }
+            reads
+        });
+        let result = bounded_exit(child, 9);
+        drop(stop);
+        assert!(drain.join().unwrap() >= 2);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{message}");
+        assert!(message.contains("stage=cpu_return"), "{message}");
     }
 
     #[test]

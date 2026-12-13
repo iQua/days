@@ -20,8 +20,22 @@ impl Source {
         cut: Option<u64>,
         focus: Option<u64>,
         run_id: u64,
-        emit: impl FnMut(&[u8]) -> io::Result<()> + Send,
+        mut emit: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
     ) -> Result<(), String> {
+        self.stream_into(path, cut, focus, run_id, (), move |_, frame| emit(frame))
+    }
+
+    // A scoped thread would join unconditionally on scope exit. Give the
+    // writer ownership of its destination so a stalled sink can be abandoned.
+    pub(super) fn stream_into<T: Send + 'static>(
+        &self,
+        path: &Path,
+        cut: Option<u64>,
+        focus: Option<u64>,
+        run_id: u64,
+        mut sink: T,
+        mut write: impl FnMut(&mut T, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> Result<T, String> {
         let Self::Live {
             workers,
             pages,
@@ -45,35 +59,52 @@ impl Source {
         let (tap, rx) = VizObserver::channel(groups, pages);
         let mut tap = tap.with_host_headroom(tap_headroom_bytes);
         let timing = std::env::var_os("DAYS_VIZ_TIMING").is_some();
-        std::thread::scope(|scope| {
-            let writer = match std::thread::Builder::new()
-                .spawn_scoped(scope, move || drain(rx, dict, run_id, timing, emit))
-            {
-                Ok(writer) => writer,
-                Err(e) => {
-                    drop(tap);
-                    viz::run_cpu(&image, cut, config, None).map_err(|err| err.to_string())?;
-                    return Err(format!("cannot start live writer: {e}"));
-                }
-            };
-            if timing {
-                mark("cpu_start", Instant::now());
+        let writer = match std::thread::Builder::new().spawn(move || {
+            drain(rx, dict, run_id, timing, |frame| write(&mut sink, frame))?;
+            Ok::<_, WriteError>(sink)
+        }) {
+            Ok(writer) => writer,
+            Err(e) => {
+                drop(tap);
+                viz::run_cpu(&image, cut, config, None).map_err(|err| err.to_string())?;
+                return Err(format!("cannot start live writer: {e}"));
             }
-            let result = viz::run_cpu(&image, cut, config, Some(&mut tap));
-            if timing {
-                mark("cpu_return", Instant::now());
-            }
-            if let Ok(cpu) = &result {
-                tap.confirm(&cpu.result);
-            }
-            drop(tap);
-            let output = writer.join();
-            result.map_err(|e| e.to_string())?;
-            output
-                .map_err(|_| "live writer panicked")?
-                .map_err(|e| e.to_string())
-        })
+        };
+        if timing {
+            mark("cpu_start", Instant::now());
+        }
+        let result = viz::run_cpu(&image, cut, config, Some(&mut tap));
+        let returned = Instant::now();
+        if timing {
+            mark("cpu_return", returned);
+        }
+        if let Ok(cpu) = &result {
+            tap.confirm(&cpu.result);
+        }
+        drop(tap);
+        let output = join_writer(writer, returned + super::LIVE_TIMEOUT);
+        result.map_err(|e| e.to_string())?;
+        output
     }
+}
+
+// One overall wait, even if a transport makes occasional progress or
+// ignores nonblocking mode. On timeout dropping JoinHandle does not join.
+fn join_writer<T>(
+    writer: std::thread::JoinHandle<Result<T, WriteError>>,
+    deadline: Instant,
+) -> Result<T, String> {
+    while !writer.is_finished() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("live writer timed out, incomplete stream".into());
+        }
+        std::thread::sleep(left.min(Duration::from_millis(1)));
+    }
+    writer
+        .join()
+        .map_err(|_| "live writer panicked")?
+        .map_err(|e| e.to_string())
 }
 
 const REFUSED: &str = "CPU tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes";
@@ -104,7 +135,9 @@ fn mark(stage: &str, instant: Instant) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let ns = now.saturating_sub(instant.elapsed()).as_nanos();
-    eprintln!("record=days_viz_timing stage={stage} unix_ns={ns}");
+    super::diagnostic(format_args!(
+        "record=days_viz_timing stage={stage} unix_ns={ns}"
+    ));
 }
 
 const BATCH_TARGET: usize = 64 << 10;
@@ -343,6 +376,20 @@ mod tests {
     use days_executor::{CpuFaultInjection, CpuFaultKind};
 
     #[test]
+    fn expired_deadline_never_joins_a_blocked_output() {
+        // Model a destination that ignores nonblocking mode. Only this test
+        // can release the writer, and it does so after the deadline returns.
+        let (release, stalled) = std::sync::mpsc::sync_channel(0);
+        let writer = std::thread::spawn(move || {
+            stalled.recv_timeout(Duration::from_secs(2)).unwrap();
+            Ok(())
+        });
+        let error = join_writer(writer, Instant::now()).unwrap_err();
+        assert!(error.contains("incomplete"));
+        release.send(()).unwrap();
+    }
+
+    #[test]
     fn disconnect_ends_only_the_output() {
         let path = Path::new("viz/recorder/pulse.toml");
         let live = Source::Live {
@@ -352,8 +399,9 @@ mod tests {
         };
         let mut frames = 0;
         let error = live
-            .stream(path, Some(2500), None, 7, |_| {
+            .stream(path, Some(2500), None, 7, move |_| {
                 frames += 1;
+                assert!(frames <= 2, "writer continued after disconnect");
                 if frames == 2 {
                     return Err(io::Error::new(io::ErrorKind::BrokenPipe, "reader left"));
                 }
@@ -361,7 +409,6 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error, "reader left");
-        assert_eq!(frames, 2);
         assert_eq!(
             live.record(path, Some(2500), None, 2).unwrap(),
             include_bytes!("../../viz/golden/pulse.bin")

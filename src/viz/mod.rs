@@ -1,3 +1,5 @@
+pub(crate) const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 mod dictionary;
 mod live;
 pub mod wire;
@@ -17,6 +19,35 @@ use days_executor::{
     CpuConfig, CpuRoundRecords, ScalarRoundRun, SimulationImage, run_cpu, run_scalar_rounds,
 };
 use wire::{Body, Encoder, End, Header, Record, Round, Sample};
+
+// Never append a diagnostic to binary stdout or wait for a stalled reader.
+// The CLI keeps stderr nonblocking throughout the command, including errors.
+pub(crate) fn diagnostic(message: fmt::Arguments<'_>) {
+    let mut stderr = std::io::stderr();
+    #[cfg(unix)]
+    {
+        use rustix::event::{PollFd, PollFlags, poll};
+        use rustix::fs::{OFlags, fcntl_getfl, fstat};
+        if !fcntl_getfl(&stderr).is_ok_and(|f| f.contains(OFlags::NONBLOCK)) {
+            return;
+        }
+        let mut fds = [PollFd::new(&stderr, PollFlags::OUT)];
+        if !matches!(poll(&mut fds, Some(&Default::default())), Ok(1))
+            || !fds[0].revents().contains(PollFlags::OUT)
+        {
+            return;
+        }
+        if let (Ok(out), Ok(err)) = (fstat(std::io::stdout()), fstat(&stderr)) {
+            if out.st_dev == err.st_dev
+                && out.st_ino == err.st_ino
+                && !std::io::IsTerminal::is_terminal(&stderr)
+            {
+                return;
+            }
+        }
+    }
+    let _ = writeln!(stderr, "{message}");
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {
@@ -183,31 +214,21 @@ impl Source {
     ) -> Result<Vec<u8>, String> {
         let Self::Offline(backend) = self else {
             // A CPU run has one attempt. Keep it private until the validated END.
-            let mut saved = Vec::new();
-            self.stream(path, cut, focus, run_id, |frame| {
-                if frame[6] == 6 {
-                    // Terminal INVALIDATE discards all private staging.
-                    saved = Vec::new();
-                    return Ok(());
-                }
-                if frame.len() > RECORDING_LIMIT - saved.len() {
-                    saved = Vec::new();
-                    return Err(std::io::ErrorKind::FileTooLarge.into());
-                }
-                let required = saved.len() + frame.len();
-                if required > saved.capacity() {
-                    // The limit is a power of two. Cap growth as well as length.
-                    if saved
-                        .try_reserve_exact(required.next_power_of_two() - saved.len())
-                        .is_err()
-                    {
-                        saved = Vec::new();
-                        return Err(std::io::ErrorKind::OutOfMemory.into());
+            let mut saved =
+                self.stream_into(path, cut, focus, run_id, Vec::new(), |saved, frame| {
+                    if frame.len() > RECORDING_LIMIT - saved.len() {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
                     }
-                }
-                saved.extend_from_slice(frame);
-                Ok(())
-            })?;
+                    let required = saved.len() + frame.len();
+                    if required > saved.capacity() {
+                        // The limit is a power of two. Cap growth as well as length.
+                        saved
+                            .try_reserve_exact(required.next_power_of_two() - saved.len())
+                            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+                    }
+                    saved.extend_from_slice(frame);
+                    Ok(())
+                })?;
             // Only the validated winner reaches this point. DVIZ flags
             // are per record, even when the writer combined several.
             let mut rest = saved.as_mut_slice();
