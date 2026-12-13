@@ -1,3 +1,8 @@
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[allow(dead_code)]
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -488,7 +493,7 @@ fn host_resident_waiter_image(
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
-fn idle_host_resident_waiter_image(
+fn resumed_host_resident_waiter_image(
     scheduler: SchedulerKind,
     drop_mark: DropMarkPolicy,
 ) -> SimulationImage {
@@ -513,9 +518,10 @@ fn idle_host_resident_waiter_image(
         kind: EventKind::TxReady,
         payload: in_service,
     }];
-    validate(&checkpoint, Backend::Scalar)
-        .expect("idle divergent host waiter checkpoint must validate");
-    checkpoint
+    let saved = admission::after_ready(checkpoint, 9);
+    assert_eq!(saved.host_states[0].in_service, Some(in_service));
+    assert_eq!(saved.host_states[0].queue, VecDeque::from([PayloadId(5)]));
+    saved
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -729,8 +735,8 @@ fn resident_waiter_cases() -> Vec<(SimulationImage, u64, NodeId, PayloadId, bool
             aqm,
         ));
         cases.push((
-            idle_host_resident_waiter_image(scheduler.clone(), drop_mark),
-            8,
+            resumed_host_resident_waiter_image(scheduler.clone(), drop_mark),
+            16,
             NodeId(4),
             PayloadId(5),
             aqm,

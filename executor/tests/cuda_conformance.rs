@@ -1,5 +1,8 @@
 #![cfg(feature = "cuda")]
 
+#[allow(dead_code)]
+#[path = "support/l7_admission.rs"]
+mod admission;
 #[path = "support/continuation.rs"]
 mod continuation;
 
@@ -331,6 +334,7 @@ fn rich_mid_state_image() -> SimulationImage {
     });
     image.initial_events.sort_unstable_by_key(|event| event.key);
 
+    admission::reject_ready(&image);
     let partial = run_scalar_with_observations(&image, Some(5), ObservationMode::Full)
         .expect("partial scalar checkpoint construction must run");
     image.host_states = partial.host_states;
@@ -820,6 +824,8 @@ fn cuda_fallback_heap_fan_in_tie_order_decides_tail_drop_winner() {
 #[test]
 fn cuda_full_path_matches_scalar_from_rich_mid_states() {
     let image = rich_mid_state_image();
+    assert!(image.host_states.iter().any(|state| state.tx_ready_pending));
+    let image = admission::after_ready(image, 6);
     assert!(
         image
             .host_states
@@ -832,7 +838,12 @@ fn cuda_full_path_matches_scalar_from_rich_mid_states() {
             .iter()
             .any(|state| state.in_service.is_some())
     );
-    assert!(image.host_states.iter().any(|state| state.tx_ready_pending));
+    assert!(
+        image
+            .host_states
+            .iter()
+            .all(|state| !state.tx_ready_pending)
+    );
     assert!(
         image
             .initial_events
@@ -851,7 +862,7 @@ fn cuda_full_path_matches_scalar_from_rich_mid_states() {
                 && generator.next_emission.status == GeneratorStatus::Scheduled
         })
     }));
-    let checkpoint = run_cuda(&image, Some(6), CudaConfig::default())
+    let checkpoint = run_cuda(&image, Some(7), CudaConfig::default())
         .expect("streams-enabled checkpoint classification must run");
     assert_eq!(
         checkpoint.memory_layout.checkpoint_fallback_events,
@@ -875,7 +886,7 @@ fn cuda_full_path_matches_scalar_from_rich_mid_states() {
     }
     assert_full_parity(&image, None);
 
-    let blocked = blocked_reverse_route_image();
+    let blocked = admission::after_ready(blocked_reverse_route_image(), 6);
     assert_eq!(
         blocked.host_states[0].generators[0].next_emission.status,
         GeneratorStatus::Blocked
@@ -1268,7 +1279,7 @@ fn cuda_feedback_arrival_matches_full_scalar_result() {
 
 #[test]
 fn cuda_reverse_route_execution_matches_full_scalar_result() {
-    let image = blocked_reverse_route_image();
+    let image = admission::after_ready(blocked_reverse_route_image(), 6);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("reverse-route scalar oracle must run");
     assert_eq!(scalar.summary.feedback_packets, 1);
