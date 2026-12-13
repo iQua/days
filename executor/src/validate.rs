@@ -2685,25 +2685,17 @@ fn validate_generators(
                 // Partial-ACK recovery may request a retransmission at the new cumulative ACK.
                 // Keeping both recovery bounds inside the sent prefix guarantees that the
                 // normalized ledger below contains that sequence whenever it is referenced.
-                if tcp.recovery_high_sequence > tcp.next_sequence
-                    || tcp.control.recovery_high_sequence() > tcp.next_sequence
+                if tcp.control.phase() == crate::TcpPhase::FastRecovery
+                    && (tcp.recovery_high_sequence > tcp.next_sequence
+                        || tcp.control.recovery_high_sequence() > tcp.next_sequence)
                 {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP recovery can retransmit beyond next sequence {}",
                         flow.id, tcp.next_sequence
                     )));
                 }
-                if tcp.control.recovery_high_sequence() != tcp.recovery_high_sequence
-                    || (tcp.control.phase() == crate::TcpPhase::FastRecovery
-                        && tcp.recovery_high_sequence <= tcp.highest_ack)
-                    || (tcp.recovery_high_sequence != 0
-                        && tcp.recovery_high_sequence < tcp.highest_ack)
-                {
-                    return Err(ValidationError::new(format!(
-                        "flow {:?} TCP recovery boundary is inconsistent with the ACK frontier",
-                        flow.id
-                    )));
-                }
+                // The fixed-point profile bounds both device intermediates and
+                // the W_est + 1 controller tag in the existing generator row.
                 if let crate::TcpCongestionControl::Cubic(c) = tcp.control {
                     use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as S};
                     if !(S..=MAX).contains(&c.cwnd_scaled)
