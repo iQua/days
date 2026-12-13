@@ -182,7 +182,9 @@ sinks = [1, 2, 3, 0]
 
 ### Endpoints
 
-For a ring algorithm with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct. If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts.
+For a ring algorithm with explicit endpoints, the ring must be in ring-next order: `sinks[i] == sources[(i + 1) % n]`. Every participant must be a configured host, and the sources must be distinct ("collective ring participants must be unique"). If `sources` and `sinks` are omitted, the ring uses every configured host in ascending host-ID order, and each host sends to the next one, wrapping around at the end. `flow_count` must then equal the number of configured hosts. An omitted ring and the same ring written out lower to the same image, on the rail fabric too. Lists written explicitly must not be empty ("collective endpoint lists must be nonempty"); omit them to select every host.
+
+P21 change: earlier releases treated an explicit empty `sources` or `sinks` list as omitted. Omit the key instead.
 
 With `channels`, the collective runs several rings over the same ranks at once, as SimAI's NCCL ring channels do. Each channel is a ring order of all the `sources`, and `sinks` is omitted:
 
