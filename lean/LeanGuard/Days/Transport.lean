@@ -107,7 +107,8 @@ private def readSources (flows links sources : String) : Except String (Std.Hash
       if ["tcp", "dcqcn", "roce"].contains kind then
         require line (!path.isEmpty && !back.isEmpty && size > 0 && total > 0 && (← get "termination") == "bytes") "invalid transfer"
       let opt := fun name => do return (← parseOpt u64 (← get name)).getD 0
-      return (flow, Source.mk node target flow kind (← opt "first_ns") (← opt "interval_ns")
+      let first ← if kind == "tcp" then u64 (← get "first_ns") else opt "first_ns"
+      return (flow, Source.mk node target flow kind first (← opt "interval_ns")
         size total (← opt "rate_numerator_bps") (← opt "rate_denominator")
         (← opt "feedback_size_bytes") (← get "algorithm") pri fb path back)
   let result := Std.HashMap.ofList entries
