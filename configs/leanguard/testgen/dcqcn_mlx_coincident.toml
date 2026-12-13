@@ -1,0 +1,67 @@
+# Days testgen seed (DCQCN, 2-flow Mellanox controller with coincident timer grids).
+# Provenance: derived from configs/p16/dcqcn_mlx_coincident.toml (originally derived from
+# configs/p14/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
+# log_path, and scaled capacity (512 -> 100), ecn_capacity_bytes (512000 -> 100000),
+# kmin/kmax (103000 -> 20000), flow size (2000000 -> 400000), and duration (0.2 -> 0.004)
+# proportionally for fast Scalar execution.
+
+seed = 42
+edges = [[0, 1], [1, 2], [2, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.004
+
+[switch]
+port_rate = 1000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 100_000
+ecn = { kmin_bytes = 20_000, kmax_bytes = 20_000, pmax = 1 }
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 400000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 999
+rp_timer_ns = 1998
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 400000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 10.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+alpha_resume_interval_ns = 1000
+rate_decrease_interval_ns = 999
+rp_timer_ns = 1998
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0
