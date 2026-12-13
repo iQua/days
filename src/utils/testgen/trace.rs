@@ -82,8 +82,8 @@ fn parse_bool(value: Option<&str>) -> Option<bool> {
         return None;
     }
     match value.to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
         _ => None,
     }
 }

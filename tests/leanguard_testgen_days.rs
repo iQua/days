@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use assert_cmd::cargo::cargo_bin_cmd;
 use days::scenario::compile_config;
 use days::utils::testgen::{
-    CampaignArgs, DAYS_PROTOCOL_REGISTRY, TargetProtocol, TestGenEngine, TestGenOptions, campaign,
-    days_checker_supports_coverage, days_protocol_spec, fuzz, replay, seed_index,
+    CampaignArgs, DAYS_PROTOCOL_REGISTRY, TargetProtocol, TestGenEngine, TestGenOptions,
+    analyze_aqm_trace, analyze_dcqcn_trace, campaign, days_checker_supports_coverage,
+    days_protocol_spec, fuzz, replay, seed_index,
 };
 use serde_json::Value;
 
@@ -378,4 +379,326 @@ fn days_campaigns_all_protocols_accept_and_report_coverpoints() {
             .unwrap_or_else(|e| panic!("replay failed for {}: {e}", protocol.as_str()));
         assert!(replayed.accept);
     }
+}
+
+#[test]
+fn days_trace_analyzers_extract_dcqcn_and_aqm_features_from_fresh_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    // 1. Fresh unreliable DCQCN trace (`tick` + `feedback` rows, 45 columns).
+    let dcqcn_log = tmp.path().join("dcqcn_logs");
+    let dcqcn_cfg = repo_root().join("configs/leanguard/testgen/dcqcn_t26.toml");
+    cargo_bin_cmd!("leanguard-run")
+        .args([
+            "--engine",
+            "days",
+            "--mode",
+            "simulate-and-check",
+            "--coverage",
+        ])
+        .arg("--config")
+        .arg(&dcqcn_cfg)
+        .arg("--log-path")
+        .arg(&dcqcn_log)
+        .arg("--checker-dir")
+        .arg(checker_dir())
+        .assert()
+        .success();
+
+    let dcqcn_summary =
+        analyze_dcqcn_trace(&dcqcn_log.join("dcqcn_events.csv")).expect("analyze dcqcn_events.csv");
+    assert!(dcqcn_summary.total_rows > 0);
+    assert!(dcqcn_summary.feedback_rows > 0);
+    assert!(dcqcn_summary.tick_rows > 0);
+    assert_eq!(dcqcn_summary.advance_rows, 0);
+    assert!(dcqcn_summary.min_after_alpha_q63.is_some());
+    assert!(dcqcn_summary.min_after_rate_bps.is_some());
+    assert!(dcqcn_summary.stages_short_of_hyper >= 2);
+    assert!(
+        dcqcn_summary
+            .min_target_to_max_gap_bps
+            .is_some_and(|g| g > 0)
+    );
+    assert!(dcqcn_summary.min_inc_dec_gap_ns.is_some_and(|g| g > 0));
+
+    // 2. Fresh RoCE + AQM step trace (`advance` + `feedback` DCQCN rows, 19-column AQM rows).
+    let aqm_log = tmp.path().join("aqm_logs");
+    let aqm_cfg = repo_root().join("configs/leanguard/testgen/aqm_ecn_step.toml");
+    cargo_bin_cmd!("leanguard-run")
+        .args([
+            "--engine",
+            "days",
+            "--mode",
+            "simulate-and-check",
+            "--coverage",
+        ])
+        .arg("--config")
+        .arg(&aqm_cfg)
+        .arg("--log-path")
+        .arg(&aqm_log)
+        .arg("--checker-dir")
+        .arg(checker_dir())
+        .assert()
+        .success();
+
+    let roce_dcqcn = analyze_dcqcn_trace(&aqm_log.join("dcqcn_events.csv"))
+        .expect("analyze RoCE dcqcn_events.csv");
+    assert!(roce_dcqcn.feedback_rows > 0);
+    assert!(roce_dcqcn.advance_rows > 0);
+
+    let aqm_summary =
+        analyze_aqm_trace(&aqm_log.join("aqm_events.csv")).expect("analyze aqm_events.csv");
+    assert!(aqm_summary.total_rows > 0);
+    assert!(aqm_summary.data_rows > 0);
+    assert!(aqm_summary.non_data_rows > 0);
+    assert!(aqm_summary.is_step_mode);
+    assert!(aqm_summary.max_admitted_depth_bytes.is_some());
+    assert!(!aqm_summary.observed_depths.is_empty());
+    assert!(
+        aqm_summary
+            .min_distance_to_capacity_bytes
+            .is_some_and(|d| d > 0)
+    );
+    assert!(aqm_summary.bytes_short_of_cap_drop.is_some_and(|d| d > 0));
+    assert_eq!(aqm_summary.inside_ramp_mark_rows, 0);
+}
+
+fn count_goal_hits(
+    corpus_root: &Path,
+    protocol: TargetProtocol,
+    goal: &str,
+) -> (usize, Option<usize>, usize) {
+    let checker_ids = protocol.days_spec().checker_ids;
+    let mut accepted_cases: Vec<PathBuf> = fs::read_dir(corpus_root.join("accepted"))
+        .expect("read accepted dir")
+        .map(|e| e.expect("entry").path())
+        .collect();
+    accepted_cases.sort();
+
+    let mut hits = 0;
+    let mut first_hit = None;
+    let mut calibration_steps = 0;
+
+    for (idx, case_dir) in accepted_cases.iter().enumerate() {
+        let summary: Value =
+            serde_json::from_slice(&fs::read(case_dir.join("run_summary.json")).unwrap()).unwrap();
+        let hit = summary["checker_results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["checker"]
+                    .as_str()
+                    .is_some_and(|c| checker_ids.contains(&c))
+            })
+            .flat_map(|r| r["coverage"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .any(|cp| cp.eq_ignore_ascii_case(goal));
+        if hit {
+            hits += 1;
+            first_hit.get_or_insert(idx + 1);
+        }
+        let mutations: Value =
+            serde_json::from_slice(&fs::read(case_dir.join("mutations.json")).unwrap()).unwrap();
+        calibration_steps += mutations
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["kind"] == "calibration_step")
+            .count();
+    }
+
+    (hits, first_hit, calibration_steps)
+}
+
+#[test]
+fn days_goal_directed_calibration_reaches_rare_targets_faster_than_random() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let budget = 8;
+    let max_cal_iters = 5;
+
+    // Five rare Days coverpoints justified by 100-case random campaigns from one basic seed:
+    // - DCQCN (`dcqcn_t26.toml`): `target_clamped_max` (0/100), `hyper_increase` (0/100),
+    //   `coincident_increase_decrease` (6/100 on seed 42, 2/100 on seed 100 with first hit at 63).
+    // - AQM (`aqm_ecn_step.toml`): `at_capacity_admit` (1/100), `inside_ramp_mark` (14/100).
+    let targets = [
+        (
+            TargetProtocol::Dcqcn,
+            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "target_clamped_max",
+            42_u64,
+        ),
+        (
+            TargetProtocol::Dcqcn,
+            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "hyper_increase",
+            42_u64,
+        ),
+        (
+            TargetProtocol::Dcqcn,
+            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "coincident_increase_decrease",
+            100_u64,
+        ),
+        (
+            TargetProtocol::Aqm,
+            "configs/leanguard/testgen/aqm_ecn_step.toml",
+            "at_capacity_admit",
+            42_u64,
+        ),
+        (
+            TargetProtocol::Aqm,
+            "configs/leanguard/testgen/aqm_ecn_step.toml",
+            "inside_ramp_mark",
+            42_u64,
+        ),
+    ];
+
+    for (protocol, seed_rel, goal, rng_seed) in targets {
+        let seed_dir = tmp.path().join(format!("seed_{goal}"));
+        fs::create_dir_all(&seed_dir).unwrap();
+        let seed_name = Path::new(seed_rel).file_name().unwrap();
+        fs::copy(repo_root().join(seed_rel), seed_dir.join(seed_name)).unwrap();
+
+        // Random baseline (`max_calibration_iters = 0`) with the same seed and budget.
+        let rand_corpus = tmp.path().join(format!("rand_{goal}"));
+        let rand_opts = days_opts(rand_corpus.clone());
+        seed_index(&rand_opts, &seed_dir).expect("seed-index random");
+        let rand_summary = campaign(
+            &rand_opts,
+            CampaignArgs {
+                protocol: protocol.as_str().to_string(),
+                budget,
+                rng_seed: Some(rng_seed),
+                goal: Some(goal.to_string()),
+                max_calibration_iters: Some(0),
+                seed_filter: None,
+                dry_run: false,
+                use_trace_signature: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("random campaign for {goal} failed: {e}"));
+        assert_eq!(rand_summary.lowering_failures, 0);
+        assert_eq!(rand_summary.accepted, budget);
+        let (rand_hits, rand_first, rand_steps) = count_goal_hits(&rand_corpus, protocol, goal);
+        assert_eq!(
+            rand_steps, 0,
+            "random run must apply zero calibration steps"
+        );
+
+        // Calibrated campaign (`max_calibration_iters = 5`) from the exact same seed.
+        let cal_corpus = tmp.path().join(format!("cal_{goal}"));
+        let cal_opts = days_opts(cal_corpus.clone());
+        seed_index(&cal_opts, &seed_dir).expect("seed-index calibrated");
+        let cal_summary = campaign(
+            &cal_opts,
+            CampaignArgs {
+                protocol: protocol.as_str().to_string(),
+                budget,
+                rng_seed: Some(rng_seed),
+                goal: Some(goal.to_string()),
+                max_calibration_iters: Some(max_cal_iters),
+                seed_filter: None,
+                dry_run: false,
+                use_trace_signature: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("calibrated campaign for {goal} failed: {e}"));
+        assert_eq!(cal_summary.engine, TestGenEngine::Days);
+        assert_eq!(
+            cal_summary.lowering_failures, 0,
+            "lowering failure on {goal}"
+        );
+        assert_eq!(cal_summary.accepted, budget, "unaccepted case on {goal}");
+        assert_eq!(cal_summary.rejected, 0);
+        assert_eq!(cal_summary.errors, 0);
+        assert!(
+            cal_summary
+                .protocol_coverpoints_hit
+                .iter()
+                .any(|cp| cp == goal),
+            "calibrated campaign missed {goal}: {:?}",
+            cal_summary.protocol_coverpoints_hit
+        );
+
+        let (cal_hits, cal_first, cal_steps) = count_goal_hits(&cal_corpus, protocol, goal);
+        eprintln!(
+            "CALIBRATION {:<5} {:<28} (seed={rng_seed}): random={rand_hits}/{budget} (1st={rand_first:?}) -> calibrated={cal_hits}/{budget} (1st={cal_first:?}, steps={cal_steps})",
+            protocol.as_str(),
+            goal,
+        );
+        assert_eq!(
+            rand_hits, 0,
+            "expected random baseline to miss {goal} in {budget} cases (got {rand_hits})"
+        );
+        assert!(
+            cal_hits >= budget - 1,
+            "expected calibration to hit {goal} on almost every case (got {cal_hits}/{budget})"
+        );
+        assert_eq!(
+            cal_first,
+            Some(1),
+            "expected calibration to hit {goal} on the first case"
+        );
+        assert!(
+            cal_steps > 0,
+            "expected calibration to record CalibrationStep mutations for {goal}"
+        );
+    }
+
+    // Verify CLI invocation calibrates on default `--engine days` without `--engine legacy`.
+    let cli_seeds = tmp.path().join("cli_seeds");
+    fs::create_dir_all(&cli_seeds).unwrap();
+    fs::copy(
+        repo_root().join("configs/leanguard/testgen/aqm_ecn_step.toml"),
+        cli_seeds.join("aqm_ecn_step.toml"),
+    )
+    .unwrap();
+    let cli_corpus = tmp.path().join("cli_corpus");
+    cargo_bin_cmd!("leanguard-testgen")
+        .arg("--corpus-root")
+        .arg(&cli_corpus)
+        .arg("--checker-dir")
+        .arg(checker_dir())
+        .arg("--leanguard-run")
+        .arg(leanguard_run_bin())
+        .arg("seed-index")
+        .arg(&cli_seeds)
+        .assert()
+        .success();
+    let out = cargo_bin_cmd!("leanguard-testgen")
+        .arg("--corpus-root")
+        .arg(&cli_corpus)
+        .arg("--checker-dir")
+        .arg(checker_dir())
+        .arg("--leanguard-run")
+        .arg(leanguard_run_bin())
+        .args([
+            "campaign",
+            "--protocol",
+            "aqm",
+            "--budget",
+            "2",
+            "--rng-seed",
+            "42",
+            "--goal",
+            "at_capacity_admit",
+            "--max-calibration-iters",
+            "3",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let cli_json: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(cli_json["engine"], "days");
+    assert_eq!(cli_json["accepted"], 2);
+    assert_eq!(cli_json["lowering_failures"], 0);
+    assert!(
+        cli_json["protocol_coverpoints_hit"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v == "at_capacity_admit")),
+        "CLI Days calibration missed at_capacity_admit: {cli_json}"
+    );
 }

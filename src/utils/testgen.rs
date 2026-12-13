@@ -11,14 +11,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod aqm;
 mod days;
 mod dcqcn;
 mod trace;
 
+pub use self::aqm::{AqmTraceSummary, analyze_aqm_trace};
 use self::days::{
-    apply_days_random_mutations, apply_days_targeted_mutations, format_toml_document,
+    apply_days_random_mutations, apply_days_targeted_mutations, days_max_frame_bytes,
+    format_toml_document, read_days_ecn_ramp, scale_days_dcqcn_rate, scale_days_flow_sizes,
+    scale_days_switch_port_rate, set_days_dcqcn_ai_hai_to_cover_max,
+    set_days_dcqcn_clamp_target_rate, set_days_dcqcn_g, set_days_dcqcn_min_rate_ratio,
+    set_days_dcqcn_u64, set_days_ecn_ramp,
 };
-use self::dcqcn::{DcqcnTraceSummary, analyze_dcqcn_trace};
+pub use self::dcqcn::{DCQCN_ALPHA_ONE_Q63, DcqcnTraceSummary, analyze_dcqcn_trace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1090,7 +1096,6 @@ fn campaign_with_options(
         let mut accept;
         let mut run_summary;
         let mut parsed: Option<ParsedRunSummary>;
-        let mut dcqcn_summary: Option<DcqcnTraceSummary>;
 
         let campaign_metadata = CampaignMetadataV1 {
             engine: Some(opts.engine),
@@ -1115,41 +1120,60 @@ fn campaign_with_options(
                 run_leanguard(&leanguard_run, opts, &config_path, Some(&campaign_metadata)),
                 &mut errors,
             );
-            dcqcn_summary = None;
+            let mut dcqcn_summary: Option<DcqcnTraceSummary> = None;
+            let mut aqm_summary: Option<AqmTraceSummary> = None;
 
-            if accept
-                && opts.engine == TestGenEngine::Legacy
-                && campaign_opts.protocol == TargetProtocol::Dcqcn
-            {
-                let trace_path = log_dir.join("dcqcn_events.csv");
+            if accept && opts.engine == TestGenEngine::Days {
+                let trace_path = log_dir.join(campaign_opts.protocol.days_spec().trace_file);
                 if trace_path.exists() {
-                    if let Ok(summary) = analyze_dcqcn_trace(&trace_path) {
-                        dcqcn_summary = Some(summary);
+                    match campaign_opts.protocol {
+                        TargetProtocol::Dcqcn => {
+                            if let Ok(summary) = analyze_dcqcn_trace(&trace_path) {
+                                dcqcn_summary = Some(summary);
+                            }
+                        }
+                        TargetProtocol::Aqm => {
+                            if let Ok(summary) = analyze_aqm_trace(&trace_path) {
+                                aqm_summary = Some(summary);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
 
-            let goal_met = goals_satisfied(
-                &campaign_opts.goal_coverpoints,
+            let observed = observed_protocol_coverpoints(
+                opts.engine,
+                campaign_opts.protocol,
                 parsed.as_ref(),
                 dcqcn_summary.as_ref(),
+                aqm_summary.as_ref(),
             );
+            let goal_met = goals_satisfied(&campaign_opts.goal_coverpoints, &observed);
 
-            if !accept
-                || goal_met
-                || iter >= max_iters
-                || opts.engine != TestGenEngine::Legacy
-                || campaign_opts.protocol != TargetProtocol::Dcqcn
-            {
+            if !accept || goal_met || iter >= max_iters || opts.engine != TestGenEngine::Days {
                 break;
             }
 
-            if let Some(change) = calibrate_dcqcn(
-                &mut config,
-                dcqcn_summary.as_ref(),
-                &campaign_opts.goal_coverpoints,
-                &mut rng,
-            ) {
+            let change = match campaign_opts.protocol {
+                TargetProtocol::Dcqcn => calibrate_dcqcn(
+                    &mut config,
+                    dcqcn_summary.as_ref(),
+                    &observed,
+                    &campaign_opts.goal_coverpoints,
+                    iter,
+                ),
+                TargetProtocol::Aqm => calibrate_aqm(
+                    &mut config,
+                    aqm_summary.as_ref(),
+                    &observed,
+                    &campaign_opts.goal_coverpoints,
+                    iter,
+                ),
+                _ => None,
+            };
+
+            if let Some(change) = change {
                 let calibration_step = Mutation::CalibrationStep {
                     iter,
                     knob: change.reason.knob.to_string(),
@@ -1701,20 +1725,29 @@ fn build_coverage_info(
     }
 }
 
-fn goals_satisfied(
-    goal: &[String],
+fn observed_protocol_coverpoints(
+    engine: TestGenEngine,
+    protocol: TargetProtocol,
     parsed: Option<&ParsedRunSummary>,
     dcqcn_summary: Option<&DcqcnTraceSummary>,
-) -> bool {
-    if goal.is_empty() {
-        return true;
-    }
-
+    aqm_summary: Option<&AqmTraceSummary>,
+) -> HashSet<String> {
     let mut observed = HashSet::new();
     if let Some(parsed) = parsed {
-        if !parsed.coverage_union.is_empty() {
-            for item in &parsed.coverage_union {
-                observed.insert(item.to_ascii_lowercase());
+        match engine {
+            TestGenEngine::Days => {
+                for &checker_id in protocol.days_spec().checker_ids {
+                    if let Some(points) = parsed.per_checker_coverage.get(checker_id) {
+                        for item in points {
+                            observed.insert(item.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            TestGenEngine::Legacy => {
+                for item in &parsed.coverage_union {
+                    observed.insert(item.to_ascii_lowercase());
+                }
             }
         }
     }
@@ -1724,12 +1757,22 @@ fn goals_satisfied(
                 observed.insert(item.to_ascii_lowercase());
             }
         }
+        if let Some(summary) = aqm_summary {
+            for item in summary.coverpoints() {
+                observed.insert(item.to_ascii_lowercase());
+            }
+        }
     }
+    observed
+}
 
+fn goals_satisfied(goal: &[String], observed: &HashSet<String>) -> bool {
+    if goal.is_empty() {
+        return true;
+    }
     if observed.is_empty() {
         return false;
     }
-
     goal.iter()
         .all(|g| observed.contains(&g.to_ascii_lowercase()))
 }
@@ -2482,249 +2525,711 @@ fn mutate_switch_ecn_threshold(config: &mut toml::Value, rng: &mut StdRng) -> Op
     })
 }
 
+fn cal_step(
+    res: Option<(Vec<Mutation>, String, String)>,
+    knob: &'static str,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    let (mutations, from, to) = res?;
+    Some(CalibrationChange {
+        mutations,
+        reason: CalibrationReason {
+            knob,
+            from,
+            to,
+            reason: reason.into(),
+        },
+    })
+}
+
+fn cal_ecn(
+    config: &mut toml::Value,
+    cap: u64,
+    kmin: u64,
+    kmax: u64,
+    pmax: f64,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_ecn_ramp(config, cap, kmin, kmax, pmax),
+        "switch.ecn",
+        reason,
+    )
+}
+
+fn cal_dcqcn_fast_recovery(
+    config: &mut toml::Value,
+    steps: u32,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_dcqcn_u64(
+            config,
+            "fast_recovery_times",
+            1,
+            u64::from(steps),
+            false,
+            |f, t| Mutation::TweakDcqcnFastRecoveryTimes {
+                from: f as u32,
+                to: t as u32,
+            },
+        ),
+        "fast_recovery_times",
+        reason,
+    )
+}
+
+fn cal_dcqcn_rp_timer(
+    config: &mut toml::Value,
+    ns: u64,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_dcqcn_u64(config, "rp_timer_ns", 900_000, ns.max(1), false, |f, t| {
+            Mutation::TweakDcqcnRpTimerNs { from: f, to: t }
+        }),
+        "rp_timer_ns",
+        reason,
+    )
+}
+
+fn cal_dcqcn_decrease_interval(
+    config: &mut toml::Value,
+    ns: u64,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_dcqcn_u64(
+            config,
+            "rate_decrease_interval_ns",
+            4_000,
+            ns.max(1),
+            false,
+            |f, t| Mutation::TweakDcqcnDecreaseIntervalNs { from: f, to: t },
+        ),
+        "rate_decrease_interval_ns",
+        reason,
+    )
+}
+
+fn cal_dcqcn_cnp_interval(
+    config: &mut toml::Value,
+    ns: u64,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_dcqcn_u64(config, "cnp_interval_ns", 0, ns, true, |f, t| {
+            Mutation::TweakDcqcnCnpIntervalNs {
+                from: f as f64,
+                to: t as f64,
+            }
+        }),
+        "cnp_interval_ns",
+        reason,
+    )
+}
+
+fn cal_dcqcn_alpha_interval(
+    config: &mut toml::Value,
+    ns: u64,
+    reason: impl Into<String>,
+) -> Option<CalibrationChange> {
+    cal_step(
+        set_days_dcqcn_u64(
+            config,
+            "alpha_resume_interval_ns",
+            1_000,
+            ns.max(1),
+            false,
+            |f, t| Mutation::TweakDcqcnAlphaIntervalNs { from: f, to: t },
+        ),
+        "alpha_resume_interval_ns",
+        reason,
+    )
+}
+
+fn cal_extend_flow(
+    config: &mut toml::Value,
+    min_bytes: u64,
+    reason: &str,
+) -> Option<CalibrationChange> {
+    cal_step(
+        scale_days_flow_sizes(config, 2.0, min_bytes, 0.002),
+        "traffic.size",
+        reason,
+    )
+}
+
+fn calibrate_dcqcn_trigger_feedback(
+    config: &mut toml::Value,
+    reason: &str,
+) -> Option<CalibrationChange> {
+    let pkt = days_max_frame_bytes(config).max(64);
+    if let Some((cap, kmin, kmax, _)) = read_days_ecn_ramp(config) {
+        if cap < pkt || kmin > pkt || kmax > pkt {
+            if let Some(c) = cal_ecn(config, cap.max(pkt), pkt, pkt, 1.0, reason) {
+                return Some(c);
+            }
+        }
+    }
+    cal_step(scale_days_dcqcn_rate(config, 2.0), "rate_gbps", reason)
+        .or_else(|| {
+            cal_step(
+                scale_days_switch_port_rate(config, 0.5),
+                "switch.port_rate",
+                reason,
+            )
+        })
+        .or_else(|| cal_extend_flow(config, 40_000, reason))
+}
+
 fn calibrate_dcqcn(
     config: &mut toml::Value,
     summary: Option<&DcqcnTraceSummary>,
+    observed: &HashSet<String>,
     goal: &[String],
-    rng: &mut StdRng,
+    iter: usize,
 ) -> Option<CalibrationChange> {
     let summary = summary?;
-    let cover = summary.coverpoints();
-
     let missing = |name: &str| {
-        !goal.is_empty()
-            && goal.iter().any(|g| g.eq_ignore_ascii_case(name))
-            && !cover.iter().any(|c| c.eq_ignore_ascii_case(name))
+        goal.iter().any(|g| g.eq_ignore_ascii_case(name))
+            && !observed.contains(&name.to_ascii_lowercase())
     };
 
-    if summary.cnp_sent == 0 || summary.cnp_recv == 0 {
-        if let Some(change) = adjust_switch_ecn_threshold(config, 0.5) {
-            return Some(change);
+    if missing("freeze_unarmed") {
+        if let Some((cap, kmin, _, _)) = read_days_ecn_ramp(config) {
+            let hi = cap
+                .saturating_mul(2)
+                .max(kmin.saturating_mul(4))
+                .max(200_000);
+            if let Some(c) = cal_ecn(
+                config,
+                hi,
+                hi,
+                hi,
+                1.0,
+                "raise ECN threshold for unarmed freeze",
+            ) {
+                return Some(c);
+            }
         }
-        return adjust_dcqcn_rate(config, rng, 1.5, "increase CNP activity");
+        return cal_step(
+            scale_days_dcqcn_rate(config, 0.5),
+            "rate_gbps",
+            "reduce rate to freeze controller unarmed",
+        );
     }
 
-    if missing("cnp_ignored_due_to_interval") {
-        if let Some(change) = adjust_cnp_interval(config, rng, 2.0) {
-            return Some(change);
-        }
-        return adjust_dcqcn_rate(config, rng, 1.5, "encourage back-to-back CNPs");
+    if summary.feedback_rows == 0 {
+        return calibrate_dcqcn_trigger_feedback(
+            config,
+            "adjust ECN/load to trigger DCQCN feedback",
+        );
     }
 
-    if missing("alpha_above_0p1") {
-        if let Some(change) = set_dcqcn_g(config, rng, 0.5, "raise alpha with larger g") {
-            return Some(change);
+    let dec_ns = summary.decrease_interval_ns.unwrap_or(4_000);
+    let inc_ns = summary.increase_interval_ns.unwrap_or(900_000);
+    let fast_steps = summary.fast_recovery_steps.unwrap_or(1);
+
+    if missing("feedback_decrease_gated") {
+        if summary.feedback_rows < 2 {
+            return cal_dcqcn_cnp_interval(
+                config,
+                (dec_ns / 2).clamp(500, 2_000),
+                "shorten CNP interval to produce back-to-back feedbacks",
+            )
+            .or_else(|| {
+                calibrate_dcqcn_trigger_feedback(
+                    config,
+                    "increase feedback count for feedback_decrease_gated",
+                )
+            });
         }
-        return adjust_dcqcn_rate(config, rng, 1.5, "increase congestion for alpha");
+        let gap = summary.min_feedback_gap_ns.unwrap_or(dec_ns);
+        if dec_ns <= gap {
+            if let Some(c) = cal_dcqcn_decrease_interval(
+                config,
+                gap.saturating_add(2_000).clamp(4_000, 100_000),
+                format!("extend decrease interval past feedback gap ({gap} ns)"),
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_dcqcn_cnp_interval(
+            config,
+            (dec_ns / 4).max(500),
+            "deliver second feedback while decrease is pending",
+        )
+        .or_else(|| cal_extend_flow(config, 60_000, "extend flow for back-to-back feedbacks"));
     }
 
-    if missing("alpha_below_0p1") {
-        if let Some(change) = set_dcqcn_g(config, rng, 0.05, "lower alpha with smaller g") {
-            return Some(change);
+    if summary.total_decrease_cuts == 0 {
+        let remaining = summary
+            .max_time_ns
+            .saturating_sub(summary.first_feedback_ns.unwrap_or(0));
+        if remaining >= 2_000 {
+            if let Some(c) = cal_dcqcn_decrease_interval(
+                config,
+                (remaining / 3).clamp(500, 4_000),
+                format!("fit first decrease cut within {remaining} ns remaining horizon"),
+            ) {
+                return Some(c);
+            }
         }
-        return adjust_dcqcn_rate(config, rng, 0.5, "reduce congestion for alpha");
+        return cal_extend_flow(config, 40_000, "extend flow past first decrease instant");
+    }
+
+    if missing("hyper_increase") {
+        if fast_steps > 0 {
+            if let Some(c) = cal_dcqcn_fast_recovery(
+                config,
+                0,
+                format!(
+                    "set fast_recovery_times=0 ({} stages short of hyper_increase)",
+                    summary.stages_short_of_hyper
+                ),
+            ) {
+                return Some(c);
+            }
+        }
+        if dec_ns < 3_000 {
+            if let Some(c) = cal_dcqcn_decrease_interval(
+                config,
+                4_000,
+                "widen decrease interval for 2+ increase fires",
+            ) {
+                return Some(c);
+            }
+        }
+        let target_rp = (dec_ns / 4).clamp(500, 2_000);
+        if inc_ns > target_rp {
+            if let Some(c) = cal_dcqcn_rp_timer(
+                config,
+                target_rp,
+                format!(
+                    "fit 2+ increase fires inside {dec_ns} ns decrease interval ({} stages short)",
+                    summary.stages_short_of_hyper
+                ),
+            ) {
+                return Some(c);
+            }
+        }
+        if iter.is_multiple_of(2) {
+            if let Some(c) =
+                cal_extend_flow(config, 60_000, "extend flow lifetime for hyper_increase")
+            {
+                return Some(c);
+            }
+        }
+        return cal_dcqcn_decrease_interval(
+            config,
+            dec_ns.saturating_mul(2).min(50_000),
+            "widen quiet recovery window for hyper_increase",
+        );
+    }
+
+    if missing("target_clamped_max") {
+        let gap = summary.min_target_to_max_gap_bps.unwrap_or(u64::MAX);
+        let max_delta = summary
+            .additive_rate_bps
+            .unwrap_or(0)
+            .max(summary.hyper_rate_bps.unwrap_or(0));
+        if gap > max_delta || max_delta == 0 {
+            if let Some(c) = cal_step(
+                set_days_dcqcn_ai_hai_to_cover_max(config),
+                "ai_rate_gbps",
+                format!("raise AI/HAI increment above {gap} bps target-to-max gap"),
+            ) {
+                return Some(c);
+            }
+        }
+        if fast_steps > 0 {
+            if let Some(c) =
+                cal_dcqcn_fast_recovery(config, 0, "enter additive increase on first increase fire")
+            {
+                return Some(c);
+            }
+        }
+        if dec_ns < 2_000 {
+            if let Some(c) = cal_dcqcn_decrease_interval(
+                config,
+                4_000,
+                "widen decrease interval so additive increase fires",
+            ) {
+                return Some(c);
+            }
+        }
+        let target_rp = (dec_ns / 2).clamp(500, 4_000);
+        if inc_ns > target_rp {
+            if let Some(c) = cal_dcqcn_rp_timer(
+                config,
+                target_rp,
+                format!("shorten rp_timer_ns below {dec_ns} ns decrease interval"),
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_extend_flow(config, 60_000, "extend flow for target_clamped_max");
+    }
+
+    if missing("coincident_increase_decrease") {
+        let remaining = summary
+            .max_time_ns
+            .saturating_sub(summary.first_feedback_ns.unwrap_or(0));
+        if dec_ns.saturating_mul(2) >= remaining && remaining >= 4_000 {
+            if let Some(c) = cal_dcqcn_decrease_interval(
+                config,
+                (remaining / 4).clamp(1_000, 4_000),
+                format!("fit 2+ decrease grid steps inside {remaining} ns horizon"),
+            ) {
+                return Some(c);
+            }
+        }
+        if inc_ns != dec_ns {
+            let gap = summary
+                .min_inc_dec_gap_ns
+                .unwrap_or(inc_ns.abs_diff(dec_ns));
+            if let Some(c) = cal_dcqcn_rp_timer(
+                config,
+                dec_ns,
+                format!("align rp_timer_ns with decrease grid to close {gap} ns timer gap"),
+            ) {
+                return Some(c);
+            }
+        }
+        if summary.feedback_rows < 2 || iter.is_multiple_of(2) {
+            if let Some(c) = cal_dcqcn_cnp_interval(
+                config,
+                (dec_ns / 2).clamp(500, 2_000),
+                "reopen decreasePending on aligned grid via feedback after first cut",
+            )
+            .or_else(|| {
+                calibrate_dcqcn_trigger_feedback(
+                    config,
+                    "increase feedback frequency for coincident_increase_decrease",
+                )
+            }) {
+                return Some(c);
+            }
+        }
+        return cal_extend_flow(
+            config,
+            60_000,
+            "extend flow past aligned timer grid instant",
+        );
     }
 
     if missing("rate_clamped_min") {
-        return set_dcqcn_min_rate(config, rng, 0.8, "force min-rate clamp");
-    }
-
-    if missing("rate_clamped_max") {
-        return set_dcqcn_max_rate(config, rng, 1.05, "force max-rate clamp");
-    }
-
-    if missing("timer_with_cnp_seen") {
-        return adjust_dcqcn_rate(config, rng, 1.5, "increase CNP frequency");
-    }
-
-    if missing("timer_without_cnp_seen") {
-        if let Some(change) = adjust_switch_ecn_threshold(config, 1.5) {
-            return Some(change);
+        let init_bps = summary.initial_rate_bps.unwrap_or(10_000_000_000);
+        let min_obs = summary.min_after_rate_bps.unwrap_or(init_bps);
+        if min_obs < init_bps {
+            let mid_bps = min_obs.saturating_add(init_bps.saturating_sub(min_obs) / 2);
+            if let Some(c) = cal_step(
+                set_days_dcqcn_min_rate_ratio(config, Some((mid_bps as f64) / 1e9), 0.9),
+                "min_rate_gbps",
+                format!("raise min_rate_gbps above observed post-cut rate ({min_obs} bps)"),
+            ) {
+                return Some(c);
+            }
         }
-        return adjust_dcqcn_rate(config, rng, 0.5, "reduce CNP frequency");
+        if summary.g_q63.unwrap_or(0) < DCQCN_ALPHA_ONE_Q63 / 2 {
+            if let Some(c) = cal_step(
+                set_days_dcqcn_g(config, 0.5),
+                "g",
+                "raise EWMA gain g for deeper cuts toward min_rate_gbps",
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_step(
+            set_days_dcqcn_min_rate_ratio(config, None, 0.95),
+            "min_rate_gbps",
+            "tighten min_rate_gbps toward initial rate",
+        );
+    }
+
+    if missing("increase_odd_average_floor") {
+        if !summary.clamp_target_rate.unwrap_or(false) && !summary.ever_had_odd_target_rate {
+            if let Some(c) = cal_step(
+                set_days_dcqcn_clamp_target_rate(config, true),
+                "clamp_target_rate",
+                "enable clamp_target_rate so odd post-cut rate copies into target",
+            ) {
+                return Some(c);
+            }
+        }
+        let target_rp = (dec_ns / 2).clamp(500, 4_000);
+        if inc_ns > target_rp {
+            if let Some(c) = cal_dcqcn_rp_timer(
+                config,
+                target_rp,
+                "shorten rp_timer_ns to average odd rates",
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_dcqcn_cnp_interval(
+            config,
+            1_000,
+            "increase cuts to produce odd current/target pair",
+        )
+        .or_else(|| cal_extend_flow(config, 80_000, "extend flow for odd-rate increase average"));
+    }
+
+    if missing("additive_increase") {
+        if fast_steps > 0 {
+            if let Some(c) = cal_dcqcn_fast_recovery(
+                config,
+                0,
+                "set fast_recovery_times=0 for additive_increase",
+            ) {
+                return Some(c);
+            }
+        }
+        let target_rp = (dec_ns / 2).clamp(500, 4_000);
+        if inc_ns > target_rp {
+            if let Some(c) = cal_dcqcn_rp_timer(
+                config,
+                target_rp,
+                "shorten rp_timer_ns for additive_increase",
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_extend_flow(config, 60_000, "extend flow for additive_increase");
+    }
+
+    if missing("fast_recovery") {
+        if fast_steps == 0 {
+            if let Some(c) = cal_dcqcn_fast_recovery(config, 2, "enable fast_recovery_times >= 1") {
+                return Some(c);
+            }
+        }
+        let target_rp = (dec_ns / 2).clamp(500, 4_000);
+        if inc_ns > target_rp {
+            if let Some(c) =
+                cal_dcqcn_rp_timer(config, target_rp, "shorten rp_timer_ns for fast_recovery")
+            {
+                return Some(c);
+            }
+        }
+        return cal_extend_flow(config, 60_000, "extend flow for fast_recovery");
+    }
+
+    if missing("decrease_updates_target") {
+        return cal_step(
+            set_days_dcqcn_clamp_target_rate(config, true),
+            "clamp_target_rate",
+            "enable clamp_target_rate so decrease updates target",
+        );
+    }
+
+    if missing("decrease_keeps_target") {
+        return cal_step(
+            set_days_dcqcn_clamp_target_rate(config, false),
+            "clamp_target_rate",
+            "disable clamp_target_rate so consecutive decrease keeps target",
+        );
+    }
+
+    if missing("alpha_decay") || missing("alpha_increase") {
+        return cal_dcqcn_alpha_interval(
+            config,
+            (dec_ns / 4).clamp(500, 1_000),
+            "shorten alpha interval to exercise alpha updates",
+        );
     }
 
     None
 }
 
-fn adjust_cnp_interval(
+fn calibrate_aqm(
     config: &mut toml::Value,
-    rng: &mut StdRng,
-    factor: f64,
+    summary: Option<&AqmTraceSummary>,
+    observed: &HashSet<String>,
+    goal: &[String],
+    iter: usize,
 ) -> Option<CalibrationChange> {
-    let path = pick_dcqcn_path(config, rng)?;
-    let table = get_dcqcn_table_mut(config, &path)?;
-    let current = table.get("cnp_interval_ns").and_then(value_to_f64)?;
-    let mut new_value = (current * factor).max(0.0);
-    if (new_value - current).abs() < f64::EPSILON {
-        new_value = current + 1_000.0;
+    let summary = summary?;
+    let missing = |name: &str| {
+        goal.iter().any(|g| g.eq_ignore_ascii_case(name))
+            && !observed.contains(&name.to_ascii_lowercase())
+    };
+    let (cap, kmin, kmax, pmax) = read_days_ecn_ramp(config)?;
+    let pkt = summary
+        .max_packet_size_bytes
+        .max(days_max_frame_bytes(config))
+        .max(64);
+
+    if missing("at_capacity_admit") {
+        let candidates: Vec<u64> = summary.observed_depths.iter().copied().rev().collect();
+        if let Some(&target_cap) = candidates.get(iter).or_else(|| candidates.first()) {
+            let dist = summary
+                .min_distance_to_capacity_bytes
+                .unwrap_or(cap.abs_diff(target_cap));
+            let new_kmax = kmax.min(target_cap).max(1);
+            if let Some(c) = cal_ecn(
+                config,
+                target_cap,
+                kmin.min(new_kmax).max(1),
+                new_kmax,
+                pmax,
+                format!(
+                    "snap ecn_capacity_bytes to observed admitted depth {target_cap} B (distance was {dist} B)"
+                ),
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_step(
+            scale_days_switch_port_rate(config, 0.5),
+            "switch.port_rate",
+            "increase queue occupancy to reach capacity boundary",
+        );
     }
-    table.insert("cnp_interval_ns".to_string(), toml::Value::Float(new_value));
-    Some(CalibrationChange {
-        mutations: vec![Mutation::TweakDcqcnCnpIntervalNs {
-            from: current,
-            to: new_value,
-        }],
-        reason: CalibrationReason {
-            knob: "cnp_interval_ns",
-            from: format!("{current}"),
-            to: format!("{new_value}"),
-            reason: "adjust CNP interval".to_string(),
-        },
-    })
-}
 
-fn adjust_dcqcn_rate(
-    config: &mut toml::Value,
-    rng: &mut StdRng,
-    factor: f64,
-    reason: &str,
-) -> Option<CalibrationChange> {
-    let path = pick_dcqcn_path(config, rng)?;
-    let table = get_dcqcn_table_mut(config, &path)?;
-    let current = table.get("rate_gbps").and_then(value_to_f64)?;
-    let mut new_value = (current * factor).max(0.01);
-    if (new_value - current).abs() < f64::EPSILON {
-        new_value = (current + 0.1).max(0.01);
+    if missing("inside_ramp_mark") {
+        if let Some(max_d) = summary.max_data_depth_bytes.filter(|&d| d >= 2) {
+            let new_kmin = if iter == 0 { (max_d / 2).max(1) } else { 1 };
+            let new_kmax = max_d.saturating_add(1);
+            if let Some(c) = cal_ecn(
+                config,
+                cap.max(new_kmax),
+                new_kmin,
+                new_kmax,
+                1.0,
+                format!(
+                    "straddle observed max data depth {max_d} B with ramp [{new_kmin}, {new_kmax}) and pmax=1"
+                ),
+            ) {
+                return Some(c);
+            }
+        }
+        return cal_step(
+            scale_days_switch_port_rate(config, 0.5),
+            "switch.port_rate",
+            "build queue depth inside ECN ramp",
+        )
+        .or_else(|| cal_extend_flow(config, 40_000, "add data arrivals inside ECN ramp"));
     }
-    table.insert("rate_gbps".to_string(), toml::Value::Float(new_value));
 
-    let mut mutations = vec![Mutation::TweakDcqcnRateGbps {
-        from: current,
-        to: new_value,
-    }];
-
-    if let Some(max_rate) = table.get("max_rate_gbps").and_then(value_to_f64) {
-        if new_value > max_rate {
-            table.insert("max_rate_gbps".to_string(), toml::Value::Float(new_value));
-            mutations.push(Mutation::TweakDcqcnMaxRateGbps {
-                from: max_rate,
-                to: new_value,
-            });
+    if missing("at_kmin_ramp_boundary") {
+        let candidates: Vec<u64> = summary.observed_data_depths.iter().copied().collect();
+        if let Some(&target_kmin) = candidates.get(iter).or_else(|| candidates.first()) {
+            let new_kmax = target_kmin.saturating_add(pkt).max(target_kmin + 1);
+            let dist = summary
+                .min_data_distance_to_kmin_bytes
+                .unwrap_or(kmin.abs_diff(target_kmin));
+            return cal_ecn(
+                config,
+                cap.max(new_kmax),
+                target_kmin,
+                new_kmax,
+                0.5,
+                format!(
+                    "snap kmin_bytes to observed data depth {target_kmin} B with kmin < kmax (distance was {dist} B)"
+                ),
+            );
         }
     }
-    if let Some(min_rate) = table.get("min_rate_gbps").and_then(value_to_f64) {
-        if new_value < min_rate {
-            table.insert("min_rate_gbps".to_string(), toml::Value::Float(new_value));
-            mutations.push(Mutation::TweakDcqcnMinRateGbps {
-                from: min_rate,
-                to: new_value,
-            });
+
+    if missing("inside_ramp_pass") {
+        let min_d = summary.min_data_depth_bytes.unwrap_or(pkt).max(1);
+        let max_d = summary.max_data_depth_bytes.unwrap_or(min_d).max(min_d);
+        let new_kmax = max_d.saturating_add(pkt).max(min_d + 1);
+        return cal_ecn(
+            config,
+            cap.max(new_kmax),
+            min_d,
+            new_kmax,
+            0.1,
+            format!("cover observed data depths [{min_d}, {max_d}] with low-pmax ramp"),
+        );
+    }
+
+    if missing("byte_cap_drop") {
+        let max_d = summary.max_depth_bytes.unwrap_or(pkt);
+        let short = summary.bytes_short_of_cap_drop.unwrap_or(0);
+        let mut new_cap = if max_d > pkt {
+            max_d.saturating_sub(pkt / 2).max(pkt)
+        } else {
+            max_d.saturating_sub(1).max(1)
+        };
+        if new_cap >= cap {
+            new_cap = (cap / 2).max(1);
+        }
+        return cal_ecn(
+            config,
+            new_cap,
+            kmin.min(new_cap).max(1),
+            kmax.min(new_cap).max(1),
+            pmax,
+            format!(
+                "shrink ecn_capacity_bytes below observed peak {max_d} B ({short} B short of drop)"
+            ),
+        )
+        .or_else(|| {
+            cal_step(
+                scale_days_switch_port_rate(config, 0.5),
+                "switch.port_rate",
+                "lower port rate to trigger byte_cap_drop",
+            )
+        });
+    }
+
+    if missing("at_kmax_boundary") {
+        let candidates: Vec<u64> = summary.observed_data_depths.iter().copied().rev().collect();
+        if let Some(&target_kmax) = candidates.get(iter).or_else(|| candidates.first()) {
+            return cal_ecn(
+                config,
+                cap.max(target_kmax),
+                kmin.min(target_kmax).max(1),
+                target_kmax,
+                pmax,
+                format!("snap kmax_bytes to observed data depth {target_kmax} B"),
+            );
         }
     }
 
-    Some(CalibrationChange {
-        mutations,
-        reason: CalibrationReason {
-            knob: "rate_gbps",
-            from: format!("{current}"),
-            to: format!("{new_value}"),
-            reason: reason.to_string(),
-        },
-    })
-}
-
-fn set_dcqcn_g(
-    config: &mut toml::Value,
-    rng: &mut StdRng,
-    target: f64,
-    reason: &str,
-) -> Option<CalibrationChange> {
-    let current = update_dcqcn_value(config, rng, "g", target)?;
-    Some(CalibrationChange {
-        mutations: vec![Mutation::TweakDcqcnG {
-            from: current,
-            to: target,
-        }],
-        reason: CalibrationReason {
-            knob: "g",
-            from: format!("{current}"),
-            to: format!("{target}"),
-            reason: reason.to_string(),
-        },
-    })
-}
-
-fn set_dcqcn_min_rate(
-    config: &mut toml::Value,
-    rng: &mut StdRng,
-    ratio: f64,
-    reason: &str,
-) -> Option<CalibrationChange> {
-    let path = pick_dcqcn_path(config, rng)?;
-    let table = get_dcqcn_table_mut(config, &path)?;
-    let rate = table.get("rate_gbps").and_then(value_to_f64)?;
-    let current = table.get("min_rate_gbps").and_then(value_to_f64)?;
-    let mut new_value = (rate * ratio).max(0.01);
-    if new_value > rate {
-        new_value = rate;
+    if missing("at_or_above_kmax") {
+        let target = summary.min_data_depth_bytes.unwrap_or(pkt).max(1);
+        return cal_ecn(
+            config,
+            cap.max(target),
+            target,
+            target,
+            1.0,
+            format!("lower kmax_bytes to {target} B for deterministic ECN mark"),
+        );
     }
-    table.insert("min_rate_gbps".to_string(), toml::Value::Float(new_value));
-    Some(CalibrationChange {
-        mutations: vec![Mutation::TweakDcqcnMinRateGbps {
-            from: current,
-            to: new_value,
-        }],
-        reason: CalibrationReason {
-            knob: "min_rate_gbps",
-            from: format!("{current}"),
-            to: format!("{new_value}"),
-            reason: reason.to_string(),
-        },
-    })
-}
 
-fn set_dcqcn_max_rate(
-    config: &mut toml::Value,
-    rng: &mut StdRng,
-    ratio: f64,
-    reason: &str,
-) -> Option<CalibrationChange> {
-    let path = pick_dcqcn_path(config, rng)?;
-    let table = get_dcqcn_table_mut(config, &path)?;
-    let rate = table.get("rate_gbps").and_then(value_to_f64)?;
-    let current = table.get("max_rate_gbps").and_then(value_to_f64)?;
-    let mut new_value = (rate * ratio).max(rate);
-    if new_value <= rate {
-        new_value = rate * 1.05;
+    if missing("below_kmin") {
+        let min_d = summary.min_data_depth_bytes.unwrap_or(pkt);
+        let new_kmin = min_d.saturating_add(pkt);
+        let new_kmax = kmax.max(new_kmin);
+        return cal_ecn(
+            config,
+            cap.max(new_kmax),
+            new_kmin,
+            new_kmax,
+            pmax,
+            format!("raise kmin_bytes above minimum data depth {min_d} B"),
+        );
     }
-    table.insert("max_rate_gbps".to_string(), toml::Value::Float(new_value));
-    Some(CalibrationChange {
-        mutations: vec![Mutation::TweakDcqcnMaxRateGbps {
-            from: current,
-            to: new_value,
-        }],
-        reason: CalibrationReason {
-            knob: "max_rate_gbps",
-            from: format!("{current}"),
-            to: format!("{new_value}"),
-            reason: reason.to_string(),
-        },
-    })
-}
 
-fn adjust_switch_ecn_threshold(config: &mut toml::Value, factor: f64) -> Option<CalibrationChange> {
-    let current = config
-        .get("switch")
-        .and_then(|v| v.get("ecn_threshold"))
-        .and_then(value_to_f64)?;
-    let mut new_value = (current * factor).clamp(0.01, 0.99);
-    if (new_value - current).abs() < f64::EPSILON {
-        new_value = (current + 0.05).clamp(0.01, 0.99);
+    if missing("non_data_at_or_above_kmin") {
+        let target = summary.max_non_data_depth_bytes.unwrap_or(64).max(1);
+        return cal_ecn(
+            config,
+            cap.max(target),
+            target,
+            kmax.max(target),
+            pmax,
+            format!("lower kmin_bytes to observed non-data depth {target} B"),
+        );
     }
-    update_switch_value(config, "ecn_threshold", new_value)?;
-    Some(CalibrationChange {
-        mutations: vec![Mutation::TweakSwitchEcnThreshold {
-            from: current,
-            to: new_value,
-        }],
-        reason: CalibrationReason {
-            knob: "switch.ecn_threshold",
-            from: format!("{current}"),
-            to: format!("{new_value}"),
-            reason: "adjust ECN threshold".to_string(),
-        },
-    })
+
+    None
 }
 
 fn collect_indices(config: &toml::Value, array_key: &str, field: &str) -> Vec<usize> {
