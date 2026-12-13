@@ -1,0 +1,112 @@
+---
+title: Viewer
+description: Start the three.js viewer, open recordings and feeds, and use its controls, HUD and topology layouts.
+---
+
+**Scope: Days AGO.** The viewer in `viz/viewer/` is a full-screen three.js application for Chrome. It reads [wire format v1](/docs/visualization/wire-format) from files, HTTP URLs and binary WebSocket feeds, and it includes synthetic live feeds for several topologies. The simulator does not depend on it.
+
+## Start
+
+The viewer needs Node 26.3, npm 12.2 and Chrome with WebGL 2. The lockfile pins three.js 0.186.0. The server binds to `127.0.0.1` and serves the modules, fonts, vector maps and hardware models locally.
+
+```bash
+cd viz/viewer
+npm ci
+npm start
+```
+
+```text
+Days viewer at http://127.0.0.1:8079
+```
+
+Open `http://127.0.0.1:8079/` for the 2,048-GPU Clos. Set `PORT` to use another port. The [hardware models](/docs/visualization/assets) are read from `viz/assets/out/`; set `DAYS_VIZ_ASSETS` to the absolute path of another `out` directory to override this.
+
+The **Abilene** shortcut (`?demo=abilene`) serves a recording from the path in `DAYS_VIZ_ABILENE`. Record one with [`days-viz record`](/docs/visualization/recorder#record) and pass its absolute path:
+
+```bash
+DAYS_VIZ_ABILENE=$PWD/../../abilene.dvz npm start
+```
+
+Without that variable, the server looks for the file at a fixed path in a sibling evidence repository, and the shortcut reports an error if the file is absent. File and URL sources work without it.
+
+## Sources
+
+The **Days** button opens the source panel: the list of built-in worlds, **File**, **URL**, site search, route tracing, playback and link measurements. A URL query selects a source directly.
+
+| Query | Network | Layout |
+|---|---|---|
+| `?demo=clos` (default) | 2,048 GPUs in 16 pods, synthetic live feed | Tiered |
+| `?demo=fat-tree` | 4-ary fat tree, synthetic live feed | Tiered |
+| `?demo=torus` | 5 × 5 × 5 torus, synthetic live feed | Torus |
+| `?demo=dragonfly` | Nine groups of four switches and 36 endpoints, synthetic live feed | Dragonfly |
+| `?demo=xyz` | Twelve named routers with Cartesian positions, synthetic live feed | XYZ |
+| `?demo=overlay` | 2,000 routers without positions, synthetic live feed | Force |
+| `?demo=wan` | 40-site WAN, synthetic live feed | Globe |
+| `?demo=globe` | The 512 sites of `configs/viz/globe.toml`, each with a host and a router, synthetic live feed | Globe |
+| `?demo=globe2000` | 2,000 routers, synthetic live feed | Globe |
+| `?demo=abilene` | A recorded Scalar run of `configs/viz/abilene.toml` | Globe |
+| `?demo=geo` and `?demo=pulse` | The `geo` and `pulse` golden streams | Globe, force |
+| `?demo=recorder` | `days-viz serve` at `ws://127.0.0.1:8080` | From the stream |
+| `?source=URL` | Any HTTP(S) recording or `ws://` / `wss://` feed. Encode the URL, for example `?source=ws%3A%2F%2F127.0.0.1%3A8080`. Cross-origin HTTP needs CORS. | From the stream |
+
+Each synthetic feed starts a fresh five-minute run at 50 Hz when the page connects. Reload to restart it. **File** reads a local `.dvz` file. The URL fragment stores the camera position, target and mode, so a bookmark restores the view.
+
+## Live, tentative and confirmed data
+
+- A live feed is shown as **Tentative** by default. The HUD labels the position as the tentative head until a valid END arrives.
+- INVALIDATE clears the discarded attempt and all its counters. A disconnect before END also clears tentative data.
+- To wait for END instead, clear **Show tentative rounds on live feeds** in the **URL** dialog or append `&provisional=0` to the URL.
+- A recording sent over a socket at a set pace is labelled **Buffered**. File and HTTP playback keep only the winning attempt of a provisional trace.
+- Pausing a live feed separates the display cursor from the head. **Follow** returns to the latest round.
+- A GAP is shown as missing history. After the matching SNAPSHOT the viewer restores the cumulative counters and the digest anchor, and it never fills in the missing rounds.
+
+## The HUD
+
+The HUD shows the safe interval `[F, H)` in nanoseconds and its width, the events and messages of the round, and the ECN and PFC counts. The **End state** panel shows the image and Summary byte counts and FNV-1a fingerprints from END, the display digest and the endpoint `E`. **Link measurements** opens the per-row table. Its level-of-detail menu switches between directed links, **Tier groups** (a local regrouping of the inspector rows only) and the producer's wire groups.
+
+In the scene:
+
+- Moving light on a link shows its utilization, the fraction of the safe interval spent serializing. It does not represent individual packets.
+- Amber bars show bytes waiting at the egress, excluding the packet in service.
+- ECN marks appear at the outgoing queue. XOFF and XON appear at the controlled ingress. The paused mask appears at the transmitter.
+- A group strip shows the group's peak utilization and five bars for wait, ECN, XOFF, XON and received pause. A group cannot show which member was busy; select an individual direction for that.
+
+## Controls
+
+| Control | Action |
+|---|---|
+| Drag, right drag, scroll | Orbit, pan and zoom toward the pointer. On a touch screen, one finger rotates and two fingers pan and pinch. |
+| Click | Fly to a node, link, label or measured port. Esc clears the selection. |
+| V | Switch between orbit and free flight. In flight, WASD or the arrow keys move, Q and E change height, Shift moves faster, and dragging looks around. |
+| T | Start a guided tour. On a globe it visits every site and ends at a router. In a Clos it visits the first measured uplink or a group strip and returns. Other layouts fly to a device and back. |
+| Space, N, Esc during a tour | Pause or resume the tour, skip to the next site, or leave the tour. Dragging or scrolling also takes over. |
+| 1, 2, 3 | Dive to the nearest site or first measured uplink, frame the region or pod, or trace the first route. |
+| Space, Left, Right | Play or pause, step back one round, step forward one round. The arrow keys step rounds only outside free flight. |
+| R, F, H, ? | Recenter, toggle full screen, hide or show the HUD, open help. |
+| Tab | Open the source panel. |
+
+**Search.** In geographic layouts, the source panel has a **Find a site by name** box that flies to the named site. **Find hardware** lists every device, and **Trace route** lists both directions of each route in the dictionary.
+
+**Picking.** Hover and click read one pixel from an offscreen GPU ID buffer. The ID pass runs the same shaders on the same instances as the display, so the object under the pointer is the object that was drawn there. Text labels are not pickable.
+
+## Layouts
+
+The viewer chooses a layout from the dictionary in this order. A layout never adds or removes edges; it only positions the hardware.
+
+1. **Globe.** If the DICT has a geographic placement block, each device sits at its latitude and longitude on a 3D Earth, and links are drawn as great-circle arcs that fade at the horizon. Arc length and shape say nothing about a link's rate, propagation delay or packet positions.
+2. **XYZ.** If the placement block has Cartesian coordinates, they are scaled uniformly to fit the scene.
+3. **Tiered.** If any switch has a tier hint (1 for leaf, 2 for spine), devices are stacked by tier. The Clos uses this layout.
+4. **Structural.** If every host has one link to a switch and all switches have the same number of switch neighbours, the viewer tries a torus and then a dragonfly arrangement.
+5. **Tiered by distance.** If the hop distance from the hosts separates every pair of neighbours into different levels, as in a fat tree, devices are stacked by that distance.
+6. **Force.** Otherwise a seeded 3D force-directed layout runs in a Web Worker and refines the positions while the scene stays interactive.
+
+A placement block with names only (system 0) supplies labels and leaves the layout to the later steps.
+
+## Tests
+
+```bash
+cd viz/viewer
+npm test
+```
+
+The unit suite (266 tests) decodes every golden stream against its JSON, checks placement mutations, recovery, retried attempts, sources and timing, and sweeps camera flights and picking in the built-in layouts. `viz/README.md` lists the Chrome checks, recordings and benchmarks.

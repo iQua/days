@@ -1,6 +1,9 @@
 {
   "title": "Visualization",
-  "pages": ["index", "architecture"],
+  "pages": ["index", "architecture", "wire-format", "recorder", "viewer"],
   "index": "Overview",
-  "architecture": "Architecture"
+  "architecture": "Architecture",
+  "wire-format": "Wire Format v1",
+  "recorder": "Recording and Replay",
+  "viewer": "Viewer"
 }
