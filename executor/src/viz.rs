@@ -115,6 +115,7 @@ pub(crate) trait Drain {
     fn root(&mut self, _local: Option<u64>) {}
     fn open(&mut self, _node: NodeDescriptor, _h: u128, _state: &TransitionState<'_>) {}
     fn mark(&mut self) {}
+    fn pfc_received(&mut self) {}
     fn child(&mut self, _parent: &Event, _child: &Event, _state: &TransitionState<'_>) {}
     fn remote(&mut self, _parent: EventKind, _child: EventKind, _packet: &PacketDescriptor) {}
     fn next(&mut self, _time: Option<u64>) {}
@@ -125,7 +126,7 @@ impl Drain for () {}
 
 // One LP is dispatched at most once per round. Only touched LPs move
 // counters. Idle senders keep their gauges and open service at the merge.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Delta {
     index: usize,
     first: u64,
@@ -135,7 +136,7 @@ struct Delta {
     // Host counters are deltas, a switch supplies its final queue gauge.
     queued: u128,
     started: u128,
-    paused: u8,
+    paused: Option<u8>,
     host: bool,
 }
 
@@ -202,6 +203,7 @@ struct Worker {
     horizon: u64,
     next: Option<u64>,
     stamp: bool,
+    refresh_pause: bool,
 }
 
 fn mask(sets: &[std::collections::BTreeSet<crate::NodeId>]) -> u8 {
@@ -232,6 +234,7 @@ impl Drain for Worker {
         // The popped LP cannot schedule work at another LP below H. Thus
         // the remaining static frontier identifies the final productive LP.
         // Other schedulers leave next empty and stamp every productive LP.
+        self.refresh_pause = false;
         self.stamp = self.next.is_none_or(|t| u128::from(t) >= h);
         self.horizon = h.min(u128::from(u64::MAX)) as u64;
         let host = node.kind == NodeKind::Host;
@@ -241,6 +244,10 @@ impl Drain for Worker {
             queued: if host { state.viz_sourced() } else { 0 },
             ..Default::default()
         };
+    }
+    #[inline]
+    fn pfc_received(&mut self) {
+        self.refresh_pause = true;
     }
     #[inline]
     fn mark(&mut self) {
@@ -268,7 +275,7 @@ impl Drain for Worker {
                 d.busy += c.min(self.horizon) - s;
             }
             // A local loopback does not pass through the remote outbox.
-            EventKind::RemoteArrival if child.target == parent.target => {
+            EventKind::RemoteArrival => {
                 if let Ok(packet) = state.packet_descriptor(child.payload) {
                     self.remote(parent.kind, child.kind, &packet);
                 } else {
@@ -314,30 +321,32 @@ impl Drain for Worker {
         if self.stamp {
             self.batch.last = Some(Instant::now());
         }
-        let mut d = std::mem::take(&mut self.current);
+        let mut d = self.current;
         if d.index == usize::MAX {
             return;
         }
-        if d.host {
-            d.queued = state.viz_sourced() - d.queued;
-            if let Ok(host) = state.host_state_ref(node) {
-                d.paused = host
-                    .pfc
-                    .as_ref()
-                    .map_or(0, |p| mask(&p.paused_by_controller));
-            } else {
-                self.batch.valid = false;
-            }
+        d.queued = if d.host {
+            state.viz_sourced() - d.queued
         } else {
-            d.queued = u128::from(state.viz_wait());
-            if let Ok(switch) = state.switch_state_ref(node) {
-                d.paused = switch.queues[0]
-                    .pfc
-                    .as_ref()
-                    .map_or(0, |p| mask(&p.paused_by_controller));
+            u128::from(state.viz_wait())
+        };
+        // Only received PFC frames can change the controller sets. Sample
+        // once after the last change, including a final zero on resume.
+        if self.refresh_pause {
+            d.paused = if d.host {
+                state
+                    .host_state_ref(node)
+                    .ok()
+                    .and_then(|h| h.pfc.as_ref())
+                    .map(|p| mask(&p.paused_by_controller))
             } else {
-                self.batch.valid = false;
-            }
+                state
+                    .switch_state_ref(node)
+                    .ok()
+                    .and_then(|s| s.queues[0].pfc.as_ref())
+                    .map(|p| mask(&p.paused_by_controller))
+            };
+            self.batch.valid &= d.paused.is_some();
         }
         self.batch.deltas.push(d);
     }
@@ -623,6 +632,7 @@ impl Collect for Rank<'_, '_> {
             horizon: 0,
             next: None,
             stamp: true,
+            refresh_pause: false,
         }
     }
     fn completed(&mut self) {
@@ -745,7 +755,9 @@ impl Fold<'_> {
                             return None;
                         }
                         row.marks = d.marks;
-                        row.paused = d.paused;
+                        if let Some(mask) = d.paused {
+                            row.paused = mask;
+                        }
                     }
                     for index in batch.controlled.drain(..) {
                         let (off, on) = std::mem::take(&mut batch.commands[index]);

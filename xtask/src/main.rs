@@ -40,7 +40,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "scalar.rs",
         predicate: r#"feature = "viz""#,
-        count: 6,
+        count: 10,
         purpose: "Specialize switch admission with the ECN hook and keep its queue lookup inline. Expose read-only gauges for CPU workers",
     },
     AllowedFeatureGate {

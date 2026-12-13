@@ -1178,9 +1178,9 @@ impl CpuLp<'_> {
                 _ => None,
             };
             for child in children.drain(..) {
-                #[cfg(feature = "viz")]
-                tap.child(&event, &child, &self.transitions);
                 if child.target == self.node.id {
+                    #[cfg(feature = "viz")]
+                    tap.child(&event, &child, &self.transitions);
                     if direct_child == Some(child) {
                         continuation = Some(child);
                         same_time_continuations = same_time_continuations.saturating_add(1);

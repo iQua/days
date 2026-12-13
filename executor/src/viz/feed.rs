@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossbeam::atomic::AtomicCell;
 use crossbeam::queue::ArrayQueue;
@@ -167,6 +167,8 @@ pub struct VizReceiver {
     inbox: Cursor,
     pool: Arc<Pool>,
     boundary: usize,
+    drained: usize,
+    sleep_us: u64,
     closed: bool,
 }
 
@@ -194,8 +196,35 @@ impl VizReceiver {
                 return None;
             }
         }
+        self.drained = self.drained.saturating_add(1);
         self.inbox.advance();
         self.inbox.spare.as_deref()
+    }
+
+    /// After an empty poll, pause only the reader. Drain all ready records with
+    /// `try_recv` before calling this once. The requested sleep is at most 500 µs,
+    /// leaving room for writer batching within 8 ms. OS scheduling can add delay.
+    pub fn idle(&mut self) {
+        let delay = self.idle_delay();
+        let ring = &self.inbox.ring;
+        if !ring.closed.load(Ordering::Acquire)
+            && ring.published.load(Ordering::Acquire) == self.inbox.next
+        {
+            std::thread::sleep(delay);
+        }
+    }
+
+    fn idle_delay(&mut self) -> Duration {
+        let drained = std::mem::take(&mut self.drained);
+        let capacity = self.pool.rounds.capacity();
+        // A small batch leaves ample headroom. Shorten the next wait when a
+        // drain spans at least a quarter of the ring, including burst traffic.
+        if drained < capacity / 16 {
+            self.sleep_us = (self.sleep_us * 2).min(500);
+        } else if drained >= capacity / 4 {
+            self.sleep_us = (self.sleep_us / 2).max(50);
+        }
+        Duration::from_micros(self.sleep_us)
     }
 
     /// True once a poll has observed a drained, closed feed. Only End confirms success.
@@ -277,6 +306,8 @@ impl VizObserver {
                 inbox,
                 pool,
                 boundary: 0,
+                drained: 0,
+                sleep_us: 50,
                 closed: false,
             },
         )
@@ -965,5 +996,45 @@ mod tests {
             Some(Record::Invalidate { reason: 2, .. })
         ));
         assert!(rx.try_recv().is_none() && rx.is_closed());
+    }
+    #[test]
+    fn idle_backoff_tracks_batches_and_preserves_pending_control() {
+        let (mut tap, mut rx) = VizObserver::channel(vec![], 4);
+        assert_eq!(rx.idle_delay(), Duration::from_micros(100));
+        for _ in 0..20 {
+            rx.idle_delay();
+        }
+        assert_eq!(rx.idle_delay(), Duration::from_micros(500));
+        assert!(tap.begin(0, &[LinkId(4)], 1, 1000, 0));
+        rx.idle();
+        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+        let now = Instant::now();
+        for r in 0..64 {
+            tap.publish(
+                r,
+                r,
+                u128::from(r) + 1,
+                1,
+                0,
+                &directions(&[Sample::default()]),
+                &[],
+                now,
+                now,
+            );
+        }
+        for i in 0..64 {
+            assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == i));
+        }
+        assert!(rx.try_recv().is_none());
+        assert_eq!(rx.idle_delay(), Duration::from_micros(250));
+        tap.invalidate(2);
+        rx.idle();
+        assert!(matches!(rx.try_recv(), Some(Record::Invalidate { .. })));
+        assert!(rx.try_recv().is_none() && rx.is_closed());
+        rx.idle();
+        let (_, mut tiny) = VizObserver::with_slots(vec![], 1);
+        for _ in 0..20 {
+            assert_eq!(tiny.idle_delay(), Duration::from_micros(50));
+        }
     }
 }
