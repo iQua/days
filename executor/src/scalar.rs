@@ -2005,7 +2005,6 @@ impl<'image> TransitionState<'image> {
             mechanism_transitions: self.mechanism_transitions,
         }
     }
-
     pub(crate) fn dispatch(
         &mut self,
         event: Event,
@@ -2020,17 +2019,18 @@ impl<'image> TransitionState<'image> {
             },
         )?;
         self.stage_probe.note_dispatch();
-
         match handler {
             TransitionHandler::HostPacketArrival => self.host_packet_arrival(node, event, children),
             TransitionHandler::HostTxReady => self.host_tx_ready(node, event, children),
             TransitionHandler::HostTxComplete => self.host_tx_complete(node, event, children),
-            TransitionHandler::HostRemoteArrival => self.host_remote_arrival(node, event, children),
+            #[rustfmt::skip]
+            TransitionHandler::HostRemoteArrival =>
+                self.host_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::SwitchTxReady => self.switch_tx_ready(node, event, children),
             TransitionHandler::SwitchTxComplete => self.switch_tx_complete(node, event, children),
-            TransitionHandler::SwitchRemoteArrival => {
-                self.switch_remote_arrival(node, event, children)
-            }
+            #[rustfmt::skip]
+            TransitionHandler::SwitchRemoteArrival =>
+                self.switch_remote_arrival(node, event, children, #[cfg(feature = "viz")] &mut ()),
             TransitionHandler::HostRetransmissionTimeout => {
                 self.host_retransmission_timeout(node, event, children)
             }
@@ -2958,9 +2958,7 @@ impl<'image> TransitionState<'image> {
         state.in_service = Some(payload);
         Ok(Some((state.egress_link, payload)))
     }
-
-    /// After a host with host-link PFC completes a transmission: claims the next `TxReady` when
-    /// an eligible packet waits and none is pending.
+    /// Claim the next host TxReady after completion when PFC allows service.
     #[inline(never)]
     fn host_pfc_claim_ready(&mut self, node: NodeDescriptor) -> Result<bool, ExecutionError> {
         let eligible = self.host_pfc_first_eligible(node)?.is_some();
@@ -2972,16 +2970,18 @@ impl<'image> TransitionState<'image> {
             Ok(false)
         }
     }
-
     fn switch_remote_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let mut packet = self.packet(event.payload)?;
         let packet_ecn_before = packet.ecn_marked;
         if let PacketKind::Pfc(header) = packet.kind {
+            #[cfg(feature = "viz")]
+            tap.pfc_received();
             return self.switch_pfc_remote_arrival(node, event, header, children);
         }
         let egress_link = self.packet_egress_at(packet, node.id)?;
@@ -3211,12 +3211,12 @@ impl<'image> TransitionState<'image> {
             #[cfg(debug_assertions)]
             self.debug_assert_switch_queue_aux(node, state_slot, queue_slot);
         }
-
         if mark_packet {
+            #[cfg(feature = "viz")]
+            tap.mark();
             self.set_packet_marked(event.payload)?;
             packet.ecn_marked = true;
         }
-
         if self.observation_mode == ObservationMode::Full {
             self.mechanism_transitions.extend(pfc_transition);
             if let Some((policy, action)) = aqm_transition {
@@ -3547,12 +3547,12 @@ impl<'image> TransitionState<'image> {
         }
         Ok(())
     }
-
     fn host_remote_arrival(
         &mut self,
         node: NodeDescriptor,
         event: Event,
         children: &mut Vec<Event>,
+        #[cfg(feature = "viz")] tap: &mut impl crate::viz::Drain,
     ) -> Result<(), ExecutionError> {
         let packet = self.packet(event.payload)?;
         let (flow_id, flow_source, flow_target) = {
@@ -3581,11 +3581,11 @@ impl<'image> TransitionState<'image> {
                 return self
                     .host_roce_feedback_arrival(node, event, packet, header, true, children);
             }
-            // Host-link PFC. Dispatched here, after the flow lookup (a PFC frame carries the
-            // flow of the packet that triggered it), not by an early return before it: the
-            // early return made LLVM stop inlining the TCP and DCQCN CNP arrival handlers into
-            // `dispatch` (`hostpfc-impl/tooling/inline-probe/`).
+            // Keep PFC after the triggering flow lookup to preserve TCP/CNP inlining
+            // in `dispatch` (see `hostpfc-impl/tooling/inline-probe/`).
             PacketKind::Pfc(header) => {
+                #[cfg(feature = "viz")]
+                tap.pfc_received();
                 return self.host_pfc_remote_arrival(node, event, header, children);
             }
             PacketKind::StageNotify => {
@@ -6510,7 +6510,7 @@ impl<'image> TransitionState<'image> {
         self.mechanism_transitions.push(record);
         Ok(())
     }
-
+    #[cfg_attr(feature = "viz", inline(always))]
     fn switch_sp_insertion_position(
         &self,
         node: NodeDescriptor,
@@ -6732,7 +6732,7 @@ impl<'image> TransitionState<'image> {
             .insert((state_slot, queue_slot), order);
         Ok(reads)
     }
-
+    #[cfg_attr(feature = "viz", inline(always))]
     fn link(&self, id: LinkId) -> Result<crate::LinkDescriptor, ExecutionError> {
         indexed_lookup(&self.image.links, id.0, |link| link.id == id)
             .copied()
@@ -8789,5 +8789,37 @@ mod tests {
             "TransitionState grew to {size} B, above {bound} B: keep per-host executor state in \
              the host's own entry"
         );
+    }
+}
+
+#[cfg(feature = "viz")]
+impl TransitionState<'_> {
+    // Every source insertion, including feedback, calls record_sourced.
+    pub(crate) fn viz_sourced(&self) -> u128 {
+        self.summary.sourced_bytes
+    }
+    pub(crate) fn viz_wait(&self) -> u64 {
+        self.switch_queue_bytes[0][0]
+    }
+
+    // Only remote arrivals can change pause state or mark admission. Share the
+    // ordinary dispatch for every other kind to preserve handler inlining.
+    #[inline(always)]
+    pub(crate) fn dispatch_observed(
+        &mut self,
+        node: NodeDescriptor,
+        event: Event,
+        children: &mut Vec<Event>,
+        tap: &mut impl crate::viz::Drain,
+    ) -> Result<(), ExecutionError> {
+        if event.kind == EventKind::RemoteArrival {
+            self.stage_probe.note_dispatch();
+            match node.kind {
+                NodeKind::Host => self.host_remote_arrival(node, event, children, tap),
+                NodeKind::Switch => self.switch_remote_arrival(node, event, children, tap),
+            }
+        } else {
+            self.dispatch(event, children)
+        }
     }
 }

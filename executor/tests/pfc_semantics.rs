@@ -557,6 +557,52 @@ fn multiple_controller_interleavings_preserve_each_assertion() {
     assert_eq!(controllers, &BTreeSet::from([DOWNSTREAM]));
 }
 
+#[cfg(feature = "viz")]
+#[test]
+fn viz_pause_survives_the_first_controllers_resume() {
+    use days_executor::viz::{self, Record, Sample, VizObserver};
+
+    let mut image = branched_path_image();
+    image.stop_time_ns = 4;
+    add_control_from(&mut image, DOWNSTREAM, 1, 0, true);
+    add_control_from(&mut image, DOWNSTREAM_B, 2, 0, true);
+    add_control_from(&mut image, DOWNSTREAM, 3, 1, false);
+    add_control_from(&mut image, DOWNSTREAM_B, 4, 1, false);
+    validate(&image, Backend::Scalar).unwrap();
+    validate(&image, Backend::Cpu { workers: 2 }).unwrap();
+
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    let config = CpuConfig {
+        workers: 2,
+        ..Default::default()
+    };
+    let run = viz::run_cpu(&image, None, config, Some(&mut tap)).unwrap();
+    assert_eq!(run.result, days_executor::run_scalar(&image, None).unwrap());
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    // Both controllers pause priority 3. A's resume leaves B asserted.
+    // These are preloaded receptions, so none of the rounds emits a command.
+    for (f, paused) in [(1, 8), (2, 8), (3, 8), (4, 0)] {
+        let Some(Record::Round(round)) = rx.try_recv() else {
+            panic!("missing control reception at {f}")
+        };
+        let prefix = days_executor::run_scalar(&image, Some(f + 1)).unwrap();
+        assert_eq!(
+            upstream_pfc(&prefix).is_paused(usize::from(PRIORITY)),
+            paused != 0
+        );
+        assert_eq!(
+            (round.f, round.h, round.messages),
+            (f, u128::from(f + 1), 0)
+        );
+        let mut rows = [Sample::default(); 5]; // Packet links 0, 1, 2, 4, 5.
+        rows[1].paused = paused;
+        assert_eq!(round.rows, rows);
+    }
+    assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 4, .. })));
+}
+
 fn packet_already_past_controller(enabled: bool) -> SimulationImage {
     let mut image = path_image();
     if !enabled {
