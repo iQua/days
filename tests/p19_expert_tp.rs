@@ -143,10 +143,11 @@ fn ep1_expert_tp_keeps_short_local_shards_through_the_end_of_the_trace() {
             })
             .collect();
         // Each of four expert calls uses a 512-byte rank shard. Forward consumes
-        // 2 × 102 ns and backward 2 × 104 ns of unmodified process/issue/compute.
+        // 2 × 102 ns and backward 2 × 104 ns of process/issue/compute, minus the final
+        // omitted bookkeeping tick (P21 L3, decision 540): 411 ns fixed.
         assert_eq!(
             times,
-            [412 + 4 * local_delay(512)],
+            [411 + 4 * local_delay(512)],
             "rank {rank} must retain its true local shard"
         );
     }

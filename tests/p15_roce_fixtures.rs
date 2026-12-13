@@ -551,7 +551,8 @@ const ANCHORS: [(&str, u64, u64); 7] = [
     ("roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
     ("roce_cnp_under_pfc.toml", 57_734, 0x53db_c9e5_6ced_42d3),
     ("roce_feedback_priority.toml", 57_735, 0xcfc7_1a67_970b_d572),
-    ("roce_mixed_tcp.toml", 52_647, 0x435d_d558_548d_35aa),
+    // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
+    ("roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
 ];
 
 /// Host-link PFC anchors (`p15/hostpfc`, frozen at `c26865f` on the Mac; the sim gate's CLI
@@ -613,7 +614,8 @@ fn hpcc_fixture_matches_its_frozen_anchor() {
         scalar_anchor("hpcc_incast64_dragonfly.toml"),
         // Re-frozen at c26865f: the fixture re-sized for host-link PFC (hostpfc-design.md §10.2);
         // re-frozen at P16 D1 for the Mellanox-form controller and the ECN echo; re-frozen at P16
-        // ecnramp for the byte ECN step (unchanged with `drop_mark` normalized).
-        (1_279_643, 0x0fcd_2d1c_bac1_a04e)
+        // ecnramp for the byte ECN step (unchanged with `drop_mark` normalized); re-frozen at
+        // P21 L8 (RC-20: actual 60 B ACK size in PFC ingress max_frame_bytes).
+        (1_279_643, 0x98b2_7c76_1370_cd5e)
     );
 }

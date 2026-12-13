@@ -369,10 +369,11 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             90_282,
             0xac6e_e785_2741_e5cc,
         ),
+        // Updated at P21 L8 (RC-20: actual 60 B ACK max_frame_bytes on reverse rail links).
         (
             "configs/p16/rail_mini_roce.toml",
             775_146,
-            0xfd92_6e7a_eb9a_cc76,
+            0xa099_7888_345e_b01e,
         ),
         (
             "configs/p16/rail_mini_tcp_allgather.toml",
@@ -384,10 +385,11 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             236_648,
             0x5b0a_f26f_a7d6_6742,
         ),
+        // Updated at P21 L8 (RC-20: actual reply/forward max_frame_bytes).
         (
             "tests/fixtures/aicb/reduced-dense-megatron.toml",
             1_654_663,
-            0xe268_b2b5_71d3_5d8a,
+            0xe826_886f_e908_e294,
         ),
     ];
     for &(path, bytes, fnv1a64) in IMAGES {

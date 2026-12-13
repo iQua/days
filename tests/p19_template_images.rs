@@ -730,6 +730,14 @@ fn check_anchored_application(scenario: &str) {
     )
     .unwrap();
     r.body(&trace.records.iter().collect::<Vec<_>>(), None, 0, 0, 0);
+    // P21 L3 (RC-4, decision 540): flush terminal work after the last communication,
+    // omitting only the final 1 ns bookkeeping tick.
+    let tail = r.delay.saturating_sub(1);
+    if tail > 0 {
+        let world = r.world.clone();
+        let after = std::mem::take(&mut r.after);
+        r.push(&world, OperationKind::Compute { duration_ns: tail }, after);
+    }
     assert_eq!(r.ir, actual, "anchored fragment including fused local TP");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fabric.toml");
