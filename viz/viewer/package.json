@@ -8,6 +8,7 @@
     "check": "node test/check.js",
     "generate": "node test/generate.js",
     "bench": "node test/bench.js",
+    "bench:pick": "node test/pick-speed.js",
     "record": "node test/record.js",
     "zoom": "node test/zoom.js",
     "real": "node test/real.js"

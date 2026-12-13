@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { foreground } from './picking.js'
+import { cutoff, foreground } from './picking.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { activity, detailLevels } from './hardware.js'
@@ -154,18 +154,16 @@ export function locators(layer, plan, d) {
         radius: { value: size },
         fade: { value: dense ? 45 : 108 },
         focal: { value: 1120 },
-        bias: { value: 5 },
       },
       vertexShader: `
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      uniform float radius,fade,focal,bias;
+      uniform float radius,fade,focal;
       varying vec2 xy;
       varying vec4 ink;
       void main(){
         vec4 p=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
         float t=smoothstep(fade*.65,fade,-p.z);
-        p.xyz*=max(.001,1.-bias/max(.001,-p.z));
         p.xy+=position.xy*radius*(-p.z)/focal;
         xy=position.xy;
         ink=vec4(instanceColor,t);
@@ -184,6 +182,7 @@ export function locators(layer, plan, d) {
         vec3 rgb=mix(vec3(.012,.049,.11),ink.rgb,band+core);
         float alpha=1.-smoothstep(.54,.9,d);
         gl_FragColor=vec4(rgb,ink.a*alpha);
+        ${cutoff}
       }`,
       transparent: true,
       depthWrite: false,

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { foreground } from './picking.js'
+import { cutoff, foreground } from './picking.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { metal } from './atmosphere.js'
 import { utilization } from './fabric.js'
@@ -42,10 +42,12 @@ export function installSites(layer, d, plan, label) {
        float d=length(p);
        float l=.46*exp(-5.*d*d)+.58*(1.-smoothstep(.1,.28,d))+.65*(1.-smoothstep(.0,max(.025,fwidth(d)),abs(d-.72)));
        gl_FragColor=vec4(.15,.86,1.,l);
+       ${cutoff}
      }`,
     }),
     sites.length,
   )
+  halos.userData.items = []
   const sitesLayer = new T.Group()
   layer.add(sitesLayer, halos)
   const compact = sites.length > 100 ? 0.56 : 1
@@ -211,7 +213,7 @@ export function installSites(layer, d, plan, label) {
           m.release()
           models.delete(site)
         } else {
-          m.g.visible = amount < 1
+          m.g.visible = 1 - amount >= 1 / 255
           if (m.g.visible) {
             m.update(rows, width, 1 - amount)
           }
@@ -219,6 +221,7 @@ export function installSites(layer, d, plan, label) {
       }
       if (amount === 0) continue
       s.setScalar(compact * amount)
+      halos.userData.items[count] = plan.devices[site.index].item
       halos.setMatrixAt(count++, matrix.copy(site.lens).scale(s))
     }
     halos.count = count

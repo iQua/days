@@ -42,14 +42,26 @@ async function calibrate(page) {
   return probes
 }
 
-function instrument() {
+function instrument(hover) {
   window.samples = []
   let submitStart, submitEnd
+  let moves = 0
   // Wrap the existing timer hooks only in the benchmark page. Submission
   // measures the main thread inside renderer.render(), distinct from GPU time.
   const begin = window.onVizGpuBegin
   const end = window.onVizGpuEnd
   window.onVizGpuBegin = gl => {
+    if (hover) {
+      const canvas = gl.canvas
+      canvas.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerType: 'mouse',
+          clientX: canvas.clientWidth * (0.5 + 0.28 * Math.sin(moves * 0.063)),
+          clientY: canvas.clientHeight * (0.5 + 0.21 * Math.cos(moves * 0.13)),
+        }),
+      )
+      moves++
+    }
     begin(gl)
     submitStart = performance.now()
   }
@@ -154,7 +166,8 @@ async function measure(headless, topology, directory) {
       headless ? { viewport: panel, screen: panel, deviceScaleFactor: 2 } : { viewport: null },
     )
     // One script guarantees the GPU timer hooks exist before wrapping them.
-    await page.addInitScript({ content: `(${installGpu})(); (${instrument})();` })
+    const hover = process.env.PICK_HOVER === '1'
+    await page.addInitScript({ content: `(${installGpu})(); (${instrument})(${hover});` })
     const client = await page.context().newCDPSession(page)
     const events = []
     client.on('Tracing.dataCollected', ({ value }) => {
@@ -212,6 +225,7 @@ async function measure(headless, topology, directory) {
     const hz = (1000 * (workload.rounds - 1)) / (sent.at(-2).pub - sent[1].pub)
     const summary = {
       mode,
+      hover,
       chrome: browser.version(),
       viewport,
       workload,

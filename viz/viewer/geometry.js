@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { foreground } from './picking.js'
+import { cutoff, foreground } from './picking.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { colors, signalColors, signals, utilization } from './fabric.js'
 import { dial, signalSites, place } from './world.js'
@@ -114,6 +114,7 @@ function strips(layer, edges, uniforms, globe, dense) {
      if(line.z<0.){
        float fade=line.z< -1.?(1.-smoothstep(20.,68.,line.w))*.13:.125;
        gl_FragColor=vec4(.28,.64,.97,fade*(1.-smoothstep(.1,.88,y))*value.y);
+       ${cutoff}
        return;
      }
      float u=value.x;
@@ -131,7 +132,13 @@ function strips(layer, edges, uniforms, globe, dense) {
      #ifdef GLOBE
        tint+=vec3(.012,.055,.12)*(1.-u);
      #endif
+     // Bloom lights neighbouring pixels. Only the actual filament
+     // owns a hit, including the fading edge of its visible core.
+     #ifdef PICK_PASS
+       if(value.y*core*(.65+.22*u)<1./255.) discard;
+     #endif
      gl_FragColor=vec4(tint,value.y*(core*(.65+.22*u)+u*bloom));
+     ${cutoff}
      #include <colorspace_fragment>
    }`,
   })
@@ -267,7 +274,7 @@ export function network(layer, d, plan, uniforms) {
           'varying float fade;\n' +
           shader.fragmentShader.replace(
             '#include <color_fragment>',
-            '#include <color_fragment>\nif(fade<=0.) discard; diffuseColor.a*=fade;',
+            '#include <color_fragment>\ndiffuseColor.a*=fade; if(diffuseColor.a<1./255.) discard;',
           )
       }
     for (const e of edges)

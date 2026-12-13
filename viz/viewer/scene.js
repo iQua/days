@@ -5,7 +5,7 @@ import { hit as cameraHit, navigation, viewFor } from './navigation.js'
 import { installSites, callouts } from './sites.js'
 import { Descent } from './descent.js'
 import { Flight } from './flight.js'
-import { pickMesh } from './picking.js'
+import { createPicker } from './picking.js'
 import { layout } from './layout.js'
 import { worldPlan, dial, place } from './world.js'
 import { projection } from './store.js'
@@ -180,7 +180,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     animate = true,
     last = 0,
     ready = false
-  const ndc = new T.Vector2()
+  const readPick = createPicker(renderer, layer, camera)
   function resize() {
     width = root.clientWidth
     height = root.clientHeight
@@ -229,6 +229,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
+    window.onVizPicker?.({ pick: readPick, renderer, layer, camera, world })
     if (active) graphic.highlight(active, focus)
     ready = plan.kind !== 'globe'
     if (!ready) {
@@ -289,8 +290,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   }
   function pick(x, y) {
     if (!plan) return
-    ndc.set((x / width) * 2 - 1, 1 - (y / height) * 2)
-    const item = pickMesh(layer, camera, ndc, uniforms.viewport.value, plan, renderer.getPixelRatio())
+    const item = readPick(x, y)
     if (item) return hitFor({ ...item })
   }
   canvas.addEventListener('pointermove', e => {
@@ -380,7 +380,10 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     renderer.render(world, camera)
     window.onVizGpuEnd?.()
     if (settled && ready && root.dataset.settled !== 'true') root.dataset.settled = 'true'
-    if (ready && root.dataset.ready !== 'true') root.dataset.ready = 'true'
+    if (ready && root.dataset.ready !== 'true') {
+      root.dataset.ready = 'true'
+      readPick(width / 2, height / 2, true)
+    }
     // Submit before updating DOM overlays so a tooltip error cannot block a draw.
     tags?.(flight.eye, camera, focus)
     tooltip()

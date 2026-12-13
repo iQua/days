@@ -113,12 +113,15 @@ export function installPlatforms(layer, plan) {
       part(p, s * 1.42, 4.55, 2.06, 1.62, 3.19, 0.16, dark)
       // Partition the actual gauge window hit by its measured slots.
       const bank = s > 0 ? p.tx : p.rx
-      const meter = point => {
-        const x = point.x * Math.cos(p.angle) - point.z * Math.sin(p.angle)
-        const slot = bank.find(q => Math.abs(q.x - x) <= q.pitch / 2)
-        if (slot) return { type: 'link', index: slot.index, row: slot.row, panel: true }
+      // Instance the visible slot faces themselves. The unmeasured
+      // border still writes depth, with no owner.
+      const face = (x, width, item) => part(p, x, 4.54, 2.157, width, 2.53, 0.04, 0x2d475d, false, item)
+      if (!bank.length) face(s * 1.42, 1.35)
+      else {
+        for (const q of bank) face(q.x, q.pitch, { type: 'link', index: q.index, row: q.row, panel: true })
+        const border = (1.35 - bank.length * bank[0].pitch) / 2
+        for (const side of [-1, 1]) face(s * 1.42 + (side * (1.35 - border)) / 2, border)
       }
-      part(p, s * 1.42, 4.54, 2.157, 1.35, 2.53, 0.04, 0x2d475d, false, meter)
       for (const x of [0.63, 2.21]) part(p, s * x, 4.57, 2.146, 0.022, 2.53, 0.025, s > 0 ? gold : blue, true)
       for (let j = 0; j < 9; j++) part(p, s * 1.42 - 0.6, 3.62 + j * 0.222, 2.191, 0.039, 0.122, 0.021, steel)
       for (const z of [2.05, 2.16]) part(p, s * 3.39, 2.47, z, 1.09, 0.08, 0.08, gold, true)
