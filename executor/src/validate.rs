@@ -7232,18 +7232,23 @@ fn roce_timer_installations(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     rto_ns: u64,
+    armed_deadline: Option<u64>,
     pacing_ticks: u64,
     feedback_packets: u64,
 ) -> Result<u64, ValidationError> {
-    if rto_ns == 0 {
+    if rto_ns == 0 || (armed_deadline.is_none() && pacing_ticks == 0) {
         return Ok(0);
     }
-    // The first pending event may itself be a timeout, even at the stop.
-    // Each subsequent firing needs at least one full RTO after the preceding one.
-    let timeouts = flow_index
-        .first_admissible_event_time_ns
-        .map_or(0, |first| ticks_from(first, image.stop_time_ns, rto_ns));
-    u64::try_from(u128::from(pacing_ticks) + u128::from(feedback_packets) + timeouts)
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Ok(0);
+    };
+    // An unarmed pair can start its timer chain immediately. Once armed, that
+    // installation has been issued. Only the actual deadline can fire before
+    // first + RTO, even if feedback replaces a distant imported deadline.
+    // Every subsequent firing needs a full RTO after the preceding one.
+    let start = armed_deadline.map_or(first, |deadline| deadline.min(first.saturating_add(rto_ns)));
+    let timers = ticks_from(start, image.stop_time_ns, rto_ns);
+    u64::try_from(u128::from(pacing_ticks) + u128::from(feedback_packets) + timers)
         .map_err(|_| ValidationError::new("RoCE timer installation bound exceeds u64"))
 }
 
@@ -8872,6 +8877,7 @@ fn validate_origin_sequences(
     {
         let state = &image.host_states[owner.state_slot as usize];
         let mut resident_roce_data = 0_u128;
+        let mut roce_data = 0_u128;
         for generator in staged_generators(state) {
             let emissions = match generator.kind {
                 FlowGeneratorKind::Constant(_) if is_compute_generator(generator) => {
@@ -8918,11 +8924,13 @@ fn validate_origin_sequences(
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
                     resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    roce_data += u128::from(work.data_by_flow[slot]);
                     let feedback_packets = work.feedback_by_flow[slot];
                     let timers = roce_timer_installations(
                         image,
                         flow_index,
                         roce.rto_ns,
+                        (roce.snd_una < generator.bytes_emitted).then_some(roce.rto_deadline_ns),
                         pacing_ticks,
                         feedback_packets,
                     )?;
@@ -8946,13 +8954,26 @@ fn validate_origin_sequences(
             let queued = state.queue.len() as u128;
             let slot = owner.id.0 as usize;
             if state.pfc.is_some() {
-                // TxReady emits both TxComplete and RemoteArrival when service
-                // starts. An in-service or forwarded packet has spent both.
-                // Keep every TxReady allowance: a PAUSE can prevent service
-                // after a RESUME has already scheduled a wakeup.
+                // Service has spent TxReady, TxComplete and RemoteArrival.
+                // With only paced data and one controller, runtime PAUSEs
+                // precede both RESUMEs (same lane, phase 0 before phase 2)
+                // and local pacing/completion decisions at the same instant.
+                // Keep the extra wakeup allowance for other traffic or
+                // independent controllers that can race a RESUME.
                 let started = resident_roce_data.saturating_sub(queued);
+                let mut controllers = staged_generators(state).filter_map(|generator| {
+                    let flow = &image.flows[generator.flow.0 as usize];
+                    flow.route
+                        .get(1)
+                        .map(|id| image.links[id.0 as usize].source)
+                });
+                let first = controllers.next();
+                if transmissions_by_node[slot] != roce_data
+                    || controllers.any(|id| Some(id) != first)
+                {
+                    emissions_by_node[slot] += started;
+                }
                 transmissions_by_node[slot] -= started;
-                emissions_by_node[slot] += started;
             } else {
                 let local = queued + u128::from(state.in_service.is_some());
                 transmissions_by_node[slot] -= resident_roce_data.saturating_sub(local);

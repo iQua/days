@@ -7842,10 +7842,11 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn review_l9_three_qp() {
-            for (stop, rto_ns) in [
-                ("9063664025.915370479", 58),
-                ("9074969592.923439554", 68),
-                ("9077744557.267068882", 71),
+            for (stop, rto_ns, cursor) in [
+                ("9063664025.915370479", 58, 98),
+                ("9074969592.923439554", 68, 98),
+                ("9077744557.267068882", 71, 98),
+                ("9150170671.482912501", 0, 97),
             ] {
                 let line = fast_line(stop);
                 let qp = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
@@ -7857,7 +7858,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                 for cut in [40, 41, 42, 59, 61, rto_ns, rto_ns + 1, 1000, 1001] {
                     let saved = checkpoint(image.clone(), cut);
                     if cut == 41 {
-                        assert_eq!(saved.host_states[0].next_origin_seq, 98);
+                        assert_eq!(saved.host_states[0].next_origin_seq, cursor);
                     }
                     admits(&saved);
                     let resumed = run_scalar(&saved, None).unwrap();
@@ -7866,6 +7867,34 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                     assert_eq!(resumed.resident_packets, whole.resident_packets);
                     assert_eq!(resumed.pending_events, whole.pending_events);
                 }
+            }
+        }
+
+        #[test]
+        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
+            let line = fast_line("9212317256.147398924");
+            let pfc = PFC
+                .replace("[link]", "[link]\npropagation_ns = 50")
+                .replace("6000, 500, 500", "30000, 30000, 30000");
+            let timed = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            let untimed = pair(2000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}")
+                .replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
+            let image = lower(&text).unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [41, 61, 81, 101, 121] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 81 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, 187);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
             }
         }
 
