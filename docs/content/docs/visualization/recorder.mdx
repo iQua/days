@@ -3,7 +3,7 @@ title: Live CPU Runs, Recording and Replay
 description: Build days-viz, watch CPU rounds live, record exact committed runs on Scalar, CPU or Metal, and replay them over a local WebSocket.
 ---
 
-**Scope: Days AGO.** `days-viz` writes committed recordings in [wire format v1](/docs/visualization/wire-format) and replays them to the [viewer](/docs/visualization/viewer). Run the commands below from the repository root.
+`days-viz` records sampled CPU windows in DVIZ v2 or exact rounds in [DVIZ v1](/docs/visualization/wire-format). It replays both formats to the [viewer](/docs/visualization/viewer). Run the commands below from the repository root.
 
 ## Build
 
@@ -30,7 +30,11 @@ target/release/days-viz serve --live configs/viz/abilene.toml --port 8080 \
 
 In Chrome open [the local viewer](http://127.0.0.1:8079/?demo=recorder) or choose **days-viz serve**. Each WebSocket connection starts a fresh CPU run. The server handles one client at a time. `--pace` applies only to replay. A short simulation may finish before the first frame is drawn.
 
-The tap starts with four pages of 64 rounds each. `--tap-pages` adjusts that capacity within the grant. The example allows 1,024 queued rounds to absorb bursts during browser startup. When the ring fills, the CPU keeps running. GAP identifies the missing interval and SNAPSHOT restores the prefix. A failed attempt sends INVALIDATE when possible. The viewer treats all updates as tentative until it validates END. Disconnecting cannot stop the CPU run.
+By default, `serve --live` and `record --live` sample the first round, the next safe cut after each 33 ms of wall time and the final cut. Each DVIZ v2 WINDOW reports completed bytes over its round range and the queue bytes, waiting packet count, service state and paused priorities at the end. Sample boundaries can vary between runs. Busy nanoseconds, ECN marks and XOFF/XON transition counts are unavailable in this mode. Add `--exact` to either live command for the v1 per-round stream. Offline recording always uses v1.
+
+When the full dictionary exceeds the reader’s 262,144 table entries, v2 keeps the route and stage metadata for the selected flow only. Use `--focus-flow` to choose it. The default is the first flow with a forward packet path. All directions still contribute to the window values.
+
+The tap starts with four pages of 64 records each. `--tap-pages` adjusts that capacity within the grant. When the ring fills, the CPU keeps running. A v2 WINDOW combines consecutive ranges, preserves their totals and reports the number of skipped sample cuts. In exact mode, GAP identifies the missing interval and SNAPSHOT restores the prefix. A failed attempt sends INVALIDATE when possible. The viewer treats all updates as tentative until it validates END. Disconnecting cannot stop the CPU run.
 
 `record --live` uses the same CPU tap. Choose the output according to what the reader expects.
 
@@ -44,7 +48,7 @@ target/release/days-viz record --live configs/viz/abilene.toml \
     --tap-headroom-bytes 16777216 --tap-pages 16 --out abilene.dvz
 ```
 
-Standard output without `--out` contains a live protocol stream. On Unix the writer allows up to five seconds without progress on a pipe or socket. After the CPU returns it has at most five seconds in total to finish, even if the reader keeps taking a few bytes. A timeout leaves the stream incomplete and the recorder exits unsuccessfully. Keep stderr separate for diagnostics. A raw trace contains provisional flags and cannot be replayed as a recording. With `--out`, budget up to 64 MiB separately for private staging. A successful recording retains any GAP and SNAPSHOT pairs. Oversized or failed attempts leave the destination untouched. Use offline export when every round must be retained.
+Standard output without `--out` contains a live protocol stream. On Unix the writer allows up to five seconds without progress on a pipe or socket. The CPU first hashes the complete Summary to confirm the result. Once it queues END, one five-second deadline covers all remaining output, including delivery of END or publication of the staged file. Slow progress cannot extend that deadline. On timeout the recorder exits unsuccessfully and leaves the stream incomplete or the destination unchanged. Keep stderr separate for diagnostics. A raw trace contains provisional flags and cannot be replayed as a recording. With `--out`, budget up to 64 MiB separately for private staging. A successful recording retains any GAP and SNAPSHOT pairs. Oversized or failed attempts leave the destination untouched. Use offline export when every round must be retained.
 
 Both live commands accept `--workers` (default 1), `--exclusive-horizon-ns` and `--focus-flow`. Live recording uses CPU and accepts an explicit `--backend cpu`. It takes windows directly from the executor, so the offline Scalar witness limits below do not apply.
 
@@ -104,7 +108,7 @@ Resumed images, overlapping service, zero-delay channels and missing identities 
 
 ### Rows and groups
 
-A scenario with at most 256 directed links is recorded with one row per direction (`mode` 0). A larger scenario is recorded with groups (`mode` 1). The forward and reverse paths of the first route with a nonempty forward path are kept as single-direction groups. Every other direction joins the group for its ordered pair of `(kind, tier)` values at the sending and receiving hardware, so hosts stay separate from untiered switches. `--focus-flow ID` selects that flow instead, and it also forces grouping on a small scenario. A flow without a packet path, such as a delay-only notification or a compute stage, is refused with `focus flow ID has no packet route`. The groups use the reductions described on the [architecture page](/docs/visualization/architecture#why-rounds-and-not-events).
+A scenario with at most 256 directed links is recorded with one row per direction (`mode` 0). A larger scenario is recorded with groups (`mode` 1). The forward and reverse paths of the first route with a nonempty forward path are kept as single-direction groups. Every other direction joins the group for its ordered pair of `(kind, tier)` values at the sending and receiving hardware, so hosts stay separate from untiered switches. `--focus-flow ID` selects that flow instead, and it also forces grouping on a small scenario. A flow without a packet path, such as a delay-only notification or a compute stage, is refused with `focus flow ID has no packet route`. The groups use the reductions described on the [architecture page](/docs/visualization/architecture#why-the-viewer-uses-safe-cuts).
 
 ### Names and coordinates
 
@@ -123,7 +127,7 @@ Serving ws://127.0.0.1:8080
 ```
 
 - Each record is sent as its own binary message with the original bytes. The concatenated messages equal the file.
-- `--pace N` sends `N` rounds per second. Without `--pace`, replay follows elapsed simulation time from the first round's `F`, so one simulated millisecond takes one millisecond.
+- `--pace N` advances `N` rounds per second. A WINDOW appears at the last round it covers. Without `--pace`, replay follows elapsed simulation time from the first WINDOW's end cut `H` in v2 or the first round's `F` in v1.
 - The server handles one client at a time and replays from the beginning for each connection. It closes the connection normally after END.
 - `serve` validates the whole file before listening. It refuses files over 64 MiB, invalid streams and files with provisional records, such as a raw capture of a live attempt.
 

@@ -1,9 +1,9 @@
 ---
-title: Wire Format v1
-description: Byte-level reference for DVIZ v1 records, the optional placement block, the display digest and the reader's validation rules.
+title: Wire Formats v1 and v2
+description: Byte-level reference for DVIZ records, the optional placement block, the display digest and the reader's validation rules.
 ---
 
-**Scope: Days AGO.** This page is the reference for `DVIZ` version 1, the format of both recordings (`.dvz` files) and WebSocket feeds. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
+**Scope: Days AGO.** Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
 
 ## Framing
 
@@ -12,7 +12,7 @@ description: Byte-level reference for DVIZ v1 records, the optional placement bl
 - A file is a concatenation of records. Each WebSocket binary message carries one or more whole, consecutive records with the same bytes. Concatenating the message payloads reproduces the file. Text messages are not allowed. A file reader may receive records split at any byte and exposes nothing from a partial record.
 - Readers keep every `u64` and `u128` as an exact integer. The browser uses `BigInt` and subtracts wide timestamps before converting to a display fraction.
 
-## Stream grammar
+## Stream grammar in v1
 
 One file or one connection describes a single run ID. Attempts are numbered from zero and increase on each whole-window restart.
 
@@ -192,3 +192,19 @@ Reader resource limits are separate from these errors: at most 16 MiB per record
 | `geo.bin` | 2,510 | A four-router WAN with a 134-byte geographic placement block | `b3f9b2df55dd65c3` | `ed4cfaa6dab342e0` |
 
 `retry.bin` is a protocol trace with a discarded attempt, so it is not a valid committed recording. `viz/recorder/pulse.toml` is the scenario behind `pulse.bin`; [Recording and replay](/docs/visualization/recorder#check-a-recording-against-a-golden-stream) shows how to reproduce it.
+
+## Sampled windows in v2
+
+All records carry version 2. DICT, INVALIDATE and END keep their v1 layouts and attempt rules. DICT requires CPU (`backend = 2`) and `k = 0`. The only update is WINDOW (tag 7), with `120 + 48 × R` bytes including the common header. A zero-round run has no updates.
+
+```text
+first:u64 next:u64 f:u64 h:u128 events:u128 messages:u128 skipped:u64 digest:u64
+Row[R]
+Row = completed_bytes:u128 wait:u128 waiting:u64 in_service:u8 paused:u8 z6
+```
+
+Windows cover consecutive nonempty round ranges `[first, next)` starting with `[0, 1)`. The first round starts at `f` and the last ends at `h`. Counts include all covered rounds. `skipped` counts intermediate sample cuts lost to a full ring. The next publication still covers every completed byte. END confirms the total number of rounds.
+
+Each row gives a byte delta and the final waiting bytes, waiting packets, service bit and pause mask. Groups sum the delta, take independent queue maxima and combine bits with OR. Unsampled decisions and service durations are unavailable.
+
+Use the v1 display seed calculation with the five ASCII bytes `DVIZ2`. For each window, continue FNV-1a over the little-endian payload fields in order through `skipped`, followed by each row without its six padding bytes. Exclude the header and digest field. END repeats the final digest. Sampling depends on wall time, so matching simulations can have different window digests.

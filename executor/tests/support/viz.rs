@@ -97,30 +97,38 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
 #[test]
 fn discard_invalidates_a_visible_prefix_without_confirmation() {
     for kind in [CpuFaultKind::Failure, CpuFaultKind::Panic] {
-        let (tap, mut rx) = VizObserver::channel(vec![], 4);
-        let mut tap = tap.with_host_headroom(1 << 20);
-        let config = CpuConfig {
-            fault_injection: Some(CpuFaultInjection {
-                worker: 0,
-                round: 1,
-                after_events: 0,
-                kind,
-            }),
-            ..Default::default()
-        };
-        let model = final_tick();
-        let control = viz::run_cpu(&model, None, config, None).unwrap_err();
-        assert_eq!(
-            viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap_err(),
-            control
-        );
-        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
-        assert!(matches!(rx.try_recv(), Some(Record::Round(_))));
-        assert!(matches!(
-            rx.try_recv(),
-            Some(Record::Invalidate { reason: 2, .. })
-        ));
-        assert!(rx.try_recv().is_none());
+        for windows in [false, true] {
+            let (tap, mut rx) = VizObserver::channel(vec![], 4);
+            let mut tap = tap.with_host_headroom(1 << 20);
+            if windows {
+                tap = tap.with_windows();
+            }
+            let config = CpuConfig {
+                fault_injection: Some(CpuFaultInjection {
+                    worker: 0,
+                    round: 1,
+                    after_events: 0,
+                    kind,
+                }),
+                ..Default::default()
+            };
+            let model = final_tick();
+            let control = viz::run_cpu(&model, None, config, None).unwrap_err();
+            assert_eq!(
+                viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap_err(),
+                control
+            );
+            assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+            assert!(matches!(
+                (windows, rx.try_recv()),
+                (false, Some(Record::Round(_))) | (true, Some(Record::Window(_)))
+            ));
+            assert!(matches!(
+                rx.try_recv(),
+                Some(Record::Invalidate { reason: 2, .. })
+            ));
+            assert!(rx.try_recv().is_none());
+        }
     }
 }
 
@@ -230,7 +238,9 @@ fn a_stalled_reader_gets_the_full_prefix_before_end() {
                     assert_eq!(*rounds, visible + lost);
                     digests.push(*digest);
                 }
-                Record::Invalidate { .. } => panic!("unexpected discard"),
+                Record::Invalidate { .. } | Record::Window(_) => {
+                    panic!("unexpected control or window")
+                }
             }
         }
         assert_eq!(visible, run.totals.rounds.min(slots as u64));
@@ -460,5 +470,48 @@ fn unknown_headroom_closes_a_partitioned_feed_before_start() {
         tap.confirm_partitioned(&model, &run.result);
         assert_eq!(run.result.into_run_result(&model).unwrap(), scalar);
         assert!(rx.try_recv().is_none() && rx.is_closed(), "ranks={ranks}");
+    }
+}
+
+#[test]
+fn windows_do_not_publish_one_page_per_round() {
+    let mut model = direct_packets(1, 201);
+    add_sink_owned_egress(&mut model);
+    let oracle = days_executor::run_scalar(&model, None).unwrap();
+    for (granularity, straggler_threshold_events) in [
+        (ChunkGranularity::Static, None),
+        (ChunkGranularity::Static, Some(0)),
+        (ChunkGranularity::Fixed(1), None),
+    ] {
+        let config = CpuConfig {
+            workers: 2,
+            granularity,
+            straggler_threshold_events,
+            ..Default::default()
+        };
+        let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
+        let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+        let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
+        assert_eq!(run.result, oracle);
+        tap.confirm(&run.result);
+        assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+        let Some(Record::Window(a)) = rx.try_recv() else {
+            panic!("missing first sample")
+        };
+        assert_eq!((a.first, a.next), (0, 1));
+        let bytes = a.rows[0].completed_bytes;
+        let Some(Record::Window(b)) = rx.try_recv() else {
+            panic!("missing Finish")
+        };
+        assert_eq!((b.first, b.next), (1, run.totals.rounds));
+        assert_eq!(
+            bytes + b.rows[0].completed_bytes,
+            oracle.summary.departed_bytes
+        );
+        let expected = b.digest;
+        assert!(
+            matches!(rx.try_recv(),Some(Record::End{rounds,digest,..}) if *digest == expected && *rounds == run.totals.rounds)
+        );
+        assert!(rx.try_recv().is_none() && rx.is_closed());
     }
 }

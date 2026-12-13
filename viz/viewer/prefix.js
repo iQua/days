@@ -14,7 +14,7 @@ export function feed(hash, bytes, start, length) {
 }
 
 export function seed(d) {
-  const domain = new TextEncoder().encode('DVIZ1')
+  const domain = new TextEncoder().encode(d.version === 2 ? 'DVIZ2' : 'DVIZ1')
   let hash = feed(0xcbf29ce484222325n, domain, 0, domain.length)
   const bytes = new Uint8Array(16)
   function add(value, width) {
@@ -63,12 +63,11 @@ function checkWait(limit, wait) {
 // cross-field bounds before mutating it or publishing the new position.
 export function initial(d) {
   const limits = byteLimits(d)
-  const rows = limits.map(() => ({
-    busy_total: 0n,
-    marks_total: 0n,
-    xoff_total: 0n,
-    xon_total: 0n,
-  }))
+  const rows = limits.map(() =>
+    d.version === 2
+      ? { completed_bytes: 0n }
+      : { busy_total: 0n, marks_total: 0n, xoff_total: 0n, xon_total: 0n },
+  )
   return { resume: 0n, prev_h: 0n, events_total: 0n, messages_total: 0n, digest: seed(d), rows, limits }
 }
 
@@ -102,6 +101,35 @@ export function addRound(prefix, r) {
     total.xoff_total += BigInt(row.xoff)
     total.xon_total += BigInt(row.xon)
   }
+}
+
+// WINDOW totals cover every round, even when the writer coalesced scheduled cuts.
+export function addWindow(d, p, r) {
+  const span = r.next - r.first
+  check(r.first === p.resume && span > 0n && (r.first !== 0n || span === 1n), 'BadWindow')
+  check(r.f >= p.prev_h && r.f < r.h && r.h <= d.end, 'BadHorizon')
+  const last = r.f + (span - 1n) * d.lookahead
+  const earliest = min(d.end, last + d.lookahead)
+  check(
+    d.lookahead === 0n
+      ? span === 1n && r.h === d.end && r.messages === 0n
+      : last < d.end && r.h >= earliest && (span > 1n || r.h === earliest),
+    'BadHorizon',
+  )
+  check(r.events >= span && r.skipped < span && r.rows.length === p.rows.length, 'BadCounts')
+  const max = (1n << 128n) - 1n
+  check(r.events + p.events_total <= max && r.messages + p.messages_total <= max, 'BadTotals')
+  for (const [i, row] of r.rows.entries()) {
+    check(row.in_service <= 1, 'BadService')
+    if (p.limits[i] !== U64) checkWait(p.limits[i], row.wait)
+    check(row.completed_bytes + p.rows[i].completed_bytes <= max, 'BadTotals')
+  }
+  p.digest = r.digest
+  p.resume = r.next
+  p.prev_h = r.h
+  p.events_total += r.events
+  p.messages_total += r.messages
+  for (const [i, row] of r.rows.entries()) p.rows[i].completed_bytes += row.completed_bytes
 }
 
 export function snapshot(d, prefix, gap, s) {

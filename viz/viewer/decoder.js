@@ -1,5 +1,5 @@
-import { addRound, checkEnd, feed, initial, snapshot } from './prefix.js'
-import { check, headerSize, readHeader, readRecord, sampleSize, samplesStart } from './wire.js'
+import { addRound, addWindow, checkEnd, feed, initial, snapshot } from './prefix.js'
+import { check, gaugeSize, gaugesStart, headerSize, readHeader, readRecord, sampleSize, samplesStart } from './wire.js'
 export { seed } from './prefix.js'
 export { ResourceError, WireError } from './wire.js'
 
@@ -24,7 +24,7 @@ function ordered(rows, key) {
 function dictionary(d) {
   check(d.image_bytes > 0n && d.end <= d.stop + 1n, 'BadImage')
   check(d.time_unit === 1 && d.size_unit === 1 && d.rate_unit === 1, 'BadUnits')
-  check(d.backend <= 5, 'BadBackend')
+  check(d.version === 2 ? d.backend === 2 && d.k === 0 : d.backend <= 5, 'BadBackend')
   check(d.mode === Number(d.n_groups > 0), 'BadMode')
   let previous
   for (const hw of d.hardware) {
@@ -183,6 +183,7 @@ export class Decoder {
   #accept(r) {
     const d = this.identity
     const p = this.prefix
+    check(!d || r.version === d.version, 'BadVersion')
     check(r.seq === this.seq && (r.seq < U64 || r.type === 'end'), 'BadSequence')
     this.seq++
     if (!p) {
@@ -206,8 +207,8 @@ export class Decoder {
         value: feed(0xcbf29ce484222325n, this.buffer, headerSize, r.length - headerSize),
       })
       // Retain only scalar identity and clock fields across an invalidation.
-      const { attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead } = r
-      this.identity = { attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead }
+      const { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead } = r
+      this.identity = { version, attempt, run_id, flags, image_bytes, image_fnv, stop, end, lookahead }
       this.prefix = initial(r)
       this.rows = this.prefix.rows.length
       this.k = r.k
@@ -217,6 +218,16 @@ export class Decoder {
     check(r.flags === (r.type === 'end' ? 0 : d.flags), 'BadFlags')
     check(!this.gap || r.type === 'snapshot', 'MissingSnapshot')
     switch (r.type) {
+      case 'window': {
+        // Hash the payload without the digest itself or the six padding bytes per row.
+        let digest = feed(p.digest, this.buffer, headerSize, gaugesStart - headerSize - 8)
+        for (let i = gaugesStart; i < r.length; i += gaugeSize) {
+          digest = feed(digest, this.buffer, i, gaugeSize - 6)
+        }
+        check(r.digest === digest, 'BadDigest')
+        addWindow(d, p, r)
+        break
+      }
       case 'round':
         round(d, p, r, this.buffer)
         break

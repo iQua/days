@@ -6,10 +6,12 @@ mod pipe;
 pub mod viz;
 mod websocket;
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::num::{NonZeroU32, NonZeroUsize};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -26,13 +28,16 @@ enum Engine {
 
 #[derive(clap::Args)]
 struct RunOptions {
-    /// Observe CPU rounds in progress. Only END confirms a tentative stream.
+    /// Sample CPU windows about every 33 ms. Only END confirms a tentative stream.
     #[arg(long)]
     live: bool,
+    /// Use exact per-round DVIZ v1 instead of sampled DVIZ v2.
+    #[arg(long, requires = "live")]
+    exact: bool,
     /// Residual bytes reserved for the tap after ordinary and recorder memory.
     #[arg(long, requires = "live")]
     tap_headroom_bytes: Option<usize>,
-    /// Live ring size in 64-round pages (default 4), charged to tap headroom.
+    /// Live ring size in 64-record pages (default 4), charged to tap headroom.
     #[arg(long, requires = "live")]
     tap_pages: Option<NonZeroUsize>,
     /// CPU worker count (default 1).
@@ -65,6 +70,7 @@ impl RunOptions {
                 return Err("--live requires the CPU backend".into());
             }
             return Ok(Source::Live {
+                windows: !self.exact,
                 workers,
                 pages: self.tap_pages.map_or(4, NonZeroUsize::get),
                 tap_headroom_bytes: self.tap_headroom_bytes.unwrap_or(0),
@@ -137,47 +143,71 @@ fn run(cmd: Command) -> Result<()> {
             let output = io::stdout();
             #[cfg(unix)]
             let _stdout_flags = pipe::Nonblocking::new(&output)?;
+            // Bypass line buffering for both DVIZ and --out status. Neither
+            // may be retried at exit after blocking flags have been restored.
+            #[cfg(unix)]
+            let mut stdout = File::from(output.as_fd().try_clone_to_owned()?);
+            #[cfg(not(unix))]
+            let mut stdout = io::stdout();
             let Some(out) = out else {
-                #[cfg(unix)]
-                let mut stdout = pipe::Stdout::new()?;
-                #[cfg(not(unix))]
-                let mut stdout = io::stdout();
                 source.stream(
                     &config,
                     options.exclusive_horizon_ns,
                     options.focus_flow,
                     run_id,
-                    move |frame| {
-                        stdout.write_all(frame)?;
-                        stdout.flush()
+                    move |frame, deadline| {
+                        #[cfg(unix)]
+                        return pipe::Output(&mut stdout, deadline).write_all(frame);
+                        #[cfg(not(unix))]
+                        stdout.write_all(frame).and_then(|()| stdout.flush())
                     },
                 )?;
                 return Ok(());
             };
-            let bytes = source.record(
-                &config,
-                options.exclusive_horizon_ns,
-                options.focus_flow,
-                run_id,
-            )?;
-            // Stage beside the destination. Never publish a partial or failed attempt.
             let tmp = out.with_added_extension(format!("{run_id}.tmp"));
+            // The command owns cleanup and publication, even when it has to
+            // abandon a reader blocked writing to the temporary file.
             let mut file = File::create_new(&tmp)?;
-            if let Err(e) = file.write_all(&bytes).and_then(|_| fs::rename(&tmp, &out)) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e.into());
-            }
+            let staged = tempfile::TempPath::try_from_path(tmp)?;
+            let stage = move |bytes: Vec<u8>| {
+                file.write_all(&bytes)?;
+                drop(file);
+                Ok(bytes.len())
+            };
+            let bytes = if options.live {
+                let (prepared, deadline) = source.stage_live(
+                    &config,
+                    options.exclusive_horizon_ns,
+                    options.focus_flow,
+                    run_id,
+                    stage,
+                )?;
+                viz::remaining(deadline)?;
+                prepared
+            } else {
+                stage(source.record(
+                    &config,
+                    options.exclusive_horizon_ns,
+                    options.focus_flow,
+                    run_id,
+                )?)?
+            };
+            staged.persist(&out)?;
             let windows = if matches!(backend, Engine::Cpu) {
                 "cpu"
             } else {
                 "scalar"
             };
-            writeln!(
-                io::stdout(),
+            let status = writeln!(
+                stdout,
                 "record=days_viz run_id={run_id} endpoint={backend:?} windows={windows} bytes={} out={}",
-                bytes.len(),
+                bytes,
                 out.display()
-            )?;
+            );
+            // A diagnostic cannot revoke an already published live file.
+            if !options.live {
+                status?;
+            }
         }
         Command::Serve {
             file,
@@ -217,12 +247,22 @@ fn run(cmd: Command) -> Result<()> {
                         send(&mut socket, frames)?;
                     } else {
                         let mut output = socket.try_clone()?;
+                        #[cfg(unix)]
+                        output.set_nonblocking(true)?;
                         if let Err(error) = options.source(Engine::Cpu)?.stream(
                             &file,
                             options.exclusive_horizon_ns,
                             options.focus_flow,
                             rand::random(),
-                            move |frame| websocket::binary(&mut output, frame),
+                            move |frame, deadline| {
+                                #[cfg(unix)]
+                                return websocket::binary(
+                                    &mut pipe::Output(&mut output, deadline),
+                                    frame,
+                                );
+                                #[cfg(not(unix))]
+                                websocket::binary(&mut output, frame)
+                            },
                         ) {
                             // A timed-out writer must never finish the attempt later.
                             let _ = socket.shutdown(std::net::Shutdown::Both);
@@ -259,11 +299,17 @@ fn replay(bytes: &[u8], pace: Option<NonZeroU32>) -> Result<Vec<Frame<'_>>> {
             provisional = true;
             return;
         }
-        if let Body::Round(r) = record.body {
-            let start = *first.get_or_insert(r.f);
+        // WINDOW gauges describe the last cut, even across coalesced samples.
+        let sample = match record.body {
+            Body::Round(r) => Some((r.round, u128::from(r.f))),
+            Body::Window(w) => Some((w.next - 1, w.h)),
+            _ => None,
+        };
+        if let Some((round, cut)) = sample {
+            let start = *first.get_or_insert(cut);
             let ns = match pace {
-                Some(hz) => u128::from(r.round) * 1_000_000_000 / u128::from(hz.get()),
-                None => u128::from(r.f - start),
+                Some(hz) => u128::from(round) * 1_000_000_000 / u128::from(hz.get()),
+                None => cut - start,
             };
             delay = Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32);
         }
@@ -292,6 +338,60 @@ fn send(socket: &mut TcpStream, frames: &[Frame<'_>]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_server_windows_replay_at_sampled_cuts_and_reject_malformed_streams() {
+        let Command::Serve { file, options, .. } = Command::try_parse_from([
+            "days-viz",
+            "serve",
+            "--live",
+            "viz/recorder/pulse.toml",
+            "--port",
+            "0",
+            "--tap-headroom-bytes",
+            "1048576",
+        ])
+        .unwrap() else {
+            unreachable!()
+        };
+        let source = options.source(Engine::Cpu).unwrap();
+        let bytes = source.record(&file, Some(2500), None, 2).unwrap();
+        let frames = replay(&bytes, None).unwrap();
+        assert_eq!(&frames[1].0[..7], b"DVIZ\x02\0\x07");
+        assert_eq!(frames[1].1, Duration::ZERO);
+        assert_eq!(frames.last().unwrap().1.as_nanos(), 2278 - 114);
+        let paced = replay(&bytes, NonZeroU32::new(100)).unwrap();
+        assert_eq!(paced.last().unwrap().1.as_millis(), 40);
+        assert_eq!(
+            paced
+                .iter()
+                .flat_map(|(f, _)| f.iter().copied())
+                .collect::<Vec<_>>(),
+            bytes
+        );
+        let first = frames[0].0.len();
+        let second = first + frames[1].0.len();
+        // CPU backend, mixed versions or tags, sequence, noncontiguous
+        // ranges, empty coverage, skipped cuts, digest, row and padding.
+        for (at, value) in [
+            (84, 1),
+            (first + 4, 1),
+            (first + 6, 2),
+            (first + 24, 2),
+            (second + 32, 0),
+            (first + 40, 0),
+            (first + 104, 1),
+            (first + 112, bytes[first + 112] ^ 1),
+            (first + 120, 1),
+            (first + 160, 2),
+            (first + 162, 1),
+            (bytes.len() - 96 + 4, 1),
+        ] {
+            let mut bad = bytes.clone();
+            bad[at] = value;
+            assert!(replay(&bad, None).is_err(), "accepted mutation at {at}");
+        }
+    }
 
     #[test]
     fn replay_preserves_bytes_pace_and_committed_only_rule() {

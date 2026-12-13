@@ -3,7 +3,7 @@ title: Viewer
 description: Start the three.js viewer, open recordings and feeds, and use its controls, HUD and topology layouts.
 ---
 
-**Scope: Days AGO.** The viewer in `viz/viewer/` is a full-screen three.js application for Chrome. It reads [wire format v1](/docs/visualization/wire-format) from files, HTTP URLs and binary WebSocket feeds, and it includes synthetic live feeds for several topologies. The simulator does not depend on it.
+**Scope: Days AGO.** The viewer in `viz/viewer/` is a full-screen three.js application for Chrome. It reads [DVIZ v1 and v2](/docs/visualization/wire-format) from files, HTTP URLs and binary WebSocket feeds, and it includes synthetic live feeds for several topologies. The simulator does not depend on it.
 
 ## Start
 
@@ -21,7 +21,7 @@ Days viewer at http://127.0.0.1:8079
 
 Open `http://127.0.0.1:8079/` for the 2,048-GPU Clos. Set `PORT` to use another port. The [hardware models](/docs/visualization/assets) are read from `viz/assets/out/`; set `DAYS_VIZ_ASSETS` to the absolute path of another `out` directory to override this.
 
-For a [live CPU run](/docs/visualization/recorder#live-cpu-runs), start `days-viz serve --live` and choose **days-viz serve**. The viewer accepts tentative rounds and confirms them at END.
+For a [live CPU run](/docs/visualization/recorder#live-cpu-runs), start `days-viz serve --live` and choose **days-viz serve**. The viewer accepts tentative windows or rounds and confirms them at END.
 
 The **Abilene** shortcut (`?demo=abilene`) serves a recording from the path in `DAYS_VIZ_ABILENE`. Record one with [`days-viz record`](/docs/visualization/recorder#record) and pass its absolute path:
 
@@ -64,7 +64,9 @@ Each synthetic feed starts a fresh five-minute run at 50 Hz when the page connec
 
 ## The HUD
 
-The HUD shows the safe interval `[F, H)` in nanoseconds and its width, the events and messages of the round, and the ECN and PFC counts. The **End state** panel shows the image byte count and fingerprint and the endpoint `E` from the DICT, and the Summary byte count, Summary fingerprint and display digest from END. **Link measurements** opens the per-row table. When the stream has one row per direction, its level-of-detail menu switches between **Directions** and **Tier groups**, a local regrouping of the inspector rows only. When the producer sent groups, the menu shows **Wire groups** and is disabled: the viewer cannot expand a producer group into its members, and selecting a link inside a multi-link wire group shows the group peak.
+In a sampled v2 stream the HUD shows a half-open range of rounds and completed bytes over that range. Light indicates whether a packet was in service at the final cut. Queue bytes, waiting packet counts and the pause mask also describe that cut. The legend marks busy time, ECN marks and XOFF/XON counts unavailable. A group sums completed bytes, takes separate maxima for waiting packets and bytes, and combines the service bits and pause masks.
+
+In exact v1 streams the HUD shows the safe interval `[F, H)` in nanoseconds and its width, the events and messages of the round, and the ECN and PFC counts. The **End state** panel shows the image byte count and fingerprint and the endpoint `E` from the DICT, and the Summary byte count, Summary fingerprint and display digest from END. **Link measurements** opens the per-row table. When the stream has one row per direction, its level-of-detail menu switches between **Directions** and **Tier groups**, a local regrouping of the inspector rows only. When the producer sent groups, the menu shows **Wire groups** and is disabled: the viewer cannot expand a producer group into its members, and selecting a link inside a multi-link wire group shows the group peak.
 
 In the scene:
 

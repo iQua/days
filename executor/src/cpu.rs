@@ -1571,6 +1571,8 @@ enum WorkerCommand<'image> {
         workers: usize,
     },
     RestoreAndMerge {
+        #[cfg(feature = "viz")]
+        sample: bool,
         round: u64,
         exclusive_horizon_ns: u128,
         workers: usize,
@@ -1627,6 +1629,8 @@ enum WorkerReply<'image> {
 #[derive(Clone, Copy)]
 enum OwnedWorkerCommand {
     RunRound {
+        #[cfg(feature = "viz")]
+        sample: bool,
         exclusive_horizon_ns: u128,
         expected_inbound_batches: u64,
     },
@@ -1718,15 +1722,11 @@ fn worker_loop<'image>(
                     }
                 }
             }
+            #[rustfmt::skip]
             WorkerCommand::Execute {
-                round,
-                round_start,
-                exclusive_horizon_ns,
-                class,
-                first_dispatch_order,
-                items,
-                outbox_capacity,
-                fault,
+                round, round_start, exclusive_horizon_ns,
+                class, first_dispatch_order, items,
+                outbox_capacity, fault,
                 workers,
             } => {
                 if replies
@@ -1816,21 +1816,19 @@ fn worker_loop<'image>(
             #[rustfmt::skip]
             WorkerCommand::RestoreAndMerge {
                 round, exclusive_horizon_ns, workers, returned,
+                #[cfg(feature = "viz")] sample,
             } => {
-                #[cfg(feature = "viz")]
-                tap.reply(round);
                 let started = Instant::now();
                 match shard.restore_and_merge(&ingress, returned, exclusive_horizon_ns, workers) {
-                    Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns)) => replies
-                        .send(WorkerReply::MergeComplete {
-                            worker: shard.worker,
-                            round,
-                            frontier_updates,
-                            heap_pops,
-                            physical_lp_probes,
-                            minimum_ns,
-                            busy_ns: elapsed_ns(started),
-                        }),
+                    Ok((frontier_updates, heap_pops, physical_lp_probes, minimum_ns)) => {
+                        #[cfg(feature = "viz")]
+                        shard.respond(&mut tap, round, sample);
+                        replies.send(WorkerReply::MergeComplete {
+                            worker: shard.worker, round,
+                            frontier_updates, heap_pops,
+                            physical_lp_probes, minimum_ns, busy_ns: elapsed_ns(started),
+                        })
+                    }
                     Err(error) => {
                         let _ = replies.send(WorkerReply::Failed { error });
                         return;
@@ -1838,6 +1836,8 @@ fn worker_loop<'image>(
                 }
             }
             WorkerCommand::Finish => {
+                #[cfg(feature = "viz")]
+                shard.capture(&mut tap);
                 let mut lps = Vec::with_capacity(shard.lps.len());
                 for lp in shard.lps {
                     let Some(lp) = lp else {
@@ -1902,7 +1902,9 @@ fn classified_worker_loop<'image>(
         match command {
             OwnedWorkerCommand::RunRound {
                 exclusive_horizon_ns,
-                expected_inbound_batches: _,
+                #[cfg(feature = "viz")]
+                sample,
+                ..
             } => {
                 let started = Instant::now();
                 let (active, extract_heap_pops, extract_physical_lp_probes) =
@@ -1915,19 +1917,17 @@ fn classified_worker_loop<'image>(
                     };
                 let has_straggler = active.iter().any(|item| item.estimated_events > threshold);
                 for route in presence_routes {
-                    if route
-                        .send(ClassifiedPresence {
-                            round,
-                            source: shard.worker,
-                            has_straggler,
-                        })
-                        .is_err()
-                    {
+                    #[rustfmt::skip]
+                    if route.send(ClassifiedPresence {
+                        round,
+                        source: shard.worker,
+                        has_straggler,
+                    }).is_err() {
                         let _ = replies.send(OwnedWorkerReply::Failed {
                             error: ExecutionError::WorkerChannelDisconnected,
                         });
                         return;
-                    }
+                    };
                 }
                 let mut presence_seen = vec![false; config.workers];
                 let mut round_has_straggler = false;
@@ -2156,7 +2156,7 @@ fn classified_worker_loop<'image>(
                     }
                 };
                 #[cfg(feature = "viz")]
-                tap.reply(round);
+                shard.respond(&mut tap, round, sample);
                 if replies
                     .send(OwnedWorkerReply::RoundComplete {
                         worker: shard.worker,
@@ -2186,6 +2186,8 @@ fn classified_worker_loop<'image>(
                 };
             }
             OwnedWorkerCommand::Finish { .. } => {
+                #[cfg(feature = "viz")]
+                shard.capture(&mut tap);
                 let worker = shard.worker;
                 let lps = match shard.into_lps() {
                     Ok(lps) => lps,
@@ -2243,15 +2245,11 @@ fn owned_worker_loop<'image>(
         .frontier
         .peek_min(&mut setup_heap_pops, &mut setup_physical_lp_probes)
         .map(|entry| entry.time_ns);
-    if replies
-        .send(OwnedWorkerReply::Ready {
-            worker: shard.worker,
-            minimum_ns,
-        })
-        .is_err()
-    {
+    #[rustfmt::skip]
+    if replies.send(OwnedWorkerReply::Ready { worker: shard.worker, minimum_ns })
+        .is_err() {
         return;
-    }
+    };
 
     let mut round = 0_u64;
     let mut completed_round = None;
@@ -2280,7 +2278,9 @@ fn owned_worker_loop<'image>(
         match command {
             OwnedWorkerCommand::RunRound {
                 exclusive_horizon_ns,
-                expected_inbound_batches: _,
+                #[cfg(feature = "viz")]
+                sample,
+                ..
             } => {
                 // P18 stage 2a: read the post-import minimum without changing frontier counters.
                 #[cfg(feature = "planner-test-hooks")]
@@ -2355,24 +2355,22 @@ fn owned_worker_loop<'image>(
                     }
                 }
                 #[cfg(feature = "viz")]
-                tap.reply(round);
-                if replies
-                    .send(OwnedWorkerReply::RoundComplete {
-                        worker: shard.worker,
-                        round,
-                        executed,
-                        outbound_owners,
-                        inbound,
-                        frontier_updates,
-                        heap_pops,
-                        physical_lp_probes,
-                        minimum_ns: next_minimum_ns,
-                        busy_ns: elapsed_ns(started),
-                    })
-                    .is_err()
-                {
+                shard.respond(&mut tap, round, sample);
+                #[rustfmt::skip]
+                if replies.send(OwnedWorkerReply::RoundComplete {
+                    worker: shard.worker,
+                    round,
+                    executed,
+                    outbound_owners,
+                    inbound,
+                    frontier_updates,
+                    heap_pops,
+                    physical_lp_probes,
+                    minimum_ns: next_minimum_ns,
+                    busy_ns: elapsed_ns(started),
+                }).is_err() {
                     return;
-                }
+                };
                 completed_round = Some((round, exclusive_horizon_ns));
                 round = match round.checked_add(1) {
                     Some(round) => round,
@@ -2385,6 +2383,8 @@ fn owned_worker_loop<'image>(
                 };
             }
             OwnedWorkerCommand::Finish { .. } => {
+                #[cfg(feature = "viz")]
+                shard.capture(&mut tap);
                 let worker = shard.worker;
                 let mut lps = match shard.into_lps() {
                     Ok(lps) => lps,
@@ -2808,13 +2808,13 @@ fn run_coordinator<'image>(
                 owner_batch_messages = owner_batch_messages.saturating_add(1);
             }
         }
+        #[cfg(feature = "viz")]
+        let sample = tap.request(round_start);
         for (worker, command) in commands.iter().enumerate() {
-            send_command(
-                command,
+            #[rustfmt::skip]
+            send_command(command,
                 WorkerCommand::RestoreAndMerge {
-                    round: round_number,
-                    exclusive_horizon_ns,
-                    workers: config.workers,
+                    round: round_number, exclusive_horizon_ns, workers: config.workers, #[cfg(feature = "viz")] sample,
                     returned: std::mem::take(&mut execution.returned_by_owner[worker]),
                 },
             )?;
@@ -2988,14 +2988,14 @@ fn run_owned_static_coordinator<'image>(
         let horizon_advance_ns = exclusive_horizon_ns
             .saturating_sub(previous_horizon.unwrap_or(u128::from(frontier_ns)));
         let partition_started = Instant::now();
+        #[cfg(feature = "viz")]
+        let sample = tap.request(round_start);
         for (worker, command) in commands.iter().enumerate() {
-            send_command(
-                command,
-                OwnedWorkerCommand::RunRound {
-                    exclusive_horizon_ns,
+            #[rustfmt::skip]
+            send_command(command, OwnedWorkerCommand::RunRound {
                     expected_inbound_batches: expected_inbound_batches[worker],
-                },
-            )?;
+                    exclusive_horizon_ns, #[cfg(feature = "viz")] sample,
+                })?;
         }
         let coordinator_partition_ns = elapsed_ns(partition_started);
         #[cfg(feature = "viz")]
@@ -5787,5 +5787,24 @@ pub(crate) fn observed(
 impl RoundLps {
     fn publish(&self, tap: &mut impl crate::viz::Collect, round: u64, f: u64, h: u128) {
         tap.merged(round, f, h, self.events_processed, self.messages_exchanged);
+    }
+}
+
+#[cfg(feature = "viz")]
+impl WorkerShard<'_> {
+    fn respond(&self, tap: &mut impl crate::viz::Drain, round: u64, sample: bool) {
+        if sample {
+            self.capture(tap);
+        }
+        tap.reply(round);
+    }
+
+    fn capture(&self, tap: &mut impl crate::viz::Drain) {
+        tap.sample(
+            self.lps
+                .iter()
+                .flatten()
+                .map(|lp| (lp.node, &lp.transitions)),
+        );
     }
 }

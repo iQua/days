@@ -18,6 +18,7 @@ import { horizon, searchRoll } from './horizon.js'
 import { aggregateView } from './aggregate-view.js'
 import { serve } from '../server.js'
 import { generate, encodePlacement } from './generate.js'
+import { windowStream, wide } from './window-fixture.js'
 
 const out = resolve(process.argv[2] || 'screenshots')
 await mkdir(out, { recursive: true })
@@ -167,6 +168,27 @@ try {
   await el('detail').selectOption('links')
   await wait('rowCount', '6 rows')
 
+  await el('file').setInputFiles({
+    name: 'windows.dvz',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.concat(windowStream()),
+  })
+  await wait('round', '[0, 1)')
+  await el('next').click()
+  await wait('round', '[1, 5)')
+  await wait('head', 4)
+  assert.match(await value('notice'), /2 sample cuts coalesced/)
+  assert.match(await el('sampleLegend').innerText(), /busy time, ecn, xoff and xon unavailable/i)
+  for (const key of ['.keys', '.scale', '#exactHeader', '#decisions'])
+    assert.equal(await page.locator(key).isVisible(), false)
+  const first = page.locator('#rows tr').first()
+  const completed = wide.toLocaleString('en-US')
+  assert.deepEqual(await first.locator('td').allTextContents(), [completed, '1,000', '1', 'Yes', '0x08'])
+  await wait('completed', completed + ' B completed')
+  await first.click()
+  await wait('telemetry', completed + ' B completed · 1,000 B waiting · 1 queued · In service at cut')
+  await shot('windows')
+
   const upload = (options, name) =>
     el('file').setInputFiles({
       name,
@@ -175,6 +197,8 @@ try {
     })
   await upload({ gpus: 2048, rounds: 80 }, 'scale.bin')
   await wait('head', 79)
+  assert.equal(await el('sampleLegend').isVisible(), false)
+  assert.equal(await el('exactHeader').isVisible(), true)
   await shot('scale')
   await el('speed').selectOption('4')
   await el('play').click()
@@ -288,7 +312,7 @@ try {
     mimeType: 'application/octet-stream',
     buffer: Buffer.from('DVIZ'),
   })
-  await wait('error', 'DVIZ v1: Truncated')
+  await wait('error', 'DVIZ: Truncated')
   assert.equal(await el('endpoint').isVisible(), false)
   assert.deepEqual(errors, [])
   console.log('Playback, live publication, invalidation and failure checks passed')

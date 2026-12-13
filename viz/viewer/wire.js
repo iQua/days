@@ -1,11 +1,11 @@
-// DVIZ v1 layout in wire order. Widths are bytes, including explicit padding.
+// DVIZ layout in wire order. Widths are bytes, including explicit padding.
 function layout(fields) {
   const size = Object.values(fields).reduce((n, width) => n + width, 0)
   return { fields: Object.entries(fields), size }
 }
 
 const header = layout({ magic: 4, version: 2, tag: 1, flags: 1, length: 4, attempt: 4, run_id: 8, seq: 8 })
-const tags = [null, 'dict', 'round', 'gap', 'snapshot', 'end', 'invalidate']
+const tags = [null, 'dict', 'round', 'gap', 'snapshot', 'end', 'invalidate', 'window']
 const payload = {
   dict: layout({
     image_bytes: 8,
@@ -28,6 +28,7 @@ const payload = {
     k: 4,
   }),
   round: layout({ round: 8, f: 8, h: 16, events: 8, messages: 8, digest: 8 }),
+  window: layout({ first: 8, next: 8, f: 8, h: 16, events: 16, messages: 16, skipped: 8, digest: 8 }),
   gap: layout({ first: 8, next: 8, reason: 4 }),
   snapshot: layout({ resume: 8, prev_h: 16, events_total: 16, messages_total: 16, digest: 8 }),
   end: layout({ rounds: 8, events_total: 16, messages_total: 16, digest: 8, result_bytes: 8, result_fnv: 8 }),
@@ -59,6 +60,7 @@ const stage = layout({
   stream: 4,
 })
 const sample = layout({ busy: 8, wait: 8, marks: 4, xoff: 4, xon: 4, paused: 1, pad: 3 })
+const gauges = layout({ completed_bytes: 16, wait: 16, waiting: 8, in_service: 1, paused: 1, pad: 6 })
 const partition = layout({ local: 8, sent: 8, events: 8, valid: 1, pad: 7 })
 const state = layout({
   busy_total: 16,
@@ -72,7 +74,7 @@ const state = layout({
 
 export class WireError extends Error {
   constructor(code, message = code) {
-    super('DVIZ v1: ' + message)
+    super('DVIZ: ' + message)
     this.name = 'WireError'
     this.code = code
   }
@@ -125,16 +127,19 @@ class Reader {
 export const headerSize = header.size
 export const sampleSize = sample.size
 export const samplesStart = header.size + payload.round.size
+export const gaugeSize = gauges.size
+export const gaugesStart = header.size + payload.window.size
 
 export function readHeader(bytes, rows, k) {
   const { magic, tag, ...h } = new Reader(bytes).read(header)
   check(magic === 0x5a495644, 'BadMagic')
-  check(h.version === 1, 'BadVersion')
-  check(tags[tag], 'UnknownTag')
+  check(h.version === 1 || h.version === 2, 'BadVersion')
+  check(tags[tag] && (h.version === 1 ? tag !== 7 : tag === 1 || tag >= 5), 'UnknownTag')
   check(h.flags < 2, 'BadFlags')
   const type = tags[tag]
   let size = header.size + payload[type].size
   if (type === 'round') size += rows * sample.size + k * partition.size
+  if (type === 'window') size += rows * gauges.size
   if (type === 'snapshot') size += rows * state.size
   check(type === 'dict' ? h.length >= size : h.length === size, 'BadLength')
   if (h.length > 16 * 1024 * 1024) throw new ResourceError('16 MiB record')
@@ -233,6 +238,7 @@ export function readRecord(bytes, h, rows, k) {
     record.partitions = r.table(partition, k)
   }
   if (h.type === 'snapshot') record.rows = r.table(state, rows)
+  if (h.type === 'window') record.rows = r.table(gauges, rows)
   check(r.pos === h.length, 'BadLength')
   return record
 }

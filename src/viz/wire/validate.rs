@@ -190,13 +190,13 @@ impl Dict {
     }
 
     // Compute D0 and row limits together, once per validated dictionary.
-    fn projection(&self) -> Result<(u64, Vec<u64>)> {
+    fn projection(&self, windows: bool) -> Result<(u64, Vec<u64>)> {
         let n = if self.mode == 0 {
             self.links.len()
         } else {
             self.groups.len()
         };
-        let mut hash = feed(OFFSET, b"DVIZ1");
+        let mut hash = feed(OFFSET, if windows { b"DVIZ2" } else { b"DVIZ1" });
         hash = feed(hash, &self.lookahead.to_le_bytes());
         hash = feed(hash, &self.end.to_le_bytes());
         hash = feed(hash, &[self.mode]);
@@ -234,6 +234,8 @@ struct Identity {
 pub(super) struct Stream {
     header: Option<Header>,
     identity: Identity,
+    pub(super) windows: bool,
+    completed: Vec<u128>,
     pub(super) prefix: Snapshot,
     limits: Vec<u64>,
     pub(super) k: usize,
@@ -243,6 +245,21 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    pub(super) fn version(&mut self, version: u16) -> Result<()> {
+        check(matches!(version, 1 | 2), "bad version")?;
+        let windows = version == 2;
+        check(
+            self.header.is_none() || self.windows == windows,
+            "mixed versions",
+        )?;
+        self.windows = windows;
+        Ok(())
+    }
+
+    pub(super) fn rows(&self) -> usize {
+        self.limits.len()
+    }
+
     pub(super) fn finish(&self) -> Result<()> {
         check(self.gap.is_none(), "missing SNAPSHOT")?;
         check(self.ended, "missing END")
@@ -281,6 +298,10 @@ impl Stream {
         let p = &self.prefix;
         let bytes = match &r.body {
             Body::Dict(d) => {
+                check(
+                    !self.windows || (d.backend == 2 && d.k == 0),
+                    "WINDOW requires CPU",
+                )?;
                 let bytes = d.validate()?;
                 let id = Identity {
                     image_bytes: d.image_bytes,
@@ -296,9 +317,15 @@ impl Stream {
                 self.identity = id;
                 self.invalidated = false;
                 self.k = d.k as usize;
-                let (digest, limits) = d.projection()?;
-                let mut rows = reserved(limits.len())?;
-                rows.resize(limits.len(), State::default());
+                let (digest, limits) = d.projection(self.windows)?;
+                let mut rows = Vec::new();
+                if self.windows {
+                    self.completed = reserved(limits.len())?;
+                    self.completed.resize(limits.len(), 0);
+                } else {
+                    rows = reserved(limits.len())?;
+                    rows.resize(limits.len(), State::default());
+                }
                 self.prefix = Snapshot {
                     digest,
                     rows,
@@ -308,10 +335,17 @@ impl Stream {
                 bytes
             }
             Body::Round(round) => {
+                check(!self.windows, "ROUND in v2")?;
                 self.round(round)?;
                 88 + 32 * (round.rows.len() + self.k)
             }
+            Body::Window(window) => {
+                check(self.windows, "WINDOW in v1")?;
+                self.window(window)?;
+                Window::frame_size(window.rows.len())
+            }
             Body::Gap(g) => {
+                check(!self.windows, "GAP in v2")?;
                 check(g.first == p.resume && g.next > g.first, "invalid gap")?;
                 check(
                     matches!(g.reason, 1 | 2) || (g.reason == 3 && g.first == 0),
@@ -321,6 +355,7 @@ impl Stream {
                 52
             }
             Body::Snapshot(s) => {
+                check(!self.windows, "SNAPSHOT in v2")?;
                 if s.rows.len() > (MAX_RECORD - 96) / 80 {
                     return Err(Error::Resource("16 MiB record"));
                 }
@@ -347,6 +382,7 @@ impl Stream {
                 )?;
                 self.invalidated = true;
                 self.prefix = Snapshot::default();
+                self.completed = Vec::new();
                 self.limits = Vec::new();
                 self.k = 0;
                 36
@@ -375,6 +411,64 @@ impl Stream {
         check(sent > 0 && sent - 1 <= h.seq, "invalid discard sequence")?;
         h.seq = sent - 1;
         Ok(Header { seq: sent, ..*h })
+    }
+
+    fn window(&mut self, w: &Window) -> Result<()> {
+        let p = &mut self.prefix;
+        check(
+            w.first == p.resume && w.first < w.next && (w.first != 0 || w.next == 1),
+            "invalid WINDOW range",
+        )?;
+        let span = w.next - w.first;
+        check(
+            w.skipped < span && w.events >= u128::from(span),
+            "invalid WINDOW counts",
+        )?;
+        let f = u128::from(w.f);
+        check(
+            p.prev_h <= f && f < w.h && w.h <= self.identity.end,
+            "invalid WINDOW cut",
+        )?;
+        // Frontier gaps can lengthen a range. Only the last round can
+        // be clipped at the endpoint. With no channels there is one cut.
+        let step = u128::from(self.identity.lookahead);
+        let end = self.identity.end;
+        let last = f + u128::from(span - 1) * step;
+        let earliest = end.min(last + step);
+        check(
+            if step == 0 {
+                span == 1 && w.h == end && w.messages == 0
+            } else {
+                last < end && w.h >= earliest && (span > 1 || w.h == earliest)
+            },
+            "impossible WINDOW horizon",
+        )?;
+        check(w.rows.len() == self.limits.len(), "wrong WINDOW row count")?;
+        check(w.digest == w.digest_from(p.digest), "digest mismatch")?;
+        let add = |a: u128, b| {
+            a.checked_add(b)
+                .ok_or(Error::Invalid("WINDOW total overflow"))
+        };
+        for ((row, &limit), &total) in w.rows.iter().zip(&self.limits).zip(&self.completed) {
+            check(row.in_service <= 1, "invalid in-service bit")?;
+            check(
+                limit == u64::MAX || row.wait <= u128::from(limit),
+                "wait exceeds byte limit",
+            )?;
+            add(total, row.completed_bytes)?;
+        }
+        // Publish the prefix only after checking every counter.
+        (p.events_total, p.messages_total) = (
+            add(p.events_total, w.events)?,
+            add(p.messages_total, w.messages)?,
+        );
+        for (total, row) in self.completed.iter_mut().zip(&w.rows) {
+            *total += row.completed_bytes;
+        }
+        p.resume = w.next;
+        p.digest = w.digest;
+        p.prev_h = w.h;
+        Ok(())
     }
 
     fn round(&mut self, r: &Round) -> Result<()> {
@@ -499,5 +593,71 @@ impl Stream {
                 + delta(row.xon_total, old.xon_total, max)?;
         }
         check(commands <= messages, "snapshot commands exceed messages")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_windows_enforce_gauges_and_wide_totals() {
+        // Re-sign each mutation so failures exercise validation after hashing.
+        let mut stream = Stream {
+            windows: true,
+            identity: Identity {
+                end: 10,
+                lookahead: 1,
+                ..Default::default()
+            },
+            limits: vec![u64::MAX, 32],
+            completed: vec![0, 0],
+            ..Default::default()
+        };
+        let mut w = Window {
+            next: 1,
+            h: 1,
+            events: 1,
+            messages: 1,
+            rows: vec![WindowSample::default(); 2],
+            ..Default::default()
+        };
+        let mut accept = |w: &mut Window| {
+            w.digest = w.digest_from(stream.prefix.digest);
+            stream.window(w)
+        };
+        w.h = 2;
+        assert!(accept(&mut w).is_err());
+        w.h = 1;
+        w.rows[0].wait = 1 << 100;
+        w.rows[0].in_service = 2;
+        assert!(accept(&mut w).is_err());
+        w.rows[0].in_service = 1;
+        w.rows[1].wait = 33;
+        assert!(accept(&mut w).is_err());
+        w.rows[1].wait = 32;
+        w.rows[0].completed_bytes = u128::MAX;
+        accept(&mut w).unwrap();
+
+        w.first = 1;
+        w.next = 4;
+        w.f = 1;
+        w.h = 4;
+        w.skipped = 2;
+        w.events = 3;
+        w.rows[0].completed_bytes = 1;
+        assert!(accept(&mut w).is_err());
+        w.rows[0].completed_bytes = 0;
+        w.events = u128::MAX;
+        assert!(accept(&mut w).is_err());
+        w.events = 3;
+        w.messages = u128::MAX;
+        assert!(accept(&mut w).is_err());
+        w.messages = 1;
+        w.h = 3;
+        assert!(accept(&mut w).is_err());
+        w.h = 4;
+        accept(&mut w).unwrap();
+        assert_eq!(stream.prefix.events_total, 4);
     }
 }

@@ -1,4 +1,4 @@
-import { addRound, checkEnd, initial, snapshot } from './prefix.js'
+import { addRound, addWindow, checkEnd, initial, snapshot } from './prefix.js'
 import { check } from './wire.js'
 
 // A GAP is one selectable unknown range, never a run of fabricated samples.
@@ -21,6 +21,7 @@ export class Store {
     this.pending = !!dict && (this.live || !!dict.flags)
     this.snapshot = this.end = this.latest = null
     this.missing = 0n
+    this.skipped = 0n
     this.lastGap = null
     this.frames = []
     this.cursor = this.evicted = 0
@@ -50,7 +51,7 @@ export class Store {
 
   get breakBefore() {
     const prev = this.at(this.cursor - 1)
-    return prev?.type === 'round' && this.current?.type === 'round' ? this.current.f - prev.h : null
+    return prev?.h != null && this.current?.f != null ? this.current.f - prev.h : null
   }
 
   seek(index) {
@@ -103,6 +104,11 @@ export class Store {
         addRound(this.#prefix, r)
         this.latest = r.round
         break
+      case 'window':
+        addWindow(d, this.#prefix, r)
+        this.latest = r.next - 1n
+        this.skipped += r.skipped
+        break
     }
 
     if (this.frames.length < this.limit) this.frames.push(r)
@@ -133,16 +139,25 @@ export function projection(d, overview) {
 }
 
 export function reduceRows(rows, groups) {
+  const sampled = rows[0]?.completed_bytes != null
   return groups.map(members => {
-    const out = { busy: 0n, wait: 0n, marks: 0, xoff: 0, xon: 0, paused: 0 }
+    const out = sampled
+      ? { completed_bytes: 0n, wait: 0n, waiting: 0n, in_service: 0, paused: 0 }
+      : { busy: 0n, wait: 0n, marks: 0, xoff: 0, xon: 0, paused: 0 }
     for (const i of members) {
       const r = rows[i]
-      if (r.busy > out.busy) out.busy = r.busy
       if (r.wait > out.wait) out.wait = r.wait
       out.paused |= r.paused
-      out.marks += r.marks
-      out.xoff += r.xoff
-      out.xon += r.xon
+      if (sampled) {
+        out.completed_bytes += r.completed_bytes
+        if (r.waiting > out.waiting) out.waiting = r.waiting
+        out.in_service |= r.in_service
+      } else {
+        if (r.busy > out.busy) out.busy = r.busy
+        out.marks += r.marks
+        out.xoff += r.xoff
+        out.xon += r.xon
+      }
     }
     return out
   })

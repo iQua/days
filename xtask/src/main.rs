@@ -22,14 +22,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cpu.rs",
         predicate: r#"feature = "viz""#,
-        count: 51,
-        purpose: "CPU worker and merge specializations, private drain counters, observation entry point and tests. Keep ordinary merge and finish helpers inlined with two instantiations",
+        count: 64,
+        purpose: "CPU worker and merge specializations, exact drain counters, window requests and Finish samples, observation entry point and tests",
     },
     AllowedFeatureGate {
         path: "cpu/partitioned.rs",
         predicate: r#"feature = "viz""#,
-        count: 13,
-        purpose: "CPU partition worker counters, local and sent minima, message tally and rank-zero publication",
+        count: 14,
+        purpose: "CPU partition worker counters, local and sent minima, message tally and rank-zero publication. Partition wakes request no window",
     },
     AllowedFeatureGate {
         path: "cpu.rs",
