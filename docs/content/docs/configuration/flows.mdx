@@ -65,7 +65,11 @@ Each `[*.traffic]` table requires `arr_dist`, `pkt_size_dist`, and exactly one t
 - `size`: byte bound
 - `duration`: simulated seconds after the flow starts
 
-`initial_delay` defaults to `0.0`. Legacy validates finite, non-negative times and valid distribution bounds.
+`initial_delay` defaults to `0.0`. Legacy validates finite, non-negative times and valid distribution bounds. Exact lowering refuses a table that sets both termination fields, or neither, in every flow, flow set and collective table, including a `[[collective_set]]` with no members:
+
+```text
+traffic must specify exactly one of `size` or `duration`
+```
 
 Supported distribution forms are:
 
@@ -76,6 +80,12 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1500 }
 ```
 
 Legacy samples those distributions. Exact lowering requires a positive constant packet size. `PacketDistribution` also needs a positive constant arrival interval; it rejects exponential and nonconstant inputs because the image stores deterministic precomputed traffic.
+
+Exact lowering reads each distribution as a one-line inline table without comments or a trailing comma. A quoted key (`"type" = "Uniform"`) means the same as the bare key. The schema is checked even where lowering does not use the distribution, such as the `arr_dist` of a TCP or RoCE flow, so a misspelled field fails:
+
+```text
+unknown field `lowx`, expected `low` or `high` in `arr_dist` (in `[flow.traffic]`)
+```
 
 ## TCP
 
@@ -213,7 +223,7 @@ window_bytes = 250_000
 | `nack_interval_ns` | no | Minimum spacing of two NACKs for the same expected PSN; default `500000`. |
 | `feedback_priority` | no | PFC class of the queue pair's ACKs and NACKs, in `0..=7`; default `priority`. |
 | `duplicate_ack` | no | Whether a packet below the receiver's frontier is answered with an ACK; default `true`. `false` is allowed only with `retransmit_timeout_ns = 0`. |
-| `ack_size_bytes` | no | Wire size of an ACK or NACK; default `64`. |
+| `ack_size_bytes` | no | Wire size of an ACK or NACK; default `64`. Lowering also uses this size for the reverse path's channel lookahead and PFC headroom (see [L2 and PFC](/docs/configuration/l2#days-ago-pfc)). |
 | `window_bytes` | no | The most bytes the pair keeps unacknowledged in flight (SimAI `m_win`); default `0`, no window. |
 | `variable_window` | no | Scale the window with the controller's current rate (SimAI `m_var_win`); default `false`. Needs `window_bytes` above `0`; refused with `congestion_control = "none"`. |
 
@@ -226,6 +236,21 @@ On a NACK or a timeout, the sender rewinds to the first unacknowledged byte and 
 **Window.** With `window_bytes` above `0`, the window is `w = window_bytes`, or with `variable_window` the larger of `1` and `floor(window_bytes * R_C / R_max)`, with `R_C` the controller's current rate and `R_max` its `max_rate_gbps`, both in bits per second; the product is exact and does not wrap. A pacing tick that has a packet to send and finds `next_psn - snd_una >= w` sends nothing, adds no credit and parks the pacer, as a tick in a paused class does. Only a fresh ACK (one that moves `snd_una`), a NACK at or above `snd_una` (the usual NACK: it rewinds `next_psn` to `snd_una` without moving `snd_una`), or a timeout restarts it; a rate increase or a host-link RESUME does not. An ACK or NACK that restarts it sends at its own arrival instant and re-anchors the pacing grid there, so the sender is clocked by the acknowledgements. A timeout restarts it on the next tick of its existing grid. SimAI sets `m_win` to a bandwidth-delay product, `(2 * propagation delay + one packet's transmission time) * line rate` in bytes, of the pair's path or the largest over all host pairs; Days AGO takes the value from `window_bytes`.
 
 **With the timeout off, only a NACK repairs a loss.** A NACK needs a later packet of the same queue pair to arrive out of order. If the last packet is lost, or the last ACK, or a resent packet is lost again when nothing follows it, the queue pair stalls for the rest of the run. It never completes, and the run does not report an error. This is the NACK-only Go-back-N of the HPCC ns-3 model; keep the timeout on unless you need that behavior.
+
+**With the timeout off, the window must reach the next ACK.** Without a loss, a window can still stop a timeout-free pair: if the window closes before the receiver has seen `ack_every_packets` in-order packets, no ACK comes back to reopen it, and the pair stops sending. Lowering refuses such a pair. Let `C` be `ack_every_packets`, `M` the MTU, and `N = ceil(size / M)` the pair's packet count. The receiver ACKs after `C` in-order packets and after the last byte, and the sender checks the window before each send, so its last packet before the window closes may cross it. A window of `w` bytes therefore lets `ceil(w / M)` packets out before the next ACK, and lowering requires:
+
+- `ceil(w / M) >= min(C, N)`, with `w` the window at the controller's initial rate (`rate_gbps`);
+- with `variable_window` and more than `C` packets, also `ceil(w_floor / M) >= min(C, N - C)`, where `w_floor` is the window at the controller's lower rate bound, `2 * floor((m - 1) / 2)` bits per second for `m` = `min_rate_gbps` in bits per second (the largest even rate below `m`). A cut never goes below `m`, and the average `floor(R_C / 2) + floor(R_T / 2)` of two rates at or above this even bound stays at or above it.
+
+The check is skipped when the timeout is on, when `ack_every_packets = 1`, and when there is no window. With 1,000-byte packets and `ack_every_packets = 4`, `window_bytes = 3000` is refused and `window_bytes = 3001` is accepted:
+
+```text
+flow FlowId(0) RoCE queue pair cannot guarantee ACK progress with retransmit_timeout_ns = 0: increase window_bytes or reduce ack_every_packets
+```
+
+The rule reads the configured rates, so it applies unchanged when a checkpoint is admitted. It is conservative for a variable window: it refuses a pair whose rate never falls to the floor in a particular run. It does not protect against a loss: with the timeout off, losing the last data packet or the last ACK still stalls the pair, as described above.
+
+P21 change: earlier releases lowered such a pair, which stopped silently after its first window (2,000 of 200,000 bytes received in the 2,000-byte, `ack_every_packets = 4` case). Raise `window_bytes`, lower `ack_every_packets`, or turn the timeout on.
 
 With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The queue pair then stops sending in its data class until the resume; see [host links](/docs/configuration/l2#host-links).
 
@@ -325,7 +350,7 @@ What does the option model? A RoCE NIC whose rate control is off. With PFC and n
 
 The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in its last column, `congestion_control` (column 46); see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism).
 
-Exact lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, and an MTU above `4294967295` bytes. A queue pair with `cnp_interval_ns` fails with:
+Exact lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)), and a pair whose next pacing tick after the stop time could exceed the largest representable time, `2^64 - 1` ns ("pacing restart can exceed u64"; checked only when the stop time is within one pacing interval of that limit). A queue pair with `cnp_interval_ns` fails with:
 
 ```text
 unsupported `cnp_interval_ns` on RoCE traffic: a queue pair's receiver echoes ECN on its ACKs and NACKs and sends no CNP (P16)
