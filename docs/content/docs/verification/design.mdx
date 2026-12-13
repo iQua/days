@@ -15,9 +15,11 @@ The repository deliberately keeps two schemas separate.
 
 The legacy engine writes protocol-specific traces when built with Cargo feature `lean`. Its DCQCN,
 PFC, CUBIC, AQM, DRR, and WFQ rows use the canonical key `(time_ns, event_id)`. Their checkers sort
-by that key and reject duplicates before replay; the legacy PFC checker then replays on the
-simulator clock, so a launch clock given with `--pause-clock-ns` can move a timed PAUSE, and
-events logged at the same time, relative to the logged order. Rows use explicit integer units such as `time_ns`,
+by that key and reject duplicates before replay. The legacy PFC checker given launch data
+(`--pause-clock-ns`) differs: it rejects duplicate `(time_ns, event_id)` keys, pairs frames in
+`(event_id, time_ns)` order, and then replays the rows ordered by resolved simulator time and
+`event_id`, so a timed PAUSE and the events logged at its time can move relative to the logged
+order. Rows use explicit integer units such as `time_ns`,
 `*_bps`, and `*_ppb`, even though the legacy simulator contains floating-point time and protocol
 state internally.
 
@@ -83,8 +85,12 @@ reference transition.
 
 A Days AGO trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
 collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
-search earlier rows per row; those passes are linear in the row count, except the collective
-checker's TCP replay, which keeps a per-flow frontier in an ordered map and is n log n. The whole
+search earlier rows per row: each row looks up its state in constant expected time, or, for the
+collective checker's TCP frontier, in an ordered map (log n). The total is not simply linear in
+the row count, because the work a row does varies: the DCQCN checker steps through every timer
+instant due before a row's bound, and the collective checker walks each row's predecessor lists
+and re-derives each seeded all-to-all's routing matrix, which draws `topk` experts for every token
+of every source. The whole
 checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
 order (n log n), and `days_roce_check` checks its PFC companion with the Days PFC rules, whose
 continuity check searches the earlier rows of the PFC log. Where P16 replaced a scan, the old functions

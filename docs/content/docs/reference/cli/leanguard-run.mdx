@@ -102,10 +102,11 @@ simulator status/error, trace-discovery mode/list, checker results, optional
 coverage, and final `accept`. With `--coverage`, the runner reads each checker's coverage
 report. A report is either a bare list of coverpoints or an object with `cover` and, optionally,
 `checker`, `accept` and `stats` (the checker's count of the rows it read, `rows`, and replayed,
-`processed_rows`). When `stats` is present it is copied into the checker result. A checker that
-exits 0 counts as an error instead of an acceptance if its report is missing or unreadable, names
-another checker, disagrees with the exit status, or has `stats` with `processed_rows = 0` or
-`processed_rows` different from `rows`. A report without `stats` is accepted without the row
+`processed_rows`). A checker that exits 0 counts as an error instead of an acceptance if its report is missing or
+unreadable, names another checker, disagrees with the exit status, or has `stats` with
+`processed_rows = 0` or `processed_rows` different from `rows`; such a result carries no
+`coverage` and no `stats`. Only a report that passes these checks has its coverpoints and `stats`
+copied into the checker result. A report without `stats` is accepted without the row
 check, and a checker whose binary is missing (`missing_checker`) has no report.
 
 `accept` is true only when at least one checker ran and every checker accepted.

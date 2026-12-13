@@ -63,9 +63,12 @@ Attempt to shrink a failing case while preserving the failure (delta debugging o
   simulator failure, a checker error or a missing checker gives no target. With no target,
   `minimize` makes no change and reports `skip_reason = "Baseline did not reproduce a checker
   rejection"`.
-- If the case directory holds a saved `run_summary.json`, its first rejection must equal the
-  target, or `minimize` makes no change and reports `skip_reason = "Baseline does not match a
-  saved checker rejection"`.
+- If the case directory holds a saved `run_summary.json`, the same target rule is applied to it:
+  its simulation must have succeeded (or it must be a check-only summary), and its first checker
+  result other than an acceptance must itself be a rejection equal to the rerun's target. A saved
+  summary whose first non-acceptance is a checker error, even if a matching rejection follows, or
+  that has no target at all, makes `minimize` change nothing and report `skip_reason = "Baseline
+  does not match a saved checker rejection"`. A saved file that is not valid JSON is an error.
 
 Two rejections are equal when the checker name and both standard output and standard error,
 each trimmed of surrounding whitespace, are equal, so the line number in the message must match.
