@@ -3697,6 +3697,79 @@ fn retransmission_preserves_cwnd_limited_segment_length() {
 }
 
 #[test]
+fn three_duplicates_after_a_partial_ack_do_not_repeat_fast_retransmit() {
+    for mut control in [
+        TcpCongestionControl::reno(MSS),
+        TcpCongestionControl::cubic(MSS),
+    ] {
+        // Eight segments in flight. Loss at offsets 0 and MSS produces two
+        // trains of three duplicates separated by one partial ACK.
+        match &mut control {
+            TcpCongestionControl::Reno(c) => c.cwnd_bytes = 8 * MSS,
+            TcpCongestionControl::Cubic(c) => c.cwnd_scaled = 8 * CUBIC_WINDOW_SCALE,
+        }
+        let image = tcp_ack_burst_image(control, 8 * MSS, &[0, 0, 0, MSS, MSS, MSS, MSS]);
+        let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        let rows = &diagnostics(&scalar).tcp_transitions;
+        assert_eq!(rows.len(), 7);
+        let entry = rows[2].after;
+        assert!(entry.ssthresh_scaled() < control.ssthresh_scaled());
+        for row in &rows[..2] {
+            assert_ne!(row.after.phase(), TcpPhase::FastRecovery);
+            assert_eq!(row.after.ssthresh_scaled(), control.ssthresh_scaled());
+        }
+        for row in &rows[2..] {
+            assert_eq!(row.after.phase(), TcpPhase::FastRecovery);
+            assert_eq!(row.after.recovery_high_sequence(), 8 * MSS);
+            assert_eq!(row.after.ssthresh_scaled(), entry.ssthresh_scaled());
+        }
+        // Even duplicate number three for the new ACK only inflates the window.
+        for row in &rows[4..] {
+            assert_eq!(
+                row.after.cwnd_scaled(),
+                row.before.cwnd_scaled() + CUBIC_WINDOW_SCALE
+            );
+        }
+        let retries: Vec<_> = scalar
+            .observed_packets
+            .iter()
+            .filter_map(|p| match p.kind {
+                PacketKind::TcpData(h) if h.retransmission => Some(h.sequence),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries, [0, MSS]);
+
+        let cpu =
+            run_cpu_with_observations(&image, None, CpuConfig::default(), ObservationMode::Full)
+                .unwrap();
+        assert_eq!(cpu.result, scalar);
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let metal = run_metal_with_observations(
+                &image,
+                None,
+                MetalConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_device_full_result_eq(&metal.result, &scalar, control.label());
+        }
+        #[cfg(feature = "cuda")]
+        {
+            let cuda = run_cuda_with_observations(
+                &image,
+                None,
+                CudaConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_device_full_result_eq(&cuda.result, &scalar, control.label());
+        }
+    }
+}
+
+#[test]
 fn partial_cumulative_ack_retransmits_only_unacknowledged_remainder() {
     let image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), 4 * MSS, &[1; 7]);
     validate(&image, Backend::Scalar).expect("partial-ACK scalar image should validate");
