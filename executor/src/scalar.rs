@@ -7876,20 +7876,6 @@ fn scheduler_select_position(
                 current += 1;
                 scan_steps += 1;
                 if current == class_count {
-                    // Skip exactly the complete rounds before the first service,
-                    // even for a one-byte quantum and a u64::MAX-byte head.
-                    let mut rounds = u64::MAX;
-                    for class in 0..class_count {
-                        if let Some(position) = head(class) {
-                            let needed = packets[position]
-                                .size_bytes
-                                .saturating_sub(state.deficits_bytes[class]);
-                            rounds = rounds.min(needed.div_ceil(state.quanta_bytes[class]).max(1));
-                            if rounds == 1 {
-                                break;
-                            }
-                        }
-                    }
                     for class in 0..class_count {
                         let Some(position) = head(class) else {
                             continue;
@@ -7898,13 +7884,11 @@ fn scheduler_select_position(
                         // A paused class retains its grant. A resumed or bypassing
                         // head that fits spends that grant before getting another.
                         if *deficit < packets[position].size_bytes {
-                            *deficit = state.quanta_bytes[class]
-                                .checked_mul(rounds)
-                                .and_then(|credit| deficit.checked_add(credit))
+                            *deficit = deficit
+                                .checked_add(state.quanta_bytes[class])
                                 .ok_or(ExecutionError::InvalidSchedulerState(node))?;
                         }
                     }
-                    scan_steps += u128::from(rounds - 1) * class_count as u128;
                     current = 0;
                 }
             }

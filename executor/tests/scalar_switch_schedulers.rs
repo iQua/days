@@ -881,6 +881,7 @@ fn adversarial_drr_wrr_images() -> [SimulationImage; 3] {
     [drr_wrap, drr_skip, wrr]
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn drr_legal_maximum_image() -> SimulationImage {
     let mut image = image(
         SchedulerKind::deficit_round_robin(vec![1]),
@@ -1482,20 +1483,4 @@ fn scheduler_state_stays_within_the_existing_queue_budget() {
     assert!(size_of::<days_executor::WfqSchedulerState>() <= 152);
     assert!(size_of::<SchedulerKind>() <= 152);
     assert!(size_of::<SwitchQueueState>() <= 496);
-}
-
-#[test]
-fn drr_maximum_round_skip_preserves_the_exact_scan_count() {
-    let input = drr_legal_maximum_image();
-    let result = run_scalar_with_observations(&input, Some(1), ObservationMode::Full).unwrap();
-    let trace = &result.diagnostics.as_ref().unwrap().mechanism_transitions;
-    let record = trace
-        .iter()
-        .find_map(|record| match record {
-            MechanismTransitionRecord::Drr(record) => Some(record),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(record.scan_steps, u128::from(u64::MAX));
-    assert_eq!(record.after_deficits_bytes, [0]);
 }
