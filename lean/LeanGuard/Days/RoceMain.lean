@@ -88,8 +88,7 @@ def main (args : List String) : IO UInt32 := do
           let pfc ← readPfc options.pfc
           report do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
-            let dcqcnRows ← inRole "dcqcn"
-              (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
+            let dcqcnRows ← inRole "dcqcn" (LeanGuard.Days.DcqcnEventLog.readCompanion dcqcn)
             checkSenderRows options.stop options.horizon senderRows dcqcnRows (← pfc)
   | "trace" :: senderPath :: receiverPath :: dcqcnPath :: rest =>
       match parseOptions rest with
@@ -108,8 +107,7 @@ def main (args : List String) : IO UInt32 := do
           report do
             let senderRows ← inRole "sender" (parseSenderCsv sender)
             let receiverRows ← inRole "receiver" (parseReceiverCsv receiver)
-            let dcqcnRows ← inRole "dcqcn"
-              (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
+            let dcqcnRows ← inRole "dcqcn" (LeanGuard.Days.DcqcnEventLog.readCompanion dcqcn)
             let stages ← collective.mapM fun content => inRole "collective"
               (LeanGuard.Days.CollectiveEventLog.parseCsv content (allowEmpty := true))
             let stop := options.stop.orElse (fun _ => stages.bind fun rs => rs.head?.map (·.stopTimeNs))

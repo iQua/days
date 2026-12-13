@@ -205,6 +205,11 @@ def checkRows (rows : List Row) : Except String Unit := do
     sources := sources.insert row.flowId
       ⟨row.nodeId, row.config, row.after, row.frozen, lastTick, interval⟩
 
+def readCompanion (csv : String) : Except String (List Row) := do
+  let rows ← parseCsv csv (allowEmpty := true)
+  unless rows.isEmpty do checkRows rows
+  return rows
+
 /-! ## The CNP join for unreliable flows (P16 D1 fix round 1)
 
 `dcqcn_cnp_arrivals_csv` lists every CNP the executor delivered to a reaction point

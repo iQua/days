@@ -27,8 +27,7 @@ def checkDirectory (dir : String) : IO UInt32 := do
   let ledger ← read "ledger"
   let result : Except String Unit := do
     let t ← checkStages (← trace) stages progress
-    let rows ← DcqcnEventLog.parseCsv dcqcn true
-    if !rows.isEmpty then DcqcnEventLog.checkRows rows
+    let rows ← DcqcnEventLog.readCompanion dcqcn
     let rates ← DcqcnWitness.check t controllers np rows
     RoceWitness.check t sender receiver pfc roce rx rows rates
     TcpWitness.check t control tcp tcpRx ledger

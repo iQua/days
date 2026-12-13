@@ -1006,7 +1006,7 @@ def checkSenderKeyOrder : List SenderRow → Except String Unit
       checkSenderKeyOrder (second :: rest)
 
 /--
-The sender log against §5, joined with the DCQCN controller log of the same run. `stopTimeNs` is
+The sender log against §5, joined with the validated DCQCN rows from the same run. `stopTimeNs` is
 the image's stop time when known; without it, one stop time must separate every armed tick from
 every stopped one.
 -/
@@ -1024,9 +1024,6 @@ def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
     | some pfcRows => do
         inRole "pfc" (MechanismEventLog.PfcLog.checkRows pfcRows)
         inRole "pfc" (MechanismEventLog.PfcLog.canonicalize pfcRows)
-  -- The controller log is checked on its own terms first (an empty one only when no queue pair
-  -- ever sent a byte and no controller event happened).
-  if !dcqcn.isEmpty then inRole "dcqcn" (DcqcnEventLog.checkRows dcqcn)
   let mut owners : Std.HashMap Nat Nat := ∅
   for row in rows do
     requireAt "sender" row.srcLine (owners.getD row.flowId row.nodeId = row.nodeId)
@@ -1153,8 +1150,8 @@ def checkCrossRole (sender : List SenderRow) (receiver : List ReceiverRow) :
         | none =>
             throw s!"sender: line {row.srcLine}: RoCE {if nack then "NACK" else "ACK"} carries a value and ECN echo no receiver sent before it (flow_id={row.flowId}, acknowledgment={value}, ce_echo={if echo then 1 else 0})"
 
-/-- The three logs of one run: each on its own terms, then the cross-role invariants. The sender
-log's join with the controller log is the sender check's (`checkControllerJoin`). -/
+/-- Check both endpoints against the validated controller rows and each other.
+The sender check binds each controller transition to its trigger via `checkControllerJoin`. -/
 def checkTrace (stopTimeNs horizonNs : Option Nat) (sender : List SenderRow)
     (receiver : List ReceiverRow) (dcqcn : List DcqcnEventLog.Row)
     (pfc : Option (List MechanismEventLog.PfcLog.Row)) : Except String Unit := do
