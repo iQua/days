@@ -27,6 +27,8 @@ structure Row where
     priority : Nat
     sizeBytes : Nat
     departureTimeNs : Option Nat
+    pfcPriority : Nat
+    rate : Option Nat
     srcLine : Nat
 deriving DecidableEq, Repr
 
@@ -46,6 +48,9 @@ def parseKind (s : String) : Except String Kind :=
     | "depart" => pure .depart
     | "initial_queued" => pure .initialQueued
     | "initial_in_service" => pure .initialInService
+    | "initial_pause" => pure .initialPause
+    | "pause" => pure .pause
+    | "resume" => pure .resume
     | other => throw s!"invalid kind: {other}"
 
 /-- An event row's key field; an initial row has none. -/
@@ -64,13 +69,30 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
         let originNode ← parseKeyField kind (← getField idx fields "origin_node")
         let originSeq ← parseKeyField kind (← getField idx fields "origin_seq")
         let schedulerId ← parseNat (← getField idx fields "scheduler_id")
-        let classCount ← parseNat (← getField idx fields "class_count")
-        let packetId ← parseNat (← getField idx fields "packet_id")
-        let flowId ← parseNat (← getField idx fields "flow_id")
-        let classId ← parseNat (← getField idx fields "class_id")
-        let priority ← parseNat (← getField idx fields "priority")
-        let sizeBytes ← parseNat (← getField idx fields "size_bytes")
+        if idx.contains "node_id" || idx.contains "queue_id" then
+            let node ← parseNat (← getField idx fields "node_id")
+            let queue ← parseNat (← getField idx fields "queue_id")
+            unless queue < 2^32 && schedulerId == node * 2^32 + queue do
+                throw "scheduler_id does not encode node_id and queue_id"
+            if kind == .schedule || kind == .depart then
+                unless originNode == node do throw "SP service event has the wrong origin"
+        let control := kind == .initialPause || kind == .pause || kind == .resume
+        let rate ← parseOpt parseNat (← getOptionalField idx fields "rate_bps")
+        let pfc ← parseOpt parseNat (← getOptionalField idx fields "pfc_priority")
+        unless rate.all (0 < ·) && pfc.all (· < 8) && rate.isSome == pfc.isSome &&
+               (!control || pfc.isSome) do throw "invalid SP link or PFC class"
+        let packetField := fun name => do
+            let value ← getField idx fields name
+            if !control then parseNat value
+            else if value.isEmpty then pure 0 else throw "SP control contains a packet"
+        let classCount ← packetField "class_count"
+        let packetId ← packetField "packet_id"
+        let flowId ← packetField "flow_id"
+        let classId ← packetField "class_id"
+        let priority ← packetField "priority"
+        let sizeBytes ← packetField "size_bytes"
         let departureTimeNs ← parseOpt parseNat (← getField idx fields "departure_time_ns")
+        if control && departureTimeNs.isSome then throw "SP control contains a deadline"
         pure
             { timeNs
               eventPhase
@@ -85,6 +107,8 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
               priority
               sizeBytes
               departureTimeNs
+              rate
+              pfcPriority := pfc.getD 0
               srcLine := lineNo }
     match res with
     | .ok row => pure row
@@ -107,7 +131,9 @@ def toEvent (r : Row) : Event :=
       classId := r.classId
       priority := r.priority
       sizeBytes := r.sizeBytes
-      departureTimeNs := r.departureTimeNs }
+      departureTimeNs := r.departureTimeNs
+      rate := r.rate
+      pfcPriority := r.pfcPriority }
 
 def canonicalizeRows (rows : List Row) : Except String (List Row) := do
     let sorted := rows.toArray.qsort (fun a b => keyLt (key a) (key b)) |>.toList
@@ -138,7 +164,8 @@ def hasEqualPriorityAfter (selected : Nat × Nat) (priority : Nat) : List Queued
 
 def recordCover (coverage : CoverageState) (g : Global) (r : Row) : CoverageState :=
     let st := g.schedulers.getD r.schedulerId {}
-    let coverage := covSeen (covTick coverage) r.classId
+    let coverage := if r.kind == .pause || r.kind == .resume then covTick coverage
+        else covSeen (covTick coverage) r.classId
     let coverage := if r.classCount ≥ 2 then covHit coverage "class_count_ge_2" else coverage
     match r.kind with
     | .enqueue => covHit coverage "enqueue"
@@ -156,7 +183,8 @@ def recordCover (coverage : CoverageState) (g : Global) (r : Row) : CoverageStat
                 coverage
         if st.queue.length = 1 then covHit coverage "queue_drained" else coverage
     | .depart => covHit coverage "depart"
-    | .initialQueued | .initialInService => coverage
+    | .pause | .resume => covHit coverage "pfc_control"
+    | .initialQueued | .initialInService | .initialPause => coverage
 
 structure ReplayState where
     g : Global := {}
@@ -207,7 +235,13 @@ def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
         | .ok sorted =>
             match replayCanonicalRowsWithCoverage start sorted {} with
             | .error error => .error error
-            | .ok (_, coverage) => .ok coverage
+            | .ok (state, coverage) =>
+                if let some last := state.lastKey then
+                    if state.g.schedulers.any (fun _ st =>
+                        st.idleWithWork || st.pending.any (·.departureTimeNs ≤ last.timeNs)) then
+                        .error ("missing SP service or departure due by the observed cut", coverage)
+                    else .ok coverage
+                else .ok coverage
 
 theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
     checkRowsWithCoverage rows = .ok coverage →

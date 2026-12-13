@@ -174,16 +174,20 @@ def checkContinuity (rows : List Row) : Except String Unit := do
 def kindChangeMessage (row : Row) (firstKind : String) (firstLine : Nat) : String :=
   s!"packet kind of payload {row.payloadId} changes between its rows: {firstKind} at line {firstLine}, {row.packetKind} here"
 
-/-- A packet's kind is the same on every row of its payload (one per queue it crosses). One pass in
-canonical order keeps each payload's first row in a hash map, so a row whose kind differs is
-rejected against that first row. -/
+/-- Other hops may set CE between observations. No hop can clear it, change a
+packet's identity or forward it after a drop. -/
 def checkPacketKinds (rows : List Row) : Except String Unit := do
-  let mut first : Std.HashMap Nat (String × Nat) := ∅
+  let mut seen : Std.HashMap Nat (Nat × Row) := ∅
   for row in rows do
-    match first.get? row.payloadId with
-    | none => first := first.insert row.payloadId (row.packetKind, row.srcLine)
-    | some (kind, line) =>
-        require row.srcLine (kind = row.packetKind) (kindChangeMessage row kind line)
+    let (first, prior) := seen.getD row.payloadId (row.srcLine, row)
+    if first != row.srcLine then
+      require row.srcLine (prior.packetKind == row.packetKind)
+        (kindChangeMessage row prior.packetKind first)
+      require row.srcLine (prior.packetSizeBytes == row.packetSizeBytes)
+        "payload size changed between hops"
+      require row.srcLine (prior.action != .drop) "forwarded a dropped packet"
+      require row.srcLine (!prior.ecnAfter || row.ecnBefore) "lost CE between hops"
+    seen := seen.insert row.payloadId (first, row)
 
 def checkRows (rows : List Row) : Except String Unit := do
   let rows ← canonicalize rows
