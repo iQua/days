@@ -7914,7 +7914,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             }
         }
 
-        fn mixed_pfc_timers(stop: &str, bidirectional: bool) -> SimulationImage {
+        fn mixed_pfc_timers(stop: &str, extra_route: Option<&str>) -> SimulationImage {
             let line = fast_line(stop);
             let pfc = PFC
                 .replace("[link]", "[link]\npropagation_ns = 50")
@@ -7922,8 +7922,14 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             let timed = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
             let untimed = pair(2000, 0, 1, 0) + "ack_size_bytes = 64\n";
             let mut text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}");
-            if bidirectional {
-                text.push_str(&untimed.replace("[[0, 1]]", "[[1, 0]]"));
+            if let Some(route) = extra_route {
+                text.push_str(&untimed.replace("[[0, 1]]", route));
+                if route == "[[0, 2]]" {
+                    text = text
+                        .replace("edges = [[0, 1]]", "edges = [[0, 1],[0, 2]]")
+                        .replace("hosts = [0, 1]", "hosts = [0, 1, 2]")
+                        .replace("30000, 30000, 30000", "100000, 100000, 100000");
+                }
             }
             let text = text.replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
             lower(&text).unwrap()
@@ -7931,7 +7937,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
-            let image = mixed_pfc_timers("9212317256.147398924", false);
+            let image = mixed_pfc_timers("9212317256.147398924", None);
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
@@ -7951,14 +7957,23 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn review_l9_bidirectional_host_pfc() {
-            let image = mixed_pfc_timers("9210937271.538199234", true);
+            check_mixed_pfc_reload("9210937271.538199234", "[[1, 0]]", 101);
+        }
+
+        #[test]
+        fn review_l9_two_controller_host_pfc() {
+            check_mixed_pfc_reload("9210477368.538821441", "[[0, 2]]", 103);
+        }
+
+        fn check_mixed_pfc_reload(stop: &str, route: &str, cursor: u64) {
+            let image = mixed_pfc_timers(stop, Some(route));
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
             for cut in [40, 41, 61, 81, 101, 120, 150, 211, 231, 283, 400, 10_001] {
                 let saved = checkpoint(image.clone(), cut);
                 if cut == 41 {
-                    assert_eq!(saved.host_states[0].next_origin_seq, 101);
+                    assert_eq!(saved.host_states[0].next_origin_seq, cursor);
                 }
                 admits(&saved);
                 let resumed = run_scalar(&saved, None).unwrap();

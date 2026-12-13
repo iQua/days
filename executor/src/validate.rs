@@ -8998,6 +8998,38 @@ fn check_counter(
     Ok(())
 }
 
+/// Per target host, count imported RESUMEs plus the frames that can race a
+/// runtime RESUME, and the largest single control lane's share of those frames.
+fn host_pfc_wakeup_bounds(
+    image: &SimulationImage,
+    work: &FutureWork,
+    actions: &PfcActions,
+) -> Vec<(u128, u128)> {
+    let mut bounds = vec![(0_u128, 0_u128); image.nodes.len()];
+    for (lane, channel) in image.channels.iter().enumerate() {
+        let target = channel.target.0 as usize;
+        if image.nodes[target].kind != NodeKind::Host {
+            continue;
+        }
+        let (total, largest) = &mut bounds[target];
+        let mut frames = u128::from(work.pfc_by_channel[lane]);
+        if !actions.is_empty() {
+            for priority in 0..8 {
+                if let Some(pending) = actions.get(&(lane as u32, priority)) {
+                    let pauses = pending.iter().filter(|&&pause| pause).count();
+                    frames += pauses as u128;
+                    // Every imported RESUME may need its own wakeup, even
+                    // if another PAUSE prevents it from starting service.
+                    *total += (pending.len() - pauses) as u128;
+                }
+            }
+        }
+        *total += frames;
+        *largest = (*largest).max(frames);
+    }
+    bounds
+}
+
 fn validate_origin_sequences(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -9013,6 +9045,7 @@ fn validate_origin_sequences(
     }
     let mut transmissions_by_node = vec![0_u128; image.nodes.len()];
     let mut emissions_by_node = vec![0_u128; image.nodes.len()];
+    let mut pfc_wakeups = None;
     for (flow, (data_count, feedback_count)) in image
         .flows
         .iter()
@@ -9035,6 +9068,7 @@ fn validate_origin_sequences(
         let state = &image.host_states[owner.state_slot as usize];
         let mut resident_roce_data = 0_u128;
         let mut roce_data = 0_u128;
+        let mut send_timer_slots = 0_u128;
         for generator in staged_generators(state) {
             let emissions = match generator.kind {
                 FlowGeneratorKind::Constant(_) if is_compute_generator(generator) => {
@@ -9091,6 +9125,9 @@ fn validate_origin_sequences(
                         pacing_ticks,
                         feedback_packets,
                     )?;
+                    if roce.rto_ns != 0 {
+                        send_timer_slots += u128::from(pacing_ticks);
+                    }
                     let restarts = roce_restart_ticks(roce, pacing_ticks);
                     pacing_ticks
                         .checked_add(timers)
@@ -9107,42 +9144,44 @@ fn validate_origin_sequences(
         }
         // The route pass charges every resident packet at its source. Count the
         // entire host queue conservatively when other traffic shares it.
-        if resident_roce_data != 0 {
-            let queued = state.queue.len() as u128;
-            let slot = owner.id.0 as usize;
-            if state.pfc.is_some() {
-                // Service has spent TxReady, TxComplete and RemoteArrival.
-                // With only paced data and one controller, runtime PAUSEs
-                // precede both RESUMEs (same lane, phase 0 before phase 2)
-                // and local pacing/completion decisions at the same instant.
-                // Keep the extra wakeup allowance for other traffic or
-                // independent controllers that can race a RESUME.
-                let started = resident_roce_data.saturating_sub(queued);
-                let mut controllers = staged_generators(state).filter_map(|generator| {
-                    let flow = &image.flows[generator.flow.0 as usize];
-                    flow.route
-                        .get(1)
-                        .map(|id| image.links[id.0 as usize].source)
-                });
-                let first = controllers.next();
-                if transmissions_by_node[slot] != roce_data
-                    || controllers.any(|id| Some(id) != first)
-                {
-                    emissions_by_node[slot] += started;
-                }
-                transmissions_by_node[slot] -= started;
-            } else {
-                let local = queued + u128::from(state.in_service.is_some());
-                transmissions_by_node[slot] -= resident_roce_data.saturating_sub(local);
+        let slot = owner.id.0 as usize;
+        let queued = state.queue.len() as u128;
+        if state.pfc.is_some() {
+            // One potential reply per remaining data arrival, plus replies
+            // already issued. Both kinds of started transmission have spent
+            // TxReady, TxComplete and RemoteArrival at this host.
+            let resident_replies = state
+                .roce_receivers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|receiver| {
+                    let i = receiver.flow.0 as usize;
+                    u128::from(work.feedback_by_flow[i] - work.data_by_flow[i])
+                })
+                .sum::<u128>();
+            // Paced sends and completions test eligibility after all PAUSEs.
+            // Other traffic, including phase-0 replies, may wake a paused queue.
+            let other = transmissions_by_node[slot] - roce_data - resident_replies;
+            let started = (resident_roce_data + resident_replies).saturating_sub(queued);
+            transmissions_by_node[slot] -= started;
+            if transmissions_by_node[slot] != 0 {
+                // A runtime RESUME can lose its wakeup only to a PAUSE on
+                // another lane. Same-lane PAUSEs come first (phase 0 before
+                // phase 2, equal delay, older sequence for imported frames).
+                // Every such race uses a distinct frame outside the busiest lane.
+                let (total, largest) = pfc_wakeups
+                    .get_or_insert_with(|| host_pfc_wakeup_bounds(image, work, actions))[slot];
+                let wakeups = other + total - largest;
+                // The unarmed timer grid includes the first installation.
+                // Each subsequent send-side installation needs a distinct
+                // disarming reply, which cannot itself install a timer. Thus
+                // the separate per-send allowance can cover extra wakeups.
+                emissions_by_node[slot] += wakeups.saturating_sub(send_timer_slots);
             }
-        }
-    }
-    // Imported controls can repeatedly wake the same queued packet without
-    // starting service. Each RESUME can issue at most one extra TxReady.
-    for (&(lane, _), frames) in actions {
-        let target = image.channels[lane as usize].target.0 as usize;
-        if image.nodes[target].kind == NodeKind::Host && transmissions_by_node[target] != 0 {
-            emissions_by_node[target] += frames.iter().filter(|&&pause| !pause).count() as u128;
+        } else if resident_roce_data != 0 {
+            let local = queued + u128::from(state.in_service.is_some());
+            transmissions_by_node[slot] -= resident_roce_data.saturating_sub(local);
         }
     }
     for (node_index, pfc_frames) in work.pfc_by_node.iter().copied().enumerate() {
