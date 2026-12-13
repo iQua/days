@@ -150,3 +150,46 @@ fn mixed_join_progress_binds_each_trigger_to_its_own_transport() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires lake build days_witness_schema"]
+fn lean_reads_fresh_prefix_and_resumed_witnesses_and_rejects_a_missing_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = || {
+        std::process::Command::new("lean/.lake/build/bin/days_witness_schema")
+            .arg(dir.path())
+            .output()
+            .unwrap()
+    };
+    for path in [
+        "configs/leanguard/ecmp_fattree_short.toml",
+        "configs/p14/dcqcn_t26.toml",
+        "configs/leanguard/fifo_pfc.toml",
+        "tests/l16_mixed.toml",
+    ] {
+        let mut image = compile_config(path).unwrap();
+        for end in [Some(0), Some(2020), None] {
+            let (result, w) = run_scalar_with_witnesses(&image, end).unwrap();
+            for (name, body) in w.tables() {
+                std::fs::write(dir.path().join(format!("{name}.csv")), body).unwrap();
+            }
+            let output = read();
+            assert!(
+                output.status.success(),
+                "{path} {end:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if let Some(row) = w.events.lines().find(|r| r.starts_with("1,dispatch,")) {
+                let damaged = w.events.replacen(row, "", 1);
+                std::fs::write(dir.path().join("events.csv"), damaged).unwrap();
+                let rejected = read();
+                assert!(!rejected.status.success());
+                assert!(String::from_utf8_lossy(&rejected.stderr).contains("dispatch"));
+            }
+            image.host_states = result.host_states;
+            image.switch_states = result.switch_states;
+            image.initial_packets = result.resident_packets;
+            image.initial_events = result.pending_events;
+        }
+    }
+}
