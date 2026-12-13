@@ -56,7 +56,7 @@ Each synthetic feed starts a fresh five-minute run at 50 Hz when the page connec
 - A live feed is shown as **Tentative** by default. The HUD labels the position as the tentative head until a valid END arrives.
 - INVALIDATE clears the discarded attempt and all its counters. A disconnect before END also clears tentative data.
 - To wait for END instead, clear **Show tentative rounds on live feeds** in the **URL** dialog or append `&provisional=0` to the URL.
-- A recording sent over a socket at a set pace is labelled **Buffered**. File and HTTP playback keep only the winning attempt of a provisional trace.
+- A committed recording sent over a socket, such as `days-viz serve`, is labelled **Buffered**. Its rounds are still marked **Tentative** until END arrives, and then **Confirmed**. File and HTTP playback keep only the winning attempt of a provisional trace.
 - Pausing a live feed separates the display cursor from the head. **Follow** returns to the latest round.
 - A GAP is shown as missing history. After the matching SNAPSHOT the viewer restores the cumulative counters and the digest anchor, and it never fills in the missing rounds.
 

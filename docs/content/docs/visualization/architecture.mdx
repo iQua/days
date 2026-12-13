@@ -6,10 +6,15 @@ description: The executor tap, wire format v1, the recorder and the viewer; why 
 **Scope: Days AGO.** The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
 
 ```text
- executor tap            recorder (days-viz)            viewer (viz/viewer)
- days_executor::viz  ->  dictionary, framing,       ->  three.js in Chrome
- rows per safe round     DVIZ v1 bytes, files and       decoder, store, scene
- (CPU, library API)      a WebSocket on 127.0.0.1
+ available today:
+   scenario TOML -> days-viz record -> .dvz file -> days-viz serve -> viewer (viz/viewer)
+                    (offline, exact)                 (WebSocket)       three.js in Chrome
+
+ executor tap (days_executor::viz, CPU library API)
+   -> Rust records (Start, Round, Gap, End, Invalidate) -> a reader thread in the application
+
+ planned:
+   executor tap -> days-viz live source -> WebSocket -> viewer
 ```
 
 | Part | Location | Job |
@@ -33,7 +38,7 @@ Three further rules keep the fields meaningful:
 
 - **Service is charged to every round it overlaps.** A 1,000 ns transmission that spans several 114 ns rounds adds to each of them. Charging it only at its start or its completion would make the link look idle while it is busy. Each direction carries its outstanding completion time across rounds, so an LP that dispatches nothing in a round still reports its ongoing service.
 - **Marks and pauses are counted at the decision.** An ECN mark counts on the admitting queue's outgoing link, even if the packet was already marked. A PFC Pause or Resume counts on the controlled incoming link at the moment it is emitted. The paused mask is read at the transmitter from the controllers that have actually paused it. Reading a final CE bit or comparing end masks would lose decisions.
-- **Groups keep the hottest values.** A group takes the maximum `busy`, the maximum `wait`, the OR of `paused` and the sums of `marks`, `xoff` and `xon`. A mean would report 70% for a group with one saturated member. These reductions give the same result in any worker order. Group membership is fixed for an attempt.
+- **Groups keep the largest values.** A group takes the maximum `busy`, the maximum `wait`, the OR of `paused` and the sums of `marks`, `xoff` and `xon`. A mean would report 70% for a group with one saturated member. These reductions give the same result in any worker order. Group membership is fixed for an attempt.
 
 ## The tap
 
@@ -86,4 +91,6 @@ The cost has an attributed floor. In a CPU-1 profile of the same revision:
 - The reply, service carry, merge, validation, reduction into 64 groups, cumulative rows and digest add 9,266 instructions per round on the rail input and 11,280 on the inference input. The ordered digest over all 64 group rows and the cumulative prefix needed for late-join recovery are the largest fixed parts, and they remain even when most groups are idle.
 - Publishing a slot takes under 170 instructions per round. The adaptive reader adds 827 and 1,334.
 
-Short rounds therefore pay a larger relative cost. The CPU-16 gates (instructions and quiet-host wall time) are pending a quiet-host measurement on berlin, a Linux host. On CPU-16, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP, and the Summary matched Scalar, but that run measured delivery only, not cost.
+Short rounds therefore pay a larger relative cost.
+
+The CPU-16 gates are pending. On berlin, a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check (all nine ordinary routines matched after linking), but hardware instruction counters were not available, so there is no CPU-16 instruction measurement. The quiet-host wall-time series is still running. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar; that run measured delivery, not cost.
