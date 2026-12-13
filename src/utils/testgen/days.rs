@@ -1548,6 +1548,380 @@ fn mutate_tcp_cc_algorithm(config: &mut toml::Value, rng: &mut StdRng) -> Option
     })
 }
 
+pub(super) fn read_days_ecn_ramp(config: &toml::Value) -> Option<(u64, u64, u64, f64)> {
+    if has_ecn_by_rate(config) {
+        return None;
+    }
+    let switch = config.get("switch")?.as_table()?;
+    let cap = switch
+        .get("ecn_capacity_bytes")
+        .and_then(value_to_i64)
+        .filter(|&v| v >= 1)? as u64;
+    let ecn = switch.get("ecn")?.as_table()?;
+    let kmin = ecn
+        .get("kmin_bytes")
+        .and_then(value_to_i64)
+        .filter(|&v| v >= 1)? as u64;
+    let kmax = ecn
+        .get("kmax_bytes")
+        .and_then(value_to_i64)
+        .filter(|&v| v >= 1)? as u64;
+    let pmax = ecn.get("pmax").and_then(value_to_f64)?;
+    Some((cap, kmin, kmax, pmax))
+}
+
+/// Sets Days `switch.ecn_capacity_bytes` and `switch.ecn.{kmin_bytes,kmax_bytes,pmax}`
+/// while enforcing `ecn_ramp_policy_check` (`1 <= kmin <= kmax <= cap`, `0 < pmax <= 1`,
+/// and `kmin == kmax => pmax == 1`).
+pub(super) fn set_days_ecn_ramp(
+    config: &mut toml::Value,
+    new_cap: u64,
+    new_kmin: u64,
+    new_kmax: u64,
+    new_pmax: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let (cap, kmin, kmax, pmax) = read_days_ecn_ramp(config)?;
+    let from = format!("cap={cap},kmin={kmin},kmax={kmax},pmax={pmax}");
+
+    let clamped_cap = new_cap.clamp(1, i64::MAX as u64);
+    let clamped_kmax = new_kmax.clamp(1, clamped_cap);
+    let clamped_kmin = new_kmin.clamp(1, clamped_kmax);
+    let clamped_pmax = if clamped_kmin == clamped_kmax {
+        1.0
+    } else {
+        quantize_nonneg_decimal(new_pmax.clamp(0.01, 1.0), 4).max(0.01)
+    };
+    let to =
+        format!("cap={clamped_cap},kmin={clamped_kmin},kmax={clamped_kmax},pmax={clamped_pmax}");
+    if from == to {
+        return None;
+    }
+
+    let switch = config.as_table_mut()?.get_mut("switch")?.as_table_mut()?;
+    switch.insert(
+        "ecn_capacity_bytes".to_string(),
+        toml::Value::Integer(clamped_cap as i64),
+    );
+    let ecn_mut = switch.get_mut("ecn")?.as_table_mut()?;
+    ecn_mut.insert(
+        "kmin_bytes".to_string(),
+        toml::Value::Integer(clamped_kmin as i64),
+    );
+    ecn_mut.insert(
+        "kmax_bytes".to_string(),
+        toml::Value::Integer(clamped_kmax as i64),
+    );
+    ecn_mut.insert("pmax".to_string(), toml::Value::Float(clamped_pmax));
+
+    Some((
+        vec![Mutation::TweakSwitchEcnRamp {
+            from: from.clone(),
+            to: to.clone(),
+        }],
+        from,
+        to,
+    ))
+}
+
+pub(super) fn days_max_frame_bytes(config: &toml::Value) -> u64 {
+    max_frame_bytes(config)
+}
+
+pub(super) fn scale_days_switch_port_rate(
+    config: &mut toml::Value,
+    factor: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    if has_ecn_by_rate(config) || has_pfc_headroom_by_rate(config) {
+        return None;
+    }
+    let current = config
+        .get("switch")
+        .and_then(|s| s.get("port_rate"))
+        .and_then(value_to_i64)
+        .filter(|&v| v > 0)?;
+    let new_value = (((current as f64) * factor).round() as i64).clamp(1_000_000, 400_000_000_000);
+    if new_value == current {
+        return None;
+    }
+    config
+        .as_table_mut()?
+        .get_mut("switch")?
+        .as_table_mut()?
+        .insert("port_rate".to_string(), toml::Value::Integer(new_value));
+    ensure_pfc_headroom(config);
+    Some((
+        vec![Mutation::TweakSwitchPortRate {
+            from: current as f64,
+            to: new_value as f64,
+        }],
+        current.to_string(),
+        new_value.to_string(),
+    ))
+}
+
+pub(super) fn scale_days_flow_sizes(
+    config: &mut toml::Value,
+    factor: f64,
+    min_bytes: u64,
+    min_duration_s: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(u64, u64)> = None;
+    for path in collect_flow_paths(config) {
+        let Some(traffic) = get_traffic_table_mut(config, &path) else {
+            continue;
+        };
+        let Some(current) = traffic
+            .get("size")
+            .and_then(value_to_i64)
+            .filter(|&v| v > 0)
+            .map(|v| v as u64)
+        else {
+            continue;
+        };
+        let new_size = (((current as f64) * factor).round() as u64)
+            .clamp(min_bytes.max(1000), 400_000_u64.max(current));
+        if new_size == current {
+            continue;
+        }
+        traffic.insert("size".to_string(), toml::Value::Integer(new_size as i64));
+        first_change.get_or_insert((current, new_size));
+        mutations.push(Mutation::TweakTrafficSize {
+            from: current,
+            to: new_size,
+        });
+    }
+    let (from, to) = first_change?;
+    if let Some(duration) = get_top_level_float(config, "duration") {
+        let floor = quantize_nonneg_decimal(min_duration_s, 9);
+        if duration < floor {
+            set_top_level(config, "duration", toml::Value::Float(floor));
+            mutations.push(Mutation::TweakDuration {
+                from: duration,
+                to: floor,
+            });
+        }
+    }
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn set_days_dcqcn_u64(
+    config: &mut toml::Value,
+    key: &str,
+    default: u64,
+    new_value: u64,
+    only_unreliable: bool,
+    build_mutation: impl Fn(u64, u64) -> Mutation,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let paths: Vec<TrafficPath> = collect_days_dcqcn_paths(config)
+        .into_iter()
+        .filter(|(_, unreliable)| !only_unreliable || *unreliable)
+        .map(|(path, _)| path)
+        .collect();
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(u64, u64)> = None;
+    for path in paths {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let current = table
+            .get(key)
+            .and_then(value_to_i64)
+            .map(|v| v.max(0) as u64)
+            .unwrap_or(default);
+        if current == new_value {
+            continue;
+        }
+        table.insert(key.to_string(), toml::Value::Integer(new_value as i64));
+        first_change.get_or_insert((current, new_value));
+        mutations.push(build_mutation(current, new_value));
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn set_days_dcqcn_clamp_target_rate(
+    config: &mut toml::Value,
+    target: bool,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(bool, bool)> = None;
+    for (path, _) in collect_days_dcqcn_paths(config) {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let current = table
+            .get("clamp_target_rate")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        if current == target {
+            continue;
+        }
+        table.insert(
+            "clamp_target_rate".to_string(),
+            toml::Value::Boolean(target),
+        );
+        first_change.get_or_insert((current, target));
+        mutations.push(Mutation::TweakDcqcnClampTargetRate {
+            from: current,
+            to: target,
+        });
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn set_days_dcqcn_ai_hai_to_cover_max(
+    config: &mut toml::Value,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(f64, f64)> = None;
+    for (path, _) in collect_days_dcqcn_paths(config) {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let Some(max_rate) = table.get("max_rate_gbps").and_then(value_to_f64) else {
+            continue;
+        };
+        let target_inc = quantize_nonneg_decimal(max_rate.clamp(0.01, 400.0), 6);
+        for (key, default, is_ai) in [("ai_rate_gbps", 0.05, true), ("hai_rate_gbps", 0.1, false)] {
+            let cur = table.get(key).and_then(value_to_f64).unwrap_or(default);
+            if cur + 1e-9 < target_inc {
+                table.insert(key.to_string(), toml::Value::Float(target_inc));
+                first_change.get_or_insert((cur, target_inc));
+                mutations.push(if is_ai {
+                    Mutation::TweakDcqcnAiRateGbps {
+                        from: cur,
+                        to: target_inc,
+                    }
+                } else {
+                    Mutation::TweakDcqcnHaiRateGbps {
+                        from: cur,
+                        to: target_inc,
+                    }
+                });
+            }
+        }
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn set_days_dcqcn_min_rate_ratio(
+    config: &mut toml::Value,
+    target_min_gbps: Option<f64>,
+    ratio_of_initial: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(f64, f64)> = None;
+    for (path, _) in collect_days_dcqcn_paths(config) {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let Some(max_rate) = table.get("max_rate_gbps").and_then(value_to_f64) else {
+            continue;
+        };
+        let cur_rate = table
+            .get("rate_gbps")
+            .and_then(value_to_f64)
+            .unwrap_or(max_rate);
+        let cur_min = table
+            .get("min_rate_gbps")
+            .and_then(value_to_f64)
+            .unwrap_or(0.1);
+        let desired = target_min_gbps.unwrap_or(cur_rate * ratio_of_initial);
+        let new_min = quantize_nonneg_decimal(desired.clamp(0.001_f64.min(cur_rate), cur_rate), 6);
+        if (new_min - cur_min).abs() < 1e-9 {
+            continue;
+        }
+        table.insert("min_rate_gbps".to_string(), toml::Value::Float(new_min));
+        first_change.get_or_insert((cur_min, new_min));
+        mutations.push(Mutation::TweakDcqcnMinRateGbps {
+            from: cur_min,
+            to: new_min,
+        });
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn scale_days_dcqcn_rate(
+    config: &mut toml::Value,
+    factor: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(f64, f64)> = None;
+    for (path, _) in collect_days_dcqcn_paths(config) {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let Some(max_rate) = table.get("max_rate_gbps").and_then(value_to_f64) else {
+            continue;
+        };
+        let cur_rate = table
+            .get("rate_gbps")
+            .and_then(value_to_f64)
+            .unwrap_or(max_rate);
+        let cur_min = table
+            .get("min_rate_gbps")
+            .and_then(value_to_f64)
+            .unwrap_or(0.1);
+        let new_rate = quantize_nonneg_decimal((cur_rate * factor).clamp(0.01, 400.0), 6);
+        if (new_rate - cur_rate).abs() < 1e-9 {
+            continue;
+        }
+        table.insert("rate_gbps".to_string(), toml::Value::Float(new_rate));
+        first_change.get_or_insert((cur_rate, new_rate));
+        mutations.push(Mutation::TweakDcqcnRateGbps {
+            from: cur_rate,
+            to: new_rate,
+        });
+        if new_rate > max_rate {
+            table.insert("max_rate_gbps".to_string(), toml::Value::Float(new_rate));
+            mutations.push(Mutation::TweakDcqcnMaxRateGbps {
+                from: max_rate,
+                to: new_rate,
+            });
+        }
+        if new_rate < cur_min {
+            let new_min = quantize_nonneg_decimal((new_rate * 0.5).max(0.001), 6).min(new_rate);
+            table.insert("min_rate_gbps".to_string(), toml::Value::Float(new_min));
+            mutations.push(Mutation::TweakDcqcnMinRateGbps {
+                from: cur_min,
+                to: new_min,
+            });
+        }
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
+pub(super) fn set_days_dcqcn_g(
+    config: &mut toml::Value,
+    target_g: f64,
+) -> Option<(Vec<Mutation>, String, String)> {
+    let target = quantize_nonneg_decimal(target_g.clamp(0.00390625, 0.75), 8);
+    let mut mutations = Vec::new();
+    let mut first_change: Option<(f64, f64)> = None;
+    for (path, _) in collect_days_dcqcn_paths(config) {
+        let Some(table) = get_dcqcn_mut(config, &path) else {
+            continue;
+        };
+        let current = table.get("g").and_then(value_to_f64).unwrap_or(0.00390625);
+        if (current - target).abs() < 1e-9 {
+            continue;
+        }
+        table.insert("g".to_string(), toml::Value::Float(target));
+        first_change.get_or_insert((current, target));
+        mutations.push(Mutation::TweakDcqcnG {
+            from: current,
+            to: target,
+        });
+    }
+    let (from, to) = first_change?;
+    Some((mutations, from.to_string(), to.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1640,6 +2014,63 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn days_calibration_setters_always_pass_lowering() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seeds = [
+            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "configs/leanguard/testgen/dcqcn_mlx_blocked.toml",
+            "configs/leanguard/testgen/aqm_ecn_step.toml",
+            "configs/leanguard/testgen/aqm_ecn_ramp.toml",
+        ];
+
+        for (idx, rel) in seeds.iter().enumerate() {
+            let base: toml::Value =
+                toml::from_str(&fs::read_to_string(root.join(rel)).expect("read seed"))
+                    .expect("parse seed");
+            let mut cfg = base.clone();
+            let _ = set_days_ecn_ramp(&mut cfg, 12_345, 4_000, 12_345, 0.75);
+            let _ = set_days_dcqcn_u64(&mut cfg, "fast_recovery_times", 1, 0, false, |f, t| {
+                Mutation::TweakDcqcnFastRecoveryTimes {
+                    from: f as u32,
+                    to: t as u32,
+                }
+            });
+            let _ = set_days_dcqcn_u64(&mut cfg, "rp_timer_ns", 900_000, 1_000, false, |f, t| {
+                Mutation::TweakDcqcnRpTimerNs { from: f, to: t }
+            });
+            let _ = set_days_dcqcn_u64(
+                &mut cfg,
+                "rate_decrease_interval_ns",
+                4_000,
+                4_000,
+                false,
+                |f, t| Mutation::TweakDcqcnDecreaseIntervalNs { from: f, to: t },
+            );
+            let _ = set_days_dcqcn_u64(&mut cfg, "cnp_interval_ns", 0, 1_000, true, |f, t| {
+                Mutation::TweakDcqcnCnpIntervalNs {
+                    from: f as f64,
+                    to: t as f64,
+                }
+            });
+            let _ = set_days_dcqcn_clamp_target_rate(&mut cfg, true);
+            let _ = set_days_dcqcn_ai_hai_to_cover_max(&mut cfg);
+            let _ = set_days_dcqcn_min_rate_ratio(&mut cfg, None, 0.9);
+            let _ = scale_days_dcqcn_rate(&mut cfg, 1.5);
+            let _ = set_days_dcqcn_g(&mut cfg, 0.5);
+            let _ = scale_days_switch_port_rate(&mut cfg, 0.5);
+            let _ = scale_days_flow_sizes(&mut cfg, 2.0, 60_000, 0.002);
+
+            let rendered = format_toml_document(&cfg).expect("format calibrated toml");
+            let out_path = tmp.path().join(format!("cal_{idx}.toml"));
+            fs::write(&out_path, &rendered).expect("write calibrated toml");
+            compile_config(&out_path).unwrap_or_else(|e| {
+                panic!("calibration setter broke lowering for {rel}: {e}\n{rendered}")
+            });
         }
     }
 }

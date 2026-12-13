@@ -94,7 +94,11 @@ cargo run --bin leanguard-testgen -- campaign \
   [--use-trace-signature]
 ```
 
-Run a full generation campaign for a protocol.
+Run a full generation campaign for a protocol. Under `--engine days`, passing `--goal <coverpoint>`
+and `--max-calibration-iters <N>` enables goal-directed calibration for `dcqcn` (45-column
+`dcqcn_events.csv`) and `aqm` (19-column `aqm_events.csv`): when an accepted case misses a target
+coverpoint, the generator derives steering features from the emitted trace and applies up to `N`
+Days-valid mutations (`CalibrationStep`) toward the uncovered condition.
 
 The command prints JSON summaries to stdout (or errors to stderr with a non-zero exit code).
 
