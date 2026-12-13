@@ -274,15 +274,16 @@ export function network(layer, d, plan, uniforms) {
     else pickable(mat)
     for (const e of edges)
       if (strip ? e === strip : active.links.has(e.index)) {
-        const tube = core
-          ? filament(e)
-          : new T.TubeGeometry(
-              new T.CatmullRomCurve3(e.points.map(v => new T.Vector3(...v))),
-              Math.max(e.points.length * 2, 24),
-              e.geo ? 0.009 : 0.066,
-              8,
-              false,
-            )
+        const tube =
+          core || plan.hall
+            ? filament(e)
+            : new T.TubeGeometry(
+                new T.CatmullRomCurve3(e.points.map(v => new T.Vector3(...v))),
+                Math.max(e.points.length * 2, 24),
+                e.geo ? 0.009 : 0.066,
+                8,
+                false,
+              )
         const mesh = new T.Mesh(tube, mat)
         if (!core) mesh.renderOrder = 1
         mesh.userData.edge = e
@@ -305,10 +306,12 @@ export function network(layer, d, plan, uniforms) {
     for (const e of edges) {
       const r = rows?.[e.row]
       const u = e.neutral ? 0 : utilization(r, width)
-      let alpha = 1
+      // Shared trays stack several directions on a single pixel. Limit
+      // additive light there so the activity colours remain distinct.
+      let alpha = plan.hall ? (e.neutral ? 0.18 : 0.42) : 1
       if (active) {
         const selected = e.peak ? d.groups[e.row].some(i => active.links.has(i)) : active.links.has(e.index)
-        if (!selected) alpha = 0.24
+        if (!selected) alpha *= 0.24
         else if (e.neutral) alpha = 3 // Brighter neutral ink, without a utilisation colour.
       }
       if (globe) {
@@ -346,13 +349,13 @@ export function network(layer, d, plan, uniforms) {
             pos,
             fill ? (rx ? palette[2] : ink[0]) : palette[0],
             e.port.pitch * 0.82,
-            0.079 * (fill || 0.21),
-            0.063,
+            0.035 * (fill || 0.21),
+            0.028,
             e.pod.angle,
           )
         }
       }
-      if (!outgoing && !e.geo && values[0]) {
+      if (!e.geo && values[0]) {
         const [x, y, z] = sites[0]
         const h = values[0] * 1.1
         show(blocks, e.item, [x, y + h / 2, z], ink[0], 0.065, h, 0.055)

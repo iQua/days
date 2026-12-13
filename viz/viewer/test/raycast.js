@@ -112,7 +112,6 @@ export function raycast(layer, fleet, models, sites) {
   }
   for (const mesh of layer.children) {
     const { geometry } = mesh
-    if (geometry.type === 'PlaneGeometry' || geometry.type === 'TorusGeometry') continue
     geometry.computeBoundingBox()
     for (let i = 0; i < mesh.count; i++) {
       const matrix = new Matrix4()

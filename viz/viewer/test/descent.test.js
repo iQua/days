@@ -49,7 +49,8 @@ function sweep(options, podIndex = 0) {
   if (options.slice) {
     assert.equal(plan.pods.length, options.leaves ?? 16)
     assert.equal(plan.spines.length, options.spines ?? 8)
-    assert.ok(views.port)
+    assert.equal(plan.pods[0].x, Math.min(...plan.positions.map(p => p[0])))
+    assert.equal(views.port.pod, plan.pods[podIndex])
   }
   const targets = views.port
     ? meter(dict, plan, round, views.port)
@@ -167,9 +168,9 @@ function sweep(options, podIndex = 0) {
   return frames
 }
 
-test('60 Hz Clos tours and fly-to stay clear and frame the entire TX meter for every ring size', () => {
+test('60 Hz Clos tours and fly-to stay clear and frame the entire TX meter across rectangular halls', () => {
   const sizes = [8, 29, 30].map(spines => ({ spines }))
-  // Pair the two sweeps with a coprime stride so neither ring always dominates.
+  // Pair the two sweeps with a coprime stride so hall width and depth vary independently.
   for (let spines = 4; spines <= 64; spines++)
     sizes.push({ spines, leaves: 8 + (((spines - 4) * 23) % 57), gpusPerLeaf: 8 })
   sizes.push({ spines: 64, leaves: 64 })
@@ -178,9 +179,9 @@ test('60 Hz Clos tours and fly-to stay clear and frame the entire TX meter for e
   console.log(sizes.length, 'Clos layouts,', frames, 'frames')
 })
 
-test('the measured TX can be on a rotated or opposite gateway', () => {
+test('the first measured TX can face either way in an interior aisle', () => {
   sweep({ topology: 'clos', slice: true, spines: 29, leaves: 29, gpusPerLeaf: 8 }, 16)
-  for (const pod of [3, 7, 11]) sweep({ topology: 'clos', slice: true, spines: 23 }, pod)
+  for (const pod of [3, 5, 7, 11, 15]) sweep({ topology: 'clos', slice: true, spines: 23 }, pod)
 })
 
 for (const topology of [

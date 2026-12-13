@@ -28,17 +28,27 @@ async function meters(page) {
         m.getMatrixAt(i, matrix)
         m.getColorAt(i, color)
         const [x, y, z] = matrix.elements.slice(12)
-        return { x, y, z, color: color.getHexString(), height: matrix.elements[5] }
+        return {
+          x,
+          y,
+          z,
+          link: m.userData.items[i].index,
+          color: color.getHexString(),
+          height: matrix.elements[5],
+        }
       })
     }
     const bars = instances('BoxGeometry')
     const labels = layer.children.filter(
-      m => typeof m.text === 'string' && /^(TX|RX)/.test(m.text) && m.position.z > 0,
+      m => typeof m.text === 'string' && /^(TX|RX)/.test(m.text) && m.position.x < 0,
     )
     const displays = labels.map(m => {
       const { x, z } = m.position
       const blocks = bars.filter(b => Math.abs(b.x - x) < 0.09 && Math.abs(b.z - z) < 0.1)
-      const [px, py] = new T.Vector3(x, 4.55, z).add(layer.position).project(window.probe.camera).toArray()
+      const [px, py] = new T.Vector3(x, blocks[10].y, z)
+        .add(layer.position)
+        .project(window.probe.camera)
+        .toArray()
       return {
         text: m.text.replace(/\s/g, ''),
         x,
@@ -88,8 +98,8 @@ export async function closPorts(browser, base, out, grouped) {
       )
       const after = await meters(page)
       console.log('Tier grouping at 32, before and after', before.events, after.events)
-      assert.equal(before.events.filter(e => e.color === 'cc88ff' && e.z < 0).length, 1)
-      assert.equal(before.events.filter(e => e.color === '94ff85' && e.z < 0).length, 1)
+      assert.equal(before.events.filter(e => e.color === 'cc88ff' && e.link === 21).length, 1)
+      assert.equal(before.events.filter(e => e.color === '94ff85' && e.link === 12).length, 1)
       assert.deepEqual(after.events, before.events)
       assert.deepEqual(after.bars, before.bars)
       assert.equal(
@@ -160,6 +170,7 @@ export async function peakHover(browser, base, ws, out, live) {
   let socket
   try {
     await page.addInitScript(() => {
+      window.onVizPicker = info => (window.rig = info)
       window.paints = 0
       window.onVizGpuEnd = () => window.paints++
     })
@@ -172,7 +183,16 @@ export async function peakHover(browser, base, ws, out, live) {
     }
     await round(page, live ? 9 : 0)
     await page.waitForSelector('#diagram[data-settled=true]')
-    await page.mouse.move(532, 696)
+    const pixel = await page.evaluate(async () => {
+      const { Vector3 } = await import('three')
+      const { camera, layer, plan } = window.rig
+      const { points } = plan.edges.find(e => e.peak)
+      const p = new Vector3(...points[0]).lerp(new Vector3(...points[1]), 0.5)
+      p.y += 0.19
+      p.add(layer.position).project(camera)
+      return [((p.x + 1) * innerWidth) / 2, ((1 - p.y) * innerHeight) / 2]
+    })
+    await page.mouse.move(...pixel)
     await page.waitForTimeout(160)
     const start = await page.evaluate(() => window.paints)
     if (live) {
@@ -185,7 +205,7 @@ export async function peakHover(browser, base, ws, out, live) {
     await page.waitForTimeout(160)
     const end = await page.evaluate(() => window.paints)
     const tip = await page.textContent('#tooltip')
-    console.log(live ? 'Live' : 'File', 'peak hover at (532,696)', { start, end, tip, error: errors[0] })
+    console.log(live ? 'Live' : 'File', 'peak hover', pixel, { start, end, tip, error: errors[0] })
     assert.deepEqual(errors.slice(0, 1), [])
     assert.ok(end > start + 1)
     assert.match(tip, /Peak.*128 links.*%.*B/)

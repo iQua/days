@@ -54,21 +54,23 @@ function label(parent, position, value, size, yaw = 0, color = 0xe3ffff) {
 function signage(layer, plan, d, nameOf) {
   const moving = []
   const near = []
-  // Delay text shaping and atlas work until a pod can be read. The
-  // threshold precedes the fade so glyphs are ready on approach.
-  const stations = plan.pods.map(p => vector(plan.positions[p.index]))
+  // Shape the small rack labels only on approach.
+  const stations = [...plan.pods, ...plan.spines].map(p => vector(plan.positions[p.index]))
   function markPod(p, i) {
     const id = String(i + 1).padStart(2, '0')
-    label(layer, place(p, 0, -0.79, 20.86), 'P O D    ' + id, 1.04, p.angle)
-    label(layer, place(p, 0, 6.32, 2.14), 'L E A F    /    ' + d.hardware[p.index].id, 0.195, p.angle)
-    const t = label(layer, place(p, 0, 8.15, 0), 'POD  ' + id, 0.96)
-    t.outlineWidth = '12%'
-    t.outlineColor = 0x021424
-    moving.push(t)
+    near.push(label(layer, place(p, 0, 7.28, 2.04), 'LEAF  ' + id, 0.27, p.angle))
+    near.push(
+      label(layer, place(p, 0, 5.91, 2.04), 'L E A F    /    ' + d.hardware[p.index].id, 0.14, p.angle),
+    )
+    for (const rack of p.racks) {
+      const point = place(p, 0, 7.49, 2.04)
+      point[0] = plan.positions[rack[0]][0]
+      near.push(label(layer, point, 'SERVER  ' + d.hardware[rack[0]].server, 0.18, p.angle))
+    }
     for (const { index, x, pitch, tx } of [...p.rx, ...p.tx]) {
       const id = d.links[index].id
       const caption = (tx ? 'TX / L' : 'RX / L') + id
-      const size = Math.min(0.21, (pitch * 1.86) / caption.length)
+      const size = Math.min(0.102, (pitch * 1.8) / caption.length)
       near.push(
         label(layer, place(p, x, dial.top, dial.face), caption, size, p.angle, tx ? 0xffcf78 : 0x73ffff),
       )
@@ -79,15 +81,14 @@ function signage(layer, plan, d, nameOf) {
       near.push(
         label(
           layer,
-          place(p, tx ? 1.42 : -1.42, dial.bottom, dial.face),
+          place(p, tx ? dial.offset : -dial.offset, dial.bottom, dial.face),
           tx ? 'EGRESS    /    B' : 'BUSY    /    %',
-          0.143,
+          0.084,
           p.angle,
         ),
       )
     }
   }
-  const cores = plan.spines.map(p => vector(plan.positions[p.index]))
   if (!plan.pods.length && !plan.sites && d.n_hw <= 24) {
     const names = new Set()
     plan.positions.forEach((point, i) => {
@@ -104,24 +105,21 @@ function signage(layer, plan, d, nameOf) {
   }
   return (camera, eye) => {
     stations.forEach((point, i) => {
-      if (!point || point.distanceTo(eye) > 77) return
-      markPod(plan.pods[i], i)
+      if (!point || point.distanceTo(eye) > 58) return
+      if (i < plan.pods.length) markPod(plan.pods[i], i)
+      else {
+        const j = i - plan.pods.length
+        const p = plan.spines[j]
+        near.push(
+          label(layer, place(p, 0, 7.28, 2.04), 'S  ' + String(j + 1).padStart(2, '0'), 0.33, p.angle),
+        )
+      }
       stations[i] = null
-    })
-    cores.forEach((point, i) => {
-      if (!point || point.distanceTo(eye) > 70) return
-      const p = plan.spines[i]
-      label(layer, place(p, 0, 19.15, 3.19), 'S   ' + String(i + 1).padStart(2, '0'), 0.56, p.angle)
-      cores[i] = null
     })
     for (const t of moving) {
       const distance = t.position.distanceTo(eye)
       t.quaternion.copy(camera.quaternion)
-      t.scale.setScalar(Math.max(1, distance * (plan.pods.length ? 0.009 : 0.013)))
-      t.fillOpacity = t.outlineOpacity = plan.pods.length
-        ? smooth(distance, 17, 28) * (1 - smooth(distance, 40, 64))
-        : 1
-      t.visible = t.fillOpacity > 0
+      t.scale.setScalar(Math.max(1, distance * 0.013))
     }
     for (const t of near) {
       t.fillOpacity = 1 - smooth(t.position.distanceTo(eye), 28, 50)

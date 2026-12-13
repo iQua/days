@@ -2,7 +2,6 @@ import { Box3, Matrix4, Quaternion, Vector3 } from 'three'
 import { basis } from '../sites.js'
 
 // Index by world X/Z, then test the eye in each candidate's own frame.
-// A world-aligned box alone would fill the aisles of rotated pods.
 export function cameraProbe(layer, fleet, models, sites, margin = 0) {
   const grid = new Map()
   const solids = []
@@ -58,7 +57,6 @@ export function cameraProbe(layer, fleet, models, sites, margin = 0) {
   const matrix = new Matrix4()
   for (const mesh of layer.children) {
     const geometry = mesh.geometry
-    if (geometry.type === 'PlaneGeometry' || geometry.type === 'TorusGeometry') continue
     geometry.computeBoundingBox()
     for (let i = 0; i < mesh.count; i++) {
       mesh.getMatrixAt(i, matrix)

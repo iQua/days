@@ -35,7 +35,9 @@ test('wire-only signals occupy five group slots at the shared strip, no individu
     const m = new T.Matrix4()
     blocks.getMatrixAt(i, m)
     const pos = new T.Vector3().setFromMatrixPosition(m)
-    if (pos.distanceTo(center) < 1) slots.add(pos.toArray().join())
+    if (blocks.userData.items[i].index !== strip.row) continue
+    assert.ok(pos.distanceTo(center) < 1)
+    slots.add(pos.toArray().join())
   }
   assert.equal(slots.size, 5)
 })
@@ -123,10 +125,9 @@ test('six torus groups sharing two centroids have no scene meters or peak hits',
   assert.deepEqual(stats, { strips: 0, bars: 0, positions: 0 })
 })
 
-test('dedicated Clos strips clear gateway roofs and spine columns on a crowded ring', () => {
+test('dedicated Clos strips stay on their own row above the racks with 30 spines', () => {
   let d
   new Decoder(r => (d = r)).message(generate({ topology: 'clos', rounds: 1 })[0])
-  // With 30 spines the unbounded central ring used to reach the leaf pods.
   const job = layout(d)
   while (d.hardware.length < 2048 + 16 + 30) d.hardware.push({ ...d.hardware.at(-1), id: d.hardware.length })
   const plan = worldPlan(d, d.groups, job)
@@ -138,15 +139,18 @@ test('dedicated Clos strips clear gateway roofs and spine columns on a crowded r
       ),
   )
   assert.equal(trunks.length, 32)
-  for (const e of trunks) {
-    const line = new T.Line3(...e.points.map(p => new T.Vector3(...p)))
-    // Portal roof reaches 6.755. A 6.32 × 5.64 column fits inside a
-    // 4.24 radius. Leave room for the width of the group glyph as well.
-    for (const s of plan.spines) {
-      const center = new T.Vector3(...plan.positions[s.index])
-      center.y = line.start.y
-      assert.ok(line.closestPointToPoint(center, true, new T.Vector3()).distanceTo(center) > 4.4)
-    }
-    assert.ok(line.start.y > 6.755 && line.end.y > 6.755)
+  const strips = plan.edges.filter(e => e.peak)
+  assert.equal(new Set(strips.map(e => String(e.points))).size, 64)
+  for (const {
+    points: [a, b],
+    row,
+  } of strips) {
+    const link = d.links[d.groups[row][0]]
+    const from = d.lps[link.sender].hw
+    const leaf = d.hardware[from].tier === 1 ? from : link.to
+    assert.equal(a[1], b[1])
+    assert.equal(a[2], b[2])
+    assert.ok(a[1] > 8 && Math.abs(a[2] - plan.positions[leaf][2]) < 3)
+    assert.ok(a[0] * b[0] > 0, 'peak belongs to a single half-row')
   }
 })

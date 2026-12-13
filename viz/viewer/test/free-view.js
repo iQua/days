@@ -163,8 +163,8 @@ export async function freeView(browser, base, out) {
   }
   for (const [name, query, bytes, bookmark, key] of [
     ['houston', 'demo=abilene', null, '-85.893,50.564,-8.666,-85.949,50.564,-8.069', 'r'],
-    ['clos', 'source=/examples/clos.bin', null, '3.25,1.56,46.96,0,1.56,48&mode=Fly', 't'],
-    ['clos49', 'source=/free.dvz', clos49(), '3.25,1.56,140.02,0,1.56,141.06&mode=Fly', 't'],
+    ['clos', 'source=/examples/clos.bin', null, '0,5,12,4,4,12&mode=Fly', 't'],
+    ['clos49', 'source=/free.dvz', clos49(), '0,5,80,4,4,80&mode=Fly', 't'],
     ['pulse', 'source=/free.dvz', await pulseGeo(), '0.6,1.04,100.04,0,1.04,100.04', 'r'],
   ]) {
     if (name === 'houston' && !recording) continue

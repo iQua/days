@@ -93,7 +93,7 @@ for (const spines of [8, 29, 30, 64]) {
     landings({ topology: 'clos', slice: true, spines }, 0))
 }
 
-test('Clos 64 leaves and 64 spines, every device remains visible across the full ring', () =>
+test('Clos 64 leaves and 64 spines, every device remains visible in the full hall', () =>
   landings({ topology: 'clos', slice: true, leaves: 64, spines: 64 }, 0))
 
 for (const topology of [

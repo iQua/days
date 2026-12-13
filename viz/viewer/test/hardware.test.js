@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
-import { Vector3 } from 'three'
+import { Group, Vector3 } from 'three'
+import { installPlatforms } from '../assets.js'
 import { manifest, recording } from '../server.js'
 import { equipment, detailLevels, activity } from '../hardware.js'
 import { Decoder } from '../decoder.js'
 import { layout } from '../layout.js'
 import { projection } from '../store.js'
-import { worldPlan } from '../world.js'
+import { worldPlan, signalSites } from '../world.js'
 import { generate } from './generate.js'
 
 const { models } = JSON.parse(await readFile(manifest))
@@ -62,7 +63,7 @@ test('link endpoints use the exact directional GLB socket, including co-located 
       }
     }
     if (topology === 'clos') {
-      assert.equal(fleet.filter(f => f.id === 'rack').length, 256)
+      assert.equal(fleet.filter(f => f.id === 'rack').length, 256 + 16 + 8)
       assert.equal(fleet.filter(f => f.id === 'gpu').length, 2048)
       assert.equal(owners.get(2048).fanout, 8)
       assert.equal(owners.get(2064).fanout, 1)
@@ -114,11 +115,44 @@ test('long torus paths sweep around the central opening rather than cutting thro
   }
 })
 
-test('the uplink joins the switch behind its queue meter, leaving the dial readable', () => {
-  const { plan } = build('clos')
-  const up = plan.edges.find(e => e.index === 256)
-  assert.ok(up.points[3][2] < 47)
-  assert.ok(up.points[1][1] < 3)
+test('rack switches and ports share a physical scale, with signal sites on orthogonal tray runs', () => {
+  const { plan, fleet } = build('clos')
+  const roof = Math.max(...fleet.map(device => device.bounds.max.y))
+  const rack = fleet.find(device => device.id === 'rack')
+  for (const device of plan.devices.filter(d => d.id !== 'gpu')) {
+    assert.ok(device.dimensions.x < rack.dimensions.x)
+    assert.ok(device.dimensions.y <= (rack.dimensions.y * (device.id === 'leaf' ? 2 : 3)) / 42)
+    assert.ok(device.bounds.max.y < roof)
+  }
+  const beds = installPlatforms(new Group(), plan)
+    .map(s => s.bounds)
+    .filter(b => b.min.y > roof)
+  const above = ([x, y, z], { min, max }) => x >= min.x && x <= max.x && z >= min.z && z <= max.z && y > max.y
+  let segments = 0
+  for (const e of plan.edges) {
+    const { points } = e
+    segments += points.length - 1
+    for (let i = 1; i < points.length; i++)
+      assert.equal(points[i].filter((v, axis) => Math.abs(v - points[i - 1][axis]) > 1e-8).length, 1)
+    const overhead = e.peak ? points : points.slice(2, -2)
+    for (let i = 1; i < overhead.length; i++)
+      assert.ok(
+        beds.some(b => above(overhead[i - 1], b) && above(overhead[i], b)),
+        'span outside tray',
+      )
+    if (e.peak) continue
+    if (!e.gpu)
+      assert.ok(
+        points.some(p => Math.abs(p[0]) < 2),
+        'trunk uses the central cross-tray',
+      )
+    if (!e.neutral) {
+      const [wait, ecn, off, on, pause] = signalSites(e)
+      assert.deepEqual([wait, ecn, pause], Array(3).fill(points[2]))
+      assert.deepEqual([off, on], Array(2).fill(points.at(-3)))
+    }
+  }
+  assert.ok(segments <= 6 * 4352, 'at most six segments per direction on average')
 })
 test('both ends of a cable leave their socket mouth along local +Z', () => {
   for (const topology of ['clos', 'abilene', 'torus', 'globe2000', 'dragonfly']) {
