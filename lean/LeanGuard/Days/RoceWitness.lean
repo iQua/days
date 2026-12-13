@@ -177,7 +177,11 @@ private def initialPairs (t : Trace) (qps : Table Qp) (rx : Table Receiver)
     let some token := t.packets.get? qp.token | throw "missing RoCE pacing token"
     let config : Roce.SenderConfig := ⟨src.size, src.total, src.interval, qp.rto, qp.window,
       qp.variableWindow, maxRates.getD f 0, src.rate, ← parseCongestionControl src.algorithm⟩
-    unless Roce.validSenderConfig config && src.denominator == 1 && Roce.validReceiverConfig cfg &&
+    if config.congestionControl == .none then
+      let some hostLink := src.route.head? | throw s!"missing host egress link for RoCE flow {f}"
+      unless hostLink.source == src.node && src.rate == hostLink.rateBps do
+        throw s!"NoCC RoCE flow {f} rate {src.rate} disagrees with host link rate {hostLink.rateBps}"
+    unless Roce.validSenderConfig config && Roce.validNoccInterval config && src.denominator == 1 && Roce.validReceiverConfig cfg &&
         cfg.totalBytes == src.total && (cfg.duplicateAck || qp.rto == 0) && state == Roce.initialReceiver &&
         token.stamp == .initial && token.flow == f && token.kind == "roce_pacing_timer" && token.bytes == 0 do
       throw s!"invalid initial RoCE pair {f}"

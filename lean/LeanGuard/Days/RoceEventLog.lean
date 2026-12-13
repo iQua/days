@@ -887,6 +887,8 @@ def checkPendingAtEnd (stopTimeNs horizonNs : Option Nat) (latestEvent : Nat)
   let bound := if horizonBinds then (horizonNs.getD 1) - 1 else runBound
   let mut earliest : Option (Nat × Nat × Nat × Nat × String) := none
   for (source, flow) in track.flows.toList do
+    unless Roce.validNoccInterval flow.config do
+      throw s!"sender: NoCC RoCE pacing_interval_ns differs from ceil(8 * MTU * 10^9 / rate) (node_id={source.1}, flow_id={source.2})"
     for (pendingNs, rank, name) in pendingEvents flow do
       if pendingNs ≤ bound then
         let candidate := (pendingNs, source.1, source.2, rank, name)
