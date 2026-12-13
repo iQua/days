@@ -1,3 +1,4 @@
+import LeanGuard.Days.LinkReplay
 import LeanGuard.Days.FifoEventLog
 import LeanGuard.Days.TailDropEventLog
 import LeanGuard.Days.EcmpEventLog
@@ -8,7 +9,8 @@ def usage : String :=
   "usage: days_mechanisms_check <rate|pfc|drr|wrr|wfq|fifo> <events.csv> | " ++
   "days_mechanisms_check <wfq|fifo> <events.csv> <pfc_events.csv> | " ++
   "days_mechanisms_check taildrop <events.csv> [--pfc <pfc.csv>] --fifo <fifo.csv> | " ++
-  "days_mechanisms_check ecmp <events.csv> <manifest.csv>"
+  "days_mechanisms_check ecmp <events.csv> <manifest.csv> | " ++
+  "days_mechanisms_check replay <routing.csv> <fresh-dir> [<continuation-dir> ...]"
 
 private def parseTailDropFlags :
     List String → Option String → Option String → Except String (Option String × Option String)
@@ -28,6 +30,13 @@ private def runOutcome (result : Except String Unit) : IO UInt32 :=
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "replay" :: manifest :: first :: rest =>
+      let result ← LeanGuard.Days.LinkReplay.checkWindows (← IO.FS.readFile manifest) (first :: rest)
+      match result with
+      | .error msg => runOutcome (.error msg)
+      | .ok count =>
+          IO.println s!"ACCEPT dispatches={count}"
+          pure 0
   | "taildrop" :: path :: rest =>
       match parseTailDropFlags rest none none with
       | .error msg =>
@@ -48,7 +57,7 @@ def main (args : List String) : IO UInt32 := do
       let result :=
         match mechanism with
         | "rate" => RateLog.parseCsv content >>= RateLog.checkRows
-        | "pfc" => PfcLog.parseCsv content >>= PfcLog.checkRows
+        | "pfc" => PfcLog.parseCsv content >>= PfcLog.checkComplete
         | "drr" => DrrLog.parseCsv content >>= DrrLog.checkRows
         | "wrr" => WrrLog.parseCsv content >>= WrrLog.checkRows
         | "wfq" => WfqLog.parseCsv content >>= (WfqLog.checkRows · none)

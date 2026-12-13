@@ -11,6 +11,12 @@ open LeanGuard.Shared LeanGuard.Shared.Witness LeanGuard.Days.Semantics
 open LeanGuard.Days.MechanismEventLog (parseStatus)
 open LeanGuard.Days.MechanismEventLog.EcmpLog (Network)
 
+def sourceHeader :=
+  "node_id,flow_id,kind,first_ns,interval_ns,packet_size_bytes,termination,limit,rate_numerator_bps,rate_denominator,feedback_size_bytes,algorithm"
+
+def senderHeader :=
+  "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
+
 private structure Source where
   node : Nat
   first : Nat
@@ -23,8 +29,7 @@ private structure Source where
 private def declarations (net : Network) (csv : String) :
     Except String (Std.HashMap Nat String × Std.HashMap Nat Source) := do
   let flows := net.manifest.flows.toArray
-  let records ← rows csv
-      "node_id,flow_id,kind,first_ns,interval_ns,packet_size_bytes,termination,limit,rate_numerator_bps,rate_denominator,feedback_size_bytes,algorithm"
+  let records ← rows csv sourceHeader
       fun _ get => do
     let n := fun name => do u64 (← get name)
     let id ← n "flow_id"
@@ -90,8 +95,7 @@ private def Sender.active (s : Sender) := s.status == .scheduled || s.status == 
 
 private def snapshots (csv : String) (inputs : Std.HashMap Nat Source) (last : Nat) :
     Except String (Std.HashMap (Nat × Nat) Sender) := do
-  let records ← rows csv
-      "at,node_id,flow_id,packets_emitted,bytes_emitted,status,next_time_ns,next_payload,feedback_arrivals,outstanding_bytes,unacknowledged_bytes,credit_quanta,rate_numerator_bps"
+  let records ← rows csv senderHeader
       fun _ get => do
     let n := fun name => do u64 (← get name)
     let id ← n "flow_id"
