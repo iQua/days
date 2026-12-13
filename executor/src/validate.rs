@@ -7872,6 +7872,7 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     // even when the next hop runs in a separate partition.
     let delayed = tcp_ready.values().any(|wakeup| wakeup.last_ns != 0);
     let mut visible = BTreeMap::new();
+    let mut host_service = BTreeMap::new();
     let mut pending_ack = BTreeMap::<_, u64>::new();
     let first_ns = image.initial_events[0].key.time_ns;
     let mut first_deliveries = BTreeSet::new();
@@ -7903,6 +7904,14 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         }
     }
     for event in &image.initial_events {
+        // A queued predecessor can leave the sender at its next ready
+        // event or when completion releases service for the next packet.
+        if delayed
+            && matches!(event.kind, EventKind::TxReady | EventKind::TxComplete)
+            && node(image, event.target).is_some_and(|n| n.kind == NodeKind::Host)
+        {
+            host_service.insert(event.target, event.key.time_ns);
+        }
         if event.kind == EventKind::RemoteArrival {
             if let Some(wakeup) = tcp_ready.get_mut(&event.payload) {
                 wakeup.expires_ns = Some(event.key.time_ns);
@@ -7944,6 +7953,8 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
             )));
         }
         let first = segments.and_then(|s| s.first_key_value());
+        let flow = &image.flows[packet.flow.0 as usize];
+        let release = host_service.get(&flow.source).copied().unwrap_or(first_ns);
         // A wire placement protects the token only until its own delivery.
         // After that instant a later remote copy can affect Scalar alone.
         let remote_only = |last_start, after| {
@@ -7958,7 +7969,9 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                 {
                     continue;
                 }
-                if local {
+                // Only a copy still queued through the wakeup protects
+                // every cut. An earlier send can leave it remote alone.
+                if local && release >= wakeup.last_ns {
                     return false;
                 }
                 remote = true;
@@ -7977,7 +7990,6 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
             if first.is_none_or(|(&ack, _)| ack.saturating_sub(sequence) >= packet.size_bytes) {
                 return Err(remote_overlap());
             }
-            let flow = &image.flows[packet.flow.0 as usize];
             let target = &image.nodes[flow.target.0 as usize];
             let receiver =
                 host_tcp_receiver(&image.host_states[target.state_slot as usize], flow.id);
