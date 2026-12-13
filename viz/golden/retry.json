@@ -1,0 +1,210 @@
+[
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "dict",
+    "flags": 1,
+    "length": 716,
+    "attempt": 0,
+    "run_id": "3",
+    "seq": "0",
+    "image_bytes": "10",
+    "image_fnv": "0xa2807ca396edc4d7",
+    "stop": "999",
+    "end": "117",
+    "lookahead": "10",
+    "time_unit": 1,
+    "size_unit": 1,
+    "rate_unit": 1,
+    "mode": 1,
+    "backend": 0,
+    "n_hw": 4,
+    "n_lp": 6,
+    "n_links": 6,
+    "n_groups": 2,
+    "n_routes": 1,
+    "n_stages": 1,
+    "k": 0,
+    "hardware": [
+      {"id":"0","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"0","kind":1,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":1,"tier":0,"has_server":0,"server":"0"}
+    ],
+    "lps": [
+      {"id":"0","hw":0,"partition":0},
+      {"id":"1","hw":1,"partition":0},
+      {"id":"2","hw":2,"partition":0},
+      {"id":"3","hw":2,"partition":0},
+      {"id":"4","hw":3,"partition":0},
+      {"id":"5","hw":3,"partition":0}
+    ],
+    "links": [
+      {"id":"0","sender":0,"to":2,"rate":"80000000000","propagation":"3","limit":"0","limit_unit":0},
+      {"id":"1","sender":1,"to":3,"rate":"80000000000","propagation":"3","limit":"0","limit_unit":0},
+      {"id":"2","sender":2,"to":0,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"3","sender":3,"to":3,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"4","sender":4,"to":1,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"5","sender":5,"to":2,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2}
+    ],
+    "groups": [
+      [0,1],
+      [2,3,4,5]
+    ],
+    "routes": [
+      {"flow":"0","source":0,"target":1,"priority":0,"feedback_priority":0,"nf":3,"nr":3,"forward":[0,3,4],"reverse":[1,5,2]}
+    ],
+    "stages": [
+      {"flow":"0","op":"9","role":0,"algorithm":4,"phase":3,"rank":0,"channel":0,"step":1,"stream":0}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 1,
+    "length": 152,
+    "attempt": 0,
+    "run_id": "3",
+    "seq": "1",
+    "round": "0",
+    "f": "100",
+    "h": "110",
+    "events": "16",
+    "messages": "9",
+    "digest": "0xd5c3409036d15139",
+    "rows": [
+      {"busy":"10","wait":"600","marks":0,"xoff":2,"xon":1,"paused":136},
+      {"busy":"8","wait":"900","marks":3,"xoff":1,"xon":2,"paused":4}
+    ],
+    "partitions": []
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "invalidate",
+    "flags": 1,
+    "length": 36,
+    "attempt": 0,
+    "run_id": "3",
+    "seq": "2",
+    "reason": 1
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "dict",
+    "flags": 1,
+    "length": 716,
+    "attempt": 1,
+    "run_id": "3",
+    "seq": "3",
+    "image_bytes": "10",
+    "image_fnv": "0xa2807ca396edc4d7",
+    "stop": "999",
+    "end": "117",
+    "lookahead": "10",
+    "time_unit": 1,
+    "size_unit": 1,
+    "rate_unit": 1,
+    "mode": 1,
+    "backend": 0,
+    "n_hw": 4,
+    "n_lp": 6,
+    "n_links": 6,
+    "n_groups": 2,
+    "n_routes": 1,
+    "n_stages": 1,
+    "k": 0,
+    "hardware": [
+      {"id":"0","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":0,"tier":0,"has_server":0,"server":"0"},
+      {"id":"0","kind":1,"tier":0,"has_server":0,"server":"0"},
+      {"id":"1","kind":1,"tier":0,"has_server":0,"server":"0"}
+    ],
+    "lps": [
+      {"id":"0","hw":0,"partition":0},
+      {"id":"1","hw":1,"partition":0},
+      {"id":"2","hw":2,"partition":0},
+      {"id":"3","hw":2,"partition":0},
+      {"id":"4","hw":3,"partition":0},
+      {"id":"5","hw":3,"partition":0}
+    ],
+    "links": [
+      {"id":"0","sender":0,"to":2,"rate":"80000000000","propagation":"3","limit":"0","limit_unit":0},
+      {"id":"1","sender":1,"to":3,"rate":"80000000000","propagation":"3","limit":"0","limit_unit":0},
+      {"id":"2","sender":2,"to":0,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"3","sender":3,"to":3,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"4","sender":4,"to":1,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2},
+      {"id":"5","sender":5,"to":2,"rate":"80000000000","propagation":"3","limit":"100000","limit_unit":2}
+    ],
+    "groups": [
+      [0,1],
+      [2,3,4,5]
+    ],
+    "routes": [
+      {"flow":"0","source":0,"target":1,"priority":0,"feedback_priority":0,"nf":3,"nr":3,"forward":[0,3,4],"reverse":[1,5,2]}
+    ],
+    "stages": [
+      {"flow":"0","op":"9","role":0,"algorithm":4,"phase":3,"rank":0,"channel":0,"step":1,"stream":0}
+    ]
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 1,
+    "length": 152,
+    "attempt": 1,
+    "run_id": "3",
+    "seq": "4",
+    "round": "0",
+    "f": "100",
+    "h": "110",
+    "events": "16",
+    "messages": "9",
+    "digest": "0xd5c3409036d15139",
+    "rows": [
+      {"busy":"10","wait":"600","marks":0,"xoff":2,"xon":1,"paused":136},
+      {"busy":"8","wait":"900","marks":3,"xoff":1,"xon":2,"paused":4}
+    ],
+    "partitions": []
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "round",
+    "flags": 1,
+    "length": 152,
+    "attempt": 1,
+    "run_id": "3",
+    "seq": "5",
+    "round": "1",
+    "f": "110",
+    "h": "117",
+    "events": "8",
+    "messages": "3",
+    "digest": "0x4419c97674d54aa0",
+    "rows": [
+      {"busy":"7","wait":"400","marks":0,"xoff":0,"xon":1,"paused":128},
+      {"busy":"6","wait":"200","marks":1,"xoff":0,"xon":0,"paused":0}
+    ],
+    "partitions": []
+  },
+  {
+    "magic": "DVIZ",
+    "version": 1,
+    "type": "end",
+    "flags": 0,
+    "length": 96,
+    "attempt": 1,
+    "run_id": "3",
+    "seq": "6",
+    "rounds": "2",
+    "events_total": "24",
+    "messages_total": "12",
+    "digest": "0x4419c97674d54aa0",
+    "result_bytes": "10",
+    "result_fnv": "0x395f55c0a2944b77"
+  }
+]
