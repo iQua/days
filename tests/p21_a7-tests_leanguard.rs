@@ -35,7 +35,7 @@ fn a_successful_generator_without_traces_cannot_certify_a_run() {
     let dir = tempfile::tempdir().unwrap();
     // The generator exits successfully and leaves the fresh directory without a trace.
     runner(dir.path())
-        .args(["--legacy-runner", "true"])
+        .args(["--engine", "legacy", "--legacy-runner", "true"])
         .assert()
         .failure()
         .stdout(contains("\"accept\": false"));

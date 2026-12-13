@@ -2518,7 +2518,8 @@ fn invoke_leanguard(
     use_trace_signature: bool,
 ) -> Result<(i32, Value), String> {
     let mut cmd = Command::new(leanguard_run);
-    cmd.arg("--config")
+    cmd.args(["--engine", "legacy"])
+        .arg("--config")
         .arg(config_path)
         .arg("--checker-dir")
         .arg(&opts.checker_dir);

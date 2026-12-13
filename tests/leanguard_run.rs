@@ -19,8 +19,14 @@ fn runner(dir: &Path) -> assert_cmd::Command {
     )
     .unwrap();
     let mut cmd = cargo_bin_cmd!("leanguard-run");
-    cmd.current_dir(dir)
-        .args(["--config", "case.toml", "--checker-dir", "."]);
+    cmd.current_dir(dir).args([
+        "--engine",
+        "legacy",
+        "--config",
+        "case.toml",
+        "--checker-dir",
+        ".",
+    ]);
     cmd
 }
 
@@ -187,7 +193,7 @@ fn check_during_replacement(emit: &str, coverage: bool) {
     script(
         &dir.join("legacy_aqm_check"),
         r#"
-        "$RUNNER" --config case.toml --legacy-runner ./emit > writer.json || test "$?" = 2
+        "$RUNNER" --engine legacy --config case.toml --legacy-runner ./emit > writer.json || test "$?" = 2
         if grep -qx invalid "$1"; then
             echo 'REJECT: invalid TailDrop decision'
             exit 1

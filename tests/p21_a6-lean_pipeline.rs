@@ -89,6 +89,7 @@ fn simulate_and_check_must_not_accept_without_a_single_checker() {
     .unwrap();
     // Simulate a successful runner which emitted no traces.
     cargo_bin_cmd!("leanguard-run")
+        .args(["--engine", "legacy"])
         .arg("--config")
         .arg(config)
         .args(["--legacy-runner", "/usr/bin/true"])
@@ -112,6 +113,7 @@ fn simulate_and_check_must_not_reuse_a_previous_runs_trace() {
     .unwrap();
     // This invocation writes nothing. Only the old run has a certificate.
     cargo_bin_cmd!("leanguard-run")
+        .args(["--engine", "legacy"])
         .arg("--config")
         .arg(config)
         .args(["--legacy-runner", "/usr/bin/true"])
