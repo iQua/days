@@ -49,19 +49,76 @@ cargo run --bin leanguard-run -- \
 
 ## Discovery and checker selection
 
-The runner prefers `<log_path>/traces.json`, then scans for nonempty PFC, AQM,
-DCQCN, WFQ, DRR, CUBIC, and TCP event files. It selects `legacy_pfc_check`,
-`legacy_aqm_check`, `legacy_dcqcn_check`, `legacy_wfq_check`, `legacy_drr_check`,
-`legacy_cubic_check`, or `days_tcp_check`. When both AQM and DCQCN exist it also
-runs `legacy_aqm_dcqcn_check`.
+The runner recognizes seven trace files and selects one checker for each: `pfc_events.csv`
+(`legacy_pfc_check`), `aqm_events.csv` (`legacy_aqm_check`), `dcqcn_events.csv`
+(`legacy_dcqcn_check`), `wfq_events.csv` (`legacy_wfq_check`), `drr_events.csv`
+(`legacy_drr_check`), `cubic_events.csv` (`legacy_cubic_check`) and `tcp_events.csv`
+(`days_tcp_check`). When both AQM and DCQCN traces are selected it also runs
+`legacy_aqm_dcqcn_check`.
+
+- If `<log_path>/traces.json` exists, it decides the selection. It must be a valid version 1
+  manifest, and every recognized trace it lists must exist. Traces it does not list are ignored,
+  even if they are present.
+- Only when there is no manifest does the runner scan for the seven names. It skips a missing or
+  zero-byte file, because the legacy engine creates empty files for protocols that did not run.
+- Every selected trace must hold a header and at least one data row. A header-only trace is
+  refused before any checker runs.
+- At least one trace must be selected. A run that selects nothing is refused rather than accepted.
+
+A malformed or unsupported manifest, a missing listed trace, a header-only trace and an empty
+selection all end the run with exit code 2 and a `days_error` message, for example
+`No checkable trace CSVs under <log_path>` or `No data rows in <log_path>/aqm_events.csv`.
+
+## Output directory
+
+Each simulate-and-check run starts from a clean set of traces. Before it runs the simulator, the
+runner moves any of the seven trace files and `traces.json` already in `log_path` to a new
+`.leanguard-previous-<random>` directory there, so a trace left by an earlier run can never stand
+in for a trace this run did not write. The moved files are kept, not deleted; remove old
+`.leanguard-previous-*` directories yourself.
+
+The rotation moves only those eight files. The legacy simulator it then runs writes its own
+outputs into the same directory: at start-up it truncates `sources.csv`, `switches.csv` and
+`sinks.csv` (and `pfc.csv` when built with `l2_pfc`) with `File::create`. When the scenario sets
+the root key `legacy_e5_metrics = true`, each TCP source's final report also appends a row to
+`tcp_metrics.csv`, creating it if absent; other runs leave that file as it is. A file of any of
+the truncated names, or `tcp_metrics.csv` in such a run, is overwritten or extended, even when
+`log_path` is `.`. Give each scenario a `log_path` used only
+for its runs.
+
+The runner holds a lock on `log_path` from before discovery until the last checker exits:
+simulate-and-check takes it exclusively and check-only takes it shared. A run that cannot take
+the lock, because another invocation is writing the same directory, exits with code 2. The lock
+is advisory and binds only `leanguard-run` invocations.
+
+With `--coverage`, each invocation writes its coverage reports to a new `run-<random>` directory
+under the coverage root (`--coverage-dir`, or `<log_path>/coverage`), so a report from another run
+is never read.
 
 ## Output and exit codes
 
 `RunSummaryV1` includes version/mode, config and log paths, determinism status,
 simulator status/error, trace-discovery mode/list, checker results, optional
-coverage, and final `accept`.
+coverage, and final `accept`. With `--coverage`, the runner reads each checker's coverage
+report. A report is either a bare list of coverpoints or an object with `cover` and, optionally,
+`checker`, `accept` and `stats` (the checker's count of the rows it read, `rows`, and replayed,
+`processed_rows`). A checker that exits 0 counts as an error instead of an acceptance if its report is missing or
+unreadable, names another checker, disagrees with the exit status, or has `stats` with
+`processed_rows = 0` or `processed_rows` different from `rows`; such a result carries no
+`coverage` and no `stats`. Only a report that passes these checks has its coverpoints and `stats`
+copied into the checker result. A report without `stats` is accepted without the row
+check, and a checker whose binary is missing (`missing_checker`) has no report.
+
+`accept` is true only when at least one checker ran and every checker accepted.
 
 - `0`: `accept=true`.
-- `1`: the simulation/checking workflow completed but did not accept.
+- `1`: the workflow completed but did not accept: the simulator failed, or a checker rejected
+  or could not run. A rejecting checker's own diagnostic is kept in its result.
 - `2`: input/refusal/discovery failure, such as invalid config, refused
-  multithreading, or no trace in check-only mode.
+  multithreading, a locked log directory, an invalid manifest, a header-only trace, or no
+  checkable trace.
+
+The runner passes no other options to the checkers. A legacy WFQ or PFC trace from a scenario
+with a nonzero `time_quantum_ns`, or with PFC timing that needs the checker's clock options, must
+be checked by calling the checker directly; see
+[LeanGuard](/docs/verification/leanguard#legacy-certificate-semantics).

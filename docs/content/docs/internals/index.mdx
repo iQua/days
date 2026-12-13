@@ -31,9 +31,55 @@ Days AGO is an **LP executor**, not an actor runtime. A logical process (LP) own
 | CPU | A persistent worker pool with static ownership of whole LPs. Workers exchange cross-owner events only at round barriers. | `run_cpu` |
 | Metal / CUDA | A planned, bounded device image with per-LP work and canonical exchange between rounds. | `run_metal` / `run_cuda` |
 
-Round execution starts at the minimum pending LP frontier. Its exclusive horizon is the smaller of the run boundary and `frontier + minimum_channel_lookahead`. Every active LP drains events strictly before that horizon. Cross-LP outboxes are then sorted by the canonical event key and merged at the barrier before the next frontier is chosen.
+Round execution starts at the minimum pending LP frontier. Its exclusive horizon is the smaller of the run boundary and `frontier + minimum_channel_lookahead`. The run boundary is exclusive: `stop_time_ns + 1`, or the requested exclusive horizon if that is earlier. An image with no channel has no lookahead, and its single round runs to the run boundary. Every active LP drains events strictly before that horizon. Cross-LP outboxes are then sorted by the canonical event key and merged at the barrier before the next frontier is chosen.
 
 This rule is implemented in `executor/src/safe_horizon.rs`. A zero-delay channel is valid for global scalar execution but is rejected by scalar-round, CPU, Metal, and CUDA execution because it provides no positive safe horizon.
+
+## Checkpoints and admission
+
+A library run can stop at an exclusive time `t` (`run_scalar(&image, Some(t))`, or the `exclusive_horizon_ns` argument of the other run functions) and continue later. The checkpoint is the original image with its four state tables replaced by the stopped run's result:
+
+| Image field | Taken from the result's |
+| --- | --- |
+| `host_states` | `host_states` |
+| `switch_states` | `switch_states` |
+| `initial_events` | `pending_events` |
+| `initial_packets` | `resident_packets` |
+
+The checkpoint is an ordinary `SimulationImage`. A checkpoint of a partitioned run resumes at any partition count ([Partitioning](/docs/architecture/partitioning#results-and-fingerprints)). Checkpoints exist only in the library: the [`days` CLI](/docs/reference/cli/days) can stop a run early with `--exclusive-horizon-ns` and report its fingerprint, but it neither writes a checkpoint nor reads one.
+
+**Validate a reconstructed image before running it.** Not every entry point validates:
+
+- `run_scalar` and the CPU run functions assume an accepted image. They check their own configuration, report checked runtime arithmetic and the preconditions of each transition, and otherwise run what they are given.
+- The Metal and CUDA run functions validate the image themselves, or reuse the verdict of a `ValidatedImage` (below).
+- Scenario lowering (`compile_config`) validates every image it produces, so a fresh CLI or TOML run is always validated.
+
+Call `validate(&checkpoint, backend)`, or wrap it with `ValidatedImage::new(checkpoint, backend)`, before handing a checkpoint to Scalar or CPU. The image invariants are host code shared by the four backends, so Scalar, CPU, and the host validation of Metal and CUDA apply the same invariant checks; the backend capability checks below then add device-only refusals, such as more than 65,535 local predecessors of one stage on Metal and CUDA. One check differs by path: the device validation called directly by a Metal or CUDA run leaves packets whose only pending event is their final arrival out of the global service-time bound, while `ValidatedImage::new` for a device also runs the full Scalar validation.
+
+Validation checks a fixed list of invariants on the state tables. It does not establish that a state is reachable by any run, and it is not complete in either direction:
+
+- The admission tests save Scalar checkpoints at successive event times of their scenarios, feed each one back in unchanged, and require every backend's validator to accept it, directly and through `ValidatedImage::new`. Some checkpoints that a real run produces are still refused, each with a named validation error.
+- Some states that no current run produces are accepted. For example, an imported retransmission timeout that no armed timer owns is accepted by design and stays schedulable until it fires, although a run removes a timeout as soon as feedback supersedes it.
+
+The checks that do exist each name the invariant they enforce. Some of them:
+
+| Check | Refusal |
+| --- | --- |
+| A packet waits in a queue or is in flight, not both. | `payload ... is both queued and in flight at ...` |
+| A marked TCP data packet that only a pending `TxReady` names must also have a pending arrival. | `payload ... marked TCP data has only a TxReady reference` |
+| An unmarked TCP data packet that only a pending `TxReady` at time 0 names must equal its sender's ledger entry. A later wakeup may outlive the ACK or retransmission of its packet and is not checked against the ledger. | `payload ... TCP data has only a TxReady reference and no matching ledger entry` |
+| A TCP data completion has its arrival. | `payload ... TCP data completion has no RemoteArrival` |
+| A TCP attempt belongs to one flow. | `flow ... TCP attempt is reserved by another flow ...`; `flow ... TCP last attempt belongs to another flow ...` |
+| A pacing timer has the generator, payload and deadline it was armed with. | `PacingTimer has no matching generator` |
+| A pacing token not yet sent carries no ECN mark. | `flow ... unissued pacing token is ECN-marked` |
+| TCP and RoCE flows carry typed data packets. | `packet ... is generic Data on a ... flow ...` |
+| A scheduled compute stage has its timer event and token, and its deadline is at least its duration. The release instant itself is not reconstructed. | `flow ... compute deadline precedes its duration`; `flow ... compute timer state ... is inconsistent with its release` |
+| An unreliable DCQCN receiver's CNPs are 64 bytes. | `flow ... DCQCN receiver requires a 64-byte CNP` |
+| WFQ finish tags are positive and ordered, and name exactly the waiting and in-service packets. | `... WFQ finish tag for waiting packet ... must be positive`, and related messages |
+
+Validation also checks the resources a checkpoint can use before the stop time: origin sequence numbers, payload identifiers, generated events, pacing credit and timer firings must stay representable. For a parked RoCE pair, and for the timeout firings of any pair with a nonzero timeout, the bound counts from the image's earliest pending event at or before the stop, whichever flow it belongs to. The ACK-progress rule of [RoCE queue pairs](/docs/configuration/flows#roce-queue-pairs) applies to timeout-free pairs only.
+
+`ValidatedImage::new(image, backend)` validates once and carries the verdict. A device run reuses that verdict only while the image still owns the tables it was validated with: `RunImage::take_states` empties them, and the next run validates again.
 
 ## Device planning and bounded arenas
 
@@ -43,9 +89,11 @@ Three rules bound the arenas of a stage image (`executor/src/stage_sizing.rs`). 
 
 Full-observation logs (departures, arrivals and observed packets) are sized for the requested run, not the whole scenario: a generator with a pacing interval emits at most one packet per tick between its first tick and the run's end, feedback at most one packet per data packet, and each count is the smaller of that bound and the whole-run count (`observation_packet_counts` in `executor/src/planner_capacity.rs`). The bound grows linearly with the cutoff, because it counts every queue pair as active for the whole window. A short bound causes a typed capacity retry, never a different result.
 
-Before allocating, each device compares the plan's bytes with its memory limit and refuses a larger plan with `DeviceMemoryExceeded { planned_bytes, limit_bytes }`. On Metal the limit is the device's recommended working set (`recommendedMaxWorkingSetSize`); above it Metal fails a command buffer out of memory, and past physical memory it completes command buffers whose writes do not land. On CUDA the limit is the free device memory after a stream sync on a discrete GPU, and `total - max(8 GiB, total / 16)` under managed provisioning (an integrated GPU sharing system memory, such as the GB10: 122,004,221,952 bytes of 130,594,156,544), because there `free` moves with the host's page cache. The optional `max_device_bytes` field of `MetalConfig` and `CudaConfig` only lowers the limit. The check is one snapshot: memory that other processes allocate afterwards is not seen, so a plan under the limit can still run out of memory on a shared host.
+The default single-device plan has 29 `u64` planes (a partitioned CUDA plan adds exchange storage). A plane's logical length can be zero, but every plane, including an empty one, takes at least one word when it is uploaded, and the plan's bytes count those physical words. In a single-device plan, planning builds the host-side tables it needs for sizing (per-LP capacities, metadata and stream records) first. Before it builds the capacity-sized host planes (the event and queue records and the other arenas uploaded from the host), it checks that each plane's byte layout is representable and adds the planes with checked addition; a plane or a total that does not fit is a `Validation` error, not a memory refusal. `device-sizing-report` prints both lengths for every plane ([CLI](/docs/reference/cli)).
 
-Device capacity is **refuse or run**. If a kernel reports that an arena is too small, that attempt produces no result. The host records the fault, raises the relevant plane, stream, class, or flow floor from the reported demand, rebuilds the plan, and retries up to the configured limit. Caps remain hard limits. The retry types and growth rules live in `executor/src/device_capacity.rs`.
+At the same point each device compares the plan's bytes with its memory limit and refuses a larger plan with `DeviceMemoryExceeded { planned_bytes, limit_bytes }`. Ten planes that are all zero at upload, the stream rings among them, are held only as lengths; the device allocates and zeroes them itself. A partitioned CUDA plan orders this differently: it checks the budget against the configured `max_device_bytes` only, builds its host event and queue records, prepares its exchange storage, and then checks the full plan against the device's physical limit, less the plans already admitted on that device, before upload. On Metal the limit is the device's recommended working set (`recommendedMaxWorkingSetSize`); above it Metal fails a command buffer out of memory, and past physical memory it completes command buffers whose writes do not land. On CUDA the limit is the free device memory after a stream sync on a discrete GPU, and `total - max(8 GiB, total / 16) - host_bytes` under managed provisioning (an integrated GPU sharing system memory, such as the GB10), because there `free` moves with the host's page cache and the host heap shares the same memory. `host_bytes` is a lower bound on the heap the run holds beside its plan: the image, the larger of the plan's host planes and, when readback clones them, a copy of the host and switch states. On a GB10 (130,594,156,544 bytes) the device term is 122,004,221,952 bytes, so a run holding 30 GB of host state may admit at most 92,004,221,952 bytes of plan. The optional `max_device_bytes` field of `MetalConfig` and `CudaConfig` only lowers the limit (the smaller of it and the device term applies). The check is one snapshot: memory that other processes allocate afterwards is not seen, so a plan under the limit can still run out of memory on a shared host.
+
+Device capacity is **refuse or run**. If a kernel reports that an arena is too small, that attempt produces no result. The host records the fault, raises the relevant plane, stream, class, or flow floor from the reported demand, rebuilds the plan, and retries up to the configured limit. A capped arena's capacity is `max(min(derived, cap), resident, floor)`: a cap bounds the derived estimate, but never below the records already resident or the floor a retry has raised. A retry of a plane-wide arena that hits its cap raises that cap and the arena's floor together. A channel-inbox or TCP retry instead raises the floor of the one stream or flow that overflowed and leaves the shared cap unchanged. Caps therefore shape the first plan rather than bound every attempt. The retry types and growth rules live in `executor/src/device_capacity.rs`.
 
 The device PFC row of a host with egress pause state (host-link PFC) lists the host's queue pairs and, per class, a **parked bitset** of `ceil(Q / 64)` words for `Q` queue pairs (`executor/src/device_pfc.rs`). A paused pacing tick sets the pair's bit in its class; the RESUME that unpauses the class walks only the set bits and clears them, so a RESUME examines the pairs it restarts rather than the host's whole list. The bits are derived state, checked against Scalar's parked lists at readback.
 
@@ -84,6 +132,8 @@ per backend rather than assumed portable:
   general paths are provably interchangeable (CUDA);
 - worklist compaction for the round's active-LP set (Metal and CUDA).
 
+Between drains, two CUDA control sweeps reduce over the LPs: one finds the least pending event time over the LPs it owns (the frontier from which the next horizon is computed), the other the round's first error and whether any LP is unfinished over the round's active LPs. Each thread block reduces within each 32-thread warp using warp-wide reductions (`__reduce_min_sync`, `__any_sync`), then reduces the warps' results in one warp, and a block with no LP to scan publishes the identity value without entering the reduction. These change how the sweeps compute, not what they return.
+
 Metal keeps only worklist compaction. The other two optimizations,
 faster on NVIDIA hardware, measured as regressions on Apple GPUs and are
 compiled out there. The engine does not choose the parallel launch width
@@ -94,7 +144,7 @@ produced it.
 
 ## Backend capability validation
 
-`validate(image, backend)` runs before execution. Compilation may accept a mechanism that a particular backend then rejects deliberately.
+Call `validate(image, backend)`, or `ValidatedImage::new(image, backend)`, for the backend you will run before executing an image you built or edited. Scalar and CPU do not validate on entry; Metal and CUDA validate on entry unless they are given a `ValidatedImage` whose verdict they can reuse ([Checkpoints and admission](#checkpoints-and-admission)). Compilation may accept a mechanism that a particular backend then rejects deliberately.
 
 | Capability | Scalar | CPU | Metal | CUDA |
 | --- | --- | --- | --- | --- |

@@ -15,7 +15,11 @@ The repository deliberately keeps two schemas separate.
 
 The legacy engine writes protocol-specific traces when built with Cargo feature `lean`. Its DCQCN,
 PFC, CUBIC, AQM, DRR, and WFQ rows use the canonical key `(time_ns, event_id)`. Their checkers sort
-by that key and reject duplicates before replay. Rows use explicit integer units such as `time_ns`,
+by that key and reject duplicates before replay. The legacy PFC checker given launch data
+(`--pause-clock-ns`) differs: it rejects duplicate `(time_ns, event_id)` keys, pairs frames in
+`(event_id, time_ns)` order, and then replays the rows ordered by resolved simulator time and
+`event_id`, so a timed PAUSE and the events logged at its time can move relative to the logged
+order. Rows use explicit integer units such as `time_ns`,
 `*_bps`, and `*_ppb`, even though the legacy simulator contains floating-point time and protocol
 state internally.
 
@@ -34,7 +38,8 @@ the complete canonical `EventKey`:
 The TCP, Static Priority, AQM, rate, PFC, DRR, WRR, WFQ, and collective checkers canonicalize by this key
 (the collective schema adds an activation ordinal where one executor event produces multiple
 rows). The Days AGO DCQCN checker, `days_dcqcn_check`, instead requires the input to already be in strictly increasing
-`EventKey` order. Duplicate keys are rejected in both cases.
+`(EventKey, flow_id)` order, so rows of distinct flows may share a key; the RoCE sender log admits a
+shared key only for the `resume` rows of one RESUME. Any other duplicate key is rejected.
 
 The Rust projections live in `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, and
 `executor/src/mechanism_trace.rs`. They serialize the full-observation diagnostic records that
@@ -68,7 +73,7 @@ reference transition.
 | `legacy_aqm_dcqcn_check` | legacy cross-layer AQM to DCQCN causality |
 | `days_tcp_check` | Days AGO TCP (Reno and CUBIC) |
 | `days_sp_check` | Days AGO Static Priority |
-| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, or WFQ transitions |
+| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`) |
 | `days_aqm_check` | Days AGO AQM |
 | `days_dcqcn_check` | Days AGO DCQCN |
 | `days_collective_check` | Days AGO collective progress |
@@ -78,19 +83,100 @@ reference transition.
 
 ## Checker cost
 
-A Days AGO trace can run to tens of thousands of rows, so the Days checkers keep their replay
-state in hash maps keyed by flow, queue or stage and never search earlier rows per row: the RoCE,
-DCQCN, collective and AQM checkers are linear in the row count, except the collective checker's
-TCP replay, which keeps a per-flow frontier in an ordered map and is n log n. Where P16 replaced a scan, the old functions
+A Days AGO trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
+collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
+search earlier rows per row: each row looks up its state in constant expected time, or, for the
+collective checker's TCP frontier, in an ordered map (log n). The total is not simply linear in
+the row count, because the work a row does varies: the DCQCN checker steps through every timer
+instant due before a row's bound, and the collective checker walks each row's predecessor lists
+and re-derives each seeded all-to-all's routing matrix, which draws `topk` experts for every token
+of every source. The whole
+checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
+order (n log n), and `days_roce_check` checks its PFC companion with the Days PFC rules, whose
+continuity check searches the earlier rows of the PFC log. Where P16 replaced a scan, the old functions
 stayed in a test-only module and a differential harness runs both on every fixture and on
 generated mutants in CI; see [Continuous integration](/docs/verification/leanguard#continuous-integration).
 
 ## Executor proof surface
 
-`lean/DaysExecutor.lean` imports the mechanized executor model. It covers the image and transition
-relations, exact `EventKey` order, safe-horizon construction, serial and round execution,
-decision-point scope, and intra-round reordering. `lean/DaysExecutorAxiomAudit.lean` audits the five
-exported theorem families (`F1` through `F5`) and their transitive axiom use.
+`lean/DaysExecutor.lean` imports the mechanized executor model, the modules under
+`lean/DaysExecutor/`. It covers the image and transition relations, exact `EventKey` order,
+safe-horizon construction, serial and round execution, decision-point scope, and intra-round
+reordering. Five exported theorems state its results. Their statements are in
+`lean/DaysExecutor/Statements.lean`; the proofs are `f1RemoteLowerBound_proved` and
+`f2RoundSerializability_proved` in `Proofs.lean`, `f3RunComposition_proved` in
+`RunComposition.lean`, `f4DecisionPointScope_proved` in `DecisionPointScope.lean`, and
+`f5IntraRoundReordering_proved` in `IntraRoundReordering.lean`.
+
+| Theorem | What it states |
+|---|---|
+| F1 | The horizon Rust computes is a valid bound. The image stores an inclusive stop, so the horizon is `min(stop_time_ns + 1, G + L)`, where `G` is the least pending event time over all LPs (the frontier) and `L` the least channel delay. Under the accepted model and for a sequential drain of a round from a post-exchange start, no *remote* event not yet seen at the start can arrive at an LP below that LP's bound, and no envelope in the outboxes after the drain lies below it. Local children, such as a same-time `TxReady`, can lie below the bound; the round drains them in place. |
+| F2 | Under the seven replay conditions below, a successful round, its drain and its exchange, has the same result as one canonical serial execution of the same events. With one global horizon `H`, the round's events are exactly the events before `H`, less the timers that the round's own feedback cancelled. |
+| F3 | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
+| F4 | Under a complete service contract, F2 and F3 hold, and every service selection is made at a `TxReady` event as that event's single decision, with matching service children. The contract has five parts: service starts only at `TxReady`; the decisions in a transition's result are exactly the packets it newly selects; the selection does not depend on private handler state; the completion and service arrival children carry the decided packets in order (a PFC RESUME may precede them, and out-of-band children are checked separately); and a committed service is not preempted. F2 and F3's replay conditions still apply. Four further results are counterexamples: one separates an eager selection policy, and three refute incomplete service contracts. |
+| F5 | Under the accepted model, and given that the round's events are dependency-complete and that independent well-formed steps tied to the round's actual emissions commute, any order of the round's events that keeps each packet's causal order and the order of events in one queue-conflict class at a target has the same result. All queueing handlers share one conflict class, so the order of events at the same target is kept; only events at different targets are reordered. |
+
+The model includes the transitions the Rust executor takes that change pending events and packet
+state outside ordinary service:
+
+- **Timer cancellation.** A feedback event that supersedes an armed TCP or RoCE retransmission
+  timeout removes that timeout from the pending events (the least matching key) and may arm a new
+  one, as Rust cancels and re-arms. An imported timeout that no sender arms is kept.
+- **ECN marking.** A packet's identity (its attempt, flow, size and kind) is separate from its
+  CE bit. CE can be set only when a switch admits a data packet, it stays with the live copy of the
+  packet, and a retransmission keeps its own identity.
+- **Out-of-band children.** PFC PAUSE and RESUME frames and stage notifies are typed separately
+  from service children: at most one per dispatch, delivered after the exact lane delay. The model
+  lets the egress LPs of one physical switch share a reverse link, as PFC controllers do.
+
+What the proof establishes, and what it does not:
+
+- **It is conditional on the modelled handlers.** F2 and F3 assume seven replay conditions, which
+  the accepted-model package implies: unique LP identifiers, a well-formed descriptor oracle,
+  deterministic transitions, children with valid roles and targets, children whose keys follow
+  their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
+  prove that two schedules of the modelled transition relation agree. They do not prove that the
+  Rust handlers implement that relation. The correspondence is recorded transition by
+  transition as Rust source citations in the Lean comments, and it is not proved. The byte-identity
+  tests compare each backend with Scalar, and the LeanGuard certificates check Scalar traces
+  against separate protocol semantics; neither compares the Rust handlers with this model.
+- **The compared result is a projection.** It covers each LP's modelled state, its descriptor
+  store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
+  arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism
+  records), the byte encoding of a result, or the reconstruction of a checkpoint.
+- **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
+  Scalar is the oracle. The proof does not show that the CPU or Metal backend exports the same
+  resident packets, or that a saved state can be loaded again.
+- **F4's premise can be met.** `f4_fifo_service_witness` gives an accepted FIFO model that
+  satisfies the service contract and runs a real service commitment, so F4 does not hold only
+  vacuously.
+
+`lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
+`native_decide` and project axioms, requires every module under `lean/DaysExecutor/` to be
+imported, and prints every non-private theorem with the axioms it depends on. Every audited
+declaration may use only Lean's three standard axioms, `propext`, `Classical.choice` and
+`Quot.sound`. After `lake build DaysExecutor`, run it from the repository root:
+
+```bash
+bash lean/scripts/audit-days-executor-axioms.sh
+```
+
+Its summary lines on the current tree:
+
+```text
+PASS forbidden-token scan
+MODULE_COUNT modules=40
+ROOT_COUNT root=DaysExecutor.f1RemoteLowerBound_proved declarations=670
+ROOT_COUNT root=DaysExecutor.f2RoundSerializability_proved declarations=842
+ROOT_COUNT root=DaysExecutor.f3RunComposition_proved declarations=870
+ROOT_COUNT root=DaysExecutor.f4DecisionPointScope_proved declarations=1341
+ROOT_COUNT root=DaysExecutor.f5IntraRoundReordering_proved declarations=1005
+FIVE_ROOT_UNION declarations=1412
+KIND_COUNTS theorem=1375 def=1459 inductive=65 constructor=118 recursor=65 axiom=0 opaque=0 quotient=0 missing=0
+THEOREM_ROOT_COUNT roots=1024
+AXIOM_UNION [propext, Classical.choice, Quot.sound]
+PASS audited_declarations=3082
+```
 
 This proof surface and trace replay answer different questions: the former reasons about the
 executor model, while a certificate checker validates one concrete observed transition sequence.
