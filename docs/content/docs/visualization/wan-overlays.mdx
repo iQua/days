@@ -13,13 +13,13 @@ These values change the simulation image, because they set the link descriptors 
 
 ## Display fields: `nodes`
 
-The root array `nodes` gives each physical node a name, a position or both. In a custom graph, a row applies to switch `id` and to the host attached to it, so a site's router and host share one name and location. In a generated topology, each row also needs `kind = "host"` or `kind = "switch"`. Positions are either geographic (`lat`, `lon` in degrees) or Cartesian (`x`, `y`, `z`) for the whole array.
+The root array `nodes` gives each physical node a name, a position or both. In a custom graph, a row applies to switch `id` and to the host attached to it. The host receives only the fields the row supplies: a row with a name and a position gives the router and host the same name and location, while a row with a position but no name gives them the same location and the generated names `switch-ID` and `host-ID`. In a generated topology, each row also needs `kind = "host"` or `kind = "switch"`. Positions are either geographic (`lat`, `lon` in degrees) or Cartesian (`x`, `y`, `z`) for the whole array.
 
 These fields stay outside the simulation image. Removing `nodes`, renaming a site or moving it leaves the image fingerprint, the Summary, every round and the display digest unchanged.
 
 ## From scenario to viewer
 
-`days-viz record` reads the same scenario text that it lowers. It joins the `nodes` rows to the DICT hardware table by original kind and ID, and writes a [placement block](/docs/visualization/wire-format#optional-placement-block):
+`days-viz record` reads the same scenario text that it lowers. If `nodes` is missing or empty, it writes no placement block. Otherwise it joins the `nodes` rows to the DICT hardware table by original kind and ID, and writes a [placement block](/docs/visualization/wire-format#optional-placement-block):
 
 - When every device has coordinates, the block uses system 1 (geographic) or 2 (Cartesian).
 - When only some devices have coordinates, it uses system 0 (names only) and reports the omitted positions. It never invents a coordinate.
