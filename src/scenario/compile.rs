@@ -7311,6 +7311,68 @@ retransmit_timeout_ns = {timeout}
             )
         }
 
+        fn late_tcp(stop: &str, delay: &str, size: u64, propagation: u64) -> String {
+            let line = LINE.replace("0.001", stop);
+            let traffic = pair(size, 0, 1, 1);
+            let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+            let flow = traffic.replace("RoCE", "TCP");
+            format!(
+                "{line}[link]\npropagation_ns = {propagation}\n{flow}initial_delay = {delay}\n[flow.traffic.tcp]\ncc_algorithm = \"Reno\""
+            )
+        }
+
+        #[test]
+        fn review_l9_late_tcp() {
+            // Both initial deadlines fit. A timeout doubles the first RTO,
+            // and the first ACK raises the second flow's RTO via the RTT sample.
+            for (delay, size, propagation) in [
+                ("18446744071.709551615", 1000, 200_000_000),
+                ("18446744071.909551615", 2000, 100_000_000),
+            ] {
+                let text = late_tcp("18446744072.709551615", delay, size, propagation);
+                let error =
+                    lower(&text).expect_err("unrepresentable TCP rearm must fail preflight");
+                assert!(error.to_string().contains("deadline headroom"), "{error}");
+            }
+        }
+
+        #[test]
+        fn late_tcp_preserves_exact_max_and_final_ack() {
+            for (stop, delay, propagation, pending_at_max) in [
+                // The only send installs a deadline at MAX.
+                ("18446744072.709551615", "18446744072.709551615", 0, true),
+                // The timeout fires at the stop. Its doubled RTO reaches MAX exactly.
+                (
+                    "18446744071.709551615",
+                    "18446744070.709551615",
+                    200_000_000,
+                    true,
+                ),
+                // The advancing ACK raises the RTO but completes the last segment.
+                (
+                    "18446744072.709551615",
+                    "18446744071.909551615",
+                    100_000_000,
+                    false,
+                ),
+            ] {
+                let image = lower(&late_tcp(stop, delay, 1000, propagation)).unwrap();
+                admits(&image);
+                let saved = checkpoint(image, u64::MAX);
+                admits(&saved);
+                assert_eq!(
+                    saved.initial_events.iter().any(|event| {
+                        event.kind == days_executor::EventKind::RetransmissionTimeout
+                            && event.key.time_ns == u64::MAX
+                    }),
+                    pending_at_max
+                );
+                if !pending_at_max {
+                    assert!(saved.initial_events.is_empty());
+                }
+            }
+        }
+
         fn checkpoint(mut image: SimulationImage, cutoff: u64) -> SimulationImage {
             let prefix = run_scalar(&image, Some(cutoff)).unwrap();
             image.host_states = prefix.host_states;
@@ -7774,6 +7836,35 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                         ValidatedImage::new(image.clone(), backend).unwrap_err(),
                         error
                     );
+                }
+            }
+        }
+
+        #[test]
+        fn review_l9_three_qp() {
+            for (stop, rto_ns) in [
+                ("9063664025.915370479", 58),
+                ("9074969592.923439554", 68),
+                ("9077744557.267068882", 71),
+            ] {
+                let line = fast_line(stop);
+                let qp = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+                let third = pair(2000, 0, 1, rto_ns) + "ack_size_bytes = 64\n";
+                let image = lower(&format!("{line}{PFC}{qp}{qp}{third}")).unwrap();
+                admits(&image);
+                let whole = run_scalar(&image, None).unwrap();
+                assert!(whole.pending_events.is_empty());
+                for cut in [40, 41, 42, 59, 61, rto_ns, rto_ns + 1, 1000, 1001] {
+                    let saved = checkpoint(image.clone(), cut);
+                    if cut == 41 {
+                        assert_eq!(saved.host_states[0].next_origin_seq, 98);
+                    }
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
                 }
             }
         }

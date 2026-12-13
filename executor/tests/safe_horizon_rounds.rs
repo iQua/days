@@ -422,6 +422,51 @@ fn p21_l9_imported_timeout_cannot_extend_ready_packet_lifetime() {
     }
 }
 
+fn add_source_timeout(image: &mut SimulationImage) {
+    let source = &mut image.host_states[0];
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 7,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: SOURCE,
+            origin_seq: source.next_origin_seq,
+        },
+        target: SOURCE,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PACKET,
+    });
+    source.next_origin_seq += 1;
+}
+
+#[test]
+fn review_l9_ready_timeout_variants() {
+    for time_ns in [1, 4] {
+        for marked in [false, true] {
+            let mut image = ready_token_and_remote_arrival_image();
+            image.initial_packets[0].ecn_marked = marked;
+            image.initial_events[0].key.time_ns = time_ns;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            add_source_timeout(&mut image);
+            admission::reject(&image, "TxReady would leave a timeout-only packet copy");
+
+            // The timer can remain pending when the wakeup names the local queue.
+            let ready = image
+                .initial_events
+                .iter_mut()
+                .find(|event| event.kind == EventKind::TxReady)
+                .unwrap();
+            ready.payload = PayloadId(2);
+            let result = admission::resume(&image, Some(5));
+            assert!(result.resident_packets.iter().all(|p| p.id != PACKET));
+            assert!(
+                result
+                    .pending_events
+                    .contains(image.initial_events.last().unwrap())
+            );
+        }
+    }
+}
+
 #[test]
 fn backends_preserve_accepted_orphan_packet_snapshots() {
     let mut lost_remote = in_flight_image(4);
@@ -1294,6 +1339,57 @@ fn canonical_exchange_image() -> SimulationImage {
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
     }
+}
+
+#[test]
+fn review_l9_queued_remote() {
+    let mut image = canonical_exchange_image();
+    let switch = &mut image.switch_states[0];
+    switch.queues[0].queue.push_back(PACKET);
+    switch.queues[0].tx_ready_pending = true;
+    switch.next_origin_seq = 1;
+    switch.arrived_packets = 1;
+
+    let mut local = image.initial_packets[0];
+    local.id = PayloadId(4);
+    image.initial_packets.push(local);
+    let host = &mut image.host_states[0];
+    host.queue.push_back(local.id);
+    host.tx_ready_pending = true;
+    host.sourced_packets = 2;
+    host.departed_packets = 1;
+    host.next_payload_seq = 2;
+    host.next_origin_seq = 3;
+    let ready = |target, time_ns, origin_seq| Event {
+        key: EventKey {
+            time_ns,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: target,
+            origin_seq,
+        },
+        target,
+        kind: EventKind::TxReady,
+        payload: PACKET,
+    };
+    image.initial_events[1] = ready(SOURCE, 6, 2);
+    image.initial_events.push(ready(NodeId(2), 0, 0));
+    image.initial_events.sort_unstable_by_key(|event| event.key);
+    admission::reject(&image, "TxReady names a packet queued on another node");
+    add_source_timeout(&mut image);
+    admission::reject(&image, "TxReady names a packet queued on another node");
+
+    // Each control now names its own queue. Payload 0 can leave the switch
+    // and expire at the destination while the imported source timer remains.
+    let host_ready = image
+        .initial_events
+        .iter_mut()
+        .find(|event| event.target == SOURCE && event.kind == EventKind::TxReady)
+        .unwrap();
+    host_ready.payload = local.id;
+    for cut in [1, 2, 5] {
+        admission::resume(&image, Some(cut));
+    }
+    assert!(admission::resume(&image, None).pending_events.is_empty());
 }
 
 #[test]

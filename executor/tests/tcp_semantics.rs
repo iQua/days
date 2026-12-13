@@ -5570,6 +5570,33 @@ fn retired_copy_checkpoint(size: u64) -> SimulationImage {
 }
 
 #[test]
+fn review_l9_wire_twin() {
+    for size in [128, 1, 500] {
+        let mut start = retired_copy_checkpoint(size);
+        let twin = start
+            .initial_events
+            .iter_mut()
+            .find(|event| event.payload == PayloadId(8))
+            .unwrap();
+        twin.key.time_ns = 2;
+        let mut first = *twin;
+        first.key.time_ns = 1;
+        first.key.origin_seq = start.host_states[0].next_origin_seq;
+        start.host_states[0].next_origin_seq += 1;
+        first.payload = FIRST;
+        start.initial_events.push(first);
+        start.initial_events.sort_by_key(|event| event.key);
+        if size == 128 {
+            admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+        } else {
+            // One byte is already canonical. At 500 the queued predecessor
+            // is visible to the sender even after arrival 0 is consumed.
+            admission::resume(&start, Some(2));
+        }
+    }
+}
+
+#[test]
 fn review_r2_two_wakes() {
     for size in [500, MSS + 12, MSS] {
         let start = two_wakes_checkpoint(size);
@@ -6009,4 +6036,54 @@ fn p21_l9_last_byte_cannot_rearm_the_same_tcp_attempt() {
     let saved = admission::resume(&image, Some(46));
     assert_eq!(saved.pending_events, [residue]);
     assert!(admission::resume(&image, None).pending_events.is_empty());
+}
+
+fn timeout_at_ack(rto_ns: u64, remaining: u64) -> SimulationImage {
+    let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
+    image.stop_time_ns = rto_ns + remaining;
+    let FlowGeneratorKind::Tcp(ref mut tcp) = image.host_states[0].generators[0].kind else {
+        unreachable!()
+    };
+    tcp.rto_ns = rto_ns;
+    image.links[0].propagation_ns = rto_ns - 41;
+    image.links[1].rate_bps = 400_000_000_000;
+    image.channels[0] = RemoteChannel::for_packet_link(image.links[0], 1).unwrap();
+    image.channels[1] = RemoteChannel::for_packet_link(image.links[1], ACK_BYTES).unwrap();
+    admission::checkpoint(image, rto_ns)
+}
+
+#[test]
+fn review_l9_timeout_at_ack() {
+    for rto_ns in [41, TcpGenerator::INITIAL_RTO_NS] {
+        for remaining in [4, 0] {
+            let mut image = timeout_at_ack(rto_ns, remaining);
+            let slots = 2 * (remaining + 1);
+            let cursor = u64::MAX / 2 - (slots - 1);
+            image.host_states[0].next_payload_seq = cursor;
+            let saved = admission::resume(&image, Some(rto_ns + 1));
+            assert_eq!(saved.host_states[0].next_payload_seq, cursor + 1);
+        }
+    }
+}
+
+#[test]
+fn review_l9_timeout_at_ack_preserves_unclaimed_import() {
+    for rto_ns in [41, TcpGenerator::INITIAL_RTO_NS] {
+        for remaining in [4, 0] {
+            let mut image = timeout_at_ack(rto_ns, remaining);
+            let mut residue = *image
+                .initial_events
+                .iter()
+                .find(|event| event.kind == EventKind::RetransmissionTimeout)
+                .unwrap();
+            residue.payload = PayloadId(if remaining == 4 { 22 } else { 6 });
+            residue.key.time_ns = image.stop_time_ns + 100;
+            residue.key.origin_seq = image.host_states[0].next_origin_seq;
+            image.host_states[0].next_origin_seq += 1;
+            image.initial_events.push(residue);
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            let saved = admission::resume(&image, Some(rto_ns + 1));
+            assert!(saved.pending_events.contains(&residue));
+        }
+    }
 }
