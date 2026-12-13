@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "../executor/tests/support/l7_admission.rs"]
+mod admission;
+
 use std::fs;
 
 use days::scenario::compile_config;
@@ -370,6 +374,7 @@ fn canonical_dcqcn_cnp_checkpoint_keeps_validating() {
     });
     image.initial_events.sort_by_key(|event| event.key);
 
+    let image = admission::after_ready(image, 2);
     validate(&image, Backend::Scalar).expect("a canonical 64-byte NotECT CNP checkpoint is legal");
     validate(&image, Backend::Cpu { workers: 2 })
         .expect("the canonical CNP checkpoint is legal on CPU");

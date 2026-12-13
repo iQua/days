@@ -1,3 +1,6 @@
+#[path = "support/byte_overflow.rs"]
+mod byte_overflow;
+
 use std::collections::VecDeque;
 
 use days_executor::ecn_ramp::{EcnRampAction, ecn_draw, ecn_queue_key, ecn_ramp_decision};
@@ -212,41 +215,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
 }
 
 fn hidden_byte_overflow_image(policy: DropMarkPolicy) -> SimulationImage {
-    let mut image = aqm_image(policy, &[u64::MAX, 1]);
-    image.links[0].rate_bps = u64::MAX;
-    image.links[1].rate_bps = u64::MAX;
-    image.channels[0] = RemoteChannel::for_packet_link(image.links[0], 1).unwrap();
-    image.channels[1] = RemoteChannel::for_packet_link(image.links[1], 1).unwrap();
-
-    let queue = &mut image.switch_states[0].queues[0];
-    queue.queue.push_back(payload(0));
-    queue.tx_ready_pending = true;
-    image.initial_events = vec![
-        Event {
-            key: EventKey {
-                time_ns: 0,
-                phase: event_phase(EventKind::RemoteArrival),
-                origin_node: SOURCE,
-                origin_seq: 1,
-            },
-            target: SWITCH,
-            kind: EventKind::RemoteArrival,
-            payload: payload(1),
-        },
-        Event {
-            key: EventKey {
-                time_ns: 1,
-                phase: event_phase(EventKind::TxReady),
-                origin_node: SWITCH,
-                origin_seq: 0,
-            },
-            target: SWITCH,
-            kind: EventKind::TxReady,
-            payload: payload(0),
-        },
-    ];
-    image.switch_states[0].next_origin_seq = 1;
-    image
+    byte_overflow::full_queue(aqm_image(policy, &[u64::MAX, 1]))
 }
 
 fn hidden_byte_overflow_result(image: &SimulationImage) -> RunResult {

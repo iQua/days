@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -427,7 +431,7 @@ fn an_ingress_free_pfc_monitor_serves_exactly_what_no_monitor_serves() {
     assert_eq!(observed, reference);
 }
 
-/// A validated image can import a queued packet with service already reserved for a later time.
+/// The raw Scalar certificate records a service reservation outside image admission.
 /// The arrival of P1 at 2 ns must leave that reservation in force.
 #[test]
 fn fifo_certificate_carries_the_initial_ready_reservation() {
@@ -454,7 +458,8 @@ fn fifo_certificate_carries_the_initial_ready_reservation() {
         kind: EventKind::TxReady,
         payload: P0,
     });
-    days_executor::validate(&image, days_executor::Backend::Scalar).unwrap();
+    let sibling = admission::after_ready(image.clone(), 51);
+    assert_eq!(sibling.switch_states[0].queues[0].in_service, Some(P0));
     let result = run_scalar_with_observations(&image, Some(100), ObservationMode::Full).unwrap();
     let csv = days_executor::fifo_transitions_csv(&result, &image).unwrap();
     let expected = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

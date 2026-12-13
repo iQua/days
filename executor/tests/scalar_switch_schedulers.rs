@@ -1,3 +1,6 @@
+#[path = "support/byte_overflow.rs"]
+mod byte_overflow;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -752,37 +755,14 @@ fn drr_trace_scan_steps_are_wider_than_u64() {
 #[test]
 fn byte_capacity_overflow_drops_before_unneeded_post_sum() {
     let mut image = image(SchedulerKind::Fifo, &[(0, 0, u64::MAX, 0), (1, 1, 1, 0)], 4);
-    image.links[0].rate_bps = u64::MAX;
-    image.links[1].rate_bps = u64::MAX;
-    image.channels[0] = RemoteChannel::for_packet_link(image.links[0], 1).unwrap();
-    image.channels[1] = RemoteChannel::for_packet_link(image.links[1], 1).unwrap();
-    let queue = &mut image.switch_states[0].queues[0];
-    queue.drop_mark = DropMarkPolicy::EcnRamp(EcnRampPolicy {
+    image.switch_states[0].queues[0].drop_mark = DropMarkPolicy::EcnRamp(EcnRampPolicy {
         capacity_bytes: u64::MAX,
         kmin_bytes: u64::MAX,
         kmax_bytes: u64::MAX,
         pmax_numerator: 1,
         pmax_denominator: 1,
     });
-    queue.queue.push_back(PayloadId(0));
-    queue.tx_ready_pending = true;
-
-    image
-        .initial_events
-        .retain(|event| event.payload == PayloadId(3));
-    image.initial_events.push(Event {
-        key: EventKey {
-            time_ns: 1,
-            phase: event_phase(EventKind::TxReady),
-            origin_node: SWITCH,
-            origin_seq: 0,
-        },
-        target: SWITCH,
-        kind: EventKind::TxReady,
-        payload: PayloadId(0),
-    });
-    image.initial_events.sort_unstable_by_key(|event| event.key);
-    image.switch_states[0].next_origin_seq = 1;
+    let image = byte_overflow::full_queue(image);
 
     validate(&image, Backend::Scalar).expect("the exact byte-capacity boundary must validate");
     let result = run_scalar_with_observations(&image, Some(1), ObservationMode::Full)
