@@ -51,8 +51,8 @@
         <span id="heading"></span>
       </div>
       <div id="clock">
-        <div class="now">Round <b id="round">—</b></div>
-        <div class="safe"><span>Safe window</span> [<b id="f">—</b>, <b id="h">—</b>) ns</div>
+        <div class="now"><span id="roundLabel">Round</span> <b id="round">—</b></div>
+        <div class="safe"><span id="timeLabel">Safe window</span> [<b id="f">—</b>, <b id="h">—</b>) ns</div>
         <div class="safe"><span>Lookahead</span> <b id="lookahead">—</b></div>
         <div id="break"></div>
         <span id="clipped" hidden>Cut at E</span>
@@ -94,8 +94,12 @@
       </div>
       <section id="legend">
         <button id="flow" aria-pressed="true" title="Animate utilisation">
-          <svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9-12 6 6-6 6" /></svg>Utilisation
+          <svg viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9-12 6 6-6 6" /></svg><span id="flowLabel">Utilisation</span>
         </button>
+        <div id="sampleLegend" hidden>
+          RX · Service at cut · <span class="paused">Ⅱ Pause</span> · <span class="wait">▮ Wait</span><br />
+          Busy time, ECN, XOFF and XON unavailable
+        </div>
         <div class="scale">0% <i></i> 100%</div>
         <div class="keys">
           <span class="ecn">◆ ECN</span><span class="pfc">◆ XOFF</span><span class="xon">◆ XON</span
@@ -185,7 +189,8 @@
             <b id="events"></b> <span id="eventUnit"></span> · <b id="messages"></b>
             <span id="messageUnit"></span>
           </div>
-          <div><b id="marks"></b> ECN · <b id="commands"></b> XOFF / XON</div>
+          <div id="decisions"><b id="marks"></b> ECN · <b id="commands"></b> XOFF / XON</div>
+          <div id="completed" hidden></div>
         </div>
         <details id="endpoint" hidden>
           <summary>End state</summary>
@@ -217,7 +222,7 @@
           <div class="scroll">
             <table>
               <thead>
-                <tr>
+                <tr id="exactHeader">
                   <th id="owner">Link</th>
                   <th>Busy</th>
                   <th>Wait · B</th>
@@ -225,6 +230,14 @@
                   <th class="pfc">XOFF</th>
                   <th class="xon">XON</th>
                   <th title="Received pause mask by priority">Mask</th>
+                </tr>
+                <tr id="sampleHeader" hidden>
+                  <th id="sampleOwner">Link</th>
+                  <th>Completed · B</th>
+                  <th>Wait · B</th>
+                  <th>Waiting packets</th>
+                  <th>In service</th>
+                  <th>Mask</th>
                 </tr>
               </thead>
               <tbody id="rows"></tbody>
@@ -261,9 +274,13 @@
           <dt>Space / Tab</dt>
           <dd>Pause or play · sources, routes and replay</dd>
         </dl>
-        <p>
+        <p id="exactHelp">
           Light flows with utilisation. Each gold bar shows bytes waiting at an egress. Gray paths show
           connectivity. A group strip shows peak utilisation across its members.
+        </p>
+        <p id="sampleHelp" hidden>
+          Bright links and lit RX dials show service at the cut. Gold bars show waiting bytes. The inspector counts
+          completed bytes across the selected window and shows queue and pause state at its end.
         </p>
       </form>
     </dialog>

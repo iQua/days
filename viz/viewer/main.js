@@ -14,10 +14,18 @@ function text(el, value) {
 }
 
 function busyLabel(busy, width) {
+  if (dict?.version === 2) return busy ? 'In service at cut' : 'Idle at cut'
   const scaled = 100n * busy
   if (busy > 0n && scaled < width) return '<1%'
   if (busy < width && scaled > 99n * width) return '>99%'
   return (scaled + width / 2n) / width + '%'
+}
+
+function sampleLabel(r) {
+  return (
+    fmt(r.completed_bytes) + ' B completed · ' + fmt(r.wait) + ' B waiting · ' + fmt(r.waiting) +
+    ' queued · ' + (r.in_service ? 'In service' : 'Idle') + ' at cut'
+  )
 }
 
 let session, store, playing, nextAt, queued, failed
@@ -35,9 +43,20 @@ function tick() {
 
 function layout(d) {
   const detail = $('detail')
+  const sampled = d?.version === 2
   if (d !== dict) {
     detail.value = d?.mode ? 'wire' : d?.n_links > 1200 ? 'groups' : 'links'
     dict = d
+    for (const id of ['exactHeader', 'exactHelp', 'decisions']) $(id).hidden = sampled
+    for (const id of ['sampleHeader', 'sampleHelp', 'sampleLegend', 'completed']) $(id).hidden = !sampled
+    for (const item of document.querySelectorAll('#legend .keys, #legend .scale')) item.hidden = sampled
+    text($('flowLabel'), sampled ? 'In service at cut' : 'Utilisation')
+    $('flow').title = sampled ? 'Animate links in service' : 'Animate utilisation'
+    text($('roundLabel'), sampled ? 'Rounds' : 'Round')
+    text($('timeLabel'), sampled ? 'Sample window' : 'Safe window')
+    $('hist').ariaLabel = sampled ? 'Events per window' : 'Events per round'
+    $('prev').ariaLabel = sampled ? 'Previous window' : 'Previous round'
+    $('next').ariaLabel = sampled ? 'Next window' : 'Next round'
     $('node').length = $('route').length = 1
 
     for (const [i, r] of (d?.routes || []).entries()) {
@@ -70,11 +89,15 @@ function layout(d) {
   $('metadata').textContent = d
     ? `${backends[d.backend]} · Run ${d.run_id} · Attempt ${d.attempt} · ${fmt(d.n_links)} directions`
     : ''
-  $('title').textContent = grouped ? 'Group peaks' : 'Directed links'
-  $('owner').textContent = grouped ? 'Group' : 'Link'
+  $('title').textContent = grouped ? (sampled ? 'Group samples' : 'Group peaks') : 'Directed links'
+  $(sampled ? 'sampleOwner' : 'owner').textContent = grouped ? 'Group' : 'Link'
   $('description').textContent = grouped
     ? 'Busy time and wait use separate maxima. Counts sum across members. Masks combine paused priorities.'
     : 'ECN marks belong to the outgoing queue. XOFF and XON count commands on the controlled link. Mask shows paused priorities at the sender.'
+  if (sampled)
+    $('description').textContent = grouped
+      ? 'Completed bytes sum across links. Queue columns show independent maxima. Service and pause include any member.'
+      : 'Completed bytes cover the whole window. Queue, service and pause state are sampled at the end.'
   selectPage(0)
   scene.build(d, groups)
   const sites = scene.sites
@@ -146,7 +169,7 @@ function buildRows() {
     const head = document.createElement('th')
     const first = dict.links[members[0]]
     head.textContent = (grouped ? 'G' : 'L') + first.id
-    if (dict.mode && members.length > 1) head.append(aggregateGlyph())
+    if (dict.version !== 2 && dict.mode && members.length > 1) head.append(aggregateGlyph())
     const info = document.createElement('small')
     info.textContent =
       members.length === 1
@@ -154,7 +177,7 @@ function buildRows() {
         : fmt(members.length) + ' directions'
     head.append(info)
     tr.append(head)
-    for (let col = 0; col < 6; col++) tr.insertCell()
+    for (let col = 0; col < (dict.version === 2 ? 5 : 6); col++) tr.insertCell()
     tr.tabIndex = 0
     tr.title = info.textContent + ' · Select to isolate'
     tr.onclick = () => {
@@ -184,6 +207,14 @@ function showRows(rows, width) {
     const tr = body.rows[index]
     tr.classList.toggle('selected', i === selected)
     const cells = tr.cells
+    if (dict.version === 2) {
+      text(cells[1], fmt(row.completed_bytes))
+      text(cells[2], fmt(row.wait))
+      text(cells[3], fmt(row.waiting))
+      text(cells[4], row.in_service ? 'Yes' : 'No')
+      text(cells[5], '0x' + row.paused.toString(16).padStart(2, '0'))
+      continue
+    }
     if (dict.mode && groups[i].length > 1) {
       const glyph = cells[0].firstElementChild
       signals(row).forEach((v, k) => glyph.children[k].classList.toggle('lit', !!v))
@@ -197,7 +228,7 @@ function showRows(rows, width) {
       cell.classList.toggle('lit', !!v)
     })
   }
-  let note = dict.mode ? 'Group bars show wait, ECN, XOFF, XON and pause. ' : ''
+  let note = dict.mode && dict.version !== 2 ? 'Group bars show wait, ECN, XOFF, XON and pause. ' : ''
   if (selected == null) note += 'Select a row to isolate it. Drag the fabric to orbit or scroll to zoom.'
   else {
     const r = rows[selected]
@@ -208,8 +239,9 @@ function showRows(rows, width) {
       .map(i => dict.links[i].id)
       .join(', ')
     const paused = priorities.join(', ') || 'none'
+    const summary = dict.version === 2 ? sampleLabel(r) : `${fmt(r.busy)} ns busy · ${fmt(r.wait)} B waiting`
     note =
-      `Link IDs ${ids}${members.length > 8 ? '…' : ''} · ${fmt(r.busy)} ns busy · ${fmt(r.wait)} B waiting` +
+      `Link IDs ${ids}${members.length > 8 ? '…' : ''} · ${summary}` +
       ` · Paused priorities ${paused}. Select again to clear.`
   }
   text($('inspect'), note)
@@ -292,6 +324,10 @@ function status() {
     notes.push(`${fmt(store.missing)} rounds missing · Latest gap ${range(lastGap)} · ${reason} · ${check}`)
   }
   if (evicted && visible) notes.push(fmt(evicted) + ' older entries outside the viewer buffer')
+  if (store.skipped && visible) {
+    const cuts = store.skipped === 1n ? 'sample cut' : 'sample cuts'
+    notes.push(`${fmt(store.skipped)} ${cuts} coalesced · All rounds counted`)
+  }
   $('notice').hidden = !notes.length
   text($('notice'), notes.join('  /  '))
   $('endpoint').hidden = !end
@@ -330,14 +366,20 @@ function draw(now) {
   if (playing) redraw()
   if (dict !== store.dict) layout(store.dict)
   const current = store.current
-  const r = current?.type === 'round' ? current : null
+  const sampled = current?.type === 'window'
+  const r = sampled || current?.type === 'round' ? current : null
   const gap = current?.type === 'gap'
   const width = r ? r.h - r.f : null
-  if (dict) scene.update(r?.rows, width, focus)
+  if (sampled) {
+    // The scene normalizes intensity by its scale. Give it only the binary
+    // service signal on a unit scale. Retain the original WINDOW for all metrics.
+    const lights = r.rows.map(({ in_service, wait, paused }) => ({ busy: in_service, wait, paused }))
+    scene.update(lights, 1, focus)
+  } else if (dict) scene.update(r?.rows, width, focus)
   const rendered = scene.render(now)
   status()
   const samples = local && r ? reduceRows(r.rows, groups) : r?.rows
-  text($('round'), gap ? 'Unknown' : fmt(r?.round))
+  text($('round'), gap ? 'Unknown' : sampled ? range(r) : fmt(r?.round))
   for (const id of ['f', 'h', 'events', 'messages']) text($(id), fmt(r?.[id]))
   text($('width'), fmt(width))
   text($('lookahead'), !dict ? '—' : dict.lookahead ? fmt(dict.lookahead) + ' ns' : '∞ · no channels')
@@ -347,8 +389,14 @@ function draw(now) {
   const sum = key => (r ? fmt(r.rows.reduce((total, row) => total + row[key], 0)) : '—')
   text($('eventUnit'), r?.events === 1n ? 'event' : 'events')
   text($('messageUnit'), r?.messages === 1n ? 'message' : 'messages')
-  text($('marks'), sum('marks'))
-  text($('commands'), sum('xoff') + ' / ' + sum('xon'))
+  if (sampled) {
+    const bytes = r.rows.reduce((total, row) => total + row.completed_bytes, 0n)
+    text($('completed'), fmt(bytes) + ' B completed')
+  } else {
+    text($('completed'), '')
+    text($('marks'), sum('marks'))
+    text($('commands'), sum('xoff') + ' / ' + sum('xon'))
+  }
   let message = 'Waiting for a visible round'
   if (failed) message = store.live ? 'Incomplete stream' : 'Incomplete recording'
   if (store.end) message = 'No rounds'
@@ -366,7 +414,7 @@ function draw(now) {
     idx != null
       ? direct || groups[idx].length === 1
         ? 'Directed link'
-        : 'Group peak'
+        : sampled ? 'Group sample' : 'Group peak'
       : dict?.placement?.system === 1
         ? $('example').value === 'abilene'
           ? 'Abilene'
@@ -381,7 +429,8 @@ function draw(now) {
               tiered: 'Tiered network',
             }[$('diagram').dataset.layout] || 'Network'
   text($('context'), where)
-  if (detail)
+  if (detail && sampled) text($('telemetry'), sampleLabel(detail))
+  else if (detail)
     text(
       $('telemetry'),
       busyLabel(detail.busy, width) +
@@ -538,7 +587,7 @@ function choose(item, fly = false) {
       type === 'node'
         ? nameOf(i)
         : type === 'row'
-          ? (grouped ? 'Peak G' : 'Link L') + dict.links[groups[i][0]].id
+          ? (!grouped ? 'Link L' : dict.version === 2 ? 'Group G' : 'Peak G') + dict.links[groups[i][0]].id
           : type === 'link'
             ? 'Link ' +
               dict.links[i].id +
