@@ -1,3 +1,4 @@
+import DaysExecutor.Image
 import LeanGuard.Shared.Witness
 
 namespace LeanGuard.Days.Transport
@@ -18,6 +19,12 @@ structure Source where
   algorithm : String
   priority : Nat
   feedbackPriority : Nat
+  route : List DaysExecutor.LinkDescriptor
+  reverseRoute : List DaysExecutor.LinkDescriptor
+
+def Source.delay (s : Source) (back : Bool) (bytes : Nat) : Nat :=
+  let links := if back then s.reverseRoute else s.route
+  links.foldl (fun time link => time + DaysExecutor.linkDelayNs link bytes) 0
 
 structure Sender where
   packets : Nat
@@ -40,6 +47,7 @@ structure Step where
   children : List Event
   cancelled : List Event
 
+deriving instance BEq for Packet
 deriving instance Hashable for Stamp
 -- (stamp, flow)
 abbrev Table (α : Type) := Std.HashMap (Stamp × Nat) α
@@ -49,6 +57,7 @@ structure Trace where
   senders : Table Sender
   steps : Array Step
   packets : Std.HashMap Nat Packet
+  resident : Std.HashSet Nat
   initial : List Event
   pending : List Event
   progress : Std.HashSet (Nat × Nat)
@@ -71,26 +80,36 @@ def readTable (t : Trace) (kind : String) (receiver : Bool) (csv header : String
   unless result.size == entries.length do throw s!"duplicate {kind} observation"
   return result
 
-private def readSources (flows sources : String) : Except String (Std.HashMap Nat Source) := do
+private def readSources (flows links sources : String) : Except String (Std.HashMap Nat Source) := do
+  let network ← rows links "link_id,source,target,rate_bps,propagation_ns" fun line get => do
+    let n := fun name => do u64 (← get name)
+    let id ← n "link_id"
+    let rate ← n "rate_bps"
+    require line (rate > 0) "zero link rate"
+    return (id, DaysExecutor.LinkDescriptor.mk id (← n "source") (← n "target") rate (← n "propagation_ns"))
+  let network := Std.HashMap.ofList network
+  let route := fun s => do
+    (← ids s).mapM fun id => requireSome 1 "route link" (network.get? id)
   let endpoints ← rows flows "flow_id,source,target,priority,feedback_priority,route,reverse_route"
     fun _ get => do
       return (← u64 (← get "flow_id"), (← u64 (← get "source"), ← u64 (← get "target"),
-        ← u64 (← get "priority"), ← u64 (← get "feedback_priority")))
+        ← u64 (← get "priority"), ← u64 (← get "feedback_priority"),
+        ← route (← get "route"), ← route (← get "reverse_route")))
   let owners := Std.HashMap.ofList endpoints
   let entries ← rows sources "node_id,flow_id,kind,first_ns,interval_ns,packet_size_bytes,termination,limit,rate_numerator_bps,rate_denominator,feedback_size_bytes,algorithm"
     fun line get => do
       let flow ← u64 (← get "flow_id")
-      let some (node, target, pri, fb) := owners.get? flow | throw s!"unknown flow {flow}"
+      let some (node, target, pri, fb, path, back) := owners.get? flow | throw s!"unknown flow {flow}"
       require line (node == (← u64 (← get "node_id"))) "generator at wrong endpoint"
       let kind ← get "kind"
       let size ← u64 (← get "packet_size_bytes")
       let total ← u64 (← get "limit")
       if ["tcp", "dcqcn", "roce"].contains kind then
-        require line (size > 0 && total > 0 && (← get "termination") == "bytes") "invalid transfer"
+        require line (!path.isEmpty && !back.isEmpty && size > 0 && total > 0 && (← get "termination") == "bytes") "invalid transfer"
       let opt := fun name => do return (← parseOpt u64 (← get name)).getD 0
       return (flow, Source.mk node target flow kind (← opt "first_ns") (← opt "interval_ns")
         size total (← opt "rate_numerator_bps") (← opt "rate_denominator")
-        (← opt "feedback_size_bytes") (← get "algorithm") pri fb)
+        (← opt "feedback_size_bytes") (← get "algorithm") pri fb path back)
   let result := Std.HashMap.ofList entries
   unless result.size == entries.length && result.size == endpoints.length do
     throw "expected one source per flow"
@@ -149,7 +168,9 @@ private def dispatches (t : Trace) (events : List EventRow) : Except String (Arr
     require line (previous.all (keyLt · e.key)) "dispatch keys out of order"
     previous := some e.key
     let p := t.packets.get? e.payload
-    if e.kind != "tx_ready" && e.kind != "tx_complete" then
+    if e.kind == "tx_ready" || e.kind == "tx_complete" then
+      require line (r.disposition.isEmpty && r.enqueued.isEmpty) "unexpected transport action during service"
+    else
       let some pkt := p | throw s!"line {line}: missing packet {e.payload}"
       if pkt.kind != "pfc" && pkt.kind != "stage_notify" then
         let some src := t.sources.get? pkt.flow | throw "missing source"
@@ -157,9 +178,10 @@ private def dispatches (t : Trace) (events : List EventRow) : Except String (Arr
           let some sent := injected.get? pkt.payload | throw s!"line {line}: arrival without injection"
           require line (sent < e.key.time && !terminal.contains pkt.payload) "late or duplicate packet"
           let back := feedback pkt
+          require line (!back || r.ce == some false) "ECN mark on transport feedback"
           if e.target == (if back then src.node else src.target) then
-            require line (r.disposition == (if back then "feedback" else "delivered") && r.ce.isSome)
-              "wrong endpoint disposition"
+            require line (r.disposition == (if back then "feedback" else "delivered") && r.ce.isSome &&
+              sent + src.delay back pkt.bytes ≤ e.key.time) "wrong endpoint disposition or early arrival"
           else
             require line (r.disposition == "admitted" || r.disposition == "dropped")
               "delivery at wrong endpoint"
@@ -183,23 +205,34 @@ private def dispatches (t : Trace) (events : List EventRow) : Except String (Arr
     if p.kind == "pfc" then continue
     let some src := t.sources.get? p.flow | throw "unknown packet flow"
     unless transportPacket src p do throw s!"wrong packet type for flow {p.flow}"
+    if future.contains id || p.kind == "roce_pacing_timer" ||
+        (injected.contains id && !terminal.contains id) then
+      unless t.resident.contains id do throw s!"missing resident packet {id}"
     if src.kind == "tcp" || src.kind == "roce" then
       unless p.kind == "roce_pacing_timer" || injected.contains id || future.contains id do
         throw s!"unaccounted payload {id}"
   return steps.map fun s => { s with children := s.children.reverse, cancelled := s.cancelled.reverse }
 
-def readTrace (run flows sources events packets senders : String) : Except String Trace := do
+def readTrace (run flows links sources events packets senders : String) : Except String Trace := do
   let run ← parseRun run
   let events ← parseEvents events
   checkInventory run events
   let mut descriptors : Std.HashMap Nat Packet := ∅
+  let mut resident : Std.HashSet Nat := ∅
   for p in ← parsePackets packets do
-    if p.stamp == .final then continue
+    if p.stamp == .final then
+      let some original := descriptors.get? p.payload | throw "unknown resident packet"
+      -- CE on a wire copy can change at a switch. The sender's attempt is immutable.
+      let ce := if feedback p then original.ce else p.ce
+      unless !resident.contains p.payload && p == { original with stamp := .final, ce } do
+        throw s!"changed or duplicate resident packet {p.payload}"
+      resident := resident.insert p.payload
+      continue
     unless !descriptors.contains p.payload do throw s!"reused payload {p.payload}"
     descriptors := descriptors.insert p.payload p
   let boundary := fun at_ => events.filterMap fun r =>
     if r.stamp == at_ then some r.event else none
-  let t : Trace := ⟨run, ← readSources flows sources, ∅, #[], descriptors,
+  let t : Trace := ⟨run, ← readSources flows links sources, ∅, #[], descriptors, resident,
     boundary .initial, boundary .final, ∅, ∅, ∅⟩
   return { t with steps := ← dispatches t events, senders := ← readSenders t senders }
 

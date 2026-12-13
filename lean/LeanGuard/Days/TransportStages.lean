@@ -10,6 +10,7 @@ independently checked against the receiver ranges, RoCE never buffers a hole. -/
 private structure Gate where
   predecessors : List Nat
   inbound : List Nat
+  chunk : Nat
   required : Nat
   completed : Nat
   received : Nat
@@ -46,9 +47,16 @@ private def readProgress (t : Trace) (csv : String) : Except String (List (Nat �
       require line ((← n "segment_sequence") == (p.sequence.getD 0) &&
         (← n "segment_bytes") == (if inbound then p.bytes else 0) &&
         (← n "ack_number") == p.ack.getD 0) "wrong stage segment or ACK"
-      if let some origin := p.echoTime then
-        require line (origin == (← n "cause_origin_ns") && origin + (← n "cause_delay_ns") ≤ e.key.time)
-          "invalid stage ACK timing"
+      let origin ← n "cause_origin_ns"
+      let delay ← n "cause_delay_ns"
+      if inbound then
+        require line (origin == 0 && delay == 0) "unexpected completion timing on inbound credit"
+      else if let some echo := p.echoTime then
+        let some bytes := p.ackedBytes | throw "missing ACK size echo"
+        require line (origin == echo && delay == src.delay false bytes + src.delay true p.bytes &&
+          origin + delay ≤ e.key.time) "invalid stage ACK timing"
+      else
+        require line (delay == src.interval && origin + delay == e.key.time) "invalid stage timer"
       require line (sender.packets == (← n "after_packets_emitted") &&
         sender.bytes == (← n "after_bytes_emitted") && sender.status == (← get "after_status") &&
         sender.nextTime == (← n "after_next_time_ns")) "stage sender mismatch"
@@ -62,7 +70,7 @@ def checkStages (t : Trace) (stages progress : String) : Except String Trace := 
     "at,node_id,flow_id,group_kind,group_id,rank,phase,channel,step,offset_bytes,chunk_bytes,local,inbound,inbound_required,local_completed,inbound_bytes,activated"
     fun get => do
       return Gate.mk (← ids (← get "local")) (← ids (← get "inbound"))
-        (← u64 (← get "inbound_required")) (← u64 (← get "local_completed"))
+        (← u64 (← get "chunk_bytes")) (← u64 (← get "inbound_required")) (← u64 (← get "local_completed"))
         (← u64 (← get "inbound_bytes")) (← bit (← get "activated"))
   let records ← readProgress t progress
   if gates.isEmpty && records.isEmpty then return t
@@ -79,7 +87,7 @@ def checkStages (t : Trace) (stages progress : String) : Except String Trace := 
         unless dest.node == (if inbound then src.target else src.node) do throw "wrong dependency host"
         if inbound then required := required + src.total
         edges := edges.insert (id, inbound) (f :: edges.getD (id, inbound) [])
-    unless g.required == required && g.received == 0 && g.completed == 0 &&
+    unless g.chunk == dest.total && g.required == required && g.received == 0 && g.completed == 0 &&
         g.active == (g.predecessors.isEmpty && g.inbound.isEmpty) do throw "invalid initial stage"
     if !g.active then staged := staged.insert f
     state := state.insert f g
