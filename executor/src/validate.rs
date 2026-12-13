@@ -7728,6 +7728,15 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     // TxReady wakes the queue and need not name its head. A transmission
     // creates TxComplete and RemoteArrival together, but a waiting packet
     // cannot already be in flight.
+    struct TcpWakeup<'a> {
+        packet: &'a crate::PacketDescriptor,
+        sequence: u64,
+        at_zero: bool,
+        last_ns: u64,
+        // Earliest instant at which a separate wire copy may disappear.
+        // A remote queue can drop or send immediately on its own LP.
+        expires_ns: Option<u64>,
+    }
     let mut tcp_ready = BTreeMap::new();
     for event in &image.initial_events {
         match event.kind {
@@ -7747,16 +7756,31 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                     )));
                 }
             }
-            EventKind::TxReady if !owners.contains_key(&event.payload) => {
+            EventKind::TxReady => {
+                let waiting = owners.get(&event.payload).filter(|owner| owner.waiting);
+                if waiting.is_some_and(|owner| owner.node == event.target) {
+                    continue;
+                }
                 let packet =
                     packet(image, event.payload).expect("event validation established the payload");
                 if let PacketKind::TcpData(header) = packet.kind {
-                    // A later wakeup cannot relax the time-zero check.
-                    tcp_ready.entry(event.payload).or_insert((
+                    // Events are sorted. Retain the zero-time requirement
+                    // and the last instant the descriptor may be needed.
+                    let wakeup = tcp_ready.entry(event.payload).or_insert(TcpWakeup {
                         packet,
-                        header.sequence,
-                        event.key.time_ns,
-                    ));
+                        sequence: header.sequence,
+                        at_zero: event.key.time_ns == 0,
+                        last_ns: event.key.time_ns,
+                        expires_ns: waiting.map(|_| 0),
+                    });
+                    wakeup.last_ns = event.key.time_ns;
+                } else if let Some(owner) = waiting {
+                    // Only this queue's wakeup controls when its packet
+                    // can leave. Other LPs cannot reconstruct its token.
+                    return Err(ValidationError::new(format!(
+                        "payload {:?} TxReady names a packet queued on another node at {owner}",
+                        event.payload
+                    )));
                 }
             }
             _ => {}
@@ -7768,50 +7792,89 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     // Only imported, delayed controls can outlive an ACK. Index wire
     // copies by segment start, recording which are visible at the sender
     // even when the next hop runs in a separate partition.
-    let delayed = tcp_ready.values().any(|(_, _, time_ns)| *time_ns != 0);
-    let mut visible = BTreeMap::<_, bool>::new();
-    let mut record = |id, at_sender: bool| {
+    let delayed = tcp_ready.values().any(|wakeup| wakeup.last_ns != 0);
+    let mut visible = BTreeMap::new();
+    let mut record = |id, at_sender: bool, delivery_ns: Option<u64>| {
         if let Some(crate::PacketDescriptor {
             flow,
             kind: PacketKind::TcpData(header),
             ..
         }) = packet(image, id)
         {
-            *visible.entry((*flow, header.sequence)).or_default() |= at_sender;
+            visible.insert((*flow, header.sequence, id), (at_sender, delivery_ns));
         }
     };
     if delayed {
         for (&id, location) in &owners {
-            record(id, location.queue.is_none() && location.waiting);
+            // In-service packets are covered by their arrival siblings.
+            if location.waiting {
+                record(id, location.queue.is_none(), None);
+            }
         }
     }
     for event in &image.initial_events {
         if event.kind == EventKind::RemoteArrival {
-            tcp_ready.remove(&event.payload);
+            if let Some(wakeup) = tcp_ready.get_mut(&event.payload) {
+                wakeup.expires_ns = Some(event.key.time_ns);
+            }
             if delayed {
-                record(event.payload, false);
+                // A switch may forward or queue it. Only a terminal
+                // arrival bounds when another copy must disappear.
+                let delivery = node(image, event.target)
+                    .filter(|n| n.kind == NodeKind::Host)
+                    .map(|_| event.key.time_ns);
+                record(event.payload, false, delivery);
             }
         }
     }
+    // A cut never splits one instant. Keep only tokens which can survive
+    // their separate placement or have no placement to begin with.
+    tcp_ready.retain(|_, wakeup| wakeup.expires_ns.is_none_or(|end| end < wakeup.last_ns));
     if tcp_ready.is_empty() {
         return Ok(());
     }
     let ledger = crate::tcp_ledger::seed_image(image).expect("TCP ledger already validated");
-    for (payload, (packet, sequence, time_ns)) in tcp_ready {
+    for (payload, wakeup) in tcp_ready {
+        let packet = wakeup.packet;
+        let sequence = wakeup.sequence;
         // CE always requires a separate wire placement.
-        if packet.ecn_marked {
+        if packet.ecn_marked && wakeup.expires_ns.is_none() {
             return Err(ValidationError::new(format!(
                 "payload {payload:?} marked TCP data has only a TxReady reference"
             )));
         }
         // No earlier instant can retire the ledger before time zero.
         let segments = ledger.get(&packet.flow);
-        if time_ns == 0 && segments.and_then(|s| s.get(&sequence)) != Some(packet) {
+        if wakeup.at_zero
+            && wakeup.expires_ns.is_none()
+            && segments.and_then(|s| s.get(&sequence)) != Some(packet)
+        {
             return Err(ValidationError::new(format!(
                 "payload {payload:?} TCP data has only a TxReady reference and no matching ledger entry"
             )));
         }
         let first = segments.and_then(|s| s.first_key_value());
+        // A wire placement protects the token only until its own delivery.
+        // After that instant a later remote copy can affect Scalar alone.
+        let remote_only = |last_start| {
+            let starts = (packet.flow, sequence, PayloadId(0))
+                ..=(packet.flow, last_start, PayloadId(u64::MAX));
+            let mut remote = false;
+            for (&(_, _, id), &(local, delivery)) in visible.range(starts) {
+                if id == payload
+                    || delivery
+                        .zip(wakeup.expires_ns)
+                        .is_some_and(|(end, expiry)| end <= expiry)
+                {
+                    continue;
+                }
+                if local {
+                    return false;
+                }
+                remote = true;
+            }
+            remote
+        };
         let remote_overlap = || {
             ValidationError::new(format!(
                 "payload {payload:?} TCP wakeup depends on a remote overlapping segment"
@@ -7820,8 +7883,8 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         // A fully retired wakeup shrinks to one byte. A remote wire copy
         // at exactly its start would keep the original length on Scalar.
         if packet.size_bytes > 1
-            && visible.get(&(packet.flow, sequence)) == Some(&false)
             && first.is_none_or(|(&ack, _)| ack.saturating_sub(sequence) >= packet.size_bytes)
+            && remote_only(sequence)
         {
             return Err(remote_overlap());
         }
@@ -7841,11 +7904,7 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         let within_mss = tcp_sender_mss(image, packet.flow, |slot| image.host_states.get(slot))
             .is_some_and(|mss| ack - sequence < mss);
         let last_start = if within_mss { ack - 1 } else { sequence };
-        if visible
-            .range((packet.flow, sequence)..=(packet.flow, last_start))
-            .next_back()
-            .is_some_and(|(_, &at_sender)| !at_sender)
-        {
+        if remote_only(last_start) {
             return Err(remote_overlap());
         }
         // A later ACK must not turn a retired control into a matching
@@ -7940,19 +7999,37 @@ fn validate_initial_payload_positions(
             );
         }
 
-        // Only TCP data has a reconstructible wakeup descriptor after
-        // delivery or drop. A timeout naming the packet does not retain it.
-        if events.len() > 1 + completions.len()
-            && remote_arrivals.first().is_some_and(|(_, arrival)| {
-                events.iter().any(|(_, event)| {
-                    event.kind == EventKind::TxReady && event.key.time_ns > arrival.key.time_ns
-                })
-            })
-            && packet(image, payload).is_some_and(|p| !matches!(p.kind, PacketKind::TcpData(_)))
-        {
-            return Err(ValidationError::new(format!(
-                "payload {payload:?} TxReady outlives its in-flight packet"
-            )));
+        // Unlike TCP data tokens, other wakeups seed a descriptor on
+        // their own LP. Delivery can retire the wire copy independently.
+        if let Some((_, arrival)) = remote_arrivals.first().filter(|_| {
+            events.len() > 1 + completions.len()
+                && events
+                    .iter()
+                    .any(|(_, event)| event.kind == EventKind::TxReady)
+                && packet(image, payload).is_some_and(|p| !matches!(p.kind, PacketKind::TcpData(_)))
+        }) {
+            let mut ready_host = None;
+            for (_, ready) in events.iter().filter(|(_, e)| e.kind == EventKind::TxReady) {
+                if ready.key.time_ns > arrival.key.time_ns {
+                    return Err(ValidationError::new(format!(
+                        "payload {payload:?} TxReady outlives its in-flight packet"
+                    )));
+                }
+                if node(image, ready.target).is_some_and(|n| n.kind == NodeKind::Host) {
+                    ready_host = Some(ready.target);
+                }
+            }
+            // Even a consumed wakeup leaves a local copy if a timeout on
+            // that host still names it. A timeout alone seeds no packet.
+            if events.iter().any(|(_, timer)| {
+                timer.kind == EventKind::RetransmissionTimeout
+                    && Some(timer.target) == ready_host
+                    && timer.key.time_ns > arrival.key.time_ns
+            }) {
+                return Err(ValidationError::new(format!(
+                    "payload {payload:?} TxReady would leave a timeout-only packet copy"
+                )));
+            }
         }
 
         // TCP sends always emit both siblings. Without the arrival there

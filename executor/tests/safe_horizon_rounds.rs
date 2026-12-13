@@ -449,6 +449,13 @@ fn review_l9_ready_timeout_variants() {
             add_source_timeout(&mut image);
             admission::reject(&image, "TxReady would leave a timeout-only packet copy");
 
+            // An unarmed timeout at delivery leaves no later reference.
+            let mut tied = image.clone();
+            tied.initial_events.last_mut().unwrap().key.time_ns = 4;
+            tied.initial_events.sort_unstable_by_key(|event| event.key);
+            let result = admission::resume(&tied, Some(5));
+            assert!(result.resident_packets.iter().all(|p| p.id != PACKET));
+
             // The timer can remain pending when the wakeup names the local queue.
             let ready = image
                 .initial_events

@@ -5588,6 +5588,20 @@ fn review_l9_wire_twin() {
         start.initial_events.sort_by_key(|event| event.key);
         if size == 128 {
             admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+            // The twin cannot affect a cut if it is gone by the time
+            // FIRST itself is delivered.
+            for delivery in [2, 3] {
+                let arrival = start
+                    .initial_events
+                    .iter_mut()
+                    .find(|e| e.kind == EventKind::RemoteArrival && e.payload == FIRST)
+                    .unwrap();
+                arrival.key.time_ns = delivery;
+                start.initial_events.sort_by_key(|event| event.key);
+                let result = admission::resume(&start, Some(delivery + 1));
+                assert_eq!(result.resident_packets[0].id, FIRST);
+                assert_eq!(result.resident_packets[0].size_bytes, 1);
+            }
         } else {
             // One byte is already canonical. At 500 the queued predecessor
             // is visible to the sender even after arrival 0 is consumed.
