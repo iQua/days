@@ -68,6 +68,8 @@ private def checkCompanion (horizonNs : Option Nat) (rows : List Row) : Except S
 
 def checkStages (stop horizonNs : Option Nat) (collective : List CollectiveEventLog.Row)
     (sender : List SenderRow) (receiver : List ReceiverRow) : Except String Unit := do
+  -- A run without collective progress writes just the companion header.
+  if collective.isEmpty then return
   -- Keep just the events named by a successor.
   let mut wanted : Std.HashSet KeyedPair := ∅
   let mut released : Std.HashSet Pair := ∅
