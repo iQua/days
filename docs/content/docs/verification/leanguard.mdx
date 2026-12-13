@@ -705,8 +705,9 @@ Where P16 replaced such a search, the old list-scan functions stayed in a test-o
 
 - `0`: `ACCEPT`
 - `1`: `REJECT: ...`, a certificate that parses but breaks the checker's rules
-- `2`: invalid command-line usage, except that `days_mechanisms_check` reports an unknown
-  mechanism name as `REJECT: invalid mechanism: <name>` with exit code 1
+- `2`: invalid command-line usage. `days_mechanisms_check` with an unknown mechanism name and one
+  readable path reports `REJECT: invalid mechanism: <name>` with exit code 1; with two paths,
+  only `wfq` and `fifo` are accepted, and any other name prints the usage with exit code 2
 
 A file that cannot be parsed, because it breaks the [header contract](#certificate-files) (a
 duplicate or missing column, or a main log without data rows) or holds a malformed field such as
@@ -715,10 +716,14 @@ duplicate or missing column, or a main log without data rows) or holds a malform
 | Checkers | Exit code | Message |
 |---|---|---|
 | The legacy checkers, `legacy_aqm_dcqcn_check`, `days_tcp_check`, `days_sp_check`, `days_aqm_check` | 2 | `line N: ...` |
-| `days_dcqcn_check`, `days_collective_check`, `days_mechanisms_check`, `days_roce_check` | 1 | `REJECT: line N: ...`; `days_roce_check` puts the role first, as in `REJECT: sender: line 1: ...` |
+| `days_dcqcn_check`, `days_collective_check`, `days_mechanisms_check`, `days_roce_check` | 1 | `REJECT: line N: ...`; when a mode reads several logs, the role comes first, as in `REJECT: sender: line 1: ...` from `days_roce_check` |
 
-A file with no nonblank line at all is reported without a line number: `empty CSV` with exit code
-2 from the first group, `REJECT: empty CSV` with exit code 1 from the second.
+A file with no non-empty line is reported without a line number: `empty CSV` with exit code 2
+from the first group, `REJECT: empty CSV` with exit code 1 from the second, again with the role
+when there is one (`REJECT: sender: empty CSV`, `REJECT: cnp: empty CSV` for the CNP log of
+`days_dcqcn_check trace`). Only lines that are empty after a trailing carriage return is removed
+are skipped before the header: a line of spaces or tabs is taken as the header, so it fails with
+a missing-column error on line 1.
 
 A script that must tell a rejected certificate from an unreadable one therefore has to read the
 message as well as the exit code.
