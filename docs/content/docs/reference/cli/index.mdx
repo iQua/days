@@ -12,5 +12,5 @@ User-facing entry points:
 
 The root package also has two measurement binaries. They are validation tools, not a stable general-purpose CLI:
 
-- `device-sizing-report [FIXTURE]`: lowers one fixture and prints the default Metal and CUDA device plan, plane by plane, using host arithmetic only. It allocates no device memory and does not run the simulation.
+- `device-sizing-report [FIXTURE]`: lowers one fixture and prints the default device plan using host arithmetic only. It allocates no device memory and does not run the simulation. Each of the 29 `device_sizing_plane` records gives the plane's logical bytes and its physical (upload) bytes, which differ when an empty plane still occupies one word on the device. A `device_sizing_backend` record per backend gives Metal's and CUDA's adjustments to the shared plan and their totals, and `device_sizing_total` gives the shared total. These are the numbers the Metal and CUDA planners admit against the device's memory limit.
 - `sustained-benchmark`: the timing harness for the sustained device fixtures. It builds only with `--features metal` or `--features cuda`.
