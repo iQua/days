@@ -1000,42 +1000,63 @@ fn discover_days_traces(
         }
     }
     if present.contains("dcqcn_events.csv") {
-        if let Some(cnp) = &cnp {
-            invocations.push(
-                CheckerInvocation::new(
-                    "days_dcqcn_check:trace",
-                    "days_dcqcn_check",
-                    vec!["trace".into(), arg("dcqcn_events.csv"), cnp.clone().into()],
-                )
-                .with_coverage(),
-            );
+        let inv = if let Some(cnp) = &cnp {
+            CheckerInvocation::new(
+                "days_dcqcn_check:trace",
+                "days_dcqcn_check",
+                vec!["trace".into(), arg("dcqcn_events.csv"), cnp.clone().into()],
+            )
         } else {
-            invocations.push(
-                CheckerInvocation::new(
-                    "days_dcqcn_check",
-                    "days_dcqcn_check",
-                    vec![arg("dcqcn_events.csv")],
-                )
-                .with_coverage(),
-            );
-        }
+            CheckerInvocation::new(
+                "days_dcqcn_check",
+                "days_dcqcn_check",
+                vec![arg("dcqcn_events.csv")],
+            )
+        };
+        invocations.push(inv.with_coverage());
     }
-    for (file, mode, name, with_pfc) in [
+    for (file, mode, name, with_pfc, supports_coverage) in [
         (
             "rate_events.csv",
             "rate",
             "days_mechanisms_check:rate",
             false,
+            false,
         ),
-        ("pfc_events.csv", "pfc", "days_mechanisms_check:pfc", false),
-        ("drr_events.csv", "drr", "days_mechanisms_check:drr", false),
-        ("wrr_events.csv", "wrr", "days_mechanisms_check:wrr", false),
-        ("wfq_events.csv", "wfq", "days_mechanisms_check:wfq", true),
+        (
+            "pfc_events.csv",
+            "pfc",
+            "days_mechanisms_check:pfc",
+            false,
+            true,
+        ),
+        (
+            "drr_events.csv",
+            "drr",
+            "days_mechanisms_check:drr",
+            false,
+            true,
+        ),
+        (
+            "wrr_events.csv",
+            "wrr",
+            "days_mechanisms_check:wrr",
+            false,
+            true,
+        ),
+        (
+            "wfq_events.csv",
+            "wfq",
+            "days_mechanisms_check:wfq",
+            true,
+            true,
+        ),
         (
             "fifo_events.csv",
             "fifo",
             "days_mechanisms_check:fifo",
             true,
+            false,
         ),
     ] {
         if present.contains(file) {
@@ -1045,7 +1066,12 @@ fn discover_days_traces(
                     args.push(pfc.clone().into());
                 }
             }
-            invocations.push(CheckerInvocation::new(name, "days_mechanisms_check", args));
+            let inv = CheckerInvocation::new(name, "days_mechanisms_check", args);
+            invocations.push(if supports_coverage {
+                inv.with_coverage()
+            } else {
+                inv
+            });
         }
     }
     if present.contains("sp_events.csv") {

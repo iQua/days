@@ -117,9 +117,10 @@ cargo run --bin leanguard-run -- \
   deterministic regardless of `threading`, so `determinism` is always `ok`.
 - `--coverage` and `--coverage-dir <path>`: request checker coverpoints and
   include their union/per-checker sets in the JSON summary. Under `--engine days`,
-  `--coverage-out` is passed only to checkers that emit coverpoint reports (currently
-  `days_tcp_check`, `days_sp_check`, `days_aqm_check`, and `days_dcqcn_check`), using
-  one report file per checker ID.
+  `--coverage-out` is passed only to checkers that emit coverpoint reports
+  (`days_tcp_check`, `days_aqm_check`, `days_dcqcn_check`, `days_sp_check`, and
+  `days_mechanisms_check` `pfc`/`drr`/`wrr`/`wfq`), using one report file per
+  checker ID.
 
 ## Discovery and checker selection
 

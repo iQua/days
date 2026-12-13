@@ -232,7 +232,7 @@ fn days_aqm_accepts_and_rejects_mutation() {
     assert!(
         aqm["coverage"]
             .as_array()
-            .is_some_and(|pts| !pts.is_empty()),
+            .is_some_and(|pts| pts.iter().any(|p| p == "at_or_above_kmax")),
         "{aqm}"
     );
     assert!(
@@ -255,7 +255,7 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
     assert!(
         dcqcn["coverage"]
             .as_array()
-            .is_some_and(|pts| !pts.is_empty()),
+            .is_some_and(|pts| pts.iter().any(|p| p == "first_feedback_arm")),
         "{dcqcn}"
     );
     assert!(
