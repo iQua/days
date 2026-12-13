@@ -353,7 +353,7 @@ case "${1:-}" in
                 shard_passed=$((shard_passed + cmd_p))
                 shard_failed=$((shard_failed + cmd_f))
                 shard_ignored=$((shard_ignored + cmd_i))
-                if [[ "$command" == *"--test "* && "$command" != *"--doc"* ]] && [ "$cmd_p" -le 0 ]; then
+                if [[ ( "$command" == *"--test "* || "$command" == *"'--test' "* ) && "$command" != *"--doc"* ]] && [ "$cmd_p" -le 0 ]; then
                     echo "::error::test shards: command executed 0 tests: $command" >&2
                     exit 1
                 fi
