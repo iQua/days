@@ -244,7 +244,7 @@ def onGrid (config : SenderConfig) (anchorNs timeNs : Nat) : Bool :=
 
 def validSenderConfig (config : SenderConfig) : Bool :=
   config.mtuBytes > 0 &&
-    config.mtuBytes ≤ maxU64 &&
+    config.mtuBytes < 2 ^ 32 && -- The ACK/NACK echoes the packet size in a u32.
     config.totalBytes > 0 &&
     config.totalBytes ≤ maxU64 &&
     config.pacingIntervalNs > 0 &&

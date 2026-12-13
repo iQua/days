@@ -117,22 +117,12 @@ def parsePhase : String → Except String Phase
   | "fast_recovery" => pure .fastRecovery
   | other => throw s!"invalid TCP phase: {other}"
 
-def parseSnapshot (side : String) (idx : Std.HashMap String Nat) (fields : Array String) :
-    Except String Snapshot := do
-  pure {
-    phase := ← parsePhase (← getField idx fields s!"{side}_phase")
-    cwndBytes := ← parseU64 s!"{side}_cwnd_bytes" (← getField idx fields s!"{side}_cwnd_bytes")
-    ssthreshBytes := ← parseU64 s!"{side}_ssthresh_bytes" (← getField idx fields s!"{side}_ssthresh_bytes")
-    duplicateAcks := ← parseU64 s!"{side}_dupacks" (← getField idx fields s!"{side}_dupacks")
-    recoveryHigh := ← parseU64 s!"{side}_recovery_high" (← getField idx fields s!"{side}_recovery_high")
-    caCredit := ← parseU64 s!"{side}_ca_credit" (← getField idx fields s!"{side}_ca_credit")
-    cwndScaled := ← parseU64 s!"{side}_cwnd_scaled" (← getField idx fields s!"{side}_cwnd_scaled")
-    ssthreshScaled := ← parseU64 s!"{side}_ssthresh_scaled" (← getField idx fields s!"{side}_ssthresh_scaled")
-    wMaxScaled := ← parseU64 s!"{side}_w_max_scaled" (← getField idx fields s!"{side}_w_max_scaled")
-    wLastMaxScaled := ← parseU64 s!"{side}_w_last_max_scaled" (← getField idx fields s!"{side}_w_last_max_scaled")
-    epochStartNs := ← parseOpt (parseU64 s!"{side}_epoch_ns") (← getField idx fields s!"{side}_epoch_ns")
-    srttNs := ← parseU64 s!"{side}_srtt_ns" (← getField idx fields s!"{side}_srtt_ns")
-    kNs := ← parseU64 s!"{side}_k_ns" (← getField idx fields s!"{side}_k_ns") }
+def readSnapshot (get : String → Except String String) : Except String Snapshot := do
+  let n := fun name => do parseU64 name (← get name)
+  return ⟨← parsePhase (← get "phase"), ← n "cwnd_bytes", ← n "ssthresh_bytes",
+    ← n "dupacks", ← n "recovery_high", ← n "ca_credit", ← n "cwnd_scaled",
+    ← n "ssthresh_scaled", ← n "w_max_scaled", ← n "w_last_max_scaled",
+    ← parseOpt (parseU64 "epoch_ns") (← get "epoch_ns"), ← n "srtt_ns", ← n "k_ns"⟩
 
 def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array String) :
     Except String Row := do
@@ -152,14 +142,14 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
       flightBytes := ← parseU64 "flight_bytes" (← getField idx fields "flight_bytes")
       acknowledgment := ← parseOpt (parseU64 "acknowledgment") (← getField idx fields "acknowledgment")
       recoveryHighInput := ← parseOpt (parseU64 "recovery_high_input") (← getField idx fields "recovery_high_input")
-      before := ← parseSnapshot "before" idx fields
-      after := ← parseSnapshot "after" idx fields
+      before := ← readSnapshot fun name => getField idx fields s!"before_{name}"
+      after := ← readSnapshot fun name => getField idx fields s!"after_{name}"
       srcLine := lineNo }
   match result with
   | .ok row => pure row
   | .error error => throw s!"line {lineNo}: {error}"
 
-def parseCsv (content : String) : Except String (List Row) :=
+def parseCsv (content : String) (allowEmpty := false) : Except String (List Row) :=
   parseCsvRows content
     ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "kind", "node_id",
      "flow_id", "algorithm", "mss_bytes", "acked_bytes", "rtt_ns", "flight_bytes",
@@ -171,7 +161,7 @@ def parseCsv (content : String) : Except String (List Row) :=
      "after_recovery_high", "after_ca_credit", "after_cwnd_scaled", "after_ssthresh_scaled",
      "after_w_max_scaled", "after_w_last_max_scaled", "after_epoch_ns", "after_srtt_ns",
      "after_k_ns"]
-    parseRow
+    parseRow allowEmpty
 
 def saturatingU64 (value : Nat) : Nat := min value maxU64
 def saturatingAdd (left right : Nat) : Nat := saturatingU64 (left + right)
@@ -424,13 +414,14 @@ def checkCubic (r : Row) : Except String Unit := do
       require r.srcLine (a = expected) "CUBIC timeout transition mismatch"
 
 structure FlowState where
+  owner : Nat
   algorithm : Algorithm
   mssBytes : Nat
   snapshot : Snapshot
 deriving Repr
 
 structure ReplayState where
-  flows : Std.HashMap (Nat × Nat) FlowState := ∅
+  flows : Std.HashMap Nat FlowState := ∅
   lastKey : Option CanonicalEventKey := none
 deriving Repr
 
@@ -438,7 +429,17 @@ def checkRowDomain (r : Row) : Except String Unit := do
   let values := [r.timeNs, r.eventOriginNode, r.eventOriginSequence, r.nodeId, r.flowId,
     r.mssBytes, r.flightBytes]
   require r.srcLine (values.all (· <= maxU64)) "row exceeds the fixed u64 domain"
-  require r.srcLine (r.eventPhase <= maxU16) "event phase exceeds the fixed u16 domain"
+  require r.srcLine (r.flightBytes > 0) "TCP transition without outstanding data"
+  if r.kind == .newAck then
+    let sample ← requireSome r.srcLine "rtt_ns" r.rttNs
+    let acked ← requireSome r.srcLine "acked_bytes" r.ackedBytes
+    require r.srcLine (sample > 0 && sample ≤ r.timeNs && acked > 0 && acked ≤ r.flightBytes &&
+      r.eventPhase == 0 && r.recoveryHighInput.isNone) "invalid ACK phase, RTT or byte count"
+  else
+    require r.srcLine (r.rttNs.isNone && r.ackedBytes.isNone && r.acknowledgment.isNone &&
+      r.timeNs > 0 && r.recoveryHighInput.any (· ≥ r.flightBytes)) "invalid loss inputs"
+    require r.srcLine (if r.kind == .timeout then r.eventPhase == 1 && r.eventOriginNode == r.nodeId
+      else r.eventPhase == 0) "invalid TCP trigger phase or timer owner"
   require r.srcLine (r.ackedBytes.all (· <= maxU64)) "acked_bytes exceeds the fixed u64 domain"
   require r.srcLine (r.rttNs.all (· <= maxU64)) "rtt_ns exceeds the fixed u64 domain"
   require r.srcLine (r.acknowledgment.all (· <= maxU64))
@@ -454,12 +455,12 @@ def stepRow (s : ReplayState) (r : Row) : Except String ReplayState := do
   checkRowDomain r
   checkSnapshotShape r.srcLine r.algorithm r.mssBytes r.before
   checkSnapshotShape r.srcLine r.algorithm r.mssBytes r.after
-  let flowKey := (r.nodeId, r.flowId)
-  match s.flows.get? flowKey with
+  match s.flows.get? r.flowId with
   | none => do
       require r.srcLine (r.before = initialSnapshot r.algorithm r.mssBytes)
         "first row does not start at the algorithm's initial state"
   | some previous => do
+      require r.srcLine (previous.owner == r.nodeId) "TCP flow changed sender"
       require r.srcLine (previous.algorithm = r.algorithm && previous.mssBytes = r.mssBytes)
         "algorithm or MSS changed within a flow"
       require r.srcLine (previous.snapshot = r.before) "TCP state continuity mismatch"
@@ -468,8 +469,8 @@ def stepRow (s : ReplayState) (r : Row) : Except String ReplayState := do
       let expected ← renoExpected r
       require r.srcLine (r.after = expected) "Reno transition mismatch"
   | .cubic => checkCubic r
-  let next : FlowState := { algorithm := r.algorithm, mssBytes := r.mssBytes, snapshot := r.after }
-  pure { flows := s.flows.insert flowKey next, lastKey := some (key r) }
+  let next : FlowState := ⟨r.nodeId, r.algorithm, r.mssBytes, r.after⟩
+  pure { flows := s.flows.insert r.flowId next, lastKey := some (key r) }
 
 def recordCover (cov : CoverageState) (r : Row) : CoverageState :=
   let base := match r.algorithm, r.kind with

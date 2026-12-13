@@ -123,7 +123,7 @@ def parseReceiverRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Arr
       after := ← parseReceiverState "after" idx fields
       srcLine := lineNo }
 
-def parseReceiverCsv (content : String) : Except String (List ReceiverRow) :=
+def parseReceiverCsv (content : String) (allowEmpty := false) : Except String (List ReceiverRow) :=
   parseCsvRows content
     ["time_ns", "event_phase", "event_origin_node", "event_origin_sequence", "node_id",
      "flow_id", "total_bytes", "ack_every_packets", "nack_interval_ns", "duplicate_ack",
@@ -133,7 +133,7 @@ def parseReceiverCsv (content : String) : Except String (List ReceiverRow) :=
      "before_packets_since_ack", "before_last_nack_psn", "before_last_nack_time_ns",
      "after_expected_psn", "after_packets_since_ack", "after_last_nack_psn",
      "after_last_nack_time_ns"]
-    parseReceiverRow
+    parseReceiverRow allowEmpty
 
 def checkKeyOrder {α : Type} (key : α → DaysExecutor.EventKey) (line : α → Nat) :
     List α → Except String Unit
@@ -150,9 +150,10 @@ def checkReceiverRow (row : ReceiverRow) : Except String Unit := do
   require line (Roce.validReceiverState row.config row.after) "invalid RoCE receiver after-state"
   require line (row.key.phase = 0) "RoCE data arrival must have phase 0"
   require line (row.packet.bytes > 0) "RoCE data packet has no bytes"
+  require line (row.packet.bytes < 2 ^ 32) "RoCE data packet exceeds the ACK/NACK echo width"
   require line (row.packet.psn + row.packet.bytes ≤ row.config.totalBytes)
     "RoCE data packet extends beyond the queue pair's total bytes"
-  require line (row.packetSentTimeNs ≤ row.key.timeNs) "RoCE data packet arrives before it was sent"
+  require line (row.packetSentTimeNs < row.key.timeNs) "RoCE data packet arrives before it was sent"
   let expected := Roce.onData row.config row.before row.key.timeNs row.packet
   require line (row.action = expected.action) "RoCE receiver action mismatch"
   require line (row.feedbackAcknowledgment = expected.feedbackAcknowledgment)
@@ -170,21 +171,21 @@ sequences are allocated in event order, so every payload a receiver host allocat
 previous one. Each row is then checked against the semantics.
 -/
 def checkReceiverSequence (rows : List ReceiverRow) : Except String Unit := do
-  let mut last : Std.HashMap (Nat × Nat) ReceiverRow := ∅
+  let mut last : Std.HashMap Nat ReceiverRow := ∅
   let mut lastPayload : Std.HashMap Nat Nat := ∅
   for row in rows do
-    let source := (row.nodeId, row.flowId)
-    match last.get? source with
+    match last.get? row.flowId with
     | none =>
         require row.srcLine (row.before = Roce.initialReceiver)
           s!"RoCE receiver first state is not initial (node_id={row.nodeId}, flow_id={row.flowId})"
     | some prior =>
+        require row.srcLine (prior.nodeId = row.nodeId) "RoCE receiver changed hosts"
         require row.srcLine (prior.config = row.config)
           s!"RoCE receiver config discontinuity (node_id={row.nodeId}, flow_id={row.flowId})"
         require row.srcLine (prior.after = row.before)
           s!"RoCE receiver state discontinuity (node_id={row.nodeId}, flow_id={row.flowId})"
     checkReceiverRow row
-    last := last.insert source row
+    last := last.insert row.flowId row
     if let some payload := row.feedbackPayload then
       match lastPayload.get? row.nodeId with
       | some previous =>
@@ -194,7 +195,6 @@ def checkReceiverSequence (rows : List ReceiverRow) : Except String Unit := do
       lastPayload := lastPayload.insert row.nodeId payload
 
 def checkReceiverRows (rows : List ReceiverRow) : Except String Unit := do
-  require 1 (!rows.isEmpty) "empty RoCE receiver trace"
   checkKeyOrder (·.key) (·.srcLine) rows
   checkReceiverSequence rows
 
@@ -399,8 +399,8 @@ def senderSchema : List String := [
 
 /-- The sender log must carry every column of `senderSchema`; the missing ones are named. P16 fix
 round 4 (the user's ruling) removed the pre-P16 sender layouts: no other format is read. -/
-def parseSenderCsv (content : String) : Except String (List SenderRow) :=
-  parseCsvRows content senderSchema parseSenderRow
+def parseSenderCsv (content : String) (allowEmpty := false) : Except String (List SenderRow) :=
+  parseCsvRows content senderSchema parseSenderRow allowEmpty
     (missingMessage := "sender log lacks P16 sender schema column(s)")
 
 /-- One sender log item in `(event key, flow)` order: a sender row with its pair's DCQCN row at the
@@ -874,12 +874,13 @@ At the end of the log, no pair may hold a pending event at or before the stop ti
 have executed it. Without a given stop time, the bound is the latest time the log shows to be at or
 before the stop (any logged event, any armed tick).
 -/
-def checkPendingAtEnd (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
-    (dcqcn : List DcqcnEventLog.Row) (track : SenderTrack) : Except String Unit := do
-  let latestRow := rows.foldl (fun acc row => max acc row.key.timeNs) 0
-  let latestDcqcn := dcqcn.foldl (fun acc d => max acc d.key.timeNs) 0
+def checkPendingAtEnd (stopTimeNs horizonNs : Option Nat) (latestEvent : Nat)
+    (track : SenderTrack) : Except String Unit := do
+  if let some (beyond, line) := track.stop.earliestBeyond then
+    requireAt "sender" line (latestEvent < beyond)
+      s!"stopped tick at {beyond} conflicts with event at {latestEvent}"
   let latestArmed := (track.stop.latestWithin.map (·.1)).getD 0
-  let runBound := stopTimeNs.getD (max latestRow (max latestDcqcn latestArmed))
+  let runBound := stopTimeNs.getD (max latestEvent latestArmed)
   -- A prefix (`--horizon-ns`) holds exactly the events before the horizon, so only events before
   -- it must have fired.
   let horizonBinds := horizonNs.any (fun horizon => horizon - 1 < runBound)
@@ -1005,14 +1006,14 @@ def checkSenderKeyOrder : List SenderRow → Except String Unit
       checkSenderKeyOrder (second :: rest)
 
 /--
-The sender log against §5, joined with the DCQCN controller log of the same run. `stopTimeNs` is
+The sender log against §5, joined with the validated DCQCN rows from the same run. `stopTimeNs` is
 the image's stop time when known; without it, one stop time must separate every armed tick from
 every stopped one.
 -/
 def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
-    (dcqcn : List DcqcnEventLog.Row) (pfc : Option (List MechanismEventLog.PfcLog.Row)) :
+    (dcqcn : List DcqcnEventLog.Row) (pfc : Option (List MechanismEventLog.PfcLog.Row))
+    (latestReceiver := 0) :
     Except String Unit := do
-  requireAt "sender" 1 (!rows.isEmpty) "empty RoCE sender trace"
   checkSenderKeyOrder rows
   -- Amendment 3: the sender log carries data_class, so its pauses and resumes are checked against
   -- the run's PFC log, which is required (header-only for a run without PFC).
@@ -1023,18 +1024,20 @@ def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
     | some pfcRows => do
         inRole "pfc" (MechanismEventLog.PfcLog.checkRows pfcRows)
         inRole "pfc" (MechanismEventLog.PfcLog.canonicalize pfcRows)
-  -- The controller log is checked on its own terms first (an empty one only when no queue pair
-  -- ever sent a byte and no controller event happened).
-  if !dcqcn.isEmpty then inRole "dcqcn" (DcqcnEventLog.checkRows dcqcn)
-  let mut pairs : Std.HashSet (Nat × Nat) := ∅
-  for row in rows do pairs := pairs.insert (row.nodeId, row.flowId)
-  let pairRows := dcqcn.filter (fun d => pairs.contains (d.nodeId, d.flowId))
+  let mut owners : Std.HashMap Nat Nat := ∅
+  for row in rows do
+    requireAt "sender" row.srcLine (owners.getD row.flowId row.nodeId = row.nodeId)
+      "RoCE sender changed hosts"
+    owners := owners.insert row.flowId row.nodeId
+  let pairRows := dcqcn.filter (fun d => owners.contains d.flowId)
   -- A run executes no event after its stop time.
   if let some stop := stopTimeNs then
     for row in rows do
       requireAt "sender" row.srcLine (row.key.timeNs ≤ stop) s!"event after stop_time_ns={stop}"
     for d in dcqcn do
       requireAt "dcqcn" d.srcLine (d.key.timeNs ≤ stop) s!"event after stop_time_ns={stop}"
+    for p in pfcRows do
+      requireAt "pfc" p.srcLine (p.key.timeNs ≤ stop) s!"event after stop_time_ns={stop}"
   -- A prefix holds no event at or after its horizon.
   if let some horizon := horizonNs then
     for row in rows do
@@ -1043,7 +1046,7 @@ def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
       requireAt "dcqcn" d.srcLine (d.key.timeNs < horizon) s!"event at or after horizon_ns={horizon}"
     for p in pfc.getD [] do
       requireAt "pfc" p.srcLine (p.key.timeNs < horizon) s!"event at or after horizon_ns={horizon}"
-  let hosts := pairs.fold (fun acc (node, _) => acc.insert node) (∅ : Std.HashSet Nat)
+  let hosts := owners.fold (fun acc _ node => acc.insert node) (∅ : Std.HashSet Nat)
   let hostControl := pfcRows.filter (fun p => p.kind = .control && hosts.contains p.nodeId)
   let mut track : SenderTrack := {}
   for item in mergePfc hostControl (mergeLogs rows pairRows []) [] do
@@ -1063,19 +1066,21 @@ def checkSenderRows (stopTimeNs horizonNs : Option Nat) (rows : List SenderRow)
       if within < beyond then pure ()
       else throw s!"sender: no single stop time fits the pacer decisions: tick {within} (line {withinLine}) is armed and tick {beyond} (line {beyondLine}) is stopped"
   | _, _ => pure ()
-  checkPendingAtEnd stopTimeNs horizonNs rows dcqcn track
+  let latest := rows.foldl (fun n r => max n r.key.timeNs) latestReceiver
+  let latest := dcqcn.foldl (fun n d => max n d.key.timeNs) latest
+  checkPendingAtEnd stopTimeNs horizonNs (pfcRows.foldl (fun n p => max n p.key.timeNs) latest) track
 
 /-! ## Cross-role invariants (both logs of one run) -/
 
-/-- Merges two time-ordered logs; on equal times the left (sending) side comes first, so a packet
-sent and consumed at the same instant counts as sent before it is consumed. Linear. -/
+/-- A routed packet needs positive serialization time. At a tie the consuming side goes
+first, so no event key at the same instant can supply its packet. -/
 def mergeByTime {α β : Type} (ta : α → Nat) (tb : β → Nat) :
     List α → List β → List (α ⊕ β) → List (α ⊕ β)
   | [], [], acc => acc.reverse
   | a :: as, [], acc => mergeByTime ta tb as [] (.inl a :: acc)
   | [], b :: bs, acc => mergeByTime ta tb [] bs (.inr b :: acc)
   | a :: as, b :: bs, acc =>
-      if ta a ≤ tb b then mergeByTime ta tb as (b :: bs) (.inl a :: acc)
+      if ta a < tb b then mergeByTime ta tb as (b :: bs) (.inl a :: acc)
       else mergeByTime ta tb (a :: as) bs (.inr b :: acc)
 termination_by as bs => as.length + bs.length
 
@@ -1145,16 +1150,19 @@ def checkCrossRole (sender : List SenderRow) (receiver : List ReceiverRow) :
         | none =>
             throw s!"sender: line {row.srcLine}: RoCE {if nack then "NACK" else "ACK"} carries a value and ECN echo no receiver sent before it (flow_id={row.flowId}, acknowledgment={value}, ce_echo={if echo then 1 else 0})"
 
-/-- The three logs of one run: each on its own terms, then the cross-role invariants. The sender
-log's join with the controller log is the sender check's (`checkControllerJoin`). -/
+/-- Check both endpoints against the validated controller rows and each other.
+The sender check binds each controller transition to its trigger via `checkControllerJoin`. -/
 def checkTrace (stopTimeNs horizonNs : Option Nat) (sender : List SenderRow)
     (receiver : List ReceiverRow) (dcqcn : List DcqcnEventLog.Row)
     (pfc : Option (List MechanismEventLog.PfcLog.Row)) : Except String Unit := do
   inRole "receiver" (checkReceiverRows receiver)
+  if let some stop := stopTimeNs then
+    for row in receiver do
+      requireAt "receiver" row.srcLine (row.key.timeNs ≤ stop) s!"event after stop_time_ns={stop}"
   if let some horizon := horizonNs then
     for row in receiver do
       requireAt "receiver" row.srcLine (row.key.timeNs < horizon) s!"event at or after horizon_ns={horizon}"
-  checkSenderRows stopTimeNs horizonNs sender dcqcn pfc
+  checkSenderRows stopTimeNs horizonNs sender dcqcn pfc (receiver.getLast?.map (·.key.timeNs) |>.getD 0)
   checkCrossRole sender receiver
 
 end LeanGuard.Days.RoceEventLog
