@@ -59,10 +59,8 @@ which it applies before it reads any row:
   companion still cannot satisfy a join that needs a row from it: a TailDrop queue must still
   appear in its FIFO companion.
 
-The legacy checkers, `days_tcp_check`, `days_sp_check` and `days_aqm_check` report these errors
-as `line 1: ...` with exit code 2. `days_dcqcn_check`, `days_collective_check`,
-`days_mechanisms_check` and `days_roce_check` report them as `REJECT: line 1: ...` with exit code
-1 (see [Exit codes and diagnostics](#exit-codes-and-diagnostics)).
+How a checker reports these errors depends on the checker; see
+[Exit codes and diagnostics](#exit-codes-and-diagnostics).
 
 ## Emit legacy traces
 
@@ -653,15 +651,20 @@ Where P16 replaced such a search, the old list-scan functions stayed in a test-o
 ## Exit codes and diagnostics
 
 - `0`: `ACCEPT`
-- `1`: `REJECT: ...`, including malformed rows
+- `1`: `REJECT: ...`, a certificate that parses but breaks the checker's rules
 - `2`: invalid command-line usage
 
-A certificate file that breaks the [header contract](#certificate-files) (a duplicate or missing
-column, or a main log without data rows) exits with code 2 and a `line 1: ...` message from the
-legacy checkers, `days_tcp_check`, `days_sp_check` and `days_aqm_check`, and with code 1 and
-`REJECT: line 1: ...` from `days_dcqcn_check`, `days_collective_check`, `days_mechanisms_check`
-and `days_roce_check`. A script that needs to tell a rejected certificate from an unreadable one
-must therefore look at the message as well as the exit code.
+A file that cannot be parsed, because it breaks the [header contract](#certificate-files) (a
+duplicate or missing column, or a main log without data rows) or holds a malformed field such as
+`line 2: invalid Nat: 'x'`, is reported in one of two ways:
+
+| Checkers | Exit code | Message |
+|---|---|---|
+| The legacy checkers, `legacy_aqm_dcqcn_check`, `days_tcp_check`, `days_sp_check`, `days_aqm_check` | 2 | `line N: ...` |
+| `days_dcqcn_check`, `days_collective_check`, `days_mechanisms_check`, `days_roce_check` | 1 | `REJECT: line N: ...` |
+
+A script that must tell a rejected certificate from an unreadable one therefore has to read the
+message as well as the exit code.
 
 Legacy checkers report failures in their canonical replay order, which may differ from physical CSV
 order. Days AGO diagnostics use the complete `EventKey`; `days_dcqcn_check` and `days_roce_check`

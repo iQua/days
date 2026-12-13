@@ -87,7 +87,7 @@ generated mutants in CI; see [Continuous integration](/docs/verification/leangua
 
 ## Executor proof surface
 
-`lean/DaysExecutor.lean` imports the mechanized executor model, the 40 modules of
+`lean/DaysExecutor.lean` imports the mechanized executor model, the modules under
 `lean/DaysExecutor/`. It covers the image and transition relations, exact `EventKey` order,
 safe-horizon construction, serial and round execution, decision-point scope, and intra-round
 reordering. Five exported theorems state its results (`lean/DaysExecutor/Statements.lean` and
@@ -121,9 +121,10 @@ What the proof establishes, and what it does not:
   deterministic transitions, children with valid roles and targets, children whose keys follow
   their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
   prove that two schedules of the modelled transition relation agree. They do not prove that the
-  Rust handlers implement that relation. The correspondence is recorded transition by transition
-  as Rust source citations in the Lean comments and is tested by the byte-identity tests and the
-  LeanGuard certificates, not proved.
+  Rust handlers implement that relation. The correspondence is recorded transition by
+  transition as Rust source citations in the Lean comments, and it is not proved. The byte-identity
+  tests compare each backend with Scalar, and the LeanGuard certificates check Scalar traces
+  against separate protocol semantics; neither compares the Rust handlers with this model.
 - **The compared result is a projection.** It covers each LP's modelled state, its descriptor
   store, and six fields of `RunResult`: the summary, resident packets, observed packets, departures,
   arrivals and pending events. It does not cover the diagnostic planes (the TCP, AQM and mechanism

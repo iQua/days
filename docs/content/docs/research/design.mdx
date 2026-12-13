@@ -40,8 +40,9 @@ refute incomplete versions of it; they do not show the discipline is
 necessary), and the intra-round reordering license that lets device
 backends batch work. An audit driver checks that every declaration these
 theorems reach rests only on Lean's three standard axioms. The theorems are
-about the modelled handlers: that the Rust handlers implement the model is
-tested, not proved; see
+about the modelled handlers: the Lean comments cite the Rust source for each
+modelled transition, but that the Rust handlers implement the model is not
+proved; see
 [Executor proof surface](/docs/verification/design#executor-proof-surface).
 
 ## Trace certificates: workflow and trust boundary

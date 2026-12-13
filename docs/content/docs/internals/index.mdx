@@ -46,11 +46,11 @@ A run can stop at an exclusive time `t` (`run_scalar(&image, Some(t))`, or `--ex
 | `initial_events` | `pending_events` |
 | `initial_packets` | `resident_packets` |
 
-The checkpoint is an ordinary `SimulationImage`, and any backend can run it. A checkpoint of a partitioned run resumes at any partition count ([Partitioning](/docs/architecture/partitioning#results-and-fingerprints)).
+The checkpoint is an ordinary `SimulationImage`, and any backend whose validation admits it can run it. A checkpoint of a partitioned run resumes at any partition count ([Partitioning](/docs/architecture/partitioning#results-and-fingerprints)).
 
-A checkpoint passes through the same `validate(image, backend)` as a fresh image. Validation is host code shared by the four backends, so Scalar, CPU, and the host validation of Metal and CUDA accept and refuse the same images. Admission follows one rule:
+A checkpoint passes through the same `validate(image, backend)` as a fresh image. The image invariants are host code shared by the four backends, so Scalar, CPU, and the host validation of Metal and CUDA apply the same invariant checks; the backend capability checks below then add device-only refusals, such as more than 65,535 local predecessors of one stage on Metal and CUDA. The invariants are designed to one rule:
 
-- **A state that an unmodified run can produce is accepted,** whether it comes from a checkpoint, a resumed run, or a partition import. The admission tests save Scalar checkpoints at successive event times, feed each one back in unchanged, and require every backend's validator to accept it, directly and through `ValidatedImage::new`.
+- **A state that an unmodified run produces should be accepted,** whether it comes from a checkpoint, a resumed run, or a partition import. The admission tests save Scalar checkpoints at successive event times of their scenarios, feed each one back in unchanged, and require every backend's validator to accept it, directly and through `ValidatedImage::new`. The rule is not yet met everywhere: some checkpoints that a real run produces are still refused, each with a named validation error.
 - **A state that only an edited or hand-built image can reach is refused** with a message that names the broken invariant. The image is refused before any backend runs it, so no backend can run it differently from another.
 
 Some of the named refusals:
@@ -81,7 +81,7 @@ Three rules bound the arenas of a stage image (`executor/src/stage_sizing.rs`). 
 
 Full-observation logs (departures, arrivals and observed packets) are sized for the requested run, not the whole scenario: a generator with a pacing interval emits at most one packet per tick between its first tick and the run's end, feedback at most one packet per data packet, and each count is the smaller of that bound and the whole-run count (`observation_packet_counts` in `executor/src/planner_capacity.rs`). The bound grows linearly with the cutoff, because it counts every queue pair as active for the whole window. A short bound causes a typed capacity retry, never a different result.
 
-A plan has 29 `u64` planes. A plane's logical length can be zero, but every plane, including an empty one, takes at least one word when it is uploaded, and the plan's bytes count those physical words. Before any host vector is built, the planner checks that each plane's byte layout is representable and adds the planes with checked addition; a plane or a total that does not fit is a `Validation` error, not a memory refusal. `device-sizing-report` prints both lengths for every plane ([CLI](/docs/reference/cli)).
+The default single-device plan has 29 `u64` planes (a partitioned CUDA plan adds exchange storage). A plane's logical length can be zero, but every plane, including an empty one, takes at least one word when it is uploaded, and the plan's bytes count those physical words. Before any host vector is built, the planner checks that each plane's byte layout is representable and adds the planes with checked addition; a plane or a total that does not fit is a `Validation` error, not a memory refusal. `device-sizing-report` prints both lengths for every plane ([CLI](/docs/reference/cli)).
 
 Before allocating, each device compares the plan's bytes with its memory limit and refuses a larger plan with `DeviceMemoryExceeded { planned_bytes, limit_bytes }`. On Metal the limit is the device's recommended working set (`recommendedMaxWorkingSetSize`); above it Metal fails a command buffer out of memory, and past physical memory it completes command buffers whose writes do not land. On CUDA the limit is the free device memory after a stream sync on a discrete GPU, and `total - max(8 GiB, total / 16)` under managed provisioning (an integrated GPU sharing system memory, such as the GB10: 122,004,221,952 bytes of 130,594,156,544), because there `free` moves with the host's page cache. The optional `max_device_bytes` field of `MetalConfig` and `CudaConfig` only lowers the limit. The check is one snapshot: memory that other processes allocate afterwards is not seen, so a plan under the limit can still run out of memory on a shared host.
 
@@ -124,7 +124,7 @@ per backend rather than assumed portable:
   general paths are provably interchangeable (CUDA);
 - worklist compaction for the round's active-LP set (Metal and CUDA).
 
-Between drains, two CUDA control sweeps reduce over every LP: one finds the round's horizon (the least pending time), the other the round's first error and whether any LP is unfinished. Each thread block reduces within each 32-thread warp using warp-wide reductions (`__reduce_min_sync`, `__any_sync`), then reduces the warps' results in one warp, and a block with no LP to scan publishes the identity value without entering the reduction. These change how the sweeps compute, not what they return.
+Between drains, two CUDA control sweeps reduce over the LPs: one finds the round's horizon (the least pending time) over the LPs it owns, the other the round's first error and whether any LP is unfinished over the round's active LPs. Each thread block reduces within each 32-thread warp using warp-wide reductions (`__reduce_min_sync`, `__any_sync`), then reduces the warps' results in one warp, and a block with no LP to scan publishes the identity value without entering the reduction. These change how the sweeps compute, not what they return.
 
 Metal keeps only worklist compaction. The other two optimizations,
 faster on NVIDIA hardware, measured as regressions on Apple GPUs and are
