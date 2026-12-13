@@ -1,6 +1,6 @@
 import { Box3, MathUtils, Matrix4, Vector3 } from 'three'
 import { basis } from './sites.js'
-import { place } from './world.js'
+import { place, trayHeight } from './world.js'
 
 // Complementary pixel masks keep opaque depth testing across the transition.
 // Both instances use the same chassis origin and socket coordinates.
@@ -67,17 +67,17 @@ export function equipment(plan, d, models) {
       }
     }
   } else if (plan.pods.length) {
-    for (const p of plan.pods) {
-      add('leaf', p.index, pose(place(p, 0, 2, 0), p.angle), 18, 19, 12)
-      for (const rack of p.racks) {
+    for (const p of [...plan.pods, ...plan.spines]) {
+      add('rack', null, pose(place(p, 0, 4, 0), p.angle), 4)
+      add(p.racks ? 'leaf' : 'spine', p.index, pose(plan.positions[p.index], p.angle), 4)
+      for (const rack of p.racks ?? []) {
         const [x, , z] = plan.positions[rack[0]]
         const frame = y => pose([x, y, z], p.angle)
-        add('rack', null, frame(2.29), 3.74, 2.22, 3.87)
-        add('gpu-server', null, frame(0.56), 3.7, 4.12, 4.7)
-        for (const i of rack) add('gpu', i, pose(plan.positions[i], p.angle), 6.03, 8.4, 14.5)
+        add('rack', null, frame(4), 4)
+        add('gpu-server', null, frame(0.73), 3.8, 4.8, 5.2)
+        for (const i of rack) add('gpu', i, pose(plan.positions[i], p.angle), 6.15, 15.8, 30.5)
       }
     }
-    for (const p of plan.spines) add('spine', p.index, pose(place(p, 0, 21.4, 0), p.angle), 12.4, 14, 12.8)
   } else {
     const width = d.n_hw > 400 ? 2.45 : d.n_hw > 80 ? 5.1 : 6.65
     d.hardware.forEach((hw, i) => {
@@ -131,17 +131,25 @@ export function equipment(plan, d, models) {
     return vec(models[f.id].anchors[name]).applyMatrix4(f.matrix).toArray()
   }
   function lead(hw, point, e) {
-    const { matrix, id } = devices[hw]
+    if (plan.hall) {
+      const p = plan.units[hw]
+      const front = p.angle ? -1 : 1
+      // Access drops line up along the front of the tray. Uplinks
+      // turn in towards the spine row on the inner pair of lanes.
+      const sign = d.hardware[e.source].tier === 1 ? 1 : -1
+      const z = p.z + front * (2.36 + sign * 0.16)
+      const points = [point, [point[0], point[1], z], [point[0], trayHeight, z]]
+      if (e.pod) {
+        const lane = p.z + front * (0.8 + sign * 0.22)
+        points.push([point[0], trayHeight, lane], [sign * e.pod.cross, trayHeight, lane])
+      }
+      return points
+    }
+    const { matrix } = devices[hw]
     const normal = new Vector3(0, 0, 1).transformDirection(matrix)
     const exit = vec(point).addScaledVector(normal, e.geo ? 0.043 : 0.24)
     const points = [point, exit.toArray()]
-    if (e.pod && id === 'leaf') {
-      exit.y = 2.51
-      points.push(exit.toArray(), exit.addScaledVector(normal, -1.15).toArray())
-    } else if (e.pod) {
-      exit.y = 24.34
-      points.push(exit.toArray())
-    } else if (e.geo && !e.local) {
+    if (e.geo && !e.local) {
       const up = new Vector3(0, 1, 0).transformDirection(matrix)
       points.push(exit.addScaledVector(up, 100.68 - exit.dot(up)).toArray())
     }
@@ -159,9 +167,9 @@ export function equipment(plan, d, models) {
     // lip of the rack, outside the housing, before joining the trunk.
     const head = lead(e.source, a, e)
     const tail = lead(e.target, b, e).reverse()
-    if (e.local || e.gpu) {
+    if (e.local || plan.hall) {
       e.points = [...head, ...tail]
-    } else if (e.geo || e.pod) {
+    } else if (e.geo) {
       e.points.unshift(...head)
       e.points.push(...tail)
     } else if (plan.kind === 'torus' && vec(a).distanceTo(vec(b)) > 46) {

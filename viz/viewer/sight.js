@@ -103,7 +103,6 @@ export function sightlines(plan, fleet, platforms = []) {
     node.sweep ??= node.bounds.clone().expandByScalar(padding)
     if (!node.sweep.intersectsBox(span) || !ray.intersectsBox(node.sweep)) return false
     if (node.items) return node.items.some(blocked)
-    if (node.parts) return node.parts.some(obstructs)
     return obstructs(node)
   }
   function passage(from, to, contacts) {
@@ -133,7 +132,6 @@ export function sightlines(plan, fleet, platforms = []) {
     function visit(node) {
       if (node.bounds && node.bounds.distanceToPoint(eye) > padding) return
       if (node.items) return node.items.forEach(visit)
-      if (node.parts) return node.parts.forEach(visit)
       prepare(node)
       const p = point.copy(eye).applyMatrix4(node.inverse)
       if (!node.padded.containsPoint(p)) return
@@ -242,8 +240,6 @@ export function sightlines(plan, fleet, platforms = []) {
     if (node.floor || !node.bounds.intersectsBox(span) || !ray.intersectsBox(node.bounds)) return
     if (node.items) {
       for (const child of node.items) trace(child)
-    } else if (node.parts) {
-      for (const part of node.parts) far = Math.min(far, intersection(part))
     } else {
       const t = intersection(node)
       if (t < 0) near = Math.max(near, -t)

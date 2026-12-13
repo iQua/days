@@ -2,7 +2,7 @@ import { Box3, MathUtils, Vector3 as V } from 'three'
 import { globeApproach, sitePose } from './tour.js'
 import { fit, stages, viewOrientation } from './flight.js'
 import { sightlines } from './sight.js'
-import { dial } from './world.js'
+import { dial, rowPitch } from './world.js'
 import { focusFor, pointAt } from './fabric.js'
 
 const up = new V(0, 1, 0)
@@ -103,17 +103,26 @@ export function navigation(plan, fleet, platforms, camera) {
   function overview() {
     const target = center(bounds)
     if (plan.pods.length) {
-      // Compose the stepped decks from their actual outer span. The lower
-      // aim leaves foreground space for the nearest pod and its aisles.
-      const span = Math.max(size.x, size.z) / 2
-      const eye = new V(0.336, 0.824, 1).setLength(
-        fit(camera, span) * 0.905 * MathUtils.clamp(1.47 / camera.aspect, 1, 1.47),
-      )
-      // Enter in the selected gateway's frame even if the first measured
-      // link belongs to a rotated pod on the far side of the ring.
-      if (port) eye.applyAxisAngle(up, port.pod.angle)
-      target.y = -0.152 * span
-      return { eye: clear(eye), target }
+      // Fit the actual rectangular slab, including the nearer corners.
+      const { width, depth } = plan.hall
+      target.y -= depth * 0.12
+      // Look into the measured face. Increase elevation for rows
+      // deeper in the hall so the next tray can't hide the meter.
+      const direction = port?.pod.angle ? -1 : 1
+      const inset = port ? 0.5 - (direction * port.pod.z) / depth : 0
+      const back = new V(-0.27, 0.8 + inset * 1.7, direction).normalize()
+      const right = new V().crossVectors(up, back).normalize()
+      const vertical = new V().crossVectors(back, right)
+      const slope = Math.tan(MathUtils.degToRad(camera.fov / 2)) / camera.zoom
+      let distance = 0
+      for (const x of [-width / 2, width / 2])
+        for (const y of [0, size.y])
+          for (const z of [-depth / 2, depth / 2]) {
+            const p = new V(x, y, z).sub(target)
+            const extent = Math.max(Math.abs(p.dot(right)) / camera.aspect, Math.abs(p.dot(vertical)))
+            distance = Math.max(distance, p.dot(back) + extent / slope)
+          }
+      return { eye: target.clone().addScaledVector(back, distance * 1.15), target }
     }
     let radius = 0
     for (const { min, max } of solids) {
@@ -135,15 +144,15 @@ export function navigation(plan, fleet, platforms, camera) {
   function meter(e, scale, pan = 0) {
     const face = front(plan.devices[e.pod.index])
     const normal = face.clone().applyAxisAngle(up, pan).addScaledVector(up, 0.065).normalize()
-    return sight.land(new V(...e.port.point), normal, fit(camera, (dial.top - dial.bottom) * 0.69) * scale, {
-      face,
-    })
+    // Leave room to withdraw along the same normal before rising.
+    const range = fit(camera, (dial.top - dial.bottom) * 0.69) * scale
+    return sight.land(new V(...e.port.point), normal, Math.min(range, rowPitch - 2 * dial.face - 1), { face })
   }
   function edge(e, panel) {
-    if (panel && e.port) return meter(e, 1.32)
+    if (panel && e.port) return meter(e, 2.55)
     const box = new Box3().setFromPoints(e.points.map(p => new V(...p)))
     const range = fit(camera, box.getSize(new V()).length() * 0.64)
-    const normal = e.peak ? new V(0, 1, 0.25).normalize() : front(plan.devices[e.source])
+    const normal = plan.hall ? new V(0, 1, 0.25).normalize() : front(plan.devices[e.source])
     return along(e, point => sight.land(point, normal, range))
   }
   function selection(nodes, links) {

@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Group, Matrix4 } from 'three'
+import { installPlatforms } from '../assets.js'
 import { Decoder } from '../decoder.js'
 import { layout } from '../layout.js'
 import { projection } from '../store.js'
@@ -13,7 +15,7 @@ function build(topology) {
   }).push(generate({ topology, rounds: 1 })[0])
   return { d, ...worldPlan(d, projection(d, false), layout(d)) }
 }
-test('a Clos pod holds actual hosts under its leaf, in independent eight-GPU racks', () => {
+test('a Clos half-row holds the actual hosts of its leaf in independent eight-GPU racks', () => {
   const { positions, d, edges, pods, spines } = build('clos')
   assert.equal(pods.length, 16)
   assert.equal(spines.length, 8)
@@ -57,4 +59,55 @@ test('placement takes precedence, including when a hardware tier looks like a Cl
   d.placement = { system: 2, nodes: d.hardware.map((_, i) => ({ x: i, y: 0, z: 0 })) }
   const l = layout(d)
   assert.deepEqual(worldPlan(d, projection(d, false), l).positions, l.positions)
+})
+
+test('Clos half-rows face across alternating aisles with leaf 01 at the front corner', () => {
+  const plan = build('clos')
+  const { pods, spines, positions } = plan
+  const rows = new Map()
+  for (const p of pods) {
+    const { x, z } = p
+    const xs = p.racks.map(r => positions[r[0]][0])
+    assert.ok(xs.every((v, i) => i === 0 || Math.abs(v) < Math.abs(xs[i - 1])))
+    assert.ok(xs.every(v => Math.sign(v) === Math.sign(x) && Math.abs(v) < Math.abs(x)))
+    assert.ok(p.racks.flat().every(i => positions[i][2] === z))
+    if (rows.has(z)) assert.equal(p.angle, rows.get(z))
+    rows.set(z, p.angle)
+  }
+  assert.equal(rows.size, 8)
+  assert.equal(positions[pods[0].index][0], Math.min(...positions.map(p => p[0])))
+  assert.equal(pods[0].z, Math.max(...rows.keys()))
+  const spineZ = spines[0].z
+  assert.ok(spines.every(s => s.z === spineZ))
+  assert.ok(!rows.has(spineZ) && Math.min(...rows.keys()) < spineZ && spineZ < Math.max(...rows.keys()))
+  rows.set(spineZ, spines[0].angle)
+  const ordered = [...rows.keys()].sort((a, b) => b - a)
+  ordered.forEach((z, i) => assert.equal(rows.get(z), (i % 2) * Math.PI))
+})
+
+test('the rectangular hall uses only batched boxes and stays within its scenery budget', () => {
+  const layer = new Group()
+  const solids = installPlatforms(layer, build('clos'))
+  assert.equal(solids.filter(s => s.floor).length, 1)
+  assert.ok(layer.children.every(m => m.isInstancedMesh && m.geometry.type === 'BoxGeometry'))
+  assert.ok(layer.children.reduce((n, m) => n + m.count, 0) <= 768)
+  // A rounding difference here can put a vertical departure inside a rail.
+  const rendered = new Set()
+  const matrix = new Matrix4()
+  for (const mesh of layer.children)
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix)
+      rendered.add(matrix.elements.join())
+    }
+  assert.ok(solids.every(s => rendered.has(s.matrix.elements.join())))
+})
+
+test('incomplete rack membership and multi-homed hosts retain the structural layout', () => {
+  const { d } = build('clos')
+  const job = layout(d)
+  d.hardware[0].has_server = 0
+  assert.equal(worldPlan(d, d.groups, job).positions, job.positions)
+  d.hardware[0].has_server = 1
+  d.links[0].to++
+  assert.equal(worldPlan(d, d.groups, job).positions, job.positions)
 })

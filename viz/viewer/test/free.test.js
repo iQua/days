@@ -44,8 +44,8 @@ async function* worlds() {
 
 const bookmarks = {
   'Scalar Abilene': [-85.893, 50.564, -8.666, -85.949, 50.564, -8.069],
-  clos: [3.25, 1.56, 46.96, 0, 1.56, 48],
-  clos49: [3.25, 1.56, 140.02, 0, 1.56, 141.06],
+  clos: [0, 5, 12, 4, 4, 12],
+  clos49: [0, 5, 80, 4, 4, 80],
   pulseGeo: [0.6, 1.04, 100.04, 0, 1.04, 100.04],
 }
 
@@ -166,7 +166,10 @@ function sweep(name, dict) {
   }
   try {
     flight.toggle()
-    for (const start of starts(raw, probe, radius, samples, plan.devices, gaps)) {
+    // The nearest GPU to a GPU is inside the same enclosure. Sample
+    // neighbouring rack frames for actual open gaps in the hall.
+    const neighbors = plan.hall ? fleet.filter(d => d.id === 'rack') : plan.devices
+    for (const start of starts(raw, probe, radius, samples, neighbors, gaps)) {
       counts.starts++
       if (start.under) counts.under++
       if (start.near) counts.near++

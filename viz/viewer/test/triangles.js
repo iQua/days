@@ -82,7 +82,7 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
     // A solid without an owner still occludes objects behind it.
     const item = data.items?.[instanceId] ?? data.item
     solid = typeof item === 'function' ? item(point.clone().sub(layer.position)) : item
-    masked = object.material.stencilZPass === ReplaceStencilOp
+    masked = object.material.stencilZPass === ReplaceStencilOp && object.material.stencilRef !== 0
     caster.far = distance
     break
   }

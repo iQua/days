@@ -37,7 +37,7 @@ The **Days** button opens the source panel: the list of built-in worlds, **File*
 
 | Query | Network | Layout |
 |---|---|---|
-| `?demo=clos` (default) | 2,048 GPUs in 16 pods, synthetic live feed | Tiered |
+| `?demo=clos` (default) | 2,048 GPUs in 16 half-rows, synthetic live feed | Tiered |
 | `?demo=fat-tree` | 4-ary fat tree, synthetic live feed | Tiered |
 | `?demo=torus` | 5 × 5 × 5 torus, synthetic live feed | Torus |
 | `?demo=dragonfly` | Nine groups of four switches and 36 endpoints, synthetic live feed | Dragonfly |
@@ -71,7 +71,7 @@ In the scene:
 - Moving light on a link shows its utilization, the fraction of the safe interval spent serializing. It does not represent individual packets.
 - Amber bars show bytes waiting at the egress, excluding the packet in service.
 - ECN marks appear at the outgoing queue. XOFF and XON appear at the controlled ingress. The paused mask appears at the transmitter.
-- A group strip shows a producer group's peak utilization and five bars for wait, ECN, XOFF, XON and received pause. Strips appear only for groups of at least two members that share a fan in a radial Clos; other groups appear only as inspector rows. Neither the strip nor the inspector can show which member was busy: selecting a link inside a multi-link wire group still shows the group peak. Per-member values exist only when the stream has one row per direction.
+- A group strip shows a producer group's peak utilization and five bars for wait, ECN, XOFF, XON and received pause. A strip on a Clos cable tray represents at least two directions that share a fan. Groups without a dedicated strip appear only in the inspector. Neither the strip nor the inspector can show which member was busy: selecting a link inside a multi-link wire group still shows the group peak. Per-member values exist only when the stream has one row per direction.
 
 ## Controls
 
@@ -98,7 +98,7 @@ The viewer chooses a layout from the dictionary in this order. A layout never ad
 1. **Globe.** If the DICT has a geographic placement block, each device sits at its latitude and longitude on a 3D Earth, and links are drawn as great-circle arcs that fade at the horizon. Arc length and shape say nothing about a link's rate, propagation delay or packet positions.
 2. **XYZ.** If the placement block has Cartesian coordinates, they are scaled uniformly to fit the scene.
 3. **Single row.** A network with fewer than two devices gets a trivial tiered layout.
-4. **Tiered.** If any switch has a tier hint (1 for leaf, 2 for spine), devices are stacked by tier. The Clos uses this layout.
+4. **Tiered.** If any switch has a tier hint (1 for leaf, 2 for spine), devices are stacked by tier. Two-tier networks with up to 64 leaves, one leaf per host and complete rack membership can use a rectangular hall. Each leaf serves a half-row of up to 16 server racks with up to eight GPUs per rack. The spines occupy a central network row. Links run along overhead trays and a single cross-tray.
 5. **Structural.** Neighbours are counted as distinct undirected peers, ignoring links from a device to itself. If every host has exactly one neighbour and it is a switch, and all switches have the same number of switch neighbours, the viewer tries a torus and then a dragonfly arrangement.
 6. **Tiered by distance.** If there is at least one host, every device is reachable from a host, and the hop distance from the hosts puts every pair of neighbours on different levels, as in a fat tree, devices are stacked by that distance.
 7. **Force.** Otherwise a seeded 3D force-directed layout runs in a Web Worker and refines the positions while the scene stays interactive.

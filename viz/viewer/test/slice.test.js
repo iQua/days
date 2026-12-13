@@ -42,7 +42,7 @@ for (const spines of [29, 30]) {
   })
 }
 
-test('custom rings keep finite positions, complete groups and a measured two-leaf route', () => {
+test('custom halls keep finite positions, complete groups and a measured two-leaf route', () => {
   for (const [leaves, spines, gpusPerLeaf] of [
     [8, 4, 8],
     [13, 31, 16],
@@ -61,6 +61,7 @@ test('custom rings keep finite positions, complete groups and a measured two-lea
       assert.ok(hops.slice(1, 3).every(i => ports.includes(i)))
     }
     const plan = worldPlan(d, d.groups, layout(d))
+    assert.equal(plan.hall.rows.length, Math.ceil(leaves / 2) + 1)
     assert.equal(plan.positions.length, d.n_hw)
     assert.ok(plan.positions.flat().every(Number.isFinite))
   }
