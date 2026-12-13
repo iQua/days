@@ -9,7 +9,7 @@ Partitioned execution is a library interface: `days_executor::partition::run_par
 
 ## When to partition
 
-A single GB10 holds a full 2,048-GPU MoE training iteration at `k = 1`, so partitioning is not needed to fit the models Days AGO targets today on one device. It exists for runs that span several devices or hosts, and for mixed CPU and GPU runs. At `k = 1`, `run_partitioned` calls the single CPU or CUDA backend directly: no map, frame, or exchange code runs, and the result is that backend's own.
+A single GB10 holds a full 2,048-GPU MoE training iteration at `k = 1`, so partitioning is not needed to fit the models Days AGO targets today on one device. It exists for runs that span several devices or hosts, and for mixed CPU and GPU runs. At `k = 1`, `run_partitioned` calls the single CPU or CUDA backend directly: no map, frame, or exchange code runs, and the result is that backend's own. The one exception is a CUDA run that requests per-round records (`round_records`): the direct device graph reports totals only, so the run drives the partitioned module one round at a time, with every LP owned locally and no peer frames, and this needs `streams_enabled`. A CPU run with `round_records` takes the pool's own per-round metrics, even when the pool is configured for totals.
 
 ## The partition map
 
@@ -20,7 +20,7 @@ A map gives every LP exactly one owner partition. The map is a deterministic fun
 | `RailAligned` | Whole leaf switches. Hosts are grouped by the switch their egress link feeds, and whole groups go to partitions in contiguous runs balanced by host count. A switch port goes with the switch it feeds when that switch is on a lower tier, otherwise with its own switch. |
 | `Lpt` | Longest-processing-time assignment by image-only offered load along flow routes: the CPU backend's `RouteLoad` worker policy, applied to partitions. |
 
-A `PartitionHint` pins a named set of LPs to one partition, for example the deep LPs a profile run assigns to a CPU partition. Every partition must own at least one LP.
+A `PartitionHint` pins a named set of LPs to one partition, for example the deep LPs a profile run assigns to a CPU partition. `PartitionMap::compute` requires the hint to name an existing partition and a nonempty list of distinct, existing LPs, for every `k` including 1; `run_partitioned` at `k = 1` builds no map and does not read the hint. Every partition must own at least one LP.
 
 How much a map cuts depends on the workload. On the 1,024-GPU Qwen3-like MoE flagship (EP32, TP2) at `k = 2`, the LPT map carries about 9,800 cross-partition records per round in its 1 ms measurement window, and the rail-aligned map carries none in the same window.
 
@@ -50,7 +50,7 @@ segment:          [channel, b], then b channel records of 11 words each
 
 - Segments ascend by channel id, and a segment holds at least one record.
 - A segment's records are its channel's emissions of the round in emission order. That order is strictly increasing by event key, because a channel has one producer LP and keys are monotone per producer.
-- `min time` is the least record time, and it feeds the next horizon.
+- `min time` is the least record time, and it feeds the next horizon. An empty frame writes `NO_TIME` (`u64::MAX`) there. Because `u64::MAX` is also a legal arrival time, the record count, not the time word, decides whether a frame is empty.
 - A frame's identity is the FNV-1a-64 of its little-endian bytes. The partition tests compare these identities across kinds and transports.
 
 A channel record is the 11-word record a device keeps in a channel ring:
@@ -60,7 +60,7 @@ A channel record is the 11-word record a device keeps in a channel ring:
  kind word (packet-kind code | ECN flag << 63), meta0, meta1, meta2]
 ```
 
-The target LP and the event kind are implicit: the channel names the target, and a channel carries only `RemoteArrival` events. One codec therefore serves every producer and consumer of either kind.
+The target LP and the event kind are implicit: the channel names the target, and a channel carries only `RemoteArrival` events. One codec therefore serves every producer and consumer of either kind. The encoder and the decoder refuse a record whose phase is not the `RemoteArrival` phase (0), and the decoder refuses metadata that the packet kind cannot hold, such as a TCP or RoCE retransmission flag other than 0 or 1.
 
 ## Partition kinds
 
@@ -88,6 +88,8 @@ A run may mix kinds: CPU and CUDA partitions together, several partitions on one
 ## Capacity faults and retries
 
 Device plans use bounded arenas. A partition whose round exceeds an arena reports a capacity fault in that round's message, so every runner sees the same set of faults at the same exchange and aborts the attempt there. The run then restarts every partition from the window start with the faulted floors raised (ruling R4(a)).
+
+An imported frame can also exceed a CUDA plan. Before staging an import, the runner compares each valid segment with the capacity of the stream it targets. An oversize segment, including one at the final import before readback, is a retryable `ChannelInbox` capacity fault that joins the same retry; a malformed frame is an error and ends the run.
 
 All device partitions of a run share one capacity-retry state, the same state a single device's attempts share. Its floors are keyed by global ids, so a fault raises the same floor in every partition. A run therefore retries exactly the faults its single-device run would. Every observed overflow grows in the same retry.
 
