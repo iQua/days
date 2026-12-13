@@ -4,7 +4,7 @@ import { Decoder } from '../decoder.js'
 import { generate } from './generate.js'
 import { worldPlan } from '../world.js'
 import { layout } from '../layout.js'
-import { paths, focusFor, pointAt } from '../fabric.js'
+import { paths, focusFor, pointAt, firstForwardRoute } from '../fabric.js'
 
 function fixture(options) {
   let d
@@ -23,6 +23,19 @@ test('Clos keeps one peak gauge per fan and neutral physical branches', () => {
   assert.equal(edges.filter(e => e.peak).length, groups.filter(g => g.length > 1).length)
   assert.equal(edges.filter(e => !e.peak).length, d.n_links)
   assert.ok(edges.every(e => e.peak || e.neutral === groups[e.row].length > 1))
+})
+
+test('key 3 skips empty forward paths and preserves the wire route index', () => {
+  const empty = { forward: [], reverse: [2] }
+  const route = { forward: [0], reverse: [] }
+  assert.deepEqual(firstForwardRoute([empty, route, route]), { type: 'route', index: 1 })
+  assert.deepEqual(firstForwardRoute([route]), { type: 'route', index: 0 })
+})
+
+test('key 3 has no target without a forward path', () => {
+  assert.equal(firstForwardRoute([{ forward: [], reverse: [1] }]), null)
+  assert.equal(firstForwardRoute([]), null)
+  assert.equal(firstForwardRoute(), null)
 })
 
 test('individual route isolation follows wire ordinals and never bridges the dateline', () => {

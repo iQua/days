@@ -21,6 +21,8 @@ Days viewer at http://127.0.0.1:8079
 
 Open `http://127.0.0.1:8079/` for the 2,048-GPU Clos. Set `PORT` to use another port. The [hardware models](/docs/visualization/assets) are read from `viz/assets/out/`; set `DAYS_VIZ_ASSETS` to the absolute path of another `out` directory to override this.
 
+For a [live CPU run](/docs/visualization/recorder#live-cpu-runs), start `days-viz serve --live` and choose **days-viz serve**. The viewer accepts tentative rounds and confirms them at END.
+
 The **Abilene** shortcut (`?demo=abilene`) serves a recording from the path in `DAYS_VIZ_ABILENE`. Record one with [`days-viz record`](/docs/visualization/recorder#record) and pass its absolute path:
 
 ```bash
@@ -80,7 +82,7 @@ In the scene:
 | V | Switch between orbit and free flight. In flight, WASD or the arrow keys move, Q and E change height, Shift moves faster, and dragging looks around. |
 | T | Start a guided tour. On a globe it visits every site and ends at a router. In a Clos it visits the first measured uplink or a group strip and returns. Other layouts fly to a device and back. |
 | Space, N, Esc during a tour | Pause or resume the tour, skip to the next site, or leave the tour. Skipping works only on geographic tours; other layouts hide the skip button. Dragging or scrolling also takes over. |
-| 1, 2, 3 | Keys 1 and 2 need a target: a geographic site or a measured transmit port. With sites, 1 dives to the selected site (or the nearest one if none is selected) and 2 frames the region. Without sites but with a measured port, 1 flies to that port and 2 selects and flies to its sending device. With neither, the dive button is hidden, 1 clears the selection and 2 does nothing. 3 traces the forward path of the first route in the dictionary. It works only when that path is nonempty; if the first route is a compute stage or delay-only notification, 3 selects nothing (the viewer raises a script error). Use **Trace route** to choose another direction. |
+| 1, 2, 3 | Keys 1 and 2 need a target: a geographic site or a measured transmit port. With sites, 1 dives to the selected site (or the nearest one if none is selected) and 2 frames the region. Without sites but with a measured port, 1 flies to that port and 2 selects and flies to its sending device. With neither, the dive button is hidden, 1 clears the selection and 2 does nothing. 3 traces the first route with a nonempty forward path. If none exists, it leaves the selection unchanged. Use **Trace route** to choose another direction. |
 | Space, Left, Right | Play or pause, step back one round, step forward one round. The arrow keys step rounds only outside free flight. |
 | R, F, H, ? | Recenter, toggle full screen, hide or show the HUD, open help. |
 | Tab | Open the source panel. |

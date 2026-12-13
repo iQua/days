@@ -499,18 +499,26 @@ pub struct Encoder(Stream);
 
 impl Encoder {
     pub fn encode(&mut self, record: &Record) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.append(record, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn append(&mut self, record: &Record, bytes: &mut Vec<u8>) -> Result<()> {
         self.0.accept(record)?;
-        let mut bytes = Vec::from(*b"DVIZ\x01\0\0\0\0\0\0\0");
+        let start = bytes.len();
+        bytes.extend_from_slice(b"DVIZ\x01\0\0\0\0\0\0\0");
         let h = record.header;
-        bytes[7] = h.flags;
+        bytes[start + 7] = h.flags;
         bytes.extend(h.attempt.to_le_bytes());
         bytes.extend(h.run_id.to_le_bytes());
         bytes.extend(h.seq.to_le_bytes());
-        bytes[6] = record.body.write(&mut bytes);
-        let len = bytes.len();
+        let tag = record.body.write(bytes);
+        let len = bytes.len() - start;
         debug_assert!(len <= MAX_RECORD);
-        bytes[8..12].copy_from_slice(&(len as u32).to_le_bytes());
-        Ok(bytes)
+        bytes[start + 6] = tag;
+        bytes[start + 8..start + 12].copy_from_slice(&(len as u32).to_le_bytes());
+        Ok(())
     }
 
     pub fn prefix(&self) -> &Snapshot {

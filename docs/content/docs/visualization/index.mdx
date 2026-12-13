@@ -30,18 +30,18 @@ The same byte format carries both live feeds and recordings. The difference is w
 - **Live means tentative.** An executor run can discard a whole attempt, for example after a Metal capacity retry or a late worker failure. A live feed therefore publishes each round as soon as its merge or wave completes, marked provisional and scoped to its attempt number. If the attempt is discarded, the feed sends INVALIDATE and the viewer clears everything it showed for that attempt. Only an END record confirms the attempt, and a disconnect without END confirms nothing. The producer writes the successful run's Summary byte count and FNV-1a fingerprint into END. The readers check END against the stream itself (the round count, the event and message totals, the display digest and a positive result length). They do not, and cannot, check the Summary fingerprint against the run; comparing it with an independent result needs the expected bytes or fingerprint from another source.
 - **Recordings are committed only.** A recording file contains exactly one attempt, the successful one, with no provisional flags and a final END. `days-viz serve` refuses a file that contains provisional records.
 - **ON or OFF is chosen at run start.** Observation cannot be switched on or off during a run. An OFF run executes the ordinary executor code for the whole run.
-- **Viewers can join late.** The wire protocol lets a reader join an attempt that is already running: it receives the dictionary, then `GAP [0, n)` and a SNAPSHOT at round `n`, then later rounds. The snapshot restores cumulative totals and the running digest. The missing rounds stay marked as unknown. Both the Rust and browser readers accept this sequence. A viewer can also disconnect at any time. A disconnected reader only disables the feed; the simulation keeps running.
+- **Viewers can join late.** The wire protocol lets a reader join an attempt that is already running: it receives the dictionary, then `GAP [0, n)` and a SNAPSHOT at round `n`, then later rounds. The snapshot restores cumulative totals and the running digest. The missing rounds stay marked as unknown. Both the Rust and browser readers accept this sequence. The current `serve --live` command starts a fresh run for each connection. A viewer can also disconnect at any time. A disconnected reader only disables the feed; the simulation keeps running.
 
 ## What exists today
 
 | Part | Status |
 |---|---|
 | Wire format v1 (`DVIZ`) with golden test streams in `viz/golden/` | Available. A Rust reader and encoder in `src/viz/` and a browser reader in `viz/viewer/` pass the same conformance cases. |
-| `days-viz record` | Available. An exact offline export of a finished run on Scalar, CPU or Metal. See [Recording and replay](/docs/visualization/recorder). |
-| `days-viz serve` | Available. Replays a committed recording over a binary WebSocket on `127.0.0.1`. |
+| `days-viz record` | Available. Exports a finished Scalar, CPU or Metal run. With `--live`, it reads CPU rounds during execution. See [Recording and replay](/docs/visualization/recorder). |
+| `days-viz serve` | Available. Replays a recording or serves live CPU rounds over a binary WebSocket on `127.0.0.1`. |
 | Viewer (`viz/viewer/`) | Available. A full-screen three.js application for Chrome. It plays files, HTTP recordings, WebSocket feeds and built-in synthetic live feeds. See [Viewer](/docs/visualization/viewer). |
 | CPU tap (`days_executor::viz`) | Available as a library API behind the `viz` feature of `days-executor`. During a CPU run it produces tentative rounds, and INVALIDATE if a started attempt fails. It does not emit END on its own: after a successful return the application must call `confirm` (or `confirm_partitioned`) once with the result. See `executor/VIZ.md`. |
-| Live feed from the CPU tap through `days-viz` to the viewer | Planned. The recorder's live source is reserved and returns an error today. The viewer's live input is exercised with synthetic feeds. |
+| Live CPU feed | Available. [Start a CPU run from the viewer](/docs/visualization/recorder#live-cpu-runs) with `days-viz serve --live`. Reserve memory for the tap first. |
 | Metal and CUDA taps | Planned. `days-viz record --backend metal` runs Metal for the endpoint and takes its round windows from round Scalar. |
 
 The stock `days` CLI has no visualization flag.
