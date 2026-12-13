@@ -1,14 +1,18 @@
-# Building a CPU application with an optional live feed
+# Building a CPU or Metal application with an optional live feed
 
 Use the split release build for a Days binary or example that implements
-both CPU modes and the verification contract below. The stock `days` CLI
+both modes and the verification contract below. The stock `days` CLI
 does not implement this contract. From the workspace root, run one of these
 commands with the name of the adapted consumer in the days package.
 
 ```sh
 python3 -B executor/build-viz.py --bin NAME
 python3 -B executor/build-viz.py --example NAME
+python3 -B executor/build-viz.py --metal --example NAME
 ```
+
+Use `--metal` with either target kind for a direct Metal application on
+arm64 macOS. Both Cargo calls then enable the ordinary `metal` feature.
 
 The helper uses a fresh private Cargo target and intermediate directory for
 both calls. It saves an ordinary executable and read-only copies of both
@@ -58,6 +62,15 @@ They select the ordinary algorithm once. A feature-enabled library can
 change optimizer decisions even in unobserved functions. Only the split
 build reuses the original machine code.
 
+For Metal follow the same split before lowering **and before any executor
+or pipeline initialization**. In the ordinary module call
+`ordinary_metal::run_metal(&image, cut, config)`. The helper compiles this
+small entry with the ordinary executor once and supplies it under that name
+in both builds. A direct call to the generic `days_executor::run_metal`
+would let each application optimize its own copy of the retry loop.
+Call `days_executor::viz::run_metal` in the observed module.
+Keep the selected module for the entire run, including capacity retries.
+
 ## Verification contract
 
 Use an unstripped native release build on arm64 macOS with Xcode tools or
@@ -72,10 +85,12 @@ The helper runs the **actual split executable** twice with
 `DAYS_VIZ_BUILD_CHECK=1`, `F4_WORKERS=1` and arguments
 `configs/leanguard/tcp_reno.toml MODE`. It also writes the mode to stdin.
 Route through the same mode selection used for normal runs. Check the
-selected image type against the ordinary crate, execute the CPU run, compare
+selected image type against the ordinary crate, execute the selected backend, compare
 its result with Scalar and check the observed feed through End. Print exactly
 `viz-graph=ordinary` for `Off` or `viz-graph=observed` for `Detail` on
 stdout and exit successfully. Send diagnostics to stderr.
+Each verification run has a 90-second timeout on CPU. Metal gets two hours
+per mode to accommodate cold compilation of the native GPU pipelines.
 
 Only a verified executable is atomically installed under
 `$CARGO_TARGET_DIR/release` (default `target/release`). Add
@@ -85,7 +100,15 @@ machine-code regression tests can be exercised in CI from the workspace root.
 
 ```sh
 CARGO_BUILD_JOBS=3 python3 -B executor/tests/viz-build/check.py
+CARGO_BUILD_JOBS=3 python3 -B executor/tests/viz-build/metal.py
 ```
+
+The second test requires a supported Mac GPU. The Metal guard checks
+the ordinary run entry, planner, shader compilation and pipeline creation,
+wave submission, gather and result construction against the frozen archives.
+It follows the compilation routine's reference to the embedded MSL and
+checks every source byte. The mutation tests also change that source
+and a Metal wait selector in memory and require rejection.
 
 ## Live driver
 
@@ -127,3 +150,39 @@ Pass `Some(&mut tap)` to the observed run. After a successful return, call
 `tap.confirm(&run.result)` once, or `confirm_partitioned` for a partitioned
 result. Only End confirms the attempt. Discard tentative data on Invalidate
 or on closure without End.
+
+## Direct Metal Summary
+
+In the observed module, construct one channel per run. Use four 64-round
+pages for live display. Empty groups select individual packet directions.
+For grouped output, supply a disjoint cover of the sorted packet egresses
+using their zero-based dictionary positions. Give the receiver to an
+independent writer before entering the executor.
+
+```rust
+let (tap, receiver) = days_executor::viz::VizObserver::channel(groups, 4);
+let mut tap = tap.with_host_headroom(residual_bytes);
+let writer = std::thread::spawn(move || consume(receiver));
+let run = days_executor::viz::run_metal(&image, cut, config, Some(&mut tap));
+if let Ok(run) = &run {
+    tap.confirm(&run.result);
+}
+drop(tap);
+writer.join().unwrap();
+```
+
+Reserve the ordinary run, writer, transport and other colocated usage first.
+Grant only the remaining host headroom. The default grant is zero. Metal
+also checks the configured device cap and recommended working set on every
+attempt. The shared observer allocation counts against both limits. Treat a
+feed that closes before Start as refused and one that closes before End as
+incomplete. The simulation can still succeed.
+
+Start opens a tentative attempt. Send its dictionary before the first Round.
+A wave releases all its completed rounds at the existing wait. For a device
+round, `last_drain` is a lower bound from the last productive wave and
+`completed` an upper bound after the finalizing wait. An empty continuation
+can place these in different waves. Neither timestamp enters the digest.
+On Invalidate discard the entire attempt, including any pending recovery
+state. A new Start resets the prefix. On Gap send both the missing range and
+its snapshot before resuming. Only End confirms the winner.

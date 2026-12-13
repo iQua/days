@@ -1,4 +1,4 @@
-"""Build, verify and atomically install a split Days CPU application. See VIZ.md."""
+"""Build, verify and atomically install a split Days application. See VIZ.md."""
 import argparse
 from hashlib import sha256
 import json
@@ -12,14 +12,18 @@ import tempfile
 from viz_guard import guard
 
 
-def build(profile, root, observed=False, flags=()):
+def build(profile, root, metal, observed=False, flags=()):
     # Both the final target and intermediate build tree must be private. Cargo
     # locks alone do not cover the interval between the two invocations.
     env = dict(os.environ, CARGO_TARGET_DIR=str(root), CARGO_BUILD_BUILD_DIR=str(root),
                RUSTC_WRAPPER=str(root.parent / "check-cfg"),
-               DAYS_VIZ_PHASE="observed" if observed else "ordinary")
+               DAYS_VIZ_PHASE="observed" if observed else "ordinary",
+               DAYS_VIZ_BRIDGE_SRC=str(Path(__file__).resolve().with_name("viz_metal.rs")),
+               DAYS_VIZ_METAL=str(int(metal)))
     cmd = ["cargo", "rustc" if observed else "build", *profile,
            "--message-format=json-render-diagnostics"]
+    if metal:
+        cmd += ["--features", "metal"]
     if observed:
         cmd += ["--features", "days-executor/viz", "--", *flags]
     output = subprocess.check_output(cmd, env=env)
@@ -32,7 +36,8 @@ def build(profile, root, observed=False, flags=()):
             executables.append(Path(item["executable"]).resolve())
         name = item["target"]["name"]
         if item["target"]["kind"] == ["lib"] and name in ("days", "days_executor"):
-            if name in libs or (name == "days_executor" and ("viz" in item["features"]) != observed):
+            if (name in libs or ("metal" in item["features"]) != metal
+                    or ("viz" in item["features"]) != (name == "days_executor" and observed)):
                 raise ValueError(f"unexpected feature graph for {name}")
             libs[name], = (Path(p).resolve() for p in item["filenames"] if p.endswith(".rlib"))
     exe, = executables
@@ -47,17 +52,18 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def verify_selection(binary):
+def verify_selection(binary, metal):
     # The consumer must exercise its real entry branch and attest to the
-    # selected crate's type identity after checking the CPU result and feed.
+    # selected crate's type identity after checking the result and feed.
     for mode, graph in [("Off", "ordinary"), ("Detail", "observed")]:
         output = subprocess.check_output(
             [binary, "configs/leanguard/tcp_reno.toml", mode],
             env=dict(os.environ, DAYS_VIZ_BUILD_CHECK="1", F4_WORKERS="1"),
-            input=mode + "\n", text=True, timeout=90,
+            # A cold native Metal compilation can exceed half an hour.
+            input=mode + "\n", text=True, timeout=7200 if metal else 90,
         )
         if output.splitlines() != ["viz-graph=" + graph]:
-            raise ValueError(f"{mode} did not select the {graph} CPU graph")
+            raise ValueError(f"{mode} did not select the {graph} graph")
         print(f"PASS {mode} selected {graph}")
 
 
@@ -66,8 +72,11 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--bin")
     target.add_argument("--example")
+    parser.add_argument("--metal", action="store_true", help="build and verify direct Metal on macOS")
     parser.add_argument("--evidence", type=Path, help="new directory for verified build inputs")
     args = parser.parse_args()
+    if args.metal and sys.platform != "darwin":
+        parser.error("--metal requires macOS")
     for key, value in os.environ.items():
         if value and (key == "RUSTFLAGS" or (key.startswith("CARGO_") and key.endswith("RUSTFLAGS"))
                       or key in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")):
@@ -85,11 +94,14 @@ def main():
         wrapper.write_text(f"#!{sys.executable}\n{check}")
         wrapper.chmod(0o500)
         target_dir = root / "target"
-        binary, ordinary = build(profile, target_dir)
+        binary, ordinary = build(profile, target_dir, args.metal)
         out = root / "Out"
         shutil.copyfile(binary, out)
         out.chmod(0o555)
         out_hash = digest(out)
+        bridge = root / "libviz_metal.rlib" if args.metal else None
+        if bridge:
+            bridge_hash = digest(bridge)
         frozen = root / "frozen"
         frozen.mkdir()
         flags = ["--cfg", "days_viz_split", "--check-cfg=cfg(days_viz_split)",
@@ -104,17 +116,21 @@ def main():
             flags += ["--extern", f"{alias}={path}"]
             print(f"ordinary {name} {path}", flush=True)
 
-        linked, _ = build(profile, target_dir, True, flags)
+        linked, _ = build(profile, target_dir, args.metal, True, flags)
         for name, path in copies.items():
             if path.name != f"lib{name}-{digest(path)}.rlib" or digest(ordinary[name]) != digest(path):
                 raise ValueError(f"{name} changed during link")
         if digest(out) != out_hash:
             raise ValueError("ordinary executable changed during link")
         linked_hash = digest(linked)
-        guard(out, linked, ordinary["days_executor"], copies["days_executor"])
-        verify_selection(linked)
+        if bridge and digest(bridge) != bridge_hash:
+            raise ValueError("ordinary Metal entry changed during link")
+        guard(out, linked, ordinary["days_executor"], copies["days_executor"], metal_bridge=bridge)
+        verify_selection(linked, args.metal)
         if args.evidence:
             shutil.copytree(frozen, args.evidence)
+            if bridge:
+                shutil.copy2(bridge, args.evidence)
             shutil.copy2(out, args.evidence / "Out")
             shutil.copy2(ordinary["days_executor"], args.evidence / "Out.rlib")
         # Only publish after all checks. Never overwrite a hard-linked Cargo artifact.
@@ -133,4 +149,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, subprocess.SubprocessError) as error:
-        sys.exit(f"split CPU verification failed: {error}")
+        sys.exit(f"split verification failed: {error}")

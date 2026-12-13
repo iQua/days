@@ -69,7 +69,7 @@ pub struct Snapshot {
     pub rows: Vec<State>,
 }
 
-/// A single tentative CPU attempt. The recorder supplies the dictionary and framing.
+/// A tentative attempt. The recorder supplies the dictionary and framing.
 /// A Gap carries its matching snapshot in the same handoff.
 #[derive(Clone, Debug)]
 pub enum Record {
@@ -189,7 +189,7 @@ impl Drop for Cursor {
     }
 }
 
-/// The single writer-side consumer of a live CPU feed.
+/// The single writer-side consumer of a live feed.
 pub struct VizReceiver {
     inbox: Cursor,
     borrowed: Option<Box<[Record; 1]>>,
@@ -262,7 +262,7 @@ impl VizReceiver {
     }
 }
 
-/// Single producer. Construct one channel per CPU run, then call confirm on success.
+/// Single producer. Construct one channel per run, then call confirm on success.
 pub struct VizObserver {
     output: Option<Cursor>,
     pub(super) headroom: usize,
@@ -298,7 +298,7 @@ fn feed(mut hash: u64, bytes: &[u8]) -> u64 {
 
 impl VizObserver {
     /// Supply the residual budget with [Self::with_host_headroom] before running.
-    /// Each page reserves 64 rounds. Four pages are recommended for live CPU runs.
+    /// Each page reserves 64 rounds. Four pages are recommended for live runs.
     /// Empty groups select individual links. Otherwise use a sorted, disjoint cover
     /// of the packet egress ordinals, in increasing order of each group's first member.
     pub fn channel(groups: Vec<Vec<u32>>, pages: usize) -> (Self, VizReceiver) {
@@ -362,7 +362,7 @@ impl VizObserver {
             self.invalidate(3);
             return false;
         }
-        if self.prepare(links, lookahead, end, k).is_none() {
+        if self.prepare(links, lookahead, end, k, 0).is_none() {
             self.invalidate(3);
             return false;
         }
@@ -371,6 +371,10 @@ impl VizObserver {
     }
 
     pub(super) fn storage(&self, links: usize, k: usize) -> Option<usize> {
+        self.storage_for(links, k, 0)
+    }
+
+    fn storage_for(&self, links: usize, k: usize, retries: usize) -> Option<usize> {
         let slots = self.output.as_ref()?.ring.capacity;
         let rows = if self.groups.is_empty() {
             links
@@ -391,8 +395,9 @@ impl VizObserver {
         for group in &self.groups {
             bytes.add::<u32>(group.capacity())?;
         }
-        bytes.add::<Slot>(slots.checked_add(5)?)?;
-        bytes.add::<Record>(slots.checked_add(5)?)?;
+        let records = slots.checked_add(5)?.checked_add(retries.checked_mul(2)?)?;
+        bytes.add::<Slot>(records)?;
+        bytes.add::<Record>(records)?;
         bytes.add::<Page>(slots)?;
         bytes.add::<Sample>(rows.checked_mul(slots.checked_add(1)?)?)?;
         bytes.add::<Partition>(k.checked_mul(slots)?)?;
@@ -403,7 +408,14 @@ impl VizObserver {
         Some(bytes.0)
     }
 
-    fn prepare(&mut self, links: &[LinkId], lookahead: u64, end: u128, k: usize) -> Option<()> {
+    fn prepare(
+        &mut self,
+        links: &[LinkId],
+        lookahead: u64,
+        end: u128,
+        k: usize,
+        retries: usize,
+    ) -> Option<()> {
         let grouped = !self.groups.is_empty();
         let rows = if grouped {
             self.groups.len()
@@ -412,7 +424,7 @@ impl VizObserver {
         };
         let ring = &self.output.as_ref()?.ring;
         let capacity = ring.capacity;
-        if self.storage(links.len(), k)? > self.headroom {
+        if self.storage_for(links.len(), k, retries)? > self.headroom {
             return None;
         }
         if end > 1 << 64 || !links.windows(2).all(|pair| pair[0] < pair[1]) {
@@ -467,9 +479,11 @@ impl VizObserver {
         }
         // In addition to the round pages, reserve Start, an in-flight
         // recovery, terminal recovery, End and the empty cursor position.
+        // Each restart can leave an Invalidate and a Start with a stalled reader.
+        let records = capacity + 5 + 2 * retries; // checked by storage_for
         let mut slots = Vec::new();
-        slots.try_reserve_exact(capacity + 5).ok()?;
-        for _ in 0..capacity + 5 {
+        slots.try_reserve_exact(records).ok()?;
+        for _ in 0..records {
             slots.push(AtomicCell::new(Some(super::boxed(Record::Start {
                 attempt: 0,
             })?)));
@@ -501,6 +515,36 @@ impl VizObserver {
         completed: Instant,
         last_drain: Instant,
     ) {
+        if directions.rows.len() != self.links {
+            self.invalidate(3);
+            return;
+        }
+        self.publish_rows(
+            round,
+            f,
+            h,
+            events,
+            messages,
+            partitions,
+            completed,
+            last_drain,
+            |groups, rows| reduce(groups, directions, rows),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_rows(
+        &mut self,
+        round: u64,
+        f: u64,
+        h: u128,
+        events: u64,
+        messages: u64,
+        partitions: &[Partition],
+        completed: Instant,
+        last_drain: Instant,
+        fill: impl FnOnce(&[usize], &mut [Sample]) -> Option<()>,
+    ) {
         #[cfg(test)]
         stall::before_publish(round);
         let Some(attempt) = self.attempt else { return };
@@ -509,8 +553,7 @@ impl VizObserver {
         } else {
             self.end.min(u128::from(f) + u128::from(self.lookahead))
         };
-        if directions.rows.len() != self.links
-            || partitions.len() != self.k
+        if partitions.len() != self.k
             || round != self.prefix.resume
             || u128::from(f) < self.prefix.prev_h
             || u128::from(f) >= h
@@ -560,9 +603,7 @@ impl VizObserver {
             completed,
             last_drain,
         };
-        if reduce(&self.group_of, directions, &mut row.rows).is_none()
-            || self.prefix.add(&row).is_none()
-        {
+        if fill(&self.group_of, &mut row.rows).is_none() || self.prefix.add(&row).is_none() {
             self.invalidate(3);
             return;
         }
@@ -1128,3 +1169,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[path = "metal.rs"]
+mod metal;
