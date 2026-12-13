@@ -80,7 +80,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 | `flow_type` | `TCP` or `RoCE`. Any other value is rejected, and so is an omitted `flow_type`: a stage completes when its last byte is acknowledged, which `PacketDistribution` and unreliable `DCQCN` flows cannot report. |
 | `flow_count` | The rank count. At least 2 for `RingAllReduce`, exactly 2 for `SendRecv`, at least 1 otherwise. |
 | `sources`, `sinks` | The ranks in order. A ring algorithm takes both or neither, in ring-next order, or `sources` with `channels`; see [Endpoints](#endpoints). `AllToAll` takes `sources` only, or neither. `SendRecv` takes `sources = [sender, receiver]` and no `sinks`. |
-| `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Several channels need `chunk = "UniformFloor"`. |
+| `channels` | Ring algorithms only. A list of rings, each an order of all the `sources`; it replaces `sinks`. Any `channels` list that emits stages, even a single ring, needs `chunk = "UniformFloor"`. |
 | `chunk` | `EqualRemainderLast` (the default for rings) or `UniformFloor` (the only policy of an all-to-all, and its default). `SendRecv` takes neither. See [Stages and messages](#stages-and-messages). |
 | `alltoall` | `AllToAll` only. The `[collective.alltoall]` table of a seeded, imbalanced all-to-all; see [Seeded all-to-all](#seeded-all-to-all). |
 | `issue_ordinal` | Optional. The collective's position in its workload's issue order. It orders the collective's flows ahead of the key's content, which decides the ECMP source ports of `SimAiEcmp`. The AICB adapter sets it; a TOML scenario can leave it out. Values above `4294967294` are refused. |
@@ -216,7 +216,7 @@ Each algorithm lowers to a fixed set of stages. `S` is the declared byte `size`,
 
 The two chunk policies differ in how `S` is divided:
 
-- `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the ring moves exactly `S` bytes per phase.
+- `EqualRemainderLast` (rings, the default): `S` is split into `n` chunks of `S / n` bytes, and the last chunk also carries the remainder, so the distinct chunks sum to exactly `S`. Each chunk crosses `n - 1` stages in a phase, so the messages of one phase carry `(n - 1) * S` bytes in total, before packet headers, ACKs and retransmissions. The three-rank `chain.toml` above, with `S = 9001`, sends 18,002 message bytes in each of its reduce-scatter and all-gather phases.
 - `UniformFloor` (rings with several channels, and every all-to-all): every message is `floor(floor(S / n) / c)` bytes for a ring and `floor(S / n)` for an all-to-all, SimAI's rule; the remainder is not sent.
 
 A stage flow is a TCP flow or a RoCE queue pair from the stage's source to its target that carries its message, using the collective's transport settings. Because a message must carry at least one byte, `S` must be at least `n` except for seeded all-to-all. A seeded all-to-all can have fewer than `n` source bytes because it omits pairs with no copies. A `UniformFloor` ring needs `floor(floor(S / n) / c) >= 1`; otherwise lowering fails with "AllGather of 7 bytes over 4 ranks and 2 channels sends empty messages; every message must carry a byte".

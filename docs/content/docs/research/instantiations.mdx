@@ -29,8 +29,10 @@ The Lean build (`lean/lakefile.lean`) currently carries:
 - **Days AGO witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
   `days_collective_check witnesses` read every table of one Scalar run together with the
   compiler's input-only lowering tables, re-derive routes, sources, transports and collectives
-  from those inputs, and accept runs that start or stop at a checkpoint
-  ([LeanGuard](/docs/verification/leanguard#replay-from-producer-witnesses)).
+  from those inputs, and accept runs that stop at a checkpoint or continue from one when the
+  history from time zero is kept: `days_mechanisms_check replay` chains the windows'
+  directories, while the other two need one directory joined from the prefix and its
+  continuations ([LeanGuard](/docs/verification/leanguard#replay-from-producer-witnesses)).
 - **Tools**: the differential checkers `days_aqm_diff` and `days_collective_diff`, and
   `days_witness_schema`, a structural check of a witness directory.
 - **Cross-check**: `legacy_aqm_dcqcn_check` ties the legacy AQM and DCQCN

@@ -63,6 +63,7 @@ leanguard               days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days
                         days:l16_witnesses+ignored days:l17_replay+ignored
                         days:l18_dcqcn+ignored days:l18_roce+ignored
                         days:l18_transport+ignored days:l19_collective+ignored
+                        days:l24_coverage+ignored
 rest                    days:rest days-legacy xtask
 ```
 
@@ -87,8 +88,12 @@ check is an aggregate job: it passes when every shard passed, or when the shards
 because a pull request changed only `docs/**`, `logs/**` or `**.md`; a shard that failed, was
 cancelled or timed out fails it. Each shard has the 75-minute timeout the single job had.
 
-Running a shard also checks that tests ran. Every cargo command in it must execute at least one
-test, and the shard must pass at least one; each shard ends with a
+Running a shard also checks that tests ran, in two ways. Every cargo command that names a
+`--test` target must report at least one passing test: each `<package>:<test>` unit, and the
+command with which `rest` runs the package's remaining library, binary and test targets. The
+`--no-run` build, the doctest command (`--doc`, which may pass zero tests) and whole-package
+commands such as `cargo test -p days-legacy` are not checked one by one. Then the shard as a
+whole must pass at least one test. Each shard ends with a
 `record=test_shard_counts shard=... passed=... failed=... ignored=...` line.
 
 The script runs locally too (it needs `jq`):
