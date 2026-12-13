@@ -1314,7 +1314,7 @@ fn tcp_device_semantic_gap_probes_are_byte_identical() {
     let FlowGeneratorKind::Tcp(ref mut tcp) = generator.kind else {
         unreachable!()
     };
-    tcp.rto_ns = u64::MAX - maximum_rto.stop_time_ns;
+    tcp.rto_ns = u64::MAX - maximum_rto.stop_time_ns - maximum_rto.links[0].delay_ns(MSS).unwrap();
     let PacketKind::TcpData(ref mut header) = maximum_rto.initial_packets[0].kind else {
         unreachable!()
     };
@@ -3225,18 +3225,21 @@ fn validator_reserves_tcp_rto_deadline_headroom_before_execution() {
     header.sent_time_ns = 1;
     rejected.initial_events[0].key.time_ns = 1;
 
-    let expected = "flow FlowId(0) TCP retransmission timeout 18446744073709551615 exceeds deadline headroom 18446744073709551614 for stop time 1";
-    for backend in [Backend::Scalar, Backend::Cpu { workers: 2 }] {
-        let error = validate(&rejected, backend)
-            .expect_err("an unrepresentable first timer deadline must reject before execution");
-        assert_eq!(error.to_string(), expected);
+    admission::reject(&rejected, "service and timer horizon");
+    let service = rejected.links[0].delay_ns(MSS).unwrap();
+    let largest = u64::MAX - rejected.stop_time_ns - service;
+    for rto in [u64::MAX - rejected.stop_time_ns, largest + 1] {
+        let FlowGeneratorKind::Tcp(ref mut tcp) = rejected.host_states[0].generators[0].kind else {
+            unreachable!()
+        };
+        tcp.rto_ns = rto;
+        admission::reject(&rejected, "service and timer horizon");
     }
-
     let mut boundary = rejected;
     let FlowGeneratorKind::Tcp(ref mut tcp) = boundary.host_states[0].generators[0].kind else {
         unreachable!()
     };
-    tcp.rto_ns = u64::MAX - boundary.stop_time_ns;
+    tcp.rto_ns = largest;
     validate(&boundary, Backend::Scalar).expect("maximum safe Scalar RTO must validate");
     validate(&boundary, Backend::Cpu { workers: 2 }).expect("maximum safe CPU RTO must validate");
     let scalar = run_scalar_with_observations(&boundary, None, ObservationMode::Full)
@@ -3253,6 +3256,9 @@ fn validator_reserves_tcp_rto_deadline_headroom_before_execution() {
     .expect("maximum safe CPU RTO must execute")
     .result;
     assert_eq!(cpu, scalar, "RTO deadline boundary byte identity");
+    assert!(scalar.pending_events.iter().any(|event| {
+        event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == u64::MAX - service
+    }));
     let checkpoint = checkpoint_image(&boundary, &scalar);
     validate(&checkpoint, Backend::Scalar)
         .expect("maximum safe RTO checkpoint must validate for Scalar");
@@ -5623,23 +5629,28 @@ fn review_l9_wire_twin_after_advancing_ack() {
 
 #[test]
 fn delta_tcp_copy_moves() {
-    let mut start = two_wakes_checkpoint(500);
-    let source_ready = start
-        .initial_events
-        .iter_mut()
-        .find(|e| e.kind == EventKind::TxReady && e.target == SOURCE)
-        .unwrap();
-    assert_eq!(source_ready.key.time_ns, 1000);
-    source_ready.key.time_ns = 1;
-    start.initial_events.sort_by_key(|event| event.key);
-    admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
-
-    // With the original sender wakeup, 8 stays queued while the switch
-    // still needs the descriptor for 0 after its delivery at 451 ns.
-    let result = admission::resume(&two_wakes_checkpoint(500), Some(452));
-    assert!(result.host_states[0].queue.contains(&PayloadId(8)));
-    assert_eq!(result.resident_packets[0].id, FIRST);
-    assert_eq!(result.resident_packets[0].size_bytes, 500);
+    for release in [1, 499, 500, 1000] {
+        let mut start = two_wakes_checkpoint(500);
+        let source_ready = start
+            .initial_events
+            .iter_mut()
+            .find(|e| e.kind == EventKind::TxReady && e.target == SOURCE)
+            .unwrap();
+        assert_eq!(source_ready.key.time_ns, 1000);
+        source_ready.key.time_ns = release;
+        start.initial_events.sort_by_key(|event| event.key);
+        if release < 500 {
+            admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+            continue;
+        }
+        // A cut cannot separate simultaneous wakeups. At the first cut after
+        // delivery of 0, queued ID 8 keeps its full descriptor visible.
+        let result = admission::resume(&start, Some(452));
+        assert!(result.host_states[0].queue.contains(&PayloadId(8)));
+        assert_eq!(result.resident_packets[0].id, FIRST);
+        assert_eq!(result.resident_packets[0].size_bytes, 500);
+        admission::resume(&start, Some(501));
+    }
 }
 
 #[test]

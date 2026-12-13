@@ -7340,7 +7340,7 @@ retransmit_timeout_ns = {timeout}
                     checkpoint(image, u64::MAX)
                 );
                 saved.stop_time_ns += TCP_SHIFT_NS;
-                rejects_tcp_horizon(&saved);
+                rejects_horizon(&saved);
             }
         }
 
@@ -7350,7 +7350,7 @@ retransmit_timeout_ns = {timeout}
             format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000)
         }
 
-        fn rejects_tcp_horizon(image: &SimulationImage) {
+        fn rejects_horizon(image: &SimulationImage) {
             for backend in BACKENDS {
                 let error = validate(image, backend).unwrap_err();
                 assert!(
@@ -7365,23 +7365,20 @@ retransmit_timeout_ns = {timeout}
         }
 
         // Check the same configuration through lowering and every entry point.
-        // Shift both the stop and the sends earlier to exercise the accepted run.
-        fn tcp_horizon_pair(headroom: u64, config: impl Fn(u64) -> String) -> SimulationImage {
+        fn rejects_horizon_config(text: &str) {
             use super::super::{
                 RouteWorkers, SupportedModel, build_graph_with_profile_from_str, lower_impl,
             };
 
-            let stop = u64::MAX - headroom;
-            let text = config(stop);
-            let error = lower(&text).expect_err("TCP work needs room for service and timers");
+            let error = lower(text).expect_err("work needs room for service and timers");
             assert!(
                 error.to_string().contains("service and timer horizon"),
                 "{error}"
             );
 
             let model =
-                SupportedModel::from_source(toml::from_str(&text).unwrap(), &text, None).unwrap();
-            let (graph, hosts, profile) = build_graph_with_profile_from_str(&text).unwrap();
+                SupportedModel::from_source(toml::from_str(text).unwrap(), text, None).unwrap();
+            let (graph, hosts, profile) = build_graph_with_profile_from_str(text).unwrap();
             let seed = lower_impl::<false>(
                 model,
                 &graph,
@@ -7391,8 +7388,13 @@ retransmit_timeout_ns = {timeout}
                 &mut None,
             )
             .unwrap();
-            rejects_tcp_horizon(&seed);
+            rejects_horizon(&seed);
+        }
 
+        // Shift both the stop and the sends earlier to exercise the accepted run.
+        fn tcp_horizon_pair(headroom: u64, config: impl Fn(u64) -> String) -> SimulationImage {
+            let stop = u64::MAX - headroom;
+            rejects_horizon_config(&config(stop));
             let sibling = lower(&config(stop - TCP_SHIFT_NS)).unwrap();
             admits(&sibling);
             sibling
@@ -7439,7 +7441,7 @@ retransmit_timeout_ns = {timeout}
                     checkpoint(image, u64::MAX)
                 );
                 save.stop_time_ns += TCP_SHIFT_NS;
-                rejects_tcp_horizon(&save);
+                rejects_horizon(&save);
             }
         }
 
@@ -7539,7 +7541,7 @@ retransmit_timeout_ns = {timeout}
                 .replace("port_rate = 8000000000", "port_rate = 400000000000")
         }
 
-        fn staged_pair(stop: &str, phase2_ns: u64) -> String {
+        fn staged_pair(stop: &str, phase1_ns: u64, phase2_ns: u64) -> String {
             let line = fast_line(stop);
             let qp = pair(2000, 0, 1, 20);
             let traffic = qp
@@ -7556,7 +7558,7 @@ retransmit_timeout_ns = {timeout}
 [[compute]]
 name = "phase1"
 hosts = [0, 1]
-duration_ns = 9223372036854775807
+duration_ns = {phase1_ns}
 [[compute]]
 name = "phase2"
 hosts = [0, 1]
@@ -7579,32 +7581,27 @@ initial_delay = 0.0
 
         #[test]
         fn review_r1_stage() {
-            const STOP: &str = "18446744073.709551435";
-            let error = lower(&staged_pair(STOP, 2)).unwrap_err();
-            assert!(error.to_string().contains("pacing restart"), "{error}");
-
-            // Obtain the same descriptors through lowering with an earlier stop.
-            let mut invalid = lower(&staged_pair("9223372036.854775808", 2)).unwrap();
-            invalid.stop_time_ns = u64::MAX - 180;
-            for backend in BACKENDS {
-                let error = validate(&invalid, backend).unwrap_err();
-                assert!(error.to_string().contains("pacing restart"), "{error}");
-                assert_eq!(
-                    ValidatedImage::new(invalid.clone(), backend).unwrap_err(),
-                    error
-                );
-            }
+            stage_horizon_pair(2);
         }
 
         #[test]
         fn a_stage_can_restart_at_the_last_representable_grid_point() {
-            // The phase-2 release at 2^63 plus the interval 2^63 - 1 is exactly MAX.
-            let image = lower(&staged_pair("18446744073.709551435", 1)).unwrap();
+            stage_horizon_pair(1);
+        }
+
+        fn stage_horizon_pair(phase2_ns: u64) {
+            // The original release plus the pacing interval is MAX or MAX + 1.
+            // Both stops leave too little room for service and a further interval.
+            let phase1 = u64::MAX / 2;
+            rejects_horizon_config(&staged_pair("18446744073.709551435", phase1, phase2_ns));
+
+            let earlier = phase1 - 4096;
+            let release = earlier + phase2_ns;
+            let image = lower(&staged_pair(&seconds(release + 1024), earlier, phase2_ns)).unwrap();
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
             assert_eq!(whole.summary.dropped_packets, 0);
-            let release = 1_u64 << 63;
             for cut in [release, release + 20, release + 21] {
                 let saved = checkpoint(image.clone(), cut);
                 admits(&saved);

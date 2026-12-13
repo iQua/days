@@ -37,7 +37,7 @@ fn source_arrival(time_ns: u64, origin_seq: u64, payload: PayloadId) -> Event {
 
 fn image() -> SimulationImage {
     SimulationImage {
-        stop_time_ns: u64::MAX,
+        stop_time_ns: 1_000_000,
         nodes: vec![
             NodeDescriptor {
                 id: SOURCE,

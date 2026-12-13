@@ -24,7 +24,7 @@ const PACKET: PayloadId = PayloadId(0);
 
 fn valid_image() -> SimulationImage {
     SimulationImage {
-        stop_time_ns: u64::MAX,
+        stop_time_ns: 1_000_000,
         nodes: vec![
             NodeDescriptor {
                 id: SOURCE,
@@ -165,6 +165,56 @@ fn valid_image() -> SimulationImage {
         stage_joins: Vec::new(),
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
+    }
+}
+
+#[test]
+fn service_horizon_includes_stop_and_events_past_stop_on_every_backend() {
+    use days_executor::{RunImage, ValidatedImage};
+    let mut pair = valid_image();
+    let mut second = pair.initial_packets[0];
+    second.id = PayloadId(3);
+    let mut flow = pair.flows[0].clone();
+    flow.id = FlowId(1);
+    second.flow = flow.id;
+    pair.flows.push(flow);
+    pair.initial_packets.push(second);
+    let mut arrival = pair.initial_events[0];
+    arrival.payload = second.id;
+    arrival.key.origin_seq = 1;
+    pair.initial_events.push(arrival);
+    pair.host_states[0].next_origin_seq = 2;
+
+    // Each packet needs 2 + 6 ns. Both routes fit individually on both
+    // sides of the boundary, even when the last arrival is past the stop.
+    for future_event in [false, true] {
+        for backend in [
+            Backend::Scalar,
+            Backend::Cpu { workers: 1 },
+            Backend::Cpu { workers: 2 },
+            Backend::Metal,
+            Backend::Cuda,
+        ] {
+            let mut image = pair.clone();
+            let set_latest = |image: &mut SimulationImage, ns| {
+                if future_event {
+                    image.initial_events[1].key.time_ns = ns;
+                } else {
+                    image.stop_time_ns = ns;
+                }
+            };
+            set_latest(&mut image, u64::MAX - 16);
+            validate(&image, backend).unwrap();
+            let cached = ValidatedImage::new(image.clone(), backend).unwrap();
+            RunImage::from(cached).validate_for(backend).unwrap();
+            set_latest(&mut image, u64::MAX - 15);
+            let error = validate(&image, backend).unwrap_err();
+            assert!(
+                error.to_string().contains("service and timer horizon"),
+                "{error}"
+            );
+            assert_eq!(ValidatedImage::new(image, backend).unwrap_err(), error);
+        }
     }
 }
 
@@ -1402,7 +1452,7 @@ fn keys_services_capacities_and_arithmetic_must_fit_the_backend() {
     queued_overflow.host_states[0].next_origin_seq = 2;
     assert_eq!(
         rejection(&queued_overflow, Backend::Scalar),
-        "maximum initial event time 18446744073709551606 plus conservative service bound 16 overflows"
+        "time 18446744073709551606 plus conservative service and timer horizon (16 ns service, 0 ns timers) exceeds u64"
     );
 
     let mut pending_event = valid_image();
