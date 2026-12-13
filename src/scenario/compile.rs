@@ -7323,95 +7323,187 @@ retransmit_timeout_ns = {timeout}
 
         #[test]
         fn review_l9_late_tcp() {
-            // Both initial deadlines fit. A timeout doubles the first RTO,
-            // and the first ACK raises the second flow's RTO via the RTT sample.
-            for (delay, size, propagation) in [
-                ("18446744071.709551615", 1000, 200_000_000),
-                ("18446744071.909551615", 2000, 100_000_000),
+            // Both initial deadlines fit. The first timeout backs off and the
+            // second flow learns a larger RTO from its first advancing ACK.
+            for (span, size, propagation) in [
+                (1_000_000_000, 1000, 200_000_000),
+                (800_000_000, 2000, 100_000_000),
             ] {
-                let text = late_tcp("18446744072.709551615", delay, size, propagation);
-                let error =
-                    lower(&text).expect_err("unrepresentable TCP rearm must fail preflight");
-                assert!(error.to_string().contains("deadline headroom"), "{error}");
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), size, propagation)
+                });
+                let first = image.stop_time_ns - span;
+                let mut saved = checkpoint(image.clone(), first + 1);
+                admits(&saved);
+                assert_eq!(
+                    checkpoint(saved.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                saved.stop_time_ns += TCP_SHIFT_NS;
+                rejects_tcp_horizon(&saved);
+            }
+        }
 
-                // Stop at the first send to get the identical seed and its
-                // first timer, then extend both runs to the offending stop.
-                let image = lower(&late_tcp(delay, delay, size, propagation)).unwrap();
-                let saved = checkpoint(image.clone(), u64::MAX);
-                for mut input in [image, saved] {
-                    input.stop_time_ns = u64::MAX - 1_000_000_000;
-                    for backend in BACKENDS {
-                        let error = validate(&input, backend).unwrap_err();
-                        assert!(error.to_string().contains("deadline headroom"), "{error}");
-                        assert_eq!(
-                            ValidatedImage::new(input.clone(), backend).unwrap_err(),
-                            error
-                        );
-                    }
+        const TCP_SHIFT_NS: u64 = 120_000_000_000;
+
+        fn seconds(t: u64) -> String {
+            format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000)
+        }
+
+        fn rejects_tcp_horizon(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("service and timer horizon"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        // Check the same configuration through lowering and every entry point.
+        // Shift both the stop and the sends earlier to exercise the accepted run.
+        fn tcp_horizon_pair(headroom: u64, config: impl Fn(u64) -> String) -> SimulationImage {
+            use super::super::{
+                RouteWorkers, SupportedModel, build_graph_with_profile_from_str, lower_impl,
+            };
+
+            let stop = u64::MAX - headroom;
+            let text = config(stop);
+            let error = lower(&text).expect_err("TCP work needs room for service and timers");
+            assert!(
+                error.to_string().contains("service and timer horizon"),
+                "{error}"
+            );
+
+            let model =
+                SupportedModel::from_source(toml::from_str(&text).unwrap(), &text, None).unwrap();
+            let (graph, hosts, profile) = build_graph_with_profile_from_str(&text).unwrap();
+            let seed = lower_impl::<false>(
+                model,
+                &graph,
+                hosts,
+                profile,
+                RouteWorkers::serial(),
+                &mut None,
+            )
+            .unwrap();
+            rejects_tcp_horizon(&seed);
+
+            let sibling = lower(&config(stop - TCP_SHIFT_NS)).unwrap();
+            admits(&sibling);
+            sibling
+        }
+
+        fn reload_through(mut saved: SimulationImage, cutoff: u64) -> SimulationImage {
+            let whole = checkpoint(saved.clone(), cutoff);
+            while let Some(event) = saved.initial_events.first() {
+                let next = event.key.time_ns;
+                if next > saved.stop_time_ns || next >= cutoff {
+                    break;
                 }
+                saved = checkpoint(saved, next + 1);
+                admits(&saved);
+            }
+            assert_eq!(saved, whole);
+            saved
+        }
+
+        #[test]
+        fn delta_time_two_tcp_acks() {
+            for headroom in [4_150_000_000, 4_200_000_000] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(
+                        &seconds(stop),
+                        &seconds(stop - 3_150_000_000),
+                        1000,
+                        700_000_000,
+                    )
+                });
+                let cut = image.stop_time_ns - 3_150_000_000 + 3_100_003_001;
+                let mut save = reload_through(image.clone(), cut);
+                assert_eq!(
+                    save.initial_packets
+                        .iter()
+                        .filter(|packet| {
+                            matches!(packet.kind, days_executor::PacketKind::TcpAck(_))
+                        })
+                        .count(),
+                    2
+                );
+                assert_eq!(
+                    checkpoint(save.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                save.stop_time_ns += TCP_SHIFT_NS;
+                rejects_tcp_horizon(&save);
+            }
+        }
+
+        #[test]
+        fn delta_time_tcp_with_reverse_flow() {
+            for offset in [999_999_999, 1_000_000_000] {
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    let time = seconds(stop);
+                    let tcp = late_tcp(&time, &time, 1000, 0);
+                    let traffic = pair(1000, 0, 1, 1);
+                    let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+                    let reverse = traffic
+                        .replace("RoCE", "PacketDistribution")
+                        .replace("[[0, 1]]", "[[1, 0]]");
+                    format!(
+                        "{tcp}\n{reverse}initial_delay = {}\n",
+                        seconds(stop - offset)
+                    )
+                });
+                let saved = reload_through(image, u64::MAX);
+                assert!(saved.initial_events.iter().any(|event| {
+                    event.kind == days_executor::EventKind::RetransmissionTimeout
+                        && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
+                }));
             }
         }
 
         #[test]
         fn late_tcp_retransmissions_reload_at_every_cut() {
-            let seconds = |t: u64| format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000);
-            // The original and its retries overlap in flight across three
-            // 800 ms hops. None of the copies needs a new full route at reload.
+            // The original and its retries overlap in flight across three 800 ms hops.
             for (span, headroom) in [
                 (1_500_000_000, 3_000_000_000),
                 (1_500_000_000, 4_000_000_000),
                 (2_999_999_999, 4_000_000_000),
                 (3_000_000_000, 4_000_000_000),
             ] {
-                let stop = u64::MAX - headroom;
-                let text = late_tcp(&seconds(stop), &seconds(stop - span), 1000, 800_000_000);
-                let mut saved = lower(&text).unwrap();
-                let whole = checkpoint(saved.clone(), u64::MAX);
-                admits(&saved);
-                while let Some(event) = saved.initial_events.first() {
-                    let next = event.key.time_ns;
-                    if next > stop {
-                        break;
-                    }
-                    saved = checkpoint(saved, next + 1);
-                    admits(&saved);
-                }
-                assert_eq!(saved, whole);
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, 800_000_000)
+                });
+                reload_through(image, u64::MAX);
             }
         }
 
         #[test]
         fn late_tcp_preserves_exact_max_and_final_ack() {
-            for (stop, delay, propagation, pending_at_max) in [
-                // The only send installs a deadline at MAX.
-                ("18446744072.709551615", "18446744072.709551615", 0, true),
-                // The timeout fires at the stop. Its doubled RTO reaches MAX exactly.
-                (
-                    "18446744071.709551615",
-                    "18446744070.709551615",
-                    200_000_000,
-                    true,
-                ),
-                // The advancing ACK raises the RTO but completes the last segment.
-                (
-                    "18446744072.709551615",
-                    "18446744071.909551615",
-                    100_000_000,
-                    false,
-                ),
+            // The first two would install a timer at MAX (initial, then
+            // backed off). The last ACK completes the final segment.
+            for (headroom, span, propagation, pending) in [
+                (1_000_000_000, 0, 0, true),
+                (2_000_000_000, 1_000_000_000, 200_000_000, true),
+                (1_000_000_000, 800_000_000, 100_000_000, false),
             ] {
-                let image = lower(&late_tcp(stop, delay, 1000, propagation)).unwrap();
-                admits(&image);
-                let saved = checkpoint(image, u64::MAX);
-                admits(&saved);
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, propagation)
+                });
+                let saved = reload_through(image, u64::MAX);
                 assert_eq!(
                     saved.initial_events.iter().any(|event| {
                         event.kind == days_executor::EventKind::RetransmissionTimeout
-                            && event.key.time_ns == u64::MAX
+                            && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
                     }),
-                    pending_at_max
+                    pending
                 );
-                if !pending_at_max {
+                if !pending {
                     assert!(saved.initial_events.is_empty());
                 }
             }

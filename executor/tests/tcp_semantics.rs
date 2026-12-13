@@ -5622,6 +5622,27 @@ fn review_l9_wire_twin_after_advancing_ack() {
 }
 
 #[test]
+fn delta_tcp_copy_moves() {
+    let mut start = two_wakes_checkpoint(500);
+    let source_ready = start
+        .initial_events
+        .iter_mut()
+        .find(|e| e.kind == EventKind::TxReady && e.target == SOURCE)
+        .unwrap();
+    assert_eq!(source_ready.key.time_ns, 1000);
+    source_ready.key.time_ns = 1;
+    start.initial_events.sort_by_key(|event| event.key);
+    admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+
+    // With the original sender wakeup, 8 stays queued while the switch
+    // still needs the descriptor for 0 after its delivery at 451 ns.
+    let result = admission::resume(&two_wakes_checkpoint(500), Some(452));
+    assert!(result.host_states[0].queue.contains(&PayloadId(8)));
+    assert_eq!(result.resident_packets[0].id, FIRST);
+    assert_eq!(result.resident_packets[0].size_bytes, 500);
+}
+
+#[test]
 fn review_r2_two_wakes() {
     for size in [500, MSS + 12, MSS] {
         let start = two_wakes_checkpoint(size);
