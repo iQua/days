@@ -189,22 +189,51 @@ mod cuda_plan_tests {
     fn partition_exchange_overflow_is_a_validation_error() {
         let image = days::scenario::compile_config("configs/ci/executor_smoke.toml").unwrap();
         let map = PartitionMap::compute(&image, 2, PartitionPolicy::Lpt, None).unwrap();
-        let mut config = CudaConfig {
-            max_observations: Some(14_411_518_807_585_565),
-            ..Default::default()
-        };
-        // The 122-word base fits with seven bytes to spare. A shorter worklist
-        // also leaves room for the metadata, but not for the exchange plane.
-        for entries in [122, 100] {
-            config.capacity_floors.worklist_entries_total = entries;
-            let plan = cuda_partition_plan_report_for_testing(
+        let word = size_of::<u64>();
+        let min_worklist = image.nodes.len().max(1);
+        let probe = |max_observations, worklist_entries_total| {
+            let mut config = CudaConfig {
+                max_observations: Some(max_observations),
+                ..Default::default()
+            };
+            config.capacity_floors.worklist_entries_total = worklist_entries_total;
+            cuda_partition_plan_report_for_testing(
                 &image,
                 None,
                 config,
                 ObservationMode::Full,
                 Some((&map, 0)),
+            )
+        };
+        let base = probe(1, min_worklist).unwrap();
+        let next = probe(2, min_worklist).unwrap();
+        let obs_step = next.device_bytes - base.device_bytes;
+        let exchange_bytes = base.planned_bytes - base.device_bytes;
+        assert!(obs_step > 0 && obs_step.is_multiple_of(word));
+        assert!(exchange_bytes > word && exchange_bytes.is_multiple_of(word));
+
+        // Derive the exact word-aligned usize::MAX boundary from the plan's own
+        // sizes so both production and cuda-test-hooks builds hit the boundary.
+        let max_aligned = usize::MAX - (usize::MAX % word);
+        let gap = max_aligned - base.planned_bytes;
+        let max_observations = 1 + gap / obs_step;
+        let fit_worklist = min_worklist + (gap % obs_step) / word;
+        let base_fits_worklist = fit_worklist + exchange_bytes / word;
+
+        assert_eq!(
+            probe(max_observations, fit_worklist).unwrap().planned_bytes,
+            max_aligned
+        );
+        // base_fits_worklist puts the unextended base at max_aligned (7 bytes
+        // to spare) so the metadata extensions overflow; fit_worklist + 1 still
+        // leaves room for base + metadata, but overflows once the exchange
+        // plane is added.
+        for entries in [base_fits_worklist, fit_worklist + 1] {
+            let plan = probe(max_observations, entries);
+            assert!(
+                matches!(plan, Err(CudaError::Validation(ref reason)) if reason.contains("overflow")),
+                "entries={entries}: {plan:?}"
             );
-            assert!(matches!(plan, Err(CudaError::Validation(_))));
         }
     }
 
