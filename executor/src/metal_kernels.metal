@@ -4283,7 +4283,12 @@ inline bool prepare_tcp_attempts(
             if (allowance == 0 || sequence >= total) {
                 break;
             }
-            ulong size = min(min(generators[generator + G_TCP_MSS], total - sequence), allowance);
+            // CUBIC keeps fractional credit until the next segment or tail fits.
+            ulong segment = min(generators[generator + G_TCP_MSS], total - sequence);
+            if (segment > allowance && generators[generator + G_CONTROL + CTL_KIND] != 0) {
+                break;
+            }
+            ulong size = min(segment, allowance);
             if (size == 0 || sequence > NONE - size || flight > NONE - size) {
                 set_semantic_error(error, 48, node);
                 return false;

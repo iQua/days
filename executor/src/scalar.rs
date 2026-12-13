@@ -7131,13 +7131,15 @@ impl<'image> TransitionState<'image> {
                 if allowance == 0 || tcp.next_sequence >= tcp.total_bytes {
                     break;
                 }
-                let size_bytes = tcp
-                    .mss_bytes
-                    .min(tcp.total_bytes - tcp.next_sequence)
-                    .min(allowance);
-                if size_bytes == 0 {
+                // CUBIC keeps fractional credit until the next segment (or tail)
+                // fits. Reno uses its existing byte window.
+                let segment = tcp.mss_bytes.min(tcp.total_bytes - tcp.next_sequence);
+                if segment > allowance
+                    && matches!(tcp.control, crate::TcpCongestionControl::Cubic(_))
+                {
                     break;
                 }
+                let size_bytes = segment.min(allowance);
                 let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
                     .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
                 *state.next_payload_seq = state
