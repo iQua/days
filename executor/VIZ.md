@@ -109,14 +109,22 @@ let mut tap = tap.with_host_headroom(residual);
 Omit the grant when the residual is unknown. A missing, zero or insufficient
 grant closes the feed before Start. The simulation still runs normally.
 The executor checks the complete feed, including projection, all ranks
-and three batches per worker, against both the grant and a host memory
+and worker reply storage, against both the grant and a host memory
 snapshot. The snapshot cannot reserve pages against concurrent workloads.
 Failed setup releases staging before ordinary execution.
+
+For a direct CPU run, `tap.with_windows()` requests samples at the first
+round, roughly every 33 ms and at Finish. A Window carries completed-byte
+deltas and queue, service and pause gauges at its right edge. A full ring
+extends the pending window and counts missed cuts. Finish has a reserved
+slot. Exact per-round observation remains the library default and is the
+only mode for partitions. The recorder CLI defaults to sampled windows
+with `--live` and offers `--live --exact` for the per-round stream.
 
 Give the receiver to a separate thread. Drain with `try_recv()`. After an empty poll,
 exit if `is_closed()` or call `idle()` once before polling again. The reader
 adjusts its sleep request between 50 and 500 microseconds. OS scheduling may
-delay wakeup. The producer never waits. Use the snapshot in a Gap record to
+delay wakeup. The producer never waits. In exact mode, use the snapshot in a Gap record to
 resume from the exact cumulative prefix.
 
 Each record borrows a ring slot until the next poll. The reader returns

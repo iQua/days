@@ -1,6 +1,6 @@
 ---
 title: Visualization Architecture
-description: The executor tap, wire format v1, the recorder and the viewer; why the unit is a round; what observation costs when OFF and ON.
+description: How the executor shares sampled windows and exact rounds with the recorder and viewer, and what observation costs.
 ---
 
 **Scope: Days AGO.** The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
@@ -11,7 +11,7 @@ description: The executor tap, wire format v1, the recorder and the viewer; why 
                     (offline, exact)                 (WebSocket)       three.js in Chrome
 
  executor tap (days_executor::viz, CPU library API)
-   -> Rust records (Start, Round, Gap, End, Invalidate) -> a reader thread in the application
+   -> Rust records (Start, Window, Round, Gap, End, Invalidate) -> a reader thread in the application
 
  live CPU:
    executor tap -> days-viz serve --live  -> WebSocket -> viewer
@@ -21,12 +21,12 @@ description: The executor tap, wire format v1, the recorder and the viewer; why 
 
 | Part | Location | Job |
 |---|---|---|
-| Tap | `executor/src/viz.rs`, `executor/src/viz/` | During a CPU run, collect the six directional fields per round, reduce them to rows, keep the cumulative prefix and the running digest, and hand complete records to a reader thread without waiting for it. |
-| Wire format v1 | `src/viz/wire.rs`, `viz/viewer/wire.js`, `viz/golden/` | One byte format for files and WebSocket messages. See [Wire format v1](/docs/visualization/wire-format). |
-| Recorder | `viz/recorder/`, `src/viz/` | Build the dictionary from the scenario, encode records, stream CPU rounds, write committed recordings and replay them. See [Recording and replay](/docs/visualization/recorder). |
+| Tap | `executor/src/viz.rs`, `executor/src/viz/` | During a CPU run, sample existing state or collect exact per-round counters, reduce them to rows, keep the cumulative prefix and the running digest, and hand complete records to a reader thread without waiting for it. |
+| Wire formats | `src/viz/wire.rs`, `viz/viewer/wire.js`, `viz/golden/` | Files and WebSockets use the same [DVIZ framing](/docs/visualization/wire-format). |
+| Recorder | `viz/recorder/`, `src/viz/` | Build the dictionary from the scenario, encode records, stream windows or rounds, write committed recordings and replay them. See [Recording and replay](/docs/visualization/recorder). |
 | Viewer | `viz/viewer/` | Validate the stream, keep display history and render the network. See [Viewer](/docs/visualization/viewer). |
 
-## Why rounds and not events
+## Why the viewer uses safe cuts
 
 Packet animators such as NetAnim replay timestamped transmissions. That works offline, after a trace is complete. During a parallel run it does not:
 
@@ -36,7 +36,9 @@ Packet animators such as NetAnim replay timestamped transmissions. That works of
 
 Days AGO already computes a common boundary. After the drain and exchange of a round, every LP has processed all events before `H`, and no remote arrival can land before `H`. All gauges in a round therefore describe the same instant, and all counters cover the same interval `[F, H)` across workers and partitions. The viewer shows that interval and the state at its right edge.
 
-Three further rules keep the fields meaningful:
+By default the live CPU recorder requests a sample in the existing worker wake for the first round and again when at least 33 ms have elapsed. Owners read cumulative departure bytes and current gauges before replying. Finish supplies the last cut if any rounds remain. The coordinator subtracts the last published byte totals, combines the gauges and hashes the window. Scheduling can change the cuts and display digest for a given run. It cannot change the confirmed simulation result.
+
+Three further rules apply to exact v1 rounds.
 
 - **Service is charged to every round it overlaps.** A 1,000 ns transmission that spans several 114 ns rounds adds to each of them. Charging it only at its start or its completion would make the link look idle while it is busy. Each direction carries its outstanding completion time across rounds, so an LP that dispatches nothing in a round still reports its ongoing service.
 - **Marks and pauses are counted at the decision.** An ECN mark counts on the admitting queue's outgoing link, even if the packet was already marked. A PFC Pause or Resume counts on the controlled incoming link at the moment it is emitted. The paused mask is read at the transmitter from the controllers that have actually paused it. Reading a final CE bit or comparing end masks would lose decisions.
@@ -47,18 +49,18 @@ Three further rules keep the fields meaningful:
 The tap is the `viz` feature of `days-executor`. It covers CPU runs, both direct (`days_executor::viz::run_cpu`) and partitioned (`days_executor::viz::run_partitioned`). Each takes an `Option<&mut VizObserver>`.
 
 - **Selection once per run.** With `None`, `run_cpu` calls the ordinary `days_executor::run_cpu`. `Some` requests observation: the run uses a separately instantiated worker if the observation session can be set up (see the memory grant below), and otherwise closes the feed and runs the ordinary CPU path. A partitioned run also declines observation, and runs ordinarily, when any rank is a device rank or when `cross_channel_capacity` is set. In the ordinary instantiation the collection hooks are zero-sized and disappear at compile time, so no worker checks whether it is being observed.
-- **Private counters.** Each worker owns preallocated counters for its active LPs and controlled links. Ownership moves only with the existing commands, replies and production reports. The coordinator folds the worker deltas at its merge, reduces rows, updates the cumulative prefix and the digest, and publishes. In a partitioned run only rank 0 publishes, after every rank's production report for the round has arrived.
-- **A ring that never blocks the simulation.** `VizObserver::channel(groups, pages)` creates a single-producer, single-consumer ring. Each page holds 64 rounds, and four pages are recommended. If the reader falls behind, the producer keeps accumulating the cumulative prefix, and the reader later receives a `Gap` record that carries the matching snapshot. The simulation loop does no recording or network output and never waits for the reader. (Admission at run entry reads available host memory: on macOS from the Mach VM statistics, on Linux from `/proc/meminfo` and the cgroup memory files. On other systems observation is always declined.)
+- **Exact mode counters.** Each worker owns preallocated counters for its active LPs and controlled links. Ownership moves only with the existing commands, replies and production reports. The coordinator folds the worker deltas at its merge, reduces rows, updates the cumulative prefix and the digest, and publishes. In a partitioned run only rank 0 publishes, after every rank's production report for the round has arrived.
+- **A ring that never blocks the simulation.** `VizObserver::channel(groups, pages)` creates a single-producer, single-consumer ring. Each page holds 64 records. In sampled mode, missed cuts extend the pending window until the next publication, with a final buffer reserved for Finish. In exact mode, if the reader falls behind, the producer keeps accumulating the cumulative prefix, and the reader later receives a `Gap` record that carries the matching snapshot. The simulation loop does no recording or network output and never waits for the reader. (Admission at run entry reads available host memory: on macOS from the Mach VM statistics, on Linux from `/proc/meminfo` and the cgroup memory files. On other systems observation is always declined.)
 - **A residual memory grant.** The feed gets zero bytes until the caller passes a verified residual budget to `with_host_headroom`, after reserving the ordinary run's peak and all other work on the host. At run entry the executor computes the storage the feed needs and admits it only if it fits both the grant and the host's currently available memory. A missing or insufficient grant, or too little available memory, closes the feed before its first record, and the simulation runs normally.
 - **Attempts.** A failed run invalidates the started attempt. A successful run does not send `End` by itself: after the call returns, the application must call `confirm` (or `confirm_partitioned`) once with the actual result. That call computes the Summary fingerprint outside the executor call and sends `End`.
 
-The tap emits Rust records (`Start`, `Round`, `Gap`, `End`, `Invalidate`). The writer that consumes them supplies the dictionary, the run ID and the wire framing. `executor/VIZ.md` documents the reader loop and the build requirements for an application that uses the tap.
+The tap emits Rust records (`Start`, `Window`, `Round`, `Gap`, `End`, `Invalidate`). The writer that consumes them supplies the dictionary, the run ID and the wire framing. `executor/VIZ.md` documents the reader loop and the build requirements for an application that uses the tap.
 
 ## The recorder
 
 The `viz` feature builds `days-viz`. Offline `record` computes each row from Scalar witnesses and requires the requested backend's Summary to equal the Scalar result. `serve` replays the recording to one WebSocket client at a time.
 
-Both commands accept [`--live` for CPU runs](/docs/visualization/recorder#live-cpu-runs). The writer reads the bounded ring on a separate thread and validates the tap's digest. It sends the dictionary and first round immediately, then batches ready rounds until the ring empties, a control arrives, or a batch reaches 64 KiB or 2 ms. A slow writer can lose intervals. A GAP and its matching SNAPSHOT restore the cumulative prefix. After a successful CPU return, the application calls `confirm` on the Summary. Only END commits the attempt.
+Both commands accept [`--live` for CPU runs](/docs/visualization/recorder#live-cpu-runs). The writer reads the bounded ring on a separate thread and validates the tap's digest. It sends sampled windows immediately. With `--exact`, it sends the dictionary and first round immediately, then batches ready rounds until the ring empties, a control arrives, or a batch reaches 64 KiB or 2 ms. A slow writer can lose intervals. A GAP and its matching SNAPSHOT restore the cumulative prefix. After a successful CPU return, the application calls `confirm` on the Summary. Only END commits the attempt.
 
 ## The viewer
 
@@ -78,7 +80,7 @@ The split build is what supports the claim that an OFF run executes the same mac
 
 ## What ON costs
 
-ON adds work in proportion to events and to rounds. The figures below were measured on an Apple M5 Max Mac with CPU-1 and CPU-2 at tap revision `607865e0`, with 64 groups, four pages, Summary results and a local draining reader. Later changes to the reader and to memory admission have not been re-measured. Each row is a separate series of 30 paired blocks. The median is the paired On/Off change in instructions per successful round, with a 95% bootstrap interval.
+Sampled mode adds one cadence decision per round and reads direction state only at sample cuts. The event loop uses the ordinary dispatch. Exact v1 counts decisions during each event and folds the counters every round. The exact v1 figures below were measured on an Apple M5 Max Mac with CPU-1 and CPU-2 at tap revision `607865e0`, with 64 groups, four pages, Summary results and a local draining reader. Later changes to the reader and to memory admission have not been re-measured. Each row is a separate series of 30 paired blocks. The median is the paired On/Off change in instructions per successful round, with a 95% bootstrap interval.
 
 | Input | Workers | On/Off median | 95% interval | Dispersion control |
 |---|---:|---:|---:|---|
