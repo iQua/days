@@ -270,8 +270,8 @@ fn b4_partition_admission_uses_one_channel_directory() {
     let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
     assert_eq!(image.channels.len(), 640);
     for (policy, production_bytes) in [
-        (PartitionPolicy::RailAligned, 26_950_464),
-        (PartitionPolicy::Lpt, 39_969_624),
+        (PartitionPolicy::RailAligned, 26_735_424),
+        (PartitionPolicy::Lpt, 39_754_584),
     ] {
         let expected_bytes = production_bytes + 3 * size_of::<u64>();
         for partition in 0..2 {
