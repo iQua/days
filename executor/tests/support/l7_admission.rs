@@ -26,8 +26,28 @@ pub fn reject(image: &SimulationImage, invariant: &str) {
     }
 }
 
-pub fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
+// This support module is shared by test targets with different fixtures.
+#[allow(dead_code)]
+pub fn reject_ready(image: &SimulationImage) {
+    reject(image, "pending TxReady");
+}
+
+/// Test the unsupported import, then use the raw Scalar oracle to build
+/// its admitted sibling after the complete service instant.
+#[allow(dead_code)]
+pub fn after_ready(image: SimulationImage, end: u64) -> SimulationImage {
+    reject_ready(&image);
+    let next = scalar_prefix(image, end);
+    assert_admitted(&next);
+    next
+}
+
+pub fn checkpoint(image: SimulationImage, end: u64) -> SimulationImage {
     validate(&image, Backend::Scalar).unwrap();
+    scalar_prefix(image, end)
+}
+
+fn scalar_prefix(mut image: SimulationImage, end: u64) -> SimulationImage {
     let prefix = run_scalar(&image, Some(end)).unwrap();
     image.host_states = prefix.host_states;
     image.switch_states = prefix.switch_states;

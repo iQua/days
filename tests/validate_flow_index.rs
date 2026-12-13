@@ -231,9 +231,8 @@ fn with_preloaded_ack_arrivals(source: &SimulationImage, times_ns: &[u64]) -> Si
     image
 }
 
-/// The timer-installation bound counts only the preloaded ACK arrivals inside the run horizon;
-/// the attempt bound counts every one of them. A stop time that admits some arrivals of a flow
-/// and not others is the only image shape that tells the two counts apart.
+/// Compare the raw arrival count with the subset inside the run horizon.
+/// Only the latter can trigger TCP sends and timer installations.
 #[test]
 fn truncated_stop_times_separate_the_two_preloaded_ack_counts() {
     let source = compile_fixture("configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml");

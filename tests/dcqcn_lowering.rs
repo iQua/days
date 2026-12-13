@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "../executor/tests/support/l7_admission.rs"]
+mod admission;
+
 use std::fs;
 
 use days::scenario::compile_config;
@@ -312,21 +316,11 @@ fn blocked_dcqcn_pacing_token_is_counted_once_at_service_boundaries() {
     validate(&below_max, Backend::Scalar)
         .expect("the review fixture's logical service bound fits below u64::MAX");
 
-    // With no controller timer (P16 ruling D2), the latest departure is the last pacing tick
-    // (159,999 ns) rather than the last control tick, so the exact boundary moved: the reverse
-    // link may take exactly 17,000 ns more per CNP before the service bound passes u64::MAX
-    // (bisected when this test was re-pinned).
+    // The new base is the 500,000 ns stop plus one pacing interval.
+    // That leaves 14 ns above the service reservation for 20 CNPs.
     let mut exact = below_max;
-    let reverse = exact.flows[0].reverse_route[0];
-    exact.links[reverse.0 as usize].propagation_ns += 17_000;
-    exact
-        .channels
-        .iter_mut()
-        .find(|channel| channel.link == reverse)
-        .expect("reverse channel exists")
-        .min_delay_ns += 17_000;
-    validate(&exact, Backend::Scalar).expect("the exact u64 service-time boundary must validate");
-
+    exact.stop_time_ns += 14;
+    validate(&exact, Backend::Scalar).expect("the exact service and timer boundary must fit");
     let mut one_past = exact;
     let reverse = one_past.flows[0].reverse_route[0];
     one_past.links[reverse.0 as usize].propagation_ns += 1;
@@ -339,7 +333,7 @@ fn blocked_dcqcn_pacing_token_is_counted_once_at_service_boundaries() {
     let error = validate(&one_past, Backend::Scalar)
         .expect_err("one additional nanosecond per CNP is genuinely beyond u64")
         .to_string();
-    assert!(error.contains("conservative service bound"), "{error}");
+    assert!(error.contains("service and timer horizon"), "{error}");
 }
 
 #[test]
@@ -380,6 +374,7 @@ fn canonical_dcqcn_cnp_checkpoint_keeps_validating() {
     });
     image.initial_events.sort_by_key(|event| event.key);
 
+    let image = admission::after_ready(image, 2);
     validate(&image, Backend::Scalar).expect("a canonical 64-byte NotECT CNP checkpoint is legal");
     validate(&image, Backend::Cpu { workers: 2 })
         .expect("the canonical CNP checkpoint is legal on CPU");
@@ -997,8 +992,7 @@ fn dcqcn_reverse_cnp_service_time_closes_at_u64_max() {
     let flow = exact.flows[0].clone();
     let packet_count =
         (dcqcn.rate.total_bytes - generator.bytes_emitted).div_ceil(dcqcn.rate.packet_size_bytes);
-    let latest_pacing_time = generator.next_emission.departure_time_ns
-        + (packet_count - 1) * dcqcn.rate.pacing_interval_ns;
+    let latest = exact.stop_time_ns + dcqcn.rate.pacing_interval_ns;
     let forward_service = flow
         .route
         .iter()
@@ -1027,7 +1021,7 @@ fn dcqcn_reverse_cnp_service_time_closes_at_u64_max() {
         link.delay_ns(dcqcn.cnp_size_bytes).unwrap()
     };
     let reverse_delay =
-        (u64::MAX - latest_pacing_time - forward_service - other_reverse_service) / packet_count;
+        (u64::MAX - latest - forward_service - other_reverse_service) / packet_count;
     assert!(reverse_delay > reverse_serialization);
     exact.links[reverse_index].propagation_ns = reverse_delay - reverse_serialization;
     let exact_channel_delay = exact.links[reverse_index]
@@ -1052,11 +1046,7 @@ fn dcqcn_reverse_cnp_service_time_closes_at_u64_max() {
     let error = validate(&one_past, Backend::Scalar)
         .unwrap_err()
         .to_string();
-    assert!(
-        error.contains("maximum generator departure time")
-            && error.contains("conservative service bound"),
-        "{error}"
-    );
+    assert!(error.contains("service and timer horizon"), "{error}");
 }
 
 /// A DCQCN flow whose first pacing tick cannot cover a packet lowers `Blocked`, as the validator's

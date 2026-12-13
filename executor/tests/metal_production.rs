@@ -278,8 +278,15 @@ fn p21_l7b_future_payload() {
         payload: PayloadId(2),
     });
     image.host_states[0].next_origin_seq = 2;
+    admission::reject(&image, "imported timeout overlaps a future payload");
+
+    // The generator issues 0, 2 and 4. An unclaimed timer outside its
+    // allocation range remains schedulable under the E5 import contract.
+    image.initial_events[1].payload = PayloadId(6);
     let before = admission::checkpoint(image, 0);
-    admission::resume(&before, Some(1));
+    let saved = admission::resume(&before, Some(1));
+    assert!(saved.pending_events.contains(&before.initial_events[1]));
+    assert!(admission::resume(&before, None).pending_events.is_empty());
 }
 
 fn converging_generators_image() -> SimulationImage {
@@ -1205,6 +1212,7 @@ fn rich_mid_state_image() -> SimulationImage {
     });
     image.initial_events.sort_unstable_by_key(|event| event.key);
 
+    admission::reject_ready(&image);
     let partial = run_scalar_with_observations(&image, Some(5), ObservationMode::Full)
         .expect("partial scalar checkpoint construction must run");
     image.host_states = partial.host_states;
@@ -1451,12 +1459,19 @@ fn process_wide_guard_recovers_after_a_mid_execution_panic() {
 /// neither faults nor changes a byte there.
 #[test]
 fn metal_global_outbox_capacity_faults_only_the_legacy_staged_exchange() {
-    let mut image = uneven_multi_lp_backlog_image();
-    for state in image.host_states.iter_mut().step_by(2) {
-        state.queue.truncate(1);
-        state.sourced_packets = 1;
-        state.next_payload_seq = 1;
-    }
+    let backlog = |count: usize| {
+        let mut image = uneven_multi_lp_backlog_image();
+        for state in image.host_states.iter_mut().step_by(2) {
+            state.queue.truncate(count);
+            state.sourced_packets = count as u64;
+            state.next_payload_seq = count as u64;
+        }
+        image
+    };
+    admission::reject_ready(&backlog(1));
+    // The first packet is already in service at the cut. One waiter per
+    // source still produces exactly three new remote arrivals on the device.
+    let image = admission::after_ready(backlog(2), 1);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar multi-producer recovery oracle must run");
     let executor = MetalExecutor::new().expect("Metal executor must initialize");
@@ -1959,7 +1974,7 @@ fn metal_reverse_route_switch_capacity_is_sized_for_feedback() {
 
 #[test]
 fn metal_default_capacity_handles_a_service_rate_backlog_drain() {
-    let image = backlog_drain_image();
+    let image = admission::after_ready(backlog_drain_image(), 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar backlog oracle must run");
     let metal =
@@ -2006,7 +2021,7 @@ fn metal_default_fel_capacity_covers_packets_resident_on_a_long_link() {
 
 #[test]
 fn metal_tiny_physical_transition_chunks_relaunch_to_exact_parity() {
-    let image = backlog_drain_image();
+    let image = admission::after_ready(backlog_drain_image(), 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar backlog oracle must run");
 
@@ -2058,7 +2073,7 @@ fn metal_tiny_physical_transition_chunks_relaunch_to_exact_parity() {
 
 #[test]
 fn metal_continuations_advance_across_uneven_active_lps() {
-    let image = uneven_multi_lp_backlog_image();
+    let image = admission::after_ready(uneven_multi_lp_backlog_image(), 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar multi-LP backlog oracle must run");
     let uncapped = run_metal_with_observations(
@@ -2105,7 +2120,7 @@ fn metal_continuations_advance_across_uneven_active_lps() {
 
 #[test]
 fn metal_continuations_cross_a_bounded_encoding_wave_exactly() {
-    let image = uneven_multi_lp_backlog_image();
+    let image = admission::after_ready(uneven_multi_lp_backlog_image(), 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar wave-boundary oracle must run");
 
@@ -2160,6 +2175,8 @@ fn metal_continuations_cross_a_bounded_encoding_wave_exactly() {
 #[test]
 fn metal_full_path_matches_scalar_from_a_rich_mid_state() {
     let image = rich_mid_state_image();
+    assert!(image.host_states.iter().any(|state| state.tx_ready_pending));
+    let image = admission::after_ready(image, 6);
     assert!(
         image
             .host_states
@@ -2172,7 +2189,12 @@ fn metal_full_path_matches_scalar_from_a_rich_mid_state() {
             .iter()
             .any(|state| state.in_service.is_some())
     );
-    assert!(image.host_states.iter().any(|state| state.tx_ready_pending));
+    assert!(
+        image
+            .host_states
+            .iter()
+            .all(|state| !state.tx_ready_pending)
+    );
     assert!(
         image
             .initial_events
@@ -2192,7 +2214,7 @@ fn metal_full_path_matches_scalar_from_a_rich_mid_state() {
         })
     }));
 
-    let checkpoint = run_metal(&image, Some(6), MetalConfig::default())
+    let checkpoint = run_metal(&image, Some(7), MetalConfig::default())
         .expect("streams-enabled checkpoint classification must run");
     assert_eq!(
         checkpoint.memory_layout.checkpoint_fallback_events,
@@ -2339,6 +2361,14 @@ fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor()
     constant.interval_ns = 10;
     generator.kind = FlowGeneratorKind::Constant(constant);
 
+    assert!(
+        validate(&image, Backend::Metal)
+            .unwrap_err()
+            .to_string()
+            .contains("service and timer horizon")
+    );
+    // Leave exactly two ns for service. The unused next emission still overflows.
+    image.stop_time_ns = u64::MAX - 2;
     assert_full_parity(&image, None);
 }
 

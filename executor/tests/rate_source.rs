@@ -685,7 +685,7 @@ fn blocked_rate_source_reserves_every_pacing_tick_in_the_time_domain() {
         .expect_err("the blocked source's next pacing deadline exceeds u64")
         .to_string();
     assert!(
-        error.contains("latest pacing time exceeds u64"),
+        error.contains("service and timer horizon"),
         "expected a pacing-time closure diagnostic, got: {error}"
     );
 }

@@ -274,6 +274,24 @@ fn ready_token_and_remote_arrival_image() -> SimulationImage {
     image
 }
 
+// Start before the source arrival. Its handler issues and consumes the
+// wakeup in the same instant, while the earlier packet is still in flight.
+fn before_source_arrival(mut image: SimulationImage) -> SimulationImage {
+    let source = &mut image.host_states[0];
+    let arrival = image
+        .initial_events
+        .iter_mut()
+        .find(|event| event.target == SOURCE && event.kind == EventKind::TxReady)
+        .unwrap();
+    arrival.kind = EventKind::PacketArrival;
+    arrival.key.phase = event_phase(arrival.kind);
+    arrival.payload = source.queue.pop_front().unwrap();
+    source.tx_ready_pending = false;
+    source.sourced_packets -= 1;
+    image.initial_events.sort_unstable_by_key(|event| event.key);
+    image
+}
+
 fn assert_equivalent(image: &SimulationImage, exclusive_horizon_ns: Option<u64>) {
     let global =
         run_scalar_with_observations(image, exclusive_horizon_ns, ObservationMode::Full).unwrap();
@@ -355,6 +373,8 @@ fn in_flight_completion_and_remote_arrival_remain_valid_and_equivalent() {
 #[test]
 fn ready_control_token_can_coexist_with_an_in_flight_payload() {
     let image = ready_token_and_remote_arrival_image();
+    admission::reject_ready(&image);
+    let image = before_source_arrival(image);
     validate(&image, Backend::Scalar).unwrap();
     validate(&image, Backend::Cpu { workers: 1 }).unwrap();
     assert_equivalent(&image, None);
@@ -379,6 +399,121 @@ fn ready_control_token_can_coexist_with_an_in_flight_payload() {
 }
 
 #[test]
+fn p21_l9_ready_cannot_outlive_its_in_flight_packet() {
+    for stop in [5, 100] {
+        for marked in [false, true] {
+            let mut image = ready_token_and_remote_arrival_image();
+            image.initial_events[0].key.time_ns = 6;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            image.initial_packets[0].ecn_marked = marked;
+            image.stop_time_ns = stop;
+            admission::reject_ready(&image);
+
+            // A wakeup earlier than delivery also cannot survive a save.
+            image.initial_events[1].key.time_ns = 1;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            admission::reject_ready(&image);
+            let saved = admission::checkpoint(before_source_arrival(image), 5);
+            assert!(saved.initial_packets.iter().all(|p| p.id != PACKET));
+            admission::resume(&saved, None);
+        }
+    }
+}
+
+#[test]
+fn p21_l9_imported_timeout_cannot_extend_ready_packet_lifetime() {
+    for marked in [false, true] {
+        let mut image = ready_token_and_remote_arrival_image();
+        image.initial_events[0].key.time_ns = 6;
+        image.initial_events.sort_unstable_by_key(|event| event.key);
+        image.initial_packets[0].ecn_marked = marked;
+        image.host_states[0].next_origin_seq = 4;
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 7,
+                phase: event_phase(EventKind::RetransmissionTimeout),
+                origin_node: SOURCE,
+                origin_seq: 3,
+            },
+            target: SOURCE,
+            kind: EventKind::RetransmissionTimeout,
+            payload: PACKET,
+        });
+        admission::reject_ready(&image);
+        image.stop_time_ns = 10;
+        let saved = admission::checkpoint(before_source_arrival(image), 5);
+        assert!(saved.initial_packets.iter().all(|p| p.id != PACKET));
+        assert!(
+            saved
+                .initial_events
+                .iter()
+                .any(|e| e.kind == EventKind::RetransmissionTimeout)
+        );
+        assert!(admission::resume(&saved, None).pending_events.is_empty());
+        assert_full_parity(&saved);
+    }
+}
+
+fn add_source_timeout(image: &mut SimulationImage) {
+    let source = &mut image.host_states[0];
+    image.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 7,
+            phase: event_phase(EventKind::RetransmissionTimeout),
+            origin_node: SOURCE,
+            origin_seq: source.next_origin_seq,
+        },
+        target: SOURCE,
+        kind: EventKind::RetransmissionTimeout,
+        payload: PACKET,
+    });
+    source.next_origin_seq += 1;
+}
+
+#[test]
+fn review_l9_ready_timeout_variants() {
+    for time_ns in [1, 4] {
+        for marked in [false, true] {
+            let mut image = ready_token_and_remote_arrival_image();
+            image.initial_packets[0].ecn_marked = marked;
+            image.initial_events[0].key.time_ns = time_ns;
+            image.initial_events.sort_unstable_by_key(|event| event.key);
+            add_source_timeout(&mut image);
+            admission::reject_ready(&image);
+
+            // Tying the timeout to delivery doesn't make the wakeup reachable.
+            let mut tied = image.clone();
+            tied.initial_events.last_mut().unwrap().key.time_ns = 4;
+            tied.initial_events.sort_unstable_by_key(|event| event.key);
+            admission::reject_ready(&tied);
+            let result = admission::resume(&before_source_arrival(tied), Some(5));
+            assert!(result.resident_packets.iter().all(|p| p.id != PACKET));
+
+            // Naming the local queue still leaves an imported wakeup.
+            let ready = image
+                .initial_events
+                .iter_mut()
+                .find(|event| event.kind == EventKind::TxReady)
+                .unwrap();
+            ready.payload = PayloadId(2);
+            admission::reject_ready(&image);
+            image.stop_time_ns = 10;
+            let image = before_source_arrival(image);
+            let result = admission::resume(&image, Some(5));
+            assert!(result.resident_packets.iter().all(|p| p.id != PACKET));
+            assert!(
+                result
+                    .pending_events
+                    .contains(image.initial_events.last().unwrap())
+            );
+            let saved = admission::checkpoint(image, 5);
+            assert!(admission::resume(&saved, None).pending_events.is_empty());
+            assert_full_parity(&saved);
+        }
+    }
+}
+
+#[test]
 fn backends_preserve_accepted_orphan_packet_snapshots() {
     let mut lost_remote = in_flight_image(4);
     lost_remote
@@ -391,16 +526,24 @@ fn backends_preserve_accepted_orphan_packet_snapshots() {
     orphan_ready
         .initial_events
         .retain(|event| event.kind == EventKind::TxReady);
-    validate(&orphan_ready, Backend::Scalar).unwrap();
-    validate(&orphan_ready, Backend::Cpu { workers: 2 }).unwrap();
+    admission::reject_ready(&orphan_ready);
+    let orphan = before_source_arrival(orphan_ready);
+    validate(&orphan, Backend::Scalar).unwrap();
+    validate(&orphan, Backend::Cpu { workers: 2 }).unwrap();
 
-    for image in [lost_remote, orphan_ready] {
-        let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+    for image in [lost_remote, orphan] {
+        assert_full_parity(&image);
+    }
+}
+
+fn assert_full_parity(image: &SimulationImage) {
+    let expected = run_scalar_with_observations(image, None, ObservationMode::Full).unwrap();
+    for workers in [1, 2] {
         let actual = run_cpu_with_observations(
-            &image,
+            image,
             None,
             CpuConfig {
-                workers: 2,
+                workers,
                 granularity: ChunkGranularity::Fixed(1),
                 ..CpuConfig::default()
             },
@@ -408,30 +551,28 @@ fn backends_preserve_accepted_orphan_packet_snapshots() {
         )
         .unwrap();
         assert_eq!(actual.result, expected);
+    }
 
-        #[cfg(feature = "cuda")]
-        {
-            let actual = run_cuda_with_observations(
-                &image,
-                None,
-                CudaConfig::default(),
-                ObservationMode::Full,
-            )
-            .unwrap();
-            assert_device_full_result_eq(&actual.result, &expected, "CUDA orphan snapshot");
-        }
+    #[cfg(feature = "cuda")]
+    for streams_enabled in [false, true] {
+        let config = CudaConfig {
+            streams_enabled,
+            ..CudaConfig::default()
+        };
+        let actual =
+            run_cuda_with_observations(image, None, config, ObservationMode::Full).unwrap();
+        assert_device_full_result_eq(&actual.result, &expected, "CUDA snapshot");
+    }
 
-        #[cfg(all(feature = "metal", target_vendor = "apple"))]
-        {
-            let actual = run_metal_with_observations(
-                &image,
-                None,
-                MetalConfig::default(),
-                ObservationMode::Full,
-            )
-            .unwrap();
-            assert_device_full_result_eq(&actual.result, &expected, "Metal orphan snapshot");
-        }
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    for streams_enabled in [false, true] {
+        let config = MetalConfig {
+            streams_enabled,
+            ..MetalConfig::default()
+        };
+        let actual =
+            run_metal_with_observations(image, None, config, ObservationMode::Full).unwrap();
+        assert_device_full_result_eq(&actual.result, &expected, "Metal snapshot");
     }
 }
 
@@ -873,7 +1014,7 @@ fn bounded_spin_configuration_preserves_static_and_dynamic_results() {
     }
 }
 
-fn blocked_feedback_image() -> SimulationImage {
+fn blocked_feedback_with_ready() -> SimulationImage {
     let forward = LinkDescriptor {
         id: LinkId(0),
         source: NodeId(0),
@@ -998,6 +1139,31 @@ fn blocked_feedback_image() -> SimulationImage {
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
     }
+}
+
+fn blocked_feedback_image() -> SimulationImage {
+    let mut image = blocked_feedback_with_ready();
+    admission::reject_ready(&image);
+
+    // Begin in service so completion still runs at 5 ns and the blocked
+    // source first sees the feedback at 6 ns.
+    let sink = &mut image.host_states[1];
+    sink.in_service = sink.queue.pop_front();
+    sink.tx_ready_pending = false;
+    image.links[1].propagation_ns = 1;
+    image.channels[1] = RemoteChannel::for_packet_link(image.links[1], 1).unwrap();
+    let completion = &mut image.initial_events[0];
+    completion.kind = EventKind::TxComplete;
+    completion.key.phase = event_phase(completion.kind);
+    let mut arrival = *completion;
+    arrival.kind = EventKind::RemoteArrival;
+    arrival.key.phase = event_phase(arrival.kind);
+    arrival.key.time_ns = 6;
+    arrival.key.origin_seq = sink.next_origin_seq;
+    sink.next_origin_seq += 1;
+    arrival.target = SOURCE;
+    image.initial_events.push(arrival);
+    image
 }
 
 #[test]
@@ -1250,6 +1416,88 @@ fn canonical_exchange_image() -> SimulationImage {
         seeded_all_to_alls: Vec::new(),
         stage_streams: Vec::new(),
     }
+}
+
+#[test]
+fn review_l9_queued_remote() {
+    let mut image = canonical_exchange_image();
+    let switch = &mut image.switch_states[0];
+    switch.queues[0].queue.push_back(PACKET);
+    switch.queues[0].tx_ready_pending = true;
+    switch.next_origin_seq = 1;
+    switch.arrived_packets = 1;
+
+    let mut local = image.initial_packets[0];
+    local.id = PayloadId(4);
+    image.initial_packets.push(local);
+    let host = &mut image.host_states[0];
+    host.queue.push_back(local.id);
+    host.tx_ready_pending = true;
+    host.sourced_packets = 2;
+    host.departed_packets = 1;
+    host.next_payload_seq = 2;
+    host.next_origin_seq = 3;
+    let ready = |target, time_ns, origin_seq| Event {
+        key: EventKey {
+            time_ns,
+            phase: event_phase(EventKind::TxReady),
+            origin_node: target,
+            origin_seq,
+        },
+        target,
+        kind: EventKind::TxReady,
+        payload: PACKET,
+    };
+    image.initial_events[1] = ready(SOURCE, 6, 2);
+    image.initial_events.push(ready(NodeId(2), 0, 0));
+    image.initial_events.sort_unstable_by_key(|event| event.key);
+    admission::reject_ready(&image);
+    add_source_timeout(&mut image);
+    admission::reject_ready(&image);
+
+    // Both wakeups remain constructed when each names its own queue.
+    let host_ready = image
+        .initial_events
+        .iter_mut()
+        .find(|event| event.target == SOURCE && event.kind == EventKind::TxReady)
+        .unwrap();
+    host_ready.payload = local.id;
+    admission::reject_ready(&image);
+
+    // Let the two arrivals issue their own wakeups. Packet 0 leaves the
+    // switch and expires before the source's imported timeout fires.
+    let mut image = canonical_exchange_image();
+    // Each generatorless flow can preload a single source arrival.
+    let mut second = image.flows[0].clone();
+    second.id = FlowId(2);
+    local.flow = second.id;
+    image.flows.push(second);
+    image.initial_packets.push(local);
+    let mut later = image.initial_events[1];
+    later.payload = local.id;
+    later.key.time_ns = 6;
+    let host = &mut image.host_states[0];
+    later.key.origin_seq = host.next_origin_seq;
+    host.next_origin_seq += 1;
+    host.next_payload_seq = 2;
+    image.initial_events.push(later);
+    for cut in [1, 2, 5] {
+        admission::resume(&image, Some(cut));
+    }
+    // Import the stale timer only after the source has issued packet 0.
+    let mut image = admission::checkpoint(image, 5);
+    add_source_timeout(&mut image);
+    image.initial_events.last_mut().unwrap().key.time_ns = 17;
+    let saved = admission::checkpoint(image.clone(), 13);
+    assert!(saved.initial_packets.iter().all(|p| p.id != PACKET));
+    assert!(
+        saved
+            .initial_events
+            .contains(image.initial_events.last().unwrap())
+    );
+    assert!(admission::resume(&saved, None).pending_events.is_empty());
+    assert_full_parity(&saved);
+    assert!(admission::resume(&image, None).pending_events.is_empty());
 }
 
 #[test]
@@ -3694,7 +3942,7 @@ fn p21_queued_packet_cannot_also_be_in_flight() {
 
 #[test]
 fn p21_taking_states_invalidates_the_validation_verdict() {
-    let image = ready_token_and_remote_arrival_image();
+    let image = in_flight_image(3);
     let validated = days_executor::ValidatedImage::new(image, Backend::Metal).unwrap();
     let mut input = days_executor::RunImage::from(validated);
     let _ = input.take_states();

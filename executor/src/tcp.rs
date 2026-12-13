@@ -17,8 +17,8 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const CUBIC_MAX_SEGMENTS: u64 = 2_000_000;
 const CUBIC_MAX_WINDOW_SCALED: u64 = CUBIC_MAX_SEGMENTS * CUBIC_WINDOW_SCALE;
 const INITIAL_SSTHRESH_BYTES: u64 = 65_535;
-const MIN_RTO_NS: u64 = 1_000_000_000;
-const MAX_RTO_NS: u64 = 60_000_000_000;
+pub(crate) const MIN_RTO_NS: u64 = 1_000_000_000;
+pub(crate) const MAX_RTO_NS: u64 = 60_000_000_000;
 const RTO_CLOCK_GRANULARITY_NS: u64 = 1_000_000;
 
 /// Observable sender phase shared by Reno and CUBIC.

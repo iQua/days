@@ -246,7 +246,7 @@ constexpr ulong SR_IS_STAGE = 64;
 constexpr ulong SR_LOCAL_JOIN = 128;
 constexpr ulong SR_INBOUND_JOIN = 256;
 constexpr ulong SR_LOCAL_CREDITED = 512;
-constexpr ulong SR_INBOUND_CREDIT = 1024;
+constexpr ulong SR_INBOUND_CREDIT = 1ul << 31; // In the immutable list word.
 constexpr ulong SR_JOIN_ONE = 1ul << 32;
 constexpr uint PFC_ROW_HEADER_WORDS = 5;
 constexpr uint PFC_INGRESS_WORDS = 43;
@@ -5159,15 +5159,15 @@ __device__ __noinline__ void roce_settle(ulong *row, ulong parked_status) {
 
 // `restart_roce_pacer` for non-feedback callers (timeout and PFC RESUME): a parked pacer with
 // packets to send restarts on the first point of its pacing grid strictly after `now` (ruling D3).
-// `tick` is the restarted tick's time, or NONE when the pacer stays as it is; a restart beyond the
-// stop time leaves it Stopped. False on overflow.
+// A restart through the stop sets `emit_tick`, one beyond the stop leaves the pacer Stopped.
+// False on overflow.
 __device__ __forceinline__ bool roce_restart(
     ulong *row,
     ulong now,
     ulong stop,
-    ulong &tick
+    bool &emit_tick
 ) {
-    tick = NONE;
+    emit_tick = false;
     // Every non-feedback restart attempt ends a window park (ruling D7).
     row[G_ROCE_WINDOW_PARKED] = 0;
     ulong total = row[G_RATE_TOTAL];
@@ -5192,7 +5192,7 @@ __device__ __forceinline__ bool roce_restart(
     row[G_DEPARTURE] = time;
     if (time <= stop) {
         row[G_ROCE_PACER_ARMED] = 1;
-        tick = time;
+        emit_tick = true;
     } else {
         row[G_STATUS] = 3;
     }
@@ -5203,8 +5203,8 @@ __device__ __forceinline__ bool roce_restart(
 // (design §2.4) when `window_parked` holds (at or before floor: stay parked while bound unless
 // variable-window due <= floor, else re-arm at floor without re-anchoring; strictly past floor:
 // F2 re-anchor at `now`), and D3 otherwise. Out of line for G12 register budget (design §4);
-// returns `{ok, tick}` by value so `tick` never spills to local memory.
-__device__ __noinline__ ulong2 roce_restart_feedback(
+// returns `{ok, emit_tick}` by value to avoid spilling the output to local memory.
+__device__ __noinline__ uint2 roce_restart_feedback(
     ulong *row,
     ulong now,
     ulong stop
@@ -5214,7 +5214,7 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
     ulong total = row[G_RATE_TOTAL];
     if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
         row[G_ROCE_SND_UNA] >= total) {
-        return make_ulong2(1ul, NONE);
+        return make_uint2(1, 0);
     }
     if (window_parked) {
         ulong floor = row[G_DEPARTURE];
@@ -5222,23 +5222,23 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
             if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
                 !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= floor)) {
                 row[G_ROCE_WINDOW_PARKED] = 1;
-                return make_ulong2(1ul, NONE);
+                return make_uint2(1, 0);
             }
             if (floor <= stop) {
                 row[G_ROCE_PACER_ARMED] = 1;
-                return make_ulong2(1ul, floor);
+                return make_uint2(1, 1);
             }
             row[G_STATUS] = 3;
-            return make_ulong2(1ul, NONE);
+            return make_uint2(1, 0);
         }
         row[G_RATE_FIRST] = now;
         row[G_DEPARTURE] = now;
         if (now <= stop) {
             row[G_ROCE_PACER_ARMED] = 1;
-            return make_ulong2(1ul, now);
+            return make_uint2(1, 1);
         }
         row[G_STATUS] = 3;
-        return make_ulong2(1ul, NONE);
+        return make_uint2(1, 0);
     }
     ulong first = row[G_RATE_FIRST];
     ulong interval = row[G_RATE_INTERVAL];
@@ -5249,16 +5249,16 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
         ulong product_high;
         u128_from_mul_u64(ticks + 1, interval, product_low, product_high);
         if (ticks == NONE || product_high != 0 || !checked_add(product_low, first, time)) {
-            return make_ulong2(0ul, NONE);
+            return make_uint2(0, 0);
         }
     }
     row[G_DEPARTURE] = time;
     if (time <= stop) {
         row[G_ROCE_PACER_ARMED] = 1;
-        return make_ulong2(1ul, time);
+        return make_uint2(1, 1);
     }
     row[G_STATUS] = 3;
-    return make_ulong2(1ul, NONE);
+    return make_uint2(1, 0);
 }
 
 // P18 f2park (design §2.4 clauses 1, 3 and 4): whether a closing send parks with `next` as its
@@ -5271,32 +5271,33 @@ __device__ __noinline__ bool roce_closing_park(const ulong *row, ulong next) {
 
 // P18 f2park (§2.6 C2): post-`dcqcn_on_feedback` due-guard recheck for a variable-window pair
 // still parked at or before its floor. Out of line for G12 register budget.
-__device__ __noinline__ ulong roce_feedback_recheck_due(
+__device__ __noinline__ bool roce_feedback_recheck_due(
     ulong *row,
     ulong now,
     ulong stop,
-    ulong tick
+    bool emit_tick
 ) {
     ulong floor = row[G_DEPARTURE];
     if (now <= floor && dcqcn_due(row) <= floor) {
         row[G_ROCE_WINDOW_PARKED] = 0;
         if (floor <= stop) {
             row[G_ROCE_PACER_ARMED] = 1;
-            return floor;
+            return true;
         }
         row[G_STATUS] = 3;
     }
-    return tick;
+    return emit_tick;
 }
 
-// Emits the queue pair's restarted pacing tick, then its re-armed timeout (`emit_roce_timers`).
+// Emit only timers installed by this transition, in Scalar order. The row stores
+// their deadlines separately, so every timestamp including ULONG_MAX is valid.
 __device__ __forceinline__ bool roce_emit_timers(
     ulong node,
     const ulong *event,
     const ulong *row,
     ulong flow,
-    ulong tick,
-    ulong timeout,
+    bool emit_tick,
+    bool emit_timeout,
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -5310,14 +5311,15 @@ __device__ __forceinline__ bool roce_emit_timers(
 ) {
     ulong token[EVENT_WORDS];
     roce_token_packet(row, flow, token);
-    if (tick != NONE && !emit_child(
-            node, event, node, PACING_TIMER, tick, token, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
+    if (emit_tick && !emit_child(
+            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
+            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
         return false;
     }
-    return timeout == NONE || emit_child(
-        node, event, node, RETRANSMISSION_TIMEOUT, timeout, token, error, params, node_state,
-        fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    return !emit_timeout || emit_child(
+        node, event, node, RETRANSMISSION_TIMEOUT, row[G_ROCE_RTO_DEADLINE], token, error, params,
+        node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+        tcp_state);
 }
 
 // `host_roce_pacing_timer`: one tick of credit at the controller's current rate, the packet at the
@@ -5383,7 +5385,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
     ulong size = 0;
     ulong payload = 0;
     bool retransmission = false;
-    ulong timeout = NONE;
+    bool emit_timeout = false;
     if (psn < total) {
         ulong tick_low;
         ulong tick_high;
@@ -5419,11 +5421,13 @@ __device__ __forceinline__ bool roce_pacing_tick(
                 row[G_PACKETS] += 1;
             }
             if (row[G_ROCE_RTO] != 0 && !outstanding_before) {
+                ulong timeout;
                 if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
                     set_semantic_error(error, 81, node);
                     return false;
                 }
                 row[G_ROCE_RTO_DEADLINE] = timeout;
+                emit_timeout = true;
             }
             emitted = true;
         }
@@ -5431,7 +5435,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         row[G_RATE_CREDIT_HIGH] = credit_high;
     }
     ulong parked = 1;
-    ulong tick = NONE;
+    bool emit_tick = false;
     if (row[G_ROCE_NEXT_PSN] < total) {
         ulong next;
         if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
@@ -5444,7 +5448,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
                 row[G_ROCE_WINDOW_PARKED] = 1;
             } else {
                 row[G_ROCE_PACER_ARMED] = 1;
-                tick = next;
+                emit_tick = true;
             }
         } else {
             parked = 3;
@@ -5452,7 +5456,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
     }
     roce_settle(row, parked);
     if (!roce_emit_timers(
-            node, event, row, flow, tick, timeout, error, params, node_state, fel_meta,
+            node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
         return false;
     }
@@ -5535,8 +5539,8 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     ulong snd_una = row[G_ROCE_SND_UNA];
     ulong snd_una_before = snd_una;
     bool stale = nack ? acknowledgment < snd_una : acknowledgment <= snd_una;
-    ulong tick = NONE;
-    ulong timeout = NONE;
+    bool emit_tick = false;
+    bool emit_timeout = false;
     if (!stale) {
         bool outstanding_before = snd_una < row[G_BYTES];
         snd_una = max(snd_una, acknowledgment);
@@ -5549,21 +5553,23 @@ __device__ __forceinline__ bool roce_feedback_arrival(
                 return false;
             }
             if (snd_una < row[G_BYTES]) {
+                ulong timeout;
                 if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
                     set_semantic_error(error, 84, node);
                     return false;
                 }
                 row[G_ROCE_RTO_DEADLINE] = timeout;
+                emit_timeout = true;
             } else {
                 row[G_ROCE_RTO_DEADLINE] = 0;
             }
         }
-        ulong2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
+        uint2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
         if (restarted.x == 0) {
             set_semantic_error(error, 84, node);
             return false;
         }
-        tick = restarted.y;
+        emit_tick = restarted.y != 0;
     }
     if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
         dcqcn_settle(row, now);
@@ -5576,12 +5582,12 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
         if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0) {
-            tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], tick);
+            emit_tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], emit_tick);
         }
     }
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
-        node, event, row, flow, tick, timeout, error, params, node_state, fel_meta, fel_records,
+        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
@@ -5622,16 +5628,16 @@ __device__ __forceinline__ bool roce_timeout(
     dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
     row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
     ulong timeout;
-    ulong tick;
+    bool emit_tick;
     if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
-        !roce_restart(row, now, params[P_STOP_TIME], tick)) {
+        !roce_restart(row, now, params[P_STOP_TIME], emit_tick)) {
         set_semantic_error(error, 85, node);
         return false;
     }
     row[G_ROCE_RTO_DEADLINE] = timeout;
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
-        node, event, row, flow, tick, timeout, error, params, node_state, fel_meta, fel_records,
+        node, event, row, flow, emit_tick, true, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
@@ -5866,14 +5872,14 @@ __device__ __forceinline__ bool roce_resume_parked(
             }
             // A phase-0 transition: the controller's due instants before the RESUME apply first.
             dcqcn_materialize_if_due(generator, false, event[E_TIME]);
-            ulong tick;
-            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], tick)) {
+            bool emit_tick;
+            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
                 set_semantic_error(error, 88, node);
                 return false;
             }
             roce_settle(generator, generator[G_STATUS]);
             if (!roce_emit_timers(
-                    node, event, generator, flow, tick, NONE, error, params, node_state, fel_meta,
+                    node, event, generator, flow, emit_tick, false, error, params, node_state, fel_meta,
                     fel_records, remote_meta, remote_staging, stream_state, stream_records,
                     tcp_state)) {
                 return false;
@@ -6057,7 +6063,7 @@ __device__ __forceinline__ bool stage_release(
         row[G_DEPARTURE] = now;
         roce_settle(row, row[G_STATUS]);
         return roce_emit_timers(
-            node, event, row, flow, now, NONE, error, params, node_state, fel_meta, fel_records,
+            node, event, row, flow, true, false, error, params, node_state, fel_meta, fel_records,
             remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
     ulong deadline;
@@ -6208,7 +6214,7 @@ __device__ __forceinline__ bool stage_after_event(
     ulong region = params[P_STAGE_OFFSET];
     ulong list = tcp_state[region + flow * STAGE_ROW_WORDS +
         (inbound ? SR_INBOUND_SUCCESSORS : SR_LOCAL_SUCCESSORS)];
-    ulong count = list & 0xfffffffful;
+    ulong count = list & (SR_INBOUND_CREDIT - 1);
     if (count == 0) {
         return true;
     }
@@ -6237,7 +6243,8 @@ __device__ __forceinline__ bool stage_after_event(
     ulong successors = region + (list >> 32);
     // The advance of this flow's frontier since it was last credited, for its inbound joins.
     ulong advance = 0;
-    if (inbound && (tcp_state[region + flow * STAGE_ROW_WORDS + SR_FLAGS] & SR_INBOUND_CREDIT) != 0) {
+    // The receiver never reads the predecessor's source-owned flags.
+    if ((list & SR_INBOUND_CREDIT) != 0) {
         ulong *credit = tcp_state + successors - 1;
         if (frontier < *credit) {
             set_semantic_error(error, 101, node);
@@ -6613,15 +6620,12 @@ __device__ __forceinline__ bool dispatch_event(
                     set_semantic_error(error, 6, node);
                     return false;
                 }
-                if (!checked_add(
-                    event[E_TIME],
-                    generators[generator_base + 13],
-                    candidate
-                )) {
-                    set_semantic_error(error, 6, node);
-                    return false;
+                // The interval is half-open. A finished source needs no representable successor.
+                ulong interval = generators[generator_base + 13];
+                semantic_next = event[E_TIME] < end && interval < end - event[E_TIME];
+                if (semantic_next) {
+                    candidate = event[E_TIME] + interval;
                 }
-                semantic_next = candidate < end;
             }
             if (semantic_next && candidate <= params[P_STOP_TIME]) {
                 ulong sequence = node_state[node_base + N_NEXT_PAYLOAD];
@@ -7705,7 +7709,7 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     bool valid = false;
     for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
         ulong node = OWNED_LP(index);
-        ulong candidate;
+        ulong candidate = 0;
         bool present = fel_root_time(
             node,
             params,
@@ -8386,7 +8390,7 @@ __device__ void merge_audit(
         stream += params[P_NODE_COUNT]
     ) {
 #endif
-        ulong count = stream_state[stream * META_WORDS + 3];
+        ulong count;
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
             count = stream_state[batch + 2] - stream_state[VISIBILITY_ROW(params, stream) + 1] +
@@ -8397,6 +8401,8 @@ __device__ void merge_audit(
                 count = 0;
             }
 #endif
+        } else {
+            count = stream_state[stream * META_WORDS + 3];
         }
         nonempty += ulong(count != 0);
     }
@@ -8573,6 +8579,12 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
     __shared__ ulong values[1024];
     __shared__ uint exceeded[1024];
+    // Only lane zero publishes a streams + Summary round. Select it from immutable
+    // parameters before any other lane can read the continuation word it clears.
+    bool fast = params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+    if (fast && lane != 0) {
+        return;
+    }
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8581,18 +8593,9 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
         return;
     }
 
-    // T24: on the streams + Summary path, every possible post-control error is already published
-    // directly to `control`, stream merge writes no LP error, and cumulative observation totals are
-    // disabled. The host omits the sweep for exactly this lowered-image predicate; this ordered
-    // dispatch remains as the publish boundary before the next horizon sweep.
-    if (
-        params[P_STREAMS_ENABLED] != 0 &&
-        params[P_FULL_OBSERVATIONS] == 0
-    ) {
-        if (lane == 0) {
-            control[C_CONTINUATION] = 0;
-            control[C_ROUNDS] += 1;
-        }
+    if (fast) {
+        control[C_CONTINUATION] = 0;
+        control[C_ROUNDS] += 1;
         return;
     }
 

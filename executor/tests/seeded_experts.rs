@@ -106,3 +106,12 @@ fn p21_impossible_matrix_byte_size_returns_none() {
     matrix.tokens = 0;
     assert_eq!(matrix.bytes(ranks), None);
 }
+
+#[test]
+fn p21_l9_impossible_expert_table_returns_none_even_with_one_rank() {
+    let mut matrix = fixture(RoutingSkew::Uniform);
+    matrix.experts = 1_u64 << 61;
+    assert_eq!(matrix.received_copies(1), None);
+    matrix.tokens = 0;
+    assert_eq!(matrix.bytes(1), Some(vec![0]));
+}

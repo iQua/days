@@ -7311,6 +7311,206 @@ retransmit_timeout_ns = {timeout}
             )
         }
 
+        fn late_tcp(stop: &str, delay: &str, size: u64, propagation: u64) -> String {
+            let line = LINE.replace("0.001", stop);
+            let traffic = pair(size, 0, 1, 1);
+            let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+            let flow = traffic.replace("RoCE", "TCP");
+            format!(
+                "{line}[link]\npropagation_ns = {propagation}\n{flow}initial_delay = {delay}\n[flow.traffic.tcp]\ncc_algorithm = \"Reno\""
+            )
+        }
+
+        #[test]
+        fn review_l9_late_tcp() {
+            // Both initial deadlines fit. The first timeout backs off and the
+            // second flow learns a larger RTO from its first advancing ACK.
+            for (span, size, propagation) in [
+                (1_000_000_000, 1000, 200_000_000),
+                (800_000_000, 2000, 100_000_000),
+            ] {
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), size, propagation)
+                });
+                let first = image.stop_time_ns - span;
+                let mut saved = checkpoint(image.clone(), first + 1);
+                admits(&saved);
+                assert_eq!(
+                    checkpoint(saved.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                saved.stop_time_ns += TCP_SHIFT_NS;
+                rejects_horizon(&saved);
+            }
+        }
+
+        const TCP_SHIFT_NS: u64 = 120_000_000_000;
+
+        fn seconds(t: u64) -> String {
+            format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000)
+        }
+
+        fn rejects_horizon(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("service and timer horizon"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        // Check the same configuration through lowering and every entry point.
+        fn rejects_horizon_config(text: &str) {
+            use super::super::{
+                RouteWorkers, SupportedModel, build_graph_with_profile_from_str, lower_impl,
+            };
+
+            let error = lower(text).expect_err("work needs room for service and timers");
+            assert!(
+                error.to_string().contains("service and timer horizon"),
+                "{error}"
+            );
+
+            let model =
+                SupportedModel::from_source(toml::from_str(text).unwrap(), text, None).unwrap();
+            let (graph, hosts, profile) = build_graph_with_profile_from_str(text).unwrap();
+            let seed = lower_impl::<false>(
+                model,
+                &graph,
+                hosts,
+                profile,
+                RouteWorkers::serial(),
+                &mut None,
+            )
+            .unwrap();
+            rejects_horizon(&seed);
+        }
+
+        // Shift both the stop and the sends earlier to exercise the accepted run.
+        fn tcp_horizon_pair(headroom: u64, config: impl Fn(u64) -> String) -> SimulationImage {
+            let stop = u64::MAX - headroom;
+            rejects_horizon_config(&config(stop));
+            let sibling = lower(&config(stop - TCP_SHIFT_NS)).unwrap();
+            admits(&sibling);
+            sibling
+        }
+
+        fn reload_through(mut saved: SimulationImage, cutoff: u64) -> SimulationImage {
+            let whole = checkpoint(saved.clone(), cutoff);
+            while let Some(event) = saved.initial_events.first() {
+                let next = event.key.time_ns;
+                if next > saved.stop_time_ns || next >= cutoff {
+                    break;
+                }
+                saved = checkpoint(saved, next + 1);
+                admits(&saved);
+            }
+            assert_eq!(saved, whole);
+            saved
+        }
+
+        #[test]
+        fn delta_time_two_tcp_acks() {
+            for headroom in [4_150_000_000, 4_200_000_000] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(
+                        &seconds(stop),
+                        &seconds(stop - 3_150_000_000),
+                        1000,
+                        700_000_000,
+                    )
+                });
+                let cut = image.stop_time_ns - 3_150_000_000 + 3_100_003_001;
+                let mut save = reload_through(image.clone(), cut);
+                assert_eq!(
+                    save.initial_packets
+                        .iter()
+                        .filter(|packet| {
+                            matches!(packet.kind, days_executor::PacketKind::TcpAck(_))
+                        })
+                        .count(),
+                    2
+                );
+                assert_eq!(
+                    checkpoint(save.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                save.stop_time_ns += TCP_SHIFT_NS;
+                rejects_horizon(&save);
+            }
+        }
+
+        #[test]
+        fn delta_time_tcp_with_reverse_flow() {
+            for offset in [999_999_999, 1_000_000_000] {
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    let time = seconds(stop);
+                    let tcp = late_tcp(&time, &time, 1000, 0);
+                    let traffic = pair(1000, 0, 1, 1);
+                    let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+                    let reverse = traffic
+                        .replace("RoCE", "PacketDistribution")
+                        .replace("[[0, 1]]", "[[1, 0]]");
+                    format!(
+                        "{tcp}\n{reverse}initial_delay = {}\n",
+                        seconds(stop - offset)
+                    )
+                });
+                let saved = reload_through(image, u64::MAX);
+                assert!(saved.initial_events.iter().any(|event| {
+                    event.kind == days_executor::EventKind::RetransmissionTimeout
+                        && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
+                }));
+            }
+        }
+
+        #[test]
+        fn late_tcp_retransmissions_reload_at_every_cut() {
+            // The original and its retries overlap in flight across three 800 ms hops.
+            for (span, headroom) in [
+                (1_500_000_000, 3_000_000_000),
+                (1_500_000_000, 4_000_000_000),
+                (2_999_999_999, 4_000_000_000),
+                (3_000_000_000, 4_000_000_000),
+            ] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, 800_000_000)
+                });
+                reload_through(image, u64::MAX);
+            }
+        }
+
+        #[test]
+        fn late_tcp_preserves_exact_max_and_final_ack() {
+            // The first two would install a timer at MAX (initial, then
+            // backed off). The last ACK completes the final segment.
+            for (headroom, span, propagation, pending) in [
+                (1_000_000_000, 0, 0, true),
+                (2_000_000_000, 1_000_000_000, 200_000_000, true),
+                (1_000_000_000, 800_000_000, 100_000_000, false),
+            ] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, propagation)
+                });
+                let saved = reload_through(image, u64::MAX);
+                assert_eq!(
+                    saved.initial_events.iter().any(|event| {
+                        event.kind == days_executor::EventKind::RetransmissionTimeout
+                            && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
+                    }),
+                    pending
+                );
+                if !pending {
+                    assert!(saved.initial_events.is_empty());
+                }
+            }
+        }
+
         fn checkpoint(mut image: SimulationImage, cutoff: u64) -> SimulationImage {
             let prefix = run_scalar(&image, Some(cutoff)).unwrap();
             image.host_states = prefix.host_states;
@@ -7341,7 +7541,7 @@ retransmit_timeout_ns = {timeout}
                 .replace("port_rate = 8000000000", "port_rate = 400000000000")
         }
 
-        fn staged_pair(stop: &str, phase2_ns: u64) -> String {
+        fn staged_pair(stop: &str, phase1_ns: u64, phase2_ns: u64) -> String {
             let line = fast_line(stop);
             let qp = pair(2000, 0, 1, 20);
             let traffic = qp
@@ -7358,7 +7558,7 @@ retransmit_timeout_ns = {timeout}
 [[compute]]
 name = "phase1"
 hosts = [0, 1]
-duration_ns = 9223372036854775807
+duration_ns = {phase1_ns}
 [[compute]]
 name = "phase2"
 hosts = [0, 1]
@@ -7381,32 +7581,27 @@ initial_delay = 0.0
 
         #[test]
         fn review_r1_stage() {
-            const STOP: &str = "18446744073.709551435";
-            let error = lower(&staged_pair(STOP, 2)).unwrap_err();
-            assert!(error.to_string().contains("pacing restart"), "{error}");
-
-            // Obtain the same descriptors through lowering with an earlier stop.
-            let mut invalid = lower(&staged_pair("9223372036.854775808", 2)).unwrap();
-            invalid.stop_time_ns = u64::MAX - 180;
-            for backend in BACKENDS {
-                let error = validate(&invalid, backend).unwrap_err();
-                assert!(error.to_string().contains("pacing restart"), "{error}");
-                assert_eq!(
-                    ValidatedImage::new(invalid.clone(), backend).unwrap_err(),
-                    error
-                );
-            }
+            stage_horizon_pair(2);
         }
 
         #[test]
         fn a_stage_can_restart_at_the_last_representable_grid_point() {
-            // The phase-2 release at 2^63 plus the interval 2^63 - 1 is exactly MAX.
-            let image = lower(&staged_pair("18446744073.709551435", 1)).unwrap();
+            stage_horizon_pair(1);
+        }
+
+        fn stage_horizon_pair(phase2_ns: u64) {
+            // The original release plus the pacing interval is MAX or MAX + 1.
+            // Both stops leave too little room for service and a further interval.
+            let phase1 = u64::MAX / 2;
+            rejects_horizon_config(&staged_pair("18446744073.709551435", phase1, phase2_ns));
+
+            let earlier = phase1 - 4096;
+            let release = earlier + phase2_ns;
+            let image = lower(&staged_pair(&seconds(release + 1024), earlier, phase2_ns)).unwrap();
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
             assert_eq!(whole.summary.dropped_packets, 0);
-            let release = 1_u64 << 63;
             for cut in [release, release + 20, release + 21] {
                 let saved = checkpoint(image.clone(), cut);
                 admits(&saved);
@@ -7709,6 +7904,300 @@ xoff = [3000, 100, 100, 0, 0, 0, 0, 0]
 xon = [0, 0, 0, 0, 0, 0, 0, 0]
 buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 "#;
+
+        fn host_pfc_pairs(stop: &str, delay_ns: u64) -> SimulationImage {
+            let line = fast_line(stop);
+            let mut qp = pair(1000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            if delay_ns != 0 {
+                qp = qp.replace(
+                    "[flow.traffic]",
+                    &format!("[flow.traffic]\ninitial_delay = 0.{delay_ns:09}"),
+                );
+            }
+            lower(&format!("{line}{PFC}{qp}{qp}")).unwrap()
+        }
+
+        fn check_host_pfc_restart(stop: &str, delay_ns: u64) {
+            let image = host_pfc_pairs(stop, delay_ns);
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            let saved = checkpoint(image, 21 + delay_ns);
+            assert_eq!(saved.host_states[0].next_origin_seq, 52);
+            assert!(saved.host_states[0].pfc.is_some());
+            admits(&saved);
+            let resumed = run_scalar(&saved, None).unwrap();
+            assert_eq!(resumed.host_states, whole.host_states);
+            assert_eq!(resumed.switch_states, whole.switch_states);
+            assert_eq!(resumed.resident_packets, whole.resident_packets);
+            assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810937", 0);
+            check_host_pfc_restart("9168361865.660810938", 0);
+        }
+
+        #[test]
+        fn p21_l9_delayed_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810940", 1);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_every_cut_at_the_last_admitted_stop() {
+            for (stop, delay) in [("9168361865.660810939", 0), ("9168361865.660810940", 1)] {
+                let mut image = host_pfc_pairs(stop, delay);
+                let whole = run_scalar(&image, None).unwrap();
+                for cut in (0..=90).chain([999, 1000, 1001]) {
+                    let saved = checkpoint(image.clone(), cut + delay);
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
+                }
+                image.stop_time_ns += 1;
+                for backend in BACKENDS {
+                    let error = validate(&image, backend).unwrap_err();
+                    assert!(
+                        error.to_string().contains("origin sequence space"),
+                        "{error}"
+                    );
+                    assert_eq!(
+                        ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                        error
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn review_l9_three_qp() {
+            for (stop, rto_ns, cursor) in [
+                ("9063664025.915370479", 58, 98),
+                ("9074969592.923439554", 68, 98),
+                ("9077744557.267068882", 71, 98),
+                ("9150170671.482912501", 0, 97),
+            ] {
+                let line = fast_line(stop);
+                let qp = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+                let third = pair(2000, 0, 1, rto_ns) + "ack_size_bytes = 64\n";
+                let image = lower(&format!("{line}{PFC}{qp}{qp}{third}")).unwrap();
+                admits(&image);
+                let whole = run_scalar(&image, None).unwrap();
+                assert!(whole.pending_events.is_empty());
+                for cut in [40, 41, 42, 59, 61, rto_ns, rto_ns + 1, 1000, 1001] {
+                    let saved = checkpoint(image.clone(), cut);
+                    if cut == 41 {
+                        assert_eq!(saved.host_states[0].next_origin_seq, cursor);
+                    }
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
+                }
+            }
+        }
+
+        fn mixed_pfc_timers(stop: &str, extra_route: Option<&str>) -> SimulationImage {
+            let line = fast_line(stop);
+            let pfc = PFC
+                .replace("[link]", "[link]\npropagation_ns = 50")
+                .replace("6000, 500, 500", "30000, 30000, 30000");
+            let timed = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            let untimed = pair(2000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let mut text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}");
+            if let Some(route) = extra_route {
+                text.push_str(&untimed.replace("[[0, 1]]", route));
+                if route == "[[0, 2]]" {
+                    text = text
+                        .replace("edges = [[0, 1]]", "edges = [[0, 1],[0, 2]]")
+                        .replace("hosts = [0, 1]", "hosts = [0, 1, 2]")
+                        .replace("30000, 30000, 30000", "100000, 100000, 100000");
+                }
+            }
+            let text = text.replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
+            lower(&text).unwrap()
+        }
+
+        #[test]
+        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
+            let image = mixed_pfc_timers("9212317256.147398924", None);
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [41, 61, 81, 101, 121] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 81 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, 187);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_l9_bidirectional_host_pfc() {
+            check_mixed_pfc_reload("9210937271.538199234", "[[1, 0]]", 101);
+        }
+
+        #[test]
+        fn review_l9_two_controller_host_pfc() {
+            check_mixed_pfc_reload("9210477368.538821441", "[[0, 2]]", 103);
+        }
+
+        fn check_mixed_pfc_reload(stop: &str, route: &str, cursor: u64) {
+            let image = mixed_pfc_timers(stop, Some(route));
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [40, 41, 61, 81, 101, 120, 150, 211, 231, 283, 400, 10_001] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 41 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, cursor);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_reserves_invalidated_resume_wakeups() {
+            use days_executor::{
+                Event, EventKey, EventKind, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
+                event_phase,
+            };
+
+            let line = fast_line("0.000000999");
+            let qp = pair(1000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
+            let mut saved = checkpoint(image, 1);
+            assert_eq!(saved.host_states[0].queue.len(), 1);
+            assert!(saved.host_states[0].in_service.is_some());
+            let flow = &saved.flows[0];
+            let controller = saved.links[flow.route[1].0 as usize].source;
+            let slot = saved.nodes[controller.0 as usize].state_slot;
+            let next = &mut saved.switch_states[slot as usize].next_origin_seq;
+            // Pause the queue before completion. Twice, a RESUME issues
+            // TxReady and a same-instant PAUSE prevents it starting service.
+            for (time_ns, pause) in [
+                (2, true),
+                (22, false),
+                (22, true),
+                (23, false),
+                (23, true),
+                (24, false),
+            ] {
+                let payload =
+                    PayloadId::from_node_sequence(controller, saved.nodes.len() as u64, *next)
+                        .unwrap();
+                saved.initial_packets.push(PacketDescriptor {
+                    id: payload,
+                    flow: flow.id,
+                    size_bytes: 64,
+                    ecn_marked: false,
+                    kind: PacketKind::Pfc(PfcHeader {
+                        controlled_link: flow.route[0],
+                        priority: flow.priority,
+                        pause,
+                    }),
+                });
+                saved.initial_events.push(Event {
+                    key: EventKey {
+                        time_ns,
+                        phase: event_phase(EventKind::RemoteArrival),
+                        origin_node: controller,
+                        origin_seq: *next,
+                    },
+                    target: flow.source,
+                    kind: EventKind::RemoteArrival,
+                    payload,
+                });
+                *next += 1;
+            }
+            saved.initial_events.sort_unstable_by_key(|event| event.key);
+            saved
+                .initial_packets
+                .sort_unstable_by_key(|packet| packet.id);
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(
+                result.host_states[0].next_origin_seq - saved.host_states[0].next_origin_seq,
+                5
+            );
+            saved.host_states[0].next_origin_seq = u64::MAX - 4;
+            for backend in BACKENDS {
+                let error = validate(&saved, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("origin sequence space"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(saved.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        fn reject_fabricated_reply(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(error.to_string().contains("ack_size_bytes"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        #[test]
+        fn p21_l9_fabricated_ack_width() {
+            let qp = pair(2000, 0, 2, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut saved = checkpoint(image, 4001);
+            admits(&saved);
+            let ack = saved
+                .initial_packets
+                .iter_mut()
+                .find(|p| matches!(p.kind, days_executor::PacketKind::RoceAck(_)))
+                .unwrap();
+            assert_eq!(ack.size_bytes, 40);
+            ack.size_bytes = 64;
+            reject_fabricated_reply(&saved);
+        }
+
+        #[test]
+        fn p21_l9_fabricated_nack_width() {
+            let lossy = include_str!("../../configs/p15/roce_gbn_lossy.toml");
+            for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
+                let text = lossy.replace(
+                    "[flow.traffic.roce]",
+                    &format!("[flow.traffic.roce]\nack_size_bytes = {width}"),
+                );
+                let mut saved = checkpoint(lower(&text).unwrap(), cut);
+                admits(&saved);
+                let nack = saved
+                    .initial_packets
+                    .iter_mut()
+                    .find(|p| matches!(p.kind, days_executor::PacketKind::RoceNack(_)))
+                    .unwrap();
+                assert_eq!(nack.size_bytes, width);
+                nack.size_bytes += 24;
+                reject_fabricated_reply(&saved);
+            }
+        }
 
         #[test]
         fn reply_size_controls_both_lookahead_and_headroom() {
