@@ -22,10 +22,12 @@ def rejected(label, run, expected):
     print('PASS rejected', label)
 
 
-def mach_checks(out_path, off_path, frozen):
+def mach_checks(out_path, off_path, frozen, metal):
     out, off = guard.executable(out_path), guard.executable(off_path)
     objects = guard.archive(frozen)
-    symbol = guard.names(out_path, out)[guard.HOT[0]]
+    hot = guard.METAL_HOT if metal else guard.HOT
+    symbols = guard.names(out_path, out, hot)
+    symbol = symbols[hot[0]]
     _, code, rel = guard.prelink(objects, symbol)
     pc, linked = off.span(symbol)
     start = off.text.offset + pc - off.text.address
@@ -53,6 +55,27 @@ def mach_checks(out_path, off_path, frozen):
     opcode = guard.word(linked, first) & ~guard.MASK[2]
     target = (guard.word(linked, second) + (second-first)//4) & guard.MASK[2]
     bad('wrong named callee', first, opcode | target, 'does not resolve')
+    if metal:
+        sel = next(i for i, (kind, name, _, _) in rel.items()
+                   if kind == 5 and 'waitUntilCompleted' in name)
+        bad('Metal selector', sel+4, guard.word(linked, sel+4) ^ 1024, 'wrong reference')
+        shader = (Path(__file__).parents[1] / 'src/metal_kernels.metal').read_bytes()
+        symbol = symbols['days_executor::metal::compile_library']
+        # The two libraries can contain separate copies of the source.
+        modified = []
+        while shader in off.data:
+            pos = off.data.index(shader)
+            off.data[pos] ^= 1
+            modified.append(pos)
+        assert modified
+        rejected('embedded ordinary shader', check, 'wrong contents')
+        for pos in modified:
+            off.data[pos] ^= 1
+        objects.extend(guard.archive(metal.read_bytes()))
+        symbol = symbols['ordinary_metal::run_metal']
+        pc, linked = off.span(symbol)
+        start = off.text.offset + pc - off.text.address
+        bad('ordinary Metal entry', 0, guard.word(linked, 0) ^ 1, 'outside a relocation')
     check()
 
 
@@ -115,23 +138,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('out', 'off', 'ordinary'):
         parser.add_argument(arg, type=Path)
+    parser.add_argument('--metal', type=Path, metavar='LIBVIZ_METAL_RLIB')
     args = parser.parse_args()
     out, off, ordinary = args.out, args.off, args.ordinary
+
+    def verify(a, b, lib=ordinary):
+        guard.guard(a, b, ordinary, lib, metal_bridge=args.metal)
+
     with redirect_stdout(StringIO()):
-        guard.guard(out, off, ordinary, ordinary)
+        verify(out, off)
     print('PASS both graphs')
-    rejected('only the ordinary graph', lambda: guard.guard(out, out, ordinary, ordinary),
+    rejected('only the ordinary graph', lambda: verify(out, out),
              'observed entry')
-    rejected('observed code in Out', lambda: guard.guard(off, off, ordinary, ordinary),
+    rejected('observed code in Out', lambda: verify(off, off),
              'observed code in Out')
-    rejected('changed frozen archive', lambda: guard.guard(out, off, ordinary, out),
+    rejected('changed frozen archive', lambda: verify(out, off, out),
              'archive changed')
     with out.open('rb') as stream:
         elf = stream.read(4) == b'\x7fELF'
     if elf:
         elf_checks(off, ordinary.read_bytes())
     else:
-        mach_checks(out, off, ordinary.read_bytes())
+        mach_checks(out, off, ordinary.read_bytes(), args.metal)
     print('PASS restored input')
 
 

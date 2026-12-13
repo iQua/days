@@ -866,15 +866,8 @@ impl MetalConfig {
     }
 }
 
-/// The effective plane-wide capacity the converged attempt planned, expressed as floor lanes.
-///
-/// [`MetalConfig::raise_capacity`] may satisfy a fault by raising an explicit `max_*` override
-/// rather than the matching floor, and one override — `max_outbox_events` — serves **two** arenas,
-/// so `capacity_floors` alone does not describe what the successful attempt planned. Every planner
-/// site for these arenas reads `override.max(floor)` when an override is present and
-/// `bound_derived_capacity(..., floor, ...)` when it is not, so `max(floor, override)` is exactly
-/// the capacity that attempt used and never more. The entity-keyed arenas are absent here: their
-/// converged capacity lives in the per-stream and per-flow vectors instead.
+/// Replay max(override, floor) for each arena. The outbox override sizes two
+/// arenas. Per-flow and per-stream capacities travel in their own vectors.
 fn converged_capacity_floors(config: &MetalConfig) -> DeviceCapacityFloors {
     let floors = config.capacity_floors;
     let producer = config.max_outbox_events.unwrap_or(0);
@@ -930,12 +923,8 @@ pub struct MetalRun {
     pub result: RunResult,
     /// Capacity faults from discarded attempts, in deterministic retry order.
     pub capacity_retry_trace: Vec<CapacityRetryRecord<MetalArena>>,
-    /// The capacity this run converged on, replayable as a later run's starting capacity.
-    ///
-    /// T20l fix 3: handing this back to
-    /// [`MetalExecutor::run_with_observations_warm_started`] makes the same image plan right on
-    /// its first attempt. It is a sizing hint for host planning, derived output of this run's own
-    /// retry chain, and unrelated to any compiled-image or pipeline cache.
+    /// Pass this run's converged sizing hints to
+    /// [MetalExecutor::run_with_observations_warm_started] on the same image.
     pub capacity_warm_start: CapacityWarmStart,
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -969,11 +958,7 @@ pub struct MetalRun {
     pub round_kernel: RoundKernel,
 }
 
-/// Runs the production Metal executor through the inclusive scenario stop.
-///
-/// Metal execution is serialized process-wide: one executor executes at a time, and concurrent
-/// callers queue until execution and readback complete. The compiled executor is cached
-/// process-wide.
+/// Run Metal Summary. Calls serialize through readback and share cached pipelines.
 pub fn run_metal<'image>(
     image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
@@ -987,11 +972,7 @@ pub fn run_metal<'image>(
     )
 }
 
-/// Runs the production Metal executor with explicit observation retention.
-///
-/// Metal execution is serialized process-wide: one executor executes at a time, and concurrent
-/// callers queue until execution and readback complete. Executor construction may proceed
-/// concurrently.
+/// Run with explicit retention. Execution serializes through readback.
 pub fn run_metal_with_observations<'image>(
     image: impl Into<RunImage<'image>>,
     exclusive_horizon_ns: Option<u64>,
@@ -1006,12 +987,8 @@ pub fn run_metal_with_observations<'image>(
     )
 }
 
-/// Reusable production Metal pipelines and command queue.
-///
-/// Each run allocates fresh state buffers, so an explicit device fault cannot contaminate a
-/// subsequent run through the same executor. Metal execution is serialized process-wide: one
-/// executor executes at a time, and concurrent callers queue until execution and readback
-/// complete. All wrappers share one process-wide compiled executor.
+/// Cached production pipelines and queue. Execution serializes through readback.
+/// Every run uses fresh state buffers, isolating faults between runs.
 pub struct MetalExecutor {
     direct: Arc<DirectMetal>,
     initialization_timings: MetalInitializationTimings,
@@ -1029,10 +1006,8 @@ pub struct MetalInitializationTimings {
 }
 
 impl MetalExecutor {
-    /// Returns a wrapper around the process-wide compiled executor.
-    ///
-    /// The first successful call pays device and pipeline initialization. Later calls report a
-    /// cache hit with zero initialization durations. Runs remain serialized process-wide.
+    /// Only the first successful call pays for initialization.
+    /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
         let mut cached = METAL_DIRECT
             .lock()
@@ -1047,7 +1022,10 @@ impl MetalExecutor {
                 },
             });
         }
-        let direct = Arc::new(DirectMetal::new()?);
+        let direct = Arc::new(DirectMetal::new(
+            #[cfg(feature = "viz")]
+            false,
+        )?);
         let initialization_timings = direct.initialization_timings;
         *cached = Some(Arc::clone(&direct));
         Ok(Self {
@@ -1228,7 +1206,11 @@ impl MetalExecutor {
         config: MetalConfig,
         observation_mode: ObservationMode,
     ) -> Result<MetalRun, MetalError> {
-        self.run_with_observations_mode(
+        Self::run_with_observations_mode(
+            #[cfg(not(feature = "viz"))]
+            self,
+            #[cfg(feature = "viz")]
+            viz::Driver::ordinary(&self.direct),
             image,
             exclusive_horizon_ns,
             config,
@@ -1237,18 +1219,8 @@ impl MetalExecutor {
         )
     }
 
-    /// Runs from an explicit starting capacity instead of from the derived one (T20l fix 3).
-    ///
-    /// `warm_start` is a [`CapacityWarmStart`] a previous successful run of the same image emitted
-    /// on [`MetalRun::capacity_warm_start`]. Supplying it lets the first attempt plan the capacity
-    /// the retry chain would have converged on, so a known fixture builds one plan, uploads once
-    /// and reads back once instead of discarding three attempts. [`CapacityWarmStart::default()`]
-    /// is exactly [`Self::run_with_observations`], which is what every existing caller keeps doing.
-    ///
-    /// The result cannot depend on the hint: capacity on this path is refuse-or-run, never
-    /// semantics (the T20g invariant), so a warm start moves a run between "refuses once, then
-    /// runs" and "runs immediately" and never between two answers. See
-    /// [`CapacityWarmStart`] for the argument in full.
+    /// Replay [MetalRun::capacity_warm_start] on the same image to avoid repeated
+    /// planning, upload and readback. Capacity affects retries only. See [CapacityWarmStart].
     pub fn run_with_observations_warm_started<'image>(
         &self,
         image: impl Into<RunImage<'image>>,
@@ -1257,7 +1229,11 @@ impl MetalExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<MetalRun, MetalError> {
-        self.run_with_observations_mode(
+        Self::run_with_observations_mode(
+            #[cfg(not(feature = "viz"))]
+            self,
+            #[cfg(feature = "viz")]
+            viz::Driver::ordinary(&self.direct),
             image,
             exclusive_horizon_ns,
             config,
@@ -1267,7 +1243,8 @@ impl MetalExecutor {
     }
 
     fn run_with_observations_mode<'image>(
-        &self,
+        #[cfg(not(feature = "viz"))] &self,
+        #[cfg(feature = "viz")] mut direct: viz::Driver<'_, '_>,
         image: impl Into<RunImage<'image>>,
         exclusive_horizon_ns: Option<u64>,
         config: MetalConfig,
@@ -1308,10 +1285,15 @@ impl MetalExecutor {
             let attempt = (|| {
                 let image = run_image.image();
                 let mut planning = attempt_config;
-                planning.max_device_bytes = Some(
-                    self.direct
-                        .device_memory_limit(attempt_config.max_device_bytes),
-                );
+                #[cfg(not(feature = "viz"))]
+                {
+                    planning.max_device_bytes = Some(
+                        self.direct
+                            .device_memory_limit(attempt_config.max_device_bytes),
+                    );
+                }
+                #[cfg(feature = "viz")]
+                direct.limit(&mut planning);
                 let plan = MetalPlan::new_with_entity_capacity_floors(
                     image,
                     exclusive_horizon_ns,
@@ -1327,9 +1309,22 @@ impl MetalExecutor {
                     plan.refuse_plain_round_kernel()?;
                 }
                 let planned_bytes = plan.device_bytes();
+                #[cfg(not(feature = "viz"))]
                 let buffers = MetalBuffers::new(&self.direct.device, plan)?;
+                #[cfg(feature = "viz")]
+                let buffers = MetalBuffers::new(direct.device, plan)?;
                 crate::phase_marks::mark("uploaded", planned_bytes);
                 let _execution_guard = metal_device_execution_guard();
+                #[cfg(feature = "viz")]
+                let (buffers, timing, direct) = direct.execute(
+                    buffers,
+                    image,
+                    planning,
+                    planned_bytes,
+                    round_kernel,
+                    &mut high_water_pipeline,
+                )?;
+                #[cfg(not(feature = "viz"))]
                 let timing = self.direct.run(
                     &buffers,
                     attempt_config,
@@ -1340,7 +1335,10 @@ impl MetalExecutor {
                 #[cfg(feature = "metal-test-hooks")]
                 panic_after_execution_if_requested();
                 let run = buffers.finish(
+                    #[cfg(not(feature = "viz"))]
                     &self.direct,
+                    #[cfg(feature = "viz")]
+                    direct,
                     &mut run_image,
                     observation_mode,
                     timing,
@@ -1469,6 +1467,8 @@ impl MetalExecutor {
                         )
                         .with_retry_trace(&retry_trace));
                     }
+                    #[cfg(feature = "viz")]
+                    direct.retry();
                     retry_trace.push(CapacityRetryRecord {
                         retry: retry_trace.len() + 1,
                         arena,
@@ -5614,15 +5614,14 @@ struct DirectMetal {
 }
 
 impl DirectMetal {
-    /// The most bytes one plan may place on the device: the device's recommended working set, or
-    /// `configured` when that is lower (P16 D2).
+    /// Apply both the configured limit and the device's recommended working set.
     fn device_memory_limit(&self, configured: Option<usize>) -> usize {
         let working_set =
             usize::try_from(self.device.recommendedMaxWorkingSetSize()).unwrap_or(usize::MAX);
         configured.map_or(working_set, |configured| configured.min(working_set))
     }
 
-    fn new() -> Result<Self, MetalError> {
+    fn new(#[cfg(feature = "viz")] observed: bool) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| {
             MetalError::Unavailable("system default device is unavailable".into())
@@ -5633,10 +5632,11 @@ impl DirectMetal {
             .newCommandQueue()
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
+        #[cfg(feature = "viz")]
+        let library = viz::compile(&device, observed)?;
+        #[cfg(not(feature = "viz"))]
         let library = compile_library(&device, false)?;
-        // Each pipeline is compiled on its own scoped thread, which returns it through its join
-        // handle: the two `days_round` builds dominate creation and compile concurrently. The
-        // result, including which error is reported first, is in `MetalKernel::ALL` order.
+        // Compile in parallel and collect results in MetalKernel::ALL order.
         let pipelines = std::thread::scope(|scope| {
             let compiling = MetalKernel::ALL.map(|kernel| {
                 let (device, library) = (&device, &library);
@@ -5787,6 +5787,7 @@ impl DirectMetal {
         config: MetalConfig,
         round_kernel: RoundKernel,
         high_water_pipeline: &mut Option<MetalPipeline>,
+        #[cfg(feature = "viz")] mut wave: impl viz::Wave,
     ) -> Result<MetalTiming, MetalError> {
         let round_threads = config.round_threads_per_threadgroup;
         let execution_width = self
@@ -5799,8 +5800,7 @@ impl DirectMetal {
             )));
         }
         self.check_limits(Some(round_threads), Some(round_kernel))?;
-        // Choose the pipelines once per attempt. Uncapped runs use the original merge, with
-        // the high-water instructions compiled out. Only a capped run creates a specialization.
+        // Only capped runs specialize the merge for channel high-water collection.
         let merge = if buffers.stream_layout.channel_high_water_offset != 0 {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
@@ -5937,11 +5937,11 @@ impl DirectMetal {
             let done = control.word(CONTROL_DONE) != 0;
             let error = control.word(CONTROL_ERROR) != 0;
             let continuation = control.word(CONTROL_CONTINUATION) != 0;
-            // Mirror partitioned CUDA (`cuda/partitioned.rs`): once a finished round brings
-            // `CONTROL_ROUNDS` to `round_capacity`, every subsequent `days_horizon` returns
-            // without setting `CONTROL_DONE`, so further waves do no work. Preserving
-            // `!continuation` lets an unfinished round finish its continuations, and `finish()`
-            // checks `CONTROL_ERROR` before `CONTROL_DONE` to preserve error precedence.
+            #[cfg(feature = "viz")]
+            wave.completed(buffers, wave_started);
+            // At capacity days_horizon no longer sets DONE. Finish continuations first.
+            // As in partitioned CUDA, finish() reports ERROR before checking DONE,
+            // preserving fault precedence even at the round limit.
             let round_limit_reached =
                 !continuation && control.word(CONTROL_ROUNDS) >= buffers.round_capacity as u64;
             if !done && !error && continuation {
@@ -6894,7 +6894,14 @@ mod tests {
             let _guard = super::metal_device_execution_guard();
             let timing = executor
                 .direct
-                .run(&buffers, config, round_kernel, &mut None)
+                .run(
+                    &buffers,
+                    config,
+                    round_kernel,
+                    &mut None,
+                    #[cfg(feature = "viz")]
+                    (),
+                )
                 .unwrap();
             let counts = (
                 timing.wave_boundary_syncs,
@@ -6949,3 +6956,6 @@ mod tests {
         assert!(attempts <= 128);
     }
 }
+
+#[cfg(feature = "viz")]
+pub(crate) mod viz;

@@ -1,4 +1,4 @@
-"""Verify ordinary CPU machine code and both graphs in a split release executable."""
+"""Verify ordinary machine code and both graphs in a split release executable."""
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
@@ -21,6 +21,21 @@ HOT = (
     'days_executor::cpu::merge_static_owner_batch',
     '<days_executor::cpu::WorkerShard>::merge_static_remote',
     'days_executor::cpu::run_coordinator',
+)
+
+METAL_HOT = (
+    '<days_executor::metal::DirectMetal>::run',
+    '<days_executor::metal::DirectMetal>::compact',
+    '<days_executor::metal::DirectMetal>::device_memory_limit',
+    '<days_executor::metal::MetalExecutor>::new',
+    'days_executor::metal::compile_library',
+    'days_executor::metal::create_pipeline',
+    'days_executor::metal::selected_round_kernel',
+    '<days_executor::metal::MetalPlan>::new_with_capacity_mode_and_tcp_floors',
+    '<days_executor::metal::MetalPlan>::device_bytes',
+    '<days_executor::metal::MetalBuffers>::new',
+    '<days_executor::metal::MetalBuffers>::finish',
+    'ordinary_metal::run_metal',
 )
 
 
@@ -153,15 +168,15 @@ def executable(path):
     return m
 
 
-def names(path, image):
+def names(path, image, hot=HOT):
     nm = llvm('llvm-nm', '--defined-only', '--numeric-sort', '--demangle', str(path))
     result = {}
     for m in re.finditer(r'^([0-9a-f]+) [Tt] (.+)$', nm, re.M):
-        if m[2] in HOT:
+        if m[2] in hot:
             labels = image.by_addr[int(m[1], 16)]
             require(len(labels) == 1 and m[2] not in result, f'ambiguous Out symbol {m[2]}')
             result[m[2]], = labels
-    require(set(HOT) == set(result), f'missing Out symbols {set(HOT)-result.keys()}')
+    require(set(hot) == set(result), f'missing Out symbols {set(hot)-result.keys()}')
     return result
 
 
@@ -216,9 +231,7 @@ def resolve_call(objects, obj, image, name, address):
         for i in range(0, len(code), 4):
             x, y = word(code, i), word(target, i)
             if i in rel:
-                # Only the transitive duplicate helper check encounters GOT
-                # or TLV pairs. ld relaxes LDR to ADD for a local definition.
-                # These rewrites are forbidden in the nine primary symbols.
+                # ld relaxes GOT and TLV loads to ADD for a local definition.
                 kind, sym, _, extra = rel[i]
                 if kind in (5, 8):
                     verify_word(x, y, 3, i)
@@ -242,6 +255,12 @@ def resolve_call(objects, obj, image, name, address):
 def data_reference(objects, obj, image, name, target):
     # The linker drops private constant names. Compare literal bytes and
     # resolve every nested pointer in static panic locations or vtables.
+    # Direct addresses of Rust functions, mutable statics and Objective-C
+    # selector caches must resolve to the exact named definition.
+    actual_section = next(s for s in image.sections[1:] if s.contains(target))
+    if actual_section.name in ('__text', '__bss', '__common', '__thread_vars'):
+        require(name in image.by_addr.get(target, ()), f'wrong reference to {name}')
+        return
     if name not in obj.by_name:
         obj = only_owner(objects, name)
     pcs = obj.by_name.get(name, set())
@@ -252,8 +271,8 @@ def data_reference(objects, obj, image, name, target):
     size = end-start
     expected = bytearray(obj.read(start, size))
     linked = image.read(target, size)
-    actual_section = next(s for s in image.sections[1:] if s.contains(target))
-    require(actual_section.name == '__const', f'constant moved to {actual_section.name}')
+    require(actual_section.name in ('__const', '__cstring'),
+            f'constant moved to {actual_section.name}')
     for i in range(section.nreloc):
         loc, info = unpack_from('<II', obj.data, section.reloff + 8*i)
         at = section.address + loc - start
@@ -261,14 +280,10 @@ def data_reference(objects, obj, image, name, target):
             continue
         require(info >> 24 == 0x0e and expected[at:at+8] == bytes(8),
                 f'{name} unsupported data fixup')
-        ref, sec, pointer = obj.syms[info & 0xffffff]
+        ref, sec, _ = obj.syms[info & 0xffffff]
         value, = unpack_from('<Q', linked, at)
         if sec and obj.sections[sec] != obj.text:
-            # Rust panic locations contain a file string slice and line/column.
-            require(size == 24 and at == 0, 'unknown static data pointer')
-            n, = unpack_from('<Q', expected, 8)
-            require(n > 0 and obj.read(pointer, n) == image.read(value, n),
-                    f'wrong location filename for {name}')
+            data_reference(objects, obj, image, ref, value)
         else:
             require(ref in image.by_addr.get(value, ()), f'wrong function pointer for {name}')
         expected[at:at+8] = linked[at:at+8]
@@ -284,6 +299,7 @@ def check_link(objects, image, obj, symbol, code, rel):
     require(not any(linked[len(code):]), 'nonzero trailing linker padding')
     calls = {}
     data = {}
+    pages = {}
     for d in range(0, len(code), 4):
         x, y = word(code, d), word(linked, d)
         if d not in rel:
@@ -293,33 +309,46 @@ def check_link(objects, image, obj, symbol, code, rel):
                 require(0 <= target < len(code), f'+{d:#x} unrelocated external branch')
             continue
         kind, name, pcrel, addend = rel[d]
-        verify_word(x, y, kind, d)
-        require(pcrel == int(kind != 4) and addend == 0, f'+{d:#x} invalid relocation flags')
+        # For local GOT/TLV references ld relaxes ADRP+LDR to ADRP+ADD.
+        # Still resolve the pair below, including the exact selector symbol.
+        if kind in (6, 9):
+            require(x & ~0x3ff == 0xf9400000 and not addend, 'unsupported indirect load')
+            x = 0x91000000 | (x & 0x3ff)
+        verify_word(x, y, {5: 3, 6: 4, 8: 3, 9: 4}.get(kind, kind), d)
+        require(pcrel == int(kind in (2, 3, 5, 8)) and (not addend or kind in (3, 4)),
+                f'+{d:#x} invalid relocation flags')
         if kind == 2:
             require(x & 0x7c000000 == 0x14000000, f'+{d:#x} expected B or BL')
             dest = start + d + sign(y & MASK[2], 26)*4
             label = resolve_call(objects, obj, image, name, dest)
             calls[d] = (label, dest)
-        elif kind == 3:
-            require(rel.get(d+4) == (4, name, 0, 0), f'+{d:#x} unmatched ADRP')
+        elif kind in (3, 5, 8):
+            require(rel.get(d+4) == (kind+1, name, 0, addend), f'+{d:#x} unmatched ADRP')
             require(x & 0x9f000000 == 0x90000000, f'+{d:#x} expected ADRP')
             high = (((y >> 5) & 0x7ffff) << 2) | ((y >> 29) & 3)
-            page = ((start + d) & ~4095) + sign(high, 21)*4096
-            low = word(linked, d+4)
-            require((low >> 5) & 31 == x & 31, f'+{d:#x} address registers disagree')
-            if low & 0xffc00000 == 0x91000000:  # ADD Xd, Xn, #imm
+            pages[name, addend, x & 31] = ((start + d) & ~4095) + sign(high, 21)*4096
+        else:
+            # A store to a cached static can reuse an earlier ADRP base.
+            base = (name, addend, (y >> 5) & 31)
+            adjacent = rel.get(d-4) == (kind-1, name, 1, addend)
+            store = kind == 4 and y & 0xffc00000 == 0xf9000000
+            require(base in pages and (adjacent or store),
+                    f'+{d:#x} orphan PAGEOFF12')
+            page = pages[base]
+            low = y
+            if low & 0xffc00000 in (0x91000000, 0x39000000):  # ADD or STRB
                 scale = 1
+            elif low & 0xffc00000 in (0xf9400000, 0xf9000000):  # LDR or STR Xt
+                scale = 8
             elif low & 0xffc00000 == 0x3dc00000:  # LDR Qt, [Xn, #imm]
                 scale = 16
             else:
-                raise ValueError(f'+{d+4:#x} unsupported page offset opcode {low:#x}')
+                raise ValueError(f'+{d:#x} unsupported page offset opcode {low:#x}')
             offset = ((low >> 10) & 0xfff)*scale
-            require(offset < 4096, f'+{d+4:#x} offset outside page')
-            target = page + offset
+            require(offset < 4096, f'+{d:#x} offset outside page')
+            target = page + offset - addend
             data_reference(objects, obj, image, name, target)
             require(data.setdefault(name, target) == target, 'inconsistent constant target')
-        else:
-            require(rel.get(d-4) == (3, name, 1, 0), f'+{d:#x} orphan PAGEOFF12')
     return linked, calls
 
 
@@ -352,6 +381,7 @@ def compare(symbol, out, off, objects, calls):
 # indistinguishable demangled paths. Do not identify a graph by display name.
 CRATE = re.compile(r'C(?:s[0-9A-Za-z]*_)?13days_executor')
 OBSERVED = re.compile(r'^_+RNvNt(C(?:s[0-9A-Za-z]*_)?13days_executor)3viz7run_cpu$')
+METAL_OBSERVED = re.compile(r'^_+RNvNt(C(?:s[0-9A-Za-z]*_)?13days_executor)3viz9run_metal$')
 
 
 def check_out(out, objects):
@@ -360,26 +390,31 @@ def check_out(out, objects):
             'observed code in Out archive')
 
 
-def check_graphs(off, ordinary):
-    entries = [name for name in off.by_name if OBSERVED.fullmatch(name)]
+def check_graphs(off, ordinary, entry=OBSERVED):
+    entries = [name for name in off.by_name if entry.fullmatch(name)]
     require(len(entries) == 1, f'expected one observed entry, found {len(entries)}')
     tags = {m[0] for name in ordinary if (m := CRATE.search(name))}
-    observed = OBSERVED.fullmatch(entries[0])[1]
+    observed = entry.fullmatch(entries[0])[1]
     require(len(tags) == 1 and observed not in tags, 'missing distinct ordinary executor')
     print('ordinary graph', next(iter(tags)), 'observed entry', observed)
     return entries[0]
 
 
-def guard_mach(out_path, off_path, out_lib):
+def guard_mach(out_path, off_path, out_lib, metal_bridge):
     out, off = executable(out_path), executable(off_path)
     objects = archive(out_lib)
+    if metal_bridge:
+        bridge = metal_bridge.read_bytes()
+        print('Metal entry', metal_bridge, digest(bridge))
+        objects.extend(archive(bridge))
     check_out(out, objects)
-    raw_names = names(out_path, out)
-    off.span(check_graphs(off, raw_names.values()))
+    hot = METAL_HOT if metal_bridge else HOT
+    raw_names = names(out_path, out, hot)
+    off.span(check_graphs(off, raw_names.values(), METAL_OBSERVED if metal_bridge else OBSERVED))
     failures = []
     calls = {}
     totals = Counter()
-    for method in HOT:
+    for method in hot:
         symbol = raw_names[method]
         try:
             result = compare(symbol, out, off, objects, calls)
@@ -392,8 +427,8 @@ def guard_mach(out_path, off_path, out_lib):
         except (ValueError, StopIteration) as error:
             print('FAIL', method, str(error) or 'invalid section address')
             failures.append(method)
-    require(not failures, f'{len(failures)}/{len(HOT)} ordinary routines failed')
-    print('PASS all nine ordinary routines, pre-link and linked', dict(totals))
+    require(not failures, f'{len(failures)}/{len(hot)} ordinary routines failed')
+    print('PASS all', len(hot), 'ordinary routines, pre-link and linked', dict(totals))
 
 
 @dataclass(frozen=True)
@@ -619,7 +654,7 @@ def guard_elf(out_path, off_path, out_lib):
     print('PASS', len(hot), 'ordinary ELF routines, pre-link and linked')
 
 
-def guard(out_path, off_path, out_lib, off_lib):
+def guard(out_path, off_path, out_lib, off_lib, *, metal_bridge=None):
     files = (out_path, off_path, out_lib, off_lib)
     # Use these exact bytes for both pre-link views. Never reopen a mutable
     # Cargo output path as a substitute for the verified frozen archive.
@@ -631,8 +666,9 @@ def guard(out_path, off_path, out_lib, off_lib):
     with out_path.open('rb') as file:
         magic = file.read(4)
     if magic == bytes.fromhex('cffaedfe'):
-        guard_mach(out_path, off_path, frozen)
+        guard_mach(out_path, off_path, frozen, metal_bridge)
     elif magic == b'\x7fELF':
+        require(not metal_bridge, 'Metal requires arm64 Mach-O')
         guard_elf(out_path, off_path, frozen)
     else:
         raise ValueError('expected arm64 Mach-O or x86-64 ELF')
@@ -642,9 +678,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('Out_worker', 'Off_worker', 'Out_rlib', 'Frozen_rlib'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--metal', type=Path, metavar='LIBVIZ_METAL_RLIB')
     args = parser.parse_args()
     try:
-        guard(args.Out_worker, args.Off_worker, args.Out_rlib, args.Frozen_rlib)
+        guard(args.Out_worker, args.Off_worker, args.Out_rlib, args.Frozen_rlib, metal_bridge=args.metal)
     except (ValueError, OSError, IndexError, StopIteration, StructError, subprocess.CalledProcessError) as error:
         print('FAIL', str(error) or 'invalid section address')
         return 1

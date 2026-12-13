@@ -849,3 +849,21 @@ mod tests {
         assert_eq!(d.active.capacity(), capacity);
     }
 }
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+pub(crate) use storage::available;
+
+/// Observe direct Metal Summary at the existing wave boundaries. Give the
+/// receiver to a separate writer. Confirm the returned result once on success.
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+pub fn run_metal(
+    image: &SimulationImage,
+    cut: Option<u64>,
+    config: crate::MetalConfig,
+    observer: Option<&mut VizObserver>,
+) -> Result<crate::MetalRun, crate::MetalError> {
+    match observer {
+        Some(tap) => crate::metal::viz::run(image, cut, config, tap),
+        None => crate::run_metal(image, cut, config),
+    }
+}
