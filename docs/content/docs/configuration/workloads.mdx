@@ -92,7 +92,7 @@ Under both fidelities, `TP x PP` (with `PP` taken as 1 under `simai`) must divid
 The adapter applies these rules to every rank's schedule:
 
 - **Sizes**, in SimAI's order under both fidelities: a forward collective of 1 to 4,095 bytes becomes 4,096 bytes; a weight-gradient collective of 0 bytes is dropped; ring messages are `floor(floor(S / n) / c)` bytes and all-to-all pairs `floor(S / n)`; an all-to-all below one byte per pair becomes one byte per pair under the SimAI fidelity.
-- **Locality.** The adapter tests each collective's groups against the servers they span. A collective all of whose groups lie inside one server is fused, with the rank's consecutive delays (compute, `process_time` and SimAI's one-tick gaps), into one compute stage per segment, and its NVLink delay comes from the formula on the [Spectrum-X](/docs/configuration/topology#nvlink-is-delay-only) page. A seeded all-to-all is fused this way only for a data-and-expert-parallel group with a positive per-pair size. A collective whose groups span servers, as a tensor-parallel group can, lowers to network stages, with its same-server messages as stage notifies.
+- **Locality.** The adapter tests each collective's groups against the servers they span. On the model chain (the forward and input-gradient collectives a rank issues in order), a collective all of whose groups lie inside one server is fused, with the rank's consecutive delays (compute, `process_time` and SimAI's one-tick gaps), into one compute stage per segment, and its NVLink delay comes from the formula on the [Spectrum-X](/docs/configuration/topology#nvlink-is-delay-only) page. A seeded all-to-all is fused this way only for a data-and-expert-parallel group with a positive per-pair size. A collective whose groups span servers, as a tensor-parallel group can, lowers to network stages, with its same-server messages as stage notifies. Weight-gradient collectives are not fused, even inside one server: they fork onto stream 1 (see issue order below) and lower as their own collectives.
 - **Regular groups.** A ring collective uses SimAI's ring channels, which need the same number of ranks on each server a group spans. The schedule refuses an irregular group family ("... groups are not regular (equal ranks on each spanned server); SimAI's ring channels need that"), and lowering refuses an irregular instance ("... group n is not SimAI-regular"). An all-to-all lowers each ordered pair by its own locality, so its group may hold different numbers of ranks on different servers.
 - **Terminal work.** The work a rank does after its last network collective (compute, `process_time`, ticks and server-local collectives) is kept as a final segment, so the rank finishes when that work does. The last tick, with which SimAI only records that a pass is complete, is not charged. A weight-gradient collective still running at that point stays asynchronous, as in SimAI.
 - **Issue order.** Weight-gradient collectives run on stream 1, SimAI's data queue, in the order SimAI's LIFO queue realizes when every waiting collective is issued before the running one can finish (`data_queue=lifo` in the manifest); with at most two data collectives the issue order already is that order (`fifo`); otherwise the adapter falls back to issue order and records it (`fifo-fallback`).
@@ -169,10 +169,13 @@ protobuf encodings. A collective issued after another on its rank waits for the
 preceding instances that share a host with it, and for their compute ancestor.
 A second issued collective with no compute ancestor is refused with
 `UnsupportedChakraDependencies` ("consecutive model collectives have no shared
-compute ancestor"). Server-local collectives are fused into delay segments, as
-under AICB, and are not issued separately, so two AllReduces among GPUs of one
-server followed by compute lower, while the same chain across servers is
-refused.
+compute ancestor"). The model chain is every compute node and every ancestor
+of one. On it, server-local collectives are fused into delay segments, as under
+AICB, and are not issued separately, so two AllReduces among GPUs of one server
+followed by compute lower, while the same chain across servers is refused.
+Collectives after the last compute node form the terminal data queue and are
+not fused: a server-local collective there is refused with
+`UnsupportedChakraDependencies` ("terminal data collective is server-local").
 
 Before splitting a collective by communicator, Days replays it as ASTRA-sim
 does with one dataset split (`Sys.cc` lines 1009-1018 at astra-sim
