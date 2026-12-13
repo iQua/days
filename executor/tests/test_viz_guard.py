@@ -56,6 +56,32 @@ def mach_checks(out_path, off_path, frozen):
     check()
 
 
+def merged_string_check():
+    # R_X86_64_64 points at the second string via a section symbol plus an
+    # addend. SHF_MERGE lets the linker reorder those strings independently.
+    def fixture(data):
+        elf = guard.Elf.__new__(guard.Elf)
+        elf.data = data
+        elf.sections = [None, guard.Section('.data.rel.ro', 0, 8, 0, 0, 0),
+                        guard.Section('.rodata.str1.1', 8, 8, 8, 0, 0)]
+        elf.alloc = {1, 2}
+        elf.by_addr = guard.defaultdict(set)
+        elf.reloc = guard.defaultdict(dict)
+        elf.merged = {2: (1, True)}
+        return elf
+
+    obj = fixture(bytes(8) + b'old\0new\0')
+    obj.sections[2] = guard.Section('.rodata.str1.1', 0, 8, 8, 0, 0)
+    obj.reloc[1][0] = (1, guard.Symbol('', 2, 0, 0, 3), 4)
+    linked = fixture(bytearray(bytes(8) + b'new\0old\0'))
+    ref = guard.Symbol('', 1, 0, 8, 3)
+    pack_into('<Q', linked.data, 0, 8)
+    guard.elf_reference(obj, linked, ref, 0)
+    pack_into('<Q', linked.data, 0, 12)
+    rejected('wrong merged string', lambda: guard.elf_reference(obj, linked, ref, 0),
+             'wrong ELF constant')
+
+
 def elf_checks(off_path, frozen):
     off = guard.Elf(off_path.read_bytes())
     objects = [guard.Elf(b, True) for b in guard.members(frozen) if b.startswith(b'\x7fELF')]
@@ -85,6 +111,7 @@ def elf_checks(off_path, frozen):
 
 
 def main():
+    merged_string_check()
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('out', 'off', 'ordinary'):
         parser.add_argument(arg, type=Path)
