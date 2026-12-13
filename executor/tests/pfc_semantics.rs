@@ -571,7 +571,8 @@ fn viz_pause_survives_the_first_controllers_resume() {
     validate(&image, Backend::Scalar).unwrap();
     validate(&image, Backend::Cpu { workers: 2 }).unwrap();
 
-    let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     let config = CpuConfig {
         workers: 2,
         ..Default::default()

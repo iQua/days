@@ -75,7 +75,8 @@ fn stall_return(recovery: bool) {
         ..image.links[0]
     });
     let scalar = run_scalar(&image, None).unwrap();
-    let (mut tap, mut rx) = VizObserver::with_slots(vec![], if recovery { 2 } else { 1 });
+    let (tap, mut rx) = VizObserver::with_slots(vec![], if recovery { 2 } else { 1 });
+    let mut tap = tap.with_host_headroom(1 << 20);
     let (ready, at_checkpoint) = mpsc::channel();
     let (resume, advance) = mpsc::channel();
     let (done, finished) = mpsc::channel();

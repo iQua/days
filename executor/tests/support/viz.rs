@@ -25,7 +25,8 @@ fn observed_cpu_modes_include_the_last_tick_and_keep_totals() {
             straggler_threshold_events,
             ..Default::default()
         };
-        let (mut tap, mut rx) = VizObserver::channel(vec![], 4);
+        let (tap, mut rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
         let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
         assert_eq!(run.result, oracle);
         assert_eq!(run.totals.rounds, 2);
@@ -61,7 +62,8 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
     let model = final_tick();
     let config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
     for cut in [Some(u64::MAX), None] {
-        let (mut tap, mut rx) = VizObserver::channel(vec![vec![0, 1]], 4);
+        let (tap, mut rx) = VizObserver::channel(vec![vec![0, 1]], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
         let run = viz::run_partitioned(&model, cut, &config, Some(&mut tap)).unwrap();
         tap.confirm_partitioned(&model, &run.result);
         assert!(run.rounds.is_empty());
@@ -95,7 +97,8 @@ fn partition_roots_and_real_maximum_send_survive_the_boundary() {
 #[test]
 fn discard_invalidates_a_visible_prefix_without_confirmation() {
     for kind in [CpuFaultKind::Failure, CpuFaultKind::Panic] {
-        let (mut tap, mut rx) = VizObserver::channel(vec![], 4);
+        let (tap, mut rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
         let config = CpuConfig {
             fault_injection: Some(CpuFaultInjection {
                 worker: 0,
@@ -125,7 +128,8 @@ fn discard_invalidates_a_visible_prefix_without_confirmation() {
 fn zero_round_cut_refusal_and_disconnect_do_not_change_the_result() {
     let model = final_tick();
     let config = CpuConfig::default();
-    let (mut tap, mut rx) = VizObserver::with_slots(vec![], 1);
+    let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     let empty = viz::run_cpu(&model, Some(0), config, Some(&mut tap)).unwrap();
     assert_eq!(
         empty.result,
@@ -135,14 +139,16 @@ fn zero_round_cut_refusal_and_disconnect_do_not_change_the_result() {
     assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
     assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 0, .. })));
 
-    let (mut tap, rx) = VizObserver::with_slots(vec![], 1);
+    let (tap, rx) = VizObserver::with_slots(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     drop(rx);
     let run = viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap();
     assert_eq!(run.result, days_executor::run_scalar(&model, None).unwrap());
 
     let mut malformed = model;
     malformed.nodes[0].id = NodeId(u64::MAX);
-    let (mut tap, mut rx) = VizObserver::with_slots(vec![], 1);
+    let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     let expected = days_executor::run_cpu(&malformed, None, config).unwrap_err();
     assert_eq!(
         viz::run_cpu(&malformed, None, config, Some(&mut tap)).unwrap_err(),
@@ -158,7 +164,8 @@ fn a_stalled_reader_gets_the_full_prefix_before_end() {
     let oracle = days_executor::run_scalar(&model, None).unwrap();
     let mut digests = Vec::new();
     for slots in [256, 1] {
-        let (mut tap, mut rx) = VizObserver::with_slots(vec![], slots);
+        let (tap, mut rx) = VizObserver::with_slots(vec![], slots);
+        let mut tap = tap.with_host_headroom(1 << 20);
         let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
         assert_eq!(run.result, oracle);
         tap.confirm(&run.result);
@@ -241,7 +248,8 @@ fn an_idle_sender_carries_checkpoint_service_across_a_frontier_gap() {
     );
     model.host_states[1].next_origin_seq = 1;
     let scalar = days_executor::run_scalar(&model, None).unwrap();
-    let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
     assert_eq!(run.result, scalar);
     tap.confirm(&run.result);
@@ -325,7 +333,8 @@ mod allocation_failure {
         let mut model = direct_packets(1, 100);
         add_sink_owned_egress(&mut model);
         let reference = days_executor::run_scalar(&model, None).unwrap();
-        let (mut tap, mut rx) = VizObserver::with_slots(vec![], 64);
+        let (tap, mut rx) = VizObserver::with_slots(vec![], 64);
+        let mut tap = tap.with_host_headroom(1 << 20);
         WATCH.set(Watch {
             armed: true,
             ..Default::default()
@@ -361,5 +370,54 @@ fn oversized_or_unfunded_feed_closes_and_preserves_the_ordinary_run() {
         let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
         assert_eq!(run.result, reference);
         assert!(rx.try_recv().is_none() && rx.is_closed());
+    }
+}
+
+#[test]
+fn feed_requires_room_beyond_the_ordinary_cpu_peak() {
+    // Measured one-worker peaks for the two review fixtures. Treat these as
+    // caller reservations, never as an estimator inside the executor.
+    for (packets, slots, total, ordinary) in [
+        (100, 64, 65_536usize, 45_840),
+        (512, 256, 245_760usize, 206_816),
+    ] {
+        let mut model = direct_packets(1, packets);
+        add_sink_owned_egress(&mut model);
+        let scalar = days_executor::run_scalar(&model, None).unwrap();
+        let residual = total.checked_sub(ordinary).unwrap();
+        // The full amount fits the feed if reserved for it alone. Once the
+        // ordinary run shares that budget, or the remainder is unknown, refuse.
+        for (budget, admitted) in [(Some(total), true), (Some(residual), false), (None, false)] {
+            let (tap, mut rx) = VizObserver::with_slots(vec![], slots);
+            let mut tap = match budget {
+                Some(bytes) => tap.with_host_headroom(bytes),
+                None => tap,
+            };
+            let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
+            assert_eq!(run.result, scalar);
+            tap.confirm(&run.result);
+            if admitted {
+                assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+            } else {
+                assert!(
+                    rx.try_recv().is_none() && rx.is_closed(),
+                    "feed started with {packets} packets and residual {budget:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unknown_headroom_closes_a_partitioned_feed_before_start() {
+    let model = final_tick();
+    let scalar = days_executor::run_scalar(&model, None).unwrap();
+    for ranks in [1, 2] {
+        let config = PartitionedConfig::cpu(ranks, PartitionPolicy::Lpt, CpuConfig::default());
+        let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+        let run = viz::run_partitioned(&model, None, &config, Some(&mut tap)).unwrap();
+        tap.confirm_partitioned(&model, &run.result);
+        assert_eq!(run.result.into_run_result(&model).unwrap(), scalar);
+        assert!(rx.try_recv().is_none() && rx.is_closed(), "ranks={ranks}");
     }
 }

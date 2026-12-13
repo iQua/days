@@ -89,8 +89,31 @@ CARGO_BUILD_JOBS=3 python3 -B executor/tests/viz-build/check.py
 
 ## Live driver
 
-Create a channel with `VizObserver::channel(groups, 4)` and give its
-receiver to a separate thread. Drain with `try_recv()`. After an empty poll,
+**Reserve the ordinary run first.** CPU event queues and result storage
+grow during execution. The executor has no reliable peak estimate for the
+ordinary run. Both channel constructors therefore give the feed zero bytes
+until the caller supplies a verified residual budget. Include every colocated
+rank, worker, exchange, final gather and other concurrent work in the ordinary
+reservation. Recompute the residual for each run.
+
+```rust
+let (tap, mut rx) = VizObserver::channel(groups, 4);
+// Both quantities refer to the same host capacity and exclude bytes
+// already accounted for. An unknown reservation grants no feed memory.
+let residual = ordinary_peak_and_other_work
+    .map(|bytes| available_host_bytes.saturating_sub(bytes))
+    .unwrap_or(0);
+let mut tap = tap.with_host_headroom(residual);
+```
+
+Omit the grant when the residual is unknown. A missing, zero or insufficient
+grant closes the feed before Start. The simulation still runs normally.
+The executor checks the complete feed, including projection, all ranks
+and three batches per worker, against both the grant and a host memory
+snapshot. The snapshot cannot reserve pages against concurrent workloads.
+Failed setup releases staging before ordinary execution.
+
+Give the receiver to a separate thread. Drain with `try_recv()`. After an empty poll,
 exit if `is_closed()` or call `idle()` once before polling again. The reader
 adjusts its sleep request between 50 and 500 microseconds. OS scheduling may
 delay wakeup. The producer never waits. Use the snapshot in a Gap record to
@@ -99,14 +122,6 @@ resume from the exact cumulative prefix.
 Each record borrows a ring slot until the next poll. The reader returns
 its contents before publishing credit. A producer with no available credit
 continues accumulating the missing prefix without waiting for the reader.
-
-To limit the feed to the host bytes left after reserving the simulation
-and other work, use `let mut tap = tap.with_host_headroom(bytes);`.
-At run entry the executor checks storage for the channel, projection,
-directions, all ranks and three batches per worker. It uses the smaller
-of the supplied limit and a host memory snapshot. This check cannot reserve
-pages against concurrent workloads. A refused or failed setup closes the
-feed before Start and releases staging before running the ordinary algorithm.
 
 Pass `Some(&mut tap)` to the observed run. After a successful return, call
 `tap.confirm(&run.result)` once, or `confirm_partitioned` for a partitioned

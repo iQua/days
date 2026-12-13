@@ -1,6 +1,7 @@
-//! Tentative CPU observation. Give the receiver to a separate writer before
-//! starting. After a successful return the caller confirms the actual Summary
-//! once, outside the executor call. A failed call invalidates the attempt.
+//! Tentative CPU observation. Set [VizObserver::with_host_headroom] to the
+//! residual budget and give the receiver to a separate writer before starting.
+//! After a successful return the caller confirms the actual Summary once,
+//! outside the executor call. A failed call invalidates the attempt.
 //!
 //! The display never controls the simulation. In particular a disconnected
 //! receiver or an invalid projection only disables the feed.
@@ -43,10 +44,14 @@ pub fn run_partitioned(
     config: &PartitionedConfig,
     observer: Option<&mut VizObserver>,
 ) -> Result<PartitionedRun, PartitionError> {
-    match observer {
-        Some(tap) => crate::partition::run::run_partitioned_observed(image, cut, config, tap),
-        None => crate::partition::run_partitioned(image, cut, config, ObservationMode::Summary),
+    // Close an unfunded feed before allocating even the per-rank worker list.
+    if let Some(tap) = observer {
+        if tap.headroom > 0 {
+            return crate::partition::run::run_partitioned_observed(image, cut, config, tap);
+        }
+        tap.invalidate(3);
     }
+    crate::partition::run_partitioned(image, cut, config, ObservationMode::Summary)
 }
 
 pub(crate) fn single(

@@ -608,7 +608,8 @@ fn viz_counts_the_admission_decision_even_when_ce_is_already_set() {
         [(3, payload(2))]
     );
 
-    let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    let mut tap = tap.with_host_headroom(1 << 20);
     let config = CpuConfig {
         workers: 2,
         ..Default::default()

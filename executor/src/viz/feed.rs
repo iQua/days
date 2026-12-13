@@ -297,6 +297,7 @@ fn feed(mut hash: u64, bytes: &[u8]) -> u64 {
 }
 
 impl VizObserver {
+    /// Supply the residual budget with [Self::with_host_headroom] before running.
     /// Each page reserves 64 rounds. Four pages are recommended for live CPU runs.
     /// Empty groups select individual links. Otherwise use a sorted, disjoint cover
     /// of the packet egress ordinals, in increasing order of each group's first member.
@@ -304,7 +305,8 @@ impl VizObserver {
         Self::with_slots(groups, pages.checked_mul(64).unwrap_or(0))
     }
 
-    /// Reserve an exact number of round slots plus separate control and recovery space.
+    /// Select an exact number of round slots plus separate control and recovery space.
+    /// As with [Self::channel], the initial feed budget is zero.
     pub fn with_slots(groups: Vec<Vec<u32>>, slots: usize) -> (Self, VizReceiver) {
         // Allocate only the fixed channel header. Storage depends on the
         // complete image, partition plan and group projection at run entry.
@@ -312,7 +314,7 @@ impl VizObserver {
         (
             Self {
                 output: Some(output),
-                headroom: usize::MAX,
+                headroom: 0,
                 pool: Pool::default(),
                 groups,
                 group_of: Vec::new(),
@@ -336,8 +338,10 @@ impl VizObserver {
         )
     }
 
-    /// Limit this feed to the host bytes left after reserving the ordinary
-    /// run and any colocated work. A zero budget disables publication.
+    /// Grant only bytes left after reserving the peak of the ordinary run,
+    /// all colocated ranks and other work. CPU queues grow dynamically, so
+    /// the executor cannot infer this from available host memory. Without
+    /// a positive grant the feed closes before Start and CPU runs normally.
     pub fn with_host_headroom(mut self, bytes: usize) -> Self {
         self.headroom = bytes;
         self
@@ -823,7 +827,8 @@ mod tests {
     }
 
     fn pulse_feed() -> (VizObserver, VizReceiver) {
-        let (mut tap, rx) = VizObserver::with_slots(vec![], 1);
+        let (tap, rx) = VizObserver::with_slots(vec![], 1);
+        let mut tap = tap.with_host_headroom(1 << 20);
         assert!(tap.begin(0, &[0, 1, 2, 3, 4, 5].map(LinkId), 114, 2500, 0));
         (tap, rx)
     }
@@ -886,7 +891,8 @@ mod tests {
     #[test]
     fn storage_is_bounded_and_terminal_recovery_is_reserved() {
         for rounds in [2, 20_000] {
-            let (mut tap, mut rx) = VizObserver::with_slots(vec![], 1);
+            let (tap, mut rx) = VizObserver::with_slots(vec![], 1);
+            let mut tap = tap.with_host_headroom(1 << 20);
             assert!(tap.begin(0, &[LinkId(7)], 1, rounds, 0));
             let now = Instant::now();
             for r in 0..rounds as u64 {
@@ -923,7 +929,8 @@ mod tests {
         // boundary independently of which times an executor accepts as inputs.
         let u = u64::MAX;
         let t = u128::from(u) + 1;
-        let (mut tap, mut rx) = VizObserver::with_slots(vec![], 2);
+        let (tap, mut rx) = VizObserver::with_slots(vec![], 2);
+        let mut tap = tap.with_host_headroom(1 << 20);
         assert!(tap.begin(0, &[], 25, t, 2));
         let sender = Partition {
             local: Some(u - 25),
@@ -962,7 +969,8 @@ mod tests {
 
     #[test]
     fn grouped_reduction_and_overflow() {
-        let (mut tap, mut rx) = VizObserver::channel(vec![vec![0, 1], vec![2, 3, 4, 5]], 4);
+        let (tap, mut rx) = VizObserver::channel(vec![vec![0, 1], vec![2, 3, 4, 5]], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
         assert!(tap.begin(0, &[0, 1, 2, 3, 4, 5].map(LinkId), 10, 117, 0));
         let mut members = [
             sample(10, 100, 0, 1, 0, 8),
@@ -1018,7 +1026,8 @@ mod tests {
             (vec![vec![1]], 1),
             (vec![vec![]], 1),
         ] {
-            let (mut tap, mut rx) = VizObserver::channel(groups, pages);
+            let (tap, mut rx) = VizObserver::channel(groups, pages);
+            let mut tap = tap.with_host_headroom(1 << 20);
             assert!(!tap.begin(0, &[LinkId(1), LinkId(4)], 1, 1, 0));
             assert!(rx.try_recv().is_none() && rx.is_closed());
         }
@@ -1026,7 +1035,8 @@ mod tests {
 
     #[test]
     fn batches_available_records_and_exposes_a_trailing_partial_before_end() {
-        let (mut tap, mut rx) = VizObserver::with_slots(vec![], 3);
+        let (tap, mut rx) = VizObserver::with_slots(vec![], 3);
+        let mut tap = tap.with_host_headroom(1 << 20);
         assert!(tap.begin(0, &[LinkId(4)], 1, 100, 0));
         let now = Instant::now();
         let push = |tap: &mut VizObserver, r: u64| {
@@ -1078,7 +1088,8 @@ mod tests {
     }
     #[test]
     fn idle_backoff_tracks_batches_and_preserves_pending_control() {
-        let (mut tap, mut rx) = VizObserver::channel(vec![], 4);
+        let (tap, mut rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
         assert_eq!(rx.idle_delay(), Duration::from_micros(100));
         for _ in 0..20 {
             rx.idle_delay();

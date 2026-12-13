@@ -1012,7 +1012,8 @@ mod tests {
         };
         // Split the idle peer's real exchange to control both orderings without sleeps.
         for delay_send in [true, false] {
-            let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+            let (tap, mut rx) = VizObserver::channel(vec![], 1);
+            let mut tap = tap.with_host_headroom(1 << 20);
             let mut session = Session::new(&image, Some(5), &mut tap, &[1, 1], 2).unwrap();
             let mut ranks = session.ranks();
             let publisher = ranks.next().unwrap();
@@ -1075,7 +1076,8 @@ mod tests {
         let collision = crate::run_scalar(&image, Some(5)).unwrap().pending_events[0];
         image.initial_events.push(collision);
         let config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
-        let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+        let (tap, mut rx) = VizObserver::channel(vec![], 1);
+        let mut tap = tap.with_host_headroom(1 << 20);
         let failure = run_partitioned_observed(&image, Some(5), &config, &mut tap).unwrap_err();
         assert_eq!(
             failure,

@@ -28,7 +28,9 @@ fn observed() {
         std::any::TypeId::of::<ordinary_executor::SimulationImage>()
     );
     let image = days::scenario::compile_config("configs/leanguard/tcp_reno.toml").unwrap();
-    let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
+    let (tap, mut rx) = VizObserver::channel(vec![], 1);
+    // The build test grants this small fixture a separate 1 MiB for the feed.
+    let mut tap = tap.with_host_headroom(1 << 20);
     let cpu = run_cpu(&image, Some(1), Default::default(), Some(&mut tap)).unwrap();
     assert_eq!(
         cpu.result,
