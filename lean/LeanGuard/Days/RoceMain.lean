@@ -1,3 +1,4 @@
+import LeanGuard.Days.TransportMain
 import LeanGuard.Days.DcqcnEventLog
 import LeanGuard.Days.RoceEventLog
 import LeanGuard.Days.RoceStages
@@ -5,7 +6,8 @@ import LeanGuard.Days.RoceStages
 open LeanGuard.Days.RoceEventLog
 
 def usage : String :=
-  "usage: days_roce_check receiver <roce_receiver.csv>\n" ++
+  "usage: days_roce_check witnesses <directory>\n" ++
+  "       days_roce_check receiver <roce_receiver.csv>\n" ++
   "       days_roce_check sender <roce_sender.csv> <dcqcn.csv> --pfc <pfc.csv> [--horizon-ns <ns>] [<stop_time_ns>]\n" ++
   "       days_roce_check trace <roce_sender.csv> <roce_receiver.csv> <dcqcn.csv> --pfc <pfc.csv> [--horizon-ns <ns>] [--collective <collective.csv>] [<stop_time_ns>]\n" ++
   "  <dcqcn.csv> is the dcqcn_transitions_csv of the same run: each queue pair's controller\n" ++
@@ -67,6 +69,7 @@ def report (result : Except String Unit) : IO UInt32 :=
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["witnesses", dir] => LeanGuard.Days.Transport.checkDirectory dir
   | ["receiver", path] =>
       let content ← IO.FS.readFile path
       report (parseReceiverCsv content >>= checkReceiverRows)

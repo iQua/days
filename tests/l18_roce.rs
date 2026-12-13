@@ -1,0 +1,140 @@
+//! Transport joins that require more than the individual RoCE state machines.
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn trace(stem: &str, edits: &[(&str, &str, &str)], accepted: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut checker = Command::new("lean/.lake/build/bin/days_roce_check");
+    checker.arg("trace");
+    for log in ["sender", "receiver", "dcqcn", "pfc", "collective"] {
+        let original = Path::new("lean/fixtures/days/p10c").join(format!("{stem}.{log}.csv"));
+        if log == "collective" && !original.exists() {
+            continue;
+        }
+        if matches!(log, "pfc" | "collective") {
+            checker.arg(format!("--{log}"));
+        }
+        let mut data = fs::read_to_string(original).unwrap();
+        for &(name, old, new) in edits {
+            if log == name {
+                assert!(data.contains(old));
+                data = data.replace(old, new);
+            }
+        }
+        let path = dir.path().join(log);
+        fs::write(&path, data).unwrap();
+        checker.arg(path);
+    }
+    let output = checker.output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(!accepted)),
+        "{output:?}"
+    );
+}
+
+const TWIN: &str = "roce_pending_timeout_twin";
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn receiver_event_bounds_pending_timers_even_without_an_explicit_stop() {
+    trace(TWIN, &[], true);
+    // Only the original tick remains. By the receiver event at 3200 the RTO at 2500 was due.
+    let sender = include_str!("../lean/fixtures/days/p10c/roce_pending_timeout_twin.sender.csv");
+    let dcqcn = include_str!("../lean/fixtures/days/p10c/roce_pending_timeout_twin.dcqcn.csv");
+    trace(
+        TWIN,
+        &[
+            ("sender", &sender[sender.find("2500,1,1,1,").unwrap()..], ""),
+            ("dcqcn", dcqcn.split_once('\n').unwrap().1, ""),
+            ("receiver", "1000,3000,1,", "1000,1000,0,"),
+        ],
+        false,
+    );
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn data_requires_positive_transit_time_and_a_representable_echo_size() {
+    trace(TWIN, &[("receiver", "3200,0,", "3000,0,")], false);
+    trace(
+        TWIN,
+        &[(
+            "sender",
+            ",0,0,0,1000,1000,1000,1000,1500,",
+            ",0,0,0,4294967296,1000,1000,1000,1500,",
+        )],
+        false,
+    );
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn inbound_stage_credit_must_have_the_receivers_dispatch_key() {
+    let mixed = "roce_trace_roce_tcp_mixed_executor_accept";
+    trace(mixed, &[], true);
+    trace(
+        mixed,
+        &[("collective", "39000,0,12,2,", "39000,0,12,77,")],
+        false,
+    );
+}
+
+mod l18;
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
+    let image = days::scenario::compile_config("configs/p15/roce_feedback_priority.toml").unwrap();
+    let empty = l18::capture(&image, Some(0));
+    l18::accept(empty.path());
+    let dir = l18::capture(&image, Some(300_000));
+    l18::accept(dir.path());
+    // The old sender log has no input payload column. Bind each echo to its actual ACK.
+    for (file, pattern, column) in [
+        ("packets", ",roce_ack,", 11),
+        ("roce", "final,", 7),
+        ("roce_receivers", "final,", 4),
+        ("senders", "final,", 11),
+    ] {
+        let path = dir.path().join(format!("{file}.csv"));
+        let csv = fs::read_to_string(&path).unwrap();
+        let row = csv.lines().find(|s| s.contains(pattern)).unwrap();
+        let mut cells = row.split(',').collect::<Vec<_>>();
+        let increment = (cells[column].parse::<u64>().unwrap() + 1).to_string();
+        cells[column] = &increment;
+        fs::write(&path, csv.replacen(row, &cells.join(","), 1)).unwrap();
+        l18::reject(dir.path());
+        fs::write(path, csv).unwrap();
+    }
+    // Remove one timeout and its cancellation or final pending row together so the
+    // structural event inventory still balances.
+    let path = dir.path().join("events.csv");
+    let csv = fs::read_to_string(&path).unwrap();
+    let timer = csv.lines().find(|s| s.contains(",timeout,")).unwrap();
+    let key = timer.splitn(3, ',').nth(2).unwrap();
+    assert_eq!(csv.matches(key).count(), 2);
+    let data = csv
+        .lines()
+        .filter(|s| !s.ends_with(key))
+        .collect::<Vec<_>>();
+    fs::write(path, data.join("\n")).unwrap();
+    l18::reject(dir.path());
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn fresh_roce_loss_feedback_modes_and_window_parks() {
+    for (config, cut) in [
+        ("p15/roce_timeout", Some(2_000_000)),
+        ("p15/roce_nack_only", Some(800_000)),
+        ("p16/dcqcn_mlx_window", Some(300_000)),
+        ("p17/nocc_marked", Some(300_000)),
+        ("p15/roce_compute_dag", Some(150_000)),
+    ] {
+        let image = days::scenario::compile_config(format!("configs/{config}.toml")).unwrap();
+        let dir = l18::capture(&image, cut);
+        l18::accept(dir.path());
+    }
+}
