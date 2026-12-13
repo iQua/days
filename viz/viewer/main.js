@@ -1,7 +1,7 @@
 import { connect } from './source.js'
 import { projection, reduceRows, tier } from './store.js'
 import { createScene } from './scene.js'
-import { signalColors, signals } from './fabric.js'
+import { firstForwardRoute, signalColors, signals } from './fabric.js'
 
 const $ = id => document.getElementById(id)
 const numbers = new Intl.NumberFormat('en-US')
@@ -697,7 +697,10 @@ window.onkeydown = event => {
   }
   if (event.code === 'Digit2' && scene.port())
     choose({ type: 'node', index: dict.lps[dict.links[scene.port().index].sender].hw }, true)
-  if (event.code === 'Digit3' && dict?.routes[0]) choose({ type: 'route', index: 0 }, true)
+  if (event.code === 'Digit3') {
+    const route = firstForwardRoute(dict?.routes)
+    if (route) choose(route, true)
+  }
   if (event.target.matches('button')) return
   if (event.code === 'Space') {
     event.preventDefault()

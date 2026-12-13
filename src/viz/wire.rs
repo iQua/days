@@ -23,6 +23,13 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+pub(super) fn reserved<T>(count: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(count)
+        .map_err(|_| Error::Resource("buffer allocation"))?;
+    Ok(v)
+}
+
 fn check(ok: bool, reason: &'static str) -> Result<()> {
     if ok {
         Ok(())
@@ -499,18 +506,43 @@ pub struct Encoder(Stream);
 
 impl Encoder {
     pub fn encode(&mut self, record: &Record) -> Result<Vec<u8>> {
-        self.0.accept(record)?;
-        let mut bytes = Vec::from(*b"DVIZ\x01\0\0\0\0\0\0\0");
+        let mut bytes = Vec::new();
+        self.append(record, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn append(&mut self, record: &Record, bytes: &mut Vec<u8>) -> Result<()> {
+        let len = self.0.accept(record)?;
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| Error::Resource("encoded batch"))?;
+        let start = bytes.len();
+        bytes.extend_from_slice(b"DVIZ\x01\0\0\0\0\0\0\0");
         let h = record.header;
-        bytes[7] = h.flags;
+        bytes[start + 7] = h.flags;
         bytes.extend(h.attempt.to_le_bytes());
         bytes.extend(h.run_id.to_le_bytes());
         bytes.extend(h.seq.to_le_bytes());
-        bytes[6] = record.body.write(&mut bytes);
-        let len = bytes.len();
+        let tag = record.body.write(bytes);
+        debug_assert_eq!(bytes.len() - start, len);
         debug_assert!(len <= MAX_RECORD);
-        bytes[8..12].copy_from_slice(&(len as u32).to_le_bytes());
-        Ok(bytes)
+        bytes[start + 6] = tag;
+        bytes[start + 8..start + 12].copy_from_slice(&(len as u32).to_le_bytes());
+        Ok(())
+    }
+
+    /// Throw away the unhanded tail. The caller closes this CPU stream
+    /// immediately after handing off the terminal control.
+    pub(super) fn invalidate(&mut self, sent: u64, reason: u32, bytes: &mut Vec<u8>) -> Result<()> {
+        bytes.clear();
+        let header = self.0.discard(sent)?;
+        self.append(
+            &Record {
+                header,
+                body: Body::Invalidate(Invalidate { reason }),
+            },
+            bytes,
+        )
     }
 
     pub fn prefix(&self) -> &Snapshot {

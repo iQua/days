@@ -6,6 +6,11 @@ export function pointAt(points, t) {
   return points[i].map((x, k) => x + (points[i + 1][k] - x) * (v - i))
 }
 
+export function firstForwardRoute(routes = []) {
+  const index = routes.findIndex(route => route.forward.length > 0)
+  return index < 0 ? null : { type: 'route', index }
+}
+
 export function focusFor(d, groups, focus) {
   if (!focus) return null
   const { type, index } = focus

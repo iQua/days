@@ -523,7 +523,15 @@ def elf_reference(obj, image, ref, dest):
             require(kind == 1, 'unsupported ELF constant relocation')
             goal = image.pointer(dest+i) if dest+i in image.reloc[0] else unpack_from('<Q', linked, i)[0]
             require(isinstance(goal, int), 'expected a local address')
-            goal -= addend
+            if target.section in obj.merged and target.kind == 3:  # STT_SECTION
+                # The addend selects an input fragment. After merging, the
+                # pointer names the relocated fragment, not section+addend.
+                offset = target.value + addend
+                require(0 <= offset < obj.sections[target.section].size,
+                        'invalid merged ELF offset')
+                target = Symbol('', target.section, offset, 0, 0)
+            else:
+                goal -= addend
             n = 8
         labels = {target.name} if target.name else obj.by_addr[target.section, target.value]
         if not (labels & image.by_addr[image.address(goal), goal]):

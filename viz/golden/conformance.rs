@@ -245,7 +245,25 @@ fn offline_pulse_matches_the_entire_cpu_stream() {
         .record(path, Some(2500), Some(0), 2)
         .unwrap();
     assert!(matches!(&read(&grouped).unwrap()[0].body,Body::Dict(d) if d.mode == 1));
-    assert!(Source::Live.record(path, None, None, 2).is_err());
+    let live = Source::Live {
+        workers: 2,
+        pages: 4,
+        tap_headroom_bytes: 1 << 20,
+    };
+    assert_eq!(
+        live.record(path, Some(2500), None, 2).unwrap(),
+        fixture("pulse.bin")
+    );
+    let mut empty_cpu = empty;
+    empty_cpu[84] = 2;
+    assert_eq!(live.record(path, Some(0), None, 2).unwrap(), empty_cpu);
+    let grouped_live = live.record(path, Some(2500), Some(0), 2).unwrap();
+    assert_eq!(
+        grouped_live,
+        Source::Offline(Backend::Cpu(2))
+            .record(path, Some(2500), Some(0), 2)
+            .unwrap()
+    );
 }
 
 #[test]

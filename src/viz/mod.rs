@@ -1,4 +1,7 @@
+pub(crate) const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 mod dictionary;
+mod live;
 pub mod wire;
 mod witness;
 
@@ -17,6 +20,35 @@ use days_executor::{
 };
 use wire::{Body, Encoder, End, Header, Record, Round, Sample};
 
+// Never append a diagnostic to binary stdout or wait for a stalled reader.
+// The CLI keeps stderr nonblocking throughout the command, including errors.
+pub(crate) fn diagnostic(message: fmt::Arguments<'_>) {
+    let mut stderr = std::io::stderr();
+    #[cfg(unix)]
+    {
+        use rustix::event::{PollFd, PollFlags, poll};
+        use rustix::fs::{OFlags, fcntl_getfl, fstat};
+        if !fcntl_getfl(&stderr).is_ok_and(|f| f.contains(OFlags::NONBLOCK)) {
+            return;
+        }
+        let mut fds = [PollFd::new(&stderr, PollFlags::OUT)];
+        if !matches!(poll(&mut fds, Some(&Default::default())), Ok(1))
+            || !fds[0].revents().contains(PollFlags::OUT)
+        {
+            return;
+        }
+        if let (Ok(out), Ok(err)) = (fstat(std::io::stdout()), fstat(&stderr)) {
+            if out.st_dev == err.st_dev
+                && out.st_ino == err.st_ino
+                && !std::io::IsTerminal::is_terminal(&stderr)
+            {
+                return;
+            }
+        }
+    }
+    let _ = writeln!(stderr, "{message}");
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {
     Scalar,
@@ -26,8 +58,12 @@ pub enum Backend {
 
 pub enum Source {
     Offline(Backend),
-    /// Reserved for the executor observer. Live attempts cannot be saved directly.
-    Live,
+    /// A single CPU attempt. Zero host headroom leaves the tap closed.
+    Live {
+        workers: usize,
+        pages: usize,
+        tap_headroom_bytes: usize,
+    },
 }
 
 struct Fingerprint {
@@ -141,6 +177,33 @@ fn project(groups: &[Vec<u32>], links: Vec<Sample>) -> Result<Vec<Sample>, Strin
         .collect()
 }
 
+pub const RECORDING_LIMIT: usize = 64 << 20;
+
+fn prepare(
+    path: &Path,
+    cut: Option<u64>,
+    focus: Option<u64>,
+    backend: Backend,
+) -> Result<(days_executor::ValidatedImage, wire::Dict), String> {
+    let validation = match backend {
+        Backend::Metal => days_executor::Backend::Metal,
+        _ => days_executor::Backend::Scalar,
+    };
+    let config = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let image = lower_snapshot(path, &config, validation)
+        .map_err(|e| format!("cannot lower {}: {e}", path.display()))?;
+    let end = (u128::from(image.stop_time_ns) + 1).min(cut.map_or(1u128 << 64, u128::from));
+    let fp = fingerprint(&*image)?;
+    let windows = if matches!(backend, Backend::Cpu(_)) {
+        2
+    } else {
+        1
+    };
+    let d = dictionary::dictionary(&config, &image, windows, end, fp.bytes, fp.hash, focus)?;
+    Ok((image, d))
+}
+
 impl Source {
     pub fn record(
         &self,
@@ -150,24 +213,33 @@ impl Source {
         run_id: u64,
     ) -> Result<Vec<u8>, String> {
         let Self::Offline(backend) = self else {
-            return Err("live observer is unavailable for offline recording".into());
+            // A CPU run has one attempt. Keep it private until the validated END.
+            let mut saved =
+                self.stream_into(path, cut, focus, run_id, Vec::new(), |saved, frame| {
+                    if frame.len() > RECORDING_LIMIT - saved.len() {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
+                    }
+                    let required = saved.len() + frame.len();
+                    if required > saved.capacity() {
+                        // The limit is a power of two. Cap growth as well as length.
+                        saved
+                            .try_reserve_exact(required.next_power_of_two() - saved.len())
+                            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+                    }
+                    saved.extend_from_slice(frame);
+                    Ok(())
+                })?;
+            // Only the validated winner reaches this point. DVIZ flags
+            // are per record, even when the writer combined several.
+            let mut rest = saved.as_mut_slice();
+            while !rest.is_empty() {
+                rest[7] = 0;
+                let len = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
+                rest = &mut rest[len..];
+            }
+            return Ok(saved);
         };
-        let validation = match backend {
-            Backend::Metal => days_executor::Backend::Metal,
-            _ => days_executor::Backend::Scalar,
-        };
-        let config = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let image = lower_snapshot(path, &config, validation)
-            .map_err(|e| format!("cannot lower {}: {e}", path.display()))?;
-        let end = (u128::from(image.stop_time_ns) + 1).min(cut.map_or(1u128 << 64, u128::from));
-        let fp = fingerprint(&*image)?;
-        let windows = if matches!(backend, Backend::Cpu(_)) {
-            2
-        } else {
-            1
-        };
-        let d = dictionary::dictionary(&config, &image, windows, end, fp.bytes, fp.hash, focus)?;
+        let (image, d) = prepare(path, cut, focus, *backend)?;
         let full_event_limit = witness::full_event_limit(&image)?;
         let (run, attempt) = backend.run(&image, cut)?;
         let mut header = Header {

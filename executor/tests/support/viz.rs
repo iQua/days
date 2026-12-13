@@ -125,6 +125,45 @@ fn discard_invalidates_a_visible_prefix_without_confirmation() {
 }
 
 #[test]
+fn discard_is_visible_before_the_reader_drains_the_backlog() {
+    let mut model = direct_packets(1, 201);
+    add_sink_owned_egress(&mut model);
+    let config = CpuConfig {
+        fault_injection: Some(CpuFaultInjection {
+            worker: 0,
+            round: 200,
+            after_events: 0,
+            kind: CpuFaultKind::Failure,
+        }),
+        ..Default::default()
+    };
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_host_headroom(1 << 20);
+    assert_eq!(rx.discarded(), None);
+    let control = viz::run_cpu(&model, None, config, None).unwrap_err();
+    assert_eq!(
+        viz::run_cpu(&model, None, config, Some(&mut tap)).unwrap_err(),
+        control
+    );
+    drop(tap);
+    // A writer can retract immediately without consuming any queued updates.
+    assert_eq!(rx.discarded(), Some((0, 2)));
+    assert!(matches!(rx.try_recv(), Some(Record::Start { attempt: 0 })));
+    for round in 0..200 {
+        assert!(matches!(rx.try_recv(), Some(Record::Round(r)) if r.round == round));
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Some(Record::Invalidate {
+            attempt: 0,
+            reason: 2
+        })
+    ));
+    assert!(rx.try_recv().is_none() && rx.is_closed());
+    assert_eq!(rx.discarded(), Some((0, 2)));
+}
+
+#[test]
 fn zero_round_cut_refusal_and_disconnect_do_not_change_the_result() {
     let model = final_tick();
     let config = CpuConfig::default();
@@ -136,6 +175,7 @@ fn zero_round_cut_refusal_and_disconnect_do_not_change_the_result() {
         days_executor::run_scalar(&model, Some(0)).unwrap()
     );
     tap.confirm(&empty.result);
+    assert_eq!(rx.discarded(), None);
     assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
     assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 0, .. })));
 
@@ -370,6 +410,7 @@ fn oversized_or_unfunded_feed_closes_and_preserves_the_ordinary_run() {
         let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
         assert_eq!(run.result, reference);
         assert!(rx.try_recv().is_none() && rx.is_closed());
+        assert_eq!(rx.discarded(), None);
     }
 }
 

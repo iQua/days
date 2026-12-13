@@ -1,5 +1,7 @@
-//! Committed-only offline recording and loopback replay.
+//! Record committed runs, stream tentative CPU rounds or replay a recording.
 
+#[cfg(unix)]
+mod pipe;
 #[path = "../../src/viz/mod.rs"]
 pub mod viz;
 mod websocket;
@@ -22,40 +24,97 @@ enum Engine {
     Metal,
 }
 
+#[derive(clap::Args)]
+struct RunOptions {
+    /// Observe CPU rounds in progress. Only END confirms a tentative stream.
+    #[arg(long)]
+    live: bool,
+    /// Residual bytes reserved for the tap after ordinary and recorder memory.
+    #[arg(long, requires = "live")]
+    tap_headroom_bytes: Option<usize>,
+    /// Live ring size in 64-round pages (default 4), charged to tap headroom.
+    #[arg(long, requires = "live")]
+    tap_pages: Option<NonZeroUsize>,
+    /// CPU worker count (default 1).
+    #[arg(long, value_parser = parse_workers)]
+    workers: Option<NonZeroUsize>,
+    /// Optional exclusive cut in nanoseconds.
+    #[arg(long)]
+    exclusive_horizon_ns: Option<u64>,
+    /// Group directions by tier, keeping this flow's paths as singletons.
+    #[arg(long)]
+    focus_flow: Option<u64>,
+}
+
+fn parse_workers(value: &str) -> std::result::Result<NonZeroUsize, &'static str> {
+    let workers = value
+        .parse::<NonZeroUsize>()
+        .map_err(|_| "expected a positive integer")?;
+    // Static CPU workers each own one outbox vector per owner. Check the
+    // minimum layout before opening a listener, even if the tap is refused.
+    let outboxes = workers.get().saturating_mul(workers.get());
+    std::alloc::Layout::array::<Vec<()>>(outboxes).map_err(|_| "CPU worker layout is too large")?;
+    Ok(workers)
+}
+
+impl RunOptions {
+    fn source(&self, engine: Engine) -> Result<Source> {
+        let workers = self.workers.map_or(1, NonZeroUsize::get);
+        if self.live {
+            if !matches!(engine, Engine::Cpu) {
+                return Err("--live requires the CPU backend".into());
+            }
+            return Ok(Source::Live {
+                workers,
+                pages: self.tap_pages.map_or(4, NonZeroUsize::get),
+                tap_headroom_bytes: self.tap_headroom_bytes.unwrap_or(0),
+            });
+        }
+        Ok(Source::Offline(match engine {
+            Engine::Cpu => Backend::Cpu(workers),
+            _ if self.workers.is_some() => return Err("--workers is only valid for CPU".into()),
+            Engine::Scalar => Backend::Scalar,
+            Engine::Metal => Backend::Metal,
+        }))
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "days-viz", about)]
 enum Command {
-    /// Run an exact offline export. All observations must agree with the requested Summary.
+    /// Save a committed recording. With --live and no --out, stream binary DVIZ to stdout.
     Record {
         config: PathBuf,
-        #[arg(long)]
-        backend: Engine,
-        /// CPU worker count (default 1).
-        #[arg(long)]
-        workers: Option<NonZeroUsize>,
-        #[arg(long)]
-        out: PathBuf,
-        /// Optional exclusive cut in nanoseconds.
-        #[arg(long)]
-        exclusive_horizon_ns: Option<u64>,
-        /// Group directions by tier, keeping this flow's paths as singletons.
-        #[arg(long)]
-        focus_flow: Option<u64>,
+        #[arg(long, required_unless_present = "live")]
+        backend: Option<Engine>,
+        #[arg(long, required_unless_present = "live")]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        options: RunOptions,
     },
-    /// Replay a committed .dvz over a binary WebSocket on 127.0.0.1.
+    /// Replay a committed .dvz or start a fresh live CPU run per loopback client.
     Serve {
+        /// A recording for replay, or a TOML scenario with --live.
         file: PathBuf,
         #[arg(long)]
         port: u16,
-        /// Rounds per second. By default use the recorded simulation clock.
-        #[arg(long)]
+        /// Replay rounds per second. By default use the recorded simulation clock.
+        #[arg(long, conflicts_with = "live")]
         pace: Option<NonZeroU32>,
+        #[command(flatten)]
+        options: RunOptions,
     },
 }
 
 fn main() -> std::process::ExitCode {
+    // Keep stderr nonblocking even after a failed live command restores fd 1.
+    // A producer and its diagnostics may share a single open pipe or socket.
+    #[cfg(unix)]
+    let stderr = io::stderr();
+    #[cfg(unix)]
+    let _stderr_flags = pipe::Nonblocking::new(&stderr).ok();
     if let Err(e) = run(Command::parse()) {
-        eprintln!("days-viz: {e}");
+        viz::diagnostic(format_args!("days-viz: {e}"));
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
@@ -68,22 +127,37 @@ fn run(cmd: Command) -> Result<()> {
         Command::Record {
             config,
             backend,
-            workers,
             out,
-            exclusive_horizon_ns,
-            focus_flow,
+            options,
         } => {
-            let engine = match backend {
-                Engine::Cpu => Backend::Cpu(workers.map_or(1, NonZeroUsize::get)),
-                _ if workers.is_some() => return Err("--workers is only valid for CPU".into()),
-                Engine::Scalar => Backend::Scalar,
-                Engine::Metal => Backend::Metal,
-            };
+            let backend = backend.unwrap_or(Engine::Cpu);
+            let source = options.source(backend)?;
             let run_id = rand::random();
-            let bytes = Source::Offline(engine).record(
+            #[cfg(unix)]
+            let output = io::stdout();
+            #[cfg(unix)]
+            let _stdout_flags = pipe::Nonblocking::new(&output)?;
+            let Some(out) = out else {
+                #[cfg(unix)]
+                let mut stdout = pipe::Stdout::new()?;
+                #[cfg(not(unix))]
+                let mut stdout = io::stdout();
+                source.stream(
+                    &config,
+                    options.exclusive_horizon_ns,
+                    options.focus_flow,
+                    run_id,
+                    move |frame| {
+                        stdout.write_all(frame)?;
+                        stdout.flush()
+                    },
+                )?;
+                return Ok(());
+            };
+            let bytes = source.record(
                 &config,
-                exclusive_horizon_ns,
-                focus_flow,
+                options.exclusive_horizon_ns,
+                options.focus_flow,
                 run_id,
             )?;
             // Stage beside the destination. Never publish a partial or failed attempt.
@@ -98,25 +172,68 @@ fn run(cmd: Command) -> Result<()> {
             } else {
                 "scalar"
             };
-            println!(
+            writeln!(
+                io::stdout(),
                 "record=days_viz run_id={run_id} endpoint={backend:?} windows={windows} bytes={} out={}",
                 bytes.len(),
                 out.display()
-            );
+            )?;
         }
-        Command::Serve { file, port, pace } => {
-            const LIMIT: u64 = 64 << 20;
+        Command::Serve {
+            file,
+            port,
+            pace,
+            options,
+        } => {
             let mut bytes = Vec::new();
-            File::open(file)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > LIMIT {
-                return Err("replay file exceeds 64 MiB".into());
-            }
-            let frames = replay(&bytes, pace)?;
+            let frames = if options.live {
+                None
+            } else {
+                if options.workers.is_some()
+                    || options.exclusive_horizon_ns.is_some()
+                    || options.focus_flow.is_some()
+                {
+                    return Err("simulation options require serve --live".into());
+                }
+                File::open(&file)?
+                    .take(viz::RECORDING_LIMIT as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > viz::RECORDING_LIMIT {
+                    return Err("replay file exceeds 64 MiB".into());
+                }
+                Some(replay(&bytes, pace)?)
+            };
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-            eprintln!("Serving ws://{}", listener.local_addr()?);
+            viz::diagnostic(format_args!("Serving ws://{}", listener.local_addr()?));
             for client in listener.incoming() {
-                if let Err(e) = client.and_then(|s| send(s, &frames)) {
-                    eprintln!("replay connection closed: {e}");
+                let result = (|| -> Result<()> {
+                    let mut socket = client?;
+                    let timeout = Some(viz::LIVE_TIMEOUT);
+                    socket.set_read_timeout(timeout)?;
+                    socket.set_write_timeout(timeout)?;
+                    socket.set_nodelay(true)?;
+                    websocket::upgrade(&mut socket)?;
+                    if let Some(frames) = &frames {
+                        send(&mut socket, frames)?;
+                    } else {
+                        let mut output = socket.try_clone()?;
+                        if let Err(error) = options.source(Engine::Cpu)?.stream(
+                            &file,
+                            options.exclusive_horizon_ns,
+                            options.focus_flow,
+                            rand::random(),
+                            move |frame| websocket::binary(&mut output, frame),
+                        ) {
+                            // A timed-out writer must never finish the attempt later.
+                            let _ = socket.shutdown(std::net::Shutdown::Both);
+                            return Err(error.into());
+                        }
+                    }
+                    websocket::close(&mut socket)?;
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    viz::diagnostic(format_args!("connection closed: {e}"));
                 }
             }
         }
@@ -162,20 +279,15 @@ fn replay(bytes: &[u8], pace: Option<NonZeroU32>) -> Result<Vec<Frame<'_>>> {
     Ok(frames)
 }
 
-fn send(mut socket: TcpStream, frames: &[Frame<'_>]) -> io::Result<()> {
-    let timeout = Some(Duration::from_secs(5));
-    socket.set_read_timeout(timeout)?;
-    socket.set_write_timeout(timeout)?;
-    socket.set_nodelay(true)?;
-    websocket::upgrade(&mut socket)?;
+fn send(socket: &mut TcpStream, frames: &[Frame<'_>]) -> io::Result<()> {
     let start = Instant::now();
     for &(bytes, delay) in frames {
         if let Some(wait) = delay.checked_sub(start.elapsed()) {
             std::thread::sleep(wait);
         }
-        websocket::binary(&mut socket, bytes)?;
+        websocket::binary(socket, bytes)?;
     }
-    websocket::close(&mut socket)
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

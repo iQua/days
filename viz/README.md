@@ -37,7 +37,13 @@ The HUD reads the backend from the dictionary. **Synthetic** applies to all buil
 target/release/days-viz serve /path/to/abilene-scalar.dvz --port 8080 --pace 6
 ```
 
-Choose **days-viz serve** or open [the recorder socket](http://127.0.0.1:8079/?demo=recorder). Any other address works through **URL** or `?source=`. The player shows **Buffered** during paced replay and confirms the endpoint at END. A live provisional producer uses that same input.
+Choose **days-viz serve** or open [the recorder socket](http://127.0.0.1:8079/?demo=recorder). Any other address works through **URL** or `?source=`. The player shows **Buffered** during paced replay and confirms the endpoint at END. To watch a CPU run in progress, reserve memory for ordinary execution and the recorder first. With a separate 16 MiB available for the tap, run the command below and open the same socket. Each connection starts a new simulation.
+
+```sh
+target/release/days-viz serve --live configs/viz/abilene.toml --port 8080 --tap-headroom-bytes 16777216 --tap-pages 16
+```
+
+`record --live` streams tentative binary records to stdout. Add `--out FILE` to publish a committed recording after END. See the [recorder guide](../docs/content/docs/visualization/recorder.mdx).
 
 ### Controls
 
@@ -45,7 +51,7 @@ Choose **days-viz serve** or open [the recorder socket](http://127.0.0.1:8079/?d
 |---|---|
 | T | Tour every globe site, ending at a router. In a Clos, visit the first measured uplink or an exposed group strip and return. Other layouts fly to a foreground device and back. |
 | Space · N · Esc | Pause or resume the tour, skip a site, or leave the tour. Drag or scroll to take over. Outside a tour, Space controls playback. |
-| 1 · 2 · 3 | Dive to the nearest site or first measured uplink, frame the region or pod, or trace the first route. The route list offers either direction. |
+| 1 · 2 · 3 | Dive to the nearest site or first measured uplink, frame the region or pod, or trace the first route with a forward path. If all forward paths are empty, 3 leaves the selection unchanged. The route list offers either direction. |
 | V | Toggle orbit and free flight. In flight, use WASD or arrows, Q/E for height, Shift to boost and drag to look. |
 | Drag · right drag | Orbit or look, and pan. Touch uses one finger to rotate and two to pan and pinch. Scroll zooms toward the pointer. |
 | Click | Fly to a node, link, label or measured router port. Esc clears the selection. |

@@ -13,15 +13,17 @@ description: The executor tap, wire format v1, the recorder and the viewer; why 
  executor tap (days_executor::viz, CPU library API)
    -> Rust records (Start, Round, Gap, End, Invalidate) -> a reader thread in the application
 
- planned:
-   executor tap -> days-viz live source -> WebSocket -> viewer
+ live CPU:
+   executor tap -> days-viz serve --live  -> WebSocket -> viewer
+                -> days-viz record --live -> binary stdout
+                                          -> committed .dvz with --out
 ```
 
 | Part | Location | Job |
 |---|---|---|
 | Tap | `executor/src/viz.rs`, `executor/src/viz/` | During a CPU run, collect the six directional fields per round, reduce them to rows, keep the cumulative prefix and the running digest, and hand complete records to a reader thread without waiting for it. |
 | Wire format v1 | `src/viz/wire.rs`, `viz/viewer/wire.js`, `viz/golden/` | One byte format for files and WebSocket messages. See [Wire format v1](/docs/visualization/wire-format). |
-| Recorder | `viz/recorder/`, `src/viz/` | Build the dictionary from the scenario, encode records, write committed recordings and replay them. See [Recording and replay](/docs/visualization/recorder). |
+| Recorder | `viz/recorder/`, `src/viz/` | Build the dictionary from the scenario, encode records, stream CPU rounds, write committed recordings and replay them. See [Recording and replay](/docs/visualization/recorder). |
 | Viewer | `viz/viewer/` | Validate the stream, keep display history and render the network. See [Viewer](/docs/visualization/viewer). |
 
 ## Why rounds and not events
@@ -54,7 +56,9 @@ The tap emits Rust records (`Start`, `Round`, `Gap`, `End`, `Invalidate`). The w
 
 ## The recorder
 
-`days-viz` is a binary in the `days` package that requires the `viz` feature. It currently has two subcommands. `record` lowers a scenario, runs it to completion and produces a committed recording. It computes each row exactly from Scalar witnesses (service starts, admission decisions and PFC emissions) and requires the requested backend's Summary to equal the Scalar result. `serve` replays a committed recording to one WebSocket client at a time. The recorder's live source, which would turn tap records into a WebSocket feed, is reserved and returns an error.
+The `viz` feature builds `days-viz`. Offline `record` computes each row from Scalar witnesses and requires the requested backend's Summary to equal the Scalar result. `serve` replays the recording to one WebSocket client at a time.
+
+Both commands accept [`--live` for CPU runs](/docs/visualization/recorder#live-cpu-runs). The writer reads the bounded ring on a separate thread and validates the tap's digest. It sends the dictionary and first round immediately, then batches ready rounds until the ring empties, a control arrives, or a batch reaches 64 KiB or 2 ms. A slow writer can lose intervals. A GAP and its matching SNAPSHOT restore the cumulative prefix. After a successful CPU return, the application calls `confirm` on the Summary. Only END commits the attempt.
 
 ## The viewer
 
@@ -93,4 +97,6 @@ The cost has an attributed floor. In a CPU-1 profile of the same revision:
 
 Short rounds therefore pay a larger relative cost.
 
-The CPU-16 gates are pending. On berlin, a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check (all nine ordinary routines matched after linking), but hardware instruction counters were not available, so there is no CPU-16 instruction measurement. The quiet-host wall-time series is still running. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar; that run measured delivery, not cost.
+On Berlin, a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check. All nine ordinary routines matched after linking. The default unstripped Base and compiled-out Linux executables differed in build IDs and local symbols. Their text sections matched. Building both with `CARGO_PROFILE_RELEASE_STRIP=symbols` produced byte-identical executables.
+
+Berlin denied access to hardware counters, so the CPU-16 instruction gates remain open. Two quiet-host wall-time series with the reader sharing the workers' core set were inconclusive. The identical-build control missed dispersion on both inputs. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar. That test establishes delivery only.

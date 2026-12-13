@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -112,10 +112,13 @@ struct Pool {
 // box back into its original slot before advancing its own release cursor.
 // Neither endpoint reserves a slot in the other endpoint's visible state.
 struct Ring {
-    capacity: usize,
+    capacity: u32,
     slots: OnceLock<Vec<Slot>>,
     published: AtomicUsize,
     returned: AtomicUsize,
+    // Single attempt. Zero means no discard. Otherwise the high word is
+    // the attempt and the low word the nonzero v1 reason.
+    discard: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -130,10 +133,12 @@ impl Cursor {
             assert!(Slot::is_lock_free());
         }
         let ring = Arc::new(Ring {
-            capacity,
+            // Out-of-range capacities are refused at admission just like zero.
+            capacity: u32::try_from(capacity).unwrap_or(0),
             slots: OnceLock::new(),
             published: AtomicUsize::new(0),
             returned: AtomicUsize::new(0),
+            discard: AtomicU64::new(0),
             closed: AtomicBool::new(false),
         });
         (
@@ -200,6 +205,16 @@ pub struct VizReceiver {
 }
 
 impl VizReceiver {
+    /// Return the discarded attempt and reason, even with unread rounds queued.
+    /// Check just before each transport handoff. On discard, drop unsent updates
+    /// and invalidate any visible attempt at the next outgoing sequence number.
+    /// This signal persists and does not consume the queued [Record::Invalidate].
+    /// Refusal before Start and normal completion both leave it unset.
+    pub fn discarded(&self) -> Option<(u32, u32)> {
+        let value = self.inbox.ring.discard.load(Ordering::Acquire);
+        (value != 0).then_some(((value >> 32) as u32, value as u32))
+    }
+
     /// Return the previous slot to the publisher and borrow the next record, if ready.
     pub fn try_recv(&mut self) -> Option<&Record> {
         let ring = &self.inbox.ring;
@@ -245,7 +260,7 @@ impl VizReceiver {
 
     fn idle_delay(&mut self) -> Duration {
         let drained = std::mem::take(&mut self.drained);
-        let capacity = self.inbox.ring.capacity;
+        let capacity = self.inbox.ring.capacity as usize;
         // A small batch leaves ample headroom. Shorten the next wait when a
         // drain spans at least a quarter of the ring, including burst traffic.
         if drained < capacity / 16 {
@@ -371,13 +386,13 @@ impl VizObserver {
     }
 
     pub(super) fn storage(&self, links: usize, k: usize) -> Option<usize> {
-        let slots = self.output.as_ref()?.ring.capacity;
+        let slots = self.output.as_ref()?.ring.capacity as usize;
         let rows = if self.groups.is_empty() {
             links
         } else {
             self.groups.len()
         };
-        if slots == 0 || slots > u32::MAX as usize {
+        if slots == 0 {
             return None;
         }
         u32::try_from(links).ok()?;
@@ -411,7 +426,7 @@ impl VizObserver {
             links.len()
         };
         let ring = &self.output.as_ref()?.ring;
-        let capacity = ring.capacity;
+        let capacity = ring.capacity as usize;
         if self.storage(links.len(), k)? > self.headroom {
             return None;
         }
@@ -582,6 +597,8 @@ impl VizObserver {
 
     pub(crate) fn invalidate(&mut self, reason: u32) {
         if let (Some(attempt), Some(mut tx)) = (self.attempt.take(), self.output.take()) {
+            let discard = (u64::from(attempt) << 32) | u64::from(reason);
+            tx.ring.discard.store(discard, Ordering::Release);
             tx.send(Record::Invalidate { attempt, reason });
         }
         self.pool = Pool::default();
@@ -971,7 +988,7 @@ mod tests {
     fn grouped_reduction_and_overflow() {
         let (tap, mut rx) = VizObserver::channel(vec![vec![0, 1], vec![2, 3, 4, 5]], 4);
         let mut tap = tap.with_host_headroom(1 << 20);
-        assert!(tap.begin(0, &[0, 1, 2, 3, 4, 5].map(LinkId), 10, 117, 0));
+        assert!(tap.begin(u32::MAX, &[0, 1, 2, 3, 4, 5].map(LinkId), 10, 117, 0));
         let mut members = [
             sample(10, 100, 0, 1, 0, 8),
             sample(4, 600, 0, 1, 1, 128),
@@ -995,6 +1012,7 @@ mod tests {
         members[0].marks = u32::MAX;
         members[1].marks = 1;
         tap.publish(1, 110, 117, 1, 0, &directions(&members), &[], now, now);
+        assert_eq!(rx.discarded(), Some((u32::MAX, 3)));
         assert!(matches!(
             rx.try_recv(),
             Some(Record::Invalidate { reason: 3, .. })
