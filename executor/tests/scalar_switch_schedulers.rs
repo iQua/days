@@ -1343,3 +1343,145 @@ fn cuda_wfq_multilimb_cross_cancel_and_comparison_match_scalar() {
         }
     }
 }
+
+#[test]
+fn drr_checkpoint_bounds_credit_by_the_waiting_class() {
+    use days_executor::{RunImage, ValidatedImage};
+
+    let mut input = image(
+        SchedulerKind::deficit_round_robin(vec![u64::MAX - 1, 3, 1]),
+        &[(0, 0, 1, 0), (1, 0, 2, 0), (2, 1, 1, 0)],
+        8,
+    );
+    let prefix = run_scalar_with_observations(&input, Some(1), ObservationMode::Full).unwrap();
+    input.host_states = prefix.host_states;
+    input.switch_states = prefix.switch_states;
+    input.initial_packets = prefix.resident_packets;
+    input.initial_events = prefix.pending_events;
+    let SchedulerKind::DeficitRoundRobin(state) = &input.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    // Class 0 is in the middle of its visit. Its next grant would overflow now,
+    // but it must serve the two-byte waiter before it could receive that grant.
+    assert_eq!(state.deficits_bytes, [u64::MAX - 2, 3, 0]);
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        validate(&input, backend).unwrap();
+        let cached = RunImage::from(ValidatedImage::new(input.clone(), backend).unwrap());
+        cached.validate_for(backend).unwrap();
+        for (class, deficit) in [(1, 4), (2, 1)] {
+            let mut invalid = input.clone();
+            let SchedulerKind::DeficitRoundRobin(state) =
+                &mut invalid.switch_states[0].queues[0].scheduler
+            else {
+                unreachable!()
+            };
+            state.deficits_bytes[class] = deficit;
+            let error = validate(&invalid, backend).unwrap_err();
+            assert!(error.to_string().contains("DRR class"), "{error}");
+            assert_eq!(ValidatedImage::new(invalid, backend).unwrap_err(), error);
+        }
+    }
+    assert_eq!(switch_departures(&input), [0, 3, 6].map(PayloadId));
+}
+
+#[test]
+fn wfq_crosses_virtual_departures_after_physical_completion_and_restart() {
+    // The first two classes finish virtually at 6 and 11 ns (both are off
+    // the wire by 5 ns). In bytes V(12) = 2 + 1/3. At 70 the queue is idle.
+    for (weights, sizes, arrival, virtual_bits, finish) in [
+        ([1, 2, 3, 1], [1, 4, 60], 12, "56/3", "80/3"),
+        // Two equal finishes at 2 bytes, both depart at 8 ns. V(10) = 4.
+        ([1, 2, 1, 1], [2, 4, 60], 10, "32", "40"),
+    ] {
+        let mut input = image(
+            SchedulerKind::weighted_fair_queue(weights.to_vec()),
+            &[
+                (0, 0, sizes[0], 0),
+                (1, 1, sizes[1], 0),
+                (2, 2, sizes[2], 0),
+                (3, 3, 1, arrival),
+                (4, 0, 1, 70),
+            ],
+            80,
+        );
+        let full = run_scalar_with_observations(&input, None, ObservationMode::Full).unwrap();
+        for cut in [0, 7, arrival + 1, 71] {
+            let prefix =
+                run_scalar_with_observations(&input, Some(cut), ObservationMode::Full).unwrap();
+            let SchedulerKind::WeightedFairQueue(state) =
+                &prefix.switch_states[0].queues[0].scheduler
+            else {
+                unreachable!()
+            };
+            if cut == 7 {
+                assert_eq!(state.active_packets, [0, 0, 1, 0]);
+                assert!(state.finish_times[0] > state.virtual_time);
+            } else if cut == arrival + 1 {
+                assert_eq!(state.virtual_time.to_string(), virtual_bits);
+                assert_eq!(state.finish_times[3].to_string(), finish);
+            } else if cut == 71 {
+                assert_eq!(state.virtual_time.to_string(), "0");
+                assert_eq!(state.finish_times[0].to_string(), "8");
+            }
+            for workers in [1, 2] {
+                let cpu = run_cpu_with_observations(
+                    &input,
+                    Some(cut),
+                    CpuConfig {
+                        workers,
+                        ..Default::default()
+                    },
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_eq!(cpu.result, prefix);
+            }
+            #[cfg(all(feature = "metal", target_vendor = "apple"))]
+            {
+                let metal = run_metal_with_observations(
+                    &input,
+                    Some(cut),
+                    MetalConfig::default(),
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_device_full_result_eq(&metal.result, &prefix);
+            }
+            #[cfg(feature = "cuda")]
+            {
+                let cuda = run_cuda_with_observations(
+                    &input,
+                    Some(cut),
+                    CudaConfig::default(),
+                    ObservationMode::Full,
+                )
+                .unwrap();
+                assert_device_full_result_eq(&cuda.result, &prefix);
+            }
+            input.host_states = prefix.host_states;
+            input.switch_states = prefix.switch_states;
+            input.initial_packets = prefix.resident_packets;
+            input.initial_events = prefix.pending_events;
+        }
+        let resumed = run_scalar_with_observations(&input, None, ObservationMode::Full).unwrap();
+        assert_eq!(resumed.switch_states, full.switch_states);
+        assert_eq!(resumed.host_states, full.host_states);
+        assert_eq!(resumed.resident_packets, full.resident_packets);
+        assert_eq!(resumed.pending_events, full.pending_events);
+    }
+}
+
+#[test]
+fn scheduler_state_stays_within_the_existing_queue_budget() {
+    assert!(size_of::<days_executor::DrrSchedulerState>() <= 56);
+    assert!(size_of::<days_executor::WfqSchedulerState>() <= 152);
+    assert!(size_of::<SchedulerKind>() <= 152);
+    assert!(size_of::<SwitchQueueState>() <= 496);
+}

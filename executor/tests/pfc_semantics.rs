@@ -2283,3 +2283,66 @@ fn validator_confines_a_separate_feedback_priority_to_dcqcn_and_roce_flows() {
     let error = validate(&image, Backend::Scalar).unwrap_err().to_string();
     assert!(error.contains("DCQCN or RoCE"), "{error}");
 }
+
+#[test]
+fn drr_paused_backlog_keeps_its_grant_without_banking_more() {
+    // Priority 3 pauses after the first debit. Flow 2 can bypass a paused
+    // waiter of its own DRR class. Class 1 then causes a wrap during pause.
+    for bypass in [false, true] {
+        let mut image = path_image();
+        image.switch_states[0].queues[0].scheduler =
+            SchedulerKind::deficit_round_robin(vec![u64::MAX, 1]);
+        for id in [1, 2] {
+            image.flows.push(FlowDescriptor {
+                id: FlowId(id),
+                priority: 0,
+                feedback_priority: 0,
+                ..image.flows[0].clone()
+            });
+        }
+        image.initial_packets.clear();
+        for flow in [0, 0, 1, 1, 1].into_iter().chain(bypass.then_some(2)) {
+            let origin_seq = image.host_states[0].next_origin_seq;
+            let payload = PayloadId(4 * origin_seq);
+            image.initial_packets.push(PacketDescriptor {
+                flow: FlowId(flow),
+                ..data_packet(payload, 1)
+            });
+            image.initial_events.push(Event {
+                key: EventKey {
+                    time_ns: 0,
+                    phase: event_phase(EventKind::RemoteArrival),
+                    origin_node: SOURCE,
+                    origin_seq,
+                },
+                target: UPSTREAM,
+                kind: EventKind::RemoteArrival,
+                payload,
+            });
+            image.host_states[0].next_origin_seq += 1;
+            image.host_states[0].next_payload_seq += 1;
+        }
+        add_control(&mut image, 1, 0, true);
+        let resume = 3 + u64::from(bypass);
+        add_control(&mut image, resume, 1, false);
+        image.stop_time_ns = resume - 1;
+        let prefix = run_scalar_cpu(&image);
+        let SchedulerKind::DeficitRoundRobin(state) = &prefix.switch_states[0].queues[0].scheduler
+        else {
+            unreachable!()
+        };
+        assert_eq!(state.current_class, 1);
+        assert_eq!(state.deficits_bytes, [u64::MAX - 1 - u64::from(bypass), 0]);
+        image.stop_time_ns = 100;
+        let full = run_scalar_cpu(&image);
+        image.host_states = prefix.host_states;
+        image.switch_states = prefix.switch_states;
+        image.initial_packets = prefix.resident_packets;
+        image.initial_events = prefix.pending_events;
+        let drained = run_scalar_cpu(&image);
+        assert_eq!(drained.switch_states, full.switch_states);
+        assert_eq!(drained.host_states, full.host_states);
+        assert!(drained.pending_events.is_empty());
+        assert!(drained.resident_packets.is_empty());
+    }
+}
