@@ -1171,12 +1171,6 @@ pub fn compile_config_with_ecmp_manifest(
         &mut inputs,
     )?;
     let inputs = inputs.expect("route capture requested");
-    if inputs.routing.policy == super::EcmpManifestPolicy::ShortestPath {
-        return Err(CompileError::Unsupported(
-            "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
-                .to_owned(),
-        ));
-    }
     Ok((image.into_image(), inputs.routing))
 }
 
@@ -4167,6 +4161,12 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
     if ROUTES {
+        if !STAGES && model.routing == RoutingPolicy::ShortestPath {
+            return Err(CompileError::Unsupported(
+                "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
+                    .to_owned(),
+            ));
+        }
         let routing = build_routing_inputs(
             model.routing,
             model.seed,
@@ -5290,35 +5290,13 @@ fn build_routing_inputs(
             EcmpManifestPolicy::ShortestPath,
             EcmpTopologyParams::Graph { switches },
         ),
-        (
-            RoutingPolicy::FatTreeEcmp,
-            TopologyProfile::FatTree {
-                edge_switches,
-                aggregation_switches,
-                core_switches,
+        // The router validates both explicit and generated fabrics with 5 * (k / 2)² switches.
+        (RoutingPolicy::FatTreeEcmp, _) => (
+            EcmpManifestPolicy::FatTreeEcmp,
+            EcmpTopologyParams::FatTree {
+                k: 2 * (switches / 5).isqrt(),
             },
-        ) => {
-            let mut half_k = 1_u64;
-            while half_k
-                .checked_mul(half_k)
-                .is_some_and(|sq| sq < core_switches)
-            {
-                half_k += 1;
-            }
-            if core_switches == 0
-                || half_k.checked_mul(half_k) != Some(core_switches)
-                || edge_switches != core_switches.saturating_mul(2)
-                || aggregation_switches != core_switches.saturating_mul(2)
-            {
-                return Err(CompileError::Unsupported(
-                    "ECMP manifest requires a canonical even-k FatTree topology".to_owned(),
-                ));
-            }
-            (
-                EcmpManifestPolicy::FatTreeEcmp,
-                EcmpTopologyParams::FatTree { k: half_k * 2 },
-            )
-        }
+        ),
         (RoutingPolicy::SimAiEcmp, TopologyProfile::Rail(rail)) => (
             EcmpManifestPolicy::SimAiEcmp,
             EcmpTopologyParams::SpectrumX {
@@ -7294,6 +7272,20 @@ mod tests {
             super::Backend::Scalar,
         )
         .map(super::ValidatedImage::into_image)
+    }
+
+    #[test]
+    fn ecmp_only_refuses_shortest_path_before_capture() {
+        let mut inputs = None;
+        let result = super::compile_text_impl::<true, false>(
+            include_str!("../../configs/leanguard/sched_fifo.toml"),
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+            &mut inputs,
+        );
+        assert!(matches!(result, Err(super::CompileError::Unsupported(_))));
+        assert!(inputs.is_none());
     }
 
     #[test]

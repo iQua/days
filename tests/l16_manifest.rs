@@ -1,7 +1,7 @@
 //! LeanGuard inputs taken at lowering, before routing or dispatch.
 use days::scenario::{
-    EcmpManifestPolicy, LoweringWitnesses, compile_config, compile_config_with_ecmp_manifest,
-    compile_config_with_witnesses,
+    EcmpManifestPolicy, EcmpTopologyParams, LoweringWitnesses, compile_config,
+    compile_config_with_ecmp_manifest, compile_config_with_witnesses,
 };
 
 fn capture(text: &str) -> LoweringWitnesses {
@@ -41,6 +41,32 @@ fn shortest_path_keeps_both_tied_branches_and_original_starts() {
     assert_eq!(inputs.stages_csv.lines().count(), 1);
     assert_eq!(inputs.rail_csv.lines().count(), 1);
     assert!(compile_config_with_ecmp_manifest("configs/leanguard/sched_fifo.toml").is_err());
+}
+
+#[test]
+fn explicit_fat_tree_ecmp_witnesses() {
+    let mut edges = vec![];
+    for i in 0..8 {
+        for j in 0..2 {
+            edges.push([i, 8 + 2 * (i / 2) + j]);
+            edges.push([8 + i, 16 + 2 * (i % 2) + j]);
+        }
+    }
+    let text = include_str!("../configs/leanguard/sched_fifo.toml")
+        .replace("[[0, 3], [1, 3], [2, 3]]", &format!("{edges:?}"))
+        + "\n[routing]\npolicy = \"FatTreeEcmp\"\n";
+    let path = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(path.path(), text).unwrap();
+    let image = compile_config(path.path()).unwrap();
+    let (full, w) = days_executor::run_scalar_with_witnesses(&image, None).unwrap();
+    assert_eq!(full.summary.received_packets, 12);
+    assert!(w.run.contains("16,100000,,228"));
+    let (captured, inputs) = compile_config_with_witnesses(path.path()).unwrap();
+    assert_eq!(image, captured);
+    assert_eq!(
+        inputs.routing.topology,
+        EcmpTopologyParams::FatTree { k: 4 }
+    );
 }
 
 #[test]
