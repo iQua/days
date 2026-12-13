@@ -2,8 +2,8 @@
 use days::scenario::compile_config;
 use days_executor::{
     Backend, CpuConfig, Event, EventKey, EventKind, FlowGeneratorKind, GeneratorStatus,
-    MechanismTransitionRecord, ObservationMode, PacketKind, SimulationImage, event_phase, run_cpu,
-    run_scalar, run_scalar_with_observations, validate,
+    MechanismTransitionRecord, ObservationMode, PacketKind, SimulationImage, ValidatedImage,
+    event_phase, run_cpu, run_scalar, run_scalar_with_observations, validate,
 };
 
 fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
@@ -122,13 +122,47 @@ fn p21_metal_rejects_roce_timeout_reserved_as_none() {
             receiver.duplicate_ack = true;
         }
     }
-    validate(&image, Backend::Scalar).unwrap();
+    // Scalar can represent the deadlines, but no service fits beyond them.
     let scalar = run_scalar(&image, None).unwrap();
     let timeouts = scalar.pending_events.iter().filter(|event| {
         event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == u64::MAX
     });
     assert_eq!(timeouts.count(), 2);
-    validate(&image, Backend::Metal).unwrap();
+    let backends = [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ];
+    for backend in backends {
+        let error = validate(&image, backend).unwrap_err();
+        assert!(
+            error.to_string().contains("service and timer horizon"),
+            "{backend:?}: {error}"
+        );
+        assert_eq!(
+            ValidatedImage::new(image.clone(), backend).unwrap_err(),
+            error
+        );
+    }
+
+    let deadline = u64::MAX - 1_000_000;
+    for generator in image.host_states.iter_mut().flat_map(|s| &mut s.generators) {
+        let FlowGeneratorKind::Roce(qp) = &mut generator.kind else {
+            unreachable!()
+        };
+        qp.rto_ns = deadline;
+    }
+    for backend in backends {
+        validate(&image, backend).unwrap();
+        ValidatedImage::new(image.clone(), backend).unwrap();
+    }
+    let scalar = run_scalar(&image, None).unwrap();
+    let timeouts = scalar.pending_events.iter().filter(|event| {
+        event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == deadline
+    });
+    assert_eq!(timeouts.count(), 2);
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
         let metal = days_executor::run_metal(&image, None, Default::default())

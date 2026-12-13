@@ -2346,6 +2346,14 @@ fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor()
     constant.interval_ns = 10;
     generator.kind = FlowGeneratorKind::Constant(constant);
 
+    assert!(
+        validate(&image, Backend::Metal)
+            .unwrap_err()
+            .to_string()
+            .contains("service and timer horizon")
+    );
+    // Leave exactly two ns for service. The unused next emission still overflows.
+    image.stop_time_ns = u64::MAX - 2;
     assert_full_parity(&image, None);
 }
 

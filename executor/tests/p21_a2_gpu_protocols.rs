@@ -8,7 +8,7 @@ mod continuation;
 use days_executor::{
     Backend, DcqcnController, EventKind, FlowGeneratorKind, FlowId, MetalConfig, PacketKind,
     PayloadId, RoceCongestionControl, RoceGenerator, RocePacer, RoceReceiverState, SimulationImage,
-    event_phase, run_metal, run_scalar, validate,
+    ValidatedImage, event_phase, run_metal, run_scalar, validate,
 };
 
 fn roce_image(start: u64, rto_ns: u64) -> SimulationImage {
@@ -61,12 +61,27 @@ fn roce_image(start: u64, rto_ns: u64) -> SimulationImage {
 #[test]
 fn roce_timeout_at_max_ns_remains_pending_on_metal() {
     let image = roce_image(1, u64::MAX - 1);
-
-    validate(&image, Backend::Scalar).unwrap();
-    validate(&image, Backend::Metal).unwrap();
     let scalar = run_scalar(&image, None).unwrap();
     assert!(scalar.pending_events.iter().any(|event| {
         event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == u64::MAX
+    }));
+    admission::reject(&image, "service and timer horizon");
+
+    let deadline = u64::MAX - 1_000_000;
+    let image = roce_image(1, deadline - 1);
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        validate(&image, backend).unwrap();
+        ValidatedImage::new(image.clone(), backend).unwrap();
+    }
+    let scalar = run_scalar(&image, None).unwrap();
+    assert!(scalar.pending_events.iter().any(|event| {
+        event.kind == EventKind::RetransmissionTimeout && event.key.time_ns == deadline
     }));
     let metal = run_metal(&image, None, MetalConfig::default()).unwrap();
     assert_eq!(metal.result.pending_events, scalar.pending_events);

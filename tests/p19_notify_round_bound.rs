@@ -670,7 +670,15 @@ fn periodic_generator_u64_max_stop_image() -> SimulationImage {
 fn check_periodic_generator_u64_max_stop(
     mut run_device: impl FnMut(&SimulationImage, ObservationMode) -> (RunResult, u64, u64, usize),
 ) {
-    let image = periodic_generator_u64_max_stop_image();
+    let full_domain = periodic_generator_u64_max_stop_image();
+    let error = days_executor::validate(&full_domain, days_executor::Backend::Scalar).unwrap_err();
+    assert!(
+        error.to_string().contains("service and timer horizon"),
+        "{error}"
+    );
+    let mut image = full_domain.clone();
+    // Reserve 32 two-ns services and one interval.
+    image.stop_time_ns -= 65;
     for mode in [ObservationMode::Summary, ObservationMode::Full] {
         let expected = run_scalar_rounds_with_observations(&image, None, mode).unwrap();
         let expected_rounds = expected.rounds.len() as u64;
@@ -694,7 +702,7 @@ fn check_periodic_generator_u64_max_stop(
 
     let mut finite_stop_image = image.clone();
     finite_stop_image.stop_time_ns = 1_000;
-    let plan = size_default_device_plan(&image)
+    let plan = size_default_device_plan(&full_domain)
         .expect("shared device sizing must not overflow at stop_time_ns = u64::MAX");
     let expected_plan = size_default_device_plan(&finite_stop_image).unwrap();
     assert_eq!(

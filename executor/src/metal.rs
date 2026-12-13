@@ -6832,20 +6832,20 @@ mod tests {
         assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
 
-        // Single initial event at u64::MAX must still yield Some(u64::MAX), not None (R = 1).
-        let mut max_time = local.clone();
-        max_time.stop_time_ns = u64::MAX;
-        max_time.initial_events[0].key.time_ns = u64::MAX;
-        max_time.host_states[0].generators[0]
-            .next_emission
-            .departure_time_ns = u64::MAX;
-        crate::validate(&max_time, crate::Backend::Metal).expect("valid u64::MAX event image");
-        let max_time_plan = build(
-            &max_time,
-            MetalConfig::default(),
-            crate::ObservationMode::Summary,
-        );
-        assert_eq!(max_time_plan.round_capacity, 3);
+        // One event at the inclusive endpoint still yields three rounds
+        // of capacity, including a terminal reply exactly at MAX.
+        for endpoint in [
+            crate::partition::frame::tests::late_request_reply(crate::Backend::Metal, 0),
+            crate::partition::frame::tests::terminal_reply_at_max(),
+        ] {
+            crate::validate(&endpoint, crate::Backend::Metal).unwrap();
+            let plan = build(
+                &endpoint,
+                MetalConfig::default(),
+                crate::ObservationMode::Summary,
+            );
+            assert_eq!(plan.round_capacity, 3);
+        }
 
         // Finished TCP sender with an explicit round cap contributes zero TCP allowance.
         let mut finished_tcp = tcp;

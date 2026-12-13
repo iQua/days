@@ -96,38 +96,68 @@ fn check(image: &SimulationImage, cut: Option<u64>, mode: ObservationMode) -> Ru
     scalar
 }
 
+// Keep the raw Scalar endpoint observations even when admission refuses the
+// image. Repeat with just the timeout shifted to leave room for service.
+fn check_timer(
+    image: &SimulationImage,
+    cut: Option<u64>,
+    mode: ObservationMode,
+    admitted: bool,
+) -> RunResult {
+    for backend in [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+        Backend::Metal,
+        Backend::Cuda,
+    ] {
+        if admitted {
+            validate(image, backend).unwrap();
+            ValidatedImage::new(image.clone(), backend).unwrap();
+        } else {
+            let error = validate(image, backend).unwrap_err();
+            assert!(
+                error.to_string().contains("service and timer horizon"),
+                "{backend:?}: {error}"
+            );
+            assert_eq!(
+                ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                error
+            );
+        }
+    }
+    if admitted {
+        check(image, cut, mode)
+    } else {
+        run_scalar_with_observations(image, cut, mode).unwrap()
+    }
+}
+
 #[test]
 fn armed_roce_deadlines_survive_the_last_two_nanoseconds() {
-    for rto in [u64::MAX - 1, u64::MAX] {
-        let mut image = request_then_compute(64);
-        image.stop_time_ns = 0;
-        let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
-            unreachable!()
-        };
-        qp.rto_ns = rto;
-        let prefix = check(&image, None, ObservationMode::Summary);
-        let mut timers = prefix
-            .pending_events
-            .iter()
-            .filter(|e| e.kind == EventKind::RetransmissionTimeout);
-        assert_eq!(timers.next().unwrap().key.time_ns, rto);
-        assert_eq!(timers.next(), None);
-        image.host_states = prefix.host_states;
-        image.switch_states = prefix.switch_states;
-        image.initial_events = prefix.pending_events;
-        image.initial_packets = prefix.resident_packets;
-        for backend in [
-            Backend::Scalar,
-            Backend::Cpu { workers: 1 },
-            Backend::Cpu { workers: 2 },
-            Backend::Metal,
-            Backend::Cuda,
-        ] {
-            validate(&image, backend).unwrap();
-            ValidatedImage::new(image.clone(), backend).unwrap();
+    for deadline in [u64::MAX - 1, u64::MAX] {
+        for shift in [0, 1_000_000] {
+            let rto = deadline - shift;
+            let mut image = request_then_compute(64);
+            image.stop_time_ns = 0;
+            let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
+                unreachable!()
+            };
+            qp.rto_ns = rto;
+            let prefix = check_timer(&image, None, ObservationMode::Summary, shift > 0);
+            let mut timers = prefix
+                .pending_events
+                .iter()
+                .filter(|e| e.kind == EventKind::RetransmissionTimeout);
+            assert_eq!(timers.next().unwrap().key.time_ns, rto);
+            assert_eq!(timers.next(), None);
+            image.host_states = prefix.host_states;
+            image.switch_states = prefix.switch_states;
+            image.initial_events = prefix.pending_events;
+            image.initial_packets = prefix.resident_packets;
+            let restored = check_timer(&image, None, ObservationMode::Full, shift > 0);
+            assert_eq!(restored.pending_events, image.initial_events);
         }
-        let restored = check(&image, None, ObservationMode::Full);
-        assert_eq!(restored.pending_events, image.initial_events);
     }
 }
 
@@ -135,21 +165,24 @@ fn armed_roce_deadlines_survive_the_last_two_nanoseconds() {
 fn advancing_ack_replaces_the_old_timeout_with_a_max_deadline() {
     // The first of two data packets is acknowledged at 384 ns. The second is
     // still outstanding, so the ACK removes the initial timer and installs one.
-    let mut image = request_then_compute(128);
-    image.stop_time_ns = 384;
-    let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
-        unreachable!()
-    };
-    qp.rto_ns = u64::MAX - 384;
-    for (cut, expected) in [(Some(384), u64::MAX - 384), (None, u64::MAX)] {
-        let result = check(&image, cut, ObservationMode::Full);
-        let deadlines: Vec<_> = result
-            .pending_events
-            .iter()
-            .filter(|event| event.kind == EventKind::RetransmissionTimeout)
-            .map(|event| event.key.time_ns)
-            .collect();
-        assert_eq!(deadlines, [expected]);
+    for shift in [0, 1_000_000] {
+        let mut image = request_then_compute(128);
+        image.stop_time_ns = 384;
+        let FlowGeneratorKind::Roce(qp) = &mut image.host_states[0].generators[0].kind else {
+            unreachable!()
+        };
+        let deadline = u64::MAX - shift;
+        qp.rto_ns = deadline - 384;
+        for (cut, expected) in [(Some(384), deadline - 384), (None, deadline)] {
+            let result = check_timer(&image, cut, ObservationMode::Full, shift > 0);
+            let deadlines: Vec<_> = result
+                .pending_events
+                .iter()
+                .filter(|event| event.kind == EventKind::RetransmissionTimeout)
+                .map(|event| event.key.time_ns)
+                .collect();
+            assert_eq!(deadlines, [expected]);
+        }
     }
 }
 
