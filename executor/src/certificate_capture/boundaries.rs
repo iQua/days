@@ -4,8 +4,8 @@ use std::fmt::Write;
 
 use super::bit;
 use super::transport::TransportWitnesses;
-use super::witnesses::{ProducerWitnesses, event_kind, hop, list, optional};
-use crate::mechanism_trace::{collective_phase, naturals, rational, rationals};
+use super::witnesses::{ProducerWitnesses, event_kind, hop, list};
+use crate::mechanism_trace::{collective_phase, naturals, optional_u64, rational, rationals};
 use crate::{
     DropMarkPolicy, HostState, NodeKind, PacketDescriptor, PayloadId, SchedulerKind,
     SimulationImage, StageRole, SwitchState,
@@ -80,7 +80,7 @@ impl ProducerWitnesses {
             // names the same hop at a busy sender, even after the packet has departed.
             let position = |payload: &PayloadId| {
                 let index = hop(image, &packets[payload], node.id);
-                format!("{}:{}", payload.0, optional(index.map(|i| i as u64)))
+                format!("{}:{}", payload.0, optional_u64(index.map(|i| i as u64)))
             };
             match node.kind {
                 NodeKind::Host => {
@@ -170,7 +170,7 @@ impl ProducerWitnesses {
                         write!(
                             self.queues,
                             "{at},{id},{i},{},{},{},{},{},{},",
-                            optional(q.egress_link.map(|l| l.0)),
+                            optional_u64(q.egress_link.map(|l| l.0)),
                             q.queue.iter().map(position).collect::<Vec<_>>().join(";"),
                             q.in_service.as_ref().map(position).unwrap_or_default(),
                             bit(q.tx_ready_pending),

@@ -3,10 +3,12 @@
 use std::fmt::{Display, Write};
 
 use crate::{
-    CollectiveStage, DcqcnController, DcqcnReceiverState, FlowGeneratorKind, FlowGeneratorState,
-    FlowId, GeneratorTermination, HostState, NodeDescriptor, NodeId, NodeKind, PacketKind,
+    CollectiveStage, DcqcnReceiverState, FlowGeneratorKind, FlowGeneratorState, FlowId,
+    GeneratorTermination, HostState, NodeDescriptor, NodeId, NodeKind, PacketKind,
     RoceCongestionControl, RoceReceiverState, StageRole, TcpGenerator, TcpReceiverState,
-    mechanism_trace::status, tcp_ledger::TcpSegmentLedger, tcp_trace::write_state,
+    mechanism_trace::{status, write_dcqcn_controller},
+    tcp_ledger::TcpSegmentLedger,
+    tcp_trace::write_state,
 };
 
 /// CSV tables keyed by flow and owner. `at` is `initial`, `final`, or a one-based dispatch
@@ -72,15 +74,15 @@ impl TransportWitnesses {
                     self.source(id, generator, stage);
                 }
                 self.sender(label, id, generator);
-                match &generator.kind {
-                    FlowGeneratorKind::Dcqcn(d) => {
-                        self.controller(label, id, generator.flow, &d.controller)
-                    }
-                    FlowGeneratorKind::Roce(q) => {
-                        self.controller(label, id, generator.flow, &q.controller)
-                    }
-                    _ => {}
-                }
+                let controller = match &generator.kind {
+                    FlowGeneratorKind::Dcqcn(d) => &d.controller,
+                    FlowGeneratorKind::Roce(q) => &q.controller,
+                    _ => continue,
+                };
+                let out = &mut self.controllers;
+                write!(out, "{label},{id},{}", generator.flow.0).unwrap();
+                write_dcqcn_controller(out, controller);
+                out.push('\n');
             }
             for r in &host.tcp_receivers {
                 self.tcp_receiver(label, id, r, true);
@@ -349,37 +351,5 @@ impl TransportWitnesses {
             out.push(',');
         }
         writeln!(out, ",{}", u8::from(r.duplicate_ack)).unwrap();
-    }
-
-    fn controller(&mut self, at: &str, node: u64, flow: FlowId, d: &DcqcnController) {
-        let c = &d.config;
-        writeln!(
-            self.controllers,
-            "{at},{node},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            flow.0,
-            c.initial_rate_bps,
-            c.minimum_rate_bps,
-            c.maximum_rate_bps,
-            c.additive_rate_bps,
-            c.hyper_rate_bps,
-            c.g_q63,
-            c.alpha_interval_ns,
-            c.decrease_interval_ns,
-            c.increase_interval_ns,
-            c.fast_recovery_steps,
-            u8::from(c.clamp_target_rate),
-            d.alpha_q63,
-            d.current_rate_bps,
-            d.target_rate_bps,
-            d.next_alpha_ns,
-            d.next_decrease_ns,
-            d.next_increase_ns,
-            d.stage,
-            u8::from(d.armed),
-            u8::from(d.alpha_pending),
-            u8::from(d.decrease_pending),
-            u8::from(d.increase_armed)
-        )
-        .unwrap();
     }
 }

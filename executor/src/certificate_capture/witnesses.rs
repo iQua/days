@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::{CertificateCaptureError, bit, packet_kind_name, transport};
-use crate::mechanism_trace::{collective_cause, status};
+use crate::mechanism_trace::{collective_cause, optional_u64, status};
 use crate::scalar::{TransitionState, remove_superseded_timer, run_scalar_events};
 use crate::{
     ArrivalDisposition, Backend, Event, EventKey, EventKind, ExecutionError, FlowId,
@@ -167,7 +167,7 @@ pub fn run_scalar_with_witnesses(
         "{},{},{},{}",
         image.seed,
         image.stop_time_ns,
-        optional(exclusive_horizon_ns),
+        optional_u64(exclusive_horizon_ns),
         capture.step
     )
     .unwrap();
@@ -180,10 +180,6 @@ pub fn run_scalar_with_witnesses(
         out.packet("final", packet);
     }
     Ok((result, out))
-}
-
-pub(super) fn optional(n: Option<u64>) -> String {
-    n.map_or_else(String::new, |n| n.to_string())
 }
 
 pub(super) fn list(values: impl IntoIterator<Item = u64>) -> String {
@@ -276,7 +272,7 @@ impl<'a> Capture<'a> {
             event_kind(event.kind),
             event.target.0,
             event.payload.0,
-            optional(position.map(|i| i as u64))
+            optional_u64(position.map(|i| i as u64))
         )
         .unwrap();
         if action != "dispatch" {
@@ -377,7 +373,7 @@ impl<'a> Capture<'a> {
         writeln!(
             self.out.events,
             ",{disposition},{},{}",
-            optional(ce),
+            optional_u64(ce),
             list(enqueued)
         )
         .unwrap();
