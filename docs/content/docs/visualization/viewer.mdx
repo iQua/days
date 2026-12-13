@@ -69,7 +69,7 @@ In the scene:
 - Moving light on a link shows its utilization, the fraction of the safe interval spent serializing. It does not represent individual packets.
 - Amber bars show bytes waiting at the egress, excluding the packet in service.
 - ECN marks appear at the outgoing queue. XOFF and XON appear at the controlled ingress. The paused mask appears at the transmitter.
-- A group strip shows the group's peak utilization and five bars for wait, ECN, XOFF, XON and received pause. A group cannot show which member was busy; select an individual direction for that.
+- A group strip shows a producer group's peak utilization and five bars for wait, ECN, XOFF, XON and received pause. Strips appear only for groups of at least two members that share a fan in a radial Clos; other groups appear only as inspector rows. Neither the strip nor the inspector can show which member was busy: selecting a link inside a multi-link wire group still shows the group peak. Per-member values exist only when the stream has one row per direction.
 
 ## Controls
 
@@ -80,7 +80,7 @@ In the scene:
 | V | Switch between orbit and free flight. In flight, WASD or the arrow keys move, Q and E change height, Shift moves faster, and dragging looks around. |
 | T | Start a guided tour. On a globe it visits every site and ends at a router. In a Clos it visits the first measured uplink or a group strip and returns. Other layouts fly to a device and back. |
 | Space, N, Esc during a tour | Pause or resume the tour, skip to the next site, or leave the tour. Skipping works only on geographic tours; other layouts hide the skip button. Dragging or scrolling also takes over. |
-| 1, 2, 3 | 1 dives to the selected site, or to the nearest site if none is selected; without sites it dives to the first measured uplink. 2 frames the region or pod. 3 selects the first route in the dictionary, which may have no packet path. |
+| 1, 2, 3 | Keys 1 and 2 need a target: a geographic site or a measured transmit port. With sites, 1 dives to the selected site (or the nearest one if none is selected) and 2 frames the region. Without sites but with a measured port, 1 flies to that port and 2 selects and flies to its sending device. With neither, the dive button is hidden, 1 clears the selection and 2 does nothing. 3 traces the forward path of the first route in the dictionary. It works only when that path is nonempty; if the first route is a compute stage or delay-only notification, 3 selects nothing (the viewer raises a script error). Use **Trace route** to choose another direction. |
 | Space, Left, Right | Play or pause, step back one round, step forward one round. The arrow keys step rounds only outside free flight. |
 | R, F, H, ? | Recenter, toggle full screen, hide or show the HUD, open help. |
 | Tab | Open the source panel. |

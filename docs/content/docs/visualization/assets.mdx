@@ -56,4 +56,4 @@ The geometry checks run on the decoded triangles of every model and level:
 
 - Partial coplanar overlaps are rejected only between different materials facing the same way. Shared edges and opposing faces at flush joints are valid.
 - The solid parts must form one connected assembly. Raised planar markings, such as legends, are allowed as separate single planes. The contact tolerance is 0.2 µm.
-- At LOD0 and LOD1, a ray through each socket's lower lip must hit backing at the rear of the cage. LOD2 has no individual cages and skips this check.
+- At LOD0 and LOD1, a ray through each socket's lower lip must reach a supporting face before or at the rear of the cage, within 0.2 µm. LOD2 has no individual cages and skips this check.

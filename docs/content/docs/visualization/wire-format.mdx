@@ -171,7 +171,7 @@ Both readers reject, before exposing the offending data:
 
 - bad magic, another version, unknown tags, flags, units or codes, nonzero reserved bytes, and bytes after END;
 - inconsistent counts, sizes, references, order, times, totals or digests, and stale data from a discarded attempt;
-- any violation of the field rules above, including a zero `image_bytes` or `result_bytes`, `end > stop + 1`, a mode and group table that disagree, a route path that does not connect its endpoints, a collective `step` of zero, a partition row whose activity disagrees with its events, a replacement DICT that changes `image_bytes`, `image_fnv`, `stop`, `end` or `lookahead`, and a sequence or round number at the limits above;
+- any violation of the field rules above, including a zero `image_bytes` or `result_bytes`, `end > stop + 1`, a mode and group table that disagree, a route path that does not connect its endpoints, a collective `step` of zero, a partition row whose activity disagrees with its events, a replacement DICT that changes `image_bytes`, `image_fnv`, `stop`, `end` or `lookahead`, a `seq` of `2^64 − 1` on any record other than END, and a ROUND index of `2^64 − 1`;
 - a ROUND in which more ranks report a send than there are messages;
 - a ROUND in which the sum of `xoff + xon` over all rows exceeds `messages`, or a SNAPSHOT in which the increase of those totals exceeds the increase in `messages_total`;
 - a `wait` above the byte limit of a direction with `limit_unit = 2`, or, for a group whose members all have byte limits, above the largest member limit.
