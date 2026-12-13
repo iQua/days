@@ -93,6 +93,29 @@ async function controls() {
     sample = new Uint8Array(4)
   gl.readPixels(720 * devicePixelRatio, 450 * devicePixelRatio - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample)
   const coincident = pick(720, 450)
+  // An additive blue light over solid blue changes no display channel.
+  // Move the same light over red and it owns the new blue contribution.
+  const light = faces[1].clone()
+  light.material = new T.MeshBasicMaterial({
+    color: 0x0000ff,
+    toneMapped: false,
+    transparent: true,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  })
+  light.position.addScaledVector(camera.getWorldDirection(new T.Vector3()), -1)
+  light.userData.item = { type: 'node', index: 2 }
+  layer.add(light)
+  const exposed = []
+  for (const showBlue of [true, false]) {
+    faces[1].visible = showBlue
+    renderer.render(layer, camera)
+    const pixel = new Uint8Array(4)
+    gl.readPixels(720 * devicePixelRatio, 450 * devicePixelRatio - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    exposed.push([...pixel.slice(0, 3), pick(720, 450)?.index])
+  }
+  light.removeFromParent()
+  light.material.dispose()
   for (const face of faces) {
     face.removeFromParent()
     face.material.dispose()
@@ -104,6 +127,7 @@ async function controls() {
     lit: lit?.index,
     rgb: Array.from(sample.slice(0, 3)),
     coincident: coincident?.index,
+    exposed,
   }
 }
 
@@ -139,7 +163,16 @@ export async function stackedView(browser, base, out) {
       const { first, changed } = await page.evaluate(coverage)
       const controlsResult = await page.evaluate(controls)
       console.log('GPU controls', controlsResult)
-      assert.deepEqual(controlsResult, { faded: null, lit: 2, rgb: [0, 0, 255], coincident: 1 })
+      assert.deepEqual(controlsResult, {
+        faded: null,
+        lit: 2,
+        rgb: [0, 0, 255],
+        coincident: 1,
+        exposed: [
+          [0, 0, 255, 1],
+          [255, 0, 255, 2],
+        ],
+      })
       async function hoverAt(x, y) {
         await page.mouse.move(x, y)
         return page.evaluate(async () => {

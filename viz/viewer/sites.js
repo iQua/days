@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { cutoff, foreground } from './picking.js'
+import { foreground, pickable } from './picking.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { metal } from './atmosphere.js'
 import { utilization } from './fabric.js'
@@ -42,11 +42,11 @@ export function installSites(layer, d, plan, label) {
        float d=length(p);
        float l=.46*exp(-5.*d*d)+.58*(1.-smoothstep(.1,.28,d))+.65*(1.-smoothstep(.0,max(.025,fwidth(d)),abs(d-.72)));
        gl_FragColor=vec4(.15,.86,1.,l);
-       ${cutoff}
      }`,
     }),
     sites.length,
   )
+  pickable(halos.material)
   halos.userData.items = []
   const sitesLayer = new T.Group()
   layer.add(sitesLayer, halos)
@@ -68,7 +68,7 @@ export function installSites(layer, d, plan, label) {
 
   const models = new Map()
   function detail(site) {
-    const shell = metal(),
+    const shell = pickable(metal()),
       surface = foreground(metal()),
       lights = foreground(new T.MeshBasicMaterial({ toneMapped: false }))
     shell.color.set(0x132e53)
@@ -140,7 +140,9 @@ export function installSites(layer, d, plan, label) {
     g.add(bars)
     const labels = g.children.filter(o => o.isTroikaText)
     const materials = [shell, surface, lights]
-    for (const mat of materials) mat.transparent = true
+    // Dissolve the depth-writing panel by coverage. A fully transparent
+    // part of a crossfade must leave both the colour and the ID behind it.
+    for (const mat of materials) mat.alphaHash = true
     function update(rows, width, opacity) {
       for (const mat of materials) mat.opacity = opacity
       for (const t of labels) t.fillOpacity = opacity

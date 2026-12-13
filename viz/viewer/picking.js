@@ -1,4 +1,5 @@
 import {
+  AdditiveBlending,
   CustomBlending,
   MaxEquation,
   OneFactor,
@@ -13,75 +14,101 @@ export function foreground(material) {
   material.stencilWrite = true
   material.stencilRef = 1
   material.stencilZPass = ReplaceStencilOp
+  return pickable(material)
+}
+
+// All surface shaders, including Three's standard and basic materials,
+// finish in this same function. Keep early returns inside shadeSurface so
+// neutral links, highlights and ordinary geometry share the final cutoff.
+const installed = new WeakSet()
+// The scene and each offscreen draw index the same physical LOD mask.
+const displayOrigin = { value: new Vector2() }
+export function pickable(material) {
+  if (installed.has(material)) return material
+  installed.add(material)
+  const compile = material.onBeforeCompile
+  const key = material.customProgramCacheKey()
+  material.customProgramCacheKey = () => 'surface:' + key
+  material.onBeforeCompile = (shader, renderer) => {
+    compile.call(material, shader, renderer)
+    shader.uniforms.displayOrigin = displayOrigin
+    shader.vertexShader = `
+      #ifdef PICKING
+        uniform highp uint pickBase;
+        flat out highp uint pickId;
+        #define main placeSurface
+      #endif
+      ${shader.vertexShader}
+      #ifdef PICKING
+        #undef main
+        void main() {
+          placeSurface();
+          pickId = pickBase + uint(gl_InstanceID);
+        }
+      #endif`
+    shader.fragmentShader = `
+      #ifdef PICKING
+        flat in highp uint pickId;
+        uniform sampler2D pickPeak;
+        uniform sampler2D pickBackdrop;
+      #endif
+      uniform vec2 displayOrigin;
+      float screenDoor() {
+        vec2 pixel = gl_FragCoord.xy + displayOrigin;
+        return fract(52.982 * fract(dot(pixel, vec2(.06711056, .00583715))));
+      }
+      #define main shadeSurface
+      ${shader.fragmentShader}
+      #undef main
+      void main() {
+        shadeSurface();
+        if (gl_FragColor.a < 1./255.) discard;
+        #ifdef PICKING
+          #ifdef ADDITIVE_SURFACE
+            // The brightest channel that can still change wins. Additive
+            // colour already clipped by the backdrop contributes nothing.
+            ivec2 pixel = ivec2(gl_FragCoord.xy);
+            vec3 background = texelFetch(pickBackdrop, pixel, 0).rgb;
+            vec3 light = clamp(gl_FragColor.rgb, 0., 1.) * min(gl_FragColor.a, 1.);
+            vec3 change = min(light, 1. - background);
+            float strength = max(max(change.r, change.g), change.b);
+            #ifdef MEASURE_LIGHT
+              gl_FragColor = vec4(strength);
+              return;
+            #else
+              float peak = texelFetch(pickPeak, pixel, 0).r;
+              if (peak == 0. || strength + .5/255. < peak) discard;
+            #endif
+          #endif
+          uvec4 bytes = (uvec4(pickId) >> uvec4(0, 8, 16, 24)) & 255u;
+          gl_FragColor = vec4(bytes) / 255.;
+        #endif
+      }`
+  }
   return material
 }
 
-// Both passes discard fragments below one level of the display buffer.
-export const cutoff = 'if (gl_FragColor.a < 1.0 / 255.0) discard;'
-
-// Keep the submitted vertex transforms, log depth, stencil operations,
-// clipping and fragment discards. Only replace the final colour. Each draw
-// has a contiguous range of IDs, including unowned occluding instances.
-function idMaterial(source, origin, peak, measure = false) {
+// A variant holds only render state and draw uniforms. Both variants
+// run the display material's compiler, sharing its live uniform values.
+function variant(source, uniforms, measure = false) {
   const material = source.clone()
   material.userData.sourceId = source.id
-  const base = { value: 0 }
-  if (source.isShaderMaterial) {
-    material.uniforms = { ...source.uniforms }
-    material.defines.PICK_PASS = 1
-  }
+  if (source.isShaderMaterial) material.uniforms = { ...source.uniforms }
+  material.defines = { ...source.defines, PICKING: 1 }
+  if (source.blending === AdditiveBlending) material.defines.ADDITIVE_SURFACE = 1
   material.blending = NoBlending
-  // At an additive crossing there is no last opaque writer. Measure
-  // the strongest filament that passes the scene depth and stencil tests.
   if (measure) {
+    material.defines.MEASURE_LIGHT = 1
     material.blending = CustomBlending
     material.blendEquation = MaxEquation
     material.blendSrc = material.blendDst = OneFactor
   }
-  material.customProgramCacheKey = () => `id:${!!peak}:${measure}:` + source.customProgramCacheKey()
+  material.customProgramCacheKey = source.customProgramCacheKey
   material.onBeforeCompile = (shader, renderer) => {
     source.onBeforeCompile(shader, renderer)
-    shader.uniforms.pickBase = base
-    shader.uniforms.pickOrigin = origin
-    if (peak && !measure) shader.uniforms.peak = { value: peak }
-    const strength = peak
-      ? `
-      vec3 rgb = line.z < 0. ? gl_FragColor.rgb : sRGBTransferOETF(gl_FragColor).rgb;
-      float strength = max(max(rgb.r, rgb.g), rgb.b) * min(gl_FragColor.a, 1.);
-      ${
-        measure
-          ? 'gl_FragColor = vec4(strength); return;'
-          : 'if (strength + .5/255. < texelFetch(peak, ivec2(0), 0).r) discard;'
-      }`
-      : ''
-    shader.vertexShader = `
-      uniform highp uint pickBase;
-      flat out highp uint pickId;
-      #define main visibleVertex
-      ${shader.vertexShader}
-      #undef main
-      void main() {
-        visibleVertex();
-        pickId = pickBase + uint(gl_InstanceID);
-      }`
-    // The tiny viewport translates gl_FragCoord. Restore the visible
-    // pixel centre for the complementary screen-door LOD masks.
-    shader.fragmentShader = `
-      ${peak && !measure ? 'uniform sampler2D peak;' : ''}
-      uniform vec2 pickOrigin;
-      flat in highp uint pickId;
-      #define main visibleFragment
-      ${shader.fragmentShader.replaceAll('gl_FragCoord.xy', '(gl_FragCoord.xy + pickOrigin)')}
-      #undef main
-      void main() {
-        visibleFragment();
-        ${cutoff}
-        ${strength}
-        uvec4 bytes = (uvec4(pickId) >> uvec4(0, 8, 16, 24)) & 255u;
-        gl_FragColor = vec4(bytes) / 255.;
-      }`
+    Object.assign(shader.uniforms, uniforms)
   }
-  return { material, base }
+  return material
 }
 
 function owner(data, index) {
@@ -114,18 +141,28 @@ function opaqueOrder(a, b) {
 }
 
 export function createPicker(renderer, layer, camera) {
-  // Shift a full-size viewport over one pixel. The projection, CSS line
-  // widths and instanced billboards are identical to the visible frame.
-  const target = new WebGLRenderTarget(1, 1, { stencilBuffer: true })
-  const peak = new WebGLRenderTarget(1, 1, { stencilBuffer: true })
-  const origin = { value: new Vector2() }
+  // Match the screen's 2x2 derivative quad, even for odd coordinates.
+  // Keep the camera and viewport dimensions. Read just the cursor pixel.
+  const target = new WebGLRenderTarget(2, 2, { stencilBuffer: true })
+  const peak = new WebGLRenderTarget(2, 2, { stencilBuffer: true })
+  const backdrop = new WebGLRenderTarget(2, 2, { stencilBuffer: true, colorSpace: renderer.outputColorSpace })
+  // Three r186 applies the canvas tone mapping and output transfer only
+  // to the screen and XR targets. Use that display path with raw RGBA8
+  // storage so sampling the backdrop returns the actual display bytes.
+  backdrop.isXRRenderTarget = true
+  backdrop.texture.internalFormat = 'RGBA8'
   const bytes = new Uint8Array(4)
   const materials = new WeakMap()
   function prepare(mesh) {
-    const source = mesh.material
-    const texture = mesh.userData.edges && peak.texture
-    const draw = idMaterial(source, origin, texture)
-    if (texture) draw.measure = idMaterial(source, origin, texture, true).material
+    const source = pickable(mesh.material)
+    const base = { value: 0 }
+    const uniforms = {
+      pickBase: base,
+      pickPeak: { value: peak.texture },
+      pickBackdrop: { value: backdrop.texture },
+    }
+    const draw = { base, material: variant(source, uniforms) }
+    if (draw.material.defines.ADDITIVE_SURFACE) draw.measure = variant(source, uniforms, true)
     function release() {
       draw.material.dispose()
       draw.measure?.dispose()
@@ -146,9 +183,12 @@ export function createPicker(renderer, layer, camera) {
     const px = Math.floor(x * dpr),
       py = height - 1 - Math.floor(y * dpr)
     if (px < 0 || py < 0 || px >= width || py >= height) return
-    target.viewport.set(-px, -py, width, height)
+    const x0 = px & ~1,
+      y0 = py & ~1
+    target.viewport.set(-x0, -y0, width, height)
     peak.viewport.copy(target.viewport)
-    origin.value.set(px, py)
+    backdrop.viewport.copy(target.viewport)
+    displayOrigin.value.set(x0, y0)
     const previous = renderer.getRenderTarget()
     const alpha = renderer.getClearAlpha()
     const draws = [],
@@ -167,17 +207,28 @@ export function createPicker(renderer, layer, camera) {
           (!source.depthWrite && !data.edges && !data.item && !data.items && !data.locators)
         ) {
           hidden.push(mesh)
-          mesh.visible = false
+          // Land, borders and atmosphere are part of the backdrop.
+          mesh.visible = mesh.renderOrder < 0
           return
         }
         const { material, base, measure } = materials.get(mesh) ?? prepare(mesh)
-        draws.push({ mesh, source, material, first: next })
+        draws.push({ mesh, source, material, measure, first: next })
         base.value = next
         next += mesh.isInstancedMesh ? mesh.count : (mesh.geometry.instanceCount ?? 1)
         material.opacity = source.opacity
+        if (measure) measure.opacity = source.opacity
         material.colorWrite = false
-        mesh.material = measure ?? material
+        if (measure) mesh.visible = false
       })
+      // Measure how much room the displayed background leaves for
+      // each channel, then resolve competing light without a CPU read.
+      renderer.setRenderTarget(backdrop)
+      renderer.render(layer.parent, camera)
+      for (const mesh of hidden) mesh.visible = false
+      for (const { mesh, measure, material } of draws) {
+        mesh.visible = true
+        mesh.material = measure ?? material
+      }
       renderer.setOpaqueSort(opaqueOrder)
       renderer.setClearAlpha(0)
       renderer.setRenderTarget(peak)
@@ -189,12 +240,16 @@ export function createPicker(renderer, layer, camera) {
       renderer.setRenderTarget(target)
       renderer.render(layer, camera)
       if (warm) return
-      renderer.readRenderTargetPixels(target, 0, 0, 1, 1, bytes)
+      renderer.readRenderTargetPixels(target, px - x0, py - y0, 1, 1, bytes)
     } finally {
+      displayOrigin.value.set(0, 0)
       renderer.setOpaqueSort(null)
       renderer.setRenderTarget(previous)
       renderer.setClearAlpha(alpha)
-      for (const { mesh, source } of draws) mesh.material = source
+      for (const { mesh, source } of draws) {
+        mesh.material = source
+        mesh.visible = true
+      }
       for (const mesh of hidden) mesh.visible = true
     }
     const id = new DataView(bytes.buffer).getUint32(0, true)

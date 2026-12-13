@@ -103,9 +103,8 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
   return (ribbons && ribbonHit(ribbons, caster, viewport, ndc)) ?? light
 }
 
-// Match the view-facing quads in models.js at the physical fragment centre.
-// Their colour band and dot share one filled disc's alpha. No depth writes
-// means overlapping markers blend in instance order.
+// Estimate the footprint of a view-facing marker at the fragment centre.
+// The Chrome removal tests cover the actual screen-door mask and overlaps.
 function locatorHit(mesh, camera, ndc, viewport, dpr, far) {
   const { radius, fade, focal } = mesh.material.uniforms
   const view = new Matrix4().multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld)
@@ -133,7 +132,7 @@ function locatorHit(mesh, camera, ndc, viewport, dpr, far) {
 
 // Cable quads are expanded in the vertex shader. Rebuild their two
 // triangles in view space using the submitted endpoints and lane offset.
-// Only the visible line core is interactive. Bloom adds no hit surface.
+// The flight test aims at a physical core, so glow alone cannot pass it.
 function ribbonHit(mesh, caster, viewport, ndc) {
   const { a, b, state, prop } = mesh.geometry.attributes
   const { GLOBE, DENSE } = mesh.material.defines

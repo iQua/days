@@ -229,7 +229,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
-    window.onVizPicker?.({ pick: readPick, renderer, layer, camera, world })
+    window.onVizPicker?.({ pick: readPick, renderer, layer, camera, world, plan, flight, render })
     if (active) graphic.highlight(active, focus)
     ready = plan.kind !== 'globe'
     if (!ready) {

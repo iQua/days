@@ -6,6 +6,8 @@ import { WebSocketServer } from 'ws'
 import { landingView } from './landing-view.js'
 import { departureView } from './departure-view.js'
 import { freeView } from './free-view.js'
+import { houstonView } from './houston-view.js'
+import { randomView } from './random-view.js'
 import { pixelView } from './pixel-view.js'
 import { stackedView } from './stacked-view.js'
 import { cameraView } from './camera-view.js'
@@ -338,6 +340,7 @@ try {
   await departureView(browser, base, out)
   await freeView(browser, base, out)
   await stackedView(browser, base, out)
+  await houstonView(browser, base, out)
   for (const grouped of [false, true]) await closPorts(browser, base, out, grouped)
   for (const live of [true, false]) await peakHover(browser, base, ws, out, live)
   await overlayFault(browser, base)
@@ -347,6 +350,7 @@ try {
   await searchRoll(browser, base)
   await gallery(browser, base, ws, out)
   await pixelView(browser, base, out)
+  await randomView(browser, base, out)
 } finally {
   await browser.close()
   for (const client of ws.clients) client.terminate()

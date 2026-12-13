@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { recording } from '../server.js'
+import { pulseHost } from './landing-view.js'
 import { stacked } from './free-fixtures.js'
 
 // Work within a single task so that the layout, camera, waves and LOD stay
@@ -78,6 +79,7 @@ async function compare(name) {
   const original = cables.material
   const core = original.clone()
   core.uniforms = original.uniforms
+  core.onBeforeCompile = original.onBeforeCompile
   core.fragmentShader = original.fragmentShader.replace('+u*bloom', '')
   if (core.fragmentShader === original.fragmentShader) throw Error('Missing bloom control')
   function read(output, hide, centers = false) {
@@ -134,6 +136,9 @@ async function compare(name) {
   read(empty, () => true, true)
   read(temp, () => true)
   const candidates = []
+  const witness = (x, y) =>
+    (name === 'houston' && dpr === 1 && x === 726 && y === 432) ||
+    (name === 'pulse23' && (dpr === 1 ? x === 718 && y === 432 : x === 720 && y === 434))
   const central = (x, y) => name === 'stacked' && Math.abs(x - 720) <= 3 && Math.abs(y - 450) <= 3
   for (let y = 0; y < height / dpr; y++) {
     for (let x = 0; x < width / dpr; x++) {
@@ -189,7 +194,11 @@ async function compare(name) {
   let accepted = 0,
     tested = 0
   for (const { id, points } of ranked) {
-    if (accepted >= 700 && tested >= 12 && !points.some(p => !(p.kind in byKind) || central(p.x, p.y)))
+    if (
+      accepted >= 700 &&
+      tested >= 12 &&
+      !points.some(p => !(p.kind in byKind) || central(p.x, p.y) || witness(p.x, p.y))
+    )
       continue
     tested++
     read(temp, code => code === id)
@@ -207,6 +216,7 @@ async function compare(name) {
       p.direct = difference(p.i, empty)
       if (central(p.x, p.y)) must.push(p)
       else if (p.core < threshold || p.direct < threshold) continue
+      else if (witness(p.x, p.y)) must.push(p)
       else if (!letter && p.letter >= threshold && owners[id] === 'node/0') {
         letter = [p.x, p.y, p.letter, p.delta]
         must.push(p)
@@ -268,6 +278,8 @@ async function compare(name) {
   for (const p of traces) p.actual = key(pick(p.x, p.y))
   const fixed =
     traces.every(p => p.deltas[0] > p.deltas[1] && p.actual === 'link/' + p.a) &&
+    (name !== 'pulse23' || (must.length === 1 && owners[must[0].id] === 'node/2')) &&
+    (name !== 'houston' || dpr !== 1 || (must.length === 1 && owners[must[0].id] === 'node/19')) &&
     (name !== 'stacked' || (letter && must.length === 50 && must.every(p => owners[p.id] === 'node/0')))
   return {
     name,
@@ -288,6 +300,7 @@ async function compare(name) {
 export async function pixelView(browser, base, out) {
   const errors = []
   const cases = [
+    'pulse23',
     'stacked',
     'dragonfly',
     'globe2000',
@@ -300,7 +313,7 @@ export async function pixelView(browser, base, out) {
     'abilene',
     'globe',
   ]
-  if (recording) cases.push('scalar', 'meter')
+  if (recording) cases.push('scalar', 'meter', 'houston')
   const bytes = await stacked()
   for (const name of cases)
     for (const deviceScaleFactor of [1, 2]) {
@@ -320,6 +333,15 @@ export async function pixelView(browser, base, out) {
         if (name === 'meter')
           query =
             'demo=abilene#camera=-75.028028637,63.069344664,21.033892523,-73.585842539,64.812680039,20.620514935'
+        if (name === 'houston')
+          query = 'demo=abilene#camera=-101.9228,22.8305,-9.5686,-86.9575,49.1152,-8.1637'
+        if (name === 'pulse23') {
+          const body = await pulseHost([0, 23, 0, 23])
+          await page.route('http://' + base + '/pulse23.dvz', route =>
+            route.fulfill({ body, contentType: 'application/octet-stream' }),
+          )
+          query = 'source=/pulse23.dvz#camera=0,-31,100.2,0,-.721,100.2'
+        }
         if (name === 'stacked') {
           await page.route('http://' + base + '/stacked.dvz', route =>
             route.fulfill({ body: bytes, contentType: 'application/octet-stream' }),
@@ -332,6 +354,8 @@ export async function pixelView(browser, base, out) {
           await page.waitForFunction(() =>
             window.picker.layer.children.some(m => m.text === 'H0' && m.textRenderInfo),
           )
+        if (name === 'houston' || name === 'pulse23')
+          assert.equal(await page.innerText('#round'), name === 'houston' ? '62' : '0')
         const data = await page.evaluate(compare, name)
         assert.equal(data.dpr, deviceScaleFactor)
         const { samples, ...info } = data

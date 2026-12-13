@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { cutoff, foreground } from './picking.js'
+import { foreground, pickable } from './picking.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { colors, signalColors, signals, utilization } from './fabric.js'
 import { dial, signalSites, place } from './world.js'
@@ -114,7 +114,6 @@ function strips(layer, edges, uniforms, globe, dense) {
      if(line.z<0.){
        float fade=line.z< -1.?(1.-smoothstep(20.,68.,line.w))*.13:.125;
        gl_FragColor=vec4(.28,.64,.97,fade*(1.-smoothstep(.1,.88,y))*value.y);
-       ${cutoff}
        return;
      }
      float u=value.x;
@@ -132,17 +131,12 @@ function strips(layer, edges, uniforms, globe, dense) {
      #ifdef GLOBE
        tint+=vec3(.012,.055,.12)*(1.-u);
      #endif
-     // Bloom lights neighbouring pixels. Only the actual filament
-     // owns a hit, including the fading edge of its visible core.
-     #ifdef PICK_PASS
-       if(value.y*core*(.65+.22*u)<1./255.) discard;
-     #endif
      gl_FragColor=vec4(tint,value.y*(core*(.65+.22*u)+u*bloom));
-     ${cutoff}
-     #include <colorspace_fragment>
+     // Like the neutral strip and the site markers, emit display RGB.
+     gl_FragColor=sRGBTransferOETF(gl_FragColor);
    }`,
   })
-  const mesh = new T.Mesh(geo, mat)
+  const mesh = new T.Mesh(geo, pickable(mat))
   mesh.userData.edges = edges
   mesh.renderOrder = 2
   mesh.frustumCulled = false
@@ -255,8 +249,7 @@ export function network(layer, d, plan, uniforms) {
       opacity: core ? 0.78 : 0.48,
       depthWrite: !!core,
     })
-    if (core) foreground(mat)
-    else {
+    if (!core) {
       mat.stencilWrite = true
       mat.stencilFunc = T.EqualStencilFunc
       mat.stencilRef = 0
@@ -274,9 +267,11 @@ export function network(layer, d, plan, uniforms) {
           'varying float fade;\n' +
           shader.fragmentShader.replace(
             '#include <color_fragment>',
-            '#include <color_fragment>\ndiffuseColor.a*=fade; if(diffuseColor.a<1./255.) discard;',
+            '#include <color_fragment>\ndiffuseColor.a*=fade;',
           )
       }
+    if (core) foreground(mat)
+    else pickable(mat)
     for (const e of edges)
       if (strip ? e === strip : active.links.has(e.index)) {
         const tube = core

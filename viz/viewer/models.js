@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { cutoff, foreground } from './picking.js'
+import { foreground, pickable } from './picking.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { activity, detailLevels } from './hardware.js'
@@ -17,7 +17,7 @@ function instrument(shader) {
       '#include <color_fragment>',
       `
     if(vColor.x>0.||vColor.y<1.){
-      float h=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      float h=screenDoor();
       if(h<vColor.x||h>=vColor.y) discard;
     }
     totalEmissiveRadiance *= vColor.z * 2.;
@@ -181,8 +181,10 @@ export function locators(layer, plan, d) {
         float core=1.-smoothstep(.12,.26,d);
         vec3 rgb=mix(vec3(.012,.049,.11),ink.rgb,band+core);
         float alpha=1.-smoothstep(.54,.9,d);
-        gl_FragColor=vec4(rgb,ink.a*alpha);
-        ${cutoff}
+        // Give every physical sample a single owner through overlapping
+        // disc fades, using the same coverage mask as the hardware.
+        float coverage = ink.a * alpha;
+        gl_FragColor = vec4(rgb, coverage >= max(1./255., screenDoor()) ? 1. : 0.);
       }`,
       transparent: true,
       depthWrite: false,
@@ -195,6 +197,7 @@ export function locators(layer, plan, d) {
     mesh.setMatrixAt(i, matrix.makeTranslation(...p))
     mesh.setColorAt(i, color.set(d.hardware[i].kind ? 0x88faff : 0xffbd62))
   })
+  pickable(mesh.material)
   mesh.userData.locators = true
   mesh.renderOrder = 4
   layer.add(mesh)
