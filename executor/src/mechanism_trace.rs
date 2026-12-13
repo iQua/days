@@ -675,7 +675,7 @@ enum Carrier {
 
 /// A seeded all-to-all's matrix parameters, `;`-separated:
 /// `seed;matrix;group;transpose;experts;topk;tokens;bytes_per_copy;skew`.
-fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
+pub fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     format!(
         "{};{};{};{};{};{};{};{};{}",
         matrix.seed,
@@ -693,7 +693,7 @@ fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     )
 }
 
-const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
+pub const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     match policy {
         crate::CollectiveChunkPolicy::EqualRemainderLast => "equal_remainder_last",
         crate::CollectiveChunkPolicy::UniformFloor => "uniform_floor",
@@ -701,7 +701,7 @@ const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     }
 }
 
-const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
+pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
     match policy {
         crate::CollectiveChannelPolicy::RingNext => "ring_next",
         crate::CollectiveChannelPolicy::Channels => "channels",
@@ -719,14 +719,14 @@ const fn collective_stage_kind(kind: CollectiveStageKind) -> &'static str {
     }
 }
 
-const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
+pub(crate) const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
     match cause {
         CollectiveActivationCause::LocalCompletion => "local_completion",
         CollectiveActivationCause::InboundArrival => "inbound_arrival",
     }
 }
 
-const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
+pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     match algorithm {
         CollectiveAlgorithm::RingAllReduce => "ring_allreduce",
         CollectiveAlgorithm::AllGather => "allgather",
@@ -736,7 +736,7 @@ const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     }
 }
 
-const fn collective_phase(phase: CollectivePhase) -> &'static str {
+pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
     match phase {
         CollectivePhase::ReduceScatter => "reduce_scatter",
         CollectivePhase::AllGather => "allgather",
@@ -2105,15 +2105,15 @@ pub fn sp_transitions_csv(
 }
 
 /// An exact rational in lowest terms, `numerator/denominator`.
-fn rational(value: &ExactRational) -> String {
+pub(crate) fn rational(value: &ExactRational) -> String {
     format!("{}/{}", value.numer(), value.denom())
 }
 
-fn rationals(values: &[ExactRational]) -> String {
+pub(crate) fn rationals(values: &[ExactRational]) -> String {
     values.iter().map(rational).collect::<Vec<_>>().join(";")
 }
 
-const fn status(status: GeneratorStatus) -> &'static str {
+pub(crate) const fn status(status: GeneratorStatus) -> &'static str {
     match status {
         GeneratorStatus::Scheduled => "scheduled",
         GeneratorStatus::Blocked => "blocked",
@@ -2144,7 +2144,7 @@ fn optional_control(action: Option<PfcControlAction>) -> &'static str {
     action.map_or("", control)
 }
 
-fn naturals(values: &[u64]) -> String {
+pub(crate) fn naturals(values: &[u64]) -> String {
     values
         .iter()
         .map(u64::to_string)

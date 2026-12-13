@@ -39,6 +39,14 @@ pub mod event;
 mod fel;
 pub mod image;
 mod mechanism_trace;
+
+/// Shared vocabulary for the lowering manifest and the runtime stage certificate.
+pub mod collective_csv {
+    pub use crate::mechanism_trace::{
+        channel_policy, chunk_policy, collective_algorithm, collective_phase, seeded_matrix,
+    };
+}
+
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
