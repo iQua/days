@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { Vector3 as V } from 'three'
+import { Box3, Matrix4, Vector3 as V } from 'three'
 import { Decoder } from '../decoder.js'
 import { Descent } from '../descent.js'
 import { Flight } from '../flight.js'
 import { hit } from '../navigation.js'
 import { recording } from '../server.js'
+import { sightlines } from '../sight.js'
 import { Tour } from '../tour.js'
 import { generate } from './generate.js'
 import { landingRig } from './landing-rig.js'
@@ -153,4 +154,66 @@ test('recenter from a free-flight bookmark below a switch clears the overhead ch
   assert.deepEqual(crossings({ ...rig, flight: copy }), [])
   assert.deepEqual(copy.eye, home.eye)
   copy.dispose()
+})
+
+test('within the cushion, withdraw from the closest face before turning towards the sky', () => {
+  let dict
+  new Decoder(record => (dict = record)).message(generate({ topology: 'torus', rounds: 1 })[0])
+  const { plan, home, flight, firstHit } = landingRig(dict)
+  const { bounds } = plan.devices[0]
+  const eye = bounds.getCenter(new V()).setY(bounds.min.y - 0.0005)
+  flight.pose(eye, eye.clone().add(new V(0, 0, 1)))
+  flight.reset()
+  for (let i = 0; i < 90; i++) {
+    const prev = flight.eye.clone()
+    flight.update(1 / 60)
+    if (!i) assert.ok(flight.eye.y < eye.y)
+    assert.equal(firstHit(prev, flight.eye), null)
+  }
+  assert.deepEqual(flight.eye, home.eye)
+  flight.dispose()
+})
+
+test('an enclosed eye stays at its actual pose when no withdrawal is clear', () => {
+  for (const topology of ['torus', 'abilene']) {
+    let dict
+    new Decoder(record => (dict = record)).message(generate({ topology, rounds: 1 })[0])
+    const { plan, views, flight } = landingRig(dict)
+    const eye = plan.devices[0].bounds.getCenter(new V())
+    const target = eye.clone().add(new V(0, 1, 1))
+    flight.pose(eye, target)
+    const tour = plan.sites ? new Tour(flight, dict, plan, views.sight) : new Descent(flight, views)
+    flight.reset()
+    flight.update(2)
+    assert.deepEqual(flight.eye, eye)
+    tour.start()
+    tour.update(12)
+    assert.ok(!tour.running)
+    assert.deepEqual(flight.eye, eye)
+    assert.deepEqual(flight.target, target)
+    flight.dispose()
+  }
+})
+
+function cabinet(x) {
+  const localBox = new Box3(new V(-1, -1, -1), new V(1, 1, 1))
+  const matrix = new Matrix4().makeTranslation(x, 0, 0)
+  return { localBox, matrix, bounds: localBox.clone().applyMatrix4(matrix) }
+}
+
+test('a diagonal escape clears all three padded faces at a corner', () => {
+  const devices = [cabinet(0)]
+  const eye = new V(1.0001, 1.0001, 1.0001)
+  const stops = sightlines({ devices }, devices).retreat({ eye, target: new V() }, 10)
+  assert.ok(stops)
+  assert.ok(stops[0].toArray().every(c => c > 1.005))
+})
+
+test('opposing clearance margins allow a tangential escape through the gap', () => {
+  const devices = [cabinet(0), cabinet(2.008)]
+  const eye = new V(1.003, 0, 0)
+  const stops = sightlines({ devices }, devices).retreat({ eye, target: new V() }, 10)
+  assert.ok(stops)
+  for (const p of stops) assert.ok(p.x > 1 && p.x < 1.008)
+  assert.ok(Math.max(Math.abs(stops.at(-1).y), Math.abs(stops.at(-1).z)) > 1.005)
 })

@@ -30,6 +30,7 @@ export class Descent {
       const current = { eye: eye.clone(), target: target.clone(), orientation: camera.quaternion.clone() }
       this.legs.unshift([0, this.intro, approach(current, home)])
     }
+    if (this.legs.some(([, , sample]) => !sample)) return this.stop()
     this.time = 0
     this.running = true
     this.paused = false

@@ -35,16 +35,26 @@ export function viewOrientation({ eye, target }, roll = 0) {
 // the middle leg between these two open shafts, in sky or globe space.
 export function stages(a, b, sight) {
   const span = a.eye.distanceTo(b.eye)
-  const start = sight?.retreat(a, span) ?? a.eye
-  const end = sight?.retreat(b, span) ?? b.eye
-  const leave = start === a.eye ? 0 : 0.035
-  const arrive = end === b.eye ? 1 : 0.965
+  const departure = sight ? sight.retreat(a, span) : [a.eye]
+  const arrival = sight ? sight.retreat(b, span) : [b.eye]
+  if (!departure || !arrival) return
+  const start = departure.at(-1)
+  const end = arrival.at(-1)
+  const leave = start === a.eye ? 0 : 0.035 * departure.length
+  const arrive = end === b.eye ? 1 : 1 - 0.035 * arrival.length
+  function withdraw(eye, stops, t) {
+    const u = t * stops.length
+    const i = Math.min(Math.floor(u), stops.length - 1)
+    // Settle at the bend for a sample so the segment between rendered
+    // positions cannot cut diagonally across an overhanging chassis.
+    return new V().lerpVectors(i ? stops[i - 1] : eye, stops[i], MathUtils.smoothstep(u - i, 0, 0.65))
+  }
   function progress(t) {
     return MathUtils.clamp((t - leave) / (arrive - leave), 0, 1)
   }
   function move(t, travel) {
-    if (t < leave) return new V().lerpVectors(a.eye, start, MathUtils.smoothstep(t, 0, leave))
-    if (t > arrive) return new V().lerpVectors(end, b.eye, MathUtils.smoothstep(t, arrive, 1))
+    if (t < leave) return withdraw(a.eye, departure, t / leave)
+    if (t > arrive) return withdraw(b.eye, arrival, (1 - t) / (1 - arrive))
     return travel(progress(t))
   }
   return { start, end, move, progress }
@@ -212,6 +222,7 @@ export class Flight {
           { eye, target },
         )
       : this.geodesic(eye, target, end)
+    if (!sample) return
     let elapsed = 0
     this.path = dt => {
       elapsed += dt

@@ -148,6 +148,7 @@ function crossing(a, b, cable, radius, startHeight, endHeight, sight, source, de
   first.eye.add(start)
   last.eye.add(end)
   const path = globeStages(first, last, sight, radius)
+  if (!path) return
   start.add(path.start).sub(first.eye)
   end.add(path.end).sub(last.eye)
   return time => {
@@ -174,6 +175,7 @@ export function globeApproach(plan, sight) {
 // radially before changing longitude and descend only over the destination.
 function globeStages(a, b, sight, radius, climb = 0.065) {
   const path = stages(a, b, sight)
+  if (!path) return
   const ceiling = sight?.ceiling ?? radius * 1.00001
   const takeoff = path.start.length() < ceiling ? climb : 0
   const landing = path.end.length() < ceiling ? 0.935 : 1
@@ -194,6 +196,7 @@ function globeStages(a, b, sight, radius, climb = 0.065) {
 
 function approach(a, b, radius, sight, climb) {
   const path = globeStages(a, b, sight, radius, climb)
+  if (!path) return
   const from = path.start.clone().setLength(radius)
   const to = path.end.clone().setLength(radius)
   if (!from.lengthSq()) from.copy(to)
@@ -238,6 +241,7 @@ function approach(a, b, radius, sight, climb) {
 // through the same great-circle rotation, and keep it under the reticle.
 function entry(a, b, globe, obstacles) {
   const sample = approach(a, b, globe.radius, obstacles, 0.16)
+  if (!sample) return
   const { axis, angle } = orbit(a.eye, b.eye)
   const sight = new Ray(a.eye, a.target.clone().sub(a.eye).normalize())
   const ground = sight.intersectSphere(globe, new V())
@@ -270,6 +274,7 @@ function entry(a, b, globe, obstacles) {
 // close-up. Zoom by a constant ratio until the final straight approach.
 function closeUp(far, near, sight, radius) {
   const path = globeStages(far, near, sight, radius)
+  if (!path) return
   const target = near.target
   const from = path.start.clone().sub(target)
   const to = path.end.clone().sub(target)
@@ -382,6 +387,7 @@ export class Tour {
     this.frame = this.crossing(legs[0])
     if (!this.frame) return this.stop()
     this.entry = entry(initial, this.frame(0), this.globe, this.sight)
+    if (!this.entry) return this.stop()
     this.departure = this.centers.findIndex(p => p.distanceTo(initial.target) < 1e-5)
     if (this.departure < 0)
       this.departure = this.plan.edges.find(e => e.bay?.distanceTo(initial.target) < 1e-5)?.source
@@ -473,6 +479,7 @@ export class Tour {
           )
           if (!near) return this.stop()
           this.close = closeUp(this.frame(1), near, this.sight, this.globe.radius)
+          if (!this.close) return this.stop()
         }
         pose = this.close(ease((t - leg.seconds) / 7))
       } else pose = this.frame(1)

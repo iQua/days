@@ -150,18 +150,23 @@ export function locators(layer, plan, d) {
   const mesh = new T.InstancedMesh(
     geo,
     new T.ShaderMaterial({
-      uniforms: { radius: { value: size }, fade: { value: dense ? 45 : 108 } },
+      uniforms: {
+        radius: { value: size },
+        fade: { value: dense ? 45 : 108 },
+        focal: { value: 1120 },
+        bias: { value: 5 },
+      },
       vertexShader: `
       #include <common>
       #include <logdepthbuf_pars_vertex>
-      uniform float radius,fade;
+      uniform float radius,fade,focal,bias;
       varying vec2 xy;
       varying vec4 ink;
       void main(){
         vec4 p=modelViewMatrix*instanceMatrix*vec4(0.,0.,0.,1.);
         float t=smoothstep(fade*.65,fade,-p.z);
-        p.xyz*=max(.001,1.-5./max(.001,-p.z));
-        p.xy+=position.xy*radius*(-p.z)/1120.;
+        p.xyz*=max(.001,1.-bias/max(.001,-p.z));
+        p.xy+=position.xy*radius*(-p.z)/focal;
         xy=position.xy;
         ink=vec4(instanceColor,t);
         gl_Position=projectionMatrix*p;
@@ -191,6 +196,7 @@ export function locators(layer, plan, d) {
     mesh.setMatrixAt(i, matrix.makeTranslation(...p))
     mesh.setColorAt(i, color.set(d.hardware[i].kind ? 0x88faff : 0xffbd62))
   })
+  mesh.userData.locators = true
   mesh.renderOrder = 4
   layer.add(mesh)
 }

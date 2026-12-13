@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
 import { landingView } from './landing-view.js'
 import { departureView } from './departure-view.js'
+import { freeView } from './free-view.js'
 import { cameraView } from './camera-view.js'
 import { gallery } from './gallery.js'
 import { closPorts, peakHover, overlayFault } from './clos-review.js'
@@ -333,6 +334,7 @@ try {
   await cameraView(browser, base, out)
   await landingView(browser, base, out)
   await departureView(browser, base, out)
+  await freeView(browser, base, out)
   for (const grouped of [false, true]) await closPorts(browser, base, out, grouped)
   for (const live of [true, false]) await peakHover(browser, base, ws, out, live)
   await overlayFault(browser, base)

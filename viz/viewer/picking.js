@@ -58,10 +58,11 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
   const mask = coverage(ndc, viewport, dpr)
   const hits = []
   const highlights = []
-  let ribbons
+  let ribbons, locators
   layer.traverseVisible(mesh => {
     if (!mesh.isMesh || mesh.isTroikaText || !mesh.material.visible || !mesh.material.opacity) return
     if (mesh.userData.edges) ribbons = mesh
+    if (mesh.userData.locators) locators = mesh
     if (!mesh.material.depthWrite) {
       if (mesh.userData.edge) highlights.push(mesh)
       return
@@ -76,6 +77,7 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
     const local = point.clone().sub(layer.position)
     return -layer.position.dot(local) > 100 * local.length()
   }
+  let solid, masked
   hits.sort((a, b) => a.distance - b.distance)
   for (const { object, instanceId, point, distance } of hits) {
     const data = object.userData
@@ -86,11 +88,16 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
     }
     // A solid without an owner still occludes objects behind it.
     const item = data.items?.[instanceId] ?? data.item
-    const owner = typeof item === 'function' ? item(point.clone().sub(layer.position)) : item
-    if (owner || object.material.stencilZPass === ReplaceStencilOp) return owner
+    solid = typeof item === 'function' ? item(point.clone().sub(layer.position)) : item
+    masked = object.material.stencilZPass === ReplaceStencilOp
     caster.far = distance
     break
   }
+  // The locator draw blends over the light pass, testing depth against
+  // solid geometry (including the selected cable's physical core).
+  const locator = locators && locatorHit(locators, camera, ndc, viewport, dpr, caster.far * cosine)
+  if (locator) return locator
+  if (solid || masked) return solid
   // The light pass draws only outside the foreground mask. Clip its
   // nearest triangle against the first unowned solid and the planet.
   let light
@@ -101,6 +108,31 @@ export function pickMesh(layer, camera, ndc, viewport, plan, dpr = 1) {
     break
   }
   return (ribbons && ribbonHit(ribbons, caster, viewport, ndc)) ?? light
+}
+
+// Match the view-facing quads in models.js at the physical fragment centre.
+// Their colour band and dot share one filled disc's alpha. No depth writes
+// means overlapping markers blend in instance order.
+function locatorHit(mesh, camera, ndc, viewport, dpr, far) {
+  const { radius, fade, focal, bias } = mesh.material.uniforms
+  const view = new Matrix4().multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld)
+  const projection = camera.projectionMatrix
+  const pixel = (v, size) => (2 * (Math.floor((v + 1) * size * dpr * 0.5 + 1e-9) + 0.5)) / (size * dpr) - 1
+  const x = pixel(ndc.x, viewport.x),
+    y = -pixel(-ndc.y, viewport.y)
+  const sx = focal.value / (projection.elements[0] * radius.value)
+  const sy = focal.value / (projection.elements[5] * radius.value)
+  const p = new Vector3()
+  for (let i = mesh.count - 1; i >= 0; i--) {
+    mesh.getMatrixAt(i, instance)
+    p.setFromMatrixPosition(instance).applyMatrix4(view)
+    const depth = -p.z
+    if (depth <= 0.65 * fade.value || depth - bias.value < camera.near || depth - bias.value > far) continue
+    p.applyMatrix4(projection)
+    const dx = (x - p.x) * sx,
+      dy = (y - p.y) * sy
+    if (dx * dx + dy * dy < 0.9 * 0.9) return { type: 'node', index: i }
+  }
 }
 
 // Cable quads are expanded in the vertex shader. Rebuild their two

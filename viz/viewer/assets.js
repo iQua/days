@@ -44,7 +44,7 @@ export function installPlatforms(layer, plan) {
       if (!geometry.boundingBox) geometry.computeBoundingBox()
       solid.bounds.union(geometry.boundingBox.clone().applyMatrix4(matrix))
       // Preserve the openings around the leaf and spine front panels.
-      solid.parts.push({ localBox: geometry.boundingBox, matrix })
+      solid.parts.push({ localBox: geometry.boundingBox, matrix, cylinder: geometry === drum })
     }
     batches.get(key).parts.push([matrix, tint, item])
   }
@@ -193,7 +193,6 @@ export function installPlatforms(layer, plan) {
       part(p, 0, 23.07, 3.34, 5.84, 0.25, 0.06, gold, true)
       for (let x = -2; x <= 2; x++) part(p, x, 24.19, 0, 0.48, 0.12, 4, edge)
     }
-    solid = null
     // Ground contact under the platforms, and low reflected light along
     // the deck. Analytic falloff keeps both crisp without baked maps.
     const shadows = new T.InstancedMesh(
@@ -230,7 +229,9 @@ export function installPlatforms(layer, plan) {
       shadows.setMatrixAt(i, v.matrix)
     }
     layer.add(shadows)
-    // Survey marks are geometry, independent of measured activity.
+    // Survey marks can obstruct free flight but do not frame the fleet.
+    beginSolid()
+    solid.floor = true
     for (let i = 0; i < 180; i++) {
       const a = { angle: (i * Math.PI) / 90, radius: 70 }
       part(a, 0, -0.98, 0, i % 5 ? 0.07 : 0.14, 0.05, i % 5 ? 0.49 : 1.47, i % 5 ? edge : steel, true)

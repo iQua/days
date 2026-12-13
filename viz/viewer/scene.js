@@ -413,6 +413,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   }
   function playTour(links) {
     if (!tour) return
+    flight.stop()
     choose(null)
     lastStep = null
     if (links) tour.follow(links)

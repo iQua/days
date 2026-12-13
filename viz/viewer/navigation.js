@@ -41,7 +41,9 @@ function overflight(solids, margin, sight) {
     return eye
   }
   function approach(a, b) {
-    const { start, end, move, progress } = stages(a, b, sight)
+    const path = stages(a, b, sight)
+    if (!path) return
+    const { start, end, move, progress } = path
     const rotation = viewOrientation(b)
     const from = a.eye.distanceTo(a.target),
       to = b.eye.distanceTo(b.target)
@@ -53,14 +55,17 @@ function overflight(solids, margin, sight) {
     const lift = Math.max(0, roof - start.y)
     const drop = Math.max(0, roof - end.y)
     const length = Math.max(margin, start.distanceTo(end) + lift + drop)
-    const takeoff = lift / length,
-      landing = 1 - drop / length
+    // Even a very short lift has to finish before the first lateral
+    // sample. Leave a full frame at each roof corner at 60 Hz.
+    const settle = 0.02
+    const takeoff = lift ? 0.06 + 0.8 * (lift / length) : 0
+    const landing = drop ? 0.94 - 0.8 * (drop / length) : 1
     function travel(t) {
       const u = MathUtils.smoothstep(t, takeoff, landing)
       const eye = new V().lerpVectors(start, end, u)
       eye.y +=
-        (1 - u) * lift * MathUtils.smoothstep(t, 0, takeoff) +
-        u * drop * (1 - MathUtils.smoothstep(t, landing, 1))
+        (1 - u) * lift * MathUtils.smoothstep(t, 0, takeoff - settle) +
+        u * drop * (1 - MathUtils.smoothstep(t, landing + settle, 1))
       return eye
     }
     return t => {
@@ -84,9 +89,10 @@ export function navigation(plan, fleet, platforms, camera) {
   if (!fleet.length) return { overview: () => ({ eye: new V(0, 0, 1), target: new V() }) }
   const sight = sightlines(plan, fleet, platforms)
   if (plan.sites) return globe(plan, camera, sight)
-  const solids = [...platforms, ...fleet].map(d => d.bounds)
+  const equipment = [...platforms, ...fleet]
+  const solids = equipment.map(d => d.bounds)
   const bounds = new Box3()
-  for (const box of solids) bounds.union(box)
+  for (const body of equipment) if (!body.floor) bounds.union(body.bounds)
   const size = bounds.getSize(new V())
   const { clear, approach } = overflight(
     solids,

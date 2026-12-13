@@ -2,7 +2,7 @@ import { Box3, Ray, Vector3 as V } from 'three'
 
 // Keep the camera outside each oriented box with a world-space cushion.
 // sqrt(3) covers the projection of the local padding onto any world axis.
-const margin = 0.006
+const margin = 0.005
 const padding = Math.sqrt(3) * margin
 
 // Keep the world boxes for rejection only. In particular the world box of
@@ -30,7 +30,7 @@ function index(items) {
 export function sightlines(plan, fleet, platforms = []) {
   const solids = [...fleet, ...platforms]
   for (const site of plan.sites ?? []) {
-    const localBox = new Box3(new V(-0.76, 0.06, 0.49), new V(0.76, 0.334, 0.7205))
+    const localBox = new Box3(new V(-0.76, 0.0625, 0.4975), new V(0.76, 0.334, 0.7205))
     solids.push({ localBox, matrix: site.frame, bounds: localBox.clone().applyMatrix4(site.frame) })
     // The site plinth supports the hardware. It obstructs movement but
     // is the ground itself when tracing a tour's geographic focus.
@@ -39,6 +39,7 @@ export function sightlines(plan, fleet, platforms = []) {
       localBox: base,
       matrix: site.frame,
       bounds: base.clone().applyMatrix4(site.frame),
+      cylinder: true,
       floor: true,
     })
   }
@@ -63,17 +64,38 @@ export function sightlines(plan, fleet, platforms = []) {
     local = new Ray()
   const point = new V(),
     span = new Box3()
-  let lengthSq
+  let lengthSq, destination, leaving
 
-  function obstructs(body) {
+  function prepare(body) {
     body.inverse ??= body.matrix.clone().invert()
     body.padded ??= body.localBox
       .clone()
       .expandByVector(new V(margin, margin, margin).divide(new V().setFromMatrixScale(body.matrix)))
+  }
+  // A round plinth has no corners. Clip the segment against its two
+  // caps, then find the closest point to the axis in that interval.
+  const tip = new V()
+  function obstructs(body) {
+    if (leaving?.has(body)) return false
+    prepare(body)
+    const box = body.padded
     local.copy(ray).applyMatrix4(body.inverse)
+    if (body.cylinder) {
+      const a = local.origin
+      const d = tip.copy(destination).applyMatrix4(body.inverse).sub(a)
+      if (d.y === 0 && (a.y < box.min.y || a.y > box.max.y)) return false
+      const low = d.y ? (box.min.y - a.y) / d.y : 0
+      const high = d.y ? (box.max.y - a.y) / d.y : 1
+      const t0 = Math.max(0, Math.min(low, high))
+      const t1 = Math.min(1, Math.max(low, high))
+      if (t0 > t1) return false
+      const t = -(a.x * d.x + a.z * d.z) / (d.x * d.x + d.z * d.z || 1)
+      point.copy(a).addScaledVector(d, Math.max(t0, Math.min(t1, t)))
+      return point.x * point.x + point.z * point.z <= box.max.x ** 2
+    }
     return (
-      body.padded.containsPoint(local.origin) ||
-      (local.intersectBox(body.padded, point) &&
+      box.containsPoint(local.origin) ||
+      (local.intersectBox(box, point) &&
         point.applyMatrix4(body.matrix).distanceToSquared(ray.origin) <= lengthSq)
     )
   }
@@ -84,11 +106,13 @@ export function sightlines(plan, fleet, platforms = []) {
     if (node.parts) return node.parts.some(obstructs)
     return obstructs(node)
   }
-  function passage(from, to) {
+  function passage(from, to, contacts) {
+    destination = to
+    leaving = contacts
     lengthSq = from.distanceToSquared(to)
     ray.origin.copy(from)
     ray.direction.subVectors(to, from).normalize()
-    if (radius) {
+    if (radius && !contacts?.has(null)) {
       const nearest = Math.max(0, Math.min(Math.sqrt(lengthSq), -ray.direction.dot(from)))
       if (ray.at(nearest, point).lengthSq() <= (radius + margin) ** 2) return false
     }
@@ -99,36 +123,102 @@ export function sightlines(plan, fleet, platforms = []) {
     if (altitude(eye) >= ceiling) return true
     return passage(eye, radius ? eye.clone().setLength(ceiling) : eye.clone().setY(ceiling))
   }
-  // Withdraw along the service normal. A neighbouring rack may cap the
-  // available distance. Check both the withdrawal and the shaft above it.
-  function retreat({ eye, target }, distance) {
-    const normal = new V().subVectors(eye, target)
-    const range = Math.min(0.25 * normal.length(), 0.2 * distance, 1)
-    normal.normalize()
+
+  // Manual flight can leave the eye in the clearance shell. The nearest
+  // surface point defines a separating plane for each convex solid.
+  // The first step may leave those shells only on the open side of every
+  // such plane. All other obstacles retain their full padding.
+  function contactsAt(eye) {
+    const contacts = new Map()
+    function visit(node) {
+      if (node.bounds && node.bounds.distanceToPoint(eye) > padding) return
+      if (node.items) return node.items.forEach(visit)
+      if (node.parts) return node.parts.forEach(visit)
+      prepare(node)
+      const p = point.copy(eye).applyMatrix4(node.inverse)
+      if (!node.padded.containsPoint(p)) return
+      if (node.cylinder) {
+        const r = Math.hypot(p.x, p.z)
+        if (r > node.padded.max.x) return
+        if (r > node.localBox.max.x) {
+          p.x *= node.localBox.max.x / r
+          p.z *= node.localBox.max.x / r
+        }
+      }
+      p.clamp(node.localBox.min, node.localBox.max).applyMatrix4(node.matrix)
+      contacts.set(node, eye.clone().sub(p))
+    }
+    visit(root)
+    if (radius && eye.length() <= radius + margin)
+      contacts.set(null, eye.clone().setLength(Math.max(0, eye.length() - radius)))
+    return contacts
+  }
+
+  function outward(axis, contacts) {
+    for (const n of contacts.values()) if (axis.dot(n) < -1e-10) return false
+    return true
+  }
+
+  // Check the complete withdrawal and the entire shaft before committing
+  // to either. If the view faces the exit, the escape can be forward.
+  function shaft(eye, normal, range, contacts) {
     const stop = new V()
     for (let step = range; step > 1e-5; step *= 0.5) {
       stop.copy(eye).addScaledVector(normal, step)
       if (passage(eye, stop) && open(stop)) return stop
     }
-    // Free flight and bookmarks can begin beneath a chassis. Try a longer
-    // withdrawal first, then look for a clear path to a neighbouring aisle.
-    if (!open(eye)) {
-      const up = radius ? eye.clone().normalize() : new V(0, 1, 0)
-      const tangent = new V()
-        .crossVectors(up, Math.abs(up.x) < 0.9 ? new V(1, 0, 0) : new V(0, 0, 1))
-        .normalize()
-      const limit = root.bounds.getSize(new V()).length()
-      for (let i = -1; i < 8; i++) {
-        const axis = i < 0 ? normal : tangent.clone().applyAxisAngle(up, (i * Math.PI) / 4)
-        for (let step = 0.02; step < limit; step *= 1.5) {
-          stop.copy(eye).addScaledVector(axis, step)
-          if (!passage(eye, stop)) break
-          if (open(stop)) return stop
-        }
+    if (open(eye)) return eye
+    const up = radius ? eye.clone().normalize() : new V(0, 1, 0)
+    const tangent = new V()
+      .crossVectors(up, Math.abs(up.x) < 0.9 ? new V(1, 0, 0) : new V(0, 0, 1))
+      .normalize()
+    const limit = root.bounds.getSize(new V()).length()
+    function along(axis) {
+      if (contacts && !outward(axis, contacts)) return
+      for (let step = 0.02; step < limit; step *= 1.4) {
+        stop.copy(eye).addScaledVector(axis, step)
+        if (!passage(eye, stop, contacts)) return
+        if (open(stop)) return stop
       }
     }
-    return eye
+    const direct = along(normal) ?? along(normal.clone().negate()) ?? (contacts && along(up))
+    if (direct) return direct
+    for (let i = 0; i < 24; i++) {
+      const end = along(tangent.clone().applyAxisAngle(up, (i * Math.PI) / 12))
+      if (end) return end
+    }
   }
+
+  function retreat({ eye, target }, distance) {
+    const normal = new V().subVectors(eye, target)
+    const range = Math.min(0.25 * normal.length(), 0.2 * distance, 1)
+    normal.normalize()
+    const contacts = contactsAt(eye)
+    if (!contacts.size) {
+      const stop = shaft(eye, normal, range)
+      return stop && [stop]
+    }
+    const away = new V()
+    for (const delta of contacts.values()) {
+      if (delta.lengthSq() < 1e-18) return
+      away.add(delta.normalize())
+    }
+    // A diagonal may need more travel to clear a corner. In a narrow
+    // aisle the opposite face can instead limit how far we can move.
+    if (away.lengthSq() && outward(away.normalize(), contacts)) {
+      for (const step of [1.5 * margin, 2 * margin, margin, margin / 2]) {
+        const p = eye.clone().addScaledVector(away, step)
+        if (!passage(eye, p, contacts) || contactsAt(p).size) continue
+        if (open(p)) return [p]
+        const stop = shaft(p, normal, 0)
+        if (stop) return [p, stop]
+      }
+    }
+    // Overlapping margins can leave only a tangent to both surfaces.
+    const exit = shaft(eye, normal, 0, contacts)
+    return exit && [exit]
+  }
+
   function intersection(body, exit = false) {
     body.inverse ??= body.matrix.clone().invert()
     local.copy(ray).applyMatrix4(body.inverse)
