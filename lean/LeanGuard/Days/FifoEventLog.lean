@@ -14,7 +14,7 @@ def Kind.isInitial : Kind → Bool
   | _ => false
 
 def parseKind : String → Except String Kind
-  | "initial" => pure .initial
+  | "initial" | "SP" | "DRR" | "WRR" | "WFQ" => pure .initial
   | "initial_queued" => pure .initialQueued
   | "initial_in_service" => pure .initialInService
   | "enqueue" => pure .enqueue
@@ -154,6 +154,9 @@ private def parseBoundary (line : Nat) (idx : Std.HashMap String Nat) (fields : 
 inductive Record
   | fifo (row : Row)
   | boundary (row : Boundary)
+  -- The TailDrop companion uses the same wire format on a non-FIFO fabric.
+  | serviceQueue (row : Row)
+  | selection (key : DaysExecutor.EventKey) (id : QueueId) (payload : Nat)
 
 def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (List Record) :=
   parseCsvRows content
@@ -167,6 +170,11 @@ def parseCsv (content : String) (allowEmpty : Bool := false) : Except String (Li
       | "external_depart" => .boundary <$> parseBoundary line idx fields .externalDepart
       | "external_drop" => .boundary <$> parseBoundary line idx fields .externalDrop
       | "checkpoint_arrival" => .boundary <$> parseBoundary line idx fields .checkpointArrival
+      | "SP" | "DRR" | "WRR" | "WFQ" => .serviceQueue <$> parseRow line idx fields
+      | "select" =>
+        let number := fun name => do parseNat (← getField idx fields name)
+        return .selection (← WfqLog.parseKey .select idx fields)
+          (← number "node_id", ← number "queue_id") (← number "payload")
       | _ => .fifo <$> parseRow line idx fields
 
 structure Queue where
@@ -615,6 +623,7 @@ def checkRows (records : List Record) (pfc : Option (List PfcLog.Row)) : Except 
       require row.line boundaries.isEmpty "FIFO queue row after boundary witnesses"
       rows := row :: rows
     | .boundary witness => boundaries := witness :: boundaries
+    | _ => throw "non-FIFO service witnesses require TailDrop replay"
   let orderedRows := rows.reverse
   replay orderedRows pfc
   checkHops orderedRows boundaries.reverse (pfc.getD [])
