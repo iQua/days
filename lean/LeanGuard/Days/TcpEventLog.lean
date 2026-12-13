@@ -30,11 +30,12 @@ structure Snapshot where
   ssthreshBytes : Nat
   duplicateAcks : Nat
   recoveryHigh : Nat
+  -- Reno counts bytes. RFC 9438 v1 stores W_est in nanosegments here.
   caCredit : Nat
   cwndScaled : Nat
   ssthreshScaled : Nat
   wMaxScaled : Nat
-  wLastMaxScaled : Nat
+  wLastMaxScaled : Nat  -- cwnd_prior, before fast convergence
   epochStartNs : Option Nat
   srttNs : Nat
   kNs : Nat
@@ -202,20 +203,22 @@ def checkSnapshotShape (lineNo : Nat) (algorithm : Algorithm) (mss : Nat) (s : S
         "CUBIC cwnd byte/scaled projections disagree"
       require lineNo (s.ssthreshBytes = scaledToBytes s.ssthreshScaled mss)
         "CUBIC threshold byte/scaled projections disagree"
-      require lineNo (s.caCredit = 0) "CUBIC row contains Reno-only CA credit"
+      require lineNo (s.caCredit <= maxCubicWindow) "CUBIC W_est exceeds the window limit"
 
 def initialSnapshot (algorithm : Algorithm) (mss : Nat) : Snapshot :=
   match algorithm with
   | .reno =>
       let window := saturatingMul 2 mss
-      { phase := .slowStart, cwndBytes := window, ssthreshBytes := 65535,
+      { phase := if window >= 65535 then .congestionAvoidance else .slowStart,
+        cwndBytes := window, ssthreshBytes := 65535,
         duplicateAcks := 0, recoveryHigh := 0, caCredit := 0,
         cwndScaled := bytesToScaled window mss,
         ssthreshScaled := bytesToScaled 65535 mss, wMaxScaled := 0,
         wLastMaxScaled := 0, epochStartNs := none, srttNs := 0, kNs := 0 }
   | .cubic =>
       let threshold := bytesToScaled 65535 mss
-      { phase := .slowStart, cwndBytes := mss,
+      { phase := if scale >= threshold then .congestionAvoidance else .slowStart,
+        cwndBytes := mss,
         ssthreshBytes := scaledToBytes threshold mss,
         duplicateAcks := 0, recoveryHigh := 0, caCredit := 0,
         cwndScaled := scale, ssthreshScaled := threshold,
@@ -226,56 +229,48 @@ partial def consumeRenoCredit (cwnd credit mss : Nat) : Nat × Nat :=
   if credit < max cwnd 1 then (cwnd, credit)
   else consumeRenoCredit (saturatingAdd cwnd mss) (credit - max cwnd 1) mss
 
+-- recover is the exclusive end of the flight. Equality ends NewReno recovery
+-- but another loss cannot trigger fast retransmit until ACK advances past it.
+def onProgress (b : Snapshot) (ack : Nat) : Snapshot :=
+  { b with duplicateAcks := 0, recoveryHigh := if ack > b.recoveryHigh then 0 else b.recoveryHigh }
+
+def fullAck (b : Snapshot) (ack : Nat) : Bool :=
+  b.recoveryHigh != 0 && ack >= b.recoveryHigh
+
+def enterRecovery (b : Snapshot) (dup : Nat) : Bool :=
+  b.phase != .fastRecovery && dup == 3 && b.recoveryHigh == 0
+
+def partialWindow (window acked smss : Nat) : Nat :=
+  let debit := if acked >= smss then acked - smss else acked
+  max smss (window - debit)
+
 def renoExpected (r : Row) : Except String Snapshot := do
   let b := r.before
   match r.kind with
   | .newAck =>
       let acked ← requireSome r.srcLine "acked_bytes" r.ackedBytes
       let acknowledgment ← requireSome r.srcLine "acknowledgment" r.acknowledgment
-      let result :=
+      let s := onProgress b acknowledgment
+      let next :=
         match b.phase with
         | .slowStart =>
-            let next := saturatingAdd b.cwndBytes (min r.mssBytes acked)
-            if next >= b.ssthreshBytes then
-              { b with
-                phase := Phase.congestionAvoidance
-                cwndBytes := b.ssthreshBytes
-                duplicateAcks := 0
-                caCredit := 0
-                cwndScaled := bytesToScaled b.ssthreshBytes r.mssBytes }
-            else
-              { b with
-                cwndBytes := next
-                duplicateAcks := 0
-                cwndScaled := bytesToScaled next r.mssBytes }
+            let window := saturatingAdd b.cwndBytes (min r.mssBytes acked)
+            if window >= b.ssthreshBytes then
+              { s with phase := .congestionAvoidance, cwndBytes := b.ssthreshBytes, caCredit := 0 }
+            else { s with cwndBytes := window }
         | .congestionAvoidance =>
-            let (cwnd, credit) := consumeRenoCredit b.cwndBytes
+            let (window, credit) := consumeRenoCredit b.cwndBytes
               (saturatingAdd b.caCredit acked) r.mssBytes
-            { b with
-              cwndBytes := cwnd
-              duplicateAcks := 0
-              caCredit := credit
-              cwndScaled := bytesToScaled cwnd r.mssBytes }
+            { s with cwndBytes := window, caCredit := credit }
         | .fastRecovery =>
-            if b.recoveryHigh != 0 && acknowledgment >= b.recoveryHigh then
-              { b with
-                phase := Phase.congestionAvoidance
-                cwndBytes := b.ssthreshBytes
-                duplicateAcks := 0
-                recoveryHigh := 0
-                caCredit := 0
-                cwndScaled := bytesToScaled b.ssthreshBytes r.mssBytes }
-            else
-              let cwnd := saturatingAdd b.ssthreshBytes r.mssBytes
-              { b with
-                cwndBytes := cwnd
-                duplicateAcks := 0
-                cwndScaled := bytesToScaled cwnd r.mssBytes }
-      pure result
+            if fullAck b acknowledgment then
+              { s with phase := .congestionAvoidance, cwndBytes := b.ssthreshBytes, caCredit := 0 }
+            else { s with cwndBytes := partialWindow b.cwndBytes acked r.mssBytes }
+      pure { next with cwndScaled := bytesToScaled next.cwndBytes r.mssBytes }
   | .duplicateAck =>
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let dup := saturatingSucc b.duplicateAcks
-      if dup = 3 then
+      if enterRecovery b dup then
         let threshold := max (r.flightBytes / 2) (saturatingMul 2 r.mssBytes)
         let cwnd := saturatingAdd threshold (saturatingMul 3 r.mssBytes)
         pure { b with
@@ -287,7 +282,7 @@ def renoExpected (r : Row) : Except String Snapshot := do
           caCredit := 0
           cwndScaled := bytesToScaled cwnd r.mssBytes
           ssthreshScaled := bytesToScaled threshold r.mssBytes }
-      else if dup > 3 && b.phase = .fastRecovery then
+      else if b.phase = .fastRecovery then
         let cwnd := saturatingAdd b.cwndBytes r.mssBytes
         pure { b with
           cwndBytes := cwnd
@@ -295,13 +290,14 @@ def renoExpected (r : Row) : Except String Snapshot := do
           cwndScaled := bytesToScaled cwnd r.mssBytes }
       else pure { b with duplicateAcks := dup }
   | .timeout =>
+      let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let threshold := max (r.flightBytes / 2) (saturatingMul 2 r.mssBytes)
       pure { b with
         phase := Phase.slowStart
         cwndBytes := r.mssBytes
         ssthreshBytes := threshold
         duplicateAcks := 0
-        recoveryHigh := 0
+        recoveryHigh := recoveryHigh
         caCredit := 0
         cwndScaled := scale
         ssthreshScaled := bytesToScaled threshold r.mssBytes }
@@ -310,13 +306,21 @@ def updatedSrtt (before sample : Nat) : Nat :=
   if before = 0 then max sample 1
   else saturatingU64 ((before * 7 + max sample 1) / 8)
 
-def cubicRadicand (wMaxScaled : Nat) : Nat :=
-  wMaxScaled * 3 * 1000000000000000000 / 4
-
-def checkCubicK (lineNo wMaxScaled kNs : Nat) : Except String Unit := do
-  let radicand := cubicRadicand wMaxScaled
-  require lineNo (kNs ^ 3 <= radicand && (kNs + 1) ^ 3 > radicand)
+-- RFC 9438 Figure 2 in ns and nanosegments. Check the supplied integer
+-- against both sides of the floor, independently of the executor's root finder.
+def startCubicEpoch (r : Row) (s : Snapshot) : Except String Snapshot := do
+  let wMax := if s.wMaxScaled = 0 then s.cwndScaled else s.wMaxScaled
+  let radicand := (wMax - s.cwndScaled) * 2500000000000000000
+  let k := r.after.kNs
+  require r.srcLine (k ^ 3 <= radicand && (k + 1) ^ 3 > radicand)
     "CUBIC K is not the floor cube root of its exact fixed-point radicand"
+  pure { s with
+    phase := .congestionAvoidance
+    epochStartNs := encodedEpoch r.timeNs
+    wMaxScaled := wMax
+    wLastMaxScaled := if s.wLastMaxScaled = 0 then s.cwndScaled else s.wLastMaxScaled
+    caCredit := s.cwndScaled
+    kNs := k }
 
 def cubicWindow (wMaxScaled kNs elapsedNs : Nat) : Nat :=
   let distance := if elapsedNs < kNs then kNs - elapsedNs else elapsedNs - kNs
@@ -324,19 +328,18 @@ def cubicWindow (wMaxScaled kNs elapsedNs : Nat) : Nat :=
   if elapsedNs < kNs then max scale (wMaxScaled - magnitude)
   else min maxCubicWindow (max scale (saturatingAdd wMaxScaled magnitude))
 
-def tcpFriendlyWindow (wMaxScaled elapsedNs rttNs : Nat) : Nat :=
-  let base := wMaxScaled * 7 / 10
-  let growth := saturatingU64 (scale * 9 * elapsedNs / (17 * max rttNs 1))
-  min maxCubicWindow (max scale (saturatingAdd base growth))
+def tcpFriendlyWindow (s : Snapshot) (ackedScaled : Nat) : Nat :=
+  let (num, den) := if s.caCredit < s.wLastMaxScaled then (9, 17) else (1, 1)
+  let increment := ackedScaled * scale * num / (max s.cwndScaled scale * den)
+  min maxCubicWindow (s.caCredit + increment)
 
-def cubicAckStep (cwndScaled targetScaled : Nat) : Nat :=
-  let denominator := max cwndScaled scale
-  let next := if targetScaled >= cwndScaled then
-      saturatingAdd cwndScaled
-        (saturatingU64 ((targetScaled - cwndScaled) * scale / denominator))
-    else
-      cwndScaled - (cwndScaled - targetScaled) * scale / denominator
-  min maxCubicWindow (max scale next)
+def cubicAckStep (cwnd rawTarget : Nat) : Nat :=
+  let target := min (cwnd + cwnd / 2) (max cwnd rawTarget)
+  min maxCubicWindow (cwnd + (target - cwnd) * scale / max cwnd scale)
+
+def cubicThreshold (r : Row) : Nat :=
+  let flight := min (bytesToScaled r.flightBytes r.mssBytes) maxCubicWindow
+  max (flight * 7 / 10) (2 * scale)
 
 def setCubicWindow (s : Snapshot) (mss window threshold : Nat) : Snapshot :=
   { s with
@@ -354,76 +357,51 @@ def checkCubic (r : Row) : Except String Unit := do
       let rtt ← requireSome r.srcLine "rtt_ns" r.rttNs
       let acknowledgment ← requireSome r.srcLine "acknowledgment" r.acknowledgment
       require r.srcLine (acked > 0 && rtt > 0) "new ACK requires positive byte and RTT inputs"
-      let srtt := updatedSrtt b.srttNs rtt
+      let s := { (onProgress b acknowledgment) with srttNs := updatedSrtt b.srttNs rtt }
+      let ackedScaled := bytesToScaled acked r.mssBytes
       match b.phase with
       | .slowStart =>
-          let segments := (acked + r.mssBytes - 1) / r.mssBytes
-          let window := min (saturatingAdd b.cwndScaled (saturatingMul segments scale))
-            maxCubicWindow
-          let next := setCubicWindow { b with duplicateAcks := 0, srttNs := srtt }
-            r.mssBytes window b.ssthreshScaled
-          let expected := if window >= b.ssthreshScaled then
-              { next with
-                phase := .congestionAvoidance
-                epochStartNs := encodedEpoch r.timeNs
-                wMaxScaled := if b.wMaxScaled = 0 then window else b.wMaxScaled
-                kNs := if b.wMaxScaled = 0 then 0 else b.kNs }
-            else next
+          let window := min (b.cwndScaled + min scale ackedScaled) maxCubicWindow
+          let next := setCubicWindow s r.mssBytes window b.ssthreshScaled
+          let expected ← if window >= b.ssthreshScaled then startCubicEpoch r next else pure next
           require r.srcLine (a = expected) "CUBIC slow-start transition mismatch"
       | .congestionAvoidance =>
-          let creatingEpoch := b.epochStartNs.isNone
-          let epoch := b.epochStartNs.getD r.timeNs
-          let wMax := if creatingEpoch && b.wMaxScaled = 0 then b.cwndScaled else b.wMaxScaled
-          let k := if creatingEpoch && b.wMaxScaled != 0 then a.kNs
-            else if creatingEpoch then 0 else b.kNs
-          if creatingEpoch && b.wMaxScaled != 0 then
-            checkCubicK r.srcLine wMax k
-          let elapsed := r.timeNs - epoch
-          let cubicNow := cubicWindow wMax k elapsed
-          let friendly := tcpFriendlyWindow wMax elapsed srtt
-          let window := if cubicNow < friendly then friendly else
-            cubicAckStep b.cwndScaled
-              (cubicWindow wMax k (saturatingAdd elapsed (max srtt 1)))
-          let expected := setCubicWindow
-            { b with
-              duplicateAcks := 0
-              srttNs := srtt
-              epochStartNs := encodedEpoch epoch
-              wMaxScaled := wMax
-              kNs := k }
+          let epoch ← if s.epochStartNs.isNone then startCubicEpoch r s else pure s
+          let elapsed := r.timeNs - epoch.epochStartNs.getD r.timeNs
+          let cubic := cubicWindow epoch.wMaxScaled epoch.kNs
+          let friendly := tcpFriendlyWindow epoch ackedScaled
+          let window := if cubic elapsed < friendly then max b.cwndScaled friendly else
+            cubicAckStep b.cwndScaled (cubic (saturatingAdd elapsed epoch.srttNs))
+          let expected := setCubicWindow { epoch with caCredit := friendly }
             r.mssBytes window b.ssthreshScaled
           require r.srcLine (a = expected) "CUBIC congestion-avoidance transition mismatch"
       | .fastRecovery =>
-          let updated := { b with duplicateAcks := 0, srttNs := srtt }
-          let expected := if b.recoveryHigh != 0 && acknowledgment >= b.recoveryHigh then
-              let window := min maxCubicWindow (max scale b.ssthreshScaled)
-              setCubicWindow { updated with phase := .congestionAvoidance, recoveryHigh := 0 }
-                r.mssBytes window b.ssthreshScaled
-            else updated
+          let full := fullAck b acknowledgment
+          let window := if full then b.ssthreshScaled else partialWindow b.cwndScaled ackedScaled scale
+          let next := setCubicWindow s r.mssBytes window b.ssthreshScaled
+          let expected ← if full then startCubicEpoch r next else pure next
           require r.srcLine (a = expected) "CUBIC recovery ACK transition mismatch"
   | .duplicateAck =>
       let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let dup := saturatingSucc b.duplicateAcks
-      if dup = 3 then
-        let flightScaled := min (bytesToScaled r.flightBytes r.mssBytes) maxCubicWindow
-        let reduced := max (flightScaled * 7 / 10) scale
-        let threshold := max reduced (2 * scale)
-        let wMax := if b.wLastMaxScaled > 0 && b.cwndScaled < b.wLastMaxScaled
-          then b.cwndScaled * 17 / 20 else b.cwndScaled
-        checkCubicK r.srcLine wMax a.kNs
+      if enterRecovery b dup then
+        let threshold := cubicThreshold r
+        let window := min (threshold + 3 * scale) maxCubicWindow
+        let wMax := if b.cwndScaled < b.wMaxScaled then b.cwndScaled * 17 / 20 else b.cwndScaled
         let expected := setCubicWindow
           { b with
             phase := .fastRecovery
-            duplicateAcks := 3
+            duplicateAcks := dup
             recoveryHigh := recoveryHigh
             wMaxScaled := wMax
             wLastMaxScaled := b.cwndScaled
-            epochStartNs := encodedEpoch r.timeNs
-            kNs := a.kNs }
-          r.mssBytes reduced threshold
+            caCredit := 0
+            epochStartNs := none
+            kNs := 0 }
+          r.mssBytes window threshold
         require r.srcLine (a = expected) "CUBIC fast-retransmit transition mismatch"
-      else if dup > 3 && b.phase = .fastRecovery then
-        let window := min (saturatingAdd b.cwndScaled scale) maxCubicWindow
+      else if b.phase = .fastRecovery then
+        let window := min (b.cwndScaled + scale) maxCubicWindow
         let expected := setCubicWindow { b with duplicateAcks := dup }
           r.mssBytes window b.ssthreshScaled
         require r.srcLine (a = expected) "CUBIC recovery inflation mismatch"
@@ -431,18 +409,18 @@ def checkCubic (r : Row) : Except String Unit := do
         require r.srcLine (a = { b with duplicateAcks := dup })
           "CUBIC duplicate ACK transition mismatch"
   | .timeout =>
-      let flightScaled := min (bytesToScaled r.flightBytes r.mssBytes) maxCubicWindow
-      let threshold := max (flightScaled * 7 / 10) (2 * scale)
+      let recoveryHigh ← requireSome r.srcLine "recovery_high_input" r.recoveryHighInput
       let expected := setCubicWindow
         { b with
           phase := .slowStart
           duplicateAcks := 0
-          recoveryHigh := 0
+          recoveryHigh := recoveryHigh
           wMaxScaled := 0
-          wLastMaxScaled := 0
+          wLastMaxScaled := b.cwndScaled
+          caCredit := 0
           epochStartNs := none
           kNs := 0 }
-        r.mssBytes scale threshold
+        r.mssBytes scale (cubicThreshold r)
       require r.srcLine (a = expected) "CUBIC timeout transition mismatch"
 
 structure FlowState where
@@ -505,30 +483,25 @@ def recordCover (cov : CoverageState) (r : Row) : CoverageState :=
   let cov := covHit (covTick cov) base
   let cov := match r.algorithm, r.kind with
     | .reno, .duplicateAck =>
-        if r.before.duplicateAcks = 2 then covHit cov "reno_fast_recovery_enter"
-        else if r.before.phase = .fastRecovery && r.before.duplicateAcks >= 3 then
-          covHit cov "reno_recovery_inflation"
+        if r.before.phase = .fastRecovery then covHit cov "reno_recovery_inflation"
+        else if r.after.phase = .fastRecovery then covHit cov "reno_fast_recovery_enter"
         else cov
     | .cubic, .duplicateAck =>
-        if r.before.duplicateAcks = 2 then
-          covHit (covHit cov "cubic_fast_recovery_enter") "cubic_k_checked"
-        else if r.before.phase = .fastRecovery && r.before.duplicateAcks >= 3 then
-          covHit cov "cubic_recovery_inflation"
+        if r.before.phase = .fastRecovery then covHit cov "cubic_recovery_inflation"
+        else if r.after.phase = .fastRecovery then covHit cov "cubic_fast_recovery_enter"
+        else cov
+    | .cubic, .newAck =>
+        if r.before.epochStartNs.isNone && r.after.phase = .congestionAvoidance then
+          covHit cov "cubic_k_checked"
         else cov
     | _, _ => cov
   match r.algorithm, r.kind, r.before.phase, r.acknowledgment with
   | .reno, .newAck, .fastRecovery, some acknowledgment =>
-      if r.before.recoveryHigh != 0 && acknowledgment >= r.before.recoveryHigh then
-        covHit cov "reno_recovery_full_ack"
+      if fullAck r.before acknowledgment then covHit cov "reno_recovery_full_ack"
       else covHit cov "reno_recovery_partial_ack"
   | .cubic, .newAck, .fastRecovery, some acknowledgment =>
-      if r.before.recoveryHigh != 0 && acknowledgment >= r.before.recoveryHigh then
-        covHit cov "cubic_recovery_full_ack"
+      if fullAck r.before acknowledgment then covHit cov "cubic_recovery_full_ack"
       else covHit cov "cubic_recovery_partial_ack"
-  | .cubic, .newAck, .congestionAvoidance, _ =>
-      if r.before.epochStartNs.isNone && r.before.wMaxScaled != 0 then
-        covHit cov "cubic_k_checked"
-      else cov
   | _, _, _, _ => cov
 
 def traceSpec : TraceSpec :=
