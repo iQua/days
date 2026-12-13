@@ -740,9 +740,7 @@ pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), Valida
 /// the Scalar passes' products: the device's capability checks, its queue capacity and WFQ limits
 /// (`validate_owned_service_state`) and the parallel backends' zero-delay channel check, in
 /// [`validate`]'s order, so the first device error is the one the device validation reports.
-/// Every other device-dependent difference makes the device validation weaker than Scalar's: the
-/// global-time bound sums the service time of a subset of the initial packets on a device
-/// (`validate_global_time_capacity`), so a Scalar-valid image passes it there too.
+/// Time capacity is a property of the image and is identical on every backend.
 #[derive(Clone, Debug)]
 pub struct ValidatedImage {
     image: SimulationImage,
@@ -885,7 +883,7 @@ fn validate_passes(
     // `future_work` is a pure function of the image and was previously recomputed by
     // `validate_counters`. It is computed at its first consumer so that a rejection raised while
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
-    let future_work = validate_global_time_capacity(image, &flow_index, backend)?;
+    let future_work = validate_global_time_capacity(image, &flow_index)?;
     validate_service_event_consistency(image)?;
     validate_counters(image, &future_work)?;
     validate_origin_sequences(image, &flow_index, &future_work, &actions)?;
@@ -2171,16 +2169,6 @@ fn validate_roce_generator(
         .and_then(|tick| tick.checked_mul(u128::from(ticks)))
         .and_then(|credit| credit.checked_add(pacer.credit_quanta))
         .ok_or_else(|| invalid("pacing credit can exceed u128 before stop"))?;
-    // A tick or restart computes its successor before comparing it with the stop.
-    // Even a parked sender with no ticks left may attempt to restart beyond it.
-    if pacer.pacing_interval_ns > u64::MAX - image.stop_time_ns
-        && !complete
-        && (ticks != 0 || !roce.pacer_armed)
-        && flow_index.first_admissible_event_time_ns.is_some()
-        && !roce_restart_fits(image, flow_index, generator, roce)
-    {
-        return Err(invalid("pacing restart can exceed u64"));
-    }
     // Retransmission timeout: armed iff data is outstanding and the timeout is on; exactly one
     // pending timeout event carries the pacing token, at the deadline.
     let timer_events =
@@ -2198,11 +2186,6 @@ fn validate_roce_generator(
     {
         return Err(invalid(
             "armed retransmission timer has no single pending event",
-        ));
-    }
-    if roce.rto_ns > u64::MAX - image.stop_time_ns {
-        return Err(invalid(
-            "retransmission timeout exceeds the deadline headroom",
         ));
     }
     if unreleased {
@@ -2899,7 +2882,7 @@ fn validate_generators(
                     ))
                 })?;
                 validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
-                validate_tcp_timer_capacity(image, flow_index, generator, tcp, receiver)?;
+                validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -7141,58 +7124,6 @@ fn dcqcn_payload_allocations(
     rate_payload_allocations(image, generator.with_generator(&fastest))
 }
 
-/// Only needed when the stop leaves less than one interval of headroom. On a fixed
-/// grid the first point strictly after stop bounds every tick and restart. A window
-/// that can close may re-anchor that grid at a feedback time we cannot predict.
-fn roce_restart_fits(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
-    generator: StagedGenerator<'_>,
-    mut roce: crate::RoceGenerator,
-) -> bool {
-    if roce.window_parked
-        || roce.variable_window
-        || (roce.window_bytes != 0 && roce.window_bytes < roce.pacer.total_bytes)
-    {
-        return false;
-    }
-    if let Some(stage) = generator.stage.filter(|stage| !stage.activated) {
-        let Some(release) = compute_release_time(image, flow_index, stage) else {
-            return false;
-        };
-        roce.pacer.first_pacing_time_ns = release;
-    }
-    crate::roce::restart_time_ns(&roce, image.stop_time_ns).is_some()
-}
-
-/// A gated pair's zero anchor is a placeholder. A chain of local compute timers
-/// gives an exact release time. Joins and in-flight transfers do not.
-fn compute_release_time<'a>(
-    image: &'a SimulationImage,
-    flow_index: &FlowIndex,
-    mut stage: &'a crate::CollectiveStage,
-) -> Option<u64> {
-    let mut delay = 0_u64;
-    for _ in 0..image.flows.len() {
-        if !stage.dependencies.inbound_complete() {
-            return None;
-        }
-        let predecessor = flow_index.generator_for_flow(image, stage.dependencies.local.one()?)?;
-        stage = predecessor.stage?;
-        let crate::StageRole::Compute(compute) = stage.role else {
-            return None;
-        };
-        if stage.activated {
-            return predecessor
-                .next_emission
-                .departure_time_ns
-                .checked_add(delay);
-        }
-        delay = delay.checked_add(compute.duration_ns)?;
-    }
-    None // A cycle has no known release time.
-}
-
 /// The device planner has no event index. Allow the entire grid for parked senders
 /// there, and use the tighter checkpoint bound below for validation.
 pub(crate) fn roce_grid_ticks(
@@ -7360,55 +7291,6 @@ fn roce_future_data_min_bytes(roce: crate::RoceGenerator) -> u64 {
     }
 }
 
-fn latest_dcqcn_pacing_time(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("DCQCN pacing deadline requires DCQCN state")
-    };
-    let slowest = with_rate_numerator(generator, dcqcn.controller.config.minimum_rate_bps);
-    latest_rate_pacing_time(image, generator.with_generator(&slowest))
-}
-
-fn latest_rate_pacing_time(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let rate = pacing_rate(generator);
-    let first_time = generator.next_emission.departure_time_ns;
-    if first_time > image.stop_time_ns {
-        return Ok(0);
-    }
-
-    let ticks_to_finish = remaining_rate_pacing_ticks(generator)?;
-    let available_ticks =
-        BigUint::from((image.stop_time_ns - first_time) / rate.pacing_interval_ns) + 1_u8;
-    let executed_ticks = ticks_to_finish.clone().min(available_ticks.clone());
-    let computed_additions = if ticks_to_finish > available_ticks {
-        available_ticks
-    } else {
-        ticks_to_finish - 1_u8
-    };
-    let maximum_computed_time =
-        BigUint::from(first_time) + BigUint::from(rate.pacing_interval_ns) * computed_additions;
-    if maximum_computed_time > BigUint::from(u64::MAX) {
-        return Err(ValidationError::new(format!(
-            "flow {:?} latest pacing time exceeds u64",
-            generator.flow
-        )));
-    }
-
-    let latest_event_time = BigUint::from(first_time)
-        + BigUint::from(rate.pacing_interval_ns) * (executed_ticks - 1_u8);
-    u64::try_from(latest_event_time).map_err(|_| {
-        ValidationError::new(format!(
-            "flow {:?} latest pacing time exceeds u64",
-            generator.flow
-        ))
-    })
-}
-
 /// Bounds the reachable simulation time, and returns the future-work reservation it derives.
 ///
 /// The reservation is a pure function of the image and is consumed again by `validate_counters`,
@@ -7417,67 +7299,17 @@ fn latest_rate_pacing_time(
 fn validate_global_time_capacity(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-    backend: Backend,
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
-    let mut retry_service = 0_u64;
-    let mut longest_retry_route = 0_u64;
-    let live_payloads = flow_index.live_payloads(image);
-    let service_payloads = if matches!(backend, Backend::Metal | Backend::Cuda) {
-        let mut payloads = image
-            .host_states
-            .iter()
-            .flat_map(|state| state.queue.iter().copied().chain(state.in_service))
-            .chain(image.switch_states.iter().flat_map(|state| {
-                state
-                    .queues
-                    .iter()
-                    .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service))
-            }))
-            .collect::<BTreeSet<_>>();
-        for (index, event) in image.initial_events.iter().enumerate() {
-            if event.kind == EventKind::RetransmissionTimeout {
-                continue;
-            }
-            let packet = packet(image, event.payload).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "initial event {index} references unknown packet {:?}",
-                    event.payload
-                ))
-            })?;
-            let flow = flow(image, packet.flow).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "packet {:?} references unknown flow {:?}",
-                    packet.id, packet.flow
-                ))
-            })?;
-            let terminal = packet_terminal(flow, packet.kind);
-            if event.kind != EventKind::RemoteArrival || event.target != terminal {
-                payloads.insert(event.payload);
-            }
-        }
-        Some(payloads)
-    } else {
-        None
-    };
-    let scheduled_payloads = image
-        .host_states
-        .iter()
-        .flat_map(staged_generators)
-        .filter_map(|generator| pending_emission_payload(&generator))
-        .collect::<BTreeSet<_>>();
-    for packet in &image.initial_packets {
-        if matches!(packet.kind, PacketKind::Pfc(_))
-            || scheduled_payloads.contains(&packet.id)
-            || matches!(packet.kind, PacketKind::TcpData(_)) && !live_payloads.contains(&packet.id)
-            || service_payloads
-                .as_ref()
-                .is_some_and(|payloads| !payloads.contains(&packet.id))
-        {
+    let mut timer_bound = 0_u64;
+    for packet in executable_resident_packets(image, flow_index) {
+        let flow = flow(image, packet.flow).expect("packet validation established the flow");
+        // A packet whose only placement is an arrival at its destination
+        // has no link service left, even at the inclusive endpoint.
+        let position = flow_index.position(image, packet.id);
+        if position.first_crossing != usize::MAX && position.first_selection == usize::MAX {
             continue;
         }
-        let flow = flow(image, packet.flow).expect("packet validation established the flow");
-        let previous = service_bound;
         for link_id in packet_route(flow, packet.kind) {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
@@ -7490,15 +7322,35 @@ fn validate_global_time_capacity(
                 ))
             })?;
         }
-        if matches!(packet.kind, PacketKind::TcpData(header) if header.retransmission) {
-            let route_delay = service_bound - previous;
-            retry_service += route_delay;
-            longest_retry_route = longest_retry_route.max(route_delay);
-        }
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
         let remaining = executable_generator_packets(image, flow_index, generator)?;
+        // A timer already in the FEL contributes its absolute time below.
+        // Reserve one further interval for any live generator. Backoff and
+        // learned TCP timeouts share the protocol cap, but an imported
+        // initial RTO can be larger.
+        if flow_index.first_admissible_event_time_ns.is_some()
+            && matches!(
+                generator.next_emission.status,
+                GeneratorStatus::Scheduled | GeneratorStatus::Blocked
+            )
+        {
+            timer_bound = timer_bound.max(match generator.kind {
+                FlowGeneratorKind::Tcp(tcp) => tcp.rto_ns.max(crate::tcp::MAX_RTO_NS),
+                FlowGeneratorKind::Roce(roce) => roce.rto_ns.max(roce.pacer.pacing_interval_ns),
+                FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
+                FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
+                // A staged timer waits for compute or notification service.
+                // Notifications store the lane delay in first_departure_ns.
+                FlowGeneratorKind::Constant(c) if generator.stage.is_some() => {
+                    c.interval_ns.max(c.first_departure_ns)
+                }
+                // A finite constant source need not compute an unused successor.
+                FlowGeneratorKind::Constant(c) if remaining > 1 => c.interval_ns,
+                FlowGeneratorKind::Constant(_) => 0,
+            });
+        }
         if remaining == 0 {
             continue;
         }
@@ -7570,7 +7422,6 @@ fn validate_global_time_capacity(
             })?;
         }
     }
-    let reserves_pfc_time = work.pfc_by_channel.iter().any(|frames| *frames != 0);
     for (channel_index, frames) in work.pfc_by_channel.iter().copied().enumerate() {
         if frames == 0 {
             continue;
@@ -7587,92 +7438,26 @@ fn validate_global_time_capacity(
             ))
         })?;
     }
+    // validate_events established key order. Include pending events
+    // beyond the stop, since these can be present in an imported save.
     let maximum_initial_time = image
         .initial_events
-        .iter()
-        .filter(|event| event.key.time_ns <= image.stop_time_ns)
-        .map(|event| event.key.time_ns)
-        .max()
-        .unwrap_or(0);
-    let maximum_generator_time = image
-        .host_states
-        .iter()
-        .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || generator.next_emission.status == GeneratorStatus::Blocked
-                    && matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                    )
-                || matches!(generator.kind, FlowGeneratorKind::Roce(_))
-        })
-        .map(|generator| match generator.kind {
-            FlowGeneratorKind::Constant(constant) => {
-                let remaining = executable_generator_packets(image, flow_index, generator)?;
-                let intervals = remaining.saturating_sub(1);
-                constant
-                    .interval_ns
-                    .checked_mul(intervals)
-                    .and_then(|offset| {
-                        generator
-                            .next_emission
-                            .departure_time_ns
-                            .checked_add(offset)
-                    })
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} latest generated departure time exceeds u64",
-                            generator.flow
-                        ))
-                    })
-            }
-            FlowGeneratorKind::Tcp(_) => Ok(image.stop_time_ns),
-            FlowGeneratorKind::Rate(_) => latest_rate_pacing_time(image, generator),
-            FlowGeneratorKind::Dcqcn(_) => {
-                let pacing = if matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                ) {
-                    latest_dcqcn_pacing_time(image, generator)?
-                } else {
-                    0
-                };
-                Ok(pacing)
-            }
-            // Pacing ticks run at most to the stop time; a retransmission timeout
-            // armed before it ends within `rto_ns`, which generator validation bounds.
-            FlowGeneratorKind::Roce(_) => Ok(image.stop_time_ns),
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .max()
-        .unwrap_or(0);
-    let maximum_work_time = maximum_initial_time.max(maximum_generator_time);
-    // TCP retries can still be crossing earlier hops at a save. Each new
-    // transmission starts by the stop, so one full route from the stop
-    // covers its arrival and the remaining suffix checked on reload. Bound
-    // all other service from the stop as well, including any queueing.
-    let headroom = u64::MAX - image.stop_time_ns.max(maximum_work_time);
-    if retry_service != 0 && (service_bound - retry_service).max(longest_retry_route) <= headroom {
-        return Ok(work);
-    }
-    let bound_name = if reserves_pfc_time {
-        "conservative service/PFC time bound"
-    } else {
-        "conservative service bound"
-    };
-    maximum_work_time.checked_add(service_bound).ok_or_else(|| {
-        if maximum_generator_time <= maximum_initial_time {
+        .last()
+        .map_or(0, |event| event.key.time_ns);
+    let latest = image.stop_time_ns.max(maximum_initial_time);
+    latest
+        .checked_add(service_bound)
+        .and_then(|time| time.checked_add(timer_bound))
+        .ok_or_else(|| {
+            let service = if work.pfc_by_channel.iter().any(|&frames| frames != 0) {
+                "service including PFC"
+            } else {
+                "service"
+            };
             ValidationError::new(format!(
-                "maximum initial event time {maximum_initial_time} plus {bound_name} {service_bound} overflows"
+                "time {latest} plus conservative service and timer horizon ({service_bound} ns {service}, {timer_bound} ns timers) exceeds u64"
             ))
-        } else {
-            ValidationError::new(format!(
-                "maximum generator departure time {maximum_generator_time} plus {bound_name} {service_bound} overflows"
-            ))
-        }
-    })?;
+        })?;
     Ok(work)
 }
 
@@ -8872,7 +8657,6 @@ fn validate_tcp_timer_capacity(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
     tcp: crate::TcpGenerator,
-    receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
     let installations = tcp_timer_install_upper_bound(image, flow_index, generator)?;
     if tcp.timer_generation.checked_add(installations).is_none() {
@@ -8881,79 +8665,7 @@ fn validate_tcp_timer_capacity(
             generator.flow, tcp.timer_generation
         )));
     }
-    if installations == 0 {
-        return Ok(());
-    }
-    let deadline_headroom = u64::MAX - image.stop_time_ns;
-    let mut required = tcp.rto_ns;
-    if required <= deadline_headroom && deadline_headroom < crate::tcp::MAX_RTO_NS {
-        required = tcp_rearm_bound(image, flow_index, generator.flow, &tcp, receiver);
-    }
-    if required > deadline_headroom {
-        return Err(ValidationError::new(format!(
-            "flow {:?} TCP retransmission timeout {required} exceeds deadline headroom {deadline_headroom} for stop time {}",
-            generator.flow, image.stop_time_ns
-        )));
-    }
     Ok(())
-}
-
-/// Only needed within the final MAX_RTO_NS of the clock. An advancing ACK
-/// can grow the timer only if it leaves more bytes to acknowledge.
-fn tcp_rearm_bound(
-    image: &SimulationImage,
-    flow_index: &FlowIndex,
-    flow: crate::FlowId,
-    tcp: &crate::TcpGenerator,
-    receiver: &crate::TcpReceiverState,
-) -> u64 {
-    use crate::tcp::{MAX_RTO_NS, MIN_RTO_NS};
-
-    let stop = image.stop_time_ns;
-    let first = flow_index.first_admissible_event_time_ns.unwrap_or(stop);
-    let span = stop - first;
-    let partial = |end| tcp.highest_ack < end && end < tcp.total_bytes;
-    // A gated stage may start with a window-limited segment. An imported
-    // last MSS can also be split into shorter segments and ACKs.
-    let first_segment = tcp.mss_bytes.min(tcp.control.cwnd_bytes(tcp.mss_bytes));
-    let mut may_learn = tcp.total_bytes - tcp.highest_ack > first_segment
-        || partial(tcp.next_sequence)
-        || partial(receiver.next_expected_sequence);
-    let mut oldest = first;
-    for packet in flow_index.packets_for_flow(image, flow) {
-        let (end, sent) = match packet.kind {
-            PacketKind::TcpData(h) => {
-                (h.sequence.saturating_add(packet.size_bytes), h.sent_time_ns)
-            }
-            PacketKind::TcpAck(h) => (h.acknowledgment, h.echoed_sent_time_ns),
-            _ => continue,
-        };
-        may_learn |= partial(end);
-        oldest = oldest.min(sent);
-    }
-
-    let mut bound = tcp.rto_ns;
-    let mut minimum = tcp.rto_ns;
-    if may_learn {
-        // RTT samples are bounded by the oldest send. Both weighted
-        // averages stay within the extremes of their inputs, including
-        // deviations between two values in [0, srtt].
-        let srtt = tcp.srtt_ns.max(stop - oldest).max(1);
-        let variation = tcp.rtt_var_ns.max(srtt);
-        let learned = srtt.saturating_add(variation.saturating_mul(4));
-        bound = bound.max(learned.max(MIN_RTO_NS));
-        minimum = minimum.min(MIN_RTO_NS);
-    }
-    // Each doubling adds exactly the interval that just elapsed. A
-    // preloaded timer may have spent part of that interval before entry.
-    if span >= minimum {
-        bound = bound.saturating_add(span);
-    }
-    if let Some(timer) = tcp.active_timer.filter(|timer| timer.deadline_ns <= stop) {
-        let doubled = timer.rto_ns.saturating_mul(2);
-        bound = bound.max(doubled.saturating_add(stop - timer.deadline_ns));
-    }
-    bound.min(MAX_RTO_NS)
 }
 
 /// Conservative finite-run bound used only to reserve counters and node-strided PayloadIds.
