@@ -2,12 +2,13 @@
 //! including events shifted by an earlier change in congestion control.
 use days::scenario::compile_config;
 use days_executor::{
-    Backend, CUBIC_WINDOW_SCALE as S, CpuConfig, ObservationMode::Full, RunImage, RunResult,
-    SimulationImage, TcpPhase, TcpTransitionInput, ValidatedImage, run_cpu_with_observations,
-    run_scalar_with_observations, tcp_transitions_csv, validate,
+    Backend, CUBIC_WINDOW_SCALE as S, CpuConfig, FlowGeneratorKind, ObservationMode::Full,
+    PacketKind, RunImage, RunResult, SimulationImage, TcpCongestionControl, TcpPhase,
+    TcpTransitionInput, ValidatedImage, run_cpu_with_observations, run_scalar_with_observations,
+    tcp_transitions_csv, validate,
 };
 
-fn star(algorithm: &str, sources: usize, rate: u64, capacity: usize) -> SimulationImage {
+fn star(algorithm: &str, sources: usize, rate: u64, capacity: usize, mss: u64) -> SimulationImage {
     let hosts: Vec<_> = (0..=sources).collect();
     let edges: Vec<_> = hosts.iter().map(|&src| [src, sources + 1]).collect();
     let mut config = format!(
@@ -33,12 +34,16 @@ graph = [[{src}, {sources}]]
 initial_delay = 0.0
 size = 102400
 arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
-pkt_size_dist = {{ type = "DiscreteUniform", low = 512, high = 512 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = {mss}, high = {mss} }}
 [flow.traffic.tcp]
 cc_algorithm = "{algorithm}"
 "#
         ));
     }
+    compile(&config)
+}
+
+fn compile(config: &str) -> SimulationImage {
     let file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
     std::fs::write(file.path(), config).unwrap();
     compile_config(file.path()).unwrap()
@@ -99,7 +104,7 @@ fn fresh_tcp_histories_and_restarts() {
         ("CUBIC", 2, 1_000_000_000, 8),
         ("CUBIC", 1, 22_000, 200),
     ] {
-        let image = star(algorithm, sources, rate, capacity);
+        let image = star(algorithm, sources, rate, capacity, 512);
         let run = check_backends(&image, None);
         let rows = &run.diagnostics.as_ref().unwrap().tcp_transitions;
         let csv = tcp_transitions_csv(rows).unwrap();
@@ -111,19 +116,36 @@ fn fresh_tcp_histories_and_restarts() {
             )
             .unwrap();
         }
+        if algorithm == "CUBIC" {
+            // These flows are an integral number of SMSS. A fractional increase
+            // in the estimate must not turn into an extra tiny data packet.
+            for packet in &run.observed_packets {
+                if matches!(packet.kind, PacketKind::TcpData(h) if !h.retransmission) {
+                    assert_eq!(packet.size_bytes, 512);
+                }
+            }
+        }
         assert!(!rows.is_empty());
         let mut cut = None;
         for row in rows {
             let (before, after) = (row.before, row.after);
             match row.input {
-                TcpTransitionInput::NewAck { .. } if before.phase() == TcpPhase::SlowStart => {
+                TcpTransitionInput::NewAck {
+                    acknowledged_bytes, ..
+                } if before.phase() == TcpPhase::SlowStart => {
                     assert!(after.cwnd_scaled() <= before.cwnd_scaled() + S);
+                    if sources == 2 && acknowledged_bytes > row.mss_bytes {
+                        cut.get_or_insert(row.key.time_ns + 1);
+                    }
                 }
                 TcpTransitionInput::NewAck { acknowledgment, .. }
                     if before.phase() == TcpPhase::FastRecovery
                         && acknowledgment < before.recovery_high_sequence() =>
                 {
                     assert_eq!(after.phase(), TcpPhase::FastRecovery);
+                    assert!(run.observed_packets.iter().any(|p| p.flow == row.flow
+                        && matches!(p.kind, PacketKind::TcpData(h) if h.retransmission
+                            && h.sequence == acknowledgment && h.sent_time_ns == row.key.time_ns)));
                     assert_eq!(
                         after.recovery_high_sequence(),
                         before.recovery_high_sequence()
@@ -140,8 +162,12 @@ fn fresh_tcp_histories_and_restarts() {
                     );
                     assert_eq!(after.cwnd_scaled(), before.cwnd_scaled() + S);
                 }
-                TcpTransitionInput::Timeout { .. } => {
-                    assert_ne!(after.recovery_high_sequence(), 0);
+                TcpTransitionInput::Timeout {
+                    recovery_high_sequence,
+                    ..
+                } => {
+                    assert_ne!(recovery_high_sequence, 0);
+                    assert_eq!(after.recovery_high_sequence(), recovery_high_sequence);
                     assert_eq!(after.epoch_start_ns(), None);
                 }
                 TcpTransitionInput::NewAck { .. }
@@ -156,7 +182,8 @@ fn fresh_tcp_histories_and_restarts() {
                 _ => {}
             }
         }
-        let cut = cut.unwrap_or_else(|| rows[rows.len() / 2].key.time_ns + 1);
+        let cut =
+            cut.expect("must reach partial recovery, cumulative startup or long-RTT avoidance");
         let prefix = check_backends(&image, Some(cut));
         let saved = SimulationImage {
             host_states: prefix.host_states,
@@ -170,5 +197,80 @@ fn fresh_tcp_histories_and_restarts() {
         assert_eq!(suffix.switch_states, run.switch_states);
         assert_eq!(suffix.resident_packets, run.resident_packets);
         assert_eq!(suffix.pending_events, run.pending_events);
+    }
+}
+
+#[test]
+fn staged_cubic_enters_avoidance_and_drains() {
+    let config =
+        include_str!("../configs/p16/rail_mini_tcp_allgather.toml").replace("TCPReno", "CUBIC");
+    let image = compile(&config);
+    let run = check_backends(&image, None);
+    assert!(run.pending_events.is_empty());
+    assert!(
+        run.diagnostics
+            .unwrap()
+            .tcp_transitions
+            .iter()
+            .any(|row| row.before.phase() == TcpPhase::CongestionAvoidance
+                && row.after.ca_credit() > 0)
+    );
+}
+
+#[test]
+fn cubic_estimate_fits_the_device_row() {
+    let mut image = star("CUBIC", 1, 1_000_000_000, 200, 512);
+    for estimate in [2_000_000 * S, 2_000_000 * S + 1] {
+        let FlowGeneratorKind::Tcp(tcp) = &mut image.host_states[0].generators[0].kind else {
+            unreachable!()
+        };
+        let TcpCongestionControl::Cubic(c) = &mut tcp.control else {
+            unreachable!()
+        };
+        c.w_est_scaled = estimate;
+        if estimate == 2_000_000 * S {
+            check_backends(&image, Some(0));
+        } else {
+            for backend in [
+                Backend::Scalar,
+                Backend::Cpu { workers: 2 },
+                Backend::Metal,
+                Backend::Cuda,
+            ] {
+                let err = validate(&image, backend).unwrap_err();
+                assert!(err.to_string().contains("CUBIC window outside"));
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    err
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn threshold_equality_and_short_tail_on_compiled_flows() {
+    for (algorithm, mss) in [
+        ("Reno", 21_845),
+        ("CUBIC", 21_845),
+        ("Reno", 40_000),
+        ("CUBIC", 65_535),
+    ] {
+        let run = check_backends(&star(algorithm, 1, 1_000_000_000, 200, mss), None);
+        let rows = run.diagnostics.unwrap().tcp_transitions;
+        let first = rows
+            .iter()
+            .find(|r| r.before.cwnd_bytes(mss) >= 65_535)
+            .unwrap();
+        assert_eq!(first.before.phase(), TcpPhase::CongestionAvoidance);
+        assert!(first.after.cwnd_bytes(mss) >= first.before.cwnd_bytes(mss));
+        assert!(matches!(
+            rows.last().unwrap().input,
+            TcpTransitionInput::NewAck {
+                acknowledgment: 102_400,
+                ..
+            }
+        ));
+        assert!(run.pending_events.is_empty());
     }
 }

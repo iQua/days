@@ -128,3 +128,39 @@ fn cubic_floor_and_post_timeout_epoch_have_zero_k() {
     assert_eq!(c.w_max_scaled(), 2 * S);
     assert_eq!(c.cubic_k_ns(), 0);
 }
+
+#[test]
+fn timeout_guards_the_old_flight_until_progress_beyond_it() {
+    for mut c in [Control::reno(MSS), Control::cubic(MSS)] {
+        c.on_timeout(4 * MSS, 1);
+        c.set_recovery_high_sequence(4 * MSS);
+        let threshold = c.ssthresh_scaled();
+        for i in 1..=4 {
+            c.on_new_ack(MSS, i * 10, 1, 4 * MSS, i * MSS);
+            duplicates(&mut c, 3 * MSS, false);
+            assert_eq!(c.ssthresh_scaled(), threshold);
+            assert_eq!(c.recovery_high_sequence(), 4 * MSS);
+        }
+        c.on_new_ack(MSS, 50, 1, 4 * MSS, 5 * MSS);
+        duplicates(&mut c, 3 * MSS, true);
+    }
+}
+
+#[test]
+fn cubic_friendly_gain_returns_to_one_after_the_prior_window() {
+    let mut c = Control::cubic(MSS);
+    for i in 1..=3 {
+        c.on_new_ack(MSS, i, 1, i * MSS, i * MSS);
+    }
+    c.on_fast_retransmit(4 * MSS, 4);
+    c.set_recovery_high_sequence(7 * MSS);
+    c.on_new_ack(4 * MSS, 5, 1, 4 * MSS, 7 * MSS);
+    let mut estimate = 28 * S / 10;
+    for i in 1..=10 {
+        let (num, den) = if estimate < 4 * S { (9, 17) } else { (1, 1) };
+        estimate += num * S * S / (den * estimate);
+        c.on_new_ack(MSS, 5 + i, 1, 2 * MSS, (7 + i) * MSS);
+        assert_eq!(c.cwnd_scaled(), estimate);
+    }
+    assert!(estimate > 4 * S);
+}
