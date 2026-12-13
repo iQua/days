@@ -312,7 +312,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-`configs/p15/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. Scalar and CPU at 2 workers both end it with `result_bytes=208285 result_fnv1a64=b9462a2b3cbe0b26`.
+`configs/p15/roce_compute_dag.toml` puts this collective between two compute groups on a four-switch line with host-link PFC and an ECN step. Scalar and CPU at 2 workers both end it with `result_bytes=208284 result_fnv1a64=1eb29ae4dadc5fa1`.
 
 `configs/p17/nocc_ring_lossless.toml` runs the same ring without congestion control: `[collective.traffic.roce]` gains `congestion_control = "none"` and the `[collective.traffic.dcqcn]` table is removed, so each stage paces at its 1 Gbps host link, one 1,000-byte packet per 8,000 ns.
 
@@ -323,7 +323,7 @@ retransmit_timeout_ns = 1000000
 feedback_priority = 0
 ```
 
-Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=191797 result_fnv1a64=cbc00d7c900ec7a9`.
+Its fabric has host-link PFC on class 3 and a 20 to 60 KB ECN ramp; a mark is echoed on the stage's ACKs and ignored by its sender. All 24 stages finish, with PFC pauses and no drop, and Scalar and CPU at 2 workers both end it with `result_bytes=191797 result_fnv1a64=fa4afba26d904ea6`.
 
 A RoCE stage differs from a TCP stage in four points:
 
