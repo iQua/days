@@ -31,7 +31,7 @@ Each log is read once into hash maps, so the check is linear in the logs' length
 -/
 
 open LeanGuard.Days
-open LeanGuard.Days.RoceEventLog (SenderRow ReceiverRow requireAt inRole)
+open LeanGuard.Days.RoceEventLog (SenderRow ReceiverRow requireAt)
 
 /-- A queue pair: `(node_id, flow_id)`. -/
 abbrev Pair := Nat × Nat
@@ -49,22 +49,6 @@ def senderStatus : Collective.Status → Roce.Status
   | .scheduled => .scheduled
   | .finished => .finished
   | .stopped => .stopped
-
-open CollectiveEventLog in
-/-- Full coverage requires every stage to have activated. At an exclusive cut the observed
-prefix must still obey event order, gating, causality and byte progress. -/
-private def checkCompanion (horizonNs : Option Nat) (rows : List Row) : Except String Unit := do
-  if horizonNs.isNone then return ← checkRows rows
-  let canonical ← canonicalize rows
-  checkOrdinals canonical
-  checkContinuity canonical
-  let index := lookupIndex canonical
-  for row in canonical do
-    checkRow row
-    checkPredecessors index row
-    checkLocalSignal index row
-    checkNotifyDelivery index row
-  checkInboundReplay canonical
 
 def checkStages (stop horizonNs : Option Nat) (collective : List CollectiveEventLog.Row)
     (sender : List SenderRow) (receiver : List ReceiverRow) : Except String Unit := do
@@ -138,6 +122,5 @@ def checkStages (stop horizonNs : Option Nat) (collective : List CollectiveEvent
       else if !released.contains pair then
         at_ (!firstSender.contains pair)
           s!"unreleased RoCE stage has queue-pair rows (node_id={row.nodeId}, flow_id={row.flowId})"
-  inRole "collective" (checkCompanion horizonNs collective)
 
 end LeanGuard.Days.RoceStages

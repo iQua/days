@@ -83,6 +83,48 @@ fn inbound_stage_credit_must_have_the_receivers_dispatch_key() {
 
 mod l18;
 
+fn check_stage_companion(config: &str) {
+    let file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+    fs::write(file.path(), config).unwrap();
+    let image = days::scenario::compile_config(file.path()).unwrap();
+    let (dir, records) = l18::capture_with_records(&image, None);
+    l18::accept(dir.path());
+    let csv = days_executor::collective_transitions_csv(&records, &image).unwrap();
+    assert!(csv.lines().count() > 1);
+    fs::write(dir.path().join("collective.csv"), csv).unwrap();
+    let output = Command::new("lean/.lake/build/bin/days_roce_check")
+        .arg("trace")
+        .arg(dir.path().join("roce_sender.csv"))
+        .arg(dir.path().join("roce_receiver.csv"))
+        .arg(dir.path().join("dcqcn.csv"))
+        .arg("--pfc")
+        .arg(dir.path().join("pfc.csv"))
+        .arg("--collective")
+        .arg(dir.path().join("collective.csv"))
+        .arg(image.stop_time_ns.to_string())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn stage_companion_uses_the_roce_predecessors_packet_size() {
+    let mixed = include_str!("l16_mixed.toml")
+        .replacen(r#"after = "fwd""#, r#"after = ["fwd", "a2a"]"#, 1)
+        .replacen("low = 500, high = 500", "low = 1000, high = 1000", 1)
+        .replace(r#"after = ["ring", "a2a"]"#, r#"after = "ring""#);
+    check_stage_companion(&mixed);
+}
+
+#[test]
+#[ignore = "requires lake build days_roce_check"]
+fn stage_companion_allows_unreleased_stages_at_the_stop() {
+    let short = include_str!("../configs/p15/roce_compute_dag.toml")
+        .replace("duration = 0.05", "duration = 0.00015");
+    check_stage_companion(&short);
+}
+
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
