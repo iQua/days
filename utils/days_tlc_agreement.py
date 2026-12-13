@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Verify ACCEPT and single-field mutation REJECT agreement between Days Lean
 checkers and the TLA+/TLC specifications across all six single-log families:
-TCP (Reno + CUBIC), DCQCN, AQM (step + SplitMix64 ramp), PFC, DRR, and WFQ.
+TCP (Reno + CUBIC), DCQCN, AQM (step + SplitMix64 ramp), PFC, DRR, and
+standalone WFQ (no PFC companion).
 
 For every trace:
 - unmodified trace: both Lean and TLC must ACCEPT;
@@ -34,7 +35,6 @@ class MutationCase:
     name: str
     source_csv: Path
     mutate: Callable[[list[str], list[list[str]]], None]
-    pfc_csv: Path | None = None
     expect_end_of_trace: bool = False
 
 
@@ -61,7 +61,7 @@ def parse_lean_line(output: str) -> int | None:
 
 
 def run_lean_checker(
-    family: str, checker_dir: Path, csv_path: Path, pfc_csv: Path | None = None
+    family: str, checker_dir: Path, csv_path: Path
 ) -> tuple[str, int | None, str]:
     if family == "tcp":
         cmd = [str(checker_dir / "days_tcp_check"), str(csv_path)]
@@ -71,8 +71,6 @@ def run_lean_checker(
         cmd = [str(checker_dir / "days_aqm_check"), str(csv_path)]
     elif family in ("pfc", "drr", "wfq"):
         cmd = [str(checker_dir / "days_mechanisms_check"), family, str(csv_path)]
-        if family == "wfq" and pfc_csv is not None:
-            cmd.append(str(pfc_csv))
     else:
         raise ValueError(f"Unknown family: {family}")
 
@@ -131,7 +129,7 @@ def bump_rat_num(raw: str, delta: int = 1) -> str:
 
 
 def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
-    list[tuple[str, str, Path, Path | None]],
+    list[tuple[str, str, Path]],
     list[MutationCase],
 ]:
     if traces_dir is not None:
@@ -144,8 +142,6 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         pfc_csv = traces_dir / "pfc.csv"
         drr_csv = traces_dir / "drr.csv"
         wfq_csv = traces_dir / "wfq.csv"
-        wfq_pfc_csv = traces_dir / "wfq_pfc.csv"
-        wfq_pfc_comp = traces_dir / "wfq_pfc.pfc.csv"
     else:
         fdir = repo_root / "lean/fixtures/days"
         tcp_reno = fdir / "tcp/reno-compiled-tcp-events.csv"
@@ -157,20 +153,17 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         pfc_csv = fdir / "p10c/pfc_compiled_executor_accept.csv"
         drr_csv = fdir / "p10c/drr_compiled_executor_accept.csv"
         wfq_csv = fdir / "p10c/wfq_compiled_executor_accept.csv"
-        wfq_pfc_csv = fdir / "p10c/wfq_pfc_compiled_executor_accept.csv"
-        wfq_pfc_comp = fdir / "p10c/wfq_pfc_compiled_executor_accept.pfc.csv"
 
-    accepts: list[tuple[str, str, Path, Path | None]] = [
-        ("tcp", "tcp_reno_fresh", tcp_reno, None),
-        ("tcp", "tcp_cubic_fresh", tcp_cubic, None),
-        ("dcqcn", "dcqcn_ticks_fresh", dcqcn_ticks, None),
-        ("dcqcn", "dcqcn_qp_fresh", dcqcn_qp, None),
-        ("aqm", "aqm_step_fresh", aqm_step, None),
-        ("aqm", "aqm_ramp_fresh", aqm_ramp, None),
-        ("pfc", "pfc_switch_fresh", pfc_csv, None),
-        ("drr", "drr_sched_fresh", drr_csv, None),
-        ("wfq", "wfq_sched_fresh", wfq_csv, None),
-        ("wfq", "wfq_pfc_fresh", wfq_pfc_csv, wfq_pfc_comp),
+    accepts: list[tuple[str, str, Path]] = [
+        ("tcp", "tcp_reno_fresh", tcp_reno),
+        ("tcp", "tcp_cubic_fresh", tcp_cubic),
+        ("dcqcn", "dcqcn_ticks_fresh", dcqcn_ticks),
+        ("dcqcn", "dcqcn_qp_fresh", dcqcn_qp),
+        ("aqm", "aqm_step_fresh", aqm_step),
+        ("aqm", "aqm_ramp_fresh", aqm_ramp),
+        ("pfc", "pfc_switch_fresh", pfc_csv),
+        ("drr", "drr_sched_fresh", drr_csv),
+        ("wfq", "wfq_sched_fresh", wfq_csv),
     ]
 
     mutations: list[MutationCase] = []
@@ -467,10 +460,6 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
         parts[0] = str(int(parts[0]) + 1)
         d[ri][ci] = ";".join(parts)
 
-    def mut_wfq_pfc_paused(h: list[str], d: list[list[str]]) -> None:
-        ri = find_row(h, d, lambda r: r["kind"] == "select" and r["paused_priorities"] != "")
-        d[ri][h.index("paused_priorities")] = ""
-
     mutations.extend(
         [
             MutationCase("wfq", "finish_tag_rat_plus1", wfq_csv, mut_wfq_finish_tag),
@@ -478,13 +467,6 @@ def build_default_suite(repo_root: Path, traces_dir: Path | None) -> tuple[
             MutationCase("wfq", "after_virtual_time_plus1", wfq_csv, mut_wfq_after_vt),
             MutationCase("wfq", "complete_deadline_plus1ns", wfq_csv, mut_wfq_complete_deadline),
             MutationCase("wfq", "weight_splice", wfq_csv, mut_wfq_weight_splice),
-            MutationCase(
-                "wfq",
-                "pfc_paused_mismatch",
-                wfq_pfc_csv,
-                mut_wfq_pfc_paused,
-                pfc_csv=wfq_pfc_comp,
-            ),
         ]
     )
 
@@ -534,19 +516,17 @@ def main(argv: list[str] | None = None) -> int:
         case_name: str,
         kind: str,
         csv_path: Path,
-        pfc_csv: Path | None,
         expect_status: str,
         expect_eot: bool = False,
     ) -> None:
         nonlocal failures
-        lean_status, lean_line, lean_out = run_lean_checker(family, checker_dir, csv_path, pfc_csv)
+        lean_status, lean_line, lean_out = run_lean_checker(family, checker_dir, csv_path)
         tlc_res = days_tlc_check.run_tlc_check(
             csv_path=csv_path,
             family=family,
             spec_dir=spec_dir,
             tlc_jar=args.tlc_jar,
             java_bin=args.java,
-            pfc_csv=pfc_csv,
         )
         tlc_status = tlc_res["status"]
         tlc_ff = tlc_res.get("first_failure") or {}
@@ -616,10 +596,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"       LEAN: {lean_out}")
             print(f"       TLC : {json.dumps(tlc_res)}")
 
-    for family, name, path, pfc in accepts:
+    for family, name, path in accepts:
         if family not in selected:
             continue
-        record(family, name, "accept", path, pfc, "accept")
+        record(family, name, "accept", path, "accept")
 
     with tempfile.TemporaryDirectory(prefix="days_tlc_mut_") as td:
         td_path = Path(td)
@@ -635,7 +615,6 @@ def main(argv: list[str] | None = None) -> int:
                 m.name,
                 "mutation",
                 mut_path,
-                m.pfc_csv,
                 "reject",
                 expect_eot=m.expect_end_of_trace,
             )

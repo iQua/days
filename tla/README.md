@@ -11,9 +11,14 @@ This directory holds TLA+/TLC trace-replay specifications mirroring the Days sin
 | `tla/AqmTrace.tla` | `tla/AqmTrace.cfg` | `days_aqm_check` (`Days/AqmEventLog.lean`, `Days/Semantics.lean`, `Days/SplitMix.lean`) | Exact ECN byte-ramp decision, exact `gcd(pmax_numerator, pmax_denominator) = 1`, exact 64-bit SplitMix64 stateless draws, per-queue config and run-seed continuity, per-payload hop consistency. |
 | `tla/PfcTrace.tla` | `tla/PfcTrace.cfg` | `days_mechanisms_check pfc` (`Days/MechanismEventLog.lean` `PfcLog`) | Exact threshold hysteresis (`admit`/`drain`), controller-set maintenance (`pause`/`resume`), monitor/queue continuity, complete-run pending delivery balance. |
 | `tla/DrrTrace.tla` | `tla/DrrTrace.cfg` | `days_mechanisms_check drr` (`Days/MechanismEventLog.lean` `DrrLog`, `Drr.schedule`) | Exact Shreedhar-Varghese DRR service scheduling, u64 deficit overflow check, retired-payload and duplicate-candidate checks, per-queue continuity. |
-| `tla/WfqTrace.tla` | `tla/WfqTrace.cfg` | `days_mechanisms_check wfq` (`Days/MechanismEventLog.lean` `WfqLog`, `Wfq`) | Exact reduced rationals `num/den`, exact piecewise Parekh-Gallager fluid GPS clock (`WfqAdvance`), exact serialization deadline `ceil(8 * size_bytes * 10^9 / rate_bps)`, optional companion PFC pause-state join. |
+| `tla/WfqTrace.tla` | `tla/WfqTrace.cfg` | `days_mechanisms_check wfq` (`Days/MechanismEventLog.lean` `WfqLog`, `Wfq`) | Exact reduced rationals `num/den`, exact piecewise Parekh-Gallager fluid GPS clock (`WfqAdvance`), exact serialization deadline `ceil(8 * size_bytes * 10^9 / rate_bps)`. One-to-one Lean/TLC comparisons cover standalone WFQ only (see Scope). |
 
 Shared arithmetic module: `tla/DaysArith.tla`.
+
+## Scope and known boundaries
+
+- **Standalone WFQ only for one-to-one comparison:** `utils/days_tlc_check.py` and `utils/days_tlc_agreement.py` restrict WFQ comparisons to standalone WFQ traces (`pfc_monitor=0`, no PFC companion). In joined mode (`HasPfcCompanion = TRUE`), `tla/WfqTrace.tla` consumes only the companion's `control` rows and final timestamp and does **not** validate the PFC companion certificate (such as `threshold` transitions), whereas Lean's `days_mechanisms_check wfq <wfq.csv> <pfc.csv>` validates the entire PFC companion with `PfcLog.checkRows` before joining controls.
+- **Standalone PFC complete delivery:** `tla/PfcTrace.tla` enforces complete delivery at end of trace (`EndOfTraceOk`: zero pending controls, matching standalone `days_mechanisms_check pfc` / `PfcLog.checkComplete`). Lean deliberately does **not** demand complete delivery when validating a PFC companion (`PfcLog.checkRows` with `complete := false`), so running standalone `PfcTrace.tla` on a companion PFC trace is not equivalent to Lean's companion check.
 
 ## Exact decomposition in 32-bit TLC
 
@@ -32,20 +37,11 @@ python3 utils/days_tlc_export.py \
   --ndjson /tmp/trace.ndjson
 ```
 
-Run TLC directly on a single-log CSV:
+Run TLC directly on a single-log CSV (standalone WFQ only for WFQ traces):
 
 ```bash
 python3 utils/days_tlc_check.py \
   --csv lean/fixtures/days/p10c/dcqcn_executor_trace_accept.csv \
-  --tlc-jar /path/to/tla2tools.jar
-```
-
-For WFQ with a companion PFC certificate:
-
-```bash
-python3 utils/days_tlc_check.py \
-  --csv lean/fixtures/days/p10c/wfq_pfc_compiled_executor_accept.csv \
-  --pfc-csv lean/fixtures/days/p10c/wfq_pfc_compiled_executor_accept.pfc.csv \
   --tlc-jar /path/to/tla2tools.jar
 ```
 

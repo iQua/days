@@ -5,6 +5,9 @@ Exports the CSV via `days_tlc_export.py` (exact base-2^14 BigNat decomposition),
 stages a temporary or user-specified TLC workspace containing the protocol spec,
 `DaysArith.tla`, and `TraceData.tla`, runs TLC, and outputs a JSON summary with
 accept/reject status and exact 4-tuple canonical EventKey localization.
+
+For WFQ, this runner covers standalone WFQ only (no PFC companion); joined WFQ
+in `WfqTrace.tla` does not validate the PFC companion certificate.
 """
 
 from __future__ import annotations
@@ -116,7 +119,6 @@ def run_tlc_check(
     spec_dir: Path | None = None,
     tlc_jar: Path | None = None,
     java_bin: Path | None = None,
-    pfc_csv: Path | None = None,
     workdir: Path | None = None,
     no_dfs: bool = False,
     jvm_heap: str | None = None,
@@ -149,7 +151,6 @@ def run_tlc_check(
                 ndjson_out=trace_ndjson,
                 family=family,
                 module_name="TraceData",
-                pfc_csv=pfc_csv,
             )
         except days_tlc_export.ExportError as exc:
             total_ms = int((time.monotonic() - start_total) * 1000)
@@ -297,7 +298,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spec-dir", type=Path, default=None, help="Directory with tla/*.tla.")
     parser.add_argument("--tlc-jar", type=Path, default=None, help="Path to tla2tools.jar.")
     parser.add_argument("--java", type=Path, default=None, help="Path to java binary.")
-    parser.add_argument("--pfc-csv", type=Path, default=None, help="Companion PFC CSV for WFQ.")
     parser.add_argument("--workdir", type=Path, default=None, help="Keep TLC workspace here.")
     parser.add_argument("--no-dfs", action="store_true", help="Disable StateDeque DFS queue.")
     parser.add_argument("--jvm-heap", default=None, help="Optional JVM heap size (e.g. 4g).")
@@ -309,7 +309,6 @@ def main(argv: list[str] | None = None) -> int:
         spec_dir=args.spec_dir,
         tlc_jar=args.tlc_jar,
         java_bin=args.java,
-        pfc_csv=args.pfc_csv,
         workdir=args.workdir,
         no_dfs=args.no_dfs,
         jvm_heap=args.jvm_heap,

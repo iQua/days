@@ -157,42 +157,80 @@ DecreaseCheck(c, s, time) ==
        !.increase_armed = TRUE,
        !.next_increase_ns = Later(time, c.increase_interval_ns)]
 
-IncreaseFire(c, s, time) ==
+IncreaseStep(c, st) ==
   LET steps == c.fast_recovery_steps
       target ==
-        IF s.stage = steps THEN
-          BigMin(c.maximum_rate_bps, BigAdd(s.target_rate_bps, c.additive_rate_bps))
-        ELSE IF BigLt(steps, s.stage) THEN
-          BigMin(c.maximum_rate_bps, BigAdd(s.target_rate_bps, c.hyper_rate_bps))
+        IF st.stage = steps THEN
+          BigMin(c.maximum_rate_bps, BigAdd(st.target_rate_bps, c.additive_rate_bps))
+        ELSE IF BigLt(steps, st.stage) THEN
+          BigMin(c.maximum_rate_bps, BigAdd(st.target_rate_bps, c.hyper_rate_bps))
         ELSE
-          s.target_rate_bps
-      cur == BigAdd(BigDivSmall(s.current_rate_bps, 2), BigDivSmall(target, 2))
-      stNext == IF BigLe(s.stage, steps) THEN BigAdd(s.stage, BIG_ONE) ELSE s.stage
-  IN [s EXCEPT
-       !.next_increase_ns = Later(time, c.increase_interval_ns),
-       !.target_rate_bps = target,
-       !.current_rate_bps = cur,
-       !.stage = stNext]
+          st.target_rate_bps
+      cur == BigAdd(BigDivSmall(st.current_rate_bps, 2), BigDivSmall(target, 2))
+      stNext == IF BigLe(st.stage, steps) THEN BigAdd(st.stage, BIG_ONE) ELSE st.stage
+  IN [current_rate_bps |-> cur, target_rate_bps |-> target, stage |-> stNext]
 
-IncreaseDue(s) == IF s.increase_armed THEN s.next_increase_ns ELSE BIG_MAX_U64
+\* Binary-split sequential composition: O(log fires) stack depth, bit-identical
+\* sequential floor evaluation to repeated increase fires, with fixed-point exit.
+RECURSIVE IncreaseSteps(_, _, _)
+IncreaseSteps(c, fires, st) ==
+  IF fires = BIG_ZERO THEN st
+  ELSE
+    LET next == IncreaseStep(c, st)
+    IN IF next = st \/ fires = BIG_ONE THEN next
+       ELSE
+         LET rem == BigSub(fires, BIG_ONE)
+             half == BigDivSmall(rem, 2)
+             mid == IncreaseSteps(c, half, next)
+         IN IncreaseSteps(c, BigSub(rem, half), mid)
+
+IncreaseThrough(c, s, maxTime) ==
+  IF ~s.increase_armed \/ BigLt(maxTime, s.next_increase_ns) \/ s.next_increase_ns = BIG_MAX_U64 THEN
+    [state |-> s, fires |-> BIG_ZERO]
+  ELSE
+    LET fires == BigAdd(BigDiv(BigSub(maxTime, s.next_increase_ns), c.increase_interval_ns), BIG_ONE)
+        init == [current_rate_bps |-> s.current_rate_bps,
+                 target_rate_bps  |-> s.target_rate_bps,
+                 stage            |-> s.stage]
+        out == IncreaseSteps(c, fires, init)
+        nextInc == BigMin(BIG_MAX_U64, BigAdd(s.next_increase_ns, BigMul(fires, c.increase_interval_ns)))
+    IN [state |-> [s EXCEPT
+                    !.next_increase_ns = nextInc,
+                    !.current_rate_bps = out.current_rate_bps,
+                    !.target_rate_bps = out.target_rate_bps,
+                    !.stage = out.stage],
+        fires |-> fires]
+
+IncreaseBefore(c, s, bound) ==
+  LET limit == BigMin(bound, BIG_MAX_U64)
+  IN IF limit = BIG_ZERO THEN [state |-> s, fires |-> BIG_ZERO]
+     ELSE IncreaseThrough(c, s, BigSub(limit, BIG_ONE))
+
 DecreaseDue(s) == IF s.decrease_pending THEN s.next_decrease_ns ELSE BIG_MAX_U64
 
-RECURSIVE Materialize(_, _, _, _)
+\* At most one decrease cut fires per Materialize (DecreaseCheck clears
+\* decrease_pending); increases <= decDue run first (preserving increase-first
+\* ties), then the single cut, then any remaining increases strictly before bound.
 Materialize(c, s, bound, counts) ==
-  LET incDue == IncreaseDue(s)
+  LET limit == BigMin(bound, BIG_MAX_U64)
       decDue == DecreaseDue(s)
-      earliest == BigMin(incDue, decDue)
-  IN IF BigLe(bound, earliest) \/ BigLe(BIG_MAX_U64, earliest) \/ c.increase_interval_ns = BIG_ZERO THEN
+  IN IF c.increase_interval_ns = BIG_ZERO THEN
        [state |-> s, counts |-> counts]
-     ELSE IF BigLe(incDue, decDue) THEN
-       Materialize(c, IncreaseFire(c, s, incDue), bound,
-         [counts EXCEPT !.increase_fires = BigAdd(counts.increase_fires, BIG_ONE)])
+     ELSE IF s.decrease_pending /\ BigLt(decDue, limit) THEN
+       LET inc1 == IncreaseThrough(c, s, decDue)
+           ticked == AlphaThrough(c, inc1.state, decDue)
+           afterDec == DecreaseCheck(c, ticked.state, decDue)
+           inc2 == IncreaseBefore(c, afterDec, bound)
+       IN [state |-> inc2.state,
+           counts |-> [counts EXCEPT
+                        !.alpha_ticks = BigAdd(counts.alpha_ticks, ticked.ticks),
+                        !.increase_fires = BigAdd(counts.increase_fires, BigAdd(inc1.fires, inc2.fires)),
+                        !.decrease_cuts = BigAdd(counts.decrease_cuts, BIG_ONE)]]
      ELSE
-       LET ticked == AlphaThrough(c, s, decDue)
-       IN Materialize(c, DecreaseCheck(c, ticked.state, decDue), bound,
-            [counts EXCEPT
-              !.alpha_ticks = BigAdd(counts.alpha_ticks, ticked.ticks),
-              !.decrease_cuts = BigAdd(counts.decrease_cuts, BIG_ONE)])
+       LET inc == IncreaseBefore(c, s, bound)
+       IN [state |-> inc.state,
+           counts |-> [counts EXCEPT
+                        !.increase_fires = BigAdd(counts.increase_fires, inc.fires)]]
 
 FirstDecreaseAtOrAfter(c, s, time) ==
   LET anchor == s.next_decrease_ns
