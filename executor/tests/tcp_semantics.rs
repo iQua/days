@@ -1,3 +1,6 @@
+#[path = "support/wfq.rs"]
+mod wfq;
+
 #[path = "support/l7_admission.rs"]
 mod admission;
 
@@ -1207,6 +1210,10 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
                     }
                 }
             }
+            if matches!(scheduler, SchedulerKind::WeightedFairQueue(_)) {
+                wfq::assert_host_only(&image);
+                continue;
+            }
             #[cfg(all(feature = "metal", target_vendor = "apple"))]
             for streams_enabled in [false, true] {
                 for round_threads_per_threadgroup in [32, 256] {
@@ -1287,9 +1294,9 @@ fn tcp_cartesian_matrix_is_byte_identical_across_all_available_backends() {
     }
     assert_eq!(comparisons, 2 * 4 * 2 * 3 * 2 * 2);
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
-    assert_eq!(metal_comparisons, 2 * 4 * 2 * 2 * 2);
+    assert_eq!(metal_comparisons, 2 * 3 * 2 * 2 * 2);
     #[cfg(feature = "cuda")]
-    assert_eq!(cuda_comparisons, 2 * 4 * 2 * 2 * 2);
+    assert_eq!(cuda_comparisons, 2 * 3 * 2 * 2 * 2);
 }
 
 #[test]

@@ -1,3 +1,6 @@
+#[path = "support/wfq.rs"]
+mod wfq;
+
 use std::collections::{BTreeSet, VecDeque};
 
 use days_executor::{
@@ -731,12 +734,11 @@ fn wfq_checkpoint_keeps_same_priority_service_order_after_bypass() {
     image.initial_packets = result.resident_packets;
     image.initial_events = result.pending_events;
 
+    wfq::assert_host_only(&image);
     let backends = [
         Backend::Scalar,
         Backend::Cpu { workers: 1 },
         Backend::Cpu { workers: 2 },
-        Backend::Metal,
-        Backend::Cuda,
     ];
     for backend in backends {
         validate(&image, backend).unwrap();

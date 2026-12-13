@@ -1,3 +1,6 @@
+#[path = "support/wfq.rs"]
+mod wfq;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -14,12 +17,10 @@ use days_executor::{
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use days_executor::RunResult;
 #[cfg(feature = "cuda")]
-use days_executor::{CudaConfig, CudaError, run_cuda_with_observations};
+use days_executor::{CudaConfig, run_cuda_with_observations};
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
-use days_executor::{MetalConfig, MetalError, run_metal_with_observations};
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+use days_executor::{MetalConfig, run_metal_with_observations};
 use num_bigint::BigUint;
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use num_rational::Ratio;
 
 const SOURCE: NodeId = NodeId(0);
@@ -938,7 +939,6 @@ fn cpu_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
     }
 }
 
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn wfq_multilimb_checkpoint() -> (SimulationImage, Ratio<BigUint>) {
     let mut checkpoint = image(
         SchedulerKind::weighted_fair_queue(vec![1_000_000_000, 2_000_000_000]),
@@ -970,7 +970,6 @@ fn wfq_multilimb_checkpoint() -> (SimulationImage, Ratio<BigUint>) {
     (checkpoint, expected_finish)
 }
 
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn wfq_overflow_checkpoint() -> SimulationImage {
     let mut checkpoint = image(
         SchedulerKind::weighted_fair_queue(vec![3]),
@@ -1004,8 +1003,15 @@ fn wfq_overflow_checkpoint() -> SimulationImage {
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn metal_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
+fn metal_matches_sp_and_refuses_wfq() {
     for image in adversarial_scheduler_images() {
+        if matches!(
+            image.switch_states[0].queues[0].scheduler,
+            SchedulerKind::WeightedFairQueue(_)
+        ) {
+            wfq::assert_host_only(&image);
+            continue;
+        }
         for horizon in [Some(1), None] {
             let expected =
                 run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
@@ -1115,69 +1121,17 @@ fn metal_wrr_restores_the_maximum_legal_counter() {
     assert_eq!(state.current_class, 0);
 }
 
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-#[test]
-fn metal_wfq_overflow_faults_instead_of_wrapping() {
-    let image = wfq_overflow_checkpoint();
-    validate(&image, Backend::Metal).expect("320-bit checkpoint must pass Metal pre-screening");
-    for streams_enabled in [true, false] {
-        assert_eq!(
-            run_metal_with_observations(
-                &image,
-                None,
-                MetalConfig {
-                    streams_enabled,
-                    ..MetalConfig::default()
-                },
-                ObservationMode::Full,
-            )
-            .expect_err("the exact reduced virtual time needs 321 bits"),
-            MetalError::WfqArithmeticOverflow { node: SWITCH }
-        );
-    }
-}
-
-#[cfg(all(feature = "metal", target_vendor = "apple"))]
-#[test]
-fn metal_wfq_multilimb_cross_cancel_and_comparison_match_scalar() {
-    let (image, expected_finish) = wfq_multilimb_checkpoint();
-    validate(&image, Backend::Metal).expect("320-bit multi-limb checkpoint must validate");
-    let scalar_prefix =
-        run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
-    let SchedulerKind::WeightedFairQueue(state) =
-        &scalar_prefix.switch_states[0].queues[0].scheduler
-    else {
-        unreachable!()
-    };
-    assert_eq!(state.finish_times[0], expected_finish);
-    assert!(state.finish_times[0].numer().bits() >= 319);
-    assert!(state.finish_times[0].denom().bits() >= 315);
-    for horizon in [Some(2), None] {
-        let expected =
-            run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
-        for streams_enabled in [true, false] {
-            for round_threads_per_threadgroup in [32, 256] {
-                let actual = run_metal_with_observations(
-                    &image,
-                    horizon,
-                    MetalConfig {
-                        streams_enabled,
-                        round_threads_per_threadgroup,
-                        ..MetalConfig::default()
-                    },
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                assert_device_full_result_eq(&actual.result, &expected);
-            }
-        }
-    }
-}
-
 #[cfg(feature = "cuda")]
 #[test]
-fn cuda_is_byte_identical_for_adversarial_sp_wfq_and_in_service_checkpoints() {
+fn cuda_matches_sp_and_refuses_wfq() {
     for image in adversarial_scheduler_images() {
+        if matches!(
+            image.switch_states[0].queues[0].scheduler,
+            SchedulerKind::WeightedFairQueue(_)
+        ) {
+            wfq::assert_host_only(&image);
+            continue;
+        }
         for horizon in [Some(1), None] {
             let expected =
                 run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
@@ -1287,61 +1241,30 @@ fn cuda_wrr_restores_the_maximum_legal_counter() {
     assert_eq!(state.current_class, 0);
 }
 
-#[cfg(feature = "cuda")]
 #[test]
-fn cuda_wfq_overflow_faults_instead_of_wrapping() {
-    let image = wfq_overflow_checkpoint();
-    validate(&image, Backend::Cuda).expect("320-bit checkpoint must pass CUDA pre-screening");
-    for streams_enabled in [true, false] {
-        assert_eq!(
-            run_cuda_with_observations(
-                &image,
-                None,
-                CudaConfig {
-                    streams_enabled,
-                    ..CudaConfig::default()
-                },
-                ObservationMode::Full,
-            )
-            .expect_err("the exact reduced virtual time needs 321 bits"),
-            CudaError::WfqArithmeticOverflow { node: SWITCH }
-        );
-    }
-}
-
-#[cfg(feature = "cuda")]
-#[test]
-fn cuda_wfq_multilimb_cross_cancel_and_comparison_match_scalar() {
+fn wfq_wide_checkpoints_run_exactly_on_hosts_and_are_refused_on_devices() {
     let (image, expected_finish) = wfq_multilimb_checkpoint();
-    validate(&image, Backend::Cuda).expect("320-bit multi-limb checkpoint must validate");
-    let scalar_prefix =
-        run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
-    let SchedulerKind::WeightedFairQueue(state) =
-        &scalar_prefix.switch_states[0].queues[0].scheduler
+    let prefix = run_scalar_with_observations(&image, Some(2), ObservationMode::Full).unwrap();
+    let SchedulerKind::WeightedFairQueue(state) = &prefix.switch_states[0].queues[0].scheduler
     else {
         unreachable!()
     };
     assert_eq!(state.finish_times[0], expected_finish);
     assert!(state.finish_times[0].numer().bits() >= 319);
     assert!(state.finish_times[0].denom().bits() >= 315);
-    for horizon in [Some(2), None] {
-        let expected =
-            run_scalar_with_observations(&image, horizon, ObservationMode::Full).unwrap();
-        for streams_enabled in [true, false] {
-            for round_threads_per_block in [32, 256] {
-                let actual = run_cuda_with_observations(
-                    &image,
-                    horizon,
-                    CudaConfig {
-                        streams_enabled,
-                        round_threads_per_block,
-                        ..CudaConfig::default()
-                    },
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                assert_device_full_result_eq(&actual.result, &expected);
-            }
+    for checkpoint in [image, wfq_overflow_checkpoint()] {
+        wfq::assert_host_only(&checkpoint);
+        for horizon in [Some(2), None] {
+            let scalar =
+                run_scalar_with_observations(&checkpoint, horizon, ObservationMode::Full).unwrap();
+            let cpu = run_cpu_with_observations(
+                &checkpoint,
+                horizon,
+                CpuConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_eq!(cpu.result, scalar);
         }
     }
 }
@@ -1445,28 +1368,7 @@ fn wfq_crosses_virtual_departures_after_physical_completion_and_restart() {
                 .unwrap();
                 assert_eq!(cpu.result, prefix);
             }
-            #[cfg(all(feature = "metal", target_vendor = "apple"))]
-            {
-                let metal = run_metal_with_observations(
-                    &input,
-                    Some(cut),
-                    MetalConfig::default(),
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                assert_device_full_result_eq(&metal.result, &prefix);
-            }
-            #[cfg(feature = "cuda")]
-            {
-                let cuda = run_cuda_with_observations(
-                    &input,
-                    Some(cut),
-                    CudaConfig::default(),
-                    ObservationMode::Full,
-                )
-                .unwrap();
-                assert_device_full_result_eq(&cuda.result, &prefix);
-            }
+            wfq::assert_host_only(&input);
             input.host_states = prefix.host_states;
             input.switch_states = prefix.switch_states;
             input.initial_packets = prefix.resident_packets;
@@ -1488,7 +1390,6 @@ fn scheduler_state_stays_within_the_existing_queue_budget() {
     assert!(size_of::<SwitchQueueState>() <= 496);
 }
 
-#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 #[test]
 fn wfq_multilimb_virtual_departure_redistributes_the_exact_remainder() {
     let mut input = image(
@@ -1519,26 +1420,9 @@ fn wfq_multilimb_virtual_departure_redistributes_the_exact_remainder() {
     };
     assert_eq!(state.virtual_time, Ratio::new(&d * 15_u8 - 1_u8, d.clone()));
     assert_eq!(state.finish_times[2], Ratio::new(&d * 23_u8 - 1_u8, d));
-    #[cfg(all(feature = "metal", target_vendor = "apple"))]
-    {
-        let device = run_metal_with_observations(
-            &input,
-            Some(3),
-            MetalConfig::default(),
-            ObservationMode::Full,
-        )
-        .unwrap();
-        assert_device_full_result_eq(&device.result, &scalar);
-    }
-    #[cfg(feature = "cuda")]
-    {
-        let device = run_cuda_with_observations(
-            &input,
-            Some(3),
-            CudaConfig::default(),
-            ObservationMode::Full,
-        )
-        .unwrap();
-        assert_device_full_result_eq(&device.result, &scalar);
-    }
+    wfq::assert_host_only(&input);
+    let cpu =
+        run_cpu_with_observations(&input, Some(3), CpuConfig::default(), ObservationMode::Full)
+            .unwrap();
+    assert_eq!(cpu.result, scalar);
 }

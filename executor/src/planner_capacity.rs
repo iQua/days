@@ -783,18 +783,17 @@ pub(crate) fn pack_inbound(
 /// controller word on its upstream row, irrespective of where that row lives.
 pub(crate) fn scheduler_words(
     image: &SimulationImage,
-    queue_caps: &[usize],
     max_controllers: Option<usize>,
 ) -> Result<usize, String> {
+    use crate::DropMarkPolicy;
     use crate::device_pfc::{PFC_INGRESS_WORDS, PFC_ROW_HEADER_WORDS, parked_bitset_words};
     use crate::device_scheduler::{
-        AQM_RECORD_WORDS, RATIONAL_WORDS, SCHEDULER_CLASS_WORDS, SCHEDULER_NODE_WORDS,
+        AQM_RECORD_WORDS, SCHEDULER_CLASS_WORDS, SCHEDULER_NODE_WORDS, device_class_count,
         device_scheduler_word_count,
     };
-    use crate::{DropMarkPolicy, SchedulerKind};
 
     let Some(max_controllers) = max_controllers else {
-        return device_scheduler_word_count(image, queue_caps);
+        return device_scheduler_word_count(image);
     };
     // PFC adds a row directory and a class word per flow after the scheduler.
     let mut words = image
@@ -831,18 +830,7 @@ pub(crate) fn scheduler_words(
                 if matches!(queue.drop_mark, DropMarkPolicy::EcnRamp(_)) {
                     words = words.saturating_add(AQM_RECORD_WORDS);
                 }
-                let classes = match &queue.scheduler {
-                    SchedulerKind::Fifo => 0,
-                    SchedulerKind::StaticPriority { priorities } => priorities.len(),
-                    SchedulerKind::WeightedFairQueue(state) => {
-                        words = words.saturating_add(
-                            queue_caps[node.id.0 as usize].saturating_mul(RATIONAL_WORDS),
-                        );
-                        state.weights.len()
-                    }
-                    SchedulerKind::DeficitRoundRobin(state) => state.quanta_bytes.len(),
-                    SchedulerKind::WeightedRoundRobin(state) => state.weights.len(),
-                };
+                let classes = device_class_count(&queue.scheduler)?;
                 words = words.saturating_add(classes.saturating_mul(SCHEDULER_CLASS_WORDS));
             }
         }

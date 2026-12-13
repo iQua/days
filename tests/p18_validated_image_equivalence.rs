@@ -8,7 +8,7 @@
 //! checks the agreement on the lowered corpus, for both devices: the same verdict, and the same
 //! error when both reject. Every corpus image is device-valid, so a second test mutates a lowered
 //! image into each class of device-only refusal (a zero-delay channel, a queue over `u32::MAX`
-//! packets, an over-wide WFQ weight sum, a non-canonical WFQ checkpoint): Scalar accepts each, and
+//! packets, or WFQ on a fresh image or checkpoint). Scalar accepts each, and
 //! both paths must refuse it with the same error (review M1: without the device refusals in
 //! `ValidatedImage::new`, the corpus test alone stayed green).
 //!
@@ -86,9 +86,8 @@ fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     zero_delay.channels[0].min_delay_ns = 0;
     let mut wide_queue = image.clone();
     wide_queue.switch_states[0].queues[0].queue_capacity_packets = u64::from(u32::MAX) + 1;
-    let mut wide_weights = image.clone();
-    wide_weights.switch_states[0].queues[0].scheduler =
-        SchedulerKind::weighted_fair_queue(vec![18_446_744_074]);
+    let mut wfq = image.clone();
+    wfq.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
     let mut noncanonical = image;
     let mut state = WfqSchedulerState::new(vec![1]);
     state.finish_times[0] = ExactRational::new_raw(BigUint::from(2_u8), BigUint::from(2_u8));
@@ -96,7 +95,7 @@ fn device_only_invalid_images() -> Vec<(&'static str, SimulationImage)> {
     vec![
         ("zero-delay channel", zero_delay),
         ("queue over u32::MAX", wide_queue),
-        ("WFQ weight sum", wide_weights),
+        ("fresh WFQ queue", wfq),
         ("non-canonical WFQ checkpoint", noncanonical),
     ]
 }

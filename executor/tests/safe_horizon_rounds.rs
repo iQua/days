@@ -1,3 +1,7 @@
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[path = "support/wfq.rs"]
+mod wfq;
+
 #[path = "support/l7_admission.rs"]
 mod admission;
 
@@ -2738,6 +2742,10 @@ fn production_metal_matches_representative_cartesian_images() {
         for scheduler in scheduler_corpus() {
             let label = scheduler.label();
             let image = heterogeneous_scheduler_image(seed, scheduler);
+            if label == "WFQ" {
+                wfq::assert_host_only(&image);
+                continue;
+            }
             validate(&image, Backend::Metal).unwrap_or_else(|error| {
                 panic!("seed {seed}, scheduler {label} Metal validation failed: {error}")
             });
@@ -2788,6 +2796,10 @@ fn production_cuda_matches_representative_scheduler_cartesian_images() {
         for scheduler in scheduler_corpus() {
             let label = scheduler.label();
             let image = heterogeneous_scheduler_image(seed, scheduler);
+            if label == "WFQ" {
+                wfq::assert_host_only(&image);
+                continue;
+            }
             validate(&image, Backend::Cuda).unwrap_or_else(|error| {
                 panic!("seed {seed}, scheduler {label} CUDA validation failed: {error}")
             });

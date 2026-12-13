@@ -997,6 +997,8 @@ fn e5_exact_capped_metal_plans_match_the_frozen_classes() {
             .collect::<std::collections::BTreeSet<_>>()
             .len() as u128
             * 8;
+        // P21 removes two rational tags and a tag offset per LP. E5 uses FIFO.
+        let p21_wfq_bytes = (image.nodes.len() * (29 - 8) * size_of::<u64>()) as u128;
         let expected_bytes = pre_o212_bytes
             .checked_sub(compact_reduction_bytes)
             .expect("compact planes must fit the prior frozen plan")
@@ -1004,7 +1006,8 @@ fn e5_exact_capped_metal_plans_match_the_frozen_classes() {
             + p15_p16_params_bytes
             - p17_generator_id_bytes
             - p18_staging_bytes
-            - p18_shared_route_bytes;
+            - p18_shared_route_bytes
+            - p21_wfq_bytes;
         println!(
             "E5 exact capped Metal plan {fixture}: bytes={derived_total} gib={:.9} \
              channel_slots={} service_slots={} generator_slots={} staging_slots={} \

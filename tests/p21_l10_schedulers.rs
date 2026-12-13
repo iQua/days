@@ -4,13 +4,13 @@ use std::fmt::Write;
 
 use days::scenario::compile_config;
 use days_executor::{
-    CpuConfig, ObservationMode, RunResult, SimulationImage, run_cpu_with_observations,
-    run_scalar_with_observations,
+    Backend, CpuConfig, ObservationMode, RunResult, SimulationImage, run_cpu_with_observations,
+    run_scalar_with_observations, size_default_device_plan, validate,
 };
 
-fn check_backends(image: &SimulationImage, cut: Option<u64>) -> RunResult {
+fn check_hosts(image: &SimulationImage, cut: Option<u64>) -> RunResult {
     let mode = ObservationMode::Full;
-    let mut scalar = run_scalar_with_observations(image, cut, mode).unwrap();
+    let scalar = run_scalar_with_observations(image, cut, mode).unwrap();
     for workers in [1, 2] {
         let config = CpuConfig {
             workers,
@@ -19,6 +19,33 @@ fn check_backends(image: &SimulationImage, cut: Option<u64>) -> RunResult {
         let cpu = run_cpu_with_observations(image, cut, config, mode).unwrap();
         assert_eq!(cpu.result, scalar, "CPU with {workers} workers");
     }
+    scalar
+}
+
+fn check_wfq(image: &SimulationImage) -> RunResult {
+    let scalar = check_hosts(image, None);
+    let refusal = "WFQ requires exact unbounded arithmetic";
+    for device in [Backend::Metal, Backend::Cuda] {
+        let error = validate(image, device).unwrap_err();
+        assert!(error.to_string().contains(refusal), "{error}");
+    }
+    let error = size_default_device_plan(image).unwrap_err();
+    assert!(error.to_string().contains(refusal), "{error}");
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    assert!(matches!(
+        days_executor::run_metal(image, None, Default::default()),
+        Err(days_executor::MetalError::Validation(reason)) if reason.contains(refusal)
+    ));
+    #[cfg(feature = "cuda")]
+    assert!(matches!(
+        days_executor::run_cuda(image, None, Default::default()),
+        Err(days_executor::CudaError::Validation(reason)) if reason.contains(refusal)
+    ));
+    scalar
+}
+
+fn check_drr(image: &SimulationImage, cut: Option<u64>) -> RunResult {
+    let mut scalar = check_hosts(image, cut);
     // Devices omit only the diagnostic planes. Keep all observations and pending events.
     scalar.diagnostics = None;
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
@@ -27,13 +54,20 @@ fn check_backends(image: &SimulationImage, cut: Option<u64>) -> RunResult {
             streams_enabled,
             ..Default::default()
         };
-        let metal = days_executor::run_metal_with_observations(image, cut, config, mode).unwrap();
+        let metal =
+            days_executor::run_metal_with_observations(image, cut, config, ObservationMode::Full)
+                .unwrap();
         assert_eq!(metal.result, scalar, "Metal streams={streams_enabled}");
     }
     #[cfg(feature = "cuda")]
     {
-        let cuda = days_executor::run_cuda_with_observations(image, cut, Default::default(), mode)
-            .unwrap();
+        let cuda = days_executor::run_cuda_with_observations(
+            image,
+            cut,
+            Default::default(),
+            ObservationMode::Full,
+        )
+        .unwrap();
         assert_eq!(cuda.result, scalar);
     }
     scalar
@@ -79,7 +113,11 @@ pkt_size_dist = {{ type = "Uniform", low = {size}, high = {size} }}"#
     let path = dir.path().join("star.toml");
     std::fs::write(&path, config).unwrap();
     let image = compile_config(path).unwrap();
-    let run = check_backends(&image, None);
+    let run = match discipline {
+        "WFQ" => check_wfq(&image),
+        "DRR" => check_drr(&image, None),
+        _ => unreachable!(),
+    };
     assert_eq!(run.summary.received_packets, packets.len() as u128);
 
     // Each packet departs first from its source and then from the shared switch.
@@ -109,10 +147,14 @@ fn wfq_star_keeps_the_first_class_fluidly_active() {
 #[test]
 fn drr_extreme_quantum_matches_scalar_before_and_after_refill() {
     let image = compile_config("tests/p21_a1-core_drr.toml").unwrap();
-    assert!(
-        !check_backends(&image, Some(4_000))
-            .pending_events
-            .is_empty()
-    );
-    assert_eq!(check_backends(&image, None).summary.received_packets, 3);
+    assert!(!check_drr(&image, Some(4_000)).pending_events.is_empty());
+    assert_eq!(check_drr(&image, None).summary.received_packets, 3);
+}
+
+#[test]
+fn compiled_wfq_fixtures_match_scalar_on_cpu_and_refuse_device_execution() {
+    for fixture in ["sched_wfq", "wfq_pfc", "wfq_incast"] {
+        let image = compile_config(format!("configs/leanguard/{fixture}.toml")).unwrap();
+        assert!(check_wfq(&image).summary.received_packets > 0, "{fixture}");
+    }
 }
