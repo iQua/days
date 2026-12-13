@@ -1158,18 +1158,26 @@ pub fn compile_config_with_witnesses(
 ///
 /// The manifest is collected before routing runs and carries only scenario inputs and physical
 /// fabric LP ownership (never Rust-computed hashes, routes, or valid-next-hop lists). Ordinary
-/// lowering calls `lower_impl::<false>` so this opt-in path adds zero cost when unused.
+/// lowering compiles out both the route and stage writers.
 pub fn compile_config_with_ecmp_manifest(
     path: impl AsRef<Path>,
 ) -> Result<(SimulationImage, super::ecmp_manifest::EcmpInputManifest), CompileError> {
-    let (image, inputs) = compile_config_with_witnesses(path)?;
+    let mut inputs = None;
+    let image = compile_text_impl::<true, false>(
+        &read_scenario(path.as_ref())?,
+        RouteWorkers::serial(),
+        None,
+        Backend::Scalar,
+        &mut inputs,
+    )?;
+    let inputs = inputs.expect("route capture requested");
     if inputs.routing.policy == super::EcmpManifestPolicy::ShortestPath {
         return Err(CompileError::Unsupported(
             "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
                 .to_owned(),
         ));
     }
-    Ok((image, inputs.routing))
+    Ok((image.into_image(), inputs.routing))
 }
 
 fn read_scenario(path: &Path) -> Result<String, CompileError> {
@@ -1189,7 +1197,7 @@ fn compile_scenario<const CAPTURE: bool>(
     inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
     let content = read_scenario(path)?;
-    match compile_text_impl::<CAPTURE>(&content, route_workers, None, backend, inputs) {
+    match compile_text_impl::<CAPTURE, CAPTURE>(&content, route_workers, None, backend, inputs) {
         // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
         Err(error @ CompileError::Parse(_)) => {
             compile_adapter::<CAPTURE>(path, &content, route_workers, backend, error, inputs)
@@ -1223,8 +1231,13 @@ fn compile_adapter<const CAPTURE: bool>(
         Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
         Some(Adapter::Template) | None => return Err(parse_error),
     };
-    let image =
-        compile_text_impl::<CAPTURE>(&text, route_workers, Some(&workload), backend, inputs)?;
+    let image = compile_text_impl::<CAPTURE, CAPTURE>(
+        &text,
+        route_workers,
+        Some(&workload),
+        backend,
+        inputs,
+    )?;
     Ok((image, manifest))
 }
 
@@ -1241,10 +1254,10 @@ fn compile_text(
     backend: Backend,
 ) -> Result<ValidatedImage, CompileError> {
     let mut unused = None;
-    compile_text_impl::<false>(content, route_workers, workload, backend, &mut unused)
+    compile_text_impl::<false, false>(content, route_workers, workload, backend, &mut unused)
 }
 
-fn compile_text_impl<const CAPTURE: bool>(
+fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
     content: &str,
     route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
@@ -1288,7 +1301,7 @@ fn compile_text_impl<const CAPTURE: bool>(
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
-    let image = lower_impl::<CAPTURE>(model, &graph, hosts, profile, route_workers, inputs)?;
+    let image = lower_impl::<ROUTES, STAGES>(model, &graph, hosts, profile, route_workers, inputs)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
         CompileError::Invalid(format!("lowered image failed validation: {error}"))
@@ -4004,7 +4017,7 @@ impl LinkDelay {
     }
 }
 
-fn lower_impl<const CAPTURE: bool>(
+fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     model: SupportedModel,
     graph: &petgraph::graph::UnGraph<usize, ()>,
     hosts: HostAttachments,
@@ -4134,7 +4147,7 @@ fn lower_impl<const CAPTURE: bool>(
         computes: compute_table,
         seeded: seeded_all_to_alls,
         streams: stage_streams,
-    } = canonical_flows::<CAPTURE>(
+    } = canonical_flows::<STAGES>(
         model.explicit_flows,
         model.flow_sets,
         (model.collectives, model.computes, &model.streams),
@@ -4153,7 +4166,7 @@ fn lower_impl<const CAPTURE: bool>(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
-    if CAPTURE {
+    if ROUTES {
         let routing = build_routing_inputs(
             model.routing,
             model.seed,
@@ -4165,11 +4178,19 @@ fn lower_impl<const CAPTURE: bool>(
             &collective_table,
             &roce_keys,
         )?;
+        let (stages_csv, rail_csv) = if STAGES {
+            (
+                witnesses::stages_csv(&flows, &notify),
+                witnesses::rail_csv(profile),
+            )
+        } else {
+            Default::default()
+        };
         *inputs = Some(LoweringWitnesses {
             routing,
             groups_csv,
-            stages_csv: witnesses::stages_csv(&flows, &notify),
-            rail_csv: witnesses::rail_csv(profile),
+            stages_csv,
+            rail_csv,
         });
     }
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
@@ -7275,6 +7296,24 @@ mod tests {
         .map(super::ValidatedImage::into_image)
     }
 
+    #[test]
+    fn ecmp_only_leaves_stage_buffers_unallocated() {
+        let mut inputs = None;
+        super::compile_text_impl::<true, false>(
+            include_str!("../../configs/p16/rail_mini_roce.toml"),
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+            &mut inputs,
+        )
+        .unwrap();
+        let inputs = inputs.unwrap();
+        assert!(!inputs.routing.flows.is_empty());
+        assert_eq!(inputs.groups_csv.capacity(), 0);
+        assert_eq!(inputs.stages_csv.capacity(), 0);
+        assert_eq!(inputs.rail_csv.capacity(), 0);
+    }
+
     mod roce_bounds {
         use super::lower;
         use days_executor::{
@@ -7388,7 +7427,7 @@ retransmit_timeout_ns = {timeout}
             let model =
                 SupportedModel::from_source(toml::from_str(text).unwrap(), text, None).unwrap();
             let (graph, hosts, profile) = build_graph_with_profile_from_str(text).unwrap();
-            let seed = lower_impl::<false>(
+            let seed = lower_impl::<false, false>(
                 model,
                 &graph,
                 hosts,
