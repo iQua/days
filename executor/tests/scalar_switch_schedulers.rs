@@ -973,7 +973,7 @@ fn wfq_multilimb_checkpoint() -> (SimulationImage, Ratio<BigUint>) {
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn wfq_overflow_checkpoint() -> SimulationImage {
     let mut checkpoint = image(
-        SchedulerKind::weighted_fair_queue(vec![1]),
+        SchedulerKind::weighted_fair_queue(vec![3]),
         &[(0, 0, 1, 0)],
         4,
     );
@@ -992,10 +992,13 @@ fn wfq_overflow_checkpoint() -> SimulationImage {
     else {
         unreachable!()
     };
-    let maximum = Ratio::from_integer((BigUint::from(1_u8) << 320_usize) - 1_u8);
-    state.virtual_time = maximum.clone();
-    state.finish_times[0] = maximum.clone();
-    state.packet_finish_times.insert(payload, maximum);
+    // V + 8/3 needs 321 numerator bits before the next fluid finish.
+    // At V == finish the fluid queue would already have gone idle.
+    let start = BigUint::from(1_u8) << 319_usize;
+    let finish = Ratio::from_integer(&start + 8_u8);
+    state.virtual_time = Ratio::from_integer(start);
+    state.finish_times[0] = finish.clone();
+    state.packet_finish_times.insert(payload, finish);
     checkpoint
 }
 
@@ -1483,4 +1486,59 @@ fn scheduler_state_stays_within_the_existing_queue_budget() {
     assert!(size_of::<days_executor::WfqSchedulerState>() <= 152);
     assert!(size_of::<SchedulerKind>() <= 152);
     assert!(size_of::<SwitchQueueState>() <= 496);
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn wfq_multilimb_virtual_departure_redistributes_the_exact_remainder() {
+    let mut input = image(
+        SchedulerKind::weighted_fair_queue(vec![1, 1, 1]),
+        &[(0, 0, 3, 0), (1, 1, 10, 0), (2, 2, 1, 2)],
+        32,
+    );
+    let prefix = run_scalar_with_observations(&input, Some(1), ObservationMode::Full).unwrap();
+    input.host_states = prefix.host_states;
+    input.switch_states = prefix.switch_states;
+    input.initial_packets = prefix.resident_packets;
+    input.initial_events = prefix.pending_events;
+
+    // By 2 ns the link supplies 16 bits. Class 0 consumes 1 + epsilon
+    // and finishes virtually, so the remaining class reaches 15 - epsilon.
+    let d = (BigUint::from(1_u8) << 310_usize) - 1_u8;
+    let first = Ratio::new(&d + 1_u8, d.clone());
+    let SchedulerKind::WeightedFairQueue(state) = &mut input.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    state.finish_times[0] = first.clone();
+    state.packet_finish_times.insert(PayloadId(0), first);
+    let scalar = run_scalar_with_observations(&input, Some(3), ObservationMode::Full).unwrap();
+    let SchedulerKind::WeightedFairQueue(state) = &scalar.switch_states[0].queues[0].scheduler
+    else {
+        unreachable!()
+    };
+    assert_eq!(state.virtual_time, Ratio::new(&d * 15_u8 - 1_u8, d.clone()));
+    assert_eq!(state.finish_times[2], Ratio::new(&d * 23_u8 - 1_u8, d));
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let device = run_metal_with_observations(
+            &input,
+            Some(3),
+            MetalConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap();
+        assert_device_full_result_eq(&device.result, &scalar);
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let device = run_cuda_with_observations(
+            &input,
+            Some(3),
+            CudaConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap();
+        assert_device_full_result_eq(&device.result, &scalar);
+    }
 }

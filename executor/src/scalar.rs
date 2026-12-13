@@ -7690,17 +7690,6 @@ fn zero_rational() -> Ratio<BigUint> {
     Ratio::from_integer(BigUint::from(0_u8))
 }
 
-fn wfq_active_weight_sum(state: &WfqSchedulerState) -> BigUint {
-    state
-        .weights
-        .iter()
-        .zip(&state.active_packets)
-        .filter(|(_, active)| **active != 0)
-        .fold(BigUint::from(0_u8), |sum, (weight, _)| {
-            sum + BigUint::from(*weight)
-        })
-}
-
 fn wfq_advance_virtual_time(
     state: &mut WfqSchedulerState,
     time_ns: u64,
@@ -7715,14 +7704,41 @@ fn wfq_advance_virtual_time(
                 previous_ns: state.last_updated_ns,
                 current_ns: time_ns,
             })?;
-    let weight_sum = wfq_active_weight_sum(state);
-    if weight_sum == BigUint::from(0_u8) {
-        return Err(ExecutionError::InvalidSchedulerState(node));
+    if elapsed_ns == 0 {
+        return Ok(());
     }
-    if elapsed_ns != 0 {
-        let numerator = BigUint::from(elapsed_ns) * BigUint::from(rate_bps);
-        let denominator = BigUint::from(1_000_000_000_u64) * weight_sum;
-        state.virtual_time = state.virtual_time.clone() + Ratio::new(numerator, denominator);
+
+    // A class is fluidly backlogged through its last finish tag, even
+    // after the corresponding packet has left the physical link. Between
+    // arrivals only the last tag per class can change the service slope.
+    let mut work = Ratio::new(
+        BigUint::from(elapsed_ns) * BigUint::from(rate_bps),
+        BigUint::from(1_000_000_000_u64),
+    );
+    loop {
+        let mut weight = BigUint::from(0_u8);
+        let mut next = None;
+        for (finish, &class_weight) in state.finish_times.iter().zip(&state.weights) {
+            if finish > &state.virtual_time {
+                weight += class_weight;
+                next = Some(next.map_or(finish, |earliest: &Ratio<BigUint>| earliest.min(finish)));
+            }
+        }
+        let Some(finish) = next else {
+            // The fluid queue can idle while PFC or serialization rounding
+            // holds physical packets. Do not accrue virtual service in a gap.
+            break;
+        };
+        let to_finish = (finish - &state.virtual_time) * &weight;
+        if work < to_finish {
+            state.virtual_time += work / weight;
+            break;
+        }
+        state.virtual_time.clone_from(finish);
+        if work == to_finish {
+            break;
+        }
+        work -= to_finish;
     }
     Ok(())
 }

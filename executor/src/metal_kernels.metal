@@ -3399,6 +3399,172 @@ inline void local_rational_zero(thread uint *numerator, thread uint *denominator
     denominator[0] = 1;
 }
 
+// Work is stored in 16 limbs. A comparison or subtraction multiplies by
+// a 10-limb finish component and a two-limb weight before reducing.
+constant uint WFQ_PRODUCT = WIDE_LIMBS + BIG_LIMBS + 2;
+
+inline void wfq_subtract(thread uint *a, const thread uint *b, uint count) {
+    ulong borrow = 0;
+    for (uint i = 0; i < count; ++i) {
+        ulong sub = ulong(b[i]) + borrow;
+        borrow = ulong(a[i]) < sub;
+        a[i] -= uint(sub);
+    }
+}
+
+// Long division for cross-cancellation at a virtual departure. Unlike
+// rational_add_small, both denominators can span the full checkpoint width.
+inline void wfq_divide(
+    const thread uint *value, const thread uint *divisor,
+    thread uint *quotient, thread uint *remainder, uint count
+) {
+    big_clear(remainder, count);
+    if (big_is_zero(divisor + 1, count - 1)) {
+        remainder[0] = big_div_u32(value, count, divisor[0], quotient);
+        return;
+    }
+    big_clear(quotient, count);
+    for (int bit = int(count * 32) - 1; bit >= 0; --bit) {
+        uint carry = (value[bit / 32] >> (bit % 32)) & 1u;
+        for (uint i = 0; i < count; ++i) {
+            uint high = remainder[i] >> 31;
+            remainder[i] = (remainder[i] << 1) | carry;
+            carry = high;
+        }
+        if (big_compare(remainder, divisor, count) >= 0) {
+            wfq_subtract(remainder, divisor, count);
+            quotient[bit / 32] |= 1u << (bit % 32);
+        }
+    }
+}
+
+inline bool wfq_reduce(
+    const thread uint *num, const thread uint *den,
+    thread uint *out_num, thread uint *out_den, uint width
+) {
+    uint count = WFQ_PRODUCT;
+    while (count > 1 && (num[count - 1] | den[count - 1]) == 0) {
+        --count;
+    }
+    if (big_is_zero(den, count)) {
+        return false;
+    }
+    // Intermediate work need not be canonical until it would exceed the
+    // scratch space. Always reduce the result stored in scheduler state.
+    if (width == WIDE_LIMBS && count <= width) {
+        big_copy(num, out_num, width);
+        big_copy(den, out_den, width);
+        return true;
+    }
+    uint a[WFQ_PRODUCT], b[WFQ_PRODUCT], quotient[WFQ_PRODUCT], remainder[WFQ_PRODUCT];
+    big_copy(num, a, count);
+    big_copy(den, b, count);
+    while (!big_is_zero(b, count)) {
+        wfq_divide(a, b, quotient, remainder, count);
+        big_copy(b, a, count);
+        big_copy(remainder, b, count);
+    }
+    wfq_divide(num, a, quotient, remainder, count);
+    wfq_divide(den, a, b, remainder, count);
+    if (count > width && (!big_is_zero(quotient + width, count - width) ||
+                          !big_is_zero(b + width, count - width))) {
+        return false;
+    }
+    big_clear(out_num, width);
+    big_clear(out_den, width);
+    big_copy(quotient, out_num, min(count, width));
+    big_copy(b, out_den, min(count, width));
+    return true;
+}
+
+// W is the weight of all classes with F > V. Carry A = W*V + remaining
+// service in bits. If A/W crosses the next finish F, remove all weight D
+// ending there: A -= D*F, W -= D. This avoids rounding the crossing time
+// or narrowing a speculative A/W that may exceed the final tag width.
+inline bool wfq_fluid_time(
+    ulong node_base, ulong elapsed, ulong rate, const device ulong *state,
+    thread uint *num, thread uint *den
+) {
+    ulong classes = state[node_base + S_CLASS_COUNT];
+    ulong offset = state[node_base + S_CLASS_OFFSET];
+    uint work_num[WIDE_LIMBS], work_den[WIDE_LIMBS];
+    bool first = true;
+    for (;;) {
+        ulong weight = 0, departing = 0;
+        uint next_num[BIG_LIMBS], next_den[BIG_LIMBS];
+        for (ulong i = 0; i < classes; ++i) {
+            ulong base = offset + i * SCHEDULER_CLASS_WORDS;
+            uint fn[BIG_LIMBS], fd[BIG_LIMBS];
+            rational_load(state, base + SC_FINISH, fn, fd);
+            int order;
+            if (!rational_compare(fn, fd, num, den, order)) {
+                return false;
+            }
+            if (order <= 0) {
+                continue;
+            }
+            ulong w = state[base + SC_VALUE];
+            if (w == 0 || w > NONE / 1000000000ul - weight) {
+                return false;
+            }
+            weight += w;
+            order = -1;
+            if (departing != 0 && !rational_compare(fn, fd, next_num, next_den, order)) {
+                return false;
+            }
+            if (order < 0) {
+                big_copy(fn, next_num, BIG_LIMBS);
+                big_copy(fd, next_den, BIG_LIMBS);
+                departing = w;
+            } else if (order == 0) {
+                departing += w;
+            }
+        }
+        if (weight == 0) {
+            return true;
+        }
+        uint scale[2];
+        if (first) {
+            uint bits[4], service[WIDE_LIMBS];
+            multiply_u64(elapsed, rate, bits);
+            big_multiply(den, BIG_LIMBS, bits, 4, service, WIDE_LIMBS);
+            u64_limbs(weight * 1000000000ul, scale);
+            big_multiply(num, BIG_LIMBS, scale, 2, work_num, WIDE_LIMBS);
+            if (!big_add(work_num, service, WIDE_LIMBS)) {
+                return false;
+            }
+            u64_limbs(1000000000ul, scale);
+            big_multiply(den, BIG_LIMBS, scale, 2, work_den, WIDE_LIMBS);
+            first = false;
+        }
+
+        uint left[WFQ_PRODUCT], right[WFQ_PRODUCT], product[WIDE_LIMBS + BIG_LIMBS];
+        big_multiply(work_num, WIDE_LIMBS, next_den, BIG_LIMBS, left, WFQ_PRODUCT);
+        big_multiply(work_den, WIDE_LIMBS, next_num, BIG_LIMBS, product, WIDE_LIMBS + BIG_LIMBS);
+        u64_limbs(weight, scale);
+        big_multiply(product, WIDE_LIMBS + BIG_LIMBS, scale, 2, right, WFQ_PRODUCT);
+        int order = big_compare(left, right, WFQ_PRODUCT);
+        if (order < 0) {
+            big_multiply(work_den, WIDE_LIMBS, scale, 2, right, WFQ_PRODUCT);
+            big_clear(left, WFQ_PRODUCT);
+            big_copy(work_num, left, WIDE_LIMBS);
+            return wfq_reduce(left, right, num, den, BIG_LIMBS);
+        }
+        big_copy(next_num, num, BIG_LIMBS);
+        big_copy(next_den, den, BIG_LIMBS);
+        if (order == 0 || weight == departing) {
+            return true;
+        }
+        u64_limbs(departing, scale);
+        big_multiply(product, WIDE_LIMBS + BIG_LIMBS, scale, 2, right, WFQ_PRODUCT);
+        wfq_subtract(left, right, WFQ_PRODUCT);
+        big_multiply(work_den, WIDE_LIMBS, next_den, BIG_LIMBS, right, WFQ_PRODUCT);
+        if (!wfq_reduce(left, right, work_num, work_den, WIDE_LIMBS)) {
+            return false;
+        }
+    }
+}
+
 inline bool wfq_advanced_virtual_time(
     ulong node,
     ulong time,
@@ -3424,34 +3590,10 @@ inline bool wfq_advanced_virtual_time(
     if (elapsed == 0) {
         return true;
     }
-    ulong weight_sum;
-    if (
-        !scheduler_active_weight_sum(node_base, scheduler_state, weight_sum) ||
-        weight_sum == 0 ||
-        weight_sum > NONE / 1000000000ul
-    ) {
+    if (!wfq_fluid_time(node_base, elapsed, rate, scheduler_state, numerator, denominator)) {
         set_wfq_arithmetic_error(error, node);
         return false;
     }
-    uint increment[4];
-    multiply_u64(elapsed, rate, increment);
-    uint result_num[BIG_LIMBS];
-    uint result_den[BIG_LIMBS];
-    if (
-        !rational_add_small(
-            numerator,
-            denominator,
-            increment,
-            weight_sum * 1000000000ul,
-            result_num,
-            result_den
-        )
-    ) {
-        set_wfq_arithmetic_error(error, node);
-        return false;
-    }
-    big_copy(result_num, numerator, BIG_LIMBS);
-    big_copy(result_den, denominator, BIG_LIMBS);
     return true;
 }
 
