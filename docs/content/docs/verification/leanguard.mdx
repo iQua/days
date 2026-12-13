@@ -540,10 +540,13 @@ written by `compile_config_with_ecmp_manifest` (Lean rules:
   equality, inter-hop arrival causality, and joins to `tx_complete`, `remote_arrival`,
   `pending_event` (for finite-horizon prefixes), and the one `summary` row's total departures.
   Empty event logs (zero `tx_start` rows) are rejected.
-- The `tx_complete` join checks that each start has its completion row at the time and sequence
-  the start records. It does not check that the completion lies a serialization time after the
-  start, or that its event key follows the start's: a 1,000-byte start and its completion both at
-  time 0, with the completion's key first, are accepted.
+- Each start's completion obligation is discharged by exactly one row at the event key the start
+  records: a `tx_complete` row, or, in a finite-horizon prefix, a `pending_tx_complete` row (a
+  prefix may have no `tx_complete` row at all). Either row must carry the start's sender LP,
+  payload, flow, packet kind and size; a `remote_arrival` or `pending_remote_arrival` row
+  discharges the arrival in the same way. The join does not check that the completion lies a
+  serialization time after the start, or that its event key follows the start's: a 1,000-byte
+  start and its completion both at time 0, with the completion's key first, are accepted.
 
 ## Continuous integration
 
