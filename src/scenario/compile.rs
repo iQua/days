@@ -1,3 +1,7 @@
+mod witnesses;
+
+pub use witnesses::LoweringWitnesses;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -1093,8 +1097,7 @@ pub fn compile_config_with_route_workers(
     path: impl AsRef<Path>,
     route_workers: RouteWorkers,
 ) -> Result<SimulationImage, CompileError> {
-    compile_scenario(path.as_ref(), route_workers, None, Backend::Scalar)
-        .map(ValidatedImage::into_image)
+    compile_config_with_manifest(path, route_workers).map(|(image, _)| image)
 }
 
 /// Lowers a TOML scenario's topology, switch and link configuration (and any stage groups it
@@ -1104,8 +1107,8 @@ pub fn compile_config_with_workload(
     workload: &super::workload::Workload,
     route_workers: RouteWorkers,
 ) -> Result<SimulationImage, CompileError> {
-    compile_scenario(
-        path.as_ref(),
+    compile_text(
+        &read_scenario(path.as_ref())?,
         route_workers,
         Some(workload),
         Backend::Scalar,
@@ -1132,14 +1135,22 @@ pub fn compile_config_validated(
     route_workers: RouteWorkers,
     backend: Backend,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
-    let path = path.as_ref();
-    let content = read_scenario(path)?;
-    match compile_text(&content, route_workers, None, backend) {
-        Err(error @ CompileError::Parse(_)) => {
-            compile_adapter(path, &content, route_workers, backend, error)
-        }
-        other => other.map(|image| (image, None)),
-    }
+    compile_scenario::<false>(path.as_ref(), route_workers, backend, &mut None)
+}
+
+/// Lower with independent routing and workload inputs for LeanGuard. All witnesses
+/// are produced before route selection, including messages absent from progress logs.
+pub fn compile_config_with_witnesses(
+    path: impl AsRef<Path>,
+) -> Result<(SimulationImage, LoweringWitnesses), CompileError> {
+    let mut inputs = None;
+    let (image, _) = compile_scenario::<true>(
+        path.as_ref(),
+        RouteWorkers::serial(),
+        Backend::Scalar,
+        &mut inputs,
+    )?;
+    Ok((image.into_image(), inputs.expect("capture requested")))
 }
 
 /// Lowers an ECMP scenario together with its INPUT-only [`super::ecmp_manifest::EcmpInputManifest`]
@@ -1151,22 +1162,14 @@ pub fn compile_config_validated(
 pub fn compile_config_with_ecmp_manifest(
     path: impl AsRef<Path>,
 ) -> Result<(SimulationImage, super::ecmp_manifest::EcmpInputManifest), CompileError> {
-    let content = read_scenario(path.as_ref())?;
-    let mut manifest = None;
-    let image = compile_text_impl::<true>(
-        &content,
-        RouteWorkers::serial(),
-        None,
-        Backend::Scalar,
-        &mut manifest,
-    )?;
-    let manifest = manifest.ok_or_else(|| {
-        CompileError::Unsupported(
+    let (image, inputs) = compile_config_with_witnesses(path)?;
+    if inputs.routing.policy == super::EcmpManifestPolicy::ShortestPath {
+        return Err(CompileError::Unsupported(
             "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
                 .to_owned(),
-        )
-    })?;
-    Ok((image.into_image(), manifest))
+        ));
+    }
+    Ok((image, inputs.routing))
 }
 
 fn read_scenario(path: &Path) -> Result<String, CompileError> {
@@ -1179,73 +1182,56 @@ fn read_scenario(path: &Path) -> Result<String, CompileError> {
     Ok(content)
 }
 
-fn compile_scenario(
+fn compile_scenario<const CAPTURE: bool>(
     path: &Path,
     route_workers: RouteWorkers,
-    workload: Option<&super::workload::Workload>,
     backend: Backend,
-) -> Result<ValidatedImage, CompileError> {
+    inputs: &mut Option<LoweringWitnesses>,
+) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
     let content = read_scenario(path)?;
-    match compile_text(&content, route_workers, workload, backend) {
+    match compile_text_impl::<CAPTURE>(&content, route_workers, None, backend, inputs) {
         // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
-        Err(error @ CompileError::Parse(_)) if workload.is_none() => {
-            compile_adapter(path, &content, route_workers, backend, error).map(|(image, _)| image)
+        Err(error @ CompileError::Parse(_)) => {
+            compile_adapter::<CAPTURE>(path, &content, route_workers, backend, error, inputs)
         }
-        other => other,
+        other => other.map(|image| (image, None)),
     }
 }
 
 #[cold]
-fn compile_adapter(
+fn compile_adapter<const CAPTURE: bool>(
     path: &Path,
     content: &str,
     route_workers: RouteWorkers,
     backend: Backend,
     parse_error: CompileError,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
     use crate::workload::{self, Adapter};
 
-    match workload::adapter(content) {
-        Some(Adapter::Aicb) => compile_aicb(path, content, route_workers, backend),
+    let (text, workload, manifest) = match workload::adapter(content) {
+        Some(Adapter::Aicb) => {
+            let prepared = workload::aicb::prepare(path, content)
+                .map_err(|error| CompileError::Invalid(format!("AICB scenario: {error}")))?;
+            (prepared.text, prepared.workload, Some(prepared.manifest))
+        }
         Some(Adapter::Chakra) => {
             let prepared = workload::chakra::prepare(path, content)
                 .map_err(|error| CompileError::Invalid(format!("Chakra scenario: {error}")))?;
-            let image = compile_text(
-                &prepared.text,
-                route_workers,
-                Some(&prepared.workload),
-                backend,
-            )?;
-            Ok((image, None))
+            (prepared.text, prepared.workload, None)
         }
-        Some(Adapter::Conflicting) => Err(conflicting_adapters()),
-        Some(Adapter::Template) | None => Err(parse_error),
-    }
+        Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
+        Some(Adapter::Template) | None => return Err(parse_error),
+    };
+    let image =
+        compile_text_impl::<CAPTURE>(&text, route_workers, Some(&workload), backend, inputs)?;
+    Ok((image, manifest))
 }
 
 fn conflicting_adapters() -> CompileError {
     CompileError::Unsupported(
         "a scenario must choose one of `[workload.aicb]`, `[workload.chakra]`, and `[workload.template]`".to_owned(),
     )
-}
-
-/// Lowers an AICB scenario: the adapter reads the trace and `SimAI.conf` it names and returns the
-/// scenario text with the derived fabric tables and the workload IR (`crate::workload::aicb`).
-fn compile_aicb(
-    path: &Path,
-    content: &str,
-    route_workers: RouteWorkers,
-    backend: Backend,
-) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
-    let prepared = crate::workload::aicb::prepare(path, content)
-        .map_err(|error| CompileError::Invalid(format!("AICB scenario: {error}")))?;
-    let image = compile_text(
-        &prepared.text,
-        route_workers,
-        Some(&prepared.workload),
-        backend,
-    )?;
-    Ok((image, Some(prepared.manifest)))
 }
 
 fn compile_text(
@@ -1258,12 +1244,12 @@ fn compile_text(
     compile_text_impl::<false>(content, route_workers, workload, backend, &mut unused)
 }
 
-fn compile_text_impl<const CAPTURE_ECMP: bool>(
+fn compile_text_impl<const CAPTURE: bool>(
     content: &str,
     route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
     backend: Backend,
-    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<ValidatedImage, CompileError> {
     crate::validate_config_text(content).map_err(CompileError::Unsupported)?;
 
@@ -1302,8 +1288,7 @@ fn compile_text_impl<const CAPTURE_ECMP: bool>(
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
-    let image =
-        lower_impl::<CAPTURE_ECMP>(model, &graph, hosts, profile, route_workers, ecmp_manifest)?;
+    let image = lower_impl::<CAPTURE>(model, &graph, hosts, profile, route_workers, inputs)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
         CompileError::Invalid(format!("lowered image failed validation: {error}"))
@@ -4019,13 +4004,13 @@ impl LinkDelay {
     }
 }
 
-fn lower_impl<const CAPTURE_ECMP: bool>(
+fn lower_impl<const CAPTURE: bool>(
     model: SupportedModel,
     graph: &petgraph::graph::UnGraph<usize, ()>,
     hosts: HostAttachments,
     profile: TopologyProfile,
     route_workers: RouteWorkers,
-    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<SimulationImage, CompileError> {
     if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
         && !matches!(profile, TopologyProfile::Rail(_))
@@ -4142,13 +4127,14 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         .map(LpKey::Host)
         .chain(switch_port_keys.iter().copied())
         .collect::<Vec<_>>();
+    let mut groups_csv = String::new();
     let CanonicalFlows {
         mut flows,
         collectives: collective_table,
         computes: compute_table,
         seeded: seeded_all_to_alls,
         streams: stage_streams,
-    } = canonical_flows(
+    } = canonical_flows::<CAPTURE>(
         model.explicit_flows,
         model.flow_sets,
         (model.collectives, model.computes, &model.streams),
@@ -4156,6 +4142,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         &host_topology_ids,
         &hosts,
         model.seed,
+        &mut groups_csv,
     )?;
     // Same-server collective messages on the rail fabric cross NVLink, which Days models
     // delay-only: each lowers to a stage notify on a host-to-host lane (P16 H2, ruling H2-1).
@@ -4167,17 +4154,24 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
-    if CAPTURE_ECMP {
-        *ecmp_manifest = Some(build_ecmp_input_manifest(
+    if CAPTURE {
+        let routing = build_routing_inputs(
             model.routing,
             model.seed,
             profile,
+            graph.node_count() as u64,
             &host_attachment_switches,
             &ids,
             &flows,
             &collective_table,
             &roce_keys,
-        )?);
+        )?;
+        *inputs = Some(LoweringWitnesses {
+            routing,
+            groups_csv,
+            stages_csv: witnesses::stages_csv(&flows, &notify),
+            rail_csv: witnesses::rail_csv(profile),
+        });
     }
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
     let flow_ids = CanonicalFlowIds::new(&flows)?;
@@ -5254,10 +5248,11 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
 
 #[cold]
 #[allow(clippy::too_many_arguments)]
-fn build_ecmp_input_manifest(
+fn build_routing_inputs(
     routing: RoutingPolicy,
     seed: u64,
     profile: TopologyProfile,
+    switches: u64,
     host_attachment_switches: &BTreeMap<u64, u64>,
     ids: &StableIds,
     flows: &[FlowInput],
@@ -5271,6 +5266,10 @@ fn build_ecmp_input_manifest(
     };
 
     let (policy, topology) = match (routing, profile) {
+        (RoutingPolicy::ShortestPath, _) => (
+            EcmpManifestPolicy::ShortestPath,
+            EcmpTopologyParams::Graph { switches },
+        ),
         (
             RoutingPolicy::FatTreeEcmp,
             TopologyProfile::FatTree {
@@ -5680,10 +5679,11 @@ fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
 /// `channels`), `n - 1` steps for an AllGather or ReduceScatter and `2 (n - 1)` for an AllReduce,
 /// and messages of `floor(floor(S / n) / c)` bytes. The group keeps the collective's name, ranks
 /// and `after`, so what follows it waits for each rank's delay.
-fn single_server_delays(
+fn single_server_delays<const CAPTURE: bool>(
     collectives: Vec<CollectiveKey>,
     computes: &mut Vec<ComputeKey>,
     locality: ServerLocality,
+    folded: &mut BTreeMap<String, CollectiveKey>,
 ) -> Result<Vec<CollectiveKey>, CompileError> {
     let mut remaining = Vec::with_capacity(collectives.len());
     for (index, key) in collectives.into_iter().enumerate() {
@@ -5732,11 +5732,16 @@ fn single_server_delays(
         } else {
             duration_ns
         };
+        // Preserve the pre-fold declaration for the compute id assigned after sorting.
+        let original = CAPTURE.then(|| key.clone());
+        let name = key
+            .name
+            .unwrap_or_else(|| format!("\u{0}single-server collective {index}"));
+        if let Some(original) = original {
+            folded.insert(name.clone(), original);
+        }
         computes.push(ComputeKey {
-            // An unnamed collective cannot be followed; it still runs its delay.
-            name: key
-                .name
-                .unwrap_or_else(|| format!("\u{0}single-server collective {index}")),
+            name,
             hosts: key.sources,
             duration_ns,
             after: key.after,
@@ -5775,7 +5780,7 @@ fn collective_ordinal(table: &[CollectiveKey], semantic: &CollectiveKey) -> u64 
     u64::try_from(index).expect("the collective table length fits u64")
 }
 
-fn canonical_flows(
+fn canonical_flows<const CAPTURE: bool>(
     mut explicit: Vec<ExplicitFlowKey>,
     mut flow_sets: Vec<FlowSetKey>,
     (mut collectives, mut computes, streams): (
@@ -5787,6 +5792,7 @@ fn canonical_flows(
     hosts: &BTreeSet<u64>,
     host_attachments: &HostAttachments,
     seed: u64,
+    groups_csv: &mut String,
 ) -> Result<CanonicalFlows, CompileError> {
     explicit.sort();
     flow_sets.sort();
@@ -5932,6 +5938,7 @@ fn canonical_flows(
     // Validate the DAG with its declared kinds. A folded ring may neither bypass the
     // compute-gate rule nor satisfy it for a successor. Only the references change.
     let mut groups = resolve_stage_groups(&collectives, &computes)?;
+    let mut folded = BTreeMap::new();
     if let TopologyProfile::Rail(rail) = profile {
         let locality = ServerLocality::new(rail);
         if collectives
@@ -5939,12 +5946,16 @@ fn canonical_flows(
             .any(|key| single_server_ring(key, locality))
         {
             drop(groups);
-            collectives = single_server_delays(collectives, &mut computes, locality)?;
+            collectives =
+                single_server_delays::<CAPTURE>(collectives, &mut computes, locality, &mut folded)?;
             computes.sort_unstable();
             groups = stage_group_index(&collectives, &computes)?;
         }
     }
 
+    if CAPTURE {
+        *groups_csv = witnesses::groups_csv(&collectives, &computes, streams, &folded);
+    }
     let collective_table = collectives
         .iter()
         .cloned()
