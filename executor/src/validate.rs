@@ -7420,6 +7420,8 @@ fn validate_global_time_capacity(
     backend: Backend,
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
+    let mut retry_service = 0_u64;
+    let mut longest_retry_route = 0_u64;
     let live_payloads = flow_index.live_payloads(image);
     let service_payloads = if matches!(backend, Backend::Metal | Backend::Cuda) {
         let mut payloads = image
@@ -7475,6 +7477,7 @@ fn validate_global_time_capacity(
             continue;
         }
         let flow = flow(image, packet.flow).expect("packet validation established the flow");
+        let previous = service_bound;
         for link_id in packet_route(flow, packet.kind) {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
@@ -7486,6 +7489,11 @@ fn validate_global_time_capacity(
                     packet.id, link.id
                 ))
             })?;
+        }
+        if matches!(packet.kind, PacketKind::TcpData(header) if header.retransmission) {
+            let route_delay = service_bound - previous;
+            retry_service += route_delay;
+            longest_retry_route = longest_retry_route.max(route_delay);
         }
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
@@ -7641,6 +7649,14 @@ fn validate_global_time_capacity(
         .max()
         .unwrap_or(0);
     let maximum_work_time = maximum_initial_time.max(maximum_generator_time);
+    // TCP retries can still be crossing earlier hops at a save. Each new
+    // transmission starts by the stop, so one full route from the stop
+    // covers its arrival and the remaining suffix checked on reload. Bound
+    // all other service from the stop as well, including any queueing.
+    let headroom = u64::MAX - image.stop_time_ns.max(maximum_work_time);
+    if retry_service != 0 && (service_bound - retry_service).max(longest_retry_route) <= headroom {
+        return Ok(work);
+    }
     let bound_name = if reserves_pfc_time {
         "conservative service/PFC time bound"
     } else {
@@ -7856,14 +7872,26 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
     // even when the next hop runs in a separate partition.
     let delayed = tcp_ready.values().any(|wakeup| wakeup.last_ns != 0);
     let mut visible = BTreeMap::new();
+    let mut pending_ack = BTreeMap::<_, u64>::new();
+    let first_ns = image.initial_events[0].key.time_ns;
+    let mut first_deliveries = BTreeSet::new();
     let mut record = |id, at_sender: bool, delivery_ns: Option<u64>| {
-        if let Some(crate::PacketDescriptor {
-            flow,
-            kind: PacketKind::TcpData(header),
-            ..
-        }) = packet(image, id)
-        {
-            visible.insert((*flow, header.sequence, id), (at_sender, delivery_ns));
+        let packet = packet(image, id).expect("validated placement");
+        match packet.kind {
+            PacketKind::TcpData(header) => {
+                visible.insert((packet.flow, header.sequence, id), (at_sender, delivery_ns));
+                if delivery_ns == Some(first_ns) {
+                    first_deliveries.insert(packet.flow);
+                }
+            }
+            PacketKind::TcpAck(_) => {
+                let earliest = delivery_ns.unwrap_or(first_ns);
+                pending_ack
+                    .entry(packet.flow)
+                    .and_modify(|t| *t = (*t).min(earliest))
+                    .or_insert(earliest);
+            }
+            _ => {}
         }
     };
     if delayed {
@@ -7918,14 +7946,14 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         let first = segments.and_then(|s| s.first_key_value());
         // A wire placement protects the token only until its own delivery.
         // After that instant a later remote copy can affect Scalar alone.
-        let remote_only = |last_start| {
+        let remote_only = |last_start, after| {
             let starts = (packet.flow, sequence, PayloadId(0))
                 ..=(packet.flow, last_start, PayloadId(u64::MAX));
             let mut remote = false;
             for (&(_, _, id), &(local, delivery)) in visible.range(starts) {
                 if id == payload
                     || delivery
-                        .zip(wakeup.expires_ns)
+                        .zip(after)
                         .is_some_and(|(end, expiry)| end <= expiry)
                 {
                     continue;
@@ -7942,13 +7970,36 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
                 "payload {payload:?} TCP wakeup depends on a remote overlapping segment"
             ))
         };
-        // A fully retired wakeup shrinks to one byte. A remote wire copy
-        // at exactly its start would keep the original length on Scalar.
-        if packet.size_bytes > 1
-            && first.is_none_or(|(&ack, _)| ack.saturating_sub(sequence) >= packet.size_bytes)
-            && remote_only(sequence)
-        {
-            return Err(remote_overlap());
+        // After retirement even a sender-visible predecessor cannot keep
+        // the token's length. An exact remote twin can. A new ACK needs
+        // at least the final reverse link, but an import can arrive sooner.
+        if packet.size_bytes > 1 && remote_only(sequence, wakeup.expires_ns) {
+            if first.is_none_or(|(&ack, _)| ack.saturating_sub(sequence) >= packet.size_bytes) {
+                return Err(remote_overlap());
+            }
+            let flow = &image.flows[packet.flow.0 as usize];
+            let target = &image.nodes[flow.target.0 as usize];
+            let receiver =
+                host_tcp_receiver(&image.host_states[target.state_slot as usize], flow.id);
+            let delay = receiver
+                .and_then(|r| {
+                    let last = link(image, *flow.reverse_route.last()?)?;
+                    last.delay_ns(r.ack_size_bytes).ok()
+                })
+                .unwrap_or(0);
+            // Without a pending delivery at the first instant, even a
+            // one-byte transmission needs a later instant to arrive.
+            let data = first_ns.saturating_add(u64::from(!first_deliveries.contains(&flow.id)));
+            let mut earliest = data.saturating_add(delay);
+            if let Some(&pending) = pending_ack.get(&flow.id) {
+                earliest = earliest.min(pending);
+            }
+            if earliest < wakeup.last_ns
+                && earliest <= image.stop_time_ns
+                && remote_only(sequence, Some(earliest))
+            {
+                return Err(remote_overlap());
+            }
         }
         let (Some(segments), Some((&ack, head))) = (segments, first) else {
             continue;
@@ -7966,7 +8017,7 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
         let within_mss = tcp_sender_mss(image, packet.flow, |slot| image.host_states.get(slot))
             .is_some_and(|mss| ack - sequence < mss);
         let last_start = if within_mss { ack - 1 } else { sequence };
-        if remote_only(last_start) {
+        if remote_only(last_start, wakeup.expires_ns) {
             return Err(remote_overlap());
         }
         // A later ACK must not turn a retired control into a matching

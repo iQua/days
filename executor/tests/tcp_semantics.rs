@@ -5569,35 +5569,34 @@ fn retired_copy_checkpoint(size: u64) -> SimulationImage {
     start
 }
 
+fn wire_twins(size: u64, first_ns: u64, twin_ns: u64) -> SimulationImage {
+    let mut start = retired_copy_checkpoint(size);
+    let twin = start
+        .initial_events
+        .iter_mut()
+        .find(|event| event.payload == PayloadId(8))
+        .unwrap();
+    twin.key.time_ns = twin_ns;
+    let mut first = *twin;
+    first.key.time_ns = first_ns;
+    first.key.origin_seq = start.host_states[0].next_origin_seq;
+    start.host_states[0].next_origin_seq += 1;
+    first.payload = FIRST;
+    start.initial_events.push(first);
+    start.initial_events.sort_by_key(|event| event.key);
+    start
+}
+
 #[test]
 fn review_l9_wire_twin() {
     for size in [128, 1, 500] {
-        let mut start = retired_copy_checkpoint(size);
-        let twin = start
-            .initial_events
-            .iter_mut()
-            .find(|event| event.payload == PayloadId(8))
-            .unwrap();
-        twin.key.time_ns = 2;
-        let mut first = *twin;
-        first.key.time_ns = 1;
-        first.key.origin_seq = start.host_states[0].next_origin_seq;
-        start.host_states[0].next_origin_seq += 1;
-        first.payload = FIRST;
-        start.initial_events.push(first);
-        start.initial_events.sort_by_key(|event| event.key);
+        let start = wire_twins(size, 1, 2);
         if size == 128 {
             admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
             // The twin cannot affect a cut if it is gone by the time
             // FIRST itself is delivered.
             for delivery in [2, 3] {
-                let arrival = start
-                    .initial_events
-                    .iter_mut()
-                    .find(|e| e.kind == EventKind::RemoteArrival && e.payload == FIRST)
-                    .unwrap();
-                arrival.key.time_ns = delivery;
-                start.initial_events.sort_by_key(|event| event.key);
+                let start = wire_twins(size, delivery, 2);
                 let result = admission::resume(&start, Some(delivery + 1));
                 assert_eq!(result.resident_packets[0].id, FIRST);
                 assert_eq!(result.resident_packets[0].size_bytes, 1);
@@ -5613,31 +5612,12 @@ fn review_l9_wire_twin() {
 #[test]
 fn review_l9_wire_twin_after_advancing_ack() {
     for size in [500, 512, 524] {
-        let mut start = retired_copy_checkpoint(size);
-        let twin = start
-            .initial_events
-            .iter_mut()
-            .find(|e| e.payload == PayloadId(8))
-            .unwrap();
-        twin.key.time_ns = 6;
-        let mut first = *twin;
-        first.key.time_ns = 1;
-        first.key.origin_seq = start.host_states[0].next_origin_seq;
-        start.host_states[0].next_origin_seq += 1;
-        first.payload = FIRST;
-        start.initial_events.push(first);
-        start.initial_events.sort_by_key(|e| e.key);
+        let start = wire_twins(size, 1, 6);
         // The advancing ACK at 5 retires the segment. Only the remote
         // partition can still see its full length at the cut before 6.
         admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
 
-        let twin = start
-            .initial_events
-            .iter_mut()
-            .find(|e| e.payload == PayloadId(8))
-            .unwrap();
-        twin.key.time_ns = 5;
-        admission::resume(&start, Some(6));
+        admission::resume(&wire_twins(size, 1, 5), Some(6));
     }
 }
 
