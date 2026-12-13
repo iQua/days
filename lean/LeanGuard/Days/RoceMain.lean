@@ -107,12 +107,12 @@ def main (args : List String) : IO UInt32 := do
             let receiverRows ← inRole "receiver" (parseReceiverCsv receiver)
             let dcqcnRows ← inRole "dcqcn"
               (LeanGuard.Days.DcqcnEventLog.parseCsv dcqcn (allowEmpty := true))
-            checkTrace options.stop options.horizon senderRows receiverRows dcqcnRows (← pfc)
-            if let some content := collective then
-              let collectiveRows ←
-                inRole "collective"
-                  (LeanGuard.Days.CollectiveEventLog.parseCsv content (allowEmpty := true))
-              LeanGuard.Days.RoceStages.checkStages options.horizon collectiveRows senderRows
+            let stages ← collective.mapM fun content => inRole "collective"
+              (LeanGuard.Days.CollectiveEventLog.parseCsv content (allowEmpty := true))
+            let stop := options.stop.orElse (fun _ => stages.bind fun rs => rs.head?.map (·.stopTimeNs))
+            checkTrace stop options.horizon senderRows receiverRows dcqcnRows (← pfc)
+            if let some rows := stages then
+              LeanGuard.Days.RoceStages.checkStages stop options.horizon rows senderRows receiverRows
   | _ =>
       IO.eprintln usage
       pure 2

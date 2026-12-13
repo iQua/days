@@ -55,11 +55,21 @@ structure Row where
   srcLine : Nat
   deriving Repr
 
-def parseState
-    (fieldPrefix : String)
-    (idx : Std.HashMap String Nat)
-    (fields : Array String) : Except String Dcqcn.State := do
-  let field := fun name => getField idx fields s!"{fieldPrefix}_{name}"
+def parseConfig (field : String → Except String String) : Except String Dcqcn.Config := do
+  pure
+    { initialRateBps := ← parseU64 (← field "initial_rate_bps")
+      minimumRateBps := ← parseU64 (← field "minimum_rate_bps")
+      maximumRateBps := ← parseU64 (← field "maximum_rate_bps")
+      additiveRateBps := ← parseU64 (← field "additive_rate_bps")
+      hyperRateBps := ← parseU64 (← field "hyper_rate_bps")
+      gQ63 := ← parseU64 (← field "g_q63")
+      alphaIntervalNs := ← parseU64 (← field "alpha_interval_ns")
+      decreaseIntervalNs := ← parseU64 (← field "decrease_interval_ns")
+      increaseIntervalNs := ← parseU64 (← field "increase_interval_ns")
+      fastRecoverySteps := ← parseU64 (← field "fast_recovery_steps")
+      clampTargetRate := ← parseBit (← field "clamp_target_rate") }
+
+def parseState (field : String → Except String String) : Except String Dcqcn.State := do
   pure
     { alphaQ63 := ← parseU64 (← field "alpha_q63")
       currentRateBps := ← parseU64 (← field "current_rate_bps")
@@ -92,20 +102,9 @@ def parseRow (lineNo : Nat) (idx : Std.HashMap String Nat) (fields : Array Strin
           { alphaTicks := ← parseU64 (← field "alpha_ticks")
             increaseFires := ← parseU64 (← field "increase_fires")
             decreaseCuts := ← parseU64 (← field "decrease_cuts") }
-        config :=
-          { initialRateBps := ← parseU64 (← field "initial_rate_bps")
-            minimumRateBps := ← parseU64 (← field "minimum_rate_bps")
-            maximumRateBps := ← parseU64 (← field "maximum_rate_bps")
-            additiveRateBps := ← parseU64 (← field "additive_rate_bps")
-            hyperRateBps := ← parseU64 (← field "hyper_rate_bps")
-            gQ63 := ← parseU64 (← field "g_q63")
-            alphaIntervalNs := ← parseU64 (← field "alpha_interval_ns")
-            decreaseIntervalNs := ← parseU64 (← field "decrease_interval_ns")
-            increaseIntervalNs := ← parseU64 (← field "increase_interval_ns")
-            fastRecoverySteps := ← parseU64 (← field "fast_recovery_steps")
-            clampTargetRate := ← parseBit (← field "clamp_target_rate") }
-        before := ← parseState "before" idx fields
-        after := ← parseState "after" idx fields
+        config := ← parseConfig field
+        before := ← parseState (fun name => field s!"before_{name}")
+        after := ← parseState (fun name => field s!"after_{name}")
         srcLine := lineNo }
   match result with
   | .ok row => pure row
@@ -166,24 +165,30 @@ def checkRow (row : Row) : Except String Unit := do
       "DCQCN advance row applied no rate instant and froze nothing"
 
 structure SourceState where
+  node : Nat
   config : Dcqcn.Config
   after : Dcqcn.State
   frozen : Bool
+  lastTick : Option Nat
+  interval : Option Nat
 
-/-- One pass in row order, keyed by (node, flow): a row first continues its source (the pristine
-controller for the first row, the previous `after` otherwise, never after a freeze), then obeys
-its own transition rule, so the first rejected line is the earliest violation. -/
+/-- A flow has one owner and one controller. Every unreliable tick has a row, so even the
+standalone log must fit a single grid. Witness replay additionally pins its origin and spacing. -/
 def checkRows (rows : List Row) : Except String Unit := do
   require 1 (!rows.isEmpty) "empty DCQCN trace"
   checkOrder rows
-  let mut sources : Std.HashMap (Nat × Nat) SourceState := {}
+  let mut sources : Std.HashMap Nat SourceState := ∅
   for row in rows do
-    let source := (row.nodeId, row.flowId)
-    match sources.get? source with
+    let mut lastTick := none
+    let mut interval := none
+    match sources.get? row.flowId with
     | none =>
         require row.srcLine (row.before = Dcqcn.pristine row.config)
           s!"DCQCN first state is not pristine for source (node_id={row.nodeId}, flow_id={row.flowId})"
     | some prior =>
+        require row.srcLine (prior.node = row.nodeId) "DCQCN flow changed sender"
+        lastTick := prior.lastTick
+        interval := prior.interval
         require row.srcLine (!prior.frozen)
           s!"DCQCN row after the freeze of source (node_id={row.nodeId}, flow_id={row.flowId})"
         require row.srcLine (prior.config = row.config)
@@ -191,7 +196,14 @@ def checkRows (rows : List Row) : Except String Unit := do
         require row.srcLine (prior.after = row.before)
           s!"DCQCN state discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
     checkRow row
-    sources := sources.insert source { config := row.config, after := row.after, frozen := row.frozen }
+    if row.kind = .tick then
+      if let some t := lastTick then
+        let gap := row.key.timeNs - t
+        require row.srcLine (gap > 0 && interval.all (· == gap)) "irregular DCQCN tick grid"
+        interval := some gap
+      lastTick := some row.key.timeNs
+    sources := sources.insert row.flowId
+      ⟨row.nodeId, row.config, row.after, row.frozen, lastTick, interval⟩
 
 /-! ## The CNP join for unreliable flows (P16 D1 fix round 1)
 
@@ -221,7 +233,7 @@ def parseCnpCsv (content : String) : Except String (List CnpArrival) :=
           srcLine := lineNo }
     row.mapError fun error => s!"line {lineNo}: {error}"
 
-/-- `(time, flow, payload)` order, strictly increasing (a payload arrives once). -/
+/-- Strict `(time, flow, payload)` order. Payload identity also spans distinct times and flows. -/
 def checkCnpOrder : List CnpArrival → Except String Unit
   | [] | [_] => pure ()
   | first :: second :: rest => do
@@ -249,7 +261,11 @@ def checkCnpJoin (rows : List Row) (cnps : List CnpArrival) : Except String Unit
     if row.kind = .feedback && unreliable.contains row.flowId then
       let key := (row.key.timeNs, row.flowId)
       feedback := feedback.insert key (feedback.getD key 0 + 1)
+  let mut seen : Std.HashSet Nat := ∅
   for cnp in cnps do
+    if seen.contains cnp.payload then
+      throw s!"cnp: line {cnp.srcLine}: CNP payload {cnp.payload} already delivered"
+    seen := seen.insert cnp.payload
     if !unreliable.contains cnp.flowId then
       throw s!"cnp: line {cnp.srcLine}: CNP arrival for flow {cnp.flowId}, which has no DCQCN tick rows (not an unreliable DCQCN flow)"
     let live := (freeze.get? cnp.flowId).all (cnp.timeNs ≤ ·)
