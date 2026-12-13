@@ -146,7 +146,7 @@ theorem constantGlobalBoundsValid
   subst target
   obtain ⟨node, state, result, htransition, hchild⟩ := hedge
   rcases haccepted.2.2.1 with
-    ⟨_, hroleCorrectAxiom, _, hadvance, _, _, _, hcoverage,
+    ⟨_, hroleCorrectAxiom, _, hadvance, _, _, _, _,
       hsoundness, _, _⟩
   have hroleCorrect :=
     hroleCorrectAxiom node parent state result htransition
@@ -155,13 +155,8 @@ theorem constantGlobalBoundsValid
     intro heq
     apply hremote
     exact hnodeTarget.trans heq.symm
-  obtain ⟨channel, hchannel, hsource, hchannelTarget, hkind⟩ :=
-    hcoverage
-      node parent state result htransition child hchild hchildRemote
-  obtain ⟨_, _, _, _, hdelay⟩ :=
-    hsoundness
-      node parent state result htransition child hchild hchildRemote
-      channel hchannel hsource hchannelTarget hkind
+  obtain ⟨channel, hchannel, _, hdelay⟩ :=
+    hsoundness node parent state result htransition child hchild hchildRemote
   obtain ⟨seed, hseed, hseedLeParent⟩ :=
     potentiallyReachable_seed_time_le
       hadvance hparentReachable
@@ -181,7 +176,7 @@ theorem constantGlobalBoundsValid
         frontier + lookahead ≤
           parent.key.timeNs + channel.minDelayNs :=
       Nat.add_le_add hfrontierLeParent hlookaheadLe
-    exact Nat.le_trans hhorizon (Nat.le_trans hsum hdelay.2)
+    exact Nat.le_trans hhorizon (Nat.le_trans hsum hdelay.lowerBound)
   intro hbelow
   have htimeLt :
       child.key.timeNs < globalHorizon image start.machine :=
@@ -290,7 +285,7 @@ private theorem roundReachabilityInvariant_step
     RoundReachabilityInvariant image transition startPending after := by
   rcases hstep with
     ⟨hnode, hleast, result, htransition, _, _, _, _, _, hpending,
-      _, _, emittedRemote, hremoteEnvelopes, houtbox, hotherOutboxes⟩
+      _, _, emittedRemote, hremoteEnvelopes, houtbox, hotherOutboxes, _⟩
   have heventReachable :=
     hinvariant.1 event hleast.1
   have heventTarget : event.target = node.id := hleast.2.1.1
@@ -302,7 +297,7 @@ private theorem roundReachabilityInvariant_step
         (List.mem_filter.mp hlocal).1
       exact PotentiallyReachableEvent.child heventReachable
         ⟨node, before.machine.localState node, result, htransition, hchild⟩
-    · exact hinvariant.1 candidate (List.mem_of_mem_erase hremaining)
+    · exact hinvariant.1 candidate (mem_of_mem_dispatchResidue hremaining)
   · intro owner howner envelope henvelope
     by_cases hid : owner.id = node.id
     · rw [hid, houtbox] at henvelope
@@ -430,19 +425,13 @@ theorem f1RemoteLowerBound_proved
           envelope henvelope)
 
 theorem f2GlobalTimePrefixCorollary_proved :
-    F2GlobalTimePrefixCorollary := by
-  intro emissions startPending drainedEvents bounds horizon cut
-      hconstant hdrained event
-  subst bounds
-  rw [hdrained.2.2 event]
-  unfold TimePrefix
-  rw [belowConstantTimeBound_iff]
+    F2GlobalTimePrefixCorollary :=
+  f2GlobalTimePrefixCorollary_core
 
 theorem f2RoundSerializability_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F2RoundSerializability image transition := by
-  exact ⟨roundSerializabilityOverCut_proved image transition,
-    f2GlobalTimePrefixCorollary_proved⟩
+    F2RoundSerializability image transition :=
+  f2RoundSerializability_core image transition
 
 end DaysExecutor

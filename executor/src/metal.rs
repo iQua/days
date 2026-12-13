@@ -8,7 +8,7 @@
 //! reported in [`MetalRun`]. Role-split transition kernels are intentionally deferred to a later
 //! optimization milestone.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,14 +30,22 @@ use crate::device_compaction::{
 };
 use crate::device_event_record::{
     CHANNEL_EVENT_WORDS, EVENT_WORDS, GENERATOR_EVENT_WORDS, SERVICE_EVENT_WORDS, StoredEventClass,
-    decode_event_record, stored_event_words, stream_event_class,
+    decode_event_record,
 };
 use crate::device_mechanism::RoundKernel;
 use crate::device_plane::ZeroPlane;
 use crate::device_scheduler::{
     QUEUE_META_WORDS, prepare_device_schedulers, restore_device_scheduler,
 };
-use crate::planner_capacity::{PlannerCapacityContext, PlannerCapacityMode, TcpMinimumPacketSize};
+use crate::device_sizing::{
+    ACTIVE_STREAM_ENTRY_WORDS, ARENA_META_WORDS, ARRIVAL_WORDS, CHANNEL_BATCH_WORDS,
+    DEPARTURE_WORDS, FLOW_WORDS, GENERATOR_WORDS, LINK_WORDS, LP_STATE_WORDS, LP_STREAM_META_WORDS,
+    NODE_WORDS, OBSERVATION_META_WORDS, OBSERVED_WORDS, OUTBOUND_ENTRY_WORDS, OUTBOUND_META_WORDS,
+    SUMMARY_COUNTERS, TCP_RANGE_WORDS, TCP_RECEIVER_WORDS,
+};
+use crate::planner_capacity::{
+    PlannerCapacityContext, PlannerCapacityMode, StreamLayout, StreamState, TcpMinimumPacketSize,
+};
 use crate::tcp::{TcpCubic, TcpReno};
 use crate::{
     ArrivalDisposition, Backend, CapacityRetryRecord, CapacityWarmStart, DeviceCapacityCaps,
@@ -49,28 +57,9 @@ use crate::{
 };
 
 const LANES: usize = 1_024;
-const NODE_WORDS: usize = 11;
-const GENERATOR_WORDS: usize = 43;
-const FLOW_WORDS: usize = 6;
-const LINK_WORDS: usize = 4;
-const ARENA_META_WORDS: usize = 4;
-const SUMMARY_COUNTERS: usize = 12;
-const OBSERVED_WORDS: usize = 7;
-const DEPARTURE_WORDS: usize = 12;
-const ARRIVAL_WORDS: usize = 13;
-const LP_STATE_WORDS: usize = 7;
 // O1.3-compatible diagnostic slot: fast-path shaders accumulate here; specialized shaders leave
 // the reset value at zero.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
-const OBSERVATION_META_WORDS: usize = ARENA_META_WORDS * 3;
-const INBOUND_META_WORDS: usize = 2;
-const LP_STREAM_META_WORDS: usize = 4;
-const OUTBOUND_META_WORDS: usize = 2;
-const OUTBOUND_ENTRY_WORDS: usize = 2;
-const CHANNEL_BATCH_WORDS: usize = 4;
-const ACTIVE_STREAM_ENTRY_WORDS: usize = 5;
-const TCP_RECEIVER_WORDS: usize = 7;
-const TCP_RANGE_WORDS: usize = 2;
 use crate::tcp_ledger_ring::{
     LEDGER_META_HEAD, LEDGER_META_HIGH_WATER, TCP_LEDGER_META_WORDS, TCP_LEDGER_RECORD_WORDS,
     ledger_high_water_vector,
@@ -591,9 +580,6 @@ pub enum MetalError {
     RoundLimitExceeded {
         capacity: usize,
     },
-    WfqArithmeticOverflow {
-        node: NodeId,
-    },
     /// The host refused to launch the plain round kernel: the plan about to be uploaded holds DCQCN
     /// or PFC state, which the plain kernel compiles out
     /// (`device_mechanism::plain_round_kernel_refusal`). Only a round-kernel selection error (or a
@@ -668,10 +654,6 @@ impl fmt::Display for MetalError {
                 formatter,
                 "Metal bounded-wave encoding exhausted its capacity of {capacity} rounds before \
                  termination"
-            ),
-            Self::WfqArithmeticOverflow { node } => write!(
-                formatter,
-                "Metal WFQ arithmetic at LP {node:?} exceeds the exact 320-bit device limit; use Scalar or Cpu for this image"
             ),
             Self::MechanismsKernelRequired { node } => {
                 write!(
@@ -1318,10 +1300,15 @@ impl MetalExecutor {
         loop {
             let attempt = (|| {
                 let image = run_image.image();
+                let mut planning = attempt_config;
+                planning.max_device_bytes = Some(
+                    self.direct
+                        .device_memory_limit(attempt_config.max_device_bytes),
+                );
                 let plan = MetalPlan::new_with_entity_capacity_floors(
                     image,
                     exclusive_horizon_ns,
-                    attempt_config,
+                    planning,
                     observation_mode,
                     &mut channel_capacity_floors,
                     &mut tcp_capacity_floors,
@@ -1332,18 +1319,7 @@ impl MetalExecutor {
                 if round_kernel == RoundKernel::Plain {
                     plan.refuse_plain_round_kernel()?;
                 }
-                // P16 D2: refuse, before allocating, a plan the device cannot hold.
-                let limit_bytes = self
-                    .direct
-                    .device_memory_limit(attempt_config.max_device_bytes);
                 let planned_bytes = plan.device_bytes();
-                if planned_bytes > limit_bytes {
-                    return Err(MetalError::DeviceMemoryExceeded {
-                        planned_bytes,
-                        limit_bytes,
-                    }
-                    .into());
-                }
                 let buffers = MetalBuffers::new(&self.direct.device, plan)?;
                 crate::phase_marks::mark("uploaded", planned_bytes);
                 let _execution_guard = metal_device_execution_guard();
@@ -1702,12 +1678,8 @@ impl MetalPlan {
     /// Bytes the plan places on the device: every plane and `tcp_state`, as
     /// `size_metal_plan_for_testing` reports them (P16 D2).
     fn device_bytes(&self) -> usize {
-        self.plane_words()
-            .into_iter()
-            .chain([self.tcp_state.len()])
-            .fold(0_usize, |total, words| {
-                total.saturating_add(words.saturating_mul(std::mem::size_of::<u64>()))
-            })
+        crate::device_sizing::device_bytes(&self.plane_words(), self.tcp_state.len())
+            .expect("the planner checked every device plane before packing")
     }
 
     /// Refuses the plain round kernel on this plan, before it is uploaded, if the plan holds any
@@ -1794,25 +1766,8 @@ struct MetalPlan {
     dispatch_capacity: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct StreamLayout {
-    stream_count: usize,
-    channel_count: usize,
-    service_stream_base: usize,
-    generator_stream_base: usize,
-    lp_stream_meta_offset: usize,
-    lp_stream_ids_offset: usize,
-    lp_active_ids_offset: usize,
-    outbound_meta_offset: usize,
-    outbound_entries_offset: usize,
-    channel_batch_offset: usize,
-    staging_channel_offset: usize,
-    channel_high_water_offset: usize,
-    round_scratch_offset: usize,
-}
-
 struct PreparedStreams {
-    state: Vec<u64>,
+    state: StreamState,
     records: ZeroPlane,
     layout: StreamLayout,
     memory_layout: MetalMemoryLayout,
@@ -1947,15 +1902,30 @@ impl MetalPlan {
         let mut initial_fel_counts = vec![0_usize; node_count];
         let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
         let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
+        let run_end = exclusive_horizon_ns
+            .map(u128::from)
+            .unwrap_or(1_u128 << 64)
+            .min(u128::from(image.stop_time_ns) + 1);
         let mut earliest_event_ns = u64::MAX;
         for event in &image.initial_events {
             let target = event.target.0 as usize;
             legacy_fel_caps[target] = legacy_fel_caps[target].saturating_add(1);
             initial_fel_counts[target] = initial_fel_counts[target].saturating_add(1);
+            // An imported ready cannot be cancelled. Retain its unmarked
+            // descriptor on the source through exactly the cuts it survives.
+            if event.kind == EventKind::TxReady && u128::from(event.key.time_ns) >= run_end {
+                if let Some(token) = crate::scalar::tcp_ready_token(image, event.payload) {
+                    orphan_packets.push(token);
+                }
+            }
             earliest_event_ns = earliest_event_ns.min(event.key.time_ns);
         }
         let first_event_ns = (!image.initial_events.is_empty()).then_some(earliest_event_ns);
+        let mut route_bound = 0_usize;
         for (flow_index, flow) in image.flows.iter().enumerate() {
+            route_bound = route_bound
+                .saturating_add(flow.route.len())
+                .saturating_add(flow.reverse_route.len());
             let packet_count = flow_packet_counts[flow_index];
             let feedback_count = flow_feedback_counts[flow_index];
             let data_count = packet_count.saturating_sub(feedback_count);
@@ -2054,16 +2024,19 @@ impl MetalPlan {
             }
         }
 
+        let mut has_pfc = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
+                    has_pfc |= state.pfc.is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
+                    has_pfc |= queue.is_some_and(|q| q.pfc.is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {
@@ -2140,11 +2113,13 @@ impl MetalPlan {
             for (flow, descriptor) in image.flows.iter().enumerate() {
                 if capacity_context.dcqcn_generator(image, flow) {
                     let source = descriptor.source.0 as usize;
-                    capacities[source] = capacities[source].saturating_add(2);
+                    capacities[source] = capacities[source]
+                        .saturating_add(crate::device_sizing::DCQCN_FALLBACK_SLOTS);
                 }
                 if capacity_context.roce_generator(image, flow) {
                     let source = descriptor.source.0 as usize;
-                    capacities[source] = capacities[source].saturating_add(3);
+                    capacities[source] = capacities[source]
+                        .saturating_add(crate::device_sizing::ROCE_FALLBACK_SLOTS);
                 }
                 if capacity_context.tcp_generator(image, flow).is_some() {
                     let attempts = capacity_context.tcp_fallback_timer_bound(
@@ -2182,10 +2157,182 @@ impl MetalPlan {
             }
         }
 
+        let mut remote_capacities = derived_remote_capacities(
+            image,
+            &capacity_context,
+            concurrency.as_ref(),
+            &flow_packet_counts,
+            &flow_feedback_counts,
+            minimum_lookahead_ns,
+        );
+        if let Some(notify) = &notify {
+            for &(node, count) in &notify.sources {
+                remote_capacities[node] = remote_capacities[node].saturating_add(count);
+            }
+        }
+        // The derived outbox capacity is the whole-plan sum of the per-producer capacities (their
+        // seed of 2 per node included), before any cap or floor.
+        let remote_bound = remote_capacities
+            .iter()
+            .fold(0_usize, |total, capacity| total.saturating_add(*capacity));
+        let outbox_capacity = config.max_outbox_events.map_or_else(
+            || {
+                crate::device_capacity::bound_derived_capacity(
+                    remote_bound.max(1),
+                    config.capacity_caps.outbox_events_total,
+                    config.capacity_floors.outbox_events_total,
+                    0,
+                )
+            },
+            |capacity| capacity.max(config.capacity_floors.outbox_events_total),
+        );
+        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
+        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
+        // and only the legacy path allocates the arena it bounds.
+        let outbox_records = if config.streams_enabled {
+            crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
+        } else {
+            outbox_capacity
+        };
+        if let Some(capacity) = config.max_outbox_events {
+            remote_capacities
+                .fill(capacity.max(config.capacity_floors.remote_staging_events_per_lp));
+        } else {
+            for capacity in &mut remote_capacities {
+                *capacity = crate::device_capacity::bound_derived_capacity(
+                    *capacity,
+                    config.capacity_caps.remote_staging_events_per_lp,
+                    config.capacity_floors.remote_staging_events_per_lp,
+                    0,
+                );
+            }
+        }
+        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
+        // rings), so only the legacy heap path gets staging capacity.
+        if config.streams_enabled {
+            remote_capacities.fill(0);
+        }
+        let remote_staging_slots = checked_sum_usize(&remote_capacities, "remote staging slots")?;
+        let streams = prepare_streams(
+            image,
+            &capacity_context,
+            &flow_packet_counts,
+            &flow_feedback_counts,
+            minimum_lookahead_ns,
+            config,
+            &legacy_fel_caps,
+            &fel_caps,
+            remote_staging_slots,
+            channel_capacity_floors,
+            notify.as_ref(),
+        )?;
+        let (event_bound, tcp_execution_bound) = derived_transition_bound(
+            image,
+            &flow_packet_counts,
+            exclusive_horizon_ns,
+            has_pfc,
+            first_event_ns,
+        )?;
+        let observation_capacity = if observation_mode == ObservationMode::Full {
+            config
+                .max_observations
+                .unwrap_or(event_bound.max(1))
+                .max(config.capacity_floors.observation_events)
+        } else {
+            0
+        };
+        let mut observation_capacities = if observation_mode == ObservationMode::Full {
+            let (counts, feedback_counts) = crate::planner_capacity::observation_packet_counts(
+                image,
+                &flow_packet_counts,
+                &flow_feedback_counts,
+                exclusive_horizon_ns,
+            );
+            crate::planner_capacity::derived_observation_capacities(
+                image,
+                &counts,
+                &feedback_counts,
+            )
+        } else {
+            vec![0; node_count]
+        };
+        if let Some(capacity) = config.max_observations {
+            observation_capacities.fill(capacity.max(config.capacity_floors.observation_events));
+        } else {
+            for capacity in &mut observation_capacities {
+                *capacity = crate::device_capacity::bound_derived_capacity(
+                    *capacity,
+                    config.capacity_caps.observation_events_per_lp,
+                    config.capacity_floors.observation_events,
+                    0,
+                );
+            }
+        }
+        let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
+        let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
+        let (inbound, max_controllers) =
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+        let inbound_words = inbound.iter().map(|row| row.len()).sum();
+        let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
+        let worklist_capacity = node_count
+            .max(1)
+            .max(config.capacity_floors.worklist_entries_total);
+        let metadata_words = image
+            .flows
+            .len()
+            .checked_mul(TCP_LEDGER_META_WORDS + TCP_RECEIVER_WORDS)
+            .ok_or_else(|| MetalError::Validation("TCP metadata size overflows usize".into()))?;
+        let storage = capacity_context
+            .tcp_storage(
+                image,
+                &flow_data_counts,
+                config.capacity_caps,
+                config.capacity_floors,
+                tcp_capacity_floors,
+                metadata_words,
+                has_stages,
+                |_| true,
+                |_| true,
+            )
+            .map_err(MetalError::Validation)?;
+
+        // Admit the entire upload before allocating any capacity-sized plane.
+        let dimensions = crate::device_sizing::PlanDimensions {
+            control: CONTROL_STORAGE_WORDS,
+            params: PARAM_STAGE_OFFSET + 1,
+            generator_rows: image.flows.len().max(1),
+            routes: route_bound,
+            fel_slots: streams.memory_layout.fallback_heap_event_slots,
+            queue_slots,
+            outbox_slots: outbox_records,
+            worklist: worklist_capacity,
+            observations: observation_slots,
+            staging_slots: remote_staging_slots,
+            inbound: inbound_words,
+            stream_state: streams.state.words,
+            stream_records: streams.records.len(),
+            scheduler: crate::planner_capacity::scheduler_words(image, max_controllers)
+                .map_err(MetalError::Validation)?,
+        };
+        let (planned_bytes, limit_bytes) = crate::planner_capacity::plan_budget(
+            image,
+            &dimensions,
+            storage.total_words,
+            None,
+            |_| config.max_device_bytes.unwrap_or(usize::MAX),
+        )
+        .map_err(|error| MetalError::Validation(error.to_string()))?;
+        if planned_bytes > limit_bytes {
+            return Err(MetalError::DeviceMemoryExceeded {
+                planned_bytes,
+                limit_bytes,
+            });
+        }
+
         let mut fel_meta = vec![0_u64; node_count * ARENA_META_WORDS];
         let mut queue_meta = vec![0_u64; node_count * QUEUE_META_WORDS];
         let fel_slots = assign_arena_offsets(&mut fel_meta, &fel_caps)?;
-        let queue_slots = assign_queue_offsets(&mut queue_meta, &queue_caps)?;
+        assign_queue_offsets(&mut queue_meta, &queue_caps)?;
         let mut fel_records = zero_words(fel_slots, EVENT_WORDS)?;
         let mut queue_records = zero_words(queue_slots, EVENT_WORDS)?;
         let mut in_service = zero_words(node_count, EVENT_WORDS)?;
@@ -2319,9 +2466,16 @@ impl MetalPlan {
         }
 
         let mut scheduler_state =
-            prepare_device_schedulers(image, &queue_meta).map_err(MetalError::Validation)?;
-        let pfc_offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
-            .map_err(MetalError::Validation)?;
+            prepare_device_schedulers(image).map_err(MetalError::Validation)?;
+        let pfc_offset = if has_pfc {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
+                .map_err(MetalError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            offset
+        } else {
+            None
+        };
 
         for event in &image.initial_events {
             // P15: a queue pair's timeout carries its resident pacing token (Scalar's
@@ -2386,143 +2540,27 @@ impl MetalPlan {
             links[offset + 3] = link.propagation_ns;
         }
 
-        let mut remote_capacities = derived_remote_capacities(
-            image,
-            &capacity_context,
-            concurrency.as_ref(),
-            &flow_packet_counts,
-            &flow_feedback_counts,
-            minimum_lookahead_ns,
-        );
-        if let Some(notify) = &notify {
-            for &(node, count) in &notify.sources {
-                remote_capacities[node] = remote_capacities[node].saturating_add(count);
-            }
-        }
-        // The derived outbox capacity is the whole-plan sum of the per-producer capacities (their
-        // seed of 2 per node included), before any cap or floor.
-        let remote_bound = remote_capacities
-            .iter()
-            .fold(0_usize, |total, capacity| total.saturating_add(*capacity));
-        let outbox_capacity = config.max_outbox_events.map_or_else(
-            || {
-                crate::device_capacity::bound_derived_capacity(
-                    remote_bound.max(1),
-                    config.capacity_caps.outbox_events_total,
-                    config.capacity_floors.outbox_events_total,
-                    0,
-                )
-            },
-            |capacity| capacity.max(config.capacity_floors.outbox_events_total),
-        );
-        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
-        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
-        // and only the legacy path allocates the arena it bounds.
-        let outbox_records = if config.streams_enabled {
-            crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
-        } else {
-            outbox_capacity
-        };
-        if let Some(capacity) = config.max_outbox_events {
-            remote_capacities
-                .fill(capacity.max(config.capacity_floors.remote_staging_events_per_lp));
-        } else {
-            for capacity in &mut remote_capacities {
-                *capacity = crate::device_capacity::bound_derived_capacity(
-                    *capacity,
-                    config.capacity_caps.remote_staging_events_per_lp,
-                    config.capacity_floors.remote_staging_events_per_lp,
-                    0,
-                );
-            }
-        }
-        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
-        // rings), so only the legacy heap path gets staging capacity.
-        if config.streams_enabled {
-            remote_capacities.fill(0);
-        }
         let mut remote_meta = vec![0_u64; node_count * ARENA_META_WORDS];
-        let remote_staging_slots = assign_arena_offsets(&mut remote_meta, &remote_capacities)?;
-        let streams = prepare_streams(
-            image,
-            &capacity_context,
-            &flow_packet_counts,
-            &flow_feedback_counts,
-            minimum_lookahead_ns,
-            config,
-            &legacy_fel_caps,
-            &fel_caps,
-            &fel_meta,
-            &fel_records,
-            remote_staging_slots,
-            channel_capacity_floors,
-            notify.as_ref(),
-        )?;
-        let (event_bound, tcp_execution_bound) = derived_transition_bound(
-            image,
-            &flow_packet_counts,
-            exclusive_horizon_ns,
-            pfc_offset.is_some(),
-            first_event_ns,
-        )?;
-        let observation_capacity = if observation_mode == ObservationMode::Full {
-            config
-                .max_observations
-                .unwrap_or(event_bound.max(1))
-                .max(config.capacity_floors.observation_events)
-        } else {
-            0
-        };
-        let mut observation_capacities = if observation_mode == ObservationMode::Full {
-            let (counts, feedback_counts) = crate::planner_capacity::observation_packet_counts(
-                image,
-                &flow_packet_counts,
-                &flow_feedback_counts,
-                exclusive_horizon_ns,
-            );
-            crate::planner_capacity::derived_observation_capacities(
-                image,
-                &counts,
-                &feedback_counts,
-            )
-        } else {
-            vec![0; node_count]
-        };
-        if let Some(capacity) = config.max_observations {
-            observation_capacities.fill(capacity.max(config.capacity_floors.observation_events));
-        } else {
-            for capacity in &mut observation_capacities {
-                *capacity = crate::device_capacity::bound_derived_capacity(
-                    *capacity,
-                    config.capacity_caps.observation_events_per_lp,
-                    config.capacity_floors.observation_events,
-                    0,
-                );
-            }
-        }
+        assign_arena_offsets(&mut remote_meta, &remote_capacities)?;
         let mut observation_meta = vec![0_u64; node_count * OBSERVATION_META_WORDS];
-        let observation_slots =
-            assign_observation_offsets(&mut observation_meta, &observation_capacities)?;
+        assign_observation_offsets(&mut observation_meta, &observation_capacities)?;
+        let stream_state = streams.state.pack(streams.layout, &fel_meta, &fel_records);
         let mut tcp_state = prepare_tcp_state(
             image,
-            concurrency
-                .as_ref()
-                .is_some_and(|concurrency| concurrency.has_stages()),
+            has_stages,
             &capacity_context,
-            &flow_packet_counts,
-            &flow_feedback_counts,
-            config.capacity_caps,
-            config.capacity_floors,
+            storage,
             tcp_capacity_floors,
         )?;
         publish_live_timer_slots(
-            &fel_meta,
+            &mut fel_meta,
             &fel_records,
             node_count,
             tcp_state.layout.ledger_meta_offset,
             &mut tcp_state.words,
         );
-        let (inbound_meta, inbound_producers) = remote_inbound_producers(image, notify.as_ref());
+        let (inbound_meta, inbound_producers) =
+            crate::planner_capacity::pack_inbound(inbound, inbound_words);
         let execution_event_bound = event_bound
             .saturating_add(
                 concurrency
@@ -2544,16 +2582,9 @@ impl MetalPlan {
         let dispatch_capacity = round_capacity.saturating_add(
             execution_event_bound.div_ceil(config.max_transitions_per_lp_per_round),
         );
-        let run_end = exclusive_horizon_ns
-            .map(u128::from)
-            .unwrap_or(1_u128 << 64)
-            .min(u128::from(image.stop_time_ns) + 1);
         let mut control = vec![0_u64; CONTROL_STORAGE_WORDS];
         control[CONTROL_RUN_END_LO] = run_end as u64;
         control[CONTROL_RUN_END_HI] = (run_end >> 64) as u64;
-        let worklist_capacity = node_count
-            .max(1)
-            .max(config.capacity_floors.worklist_entries_total);
         let params = vec![
             node_count as u64,
             image.flows.len() as u64,
@@ -2609,7 +2640,7 @@ impl MetalPlan {
             config.round_threads_per_threadgroup as u64
         );
 
-        Ok(Self {
+        let plan = Self {
             control,
             params,
             node_state,
@@ -2635,7 +2666,7 @@ impl MetalPlan {
             inbound_meta,
             merge_cursors: ZeroPlane::words(inbound_producers.len()),
             inbound_producers,
-            stream_state: streams.state,
+            stream_state,
             stream_records: streams.records,
             scheduler_state,
             tcp_state: tcp_state.words,
@@ -2645,7 +2676,9 @@ impl MetalPlan {
             orphan_packets,
             round_capacity,
             dispatch_capacity,
-        })
+        };
+        debug_assert!(plan.device_bytes() <= planned_bytes);
+        Ok(plan)
     }
 }
 
@@ -3064,8 +3097,6 @@ fn prepare_streams(
     config: MetalConfig,
     legacy_fel_caps: &[usize],
     fallback_fel_caps: &[usize],
-    fel_meta: &[u64],
-    fel_records: &[u64],
     remote_staging_slots: usize,
     channel_capacity_floors: &mut crate::device_capacity::ChannelCapacityFloors,
     notify: Option<&crate::device_sizing::NotifyCapacities>,
@@ -3087,7 +3118,10 @@ fn prepare_streams(
         let round_scratch_words = crate::device_sizing::round_scratch_words(image.nodes.len())
             .ok_or_else(|| MetalError::Validation("round scratch size overflows usize".into()))?;
         return Ok(PreparedStreams {
-            state: vec![0; round_scratch_words.max(1)],
+            state: StreamState {
+                words: round_scratch_words.max(1),
+                ..Default::default()
+            },
             records: ZeroPlane::words(1),
             layout: StreamLayout {
                 round_scratch_offset: 0,
@@ -3140,20 +3174,7 @@ fn prepare_streams(
         crate::device_capacity::channel_capacity_distribution(&channel_caps);
     let service_caps =
         vec![2_usize.max(config.capacity_floors.service_events_per_stream); node_count];
-    let generator_caps =
-        vec![2_usize.max(config.capacity_floors.generator_events_per_stream); image.flows.len()];
-    let mut stream_caps = Vec::with_capacity(stream_count);
-    stream_caps.extend_from_slice(&channel_caps);
-    stream_caps.extend_from_slice(&service_caps);
-    stream_caps.extend_from_slice(&generator_caps);
-
-    let mut stream_meta = vec![0_u64; stream_count * ARENA_META_WORDS];
-    let stream_record_words = assign_stream_offsets(
-        &mut stream_meta,
-        &stream_caps,
-        service_stream_base,
-        generator_stream_base,
-    )?;
+    let generator_capacity = 2_usize.max(config.capacity_floors.generator_events_per_stream);
     let mut lp_streams = vec![Vec::<u64>::new(); node_count];
     for (channel, descriptor) in image.channels.iter().enumerate() {
         lp_streams[descriptor.target.0 as usize].push(channel as u64);
@@ -3220,7 +3241,9 @@ fn prepare_streams(
             MetalError::Validation("outbound channel-list size overflows usize".into())
         })?;
 
-    let mut next = stream_meta.len();
+    let mut next = stream_count
+        .checked_mul(ARENA_META_WORDS)
+        .ok_or_else(|| MetalError::Validation("stream metadata size overflows usize".into()))?;
     // Reuse the retired channel identity table. Adjacency lets successful readback copy ring
     // metadata and high-water together. A zero offset selects the ordinary merge pipeline.
     let channel_high_water_offset = take_words(&mut next, channel_count, 1)?;
@@ -3245,63 +3268,36 @@ fn prepare_streams(
         1,
     )?;
 
-    let mut state = stream_meta;
-    state.resize(next.max(1), 0);
-    let mut declared_cursor = lp_stream_ids_offset;
-    let mut active_cursor = lp_active_ids_offset;
-    for (node, streams) in lp_streams.iter().enumerate() {
-        let meta = lp_stream_meta_offset + node * LP_STREAM_META_WORDS;
-        state[meta] = declared_cursor as u64;
-        state[meta + 1] = streams.len() as u64;
-        state[meta + 2] = active_cursor as u64;
-        let prefix = &streams[..lp_stream_id_prefix(streams)];
-        state[declared_cursor..declared_cursor + prefix.len()].copy_from_slice(prefix);
-        declared_cursor += prefix.len();
-        let fel_count = fel_meta[node * ARENA_META_WORDS + 3];
-        if fel_count != 0 {
-            state[active_cursor] = NONE;
-            let root = fel_meta[node * ARENA_META_WORDS] as usize * EVENT_WORDS;
-            state[active_cursor + 1..active_cursor + ACTIVE_STREAM_ENTRY_WORDS]
-                .copy_from_slice(&fel_records[root..root + 4]);
-            state[meta + 3] = 1;
-        }
-        active_cursor += (streams.len() + 1) * ACTIVE_STREAM_ENTRY_WORDS;
-    }
-
-    let mut outbound_cursor = outbound_entries_offset;
-    for (node, entries) in outbound.iter().enumerate() {
-        let meta = outbound_meta_offset + node * OUTBOUND_META_WORDS;
-        state[meta] = outbound_cursor as u64;
-        state[meta + 1] = entries.len() as u64;
-        for &(target, channel) in entries {
-            state[outbound_cursor] = target;
-            state[outbound_cursor + 1] = channel;
-            outbound_cursor += OUTBOUND_ENTRY_WORDS;
-        }
-    }
-    for channel in 0..channel_count {
-        let batch = channel_batch_offset + channel * CHANNEL_BATCH_WORDS;
-        state[batch + 1] = NONE;
-        state[batch + 2] = NONE;
-    }
-    state[staging_channel_offset..staging_channel_offset + remote_staging_slots].fill(NONE);
-
+    // Direct ring writes never stage records.
+    debug_assert_eq!(remote_staging_slots, 0);
     let channel_stream_event_slots = checked_sum_usize(&channel_caps, "channel stream slots")?;
     let service_stream_event_slots = checked_sum_usize(&service_caps, "service stream slots")?;
-    let generator_stream_event_slots =
-        checked_sum_usize(&generator_caps, "generator stream slots")?;
+    let generator_stream_event_slots = generator_capacity
+        .checked_mul(stream_count - generator_stream_base)
+        .ok_or_else(|| MetalError::Validation("generator stream slots overflow usize".into()))?;
+    let stream_record_words = crate::device_sizing::stream_record_words(
+        channel_stream_event_slots,
+        service_stream_event_slots,
+        generator_stream_event_slots,
+    )
+    .ok_or_else(|| MetalError::Validation("stream record words overflow usize".into()))?;
     let stream_arena_bytes = stream_record_words
         .checked_mul(std::mem::size_of::<u64>())
         .and_then(|bytes| {
-            state
-                .len()
-                .checked_mul(std::mem::size_of::<u64>())
+            next.checked_mul(std::mem::size_of::<u64>())
                 .and_then(|meta| bytes.checked_add(meta))
         })
         .ok_or_else(|| MetalError::Validation("stream arena byte size overflows usize".into()))?;
 
     Ok(PreparedStreams {
-        state,
+        state: StreamState {
+            words: next,
+            channel_caps,
+            service_caps,
+            generator_capacity,
+            lp_streams,
+            outbound,
+        },
         records: ZeroPlane::words(stream_record_words),
         layout: StreamLayout {
             stream_count,
@@ -3458,44 +3454,6 @@ fn take_words(next: &mut usize, records: usize, words: usize) -> Result<usize, M
     Ok(start)
 }
 
-fn remote_inbound_producers(
-    image: &SimulationImage,
-    notify: Option<&crate::device_sizing::NotifyCapacities>,
-) -> (Vec<u64>, Vec<u64>) {
-    let mut inbound = vec![BTreeSet::new(); image.nodes.len()];
-    for flow in &image.flows {
-        for (route, terminal) in [
-            (flow.route.as_slice(), flow.target),
-            (flow.reverse_route.as_slice(), flow.source),
-        ] {
-            for (step, link_id) in route.iter().enumerate() {
-                let producer = image.links[link_id.0 as usize].source.0;
-                let target = route
-                    .get(step + 1)
-                    .map_or(terminal, |next| image.links[next.0 as usize].source)
-                    .0 as usize;
-                inbound[target].insert(producer);
-            }
-        }
-    }
-    for (producer, target) in crate::device_pfc::pfc_control_lane_producers(image) {
-        inbound[target].insert(producer);
-    }
-    // P16 H2: a stage notify's lane delivers from its source host to its target host.
-    for (producer, target) in crate::device_sizing::notify_lane_producers(image, notify) {
-        inbound[target].insert(producer);
-    }
-    let mut meta = vec![0_u64; image.nodes.len() * INBOUND_META_WORDS];
-    let mut producers = Vec::new();
-    for (target, target_producers) in inbound.into_iter().enumerate() {
-        let base = target * INBOUND_META_WORDS;
-        meta[base] = producers.len() as u64;
-        meta[base + 1] = target_producers.len() as u64;
-        producers.extend(target_producers);
-    }
-    (meta, producers)
-}
-
 fn derived_transition_bound(
     image: &SimulationImage,
     counts: &[usize],
@@ -3503,6 +3461,11 @@ fn derived_transition_bound(
     has_pfc: bool,
     first_event_ns: Option<u64>,
 ) -> Result<(usize, usize), MetalError> {
+    let pfc_frames = if has_pfc {
+        crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else {
+        0
+    };
     let network = image
         .flows
         .iter()
@@ -3517,7 +3480,7 @@ fn derived_transition_bound(
                 .initial_events
                 .len()
                 .saturating_add(1)
-                .saturating_add(crate::device_pfc::pfc_frame_transition_bound(image, counts)),
+                .saturating_add(pfc_frames),
             usize::saturating_add,
         );
     let mut tcp_execution = 0_usize;
@@ -3597,33 +3560,6 @@ fn assign_arena_offsets(meta: &mut [u64], capacities: &[usize]) -> Result<usize,
         offset = offset
             .checked_add(capacity)
             .ok_or_else(|| MetalError::Validation("device arena size overflows usize".into()))?;
-    }
-    Ok(offset)
-}
-
-fn assign_stream_offsets(
-    meta: &mut [u64],
-    capacities: &[usize],
-    service_stream_base: usize,
-    generator_stream_base: usize,
-) -> Result<usize, MetalError> {
-    let mut offset = 0_usize;
-    for (stream, capacity) in capacities.iter().copied().enumerate() {
-        let base = stream * ARENA_META_WORDS;
-        meta[base] = offset as u64;
-        meta[base + 1] = capacity as u64;
-        let record_words = stored_event_words(stream_event_class(
-            stream,
-            service_stream_base,
-            generator_stream_base,
-        ));
-        offset = offset
-            .checked_add(capacity.checked_mul(record_words).ok_or_else(|| {
-                MetalError::Validation("device stream arena size overflows usize".into())
-            })?)
-            .ok_or_else(|| {
-                MetalError::Validation("device stream arena size overflows usize".into())
-            })?;
     }
     Ok(offset)
 }
@@ -3709,7 +3645,9 @@ fn encode_tcp_control(control: TcpCongestionControl, words: &mut [u64]) {
             words[7] = state.ca_credit;
         }
         TcpCongestionControl::Cubic(state) => {
-            words[0] = 1;
+            // Zero identifies Reno. The bounded CUBIC estimate plus one
+            // retains the 12-word controller and 43-word generator stride.
+            words[0] = state.w_est_scaled + 1;
             words[1] = state.mss_bytes;
             words[2] = state.cwnd_scaled;
             words[3] = state.ssthresh_scaled;
@@ -3730,19 +3668,14 @@ fn prepare_tcp_state(
     image: &SimulationImage,
     has_stages: bool,
     capacity_context: &PlannerCapacityContext,
-    packet_counts: &[usize],
-    feedback_counts: &[usize],
-    capacity_caps: DeviceCapacityCaps,
-    capacity_floors: DeviceCapacityFloors,
-    tcp_capacity_floors: &mut crate::device_capacity::TcpCapacityFloors,
+    storage: crate::planner_capacity::TcpStorage,
+    tcp_capacity_floors: &crate::device_capacity::TcpCapacityFloors,
 ) -> Result<PreparedTcpState, MetalError> {
-    let flow_count = image.flows.len();
     let receiver_offset = 0;
-    let mut next = flow_count
-        .checked_mul(TCP_RECEIVER_WORDS)
-        .ok_or_else(|| MetalError::Validation("TCP receiver state size overflows".into()))?;
-
-    let mut receiver_ranges = vec![None; flow_count];
+    let mut next = image.flows.len() * TCP_RECEIVER_WORDS;
+    let ledger_meta_offset = next + storage.range_words;
+    let mut words = vec![0_u64; storage.total_words];
+    words.truncate(storage.packed_words);
     for (host_slot, state) in image.host_states.iter().enumerate() {
         if state.tcp_receivers.is_empty() {
             continue;
@@ -3752,112 +3685,26 @@ fn prepare_tcp_state(
             .ok_or_else(|| MetalError::Validation("TCP receiver owner is missing".into()))?;
         for receiver in &state.tcp_receivers {
             let flow = receiver.flow.0 as usize;
-            let data_count = packet_counts
-                .get(flow)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(feedback_counts.get(flow).copied().unwrap_or(0));
-            let derived_capacity = capacity_context
-                .tcp_receiver_range_bound(image, flow, data_count)
-                .max(receiver.out_of_order.len());
-            let base_capacity = crate::device_capacity::bound_derived_capacity(
-                derived_capacity,
-                capacity_caps.tcp_receiver_ranges_per_flow,
-                capacity_floors.tcp_receiver_ranges_per_flow,
-                receiver.out_of_order.len(),
-            );
-            let capacity = tcp_capacity_floors
-                .receiver(receiver.flow, base_capacity)
-                .ok_or_else(|| {
-                    MetalError::Validation(
-                        "TCP receiver capacity class changed between retry attempts".into(),
-                    )
-                })?;
-            let words = capacity.checked_mul(TCP_RANGE_WORDS).ok_or_else(|| {
-                MetalError::Validation("TCP receiver range size overflows".into())
-            })?;
+            let capacity = tcp_capacity_floors.planned_receiver(receiver.flow);
             let range_offset = next;
-            next = next.checked_add(words).ok_or_else(|| {
-                MetalError::Validation("TCP receiver range arena overflows".into())
-            })?;
-            receiver_ranges[flow] = Some((owner, receiver.clone(), range_offset, capacity));
+            next += capacity * TCP_RANGE_WORDS;
+            let base = receiver_offset + flow * TCP_RECEIVER_WORDS;
+            words[base] = 1;
+            words[base + 1] = owner.0;
+            words[base + 2] = receiver.ack_size_bytes;
+            words[base + 3] = receiver.next_expected_sequence;
+            words[base + 4] = range_offset as u64;
+            words[base + 5] = capacity as u64;
+            words[base + 6] = receiver.out_of_order.len() as u64;
+            for (index, range) in receiver.out_of_order.iter().enumerate() {
+                let offset = range_offset + index * TCP_RANGE_WORDS;
+                words[offset] = range.start;
+                words[offset + 1] = range.end;
+            }
         }
     }
-
-    let ledger_meta_offset = next;
-    next = next
-        .checked_add(
-            flow_count
-                .checked_mul(TCP_LEDGER_META_WORDS)
-                .ok_or_else(|| MetalError::Validation("TCP ledger metadata overflows".into()))?,
-        )
-        .ok_or_else(|| MetalError::Validation("TCP ledger metadata arena overflows".into()))?;
-    let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
-        MetalError::Validation(format!(
-            "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
-            conflict.flow,
-            conflict.sequence,
-            conflict.original_size_bytes,
-            conflict.replacement_size_bytes
-        ))
-    })?;
-    let mut ledger_layout = vec![(0_usize, 0_usize); flow_count];
-    for (flow, layout) in ledger_layout.iter_mut().enumerate() {
-        let current = ledger
-            .get(&crate::FlowId(flow as u64))
-            .map_or(0, BTreeMap::len);
-        let data_count = packet_counts
-            .get(flow)
-            .copied()
-            .unwrap_or(0)
-            .saturating_sub(feedback_counts.get(flow).copied().unwrap_or(0));
-        let base_capacity = crate::device_capacity::bound_derived_capacity(
-            capacity_context
-                .tcp_ledger_segment_bound(image, flow, data_count)
-                .max(current),
-            capacity_caps.tcp_ledger_segments_per_flow,
-            capacity_floors.tcp_ledger_segments_per_flow,
-            current,
-        );
-        let capacity = tcp_capacity_floors
-            .ledger(FlowId(flow as u64), base_capacity)
-            .ok_or_else(|| {
-                MetalError::Validation(
-                    "TCP ledger capacity class changed between retry attempts".into(),
-                )
-            })?;
-        let record_offset = next;
-        next = next
-            .checked_add(
-                capacity
-                    .checked_mul(TCP_LEDGER_RECORD_WORDS)
-                    .ok_or_else(|| {
-                        MetalError::Validation("TCP ledger record size overflows".into())
-                    })?,
-            )
-            .ok_or_else(|| MetalError::Validation("TCP ledger arena overflows".into()))?;
-        *layout = (record_offset, capacity);
-    }
-
-    let mut words = vec![0_u64; next.max(1)];
-    for (flow, entry) in receiver_ranges.into_iter().enumerate() {
-        let Some((owner, receiver, range_offset, capacity)) = entry else {
-            continue;
-        };
-        let base = receiver_offset + flow * TCP_RECEIVER_WORDS;
-        words[base] = 1;
-        words[base + 1] = owner.0;
-        words[base + 2] = receiver.ack_size_bytes;
-        words[base + 3] = receiver.next_expected_sequence;
-        words[base + 4] = range_offset as u64;
-        words[base + 5] = capacity as u64;
-        words[base + 6] = receiver.out_of_order.len() as u64;
-        for (index, range) in receiver.out_of_order.iter().enumerate() {
-            let offset = range_offset + index * TCP_RANGE_WORDS;
-            words[offset] = range.start;
-            words[offset + 1] = range.end;
-        }
-    }
+    debug_assert_eq!(next, ledger_meta_offset);
+    next += image.flows.len() * TCP_LEDGER_META_WORDS;
     for receiver in image
         .host_states
         .iter()
@@ -3869,11 +3716,14 @@ fn prepare_tcp_state(
             &mut words[base..base + TCP_RECEIVER_WORDS],
         );
     }
-    for (flow, &(record_offset, capacity)) in ledger_layout.iter().enumerate() {
+    for flow in 0..image.flows.len() {
+        let capacity = tcp_capacity_floors.planned_ledger(FlowId(flow as u64));
+        let record_offset = next;
+        next += capacity * TCP_LEDGER_RECORD_WORDS;
         let base = ledger_meta_offset + flow * TCP_LEDGER_META_WORDS;
         words[base] = record_offset as u64;
         words[base + 1] = capacity as u64;
-        let segments = ledger.get(&crate::FlowId(flow as u64));
+        let segments = storage.ledger.get(&crate::FlowId(flow as u64));
         let resident = segments.map_or(0, BTreeMap::len) as u64;
         words[base + 2] = resident;
         // Mutation site H1: a seeded ring starts unrotated, and its high-water starts at the
@@ -3894,6 +3744,7 @@ fn prepare_tcp_state(
             }
         }
     }
+    debug_assert_eq!(next.max(1), storage.packed_words);
     // P16 G1: the stage region precedes the RoCE region, which stays the tail of `tcp_state`.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut words)
         .map_err(|error| MetalError::Validation(error.into()))?;
@@ -4005,11 +3856,11 @@ fn record_less(left: &[u64], right: &[u64]) -> bool {
 ///
 /// The kernel removes a superseded timer through this slot, so the import must apply the same
 /// ownership rule the runtime does: a flow owns the canonically first heap record carrying its
-/// armed identity. Later duplicates and records the heap build could not attribute to an armed
-/// timer are legacy residue, which keeps the lazy pop recognition as its only consumer. The stored
-/// value is `slot + 1` so that zero means "this flow owns no heap record".
+/// armed identity. The stored value is `slot + 1` so that zero means "this flow owns no heap
+/// record". Unowned records and later duplicates are legacy residue. Use the linear heap's
+/// unused ring-head word (+2) to bound the deadlines that can collide with a future arm.
 fn publish_live_timer_slots(
-    fel_meta: &[u64],
+    fel_meta: &mut [u64],
     fel_records: &[u64],
     node_count: usize,
     ledger_meta_offset: usize,
@@ -4028,6 +3879,7 @@ fn publish_live_timer_slots(
             }
             let flow = fel_records[record + 8];
             if flow == NONE {
+                fel_meta[base + 2] = fel_meta[base + 2].max(fel_records[record]);
                 continue;
             }
             let key = [
@@ -4036,12 +3888,14 @@ fn publish_live_timer_slots(
                 fel_records[record + 2],
                 fel_records[record + 3],
             ];
-            match owners.get(&flow) {
-                Some((owned, _)) if *owned <= key => {}
-                _ => {
-                    owners.insert(flow, (key, slot));
+            if let Some((owned, _)) = owners.get(&flow) {
+                // Both candidates match the same armed deadline.
+                fel_meta[base + 2] = fel_meta[base + 2].max(key[0]);
+                if *owned <= key {
+                    continue;
                 }
             }
+            owners.insert(flow, (key, slot));
         }
     }
     for (flow, (_, slot)) in owners {
@@ -4861,12 +4715,15 @@ impl MetalBuffers {
                     node: None,
                 })?,
         };
-        let mut resident = self
-            .orphan_packets
-            .iter()
-            .copied()
-            .map(|packet| (packet.id, packet))
-            .collect::<BTreeMap<_, _>>();
+        let mut resident = BTreeMap::new();
+        let mut ready = crate::scalar::TcpReadyTokens::default();
+        for &packet in &self.orphan_packets {
+            if matches!(packet.kind, PacketKind::TcpData(_)) {
+                ready.push(packet);
+            } else {
+                resident.insert(packet.id, packet);
+            }
+        }
         for node in &image.nodes {
             let lp = node.id.0 as usize;
             let base = lp * NODE_WORDS;
@@ -5042,14 +4899,8 @@ impl MetalBuffers {
                         switch_queue.queue = queue.iter().map(|packet| packet.id).collect();
                         switch_queue.in_service = service.map(|packet| packet.id);
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
-                        restore_device_scheduler(
-                            lp,
-                            image.seed,
-                            &queue_meta,
-                            &scheduler_state,
-                            switch_queue,
-                        )
-                        .map_err(MetalError::Validation)?;
+                        restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
+                            .map_err(MetalError::Validation)?;
                         if params[PARAM_PFC_OFFSET] != NONE {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,
@@ -5083,7 +4934,11 @@ impl MetalBuffers {
                 let record = read_record(&fel_records, base + index);
                 let (event, packet) = decode_event(record)?;
                 if let Some(packet) = packet {
-                    resident.insert(packet.id, packet);
+                    if event.kind != EventKind::TxReady
+                        || !matches!(packet.kind, PacketKind::TcpData(_))
+                    {
+                        resident.insert(packet.id, packet);
+                    }
                 }
                 pending_events.push(event);
             }
@@ -5169,6 +5024,16 @@ impl MetalBuffers {
         }
         pending_events.sort_unstable_by_key(|event| event.key);
 
+        ready.set_heads(|flow| {
+            let row = flow.0 as usize;
+            (ledger_plan.count(row) != 0).then(|| {
+                let base = ledger_plan.destination(row) * TCP_LEDGER_RECORD_WORDS;
+                (ledger_records[base + 2], ledger_records[base + 1])
+            })
+        });
+        for token in ready.finish(image, &resident, |slot| host_states.get(slot)) {
+            resident.entry(token.id).or_insert(token);
+        }
         for flow in 0..flow_count {
             // Canonical decode: logical order, not physical. The ring was already resolved by the
             // gather, which applies `tcp_ledger_ring::ledger_record_slot`'s own arithmetic.
@@ -5422,9 +5287,6 @@ fn decode_device_error(control: &[u64]) -> MetalError {
             node: identity.map(NodeId).unwrap_or(NodeId(0)),
             capacity,
         },
-        100 => MetalError::WfqArithmeticOverflow {
-            node: identity.map(NodeId).unwrap_or(NodeId(0)),
-        },
         // The channel-order diagnostic shares the channel capacity identity slot, which carries
         // an immutable stream index rather than an LP after targeted retry plumbing.
         ERROR_CHANNEL_ORDER => MetalError::DeviceExecution {
@@ -5653,19 +5515,22 @@ fn decode_tcp_control(words: &[u64]) -> Result<TcpCongestionControl, MetalError>
             recovery_high_sequence: words[6],
             ca_credit: words[7],
         })),
-        1 => Ok(TcpCongestionControl::Cubic(TcpCubic {
-            mss_bytes: words[1],
-            cwnd_scaled: words[2],
-            ssthresh_scaled: words[3],
-            phase: decode_tcp_phase(words[4])?,
-            duplicate_acks: words[5],
-            recovery_high_sequence: words[6],
-            w_max_scaled: words[7],
-            w_last_max_scaled: words[8],
-            epoch_start_ns: words[9],
-            srtt_ns: words[10],
-            k_ns: words[11],
-        })),
+        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
+            Ok(TcpCongestionControl::Cubic(TcpCubic {
+                mss_bytes: words[1],
+                cwnd_scaled: words[2],
+                ssthresh_scaled: words[3],
+                phase: decode_tcp_phase(words[4])?,
+                duplicate_acks: words[5],
+                recovery_high_sequence: words[6],
+                w_max_scaled: words[7],
+                w_last_max_scaled: words[8],
+                w_est_scaled: tag - 1,
+                epoch_start_ns: words[9],
+                srtt_ns: words[10],
+                k_ns: words[11],
+            }))
+        }
         _ => Err(MetalError::DeviceExecution {
             code: 98,
             node: None,
@@ -6952,20 +6817,20 @@ mod tests {
         assert_eq!(tcp_short.plane_words(), tcp_long.plane_words());
         assert_eq!(tcp_short.tcp_state.len(), tcp_long.tcp_state.len());
 
-        // Single initial event at u64::MAX must still yield Some(u64::MAX), not None (R = 1).
-        let mut max_time = local.clone();
-        max_time.stop_time_ns = u64::MAX;
-        max_time.initial_events[0].key.time_ns = u64::MAX;
-        max_time.host_states[0].generators[0]
-            .next_emission
-            .departure_time_ns = u64::MAX;
-        crate::validate(&max_time, crate::Backend::Metal).expect("valid u64::MAX event image");
-        let max_time_plan = build(
-            &max_time,
-            MetalConfig::default(),
-            crate::ObservationMode::Summary,
-        );
-        assert_eq!(max_time_plan.round_capacity, 3);
+        // One event at the inclusive endpoint still yields three rounds
+        // of capacity, including a terminal reply exactly at MAX.
+        for endpoint in [
+            crate::partition::frame::tests::late_request_reply(crate::Backend::Metal, 0),
+            crate::partition::frame::tests::terminal_reply_at_max(),
+        ] {
+            crate::validate(&endpoint, crate::Backend::Metal).unwrap();
+            let plan = build(
+                &endpoint,
+                MetalConfig::default(),
+                crate::ObservationMode::Summary,
+            );
+            assert_eq!(plan.round_capacity, 3);
+        }
 
         // Finished TCP sender with an explicit round cap contributes zero TCP allowance.
         let mut finished_tcp = tcp;

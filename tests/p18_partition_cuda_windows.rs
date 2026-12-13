@@ -144,6 +144,8 @@ fn partitioned(
 fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
     let scalar = run_scalar_with_observations(image, horizon, ObservationMode::Summary)
         .unwrap_or_else(|error| panic!("{name}: Scalar failed: {error}"));
+    let mut executed = 0_usize;
+    let mut skipped = 0_usize;
     for partitions in 2..=3 {
         for (map, policy) in MAPS {
             let reference = partitioned(image, horizon, vec![cpu(); partitions], *policy)
@@ -155,8 +157,10 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                         .iter()
                         .all(|kind| matches!(kind, PartitionKind::Cuda { .. }));
                 let Some(run) = partitioned(image, horizon, kinds.clone(), *policy) else {
+                    skipped += 1;
                     continue;
                 };
+                executed += 1;
                 assert_eq!(
                     run.totals.rounds, reference.totals.rounds,
                     "{label}: rounds"
@@ -164,6 +168,16 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                 assert_eq!(
                     run.totals.events, reference.totals.events,
                     "{label}: events"
+                );
+                assert_eq!(
+                    run.rounds.len(),
+                    reference.rounds.len(),
+                    "{label}: round record count"
+                );
+                assert_eq!(
+                    run.rounds.len() as u64,
+                    run.totals.rounds,
+                    "{label}: round records match total rounds"
                 );
                 for (expected, actual) in reference.rounds.iter().zip(&run.rounds) {
                     assert!(
@@ -231,6 +245,13 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
             }
         }
     }
+    println!(
+        "record=p18_partition_cuda_summary fixture={name} executed={executed} skipped={skipped}"
+    );
+    assert!(
+        executed > 0,
+        "{name}: zero CUDA partition configurations executed ({skipped} skipped)"
+    );
 }
 
 #[test]
@@ -249,8 +270,8 @@ fn b4_partition_admission_uses_one_channel_directory() {
     let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
     assert_eq!(image.channels.len(), 640);
     for (policy, production_bytes) in [
-        (PartitionPolicy::RailAligned, 26_950_464),
-        (PartitionPolicy::Lpt, 39_969_624),
+        (PartitionPolicy::RailAligned, 26_735_424),
+        (PartitionPolicy::Lpt, 39_754_584),
     ] {
         let expected_bytes = production_bytes + 3 * size_of::<u64>();
         for partition in 0..2 {

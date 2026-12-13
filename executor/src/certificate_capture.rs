@@ -1,8 +1,16 @@
-//! Opt-in Scalar certificate capture for TailDrop admission/drain and ECMP forwarding witnesses.
+//! Opt-in Scalar certificate capture for LeanGuard.
 //!
 //! Capture runs through [`crate::scalar::run_scalar_events`] without adding any fields,
-//! branches, or allocations to normal Scalar, CPU, Metal, or CUDA execution. Only from-zero
-//! images are accepted; resumed or checkpoint images are refused with a named error.
+//! branches, or allocations to normal Scalar, CPU, Metal, or CUDA execution. The original
+//! TailDrop and ECMP formats require from-zero images. Use [`run_scalar_with_witnesses`]
+//! to include the boundary state of a checkpoint.
+
+mod boundaries;
+mod transport;
+mod witnesses;
+
+pub use transport::TransportWitnesses;
+pub use witnesses::{ProducerWitnesses, run_scalar_with_witnesses};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -13,8 +21,8 @@ use crate::{
     ArrivalDisposition, DcqcnController, DropMarkPolicy, DrrSchedulerState, Event, EventKey,
     EventKind, ExecutionError, FlowGeneratorKind, FlowId, GeneratorFeedbackState, GeneratorStatus,
     GeneratorTermination, LinkId, NodeId, NodeKind, ObservationMode, PacketDescriptor, PacketKind,
-    PayloadId, RunResult, SchedulerKind, SimulationImage, StageRole, WfqSchedulerState,
-    WrrSchedulerState,
+    PayloadId, RunResult, SchedulerKind, SimulationImage, StageRole, ValidationError,
+    WfqSchedulerState, WrrSchedulerState,
 };
 
 /// Which opt-in certificate planes to record during a Scalar capture run.
@@ -50,6 +58,8 @@ impl CaptureRequest {
 /// Failure while capturing or formatting a TailDrop or ECMP certificate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CertificateCaptureError {
+    /// The supplied image has an invalid node layout.
+    Validation(ValidationError),
     /// Underlying Scalar execution failed.
     Execution(ExecutionError),
     /// Resumed or checkpoint images are outside the from-zero capture contract.
@@ -63,6 +73,7 @@ pub enum CertificateCaptureError {
 impl fmt::Display for CertificateCaptureError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Validation(error) => write!(formatter, "invalid scalar capture image: {error}"),
             Self::Execution(error) => write!(formatter, "scalar capture execution error: {error}"),
             Self::ResumedImageUnsupported { reason } => {
                 write!(
@@ -83,6 +94,7 @@ impl fmt::Display for CertificateCaptureError {
 impl Error for CertificateCaptureError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Validation(error) => Some(error),
             Self::Execution(error) => Some(error),
             _ => None,
         }
@@ -224,9 +236,11 @@ pub struct ScalarCertificateCapture {
     pub total_departures: usize,
 }
 
-/// Verifies that `image` starts from zero with no checkpointed queues, counters, pauses,
+/// Checks node ownership and verifies `image` starts with no checkpointed queues, counters, pauses,
 /// progressed generators/stages/receivers/schedulers, or consumed/in-flight events.
 pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), CertificateCaptureError> {
+    crate::validate::validate_node_layout(image).map_err(CertificateCaptureError::Validation)?;
+
     let mut initial_seqs_by_node: BTreeMap<NodeId, Vec<u64>> = BTreeMap::new();
     for event in &image.initial_events {
         if !matches!(
@@ -1180,7 +1194,7 @@ const fn bit(value: bool) -> u8 {
 
 const TAILDROP_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,kind,node_id,queue_id,policy,capacity_packets,capacity_bytes,pfc_monitor,ingress_link,pfc_priority,xoff_bytes,buffer_capacity_bytes,payload,flow_id,packet_kind,size_bytes,disposition,final_arrived_packets,final_dropped_packets,final_waiting_packets,final_waiting_bytes,data_priority,feedback_priority,departure_time_ns,propagation_ns\n";
 
-/// Serializes the TailDrop admission/drain certificate for LeanGuard (`p10c_mechanisms_check
+/// Serializes the TailDrop admission/drain certificate for LeanGuard (`days_mechanisms_check
 /// taildrop`).
 ///
 /// The CSV carries queue, active PFC ingress, and raw per-flow priority declarations from `image`,
@@ -1208,7 +1222,11 @@ pub fn taildrop_transitions_csv(
 
     let mut declared_switches = BTreeSet::new();
     for &(node, slot) in &switch_nodes {
-        let state = &image.switch_states[slot];
+        let state = image.switch_states.get(slot).ok_or_else(|| {
+            CertificateCaptureError::CaptureInvariant {
+                detail: format!("switch {node:?} has no image state at slot {slot}"),
+            }
+        })?;
         for (queue_slot, queue) in state.queues.iter().enumerate() {
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
             declared_switches.insert((node, slot));
@@ -1402,7 +1420,11 @@ pub fn taildrop_transitions_csv(
         .collect();
 
     for &(node, slot) in &declared_switches {
-        let state = &result.switch_states[slot];
+        let state = result.switch_states.get(slot).ok_or_else(|| {
+            CertificateCaptureError::CaptureInvariant {
+                detail: format!("switch {node:?} has no result state at slot {slot}"),
+            }
+        })?;
         for (queue_slot, queue) in state.queues.iter().enumerate() {
             let queue_id = u64::try_from(queue_slot).unwrap_or(u64::MAX);
             let mut waiting_payloads: Vec<PayloadId> = queue.queue.iter().copied().collect();
@@ -1454,7 +1476,7 @@ pub fn taildrop_transitions_csv(
 
 const ECMP_HEADER: &str = "kind,time_ns,event_phase,event_origin_node,event_origin_sequence,sender_lp,egress_link,remote_target_lp,payload,flow_id,packet_kind,size_bytes,tx_complete_time_ns,tx_complete_seq,remote_arrival_time_ns,remote_arrival_seq,status,count\n";
 
-/// Serializes the ECMP forwarding-witness certificate for LeanGuard (`p10c_mechanisms_check ecmp`).
+/// Serializes the ECMP forwarding-witness certificate for LeanGuard (`days_mechanisms_check ecmp`).
 pub fn ecmp_transitions_csv(
     capture: &ScalarCertificateCapture,
     result: &RunResult,

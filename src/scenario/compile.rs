@@ -1,3 +1,7 @@
+mod witnesses;
+
+pub use witnesses::LoweringWitnesses;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -583,12 +587,25 @@ enum SourceFlowKind {
 
 impl TrafficKey {
     /// The PFC class of the flow's receiver feedback: a DCQCN flow's CNP class, a RoCE queue
-    /// pair's CNP, ACK and NACK class, else `priority`.
+    /// pair's ACK and NACK class, else `priority`.
     fn feedback_priority(&self, priority: u8, roce_keys: &[RoceTrafficKey]) -> u8 {
         match self.kind {
             TrafficKind::Dcqcn(dcqcn) => dcqcn.cnp_priority,
             TrafficKind::Roce(ordinal) => roce_key(roce_keys, ordinal).control.feedback_priority(),
             TrafficKind::Constant | TrafficKind::Tcp(_) => priority,
+        }
+    }
+
+    /// The same reply determines reverse channel lookahead and PFC headroom.
+    /// A queue pair echoes ECN on the reply and never sends a separate CNP.
+    fn feedback_frame(&self, roce_keys: &[RoceTrafficKey]) -> Option<(u64, &'static str)> {
+        match self.kind {
+            TrafficKind::Constant => None,
+            TrafficKind::Tcp(_) => Some((40, "ACK")),
+            TrafficKind::Dcqcn(_) => Some((64, "CNP")),
+            TrafficKind::Roce(ordinal) => {
+                Some((roce_key(roce_keys, ordinal).ack_size_bytes, "ACK or NACK"))
+            }
         }
     }
 }
@@ -1080,8 +1097,7 @@ pub fn compile_config_with_route_workers(
     path: impl AsRef<Path>,
     route_workers: RouteWorkers,
 ) -> Result<SimulationImage, CompileError> {
-    compile_scenario(path.as_ref(), route_workers, None, Backend::Scalar)
-        .map(ValidatedImage::into_image)
+    compile_config_with_manifest(path, route_workers).map(|(image, _)| image)
 }
 
 /// Lowers a TOML scenario's topology, switch and link configuration (and any stage groups it
@@ -1091,8 +1107,8 @@ pub fn compile_config_with_workload(
     workload: &super::workload::Workload,
     route_workers: RouteWorkers,
 ) -> Result<SimulationImage, CompileError> {
-    compile_scenario(
-        path.as_ref(),
+    compile_text(
+        &read_scenario(path.as_ref())?,
         route_workers,
         Some(workload),
         Backend::Scalar,
@@ -1119,41 +1135,43 @@ pub fn compile_config_validated(
     route_workers: RouteWorkers,
     backend: Backend,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
-    let path = path.as_ref();
-    let content = read_scenario(path)?;
-    match compile_text(&content, route_workers, None, backend) {
-        Err(error @ CompileError::Parse(_)) => {
-            compile_adapter(path, &content, route_workers, backend, error)
-        }
-        other => other.map(|image| (image, None)),
-    }
+    compile_scenario::<false>(path.as_ref(), route_workers, backend, &mut None)
+}
+
+/// Lower with independent routing and workload inputs for LeanGuard. All witnesses
+/// are produced before route selection, including messages absent from progress logs.
+pub fn compile_config_with_witnesses(
+    path: impl AsRef<Path>,
+) -> Result<(SimulationImage, LoweringWitnesses), CompileError> {
+    let mut inputs = None;
+    let (image, _) = compile_scenario::<true>(
+        path.as_ref(),
+        RouteWorkers::serial(),
+        Backend::Scalar,
+        &mut inputs,
+    )?;
+    Ok((image.into_image(), inputs.expect("capture requested")))
 }
 
 /// Lowers an ECMP scenario together with its INPUT-only [`super::ecmp_manifest::EcmpInputManifest`]
-/// for LeanGuard (`p10c_mechanisms_check ecmp`).
+/// for LeanGuard (`days_mechanisms_check ecmp`).
 ///
 /// The manifest is collected before routing runs and carries only scenario inputs and physical
 /// fabric LP ownership (never Rust-computed hashes, routes, or valid-next-hop lists). Ordinary
-/// lowering calls `lower_impl::<false>` so this opt-in path adds zero cost when unused.
+/// lowering compiles out both the route and stage writers.
 pub fn compile_config_with_ecmp_manifest(
     path: impl AsRef<Path>,
 ) -> Result<(SimulationImage, super::ecmp_manifest::EcmpInputManifest), CompileError> {
-    let content = read_scenario(path.as_ref())?;
-    let mut manifest = None;
-    let image = compile_text_impl::<true>(
-        &content,
+    let mut inputs = None;
+    let image = compile_text_impl::<true, false>(
+        &read_scenario(path.as_ref())?,
         RouteWorkers::serial(),
         None,
         Backend::Scalar,
-        &mut manifest,
+        &mut inputs,
     )?;
-    let manifest = manifest.ok_or_else(|| {
-        CompileError::Unsupported(
-            "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
-                .to_owned(),
-        )
-    })?;
-    Ok((image.into_image(), manifest))
+    let inputs = inputs.expect("route capture requested");
+    Ok((image.into_image(), inputs.routing))
 }
 
 fn read_scenario(path: &Path) -> Result<String, CompileError> {
@@ -1166,73 +1184,61 @@ fn read_scenario(path: &Path) -> Result<String, CompileError> {
     Ok(content)
 }
 
-fn compile_scenario(
+fn compile_scenario<const CAPTURE: bool>(
     path: &Path,
     route_workers: RouteWorkers,
-    workload: Option<&super::workload::Workload>,
     backend: Backend,
-) -> Result<ValidatedImage, CompileError> {
+    inputs: &mut Option<LoweringWitnesses>,
+) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
     let content = read_scenario(path)?;
-    match compile_text(&content, route_workers, workload, backend) {
+    match compile_text_impl::<CAPTURE, CAPTURE>(&content, route_workers, None, backend, inputs) {
         // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
-        Err(error @ CompileError::Parse(_)) if workload.is_none() => {
-            compile_adapter(path, &content, route_workers, backend, error).map(|(image, _)| image)
+        Err(error @ CompileError::Parse(_)) => {
+            compile_adapter::<CAPTURE>(path, &content, route_workers, backend, error, inputs)
         }
-        other => other,
+        other => other.map(|image| (image, None)),
     }
 }
 
 #[cold]
-fn compile_adapter(
+fn compile_adapter<const CAPTURE: bool>(
     path: &Path,
     content: &str,
     route_workers: RouteWorkers,
     backend: Backend,
     parse_error: CompileError,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
     use crate::workload::{self, Adapter};
 
-    match workload::adapter(content) {
-        Some(Adapter::Aicb) => compile_aicb(path, content, route_workers, backend),
+    let (text, workload, manifest) = match workload::adapter(content) {
+        Some(Adapter::Aicb) => {
+            let prepared = workload::aicb::prepare(path, content)
+                .map_err(|error| CompileError::Invalid(format!("AICB scenario: {error}")))?;
+            (prepared.text, prepared.workload, Some(prepared.manifest))
+        }
         Some(Adapter::Chakra) => {
             let prepared = workload::chakra::prepare(path, content)
                 .map_err(|error| CompileError::Invalid(format!("Chakra scenario: {error}")))?;
-            let image = compile_text(
-                &prepared.text,
-                route_workers,
-                Some(&prepared.workload),
-                backend,
-            )?;
-            Ok((image, None))
+            (prepared.text, prepared.workload, None)
         }
-        Some(Adapter::Conflicting) => Err(conflicting_adapters()),
-        Some(Adapter::Template) | None => Err(parse_error),
-    }
+        Some(Adapter::Conflicting) => return Err(conflicting_adapters()),
+        Some(Adapter::Template) | None => return Err(parse_error),
+    };
+    let image = compile_text_impl::<CAPTURE, CAPTURE>(
+        &text,
+        route_workers,
+        Some(&workload),
+        backend,
+        inputs,
+    )?;
+    Ok((image, manifest))
 }
 
 fn conflicting_adapters() -> CompileError {
     CompileError::Unsupported(
         "a scenario must choose one of `[workload.aicb]`, `[workload.chakra]`, and `[workload.template]`".to_owned(),
     )
-}
-
-/// Lowers an AICB scenario: the adapter reads the trace and `SimAI.conf` it names and returns the
-/// scenario text with the derived fabric tables and the workload IR (`crate::workload::aicb`).
-fn compile_aicb(
-    path: &Path,
-    content: &str,
-    route_workers: RouteWorkers,
-    backend: Backend,
-) -> Result<(ValidatedImage, Option<crate::workload::aicb::AicbManifest>), CompileError> {
-    let prepared = crate::workload::aicb::prepare(path, content)
-        .map_err(|error| CompileError::Invalid(format!("AICB scenario: {error}")))?;
-    let image = compile_text(
-        &prepared.text,
-        route_workers,
-        Some(&prepared.workload),
-        backend,
-    )?;
-    Ok((image, Some(prepared.manifest)))
 }
 
 fn compile_text(
@@ -1242,15 +1248,15 @@ fn compile_text(
     backend: Backend,
 ) -> Result<ValidatedImage, CompileError> {
     let mut unused = None;
-    compile_text_impl::<false>(content, route_workers, workload, backend, &mut unused)
+    compile_text_impl::<false, false>(content, route_workers, workload, backend, &mut unused)
 }
 
-fn compile_text_impl<const CAPTURE_ECMP: bool>(
+fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
     content: &str,
     route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
     backend: Backend,
-    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<ValidatedImage, CompileError> {
     crate::validate_config_text(content).map_err(CompileError::Unsupported)?;
 
@@ -1289,8 +1295,7 @@ fn compile_text_impl<const CAPTURE_ECMP: bool>(
     let model = SupportedModel::from_source(source, content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
-    let image =
-        lower_impl::<CAPTURE_ECMP>(model, &graph, hosts, profile, route_workers, ecmp_manifest)?;
+    let image = lower_impl::<ROUTES, STAGES>(model, &graph, hosts, profile, route_workers, inputs)?;
     days_executor::phase_marks::mark("lowered", 0);
     let image = ValidatedImage::new(image, backend).map_err(|error| {
         CompileError::Invalid(format!("lowered image failed validation: {error}"))
@@ -1416,13 +1421,7 @@ impl PfcLowering {
                     .map_err(|_| CompileError::Invalid("switch identity exceeds u32".to_owned()))?;
                 tiers[tier]
             }
-            (Some(_), _) => {
-                return Err(CompileError::Unsupported(
-                    "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers \
-                     are rail tiers"
-                        .to_owned(),
-                ));
-            }
+            (Some(_), _) => unreachable!("tiered PFC requires a rail profile"),
         };
         let buffer_capacity = match &self.headroom_by_rate {
             None => self.buffer_capacity,
@@ -1594,6 +1593,11 @@ impl SupportedModel {
             ),
         };
         let link = source.link.unwrap_or_default();
+        if link.pfc.is_some() && link.mode.as_deref() != Some("Pfc") {
+            return Err(CompileError::Invalid(
+                "`link.pfc` requires link mode Pfc".to_owned(),
+            ));
+        }
         let mut pfc = None;
         if let Some(mode) = link.mode.as_deref() {
             if mode == "Pfc" {
@@ -1739,11 +1743,12 @@ impl SupportedModel {
             .map(|collective| validate_collective(collective, scenario_text, &mut roce_keys))
             .collect::<Result<Vec<_>, _>>()?;
         for collective_set in source.collective_set.unwrap_or_default() {
-            collectives.extend(validate_collective_set(
+            expand_collective_set(
                 collective_set,
                 scenario_text,
                 &mut roce_keys,
-            )?);
+                &mut collectives,
+            )?;
         }
         let mut computes = source
             .compute
@@ -2174,8 +2179,8 @@ fn collective_key(
     collective_type: &str,
     flow_type: Option<&str>,
     flow_count: u64,
-    sources: Vec<u64>,
-    sinks: Vec<u64>,
+    sources: Option<Vec<u64>>,
+    sinks: Option<Vec<u64>>,
     priority: Option<u8>,
     first_flow_id: Option<u64>,
     routing: Option<&toml::Value>,
@@ -2225,6 +2230,15 @@ fn collective_key(
             other => format!("{other:?} flow_count must be at least 1"),
         }));
     }
+    // Only omission selects every host. An explicitly empty list is not a
+    // permutation of a positive number of ranks.
+    if sources.as_ref().is_some_and(Vec::is_empty) || sinks.as_ref().is_some_and(Vec::is_empty) {
+        return Err(CompileError::Invalid(
+            "collective endpoint lists must be nonempty".into(),
+        ));
+    }
+    let sources = sources.unwrap_or_default();
+    let sinks = sinks.unwrap_or_default();
     if !is_ring_algorithm(algorithm) {
         if !sinks.is_empty() {
             return Err(CompileError::Invalid(format!(
@@ -2481,8 +2495,8 @@ fn validate_collective(
         &source.collective_type,
         source.flow_type.as_deref(),
         source.flow_count,
-        source.sources.unwrap_or_default(),
-        source.sinks.unwrap_or_default(),
+        source.sources,
+        source.sinks,
         source.priority,
         source.first_flow_id,
         source.routing.as_ref(),
@@ -2613,7 +2627,7 @@ fn workload_keys(
                         collective.algorithm,
                         super::workload::Algorithm::AllToAll | super::workload::Algorithm::SendRecv
                     );
-                let sinks = if ring {
+                let sinks = ring.then(|| {
                     hosts
                         .iter()
                         .cycle()
@@ -2621,14 +2635,12 @@ fn workload_keys(
                         .take(hosts.len())
                         .copied()
                         .collect()
-                } else {
-                    Vec::new()
-                };
+                });
                 let mut key = collective_key(
                     collective.algorithm.collective_type(),
                     Some(transport.flow_type.as_str()),
                     hosts.len() as u64,
-                    hosts.clone(),
+                    Some(hosts.clone()),
                     sinks,
                     Some(transport.priority),
                     None,
@@ -2664,32 +2676,51 @@ fn workload_keys(
     Ok((collectives, computes))
 }
 
-fn validate_collective_set(
+fn expand_collective_set(
     source: SourceCollectiveSet,
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
-) -> Result<Vec<CollectiveKey>, CompileError> {
+    collectives: &mut Vec<CollectiveKey>,
+) -> Result<(), CompileError> {
     collective_algorithm(&source.collective_type)?;
-    validate_collective_transport(source.flow_type.as_deref())?;
+    let flow_kind = validate_collective_transport(source.flow_type.as_deref())?;
     let count = usize::try_from(source.collective_count).map_err(|_| {
         CompileError::Invalid("collective_count exceeds the platform index domain".to_owned())
     })?;
-    let sources = source.sources.unwrap_or_else(|| vec![Vec::new(); count]);
-    let sinks = source.sinks.unwrap_or_else(|| vec![Vec::new(); count]);
-    if sources.len() != count || sinks.len() != count {
+    if [&source.sources, &source.sinks]
+        .into_iter()
+        .flatten()
+        .any(|rows| rows.len() != count)
+    {
         return Err(CompileError::Invalid(format!(
             "collective_set sources and sinks must each contain collective_count={} entries",
             source.collective_count
         )));
     }
-    let mut result = Vec::with_capacity(count);
-    for (collective_sources, collective_sinks) in sources.into_iter().zip(sinks) {
+    if count == 0 {
+        // No member will check the traffic. Do not intern a key for absent work.
+        validate_traffic(
+            source.traffic,
+            flow_kind,
+            source.priority.unwrap_or(0),
+            scenario_text,
+            &mut Vec::new(),
+        )?;
+        return Ok(());
+    }
+    // Reserve the actual output before expansion. Omitted endpoint rows cost no storage.
+    collectives.try_reserve(count).map_err(|error| {
+        CompileError::Invalid(format!("collective_set expansion is too large: {error}"))
+    })?;
+    let mut sources = source.sources.into_iter().flatten();
+    let mut sinks = source.sinks.into_iter().flatten();
+    for _ in 0..count {
         let mut key = collective_key(
             &source.collective_type,
             source.flow_type.as_deref(),
             source.flow_count,
-            collective_sources,
-            collective_sinks,
+            sources.next(),
+            sinks.next(),
             source.priority,
             source.first_flow_id,
             source.routing.as_ref(),
@@ -2704,9 +2735,9 @@ fn validate_collective_set(
         // or `[collective.alltoall]` is (an all-to-all's UniformFloor chunk, a ring's
         // EqualRemainderLast), which a set cannot declare.
         shape_collective(&mut key, None, None, None)?;
-        result.push(key);
+        collectives.push(key);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Parses and validates a `[flow.traffic.dcqcn]` table: the controller and pacer of a DCQCN flow
@@ -2913,6 +2944,15 @@ fn validate_traffic(
     scenario_text: &str,
     roce_keys: &mut Vec<RoceTrafficKey>,
 ) -> Result<TrafficKey, CompileError> {
+    if traffic.size.is_some() == traffic.duration.is_some() {
+        return Err(CompileError::Invalid(
+            "traffic must specify exactly one of `size` or `duration`".to_owned(),
+        ));
+    }
+    if !matches!(flow_kind, SourceFlowKind::PacketDistribution) {
+        // Reliable transports and DCQCN ignore the interval, but still require its schema.
+        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
+    }
     let packet_size_bytes = constant_packet_size_bytes(&traffic.pkt_size_dist, scenario_text)?;
     if traffic.roce.is_some() && !matches!(flow_kind, SourceFlowKind::Roce | SourceFlowKind::Dcqcn)
     {
@@ -2948,18 +2988,14 @@ fn validate_traffic(
                 ));
             }
             let termination = match (traffic.size, traffic.duration) {
-                (Some(size), _) => Termination::Bytes(size),
+                (Some(size), None) => Termination::Bytes(size),
                 (None, Some(duration)) => Termination::DurationNs(scaled_decimal(
                     scenario_text,
                     &duration,
                     1_000_000_000,
                     "flow duration",
                 )?),
-                (None, None) => {
-                    return Err(CompileError::Invalid(
-                        "open-loop traffic must specify `size` or `duration`".to_owned(),
-                    ));
-                }
+                _ => unreachable!("traffic has exactly one termination field"),
             };
             (TrafficKind::Constant, interval_ns, termination)
         }
@@ -3210,11 +3246,6 @@ fn validate_traffic(
         termination,
         kind,
     })
-    .and_then(|key| {
-        check_distribution_keys(&traffic.arr_dist, "arr_dist", scenario_text)?;
-        check_distribution_keys(&traffic.pkt_size_dist, "pkt_size_dist", scenario_text)?;
-        Ok(key)
-    })
 }
 
 fn validate_cubic_profile(
@@ -3289,29 +3320,38 @@ fn source_distribution<'a>(
     name: &str,
     scenario_text: &'a str,
 ) -> Result<ParsedSourceDistribution<'a>, CompileError> {
-    let body = inline_distribution(distribution, name, scenario_text)?;
-    let mut fields = BTreeMap::new();
-    for field in body.split(',') {
-        let (key, value) = field.split_once('=').ok_or_else(|| {
-            CompileError::Invalid(format!("invalid distribution field `{field}`"))
-        })?;
-        fields.insert(key.trim(), value.trim());
+    if let Some(body) = check_distribution_keys(distribution, name, scenario_text)? {
+        // The fast path has checked the bare keys and the double-quoted type.
+        let field = |key: &str| {
+            body.split(',').find_map(|entry| {
+                let (k, v) = entry.split_once('=')?;
+                (k.trim() == key).then(|| v.trim())
+            })
+        };
+        let kind = field("type")
+            .expect("checked distribution type")
+            .trim_matches('"');
+        return distribution_numbers(kind, field);
     }
-    let kind = fields
+
+    // TOML decodes quoted keys and escaped strings. Read numeric spans from
+    // the original text so no exact decimal passes through binary64.
+    let literal = &scenario_text[distribution.span.clone()];
+    let decoded = toml::de::DeValue::parse(literal)?;
+    let table = decoded.get_ref();
+    let kind = table
         .get("type")
-        .and_then(|value| {
-            value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .or_else(|| {
-                    value
-                        .strip_prefix('\'')
-                        .and_then(|value| value.strip_suffix('\''))
-                })
-        })
-        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".to_owned()))?;
+        .and_then(|v| v.get_ref().as_str())
+        .ok_or_else(|| CompileError::Invalid("distribution `type` must be a string".into()))?;
+    distribution_numbers(kind, |key| table.get(key).map(|v| &literal[v.span()]))
+}
+
+fn distribution_numbers<'a>(
+    kind: &str,
+    number: impl Fn(&str) -> Option<&'a str>,
+) -> Result<ParsedSourceDistribution<'a>, CompileError> {
     let value = |field: &str| {
-        fields.get(field).copied().ok_or_else(|| {
+        number(field).ok_or_else(|| {
             CompileError::Invalid(format!("distribution `{kind}` is missing `{field}`"))
         })
     };
@@ -3405,30 +3445,27 @@ fn distribution_keys_are_exact(body: &str) -> bool {
 }
 
 /// Refuses a distribution table whose keys are not exactly its type's: the shared, strict schema
-/// (`DistributionInfo`, also legacy's) refuses an unknown key or one of another type, which
-/// [`source_distribution`] (reading only the keys a type needs) and the traffic kinds that ignore
-/// a distribution would drop (a2aset fix round 1, review M1). `name` is the table's key.
-fn check_distribution_keys(
+/// (`DistributionInfo`, also legacy's) also checks ignored arrival distributions.
+/// Return the bare-key body only when it needs no TOML decoding.
+fn check_distribution_keys<'a>(
     distribution: &SourceDistributionInfo,
     name: &str,
-    scenario_text: &str,
-) -> Result<(), CompileError> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Distribution {
-        #[allow(dead_code)]
-        distribution: super::DistributionInfo,
-    }
+    scenario_text: &'a str,
+) -> Result<Option<&'a str>, CompileError> {
     let body = inline_distribution(distribution, name, scenario_text)?;
     // The common case, checked without allocating: exactly `type` and its type's fields.
     if distribution_keys_are_exact(body) {
-        return Ok(());
+        return Ok(Some(body));
     }
-    toml::from_str::<Distribution>(&format!("distribution = {{{body}}}")).map_err(|error| {
-        let table = crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
-        CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
-    })?;
-    Ok(())
+    let literal = &scenario_text[distribution.span.clone()];
+    super::DistributionInfo::deserialize(toml::de::ValueDeserializer::parse(literal)?).map_err(
+        |error| {
+            let table =
+                crate::utils::serde_fields::table_at(scenario_text, distribution.span.start);
+            CompileError::Invalid(format!("{} in `{name}` (in {table})", error.message()))
+        },
+    )?;
+    Ok(None)
 }
 
 fn exact_i64_literal(literal: &str, label: &str) -> Result<i64, CompileError> {
@@ -3974,14 +4011,21 @@ impl LinkDelay {
     }
 }
 
-fn lower_impl<const CAPTURE_ECMP: bool>(
+fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     model: SupportedModel,
     graph: &petgraph::graph::UnGraph<usize, ()>,
     hosts: HostAttachments,
     profile: TopologyProfile,
     route_workers: RouteWorkers,
-    ecmp_manifest: &mut Option<super::ecmp_manifest::EcmpInputManifest>,
+    inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<SimulationImage, CompileError> {
+    if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
+        && !matches!(profile, TopologyProfile::Rail(_))
+    {
+        return Err(CompileError::Unsupported(
+            "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers".to_owned(),
+        ));
+    }
     let link_delay = link_delay_model(model.propagation, profile)?;
     let link_rate = LinkRate::resolve(model.rate_bps, profile)?;
     let roce_keys = model.roce_keys.clone();
@@ -4032,18 +4076,30 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             .map_err(|_| CompileError::Invalid("topology edge source exceeds u64".to_owned()))?;
         let right = u64::try_from(edge.target().index())
             .map_err(|_| CompileError::Invalid("topology edge target exceeds u64".to_owned()))?;
-        if left == right {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported self-loop at switch topology identity {left}"
-            )));
-        }
-        let undirected = (left.min(right), left.max(right));
-        if !undirected_edges.insert(undirected) {
-            return Err(CompileError::Unsupported(format!(
-                "unsupported parallel physical links between switch topology identities {} and {}",
-                undirected.0, undirected.1
-            )));
-        }
+        // A two-site torus axis wraps onto the same neighbour. Keep its second
+        // cable as a distinct pair of ports. The low 32 bits are the graph's
+        // switch index, and shortest-path routing uses the untagged cable in
+        // both directions. A one-site axis has two ends at the same switch.
+        let pair = (left.min(right), left.max(right));
+        let (left, right) = if left == right {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported self-loop at switch topology identity {left}"
+                )));
+            }
+            let port = 2 * edge.id().index() as u64 + 1;
+            (left | (port << 32), right | ((port + 1) << 32))
+        } else if !undirected_edges.insert(pair) {
+            if profile != TopologyProfile::Torus {
+                return Err(CompileError::Unsupported(format!(
+                    "unsupported parallel physical links between switch topology identities {} and {}",
+                    pair.0, pair.1
+                )));
+            }
+            (left | (1 << 32), right | (1 << 32))
+        } else {
+            (left, right)
+        };
         link_keys.insert(LinkKey {
             source: PhysicalNodeKey::Switch(left),
             target: PhysicalNodeKey::Switch(right),
@@ -4078,23 +4134,21 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         .map(LpKey::Host)
         .chain(switch_port_keys.iter().copied())
         .collect::<Vec<_>>();
+    let mut groups_csv = String::new();
     let CanonicalFlows {
         mut flows,
         collectives: collective_table,
         computes: compute_table,
         seeded: seeded_all_to_alls,
         streams: stage_streams,
-    } = canonical_flows(
+    } = canonical_flows::<STAGES>(
         model.explicit_flows,
         model.flow_sets,
-        {
-            let (collectives, computes) =
-                single_server_delays(model.collectives, model.computes, profile)?;
-            (collectives, computes, &model.streams)
-        },
-        &host_topology_ids,
-        &hosts,
+        (model.collectives, model.computes, &model.streams),
+        profile,
+        (&host_topology_ids, &hosts),
         model.seed,
+        &mut groups_csv,
     )?;
     // Same-server collective messages on the rail fabric cross NVLink, which Days models
     // delay-only: each lowers to a stage notify on a host-to-host lane (P16 H2, ruling H2-1).
@@ -4106,17 +4160,38 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
-    if CAPTURE_ECMP {
-        *ecmp_manifest = Some(build_ecmp_input_manifest(
+    if ROUTES {
+        if !STAGES && model.routing == RoutingPolicy::ShortestPath {
+            return Err(CompileError::Unsupported(
+                "ECMP manifest export requires `routing.policy = \"FatTreeEcmp\"` or \"SimAiEcmp\""
+                    .to_owned(),
+            ));
+        }
+        let routing = build_routing_inputs(
             model.routing,
             model.seed,
             profile,
+            graph.node_count() as u64,
             &host_attachment_switches,
             &ids,
             &flows,
             &collective_table,
             &roce_keys,
-        )?);
+        )?;
+        let (stages_csv, rail_csv) = if STAGES {
+            (
+                witnesses::stages_csv(&flows, &notify),
+                witnesses::rail_csv(profile),
+            )
+        } else {
+            Default::default()
+        };
+        *inputs = Some(LoweringWitnesses {
+            routing,
+            groups_csv,
+            stages_csv,
+            rail_csv,
+        });
     }
     // Flow `i` of the sorted table is `FlowId(i)`; predecessors resolve by key position.
     let flow_ids = CanonicalFlowIds::new(&flows)?;
@@ -4914,7 +4989,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                 unreachable!("switch-port key set contains only switch ports")
             };
             SwitchState {
-                physical_switch: switch,
+                // Discard the port tag on parallel torus links.
+                physical_switch: switch & u64::from(u32::MAX),
                 queues: vec![SwitchQueueState {
                     egress_link: Some(ids.link(egress)),
                     scheduler: model.scheduler.clone(),
@@ -4984,20 +5060,8 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             TrafficKind::Constant => input.traffic.packet_size_bytes,
         };
         let mut routed_packets = vec![(flow.route.as_slice(), flow.target, data_min_size, "data")];
-        if matches!(input.traffic.kind, TrafficKind::Tcp(_)) {
-            routed_packets.push((flow.reverse_route.as_slice(), flow.source, 40, "ACK"));
-        }
-        if matches!(input.traffic.kind, TrafficKind::Dcqcn(_)) {
-            routed_packets.push((flow.reverse_route.as_slice(), flow.source, 64, "CNP"));
-        }
-        if let TrafficKind::Roce(ordinal) = input.traffic.kind {
-            let ack_size_bytes = roce_key(&roce_keys, ordinal).ack_size_bytes;
-            routed_packets.push((
-                flow.reverse_route.as_slice(),
-                flow.source,
-                ack_size_bytes.min(64),
-                "ACK, NACK or CNP",
-            ));
+        if let Some((size, kind)) = input.traffic.feedback_frame(&roce_keys) {
+            routed_packets.push((flow.reverse_route.as_slice(), flow.source, size, kind));
         }
         for (route, terminal, packet_size_bytes, direction) in routed_packets {
             for (index, link_id) in route.iter().enumerate() {
@@ -5059,26 +5123,22 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             // class (P15) along the reverse route.
             let priority = usize::from(descriptor.priority);
             if pfc.xoff[priority] != 0 {
+                // A short queue pair never puts a full MTU on the wire, even on a retry.
+                let mtu = input.traffic.packet_size_bytes;
+                let data_size = match (input.traffic.kind, &input.traffic.termination) {
+                    (TrafficKind::Roce(_), Termination::Bytes(total)) => mtu.min(*total),
+                    _ => mtu,
+                };
                 for link_id in &descriptor.route {
                     max_frame_by_link_priority
                         .entry((*link_id, priority))
-                        .and_modify(|maximum| {
-                            *maximum = (*maximum).max(input.traffic.packet_size_bytes)
-                        })
-                        .or_insert(input.traffic.packet_size_bytes);
+                        .and_modify(|maximum| *maximum = (*maximum).max(data_size))
+                        .or_insert(data_size);
                 }
             }
             let feedback_priority = usize::from(descriptor.feedback_priority);
-            // A TCP ACK, a DCQCN CNP, or a RoCE ACK, NACK or CNP, at its largest.
-            let feedback_size = match input.traffic.kind {
-                TrafficKind::Tcp(_) => Some(40),
-                TrafficKind::Dcqcn(_) => Some(64),
-                TrafficKind::Roce(ordinal) => {
-                    Some(roce_key(&roce_keys, ordinal).ack_size_bytes.max(64))
-                }
-                TrafficKind::Constant => None,
-            };
-            if let Some(feedback_size) = feedback_size.filter(|_| pfc.xoff[feedback_priority] != 0)
+            let feedback = input.traffic.feedback_frame(&roce_keys);
+            if let Some((feedback_size, _)) = feedback.filter(|_| pfc.xoff[feedback_priority] != 0)
             {
                 for link_id in &descriptor.reverse_route {
                     max_frame_by_link_priority
@@ -5103,10 +5163,7 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
                     monitored_paths.insert((controlled.id, downstream));
                 }
             }
-            if matches!(
-                input.traffic.kind,
-                TrafficKind::Tcp(_) | TrafficKind::Dcqcn(_) | TrafficKind::Roce(_)
-            ) {
+            if feedback.is_some() {
                 for pair in descriptor.reverse_route.windows(2) {
                     let controlled = links[pair[0].0 as usize];
                     let downstream = links[pair[1].0 as usize].source;
@@ -5127,31 +5184,13 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
             let upstream = nodes[controlled.source.0 as usize];
             let downstream_physical =
                 switch_states[nodes[downstream.0 as usize].state_slot as usize].physical_switch;
-            // The reverse physical link: downstream switch to the upstream switch, or to the host.
-            let reverse = links
-                .iter()
-                .copied()
-                .find(|candidate| {
-                    let source = nodes[candidate.source.0 as usize];
-                    let target = nodes[candidate.target.0 as usize];
-                    source.kind == NodeKind::Switch
-                        && switch_states[source.state_slot as usize].physical_switch
-                            == downstream_physical
-                        && match upstream.kind {
-                            NodeKind::Switch => {
-                                target.kind == NodeKind::Switch
-                                    && switch_states[target.state_slot as usize].physical_switch
-                                        == switch_states[upstream.state_slot as usize]
-                                            .physical_switch
-                            }
-                            NodeKind::Host => target.id == upstream.id,
-                        }
-                })
-                .ok_or_else(|| {
-                    CompileError::Invalid(format!(
-                        "PFC controlled link {controlled_id:?} has no reverse physical link"
-                    ))
-                })?;
+            // The target LP is the switch port for the reverse direction of
+            // this very cable, even when the switches share two physical links.
+            let target_port = nodes[controlled.target.0 as usize].state_slot as usize;
+            let reverse_id = switch_states[target_port].queues[0]
+                .egress_link
+                .expect("each switch port owns its reverse egress");
+            let reverse = links[reverse_id.0 as usize];
             let control_channel_index = u32::try_from(channels.len()).map_err(|_| {
                 CompileError::Invalid("PFC control channel table exceeds u32".to_owned())
             })?;
@@ -5229,10 +5268,11 @@ fn lower_impl<const CAPTURE_ECMP: bool>(
 
 #[cold]
 #[allow(clippy::too_many_arguments)]
-fn build_ecmp_input_manifest(
+fn build_routing_inputs(
     routing: RoutingPolicy,
     seed: u64,
     profile: TopologyProfile,
+    switches: u64,
     host_attachment_switches: &BTreeMap<u64, u64>,
     ids: &StableIds,
     flows: &[FlowInput],
@@ -5246,35 +5286,17 @@ fn build_ecmp_input_manifest(
     };
 
     let (policy, topology) = match (routing, profile) {
-        (
-            RoutingPolicy::FatTreeEcmp,
-            TopologyProfile::FatTree {
-                edge_switches,
-                aggregation_switches,
-                core_switches,
+        (RoutingPolicy::ShortestPath, _) => (
+            EcmpManifestPolicy::ShortestPath,
+            EcmpTopologyParams::Graph { switches },
+        ),
+        // The router validates both explicit and generated fabrics with 5 * (k / 2)² switches.
+        (RoutingPolicy::FatTreeEcmp, _) => (
+            EcmpManifestPolicy::FatTreeEcmp,
+            EcmpTopologyParams::FatTree {
+                k: 2 * (switches / 5).isqrt(),
             },
-        ) => {
-            let mut half_k = 1_u64;
-            while half_k
-                .checked_mul(half_k)
-                .is_some_and(|sq| sq < core_switches)
-            {
-                half_k += 1;
-            }
-            if core_switches == 0
-                || half_k.checked_mul(half_k) != Some(core_switches)
-                || edge_switches != core_switches.saturating_mul(2)
-                || aggregation_switches != core_switches.saturating_mul(2)
-            {
-                return Err(CompileError::Unsupported(
-                    "ECMP manifest requires a canonical even-k FatTree topology".to_owned(),
-                ));
-            }
-            (
-                EcmpManifestPolicy::FatTreeEcmp,
-                EcmpTopologyParams::FatTree { k: half_k * 2 },
-            )
-        }
+        ),
         (RoutingPolicy::SimAiEcmp, TopologyProfile::Rail(rail)) => (
             EcmpManifestPolicy::SimAiEcmp,
             EcmpTopologyParams::SpectrumX {
@@ -5638,7 +5660,15 @@ impl NotifyLowering {
     }
 }
 
-/// The ring collectives of a rail image whose ranks all share one server, as compute groups
+fn single_server_ring(key: &CollectiveKey, locality: ServerLocality) -> bool {
+    is_ring_algorithm(key.algorithm)
+        && key.flow_count > 1
+        && key.sources[1..]
+            .iter()
+            .all(|&host| locality.same_server(key.sources[0], host))
+}
+
+/// Fold the normalized, canonically sorted single-server rings into compute groups
 /// (ruling H2-2: one delay stage per rank). Such a collective never leaves the server, so each
 /// rank's part is a delay: `steps` ring steps, each sending one message on every one of `c`
 /// channels at once through the rank's NVLink port
@@ -5646,31 +5676,16 @@ impl NotifyLowering {
 /// ruling): SimAI's ring inside a server has `c = n` channels (or the collective's own
 /// `channels`), `n - 1` steps for an AllGather or ReduceScatter and `2 (n - 1)` for an AllReduce,
 /// and messages of `floor(floor(S / n) / c)` bytes. The group keeps the collective's name, ranks
-/// and `after`, so what follows it waits for each rank's delay. Off the rail fabric it returns its
-/// inputs unchanged.
-fn single_server_delays(
+/// and `after`, so what follows it waits for each rank's delay.
+fn single_server_delays<const CAPTURE: bool>(
     collectives: Vec<CollectiveKey>,
-    mut computes: Vec<ComputeKey>,
-    profile: TopologyProfile,
-) -> Result<(Vec<CollectiveKey>, Vec<ComputeKey>), CompileError> {
-    let TopologyProfile::Rail(rail) = profile else {
-        return Ok((collectives, computes));
-    };
-    let locality = ServerLocality::new(rail);
-    let single_server = |key: &CollectiveKey| {
-        is_ring_algorithm(key.algorithm)
-            && key.flow_count > 1
-            && key.sources.iter().all(|&host| {
-                locality.server_of(host).is_some()
-                    && locality.server_of(host) == locality.server_of(key.sources[0])
-            })
-    };
-    if !collectives.iter().any(single_server) {
-        return Ok((collectives, computes));
-    }
+    computes: &mut Vec<ComputeKey>,
+    locality: ServerLocality,
+    folded: &mut BTreeMap<String, CollectiveKey>,
+) -> Result<Vec<CollectiveKey>, CompileError> {
     let mut remaining = Vec::with_capacity(collectives.len());
     for (index, key) in collectives.into_iter().enumerate() {
-        if !single_server(&key) {
+        if !single_server_ring(&key, locality) {
             remaining.push(key);
             continue;
         }
@@ -5701,17 +5716,36 @@ fn single_server_delays(
                      channels has no message delay (a message of {message} bytes)"
                 ))
             })?;
+        // Root timers count from zero. A gated timer counts only the NVLink work
+        // from its predecessor release, regardless of the configured root offset.
+        let duration_ns = if after_names(key.after.as_ref()).is_empty() {
+            key.traffic
+                .initial_delay_ns
+                .checked_add(duration_ns)
+                .ok_or_else(|| {
+                    CompileError::Invalid(
+                        "single-server collective completion exceeds u64 ns".into(),
+                    )
+                })?
+        } else {
+            duration_ns
+        };
+        // Preserve the pre-fold declaration for the compute id assigned after sorting.
+        let original = CAPTURE.then(|| key.clone());
+        let name = key
+            .name
+            .unwrap_or_else(|| format!("\u{0}single-server collective {index}"));
+        if let Some(original) = original {
+            folded.insert(name.clone(), original);
+        }
         computes.push(ComputeKey {
-            // An unnamed collective cannot be followed; it still runs its delay.
-            name: key
-                .name
-                .unwrap_or_else(|| format!("\u{0}single-server collective {index}")),
+            name,
             hosts: key.sources,
             duration_ns,
             after: key.after,
         });
     }
-    Ok((remaining, computes))
+    Ok(remaining)
 }
 
 /// The canonically ordered flow inputs and the collective keys their stage keys index.
@@ -5744,7 +5778,7 @@ fn collective_ordinal(table: &[CollectiveKey], semantic: &CollectiveKey) -> u64 
     u64::try_from(index).expect("the collective table length fits u64")
 }
 
-fn canonical_flows(
+fn canonical_flows<const CAPTURE: bool>(
     mut explicit: Vec<ExplicitFlowKey>,
     mut flow_sets: Vec<FlowSetKey>,
     (mut collectives, mut computes, streams): (
@@ -5752,14 +5786,14 @@ fn canonical_flows(
         Vec<ComputeKey>,
         &BTreeMap<String, u32>,
     ),
-    hosts: &BTreeSet<u64>,
-    host_attachments: &HostAttachments,
+    profile: TopologyProfile,
+    (hosts, host_attachments): (&BTreeSet<u64>, &HostAttachments),
     seed: u64,
+    groups_csv: &mut String,
 ) -> Result<CanonicalFlows, CompileError> {
     explicit.sort();
     flow_sets.sort();
-    collectives.sort();
-    computes.sort();
+    computes.sort_unstable();
 
     // The flow table is reserved at its exact final length (P18 c3): explicit flows and set
     // members here, collective and compute stages once their count is known below. A table grown
@@ -5856,28 +5890,23 @@ fn canonical_flows(
         }
     }
 
-    let mut normalized = Vec::with_capacity(collectives.len());
-    for mut semantic in collectives {
+    // Resolve defaults before assigning identities or testing locality. Explicit rings
+    // already have a checked successor list or channel permutation.
+    for semantic in &mut collectives {
         if semantic.sources.is_empty() {
-            let participants = hosts.iter().copied().collect::<Vec<_>>();
-            if participants.len() != semantic.flow_count as usize {
+            if hosts.len() as u64 != semantic.flow_count {
                 return Err(CompileError::Invalid(format!(
                     "collective flow_count {} must match the {} configured hosts when sources/sinks are omitted",
                     semantic.flow_count,
-                    participants.len()
+                    hosts.len()
                 )));
             }
-            semantic.sources.clone_from(&participants);
-            // An all-to-all has no ring; every ring algorithm's ring is the host order.
+            semantic.sources = hosts.iter().copied().collect();
             if is_ring_algorithm(semantic.algorithm) {
-                semantic.sinks = participants
-                    .iter()
-                    .cycle()
-                    .skip(1)
-                    .take(participants.len())
-                    .copied()
-                    .collect();
+                semantic.sinks = semantic.sources.clone();
+                semantic.sinks.rotate_left(1);
             }
+            continue;
         }
         for participant in semantic.sources.iter().chain(&semantic.sinks) {
             if !hosts.contains(participant) {
@@ -5886,16 +5915,15 @@ fn canonical_flows(
                 )));
             }
         }
-        let unique = semantic.sources.iter().copied().collect::<BTreeSet<_>>();
-        if unique.len() != semantic.sources.len() {
+        if !semantic.sources.is_sorted_by(|a, b| a < b)
+            && semantic.sources.iter().collect::<BTreeSet<_>>().len() != semantic.sources.len()
+        {
             return Err(CompileError::Invalid(
                 "collective ring participants must be unique".to_owned(),
             ));
         }
-
-        normalized.push(semantic);
     }
-    let collectives = normalized;
+    collectives.sort_unstable();
     for compute in &computes {
         if let Some(host) = compute.hosts.iter().find(|host| !hosts.contains(host)) {
             return Err(CompileError::Invalid(format!(
@@ -5904,10 +5932,27 @@ fn canonical_flows(
             )));
         }
     }
-    let groups = resolve_stage_groups(&collectives, &computes)?;
+    // Validate the DAG with its declared kinds. A folded ring may neither bypass the
+    // compute-gate rule nor satisfy it for a successor. Only the references change.
+    let mut groups = resolve_stage_groups(&collectives, &computes)?;
+    let mut folded = BTreeMap::new();
+    if let TopologyProfile::Rail(rail) = profile {
+        let locality = ServerLocality::new(rail);
+        if collectives
+            .iter()
+            .any(|key| single_server_ring(key, locality))
+        {
+            drop(groups);
+            collectives =
+                single_server_delays::<CAPTURE>(collectives, &mut computes, locality, &mut folded)?;
+            computes.sort_unstable();
+            groups = stage_group_index(&collectives, &computes)?;
+        }
+    }
 
-    // Normalization filled omitted `sources`/`sinks`, which can reorder keys, so the table is built
-    // from the normalized keys: the flow sort below orders stages by exactly these keys.
+    if CAPTURE {
+        *groups_csv = witnesses::groups_csv(&collectives, &computes, streams, &folded);
+    }
     let collective_table = collectives
         .iter()
         .cloned()
@@ -6184,7 +6229,7 @@ impl CollectiveLayout {
 
 /// The tables the expansions read: the stage groups and the collectives' layouts.
 struct StagePlan<'a> {
-    groups: &'a BTreeMap<String, StageGroup<'a>>,
+    groups: &'a BTreeMap<&'a str, StageGroup<'a>>,
     collectives: &'a [CollectiveKey],
     /// One per collective, or empty when every collective has the identity layout.
     layouts: &'a [CollectiveLayout],
@@ -6354,7 +6399,7 @@ type HostRanks = Vec<(u64, u32)>;
 impl AfterRanks {
     fn new(plan: &StagePlan<'_>, after: Option<&AfterGroups>, hosts: &[u64]) -> Self {
         let names = after_names(after);
-        let hosts_of = |name: &String| match plan.groups[name] {
+        let hosts_of = |name: &String| match plan.groups[name.as_str()] {
             StageGroup::Compute(compute) => compute.hosts.as_slice(),
             StageGroup::Collective(collective) => collective.sources.as_slice(),
         };
@@ -6439,7 +6484,7 @@ fn follow_groups(
         let Some(rank) = ranks.rank(index, rank, host) else {
             continue;
         };
-        match plan.groups[name] {
+        match plan.groups[name.as_str()] {
             StageGroup::Compute(predecessor) => {
                 local.insert(
                     StageKey::Compute {
@@ -6660,15 +6705,10 @@ enum StageGroup<'a> {
     Compute(&'a ComputeKey),
 }
 
-/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
-/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
-/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
-/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
-/// sender alone), and every host where it starts runs at least one listed group.
-fn resolve_stage_groups<'a>(
+fn stage_group_index<'a>(
     collectives: &'a [CollectiveKey],
     computes: &'a [ComputeKey],
-) -> Result<BTreeMap<String, StageGroup<'a>>, CompileError> {
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
     let mut groups = BTreeMap::new();
     let named = collectives
         .iter()
@@ -6684,12 +6724,25 @@ fn resolve_stage_groups<'a>(
                 .map(|compute| (&compute.name, StageGroup::Compute(compute))),
         );
     for (name, group) in named {
-        if groups.insert(name.clone(), group).is_some() {
+        if groups.insert(name.as_str(), group).is_some() {
             return Err(CompileError::Invalid(format!(
                 "stage group name `{name}` is used more than once"
             )));
         }
     }
+    Ok(groups)
+}
+
+/// Resolves the provisional stage-group dependencies: every `after` names known groups, each once;
+/// the dependencies are acyclic; and they match hosts (the ruling on H3's C1, design §4.2): rank
+/// `r` of a group waits, at its host, for each listed group that runs there. So every listed
+/// group runs on at least one host where the dependent starts (all its hosts, a Send/Recv's
+/// sender alone), and every host where it starts runs at least one listed group.
+fn resolve_stage_groups<'a>(
+    collectives: &'a [CollectiveKey],
+    computes: &'a [ComputeKey],
+) -> Result<BTreeMap<&'a str, StageGroup<'a>>, CompileError> {
+    let groups = stage_group_index(collectives, computes)?;
     // Every `after` names known groups, each once, that match the dependent's hosts; a
     // collective follows at least one compute group (ruling R4).
     let dependents = collectives
@@ -6732,7 +6785,7 @@ fn resolve_stage_groups<'a>(
                     "{kind} `{label}` names stage group `{after}` more than once"
                 )));
             }
-            let predecessor_hosts = match groups.get(after) {
+            let predecessor_hosts = match groups.get(after.as_str()) {
                 None => {
                     return Err(CompileError::Invalid(format!(
                         "{kind} `{label}` depends on unknown stage group `{after}`"
@@ -6799,7 +6852,7 @@ fn resolve_stage_groups<'a>(
     }
     // Depth-first walk over the `after` edges, in name order, finds any cycle in O(G); groups
     // are indexed by their position in name order.
-    let names = groups.keys().map(String::as_str).collect::<Vec<_>>();
+    let names = groups.keys().copied().collect::<Vec<_>>();
     let afters = |index: usize| -> &[String] { afters_of(&groups[names[index]]) };
     // 0: unvisited; 1: on the walk's path; 2: finished.
     let mut state = vec![0_u8; names.len()];
@@ -7206,6 +7259,1304 @@ mod tests {
         AfterGroups, CollectiveKey, ComputeKey, FlowInput, RoceTrafficKey, SourceFlow, SourceRoce,
         SourceTraffic, parsed_decimal,
     };
+
+    const RAIL: &str = include_str!("../../configs/p16/rail_mini_tcp_allgather.toml");
+    const SMOKE: &str = include_str!("../../configs/ci/executor_smoke.toml");
+    const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
+
+    fn lower(text: &str) -> Result<super::SimulationImage, super::CompileError> {
+        super::compile_text(
+            text,
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+        )
+        .map(super::ValidatedImage::into_image)
+    }
+
+    #[test]
+    fn ecmp_only_refuses_shortest_path_before_capture() {
+        let mut inputs = None;
+        let result = super::compile_text_impl::<true, false>(
+            include_str!("../../configs/leanguard/sched_fifo.toml"),
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+            &mut inputs,
+        );
+        assert!(matches!(result, Err(super::CompileError::Unsupported(_))));
+        assert!(inputs.is_none());
+    }
+
+    #[test]
+    fn ecmp_only_leaves_stage_buffers_unallocated() {
+        let mut inputs = None;
+        super::compile_text_impl::<true, false>(
+            include_str!("../../configs/p16/rail_mini_roce.toml"),
+            super::RouteWorkers::serial(),
+            None,
+            super::Backend::Scalar,
+            &mut inputs,
+        )
+        .unwrap();
+        let inputs = inputs.unwrap();
+        assert!(!inputs.routing.flows.is_empty());
+        assert_eq!(inputs.groups_csv.capacity(), 0);
+        assert_eq!(inputs.stages_csv.capacity(), 0);
+        assert_eq!(inputs.rail_csv.capacity(), 0);
+    }
+
+    mod roce_bounds {
+        use super::lower;
+        use days_executor::{
+            Backend, FlowGeneratorKind, GeneratorStatus, RunImage, SimulationImage, ValidatedImage,
+            run_scalar, validate,
+        };
+
+        const LINE: &str = r#"
+seed = 21
+duration = 0.001
+edges = [[0, 1]]
+hosts = [0, 1]
+[switch]
+port_rate = 8000000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+"#;
+
+        const MARK: &str = r#"
+ecn_capacity_bytes = 100000
+ecn = { kmin_bytes = 1, kmax_bytes = 1, pmax = 1 }
+"#;
+
+        fn pair(total: u64, window: u64, cadence: u64, timeout: u64) -> String {
+            format!(
+                r#"
+[[flow]]
+flow_type = "RoCE"
+graph = [[0, 1]]
+[flow.traffic]
+size = {total}
+arr_dist = {{ type = "Uniform", low = 1, high = 1 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+[flow.traffic.dcqcn]
+max_rate_gbps = 8
+pacing_interval_ns = 1000
+[flow.traffic.roce]
+window_bytes = {window}
+ack_every_packets = {cadence}
+retransmit_timeout_ns = {timeout}
+"#
+            )
+        }
+
+        fn late_tcp(stop: &str, delay: &str, size: u64, propagation: u64) -> String {
+            let line = LINE.replace("0.001", stop);
+            let traffic = pair(size, 0, 1, 1);
+            let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+            let flow = traffic.replace("RoCE", "TCP");
+            format!(
+                "{line}[link]\npropagation_ns = {propagation}\n{flow}initial_delay = {delay}\n[flow.traffic.tcp]\ncc_algorithm = \"Reno\""
+            )
+        }
+
+        #[test]
+        fn review_l9_late_tcp() {
+            // Both initial deadlines fit. The first timeout backs off and the
+            // second flow learns a larger RTO from its first advancing ACK.
+            for (span, size, propagation) in [
+                (1_000_000_000, 1000, 200_000_000),
+                (800_000_000, 2000, 100_000_000),
+            ] {
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), size, propagation)
+                });
+                let first = image.stop_time_ns - span;
+                let mut saved = checkpoint(image.clone(), first + 1);
+                admits(&saved);
+                assert_eq!(
+                    checkpoint(saved.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                saved.stop_time_ns += TCP_SHIFT_NS;
+                rejects_horizon(&saved);
+            }
+        }
+
+        const TCP_SHIFT_NS: u64 = 120_000_000_000;
+
+        fn seconds(t: u64) -> String {
+            format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000)
+        }
+
+        fn rejects_horizon(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("service and timer horizon"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        // Check the same configuration through lowering and every entry point.
+        fn rejects_horizon_config(text: &str) {
+            use super::super::{
+                RouteWorkers, SupportedModel, build_graph_with_profile_from_str, lower_impl,
+            };
+
+            let error = lower(text).expect_err("work needs room for service and timers");
+            assert!(
+                error.to_string().contains("service and timer horizon"),
+                "{error}"
+            );
+
+            let model =
+                SupportedModel::from_source(toml::from_str(text).unwrap(), text, None).unwrap();
+            let (graph, hosts, profile) = build_graph_with_profile_from_str(text).unwrap();
+            let seed = lower_impl::<false, false>(
+                model,
+                &graph,
+                hosts,
+                profile,
+                RouteWorkers::serial(),
+                &mut None,
+            )
+            .unwrap();
+            rejects_horizon(&seed);
+        }
+
+        // Shift both the stop and the sends earlier to exercise the accepted run.
+        fn tcp_horizon_pair(headroom: u64, config: impl Fn(u64) -> String) -> SimulationImage {
+            let stop = u64::MAX - headroom;
+            rejects_horizon_config(&config(stop));
+            let sibling = lower(&config(stop - TCP_SHIFT_NS)).unwrap();
+            admits(&sibling);
+            sibling
+        }
+
+        fn reload_through(mut saved: SimulationImage, cutoff: u64) -> SimulationImage {
+            let whole = checkpoint(saved.clone(), cutoff);
+            while let Some(event) = saved.initial_events.first() {
+                let next = event.key.time_ns;
+                if next > saved.stop_time_ns || next >= cutoff {
+                    break;
+                }
+                saved = checkpoint(saved, next + 1);
+                admits(&saved);
+            }
+            assert_eq!(saved, whole);
+            saved
+        }
+
+        #[test]
+        fn delta_time_two_tcp_acks() {
+            for headroom in [4_150_000_000, 4_200_000_000] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(
+                        &seconds(stop),
+                        &seconds(stop - 3_150_000_000),
+                        1000,
+                        700_000_000,
+                    )
+                });
+                let cut = image.stop_time_ns - 3_150_000_000 + 3_100_003_001;
+                let mut save = reload_through(image.clone(), cut);
+                assert_eq!(
+                    save.initial_packets
+                        .iter()
+                        .filter(|packet| {
+                            matches!(packet.kind, days_executor::PacketKind::TcpAck(_))
+                        })
+                        .count(),
+                    2
+                );
+                assert_eq!(
+                    checkpoint(save.clone(), u64::MAX),
+                    checkpoint(image, u64::MAX)
+                );
+                save.stop_time_ns += TCP_SHIFT_NS;
+                rejects_horizon(&save);
+            }
+        }
+
+        #[test]
+        fn delta_time_tcp_with_reverse_flow() {
+            for offset in [999_999_999, 1_000_000_000] {
+                let image = tcp_horizon_pair(1_000_000_000, |stop| {
+                    let time = seconds(stop);
+                    let tcp = late_tcp(&time, &time, 1000, 0);
+                    let traffic = pair(1000, 0, 1, 1);
+                    let (traffic, _) = traffic.split_once("[flow.traffic.dcqcn]").unwrap();
+                    let reverse = traffic
+                        .replace("RoCE", "PacketDistribution")
+                        .replace("[[0, 1]]", "[[1, 0]]");
+                    format!(
+                        "{tcp}\n{reverse}initial_delay = {}\n",
+                        seconds(stop - offset)
+                    )
+                });
+                let saved = reload_through(image, u64::MAX);
+                assert!(saved.initial_events.iter().any(|event| {
+                    event.kind == days_executor::EventKind::RetransmissionTimeout
+                        && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
+                }));
+            }
+        }
+
+        #[test]
+        fn late_tcp_retransmissions_reload_at_every_cut() {
+            // The original and its retries overlap in flight across three 800 ms hops.
+            for (span, headroom) in [
+                (1_500_000_000, 3_000_000_000),
+                (1_500_000_000, 4_000_000_000),
+                (2_999_999_999, 4_000_000_000),
+                (3_000_000_000, 4_000_000_000),
+            ] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, 800_000_000)
+                });
+                reload_through(image, u64::MAX);
+            }
+        }
+
+        #[test]
+        fn late_tcp_preserves_exact_max_and_final_ack() {
+            // The first two would install a timer at MAX (initial, then
+            // backed off). The last ACK completes the final segment.
+            for (headroom, span, propagation, pending) in [
+                (1_000_000_000, 0, 0, true),
+                (2_000_000_000, 1_000_000_000, 200_000_000, true),
+                (1_000_000_000, 800_000_000, 100_000_000, false),
+            ] {
+                let image = tcp_horizon_pair(headroom, |stop| {
+                    late_tcp(&seconds(stop), &seconds(stop - span), 1000, propagation)
+                });
+                let saved = reload_through(image, u64::MAX);
+                assert_eq!(
+                    saved.initial_events.iter().any(|event| {
+                        event.kind == days_executor::EventKind::RetransmissionTimeout
+                            && event.key.time_ns == u64::MAX - TCP_SHIFT_NS
+                    }),
+                    pending
+                );
+                if !pending {
+                    assert!(saved.initial_events.is_empty());
+                }
+            }
+        }
+
+        fn checkpoint(mut image: SimulationImage, cutoff: u64) -> SimulationImage {
+            let prefix = run_scalar(&image, Some(cutoff)).unwrap();
+            image.host_states = prefix.host_states;
+            image.switch_states = prefix.switch_states;
+            image.initial_packets = prefix.resident_packets;
+            image.initial_events = prefix.pending_events;
+            image
+        }
+
+        const BACKENDS: [Backend; 5] = [
+            Backend::Scalar,
+            Backend::Cpu { workers: 1 },
+            Backend::Cpu { workers: 2 },
+            Backend::Metal,
+            Backend::Cuda,
+        ];
+
+        fn admits(image: &SimulationImage) {
+            for backend in BACKENDS {
+                validate(image, backend).unwrap();
+                let valid = ValidatedImage::new(image.clone(), backend).unwrap();
+                RunImage::from(valid).validate_for(backend).unwrap();
+            }
+        }
+
+        fn fast_line(stop: &str) -> String {
+            LINE.replace("0.001", stop)
+                .replace("port_rate = 8000000000", "port_rate = 400000000000")
+        }
+
+        fn staged_pair(stop: &str, phase1_ns: u64, phase2_ns: u64) -> String {
+            let line = fast_line(stop);
+            let qp = pair(2000, 0, 1, 20);
+            let traffic = qp
+                .split_once("[flow.traffic]")
+                .unwrap()
+                .1
+                .replace("[flow.", "[collective.")
+                .replace(
+                    "pacing_interval_ns = 1000",
+                    "pacing_interval_ns = 9223372036854775807",
+                );
+            format!(
+                r#"{line}
+[[compute]]
+name = "phase1"
+hosts = [0, 1]
+duration_ns = {phase1_ns}
+[[compute]]
+name = "phase2"
+hosts = [0, 1]
+duration_ns = {phase2_ns}
+after = "phase1"
+[[collective]]
+name = "grad"
+after = "phase2"
+collective_type = "AllGather"
+flow_type = "RoCE"
+flow_count = 2
+sources = [0, 1]
+sinks = [1, 0]
+[collective.traffic]
+initial_delay = 0.0
+{traffic}ack_size_bytes = 40
+"#
+            )
+        }
+
+        #[test]
+        fn review_r1_stage() {
+            stage_horizon_pair(2);
+        }
+
+        #[test]
+        fn a_stage_can_restart_at_the_last_representable_grid_point() {
+            stage_horizon_pair(1);
+        }
+
+        fn stage_horizon_pair(phase2_ns: u64) {
+            // The original release plus the pacing interval is MAX or MAX + 1.
+            // Both stops leave too little room for service and a further interval.
+            let phase1 = u64::MAX / 2;
+            rejects_horizon_config(&staged_pair("18446744073.709551435", phase1, phase2_ns));
+
+            let earlier = phase1 - 4096;
+            let release = earlier + phase2_ns;
+            let image = lower(&staged_pair(&seconds(release + 1024), earlier, phase2_ns)).unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            assert_eq!(whole.summary.dropped_packets, 0);
+            for cut in [release, release + 20, release + 21] {
+                let saved = checkpoint(image.clone(), cut);
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        fn timed_pairs(stop: &str) -> SimulationImage {
+            let line = fast_line(stop);
+            let qp = pair(1000, 0, 1, 1);
+            lower(&format!(
+                "{line}{qp}ack_size_bytes = 40\n{qp}ack_size_bytes = 60"
+            ))
+            .unwrap()
+        }
+
+        #[test]
+        fn review_r1_timed_ack() {
+            let image = timed_pairs("9168361865.660810867");
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert_eq!(whole.host_states[0].next_origin_seq, 159);
+            assert_eq!(whole.summary.dropped_packets, 0);
+            assert!(whole.pending_events.is_empty());
+            let saved = checkpoint(image, 86);
+            assert_eq!(saved.host_states[0].next_origin_seq, 159);
+            admits(&saved);
+            let resumed = run_scalar(&saved, None).unwrap();
+            assert_eq!(resumed.host_states, whole.host_states);
+            assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn a_forwarded_packet_does_not_need_another_source_transmission() {
+            // At this stop, 72 ns later than review_r1_timed_ack, the sender
+            // has exactly enough sequence space after its first transmission.
+            let image = timed_pairs("9168361865.660810939");
+            let mut saved = checkpoint(image, 21);
+            let source = &saved.host_states[0];
+            assert!(source.queue.is_empty());
+            assert!(source.in_service.is_some());
+            assert_eq!(source.next_origin_seq, 52);
+            admits(&saved);
+            saved.host_states[0].next_origin_seq += 1;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("origin sequence space"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn the_first_pending_timeout_can_fire_at_the_stop() {
+            let mut image = lower(&format!("{LINE}{}", pair(1000, 0, 1, 1))).unwrap();
+            image.stop_time_ns = 1;
+            let mut saved = checkpoint(image, 1);
+            assert_eq!(saved.initial_events[0].key.time_ns, 1);
+            // Three transmission events, one possible reply re-arm and the
+            // timeout re-arm at the stop. No pacing tick remains.
+            saved.host_states[0].next_origin_seq = u64::MAX - 5;
+            admits(&saved);
+            saved.host_states[0].next_origin_seq += 1;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("reserving 5 generated events"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn review_saved_ack() {
+            let line = LINE.replace("duration = 0.001", "duration = 307.429743090");
+            let qp =
+                pair(1000, 0, 1, 0).replace("pacing_interval_ns = 1000", "pacing_interval_ns = 1");
+            let image = lower(&format!(
+                "{line}{qp}ack_size_bytes = 40\n[link]\npropagation_ns = 10000000"
+            ))
+            .unwrap();
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            assert_eq!(
+                whole.host_states[0].generators[0].next_emission.status,
+                GeneratorStatus::Finished
+            );
+            for cut in [1000, 30_004_000, 55_000_000, 60_004_120] {
+                let saved = checkpoint(image.clone(), cut);
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_shared_priority() {
+            for (total, maximum) in [(1, 40), (41, 41), (64, 64), (65, 64)] {
+                let qp = pair(total, 0, 1, 0).replace("1000", "64")
+                    + "ack_size_bytes = 40\nfeedback_priority = 0\n";
+                let reverse = qp.replace("[[0, 1]]", "[[1, 0]]");
+                let with_capacity = |capacity: u64| {
+                    let pfc = PFC
+                        .replace("3000, 100, 100", "100, 0, 0")
+                        .replace("6000, 500, 500", &format!("{capacity}, 0, 0"));
+                    lower(&format!("{LINE}{qp}{reverse}{pfc}"))
+                };
+                let capacity = 100 + 2 * maximum - 1 + 64;
+                let image = with_capacity(capacity).unwrap();
+                admits(&image);
+                let mut count = 0;
+                for ingress in image
+                    .switch_states
+                    .iter()
+                    .flat_map(|s| &s.queues)
+                    .flat_map(|q| &q.pfc)
+                    .flat_map(|p| &p.ingresses)
+                {
+                    assert_eq!(ingress.max_frame_bytes, [maximum, 0, 0, 0, 0, 0, 0, 0]);
+                    count += 1;
+                }
+                assert_eq!(count, 4);
+                let result = run_scalar(&image, None).unwrap();
+                assert_eq!(
+                    result.summary.feedback_packets,
+                    2 * u128::from(total.div_ceil(64))
+                );
+                assert!(result.pending_events.is_empty());
+                let err = with_capacity(capacity - 1).unwrap_err();
+                assert!(err.to_string().contains("headroom"), "{err}");
+            }
+        }
+
+        #[test]
+        fn first_ack_must_fit_without_a_timeout() {
+            for (total, cadence) in [(1001, 3), (3000, 2)] {
+                let bad = pair(total, 1000, cadence, 0);
+                let err = lower(&format!("{LINE}{bad}")).unwrap_err();
+                assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            }
+            // The initial rate halves the configured variable window.
+            let scaled =
+                pair(3000, 2000, 2, 0).replace("max_rate_gbps", "rate_gbps = 4\nmax_rate_gbps");
+            assert!(
+                lower(&format!("{LINE}{scaled}variable_window = true"))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ack_every_packets")
+            );
+        }
+
+        #[test]
+        fn a_crossing_packet_or_final_tail_can_trigger_the_first_ack() {
+            for (total, window, cadence, timeout) in [
+                (3000, 1001, 2, 0),
+                (1001, 1001, 3, 0),
+                (999, 1, 3, 0),
+                (3000, 0, 3, 0),
+                (3000, 1000, 1, 0),
+                (3000, 1000, 2, 10_000),
+            ] {
+                let qp = pair(total, window, cadence, timeout);
+                let image = lower(&format!("{LINE}{qp}")).unwrap();
+                let result = run_scalar(&image, None).unwrap();
+                let sender = &result.host_states[0].generators[0];
+                assert_eq!(sender.next_emission.status, GeneratorStatus::Finished);
+                assert_eq!(sender.bytes_emitted, total);
+                assert_eq!(result.summary.dropped_packets, 0);
+                assert!(result.pending_events.is_empty());
+                if timeout == 0 {
+                    assert_eq!(
+                        sender.feedback.arrivals,
+                        total.div_ceil(1000).div_ceil(cadence)
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn direct_and_cached_admission_agree_at_the_window_boundary() {
+            let qp = pair(3000, 1001, 2, 0);
+            let image = lower(&format!("{LINE}{qp}")).unwrap();
+            let mut invalid = image.clone();
+            let FlowGeneratorKind::Roce(ref mut sender) = invalid.host_states[0].generators[0].kind
+            else {
+                unreachable!()
+            };
+            sender.window_bytes = 1000;
+            admits(&image);
+            for backend in BACKENDS {
+                let error = validate(&invalid, backend).unwrap_err();
+                assert!(error.to_string().contains("ack_every_packets"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(invalid.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        fn variable(total: u64, window: u64, timeout: u64, controller: &str) -> String {
+            let qp = pair(total, window, 2, timeout).replace(
+                "max_rate_gbps = 8",
+                &format!("{controller}\nrate_decrease_interval_ns = 900\ng = 0"),
+            );
+            format!("{LINE}{MARK}{qp}variable_window = true\nack_size_bytes = 40")
+        }
+
+        #[test]
+        fn review_variable_progress() {
+            let config = variable(12000, 2000, 0, "max_rate_gbps = 8");
+            for text in [config.clone(), config.replace(MARK, "")] {
+                let err = lower(&text).unwrap_err();
+                assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            }
+        }
+
+        #[test]
+        fn review_variable_floor() {
+            // Averaging the two integer halves can drop below the configured minimum,
+            // shrinking the 1,001-byte window to exactly one MTU.
+            let rates =
+                "min_rate_gbps = 7.999999999\nmax_rate_gbps = 7.999999999\nrp_timer_ns = 50";
+            let err = lower(&variable(12000, 1001, 0, rates)).unwrap_err();
+            assert!(err.to_string().contains("ack_every_packets"), "{err}");
+            let image = lower(&variable(12000, 1002, 0, rates)).unwrap();
+            admits(&image);
+            assert_eq!(
+                run_scalar(&image, None).unwrap().host_states[0].generators[0]
+                    .next_emission
+                    .status,
+                GeneratorStatus::Finished
+            );
+        }
+
+        #[test]
+        fn a_shorter_final_group_does_not_have_to_fit_the_initial_cadence() {
+            let config = variable(5000, 3000, 0, "max_rate_gbps = 8\nmin_rate_gbps = 4.1")
+                .replace("ack_every_packets = 2", "ack_every_packets = 3");
+            let image = lower(&config).unwrap();
+            let saved = checkpoint(image, 6121);
+            let sender = &saved.host_states[0].generators[0];
+            let FlowGeneratorKind::Roce(roce) = sender.kind else {
+                unreachable!()
+            };
+            assert_eq!(sender.feedback.arrivals, 1);
+            assert_eq!(roce.controller.current_rate_bps, 4_100_000_000);
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(
+                result.host_states[0].generators[0].next_emission.status,
+                GeneratorStatus::Finished
+            );
+        }
+
+        #[test]
+        fn a_rate_cut_after_the_first_ack_keeps_the_checkpoint_valid() {
+            // With a timeout the sender can still park and recover after a rate cut.
+            let config = variable(12000, 2000, 10000, "max_rate_gbps = 8");
+            let image = lower(&config).unwrap();
+            let saved = checkpoint(image, 5121);
+            let sender = &saved.host_states[0].generators[0];
+            let FlowGeneratorKind::Roce(roce) = sender.kind else {
+                unreachable!()
+            };
+            assert_eq!(sender.feedback.arrivals, 1);
+            assert_eq!(roce.controller.current_rate_bps, 4_000_000_000);
+            assert!(roce.window_parked);
+            for image in [
+                saved,
+                // A single final packet can trigger the last ACK even at the floor.
+                lower(&variable(3000, 2000, 0, "max_rate_gbps = 8")).unwrap(),
+                lower(&variable(
+                    12000,
+                    2000,
+                    0,
+                    "max_rate_gbps = 8\nmin_rate_gbps = 4.1",
+                ))
+                .unwrap(),
+            ] {
+                admits(&image);
+                let result = run_scalar(&image, None).unwrap();
+                assert_eq!(
+                    result.host_states[0].generators[0].next_emission.status,
+                    GeneratorStatus::Finished
+                );
+                assert!(result.pending_events.is_empty());
+                assert_eq!(result.summary.dropped_packets, 0);
+            }
+        }
+
+        const PFC: &str = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+host_links = true
+xoff = [3000, 100, 100, 0, 0, 0, 0, 0]
+xon = [0, 0, 0, 0, 0, 0, 0, 0]
+buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
+"#;
+
+        fn host_pfc_pairs(stop: &str, delay_ns: u64) -> SimulationImage {
+            let line = fast_line(stop);
+            let mut qp = pair(1000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            if delay_ns != 0 {
+                qp = qp.replace(
+                    "[flow.traffic]",
+                    &format!("[flow.traffic]\ninitial_delay = 0.{delay_ns:09}"),
+                );
+            }
+            lower(&format!("{line}{PFC}{qp}{qp}")).unwrap()
+        }
+
+        fn check_host_pfc_restart(stop: &str, delay_ns: u64) {
+            let image = host_pfc_pairs(stop, delay_ns);
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            let saved = checkpoint(image, 21 + delay_ns);
+            assert_eq!(saved.host_states[0].next_origin_seq, 52);
+            assert!(saved.host_states[0].pfc.is_some());
+            admits(&saved);
+            let resumed = run_scalar(&saved, None).unwrap();
+            assert_eq!(resumed.host_states, whole.host_states);
+            assert_eq!(resumed.switch_states, whole.switch_states);
+            assert_eq!(resumed.resident_packets, whole.resident_packets);
+            assert_eq!(resumed.pending_events, whole.pending_events);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810937", 0);
+            check_host_pfc_restart("9168361865.660810938", 0);
+        }
+
+        #[test]
+        fn p21_l9_delayed_host_pfc_restart_near_the_origin_limit() {
+            check_host_pfc_restart("9168361865.660810940", 1);
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_every_cut_at_the_last_admitted_stop() {
+            for (stop, delay) in [("9168361865.660810939", 0), ("9168361865.660810940", 1)] {
+                let mut image = host_pfc_pairs(stop, delay);
+                let whole = run_scalar(&image, None).unwrap();
+                for cut in (0..=90).chain([999, 1000, 1001]) {
+                    let saved = checkpoint(image.clone(), cut + delay);
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
+                }
+                image.stop_time_ns += 1;
+                for backend in BACKENDS {
+                    let error = validate(&image, backend).unwrap_err();
+                    assert!(
+                        error.to_string().contains("origin sequence space"),
+                        "{error}"
+                    );
+                    assert_eq!(
+                        ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                        error
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn review_l9_three_qp() {
+            for (stop, rto_ns, cursor) in [
+                ("9063664025.915370479", 58, 98),
+                ("9074969592.923439554", 68, 98),
+                ("9077744557.267068882", 71, 98),
+                ("9150170671.482912501", 0, 97),
+            ] {
+                let line = fast_line(stop);
+                let qp = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+                let third = pair(2000, 0, 1, rto_ns) + "ack_size_bytes = 64\n";
+                let image = lower(&format!("{line}{PFC}{qp}{qp}{third}")).unwrap();
+                admits(&image);
+                let whole = run_scalar(&image, None).unwrap();
+                assert!(whole.pending_events.is_empty());
+                for cut in [40, 41, 42, 59, 61, rto_ns, rto_ns + 1, 1000, 1001] {
+                    let saved = checkpoint(image.clone(), cut);
+                    if cut == 41 {
+                        assert_eq!(saved.host_states[0].next_origin_seq, cursor);
+                    }
+                    admits(&saved);
+                    let resumed = run_scalar(&saved, None).unwrap();
+                    assert_eq!(resumed.host_states, whole.host_states);
+                    assert_eq!(resumed.switch_states, whole.switch_states);
+                    assert_eq!(resumed.resident_packets, whole.resident_packets);
+                    assert_eq!(resumed.pending_events, whole.pending_events);
+                }
+            }
+        }
+
+        fn mixed_pfc_timers(stop: &str, extra_route: Option<&str>) -> SimulationImage {
+            let line = fast_line(stop);
+            let pfc = PFC
+                .replace("[link]", "[link]\npropagation_ns = 50")
+                .replace("6000, 500, 500", "30000, 30000, 30000");
+            let timed = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
+            let untimed = pair(2000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let mut text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}");
+            if let Some(route) = extra_route {
+                text.push_str(&untimed.replace("[[0, 1]]", route));
+                if route == "[[0, 2]]" {
+                    text = text
+                        .replace("edges = [[0, 1]]", "edges = [[0, 1],[0, 2]]")
+                        .replace("hosts = [0, 1]", "hosts = [0, 1, 2]")
+                        .replace("30000, 30000, 30000", "100000, 100000, 100000");
+                }
+            }
+            let text = text.replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
+            lower(&text).unwrap()
+        }
+
+        #[test]
+        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
+            let image = mixed_pfc_timers("9212317256.147398924", None);
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [41, 61, 81, 101, 121] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 81 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, 187);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_l9_bidirectional_host_pfc() {
+            check_mixed_pfc_reload("9210937271.538199234", "[[1, 0]]", 101);
+        }
+
+        #[test]
+        fn review_l9_two_controller_host_pfc() {
+            check_mixed_pfc_reload("9210477368.538821441", "[[0, 2]]", 103);
+        }
+
+        fn check_mixed_pfc_reload(stop: &str, route: &str, cursor: u64) {
+            let image = mixed_pfc_timers(stop, Some(route));
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [40, 41, 61, 81, 101, 120, 150, 211, 231, 283, 400, 10_001] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 41 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, cursor);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn p21_l9_host_pfc_reserves_invalidated_resume_wakeups() {
+            use days_executor::{
+                Event, EventKey, EventKind, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
+                event_phase,
+            };
+
+            let line = fast_line("0.000000999");
+            let qp = pair(1000, 0, 1, 0) + "ack_size_bytes = 64\n";
+            let image = lower(&format!("{line}{PFC}{qp}{qp}")).unwrap();
+            let mut saved = checkpoint(image, 1);
+            assert_eq!(saved.host_states[0].queue.len(), 1);
+            assert!(saved.host_states[0].in_service.is_some());
+            let flow = &saved.flows[0];
+            let controller = saved.links[flow.route[1].0 as usize].source;
+            let slot = saved.nodes[controller.0 as usize].state_slot;
+            let next = &mut saved.switch_states[slot as usize].next_origin_seq;
+            // Pause the queue before completion. Twice, a RESUME issues
+            // TxReady and a same-instant PAUSE prevents it starting service.
+            for (time_ns, pause) in [
+                (2, true),
+                (22, false),
+                (22, true),
+                (23, false),
+                (23, true),
+                (24, false),
+            ] {
+                let payload =
+                    PayloadId::from_node_sequence(controller, saved.nodes.len() as u64, *next)
+                        .unwrap();
+                saved.initial_packets.push(PacketDescriptor {
+                    id: payload,
+                    flow: flow.id,
+                    size_bytes: 64,
+                    ecn_marked: false,
+                    kind: PacketKind::Pfc(PfcHeader {
+                        controlled_link: flow.route[0],
+                        priority: flow.priority,
+                        pause,
+                    }),
+                });
+                saved.initial_events.push(Event {
+                    key: EventKey {
+                        time_ns,
+                        phase: event_phase(EventKind::RemoteArrival),
+                        origin_node: controller,
+                        origin_seq: *next,
+                    },
+                    target: flow.source,
+                    kind: EventKind::RemoteArrival,
+                    payload,
+                });
+                *next += 1;
+            }
+            saved.initial_events.sort_unstable_by_key(|event| event.key);
+            saved
+                .initial_packets
+                .sort_unstable_by_key(|packet| packet.id);
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(
+                result.host_states[0].next_origin_seq - saved.host_states[0].next_origin_seq,
+                5
+            );
+            saved.host_states[0].next_origin_seq = u64::MAX - 4;
+            for backend in BACKENDS {
+                let error = validate(&saved, backend).unwrap_err();
+                assert!(
+                    error.to_string().contains("origin sequence space"),
+                    "{error}"
+                );
+                assert_eq!(
+                    ValidatedImage::new(saved.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        fn reject_fabricated_reply(image: &SimulationImage) {
+            for backend in BACKENDS {
+                let error = validate(image, backend).unwrap_err();
+                assert!(error.to_string().contains("ack_size_bytes"), "{error}");
+                assert_eq!(
+                    ValidatedImage::new(image.clone(), backend).unwrap_err(),
+                    error
+                );
+            }
+        }
+
+        #[test]
+        fn p21_l9_fabricated_ack_width() {
+            let qp = pair(2000, 0, 2, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut saved = checkpoint(image, 4001);
+            admits(&saved);
+            let ack = saved
+                .initial_packets
+                .iter_mut()
+                .find(|p| matches!(p.kind, days_executor::PacketKind::RoceAck(_)))
+                .unwrap();
+            assert_eq!(ack.size_bytes, 40);
+            ack.size_bytes = 64;
+            reject_fabricated_reply(&saved);
+        }
+
+        #[test]
+        fn p21_l9_fabricated_nack_width() {
+            let lossy = include_str!("../../configs/p15/roce_gbn_lossy.toml");
+            for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
+                let text = lossy.replace(
+                    "[flow.traffic.roce]",
+                    &format!("[flow.traffic.roce]\nack_size_bytes = {width}"),
+                );
+                let mut saved = checkpoint(lower(&text).unwrap(), cut);
+                admits(&saved);
+                let nack = saved
+                    .initial_packets
+                    .iter_mut()
+                    .find(|p| matches!(p.kind, days_executor::PacketKind::RoceNack(_)))
+                    .unwrap();
+                assert_eq!(nack.size_bytes, width);
+                nack.size_bytes += 24;
+                reject_fabricated_reply(&saved);
+            }
+        }
+
+        #[test]
+        fn reply_size_controls_both_lookahead_and_headroom() {
+            let qp = pair(1001, 0, 1, 0);
+            for size in [40, 64, 80] {
+                let text = format!("{LINE}{qp}feedback_priority = 1\nack_size_bytes = {size}");
+                let image = lower(&text).unwrap();
+                for channel in &image.channels {
+                    let reverse = image.flows[0].reverse_route.contains(&channel.link);
+                    // At one byte/ns the minimum data delay is the one-byte tail.
+                    assert_eq!(channel.min_delay_ns, if reverse { size } else { 1 });
+                }
+
+                // XOFF + two frames minus one byte + the 64-byte reverse control.
+                let capacity = 100 + 2 * size - 1 + 64;
+                let with_capacity = |bytes: u64| {
+                    lower(&format!(
+                        "{text}{}",
+                        PFC.replacen("500,", &format!("{bytes},"), 1)
+                    ))
+                };
+                let exact = with_capacity(capacity).unwrap();
+                let mut replies = 0;
+                for ingress in exact
+                    .switch_states
+                    .iter()
+                    .flat_map(|s| &s.queues)
+                    .flat_map(|q| &q.pfc)
+                    .flat_map(|p| &p.ingresses)
+                {
+                    let control = &exact.channels[ingress.control_channel_index as usize];
+                    assert_eq!(control.min_delay_ns, 64);
+                    if exact.flows[0]
+                        .reverse_route
+                        .contains(&ingress.controlled_link)
+                    {
+                        assert_eq!(ingress.max_frame_bytes, [0, size, 0, 0, 0, 0, 0, 0]);
+                        replies += 1;
+                    } else {
+                        assert_eq!(ingress.max_frame_bytes, [1000, 0, 0, 0, 0, 0, 0, 0]);
+                    }
+                }
+                assert_eq!(replies, 2);
+                let err = with_capacity(capacity - 1).unwrap_err();
+                assert!(err.to_string().contains("headroom"), "{err}");
+            }
+        }
+
+        #[test]
+        fn reverse_link_separates_data_ack_and_unreliable_cnp_priorities() {
+            let qp = pair(2000, 0, 1, 0);
+            let reverse = qp.replace("[[0, 1]]", "[[1, 0]]");
+            let (data, _) = qp.split_once("[flow.traffic.roce]").unwrap();
+            let dcqcn = data.replace("RoCE", "DCQCN");
+            let image = lower(&format!(
+                "{LINE}{MARK}{PFC}{qp}feedback_priority = 1\nack_size_bytes = 40\n{reverse}{dcqcn}cnp_priority = 2"
+            )).unwrap();
+            let link = image.host_states[1].egress_link;
+            let ingress = image
+                .switch_states
+                .iter()
+                .flat_map(|s| &s.queues)
+                .flat_map(|q| &q.pfc)
+                .flat_map(|p| &p.ingresses)
+                .find(|i| i.controlled_link == link)
+                .unwrap();
+            assert_eq!(ingress.max_frame_bytes, [1000, 40, 64, 0, 0, 0, 0, 0]);
+            let result = run_scalar(&image, Some(3010)).unwrap();
+            assert!(
+                result
+                    .resident_packets
+                    .iter()
+                    .any(|p| matches!(p.kind, days_executor::PacketKind::DcqcnCnp(_))
+                        && p.size_bytes == 64)
+            );
+        }
+
+        #[test]
+        fn one_reply_per_data_arrival_fits_the_feedback_counter() {
+            let qp = pair(1000, 0, 1, 0);
+            let mut image = lower(&format!("{LINE}{qp}")).unwrap();
+            image.stop_time_ns = 999; // Exactly one pacing tick.
+            image.host_states[0].generators[0].feedback.arrivals = u64::MAX - 1;
+            admits(&image);
+            // At the cut the only tick has fired. The resident data is counted once.
+            let saved = checkpoint(image.clone(), 1);
+            assert_eq!(saved.initial_events[0].key.time_ns, 1000);
+            admits(&saved);
+            image.host_states[0].generators[0].feedback.arrivals = u64::MAX;
+            let err = validate(&image, Backend::Scalar).unwrap_err();
+            assert!(err.to_string().contains("feedback arrivals"), "{err}");
+        }
+
+        #[test]
+        fn an_ack_can_restart_a_parked_window_off_grid_at_the_stop() {
+            let qp = pair(2000, 1000, 1, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut saved = checkpoint(image, 3120);
+            assert_eq!(saved.initial_events[0].key.time_ns, 3120);
+            // The ACK is resident either way. Only the later stop permits its
+            // same-instant restart and a second data packet with its own reply.
+            saved.host_states[0].generators[0].feedback.arrivals = u64::MAX - 1;
+            saved.stop_time_ns = 3119;
+            admits(&saved);
+            saved.stop_time_ns = 3120;
+            let error = validate(&saved, Backend::Scalar).unwrap_err();
+            assert!(
+                error.to_string().contains("2 pending feedback arrivals"),
+                "{error}"
+            );
+            saved.host_states[0].generators[0].feedback.arrivals = u64::MAX - 2;
+            admits(&saved);
+            let result = run_scalar(&saved, None).unwrap();
+            assert_eq!(result.host_states[0].generators[0].bytes_emitted, 2000);
+        }
+
+        #[test]
+        fn in_flight_ack_service_is_reserved_once() {
+            let qp = pair(8000, 0, 1, 0);
+            let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
+            let mut image = checkpoint(image, 3001);
+            image.stop_time_ns = 7000;
+            let ack = image
+                .initial_packets
+                .iter()
+                .find(|p| matches!(p.kind, days_executor::PacketKind::RoceAck(_)))
+                .unwrap();
+            assert_eq!(ack.size_bytes, 40);
+
+            // Four future ticks (4000 through 7000), three resident data packets
+            // and one resident ACK can contribute eight reverse traversals.
+            let link = image.flows[0].reverse_route[1];
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 8 - 100_000;
+            validate(&image, Backend::Scalar).unwrap();
+            image.links[link.0 as usize].propagation_ns = u64::MAX / 8;
+            let err = validate(&image, Backend::Scalar).unwrap_err();
+            assert!(err.to_string().contains("overflows"), "{err}");
+        }
+    }
+
+    #[test]
+    fn implicit_ring_set_matches_explicit_members_on_and_across_servers() {
+        let (fabric, ring) = RAIL.split_once("[[collective]]").unwrap();
+        let set = ring
+            .replace(ENDPOINTS, "")
+            .replace("[collective.", "[collective_set.");
+        for per_server in [2, 8] {
+            let fabric = fabric.replace(
+                "gpus_per_server = 2",
+                &format!("gpus_per_server = {per_server}"),
+            );
+            let implicit = lower(&format!(
+                "{fabric}[[collective_set]]\ncollective_count = 2{set}"
+            ))
+            .unwrap();
+            let explicit =
+                lower(&format!("{fabric}[[collective]]{ring}[[collective]]{ring}")).unwrap();
+            assert_eq!(implicit.initial_events.len(), 16);
+            assert_eq!(implicit, explicit);
+        }
+    }
+
+    #[test]
+    fn only_omitted_ring_endpoints_default_to_all_hosts() {
+        for ranks in ["sources = []", "sinks = []", "sources = []\nsinks = []"] {
+            assert!(lower(&RAIL.replace(ENDPOINTS, ranks)).is_err());
+        }
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 1")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "sources = [[]]\nsinks = [[]]");
+        assert!(lower(&set).is_err());
+    }
+
+    #[test]
+    fn empty_sets_still_validate_traffic_bounds() {
+        let set = RAIL
+            .replace("[[collective]]", "[[collective_set]]\ncollective_count = 0")
+            .replace("[collective.", "[collective_set.")
+            .replace(ENDPOINTS, "");
+        assert!(lower(&set).unwrap().flows.is_empty());
+        assert!(lower(&set.replace("size = 4008003", "size = 100\nduration = 1")).is_err());
+    }
+
+    #[test]
+    fn local_ring_preserves_compute_gates_and_rejects_collective_only_edges() {
+        let ring = RAIL
+            .replace("flow_count = 8", "flow_count = 2")
+            .replace(ENDPOINTS, "sources = [0, 1]\nsinks = [1, 0]");
+        let (fabric, body) = ring.split_once("[[collective]]").unwrap();
+        let gate = "[[compute]]\nname = 'gate'\nhosts = [1, 0]\nduration_ns = 10\n";
+        let head = format!("{fabric}{gate}[[collective]]\nname = 'first'\nafter = 'gate'{body}");
+        let join = format!("{head}[[collective]]\nafter = ['gate', 'first']{body}");
+        let image = lower(&join).unwrap();
+        assert_eq!(image, lower(&join.replace("0.000005", "0.0")).unwrap());
+        assert_eq!(image.initial_events.len(), 2);
+        assert!(
+            image
+                .initial_events
+                .iter()
+                .all(|event| event.key.time_ns == 10)
+        );
+        assert!(lower(&join.replace("['gate', 'first']", "'first'")).is_err());
+        assert!(
+            lower(&join.replace("duration_ns = 10", "duration_ns = 10\nafter = 'first'")).is_err()
+        );
+    }
+
+    #[test]
+    fn local_root_offset_is_checked_before_scheduling() {
+        let local = RAIL.replace("gpus_per_server = 2", "gpus_per_server = 8");
+        let late = lower(&local.replace("duration = 0.01", "duration = 0.000004")).unwrap();
+        assert!(late.initial_events.is_empty());
+        assert!(lower(&local.replace("0.000005", "18446744073.709551615")).is_err());
+    }
+
+    #[test]
+    fn quoted_distribution_fields_preserve_exact_source_numbers() {
+        let quoted = SMOKE
+            .replace("type = \"Uniform\"", r#"'type' = "Uni\u0066orm""#)
+            .replace("low =", r#""l\u006fw" ="#)
+            .replace("high =", "'high' =");
+        assert_eq!(lower(&quoted).unwrap(), lower(SMOKE).unwrap());
+        // Both would round to 100,000 ns if converted through binary64.
+        assert!(lower(&quoted.replace("0.0001", "0.0001000000000000000001")).is_err());
+        assert!(lower(&quoted.replace("'high'", "'hgih'")).is_err());
+    }
+
+    #[test]
+    fn duration_is_an_alternative_to_bytes_including_template_bytes() {
+        assert!(lower(&SMOKE.replace("size = 4096", "duration = 0.00001")).is_ok());
+        assert!(lower(&SMOKE.replace("size = 4096", "")).is_err());
+        let template = include_str!("../../configs/p19/inkling-mini.toml");
+        assert!(lower(template).is_ok());
+        let both = template.replace("initial_delay = 0.0", "initial_delay = 0.0\nduration = 0.1");
+        assert!(lower(&both).is_err());
+    }
+
+    #[test]
+    fn short_torus_axes_keep_both_ports_and_pair_each_reverse_link() {
+        let custom = "edges = [[0, 1], [0, 2]]\nhosts = [0, 1, 2]";
+        let torus = "[topology]\ncategory = 'Torus'\n[topology.torus]\ndim = 2\nn = 2";
+        let text = SMOKE
+            .replace(custom, "")
+            .replace("[switch]", &format!("{torus}\n[switch]"));
+        let image = lower(&text).unwrap();
+        assert_eq!(image.links.len(), 24);
+        assert_eq!(image.switch_states.len(), 20);
+        for switch in 0..4 {
+            assert_eq!(
+                image
+                    .switch_states
+                    .iter()
+                    .filter(|s| s.physical_switch == switch)
+                    .count(),
+                5
+            );
+        }
+        for link in &image.links {
+            let reverse = image
+                .links
+                .iter()
+                .filter(|r| r.source == link.target && r.target == link.source);
+            assert_eq!(reverse.count(), 1);
+        }
+        assert_eq!(image.flows[0].route, image.flows[1].reverse_route);
+        assert_eq!(image.flows[1].route, image.flows[0].reverse_route);
+        let pfc = r#"
+[link]
+mode = "Pfc"
+[link.pfc]
+xoff = [3000,0,0,0,0,0,0,0]
+xon = [1000,0,0,0,0,0,0,0]
+buffer_capacity = [100000,0,0,0,0,0,0,0]
+"#;
+        let image = lower(&format!("{text}{pfc}")).unwrap();
+        let mut monitors = 0;
+        for port in &image.switch_states {
+            if let Some(pfc) = &port.queues[0].pfc {
+                for ingress in &pfc.ingresses {
+                    let link = image.links[ingress.controlled_link.0 as usize];
+                    let control = image.channels[ingress.control_channel_index as usize];
+                    let reverse = image.links[control.link.0 as usize];
+                    assert_eq!((reverse.source, reverse.target), (link.target, link.source));
+                    monitors += 1;
+                }
+            }
+        }
+        assert_eq!(monitors, 2);
+        // Parallel edges are generated by the torus only.
+        assert!(lower(&SMOKE.replace("[0, 2]", "[1, 0], [0, 2]")).is_err());
+    }
+
+    #[test]
+    fn singleton_torus_has_two_distinct_ports_per_axis() {
+        let text = r#"
+seed = 7
+duration = 0.001
+[topology]
+category = "Torus"
+[topology.torus]
+dim = 3
+n = 1
+[switch]
+port_rate = 8000000
+capacity = 100
+discipline = "FIFO"
+drop = "TailDrop"
+[[compute]]
+name = "local"
+duration_ns = 10
+hosts = [0]
+"#;
+        let image = lower(text).unwrap();
+        assert_eq!(image.host_states.len(), 1);
+        assert_eq!(image.switch_states.len(), 7);
+        assert_eq!(image.links.len(), 8);
+        assert!(image.links.iter().all(|link| link.source != link.target));
+    }
 
     /// P17 lane nocc: `congestion_control` is a one-byte enum in `SourceRoce`'s padding, so every
     /// source traffic table, and the flow and collective tables that hold one, keep their size

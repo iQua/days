@@ -96,3 +96,22 @@ fn one_token_selects_each_expert_at_most_once() {
         }
     }
 }
+
+#[test]
+fn p21_impossible_matrix_byte_size_returns_none() {
+    // 2^62 entries fit in usize on this target, but their byte size does not.
+    let ranks = 1_u64 << 31;
+    let mut matrix = fixture(RoutingSkew::Uniform);
+    matrix.experts = ranks;
+    matrix.tokens = 0;
+    assert_eq!(matrix.bytes(ranks), None);
+}
+
+#[test]
+fn p21_l9_impossible_expert_table_returns_none_even_with_one_rank() {
+    let mut matrix = fixture(RoutingSkew::Uniform);
+    matrix.experts = 1_u64 << 61;
+    assert_eq!(matrix.received_copies(1), None);
+    matrix.tokens = 0;
+    assert_eq!(matrix.bytes(1), Some(vec![0]));
+}

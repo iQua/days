@@ -109,11 +109,12 @@ impl PartitionMap {
                 owners[slot] = hint.partition;
             }
         }
+        if partitions == 1 {
+            return Ok(Self::single(lps));
+        }
         // The partitions the policy fills, and the LPs it places, both ascending.
         let targets = (0..partitions)
-            .filter(|partition| {
-                partitions == 1 || hint.is_none_or(|hint| hint.partition != *partition)
-            })
+            .filter(|partition| hint.is_none_or(|hint| hint.partition != *partition))
             .collect::<Vec<_>>();
         let free = (0..lps)
             .filter(|slot| owners[*slot] == usize::MAX)
@@ -429,5 +430,42 @@ mod tests {
         );
         assert_eq!(group_partitions(&[5], 1), Some(vec![0]));
         assert_eq!(group_partitions(&[2, 2], 3), None);
+    }
+
+    #[test]
+    fn singleton_hints_still_require_valid_distinct_lps() {
+        use super::{PartitionHint, PartitionMap, PartitionPolicy};
+        use crate::{ExecutionError, NodeId};
+
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        let compute = |partition, lps| {
+            let hint = PartitionHint { partition, lps };
+            PartitionMap::compute(&image, 1, PartitionPolicy::RailAligned, Some(&hint))
+        };
+        assert_eq!(compute(0, vec![NodeId(1)]), Ok(PartitionMap::single(2)));
+        for invalid in [
+            compute(1, vec![NodeId(0)]),
+            compute(0, vec![]),
+            compute(0, vec![NodeId(0), NodeId(0)]),
+            compute(0, vec![NodeId(0), NodeId(2)]),
+        ] {
+            assert!(matches!(invalid, Err(ExecutionError::InvalidPartition(_))));
+        }
+    }
+
+    #[test]
+    fn p21_a4_part_one_partition_can_own_an_all_lp_hint() {
+        use super::{PartitionHint, PartitionMap, PartitionPolicy};
+
+        let image = crate::stage_sizing::tests::local_request_reply_image();
+        let hint = PartitionHint {
+            partition: 0,
+            lps: image.nodes.iter().map(|node| node.id).collect(),
+        };
+        assert_eq!(
+            PartitionMap::compute(&image, 1, PartitionPolicy::Lpt, Some(&hint)),
+            Ok(PartitionMap::single(image.nodes.len())),
+            "all LPs are already assigned to the only partition"
+        );
     }
 }

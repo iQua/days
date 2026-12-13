@@ -5,10 +5,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_dcqcn_check
+lake build days_dcqcn_check
 
-checker="$lean_dir/.lake/build/bin/p10c_dcqcn_check"
-fixture_dir="$lean_dir/fixtures/p10c"
+checker="$lean_dir/.lake/build/bin/days_dcqcn_check"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 
@@ -52,8 +52,9 @@ mutate_case() {
   local source="$2"
   local program="$3"
   local expected_output="$4"
+  local expected_exit="${5:-1}"
   awk -F, -v OFS=, "$program" "$source" > "$campaign_case"
-  check_case "$label" "$campaign_case" 1 "$expected_output"
+  check_case "$label" "$campaign_case" "$expected_exit" "$expected_output"
 }
 
 # P16: the Mellanox-form controller (schema days-gpu/plans/briefs/p16/dcqcn-schema.md). Columns:
@@ -123,7 +124,7 @@ mutate_case "initial-not-pristine" "$ticks" \
   'REJECT: line 2: DCQCN first state is not pristine for source (node_id=0, flow_id=0)'
 mutate_case "u64-parser-bound" "$ticks" \
   'NR == 2 { $3 = "18446744073709551616" } { print }' \
-  "REJECT: line 2: value exceeds u64: '18446744073709551616'"
+  "line 2: value exceeds u64: '18446744073709551616'" 2
 mutate_case "invalid-g" "$ticks" \
   'NR == 2 { $18 = "9223372036854775809" } { print }' \
   'REJECT: line 2: invalid DCQCN configuration'
@@ -190,5 +191,5 @@ mutate_cnp "coincident-cnp-of-a-flow-without-ticks" coincident_prefix 'NR == 2 {
 mutate_cnp "multi-ignored-cnp-moved-before-the-freeze" multi 'NR == 2 { $1 = 100 } { print }' \
   "REJECT: cnp: line 2: CNP arrival at 100 before the freeze of flow $(awk -F, 'NR == 2 { print $2 }' "$(join multi cnp)") has no DCQCN feedback row"
 
-echo "P10c exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
+echo "Days exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
 exit "$failures"

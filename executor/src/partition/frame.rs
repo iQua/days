@@ -129,7 +129,8 @@ impl Frame {
             target: words[3] as usize,
             segments: words[4],
             records: words[5],
-            min_time_ns: (words[6] != NO_TIME).then_some(words[6]),
+            // NO_TIME is also a legal arrival time. The record count disambiguates it.
+            min_time_ns: (words[5] != 0).then_some(words[6]),
         }
     }
 
@@ -219,7 +220,7 @@ impl FrameBuilder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::partition::codec::encode_channel_record;
     use crate::partition::codec::tests::{arrival, every_packet_kind};
@@ -279,7 +280,7 @@ mod tests {
 
     /// FNV-1a-64 of the golden frame's 45 words as 360 little-endian bytes (recomputed
     /// independently of this code from the listed words).
-    const GOLDEN_FNV: u64 = 0x6850_266f_eae3_7184;
+    const GOLDEN_FNV: u64 = 0x15fb_2f16_1e89_adb7;
 
     #[test]
     fn an_empty_frame_is_its_header_with_no_time() {
@@ -339,5 +340,183 @@ mod tests {
             let first = bad[10..14].to_vec();
             bad[21..25].copy_from_slice(&first);
         });
+    }
+
+    const HEADROOM_NS: u64 = 4_096;
+    // Request lane, compute, reply timer and return lane.
+    pub(crate) const REQUEST_REPLY_NS: u64 = 25 + 1_000 + 4 + 25;
+
+    /// The active chain needs time beyond the stop under the admission bound.
+    /// Check the original endpoint before shifting the entire run together.
+    pub(crate) fn late_request_reply(
+        backend: crate::Backend,
+        lead_ns: u64,
+    ) -> crate::SimulationImage {
+        let build = |stop| {
+            let mut image = crate::stage_sizing::tests::local_request_reply_image();
+            image.stop_time_ns = stop;
+            image.initial_events[0].key.time_ns = stop - lead_ns;
+            image.host_states[0].generators[0]
+                .next_emission
+                .departure_time_ns = stop - lead_ns;
+            image
+        };
+        let error = crate::validate(&build(u64::MAX), backend).unwrap_err();
+        assert!(
+            error.to_string().contains("service and timer horizon"),
+            "{error}"
+        );
+        let image = build(u64::MAX - HEADROOM_NS);
+        crate::validate(&image, backend).unwrap();
+        image
+    }
+
+    /// A terminal reply has no outstanding service. Translate its checkpoint
+    /// to MAX while preserving the lane delay and the completed stage times.
+    pub(crate) fn terminal_reply_at_max() -> crate::SimulationImage {
+        let mut image = late_request_reply(crate::Backend::Scalar, REQUEST_REPLY_NS);
+        let prefix = crate::run_scalar(&image, Some(image.stop_time_ns)).unwrap();
+        image.host_states = prefix.host_states;
+        image.switch_states = prefix.switch_states;
+        image.initial_packets = prefix.resident_packets;
+        image.initial_events = prefix.pending_events;
+        assert_eq!(image.initial_events.len(), 1);
+        assert_eq!(image.initial_events[0].key.time_ns, image.stop_time_ns);
+        image.stop_time_ns = u64::MAX;
+        image.initial_events[0].key.time_ns = u64::MAX;
+        for host in &mut image.host_states {
+            for generator in &mut host.generators {
+                assert_eq!(
+                    generator.next_emission.status,
+                    crate::GeneratorStatus::Finished
+                );
+                generator.next_emission.departure_time_ns += HEADROOM_NS;
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn final_import_keeps_the_last_arrival_until_its_inclusive_drain() {
+        use crate::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
+        use crate::{CpuConfig, ObservationMode, run_scalar_rounds};
+
+        let image = late_request_reply(crate::Backend::Scalar, REQUEST_REPLY_NS);
+        let end = image.stop_time_ns;
+        for cut in [Some(end), None] {
+            let scalar = run_scalar_rounds(&image, cut).unwrap();
+            let mut config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
+            config.round_records = true;
+            let execute = |config: &PartitionedConfig| {
+                run_partitioned(&image, cut, config, ObservationMode::Summary).unwrap()
+            };
+            let direct = execute(&config);
+            assert_eq!(direct.rounds.len(), scalar.rounds.len());
+            assert_eq!(direct.rounds.len() as u64, direct.totals.rounds);
+            for (round, expected) in direct.rounds.iter().zip(&scalar.rounds) {
+                assert_eq!(round.frontier_ns, expected.frontier_ns);
+                assert_eq!(round.exclusive_horizon_ns, expected.exclusive_horizon_ns);
+                assert_eq!(round.events, expected.events_processed);
+                assert_eq!(round.frames.len(), 2);
+                // CPU pools expose this audit only under planner test hooks.
+                if let Some(minimum) = round.post_import_minimum_ns {
+                    assert_eq!(minimum, expected.frontier_ns);
+                }
+            }
+            assert_eq!(direct.rounds[2].frames[1].records, 1);
+            let pending = &scalar.result.pending_events;
+            if cut.is_some() {
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].key.time_ns, end);
+            } else {
+                assert!(pending.is_empty());
+                assert_eq!(
+                    direct.rounds.last().unwrap().exclusive_horizon_ns,
+                    u128::from(end) + 1
+                );
+            }
+            assert_eq!(
+                direct.result.into_run_result(&image).unwrap(),
+                scalar.result
+            );
+            config.cross_channel_capacity = Some(0);
+            let retried = execute(&config);
+            assert_eq!(retried.totals.capacity_restarts, 2);
+            assert_eq!(retried.rounds, direct.rounds);
+            assert_eq!(
+                retried.result.into_run_result(&image).unwrap(),
+                scalar.result
+            );
+        }
+    }
+
+    #[test]
+    fn p21_a4_part_nonempty_frame_preserves_the_last_frontier() {
+        use crate::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
+        use crate::{Backend, CpuConfig, ObservationMode, run_scalar, validate};
+
+        let mut config = PartitionedConfig::cpu(2, PartitionPolicy::Lpt, CpuConfig::default());
+        config.round_records = true;
+        for image in [
+            late_request_reply(Backend::Cuda, REQUEST_REPLY_NS),
+            terminal_reply_at_max(),
+        ] {
+            validate(&image, Backend::Cuda).unwrap();
+            let cpu = run_partitioned(&image, None, &config, ObservationMode::Summary).unwrap();
+            let scalar = run_scalar(&image, None).unwrap();
+            assert!(scalar.pending_events.is_empty());
+            assert_eq!(cpu.result.into_run_result(&image).unwrap(), scalar);
+            let last = cpu.rounds.last().unwrap();
+            assert_eq!(last.frontier_ns, image.stop_time_ns);
+
+            // The full chain exports this frame. The terminal replay
+            // already has its reply in the destination's pending events.
+            let prefix = run_scalar(&image, Some(image.stop_time_ns)).unwrap();
+            let [event] = prefix.pending_events[..] else {
+                panic!("expected one reply");
+            };
+            let record = encode_channel_record(event, prefix.resident_packets[0]).unwrap();
+            let mut builder = FrameBuilder::new(2, 1, 0, Vec::new());
+            builder.push(1, &record).unwrap();
+            let frame = Frame::parse(builder.finish().into_words()).unwrap();
+            if image.stop_time_ns == u64::MAX {
+                assert_eq!(last.exclusive_horizon_ns, 1_u128 << 64);
+                assert_eq!(frame.header().min_time_ns, Some(u64::MAX));
+            } else {
+                assert_eq!(frame.fnv1a64(), cpu.rounds[2].frames[1].fnv1a64);
+                assert_eq!(frame.header().min_time_ns, Some(image.stop_time_ns));
+            }
+        }
+    }
+
+    fn single_record_words(seq: u64) -> Vec<u64> {
+        let mut arrival = record(seq);
+        arrival[1] = u64::from(crate::event_phase(crate::EventKind::RemoteArrival));
+        let mut builder = FrameBuilder::new(0, 0, 1, Vec::new());
+        builder.push(0, &arrival).unwrap();
+        Frame::parse(builder.finish().into_words())
+            .unwrap()
+            .into_words()
+    }
+
+    #[test]
+    fn p21_a4_part_channel_frame_rejects_a_timer_phase() {
+        let mut words = single_record_words(0);
+        words[FRAME_HEADER_WORDS + SEGMENT_HEADER_WORDS + 1] =
+            u64::from(crate::event_phase(crate::EventKind::PacingTimer));
+        assert!(
+            matches!(Frame::parse(words), Err(ExecutionError::InvalidFrame(_))),
+            "a channel carries only RemoteArrival events, which have phase zero"
+        );
+    }
+
+    #[test]
+    fn p21_a4_part_channel_frame_rejects_a_nonboolean_tcp_flag() {
+        let mut words = single_record_words(2); // TcpData
+        *words.last_mut().unwrap() = 2;
+        assert!(
+            matches!(Frame::parse(words), Err(ExecutionError::InvalidFrame(_))),
+            "a corrupt TCP retransmission word must not silently decode as true"
+        );
     }
 }

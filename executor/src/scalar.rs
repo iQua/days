@@ -58,6 +58,7 @@ pub enum TcpTransitionInput {
     },
     Timeout {
         flight_size_bytes: u64,
+        recovery_high_sequence: u64,
     },
 }
 
@@ -890,14 +891,25 @@ pub fn run_scalar_with_observations(
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
 ) -> Result<RunResult, ExecutionError> {
-    let (transitions, pending_events) = run_scalar_events_with_pop(
+    let (transitions, pending_events) =
+        run_scalar_event_loop::<true>(image, exclusive_horizon_ns, observation_mode, |_, _, _| {})?;
+    Ok(transitions.finish(pending_events))
+}
+
+/// Runs the Summary oracle and counts dispatched events. Superseded timers leave the
+/// future-event list without dispatching, so they never contribute to this count.
+pub fn run_scalar_with_event_count(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+) -> Result<(RunResult, u128), ExecutionError> {
+    let mut count = 0;
+    let (transitions, pending_events) = run_scalar_event_loop::<true>(
         image,
         exclusive_horizon_ns,
-        observation_mode,
-        FutureEvents::pop_hot,
-        |_, _, _| {},
+        ObservationMode::Summary,
+        |_, _, _| count += 1,
     )?;
-    Ok(transitions.finish(pending_events))
+    Ok((transitions.finish(pending_events), count))
 }
 
 /// Runs the Scalar event loop with a callback after each dispatch.
@@ -907,22 +919,24 @@ pub(crate) fn run_scalar_events<'image>(
     observation_mode: ObservationMode,
     after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
-    run_scalar_events_with_pop(
+    run_scalar_event_loop::<false>(
         image,
         exclusive_horizon_ns,
         observation_mode,
-        FutureEvents::pop,
         after_dispatch,
     )
 }
 
 /// The Scalar event loop, handing `after_dispatch` the transition state, the dispatched event, and
 /// the child events emitted by that dispatch before the loop drains them into the event queue.
-fn run_scalar_events_with_pop<'image>(
+///
+/// Select the pop at compile time. Passing the hot method as a function item to both
+/// ordinary loops leaves an out-of-line Fn shim on each dispatch. Capture keeps its
+/// original pop, shared with the round executors.
+fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     image: &'image SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     observation_mode: ObservationMode,
-    pop: impl Fn(&mut FutureEvents) -> Result<Option<Event>, ExecutionError>,
     mut after_dispatch: impl FnMut(&TransitionState<'image>, Event, &[Event]),
 ) -> Result<(TransitionState<'image>, Vec<Event>), ExecutionError> {
     let mut transitions = TransitionState::new(image, observation_mode)?;
@@ -934,7 +948,12 @@ fn run_scalar_events_with_pop<'image>(
         key.time_ns <= image.stop_time_ns
             && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
     }) {
-        let event = pop(&mut events)?.expect("peek_key established a pending event");
+        let event = if HOT_POP {
+            events.pop_hot()
+        } else {
+            events.pop()
+        }?
+        .expect("peek_key established a pending event");
         transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
@@ -1577,6 +1596,32 @@ struct TcpSendPlan {
     timer: Option<TcpTimerState>,
 }
 
+/// Only packet placements seed TCP wire state. Scalar also accepts
+/// unvalidated inputs here, so walk the tables directly without indexing
+/// them by a potentially invalid node slot.
+fn tcp_wire_payloads(image: &SimulationImage) -> BTreeSet<PayloadId> {
+    let arrivals = image
+        .initial_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                EventKind::PacketArrival | EventKind::RemoteArrival
+            )
+        })
+        .map(|event| event.payload);
+    let hosts = image
+        .host_states
+        .iter()
+        .flat_map(|state| state.queue.iter().copied().chain(state.in_service));
+    let switches = image
+        .switch_states
+        .iter()
+        .flat_map(|state| &state.queues)
+        .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service));
+    arrivals.chain(hosts).chain(switches).collect()
+}
+
 impl<'image> TransitionState<'image> {
     pub(crate) fn new(
         image: &'image SimulationImage,
@@ -1585,7 +1630,7 @@ impl<'image> TransitionState<'image> {
         let mut packets = PacketStore::new();
         let tcp_sent_segments =
             crate::tcp_ledger::seed_image(image).map_err(tcp_segment_conflict_error)?;
-        let live_payloads = crate::tcp_ledger::initial_live_payloads(image);
+        let live_payloads = tcp_wire_payloads(image);
         for descriptor in image.initial_packets.iter().copied() {
             if matches!(descriptor.kind, PacketKind::TcpData(_))
                 && !live_payloads.contains(&descriptor.id)
@@ -1782,15 +1827,17 @@ impl<'image> TransitionState<'image> {
         sink.append(&mut self.superseded_timers);
     }
 
-    /// Returns whether `key` names an event supplied by the image rather than armed by this run.
-    ///
-    /// Only used by debug assertions guarding the retired lazy timer recognition.
+    /// An imported timeout can become the canonical owner on rearm. In that case
+    /// the later, newly emitted event inherits the import's residue status.
     #[cfg(debug_assertions)]
-    fn imported_event(&self, key: EventKey) -> bool {
-        self.image
-            .initial_events
-            .iter()
-            .any(|initial| initial.key == key)
+    fn imported_timeout(&self, event: Event) -> bool {
+        self.image.initial_events.iter().any(|initial| {
+            initial.kind == EventKind::RetransmissionTimeout
+                && initial.target == event.target
+                && initial.payload == event.payload
+                && initial.key.time_ns == event.key.time_ns
+                && initial.key <= event.key
+        })
     }
 
     pub(crate) fn install_packet(
@@ -1838,6 +1885,23 @@ impl<'image> TransitionState<'image> {
         self.host_state(node)
     }
 
+    // Read-only views for the opt-in dispatch observer. No trace fields on TransitionState.
+    pub(crate) fn capture_states(&self) -> (&[HostState], &[SwitchState]) {
+        (self.hosts.slices().0, &self.switch_states)
+    }
+
+    pub(crate) fn capture_ledger(&self) -> &crate::tcp_ledger::TcpSegmentLedger {
+        &self.tcp_sent_segments
+    }
+
+    pub(crate) fn capture_cancellations(&self) -> &[SupersededTimer] {
+        &self.superseded_timers
+    }
+
+    pub(crate) fn capture_mechanisms(&self) -> &[crate::MechanismTransitionRecord] {
+        &self.mechanism_transitions
+    }
+
     pub(crate) fn observed_packet(&self, payload: PayloadId) -> Option<PacketDescriptor> {
         self.observed_packets.get(&payload).copied()
     }
@@ -1868,7 +1932,14 @@ impl<'image> TransitionState<'image> {
 
     pub(crate) fn finish(mut self, pending_events: Vec<Event>) -> RunResult {
         debug_assert!(self.local_node.is_none());
-        let resident_packets = resumable_packets(self.packets, &self.tcp_sent_segments);
+        let host_states = self.hosts.into_states();
+        let resident_packets = resumable_packets(
+            self.image,
+            &host_states,
+            &pending_events,
+            self.packets,
+            &self.tcp_sent_segments,
+        );
         let observed_packets = self.observed_packets.into_values().collect();
         self.departures.sort_unstable_by_key(|(key, _)| *key);
         self.arrivals.sort_unstable_by_key(|(key, _)| *key);
@@ -1879,7 +1950,7 @@ impl<'image> TransitionState<'image> {
         self.mechanism_transitions
             .sort_unstable_by_key(crate::MechanismTransitionRecord::canonical_order_key);
         RunResult {
-            host_states: self.hosts.into_states(),
+            host_states,
             switch_states: self.switch_states,
             summary: self.summary,
             resident_packets,
@@ -2053,12 +2124,9 @@ impl<'image> TransitionState<'image> {
                             .first_departure_ns
                             .checked_add(duration_ns)
                             .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        let candidate = event
-                            .key
-                            .time_ns
-                            .checked_add(constant.interval_ns)
-                            .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
-                        (candidate < end_time_ns).then_some(candidate)
+                        let now = event.key.time_ns;
+                        (constant.interval_ns < end_time_ns.saturating_sub(now))
+                            .then(|| now + constant.interval_ns)
                     }
                 };
                 let next_status = match next_departure_ns {
@@ -2449,7 +2517,11 @@ impl<'image> TransitionState<'image> {
             };
             let completion = CompletionSignal {
                 ack_number: 0,
-                origin_ns: event.key.time_ns - duration_ns,
+                origin_ns: event
+                    .key
+                    .time_ns
+                    .checked_sub(duration_ns)
+                    .ok_or(ExecutionError::GeneratorTimeOverflow(flow))?,
                 delay_ns: duration_ns,
             };
             complete_local_successors(
@@ -3707,7 +3779,7 @@ impl<'image> TransitionState<'image> {
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
             // A feedback (P16 ruling D4): the controller instants before `now` apply, then the
             // feedback. A complete flow's controller is frozen and ignores it (ruling D11). A
-            // queue pair's rate change also moves its pacer's next-tick prediction.
+            // rate change also updates the prediction for an armed tick.
             let now = event.key.time_ns;
             let applied = match generator.kind {
                 FlowGeneratorKind::Dcqcn(mut dcqcn) => {
@@ -3719,21 +3791,16 @@ impl<'image> TransitionState<'image> {
                     } else {
                         let before = dcqcn.controller;
                         let advance = dcqcn.controller.on_feedback(now);
-                        dcqcn.rate.rate_numerator_bits_per_second =
-                            dcqcn.controller.current_rate_bps;
+                        if dcqcn.controller.current_rate_bps != before.current_rate_bps {
+                            let rate = &mut dcqcn.rate;
+                            rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
+                            let size = rate
+                                .packet_size_bytes
+                                .min(rate.total_bytes - generator.bytes_emitted);
+                            generator.next_emission.status = dcqcn_tick_status(rate, size);
+                        }
                         generator.kind = FlowGeneratorKind::Dcqcn(dcqcn);
                         Some((before, advance, dcqcn.controller))
-                    }
-                }
-                FlowGeneratorKind::Roce(mut roce) => {
-                    if roce.snd_una >= roce.pacer.total_bytes {
-                        None
-                    } else {
-                        let before = roce.controller;
-                        let advance = roce.controller.on_feedback(now);
-                        settle_roce_sender(generator, &roce, generator.next_emission.status);
-                        generator.kind = FlowGeneratorKind::Roce(roce);
-                        Some((before, advance, roce.controller))
                     }
                 }
                 _ => {
@@ -3959,6 +4026,7 @@ impl<'image> TransitionState<'image> {
                 tcp.highest_ack = acknowledgment;
                 acknowledged_through = Some(acknowledgment);
                 tcp.duplicate_acks = 0;
+                tcp.recovery_high_sequence = tcp.control.recovery_high_sequence();
                 superseded = tcp.active_timer.take();
                 if tcp.control.phase() == crate::TcpPhase::FastRecovery
                     && acknowledgment < tcp.recovery_high_sequence
@@ -3984,7 +4052,7 @@ impl<'image> TransitionState<'image> {
                         .set_recovery_high_sequence(tcp.recovery_high_sequence);
                     superseded = tcp.active_timer.take();
                     retransmit = Some(tcp.highest_ack);
-                } else if tcp.duplicate_acks > 3 {
+                } else if tcp.control.phase() == crate::TcpPhase::FastRecovery {
                     fill = true;
                 }
             }
@@ -4109,6 +4177,9 @@ impl<'image> TransitionState<'image> {
                 let flight_size_bytes = tcp.bytes_in_flight;
                 tcp.control
                     .on_timeout(tcp.bytes_in_flight, event.key.time_ns);
+                tcp.duplicate_acks = 0;
+                tcp.recovery_high_sequence = tcp.next_sequence;
+                tcp.control.set_recovery_high_sequence(tcp.next_sequence);
                 tcp.rto_ns = timer.rto_ns.saturating_mul(2).min(60_000_000_000);
                 let sequence = tcp.highest_ack;
                 generator.kind = FlowGeneratorKind::Tcp(tcp);
@@ -4120,7 +4191,10 @@ impl<'image> TransitionState<'image> {
                         node: node.id,
                         flow: generator.flow,
                         mss_bytes: tcp.mss_bytes,
-                        input: TcpTransitionInput::Timeout { flight_size_bytes },
+                        input: TcpTransitionInput::Timeout {
+                            flight_size_bytes,
+                            recovery_high_sequence: tcp.next_sequence,
+                        },
                         before,
                         after: tcp.control,
                     },
@@ -4137,12 +4211,10 @@ impl<'image> TransitionState<'image> {
             return self.host_roce_timeout(node, event, children);
         }
         let Some((flow, sequence, transition)) = timed_out else {
-            // Live-state contract (T20g item 2): execution removes a superseded timer event at
-            // the transition that supersedes it, so this lazy recognition is unreachable for any
-            // event this run armed. Only legacy residue imported by the image can reach it.
+            // Eager removal leaves only imported timer identities eligible for lazy retirement.
             #[cfg(debug_assertions)]
             debug_assert!(
-                self.imported_event(event.key),
+                self.imported_timeout(event),
                 "superseded retransmission timeout {:?} survived its disarm transition",
                 event.key
             );
@@ -4502,24 +4574,8 @@ impl<'image> TransitionState<'image> {
                 } else {
                     (packet.id, packet.size_bytes)
                 };
-                let next_tick_credit = pacing_tick_credit(
-                    dcqcn.controller.current_rate_bps,
-                    dcqcn.rate.pacing_interval_ns,
-                )
-                .ok_or(ExecutionError::CounterOverflow(node.id))?;
-                let next_cost = paced_packet_cost(size_bytes, scale)
-                    .ok_or(ExecutionError::CounterOverflow(node.id))?;
                 generator.next_emission = crate::ScheduledEmission {
-                    status: if dcqcn
-                        .rate
-                        .credit_quanta
-                        .checked_add(next_tick_credit)
-                        .is_some_and(|credit| credit >= next_cost)
-                    {
-                        GeneratorStatus::Scheduled
-                    } else {
-                        GeneratorStatus::Blocked
-                    },
+                    status: dcqcn_tick_status(&dcqcn.rate, size_bytes),
                     departure_time_ns: next_time,
                     payload,
                 };
@@ -5195,7 +5251,7 @@ impl<'image> TransitionState<'image> {
                 // transition that supersedes it, so only imported residue reaches this.
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.imported_event(event.key),
+                    self.imported_timeout(event),
                     "superseded RoCE retransmission timeout {:?} survived its disarm transition",
                     event.key
                 );
@@ -5504,8 +5560,11 @@ impl<'image> TransitionState<'image> {
         event: Event,
         children: &mut Vec<Event>,
     ) -> Result<(), ExecutionError> {
-        let ready_packet = self.packet(event.payload)?;
-        let egress_link = self.packet_egress_at(ready_packet, node.id)?;
+        // A delayed imported wakeup may fire after delivery and ACK.
+        let egress_link = match self.packets.get(&event.payload) {
+            Some(packet) => self.packet_egress_at(packet.descriptor, node.id)?,
+            None => crate::validate::event_egress(self.image, &event),
+        };
         let Some(egress_link) = egress_link else {
             return Err(ExecutionError::MissingSwitchQueue {
                 node: node.id,
@@ -5602,7 +5661,9 @@ impl<'image> TransitionState<'image> {
             pfc_transition,
             scheduler_transition,
         ) = 'service: {
-            let state = self.switch_state_mut(node)?;
+            // The plan above checked the slot. Borrow packets separately so DRR
+            // can distinguish a drained class from one with only paused waiters.
+            let state = &mut self.switch_states[state_slot];
             let (queue_slot, queue) = state
                 .queues
                 .iter_mut()
@@ -5700,6 +5761,19 @@ impl<'image> TransitionState<'image> {
                 .queue
                 .remove(position)
                 .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            if let SchedulerKind::DeficitRoundRobin(drr) = &mut queue.scheduler {
+                let class = drr.current_class as usize;
+                if drr.deficits_bytes[class] != 0
+                    && !queue.queue.iter().any(|id| {
+                        self.packets.get(id).is_some_and(|packet| {
+                            scheduler_class(packet.descriptor.flow, drr.quanta_bytes.len())
+                                == Some(class)
+                        })
+                    })
+                {
+                    drr.deficits_bytes[class] = 0;
+                }
+            }
             if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
                 wfq.packet_finish_times.get(&payload).ok_or(
                     ExecutionError::MissingWfqFinishTag {
@@ -7086,13 +7160,15 @@ impl<'image> TransitionState<'image> {
                 if allowance == 0 || tcp.next_sequence >= tcp.total_bytes {
                     break;
                 }
-                let size_bytes = tcp
-                    .mss_bytes
-                    .min(tcp.total_bytes - tcp.next_sequence)
-                    .min(allowance);
-                if size_bytes == 0 {
+                // CUBIC keeps fractional credit until the next segment (or tail)
+                // fits. Reno uses its existing byte window.
+                let segment = tcp.mss_bytes.min(tcp.total_bytes - tcp.next_sequence);
+                if segment > allowance
+                    && matches!(tcp.control, crate::TcpCongestionControl::Cubic(_))
+                {
                     break;
                 }
+                let size_bytes = segment.min(allowance);
                 let payload = allocate_payload_id(node.id, node_count, *state.next_payload_seq)
                     .ok_or(ExecutionError::PayloadSequenceOverflow(node.id))?;
                 *state.next_payload_seq = state
@@ -7129,6 +7205,10 @@ impl<'image> TransitionState<'image> {
                         retransmission: false,
                     }),
                 });
+                // A recovery duplicate or partial ACK permits one fresh segment.
+                if tcp.control.phase() == crate::TcpPhase::FastRecovery {
+                    break;
+                }
             }
         }
 
@@ -7413,7 +7493,9 @@ fn acknowledge_tcp_segments(
         .map_err(tcp_segment_conflict_error)
 }
 
-fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -> ExecutionError {
+pub(crate) fn tcp_segment_conflict_error(
+    conflict: crate::tcp_ledger::TcpSegmentConflict,
+) -> ExecutionError {
     ExecutionError::InconsistentTcpSegment {
         flow: conflict.flow,
         sequence: conflict.sequence,
@@ -7422,7 +7504,139 @@ fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -
     }
 }
 
+/// A wakeup retains its own descriptor, but only the live wire copy carries CE.
+pub(crate) fn tcp_ready_token(image: &SimulationImage, id: PayloadId) -> Option<PacketDescriptor> {
+    let packet = crate::validate::packet(image, id)?;
+    matches!(packet.kind, PacketKind::TcpData(_)).then_some(PacketDescriptor {
+        ecn_marked: false,
+        ..*packet
+    })
+}
+
+#[derive(Default)]
+struct ReadyFlow {
+    head: Option<(u64, u64)>,
+    last_wire_start: Option<u64>,
+    lengths: BTreeMap<u64, ReadyLength>,
+}
+
+struct ReadyLength {
+    bytes: u64,
+    on_wire: bool,
+}
+
+/// Resolve all surviving TCP wakeups against the same sender ledger at
+/// the cut. Nothing is allocated for runs without a pending TCP wakeup.
+#[derive(Default)]
+pub(crate) struct TcpReadyTokens {
+    tokens: Vec<PacketDescriptor>,
+    flows: BTreeMap<FlowId, ReadyFlow>,
+}
+
+impl TcpReadyTokens {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, token: PacketDescriptor) {
+        let PacketKind::TcpData(header) = token.kind else {
+            unreachable!()
+        };
+        let flow = self.flows.entry(token.flow).or_default();
+        flow.lengths.entry(header.sequence).or_insert(ReadyLength {
+            bytes: token.size_bytes,
+            on_wire: false,
+        });
+        self.tokens.push(token);
+    }
+
+    pub(crate) fn set_heads(&mut self, head: impl Fn(FlowId) -> Option<(u64, u64)>) {
+        for (&id, flow) in &mut self.flows {
+            flow.head = head(id);
+        }
+    }
+
+    pub(crate) fn record_segment(&mut self, packet: &PacketDescriptor) {
+        let Some(flow) = self.flows.get_mut(&packet.flow) else {
+            return;
+        };
+        let PacketKind::TcpData(header) = packet.kind else {
+            unreachable!("only TCP data in the sender ledger")
+        };
+        if flow.head.is_none_or(|(seq, _)| header.sequence < seq) {
+            flow.head = Some((header.sequence, packet.size_bytes));
+        }
+    }
+
+    /// Each sender owns its ledger and the controls for that flow.
+    /// A real wire copy in any slice takes precedence at assembly.
+    pub(crate) fn finish<'a>(
+        mut self,
+        image: &SimulationImage,
+        resident: &BTreeMap<PayloadId, PacketDescriptor>,
+        host: impl Fn(usize) -> Option<&'a HostState>,
+    ) -> impl Iterator<Item = PacketDescriptor> {
+        if !self.tokens.is_empty() {
+            for packet in resident.values() {
+                let PacketKind::TcpData(h) = packet.kind else {
+                    continue;
+                };
+                let Some(flow) = self.flows.get_mut(&packet.flow) else {
+                    continue;
+                };
+                if let Some(length) = flow.lengths.get_mut(&h.sequence) {
+                    length.bytes = packet.size_bytes;
+                    length.on_wire = true;
+                }
+                if flow.head.is_some_and(|(ack, _)| h.sequence < ack) {
+                    flow.last_wire_start = flow.last_wire_start.max(Some(h.sequence));
+                }
+            }
+        }
+        self.flows.retain(|&id, flow| {
+            let Some(mss) = crate::validate::tcp_sender_mss(image, id, &host) else {
+                return false;
+            };
+            for (&start, length) in &mut flow.lengths {
+                if length.on_wire {
+                    continue;
+                }
+                if let Some((ack, size)) = flow.head {
+                    let prefix = ack.saturating_sub(start);
+                    if prefix == 0 || length.bytes.checked_sub(prefix) == Some(size) {
+                        continue;
+                    }
+                    // A later wire predecessor within this segment owns
+                    // the trim on reload. A subsequent MSS cannot extend
+                    // the lifetime of an already retired segment.
+                    if prefix < length.bytes.min(mss)
+                        && flow.last_wire_start.is_some_and(|seq| seq > start)
+                    {
+                        continue;
+                    }
+                }
+                // Only the identity is needed for dispatch. Keep the first
+                // acknowledged byte, the smallest legal TCP data descriptor.
+                // Saving the whole prefix instead would change the length
+                // again on the next ACK and make restarting observable.
+                length.bytes = 1;
+            }
+            true
+        });
+        self.tokens.into_iter().filter_map(move |mut token| {
+            let PacketKind::TcpData(h) = token.kind else {
+                unreachable!()
+            };
+            token.size_bytes = self.flows.get(&token.flow)?.lengths[&h.sequence].bytes;
+            Some(token)
+        })
+    }
+}
+
 fn resumable_packets(
+    image: &SimulationImage,
+    host_states: &[HostState],
+    pending: &[Event],
     packets: PacketStore<ResidentPacket>,
     tcp_sent_segments: &crate::tcp_ledger::TcpSegmentLedger,
 ) -> Vec<PacketDescriptor> {
@@ -7431,10 +7645,43 @@ fn resumable_packets(
         .into_iter()
         .map(|packet| (packet.descriptor.id, packet.descriptor))
         .collect::<BTreeMap<_, _>>();
+    let mut ready = TcpReadyTokens::default();
+    for event in pending
+        .iter()
+        .filter(|event| event.kind == EventKind::TxReady)
+    {
+        if let Some(token) = tcp_ready_token(image, event.payload) {
+            ready.push(token);
+        }
+    }
+    ready.set_heads(|flow| {
+        let (&ack, packet) = tcp_sent_segments.get(&flow)?.first_key_value()?;
+        Some((ack, packet.size_bytes))
+    });
+    for token in ready.finish(image, &descriptors, |slot| host_states.get(slot)) {
+        descriptors.entry(token.id).or_insert(token);
+    }
     for packet in tcp_sent_segments.values().flat_map(BTreeMap::values) {
         descriptors.entry(packet.id).or_insert(*packet);
     }
     descriptors.into_values().collect()
+}
+
+/// Predict one tick without accruing its credit. DCQCN validation requires denominator one,
+/// so both products fit in u128, including for a short final packet.
+fn dcqcn_tick_status(rate: &crate::RateGenerator, size_bytes: u64) -> GeneratorStatus {
+    let tick =
+        u128::from(rate.rate_numerator_bits_per_second) * u128::from(rate.pacing_interval_ns);
+    let cost = u128::from(size_bytes) * 8 * 1_000_000_000;
+    if rate
+        .credit_quanta
+        .checked_add(tick)
+        .is_some_and(|credit| credit >= cost)
+    {
+        GeneratorStatus::Scheduled
+    } else {
+        GeneratorStatus::Blocked
+    }
 }
 
 /// Credit quanta per bit of a paced packet: `rate_denominator * 10^9`.
@@ -7473,17 +7720,6 @@ fn zero_rational() -> Ratio<BigUint> {
     Ratio::from_integer(BigUint::from(0_u8))
 }
 
-fn wfq_active_weight_sum(state: &WfqSchedulerState) -> BigUint {
-    state
-        .weights
-        .iter()
-        .zip(&state.active_packets)
-        .filter(|(_, active)| **active != 0)
-        .fold(BigUint::from(0_u8), |sum, (weight, _)| {
-            sum + BigUint::from(*weight)
-        })
-}
-
 fn wfq_advance_virtual_time(
     state: &mut WfqSchedulerState,
     time_ns: u64,
@@ -7498,14 +7734,41 @@ fn wfq_advance_virtual_time(
                 previous_ns: state.last_updated_ns,
                 current_ns: time_ns,
             })?;
-    let weight_sum = wfq_active_weight_sum(state);
-    if weight_sum == BigUint::from(0_u8) {
-        return Err(ExecutionError::InvalidSchedulerState(node));
+    if elapsed_ns == 0 {
+        return Ok(());
     }
-    if elapsed_ns != 0 {
-        let numerator = BigUint::from(elapsed_ns) * BigUint::from(rate_bps);
-        let denominator = BigUint::from(1_000_000_000_u64) * weight_sum;
-        state.virtual_time = state.virtual_time.clone() + Ratio::new(numerator, denominator);
+
+    // A class is fluidly backlogged through its last finish tag, even
+    // after the corresponding packet has left the physical link. Between
+    // arrivals only the last tag per class can change the service slope.
+    let mut work = Ratio::new(
+        BigUint::from(elapsed_ns) * BigUint::from(rate_bps),
+        BigUint::from(1_000_000_000_u64),
+    );
+    loop {
+        let mut weight = BigUint::from(0_u8);
+        let mut next = None;
+        for (finish, &class_weight) in state.finish_times.iter().zip(&state.weights) {
+            if finish > &state.virtual_time {
+                weight += class_weight;
+                next = Some(next.map_or(finish, |earliest: &Ratio<BigUint>| earliest.min(finish)));
+            }
+        }
+        let Some(finish) = next else {
+            // The fluid queue can idle while PFC or serialization rounding
+            // holds physical packets. Do not accrue virtual service in a gap.
+            break;
+        };
+        let to_finish = (finish - &state.virtual_time) * &weight;
+        if work < to_finish {
+            state.virtual_time += work / weight;
+            break;
+        }
+        state.virtual_time.clone_from(finish);
+        if work == to_finish {
+            break;
+        }
+        work -= to_finish;
     }
     Ok(())
 }
@@ -7641,39 +7904,39 @@ fn scheduler_select_position(
                 .ok()
                 .filter(|class| *class < class_count)
                 .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+            let head = |class| {
+                packets
+                    .iter()
+                    .position(|packet| scheduler_class(packet.flow, class_count) == Some(class))
+            };
             let mut scan_steps = 0_u128;
             loop {
-                let position = packets
-                    .iter()
-                    .position(|packet| scheduler_class(packet.flow, class_count) == Some(current));
-                if let Some(position) = position {
+                if let Some(position) = head(current) {
                     let size = packets[position].size_bytes;
-                    if state.deficits_bytes[current] > 0 && size <= state.deficits_bytes[current] {
+                    if size <= state.deficits_bytes[current] {
                         state.deficits_bytes[current] -= size;
                         state.current_class = current as u64;
                         return Ok(Some((position, scan_steps)));
                     }
                 }
                 current += 1;
+                scan_steps += 1;
                 if current == class_count {
                     for class in 0..class_count {
-                        if packets
-                            .iter()
-                            .any(|packet| scheduler_class(packet.flow, class_count) == Some(class))
-                        {
-                            state.deficits_bytes[class] = state.deficits_bytes[class]
+                        let Some(position) = head(class) else {
+                            continue;
+                        };
+                        let deficit = &mut state.deficits_bytes[class];
+                        // A paused class retains its grant. A resumed or bypassing
+                        // head that fits spends that grant before getting another.
+                        if *deficit < packets[position].size_bytes {
+                            *deficit = deficit
                                 .checked_add(state.quanta_bytes[class])
                                 .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-                        } else {
-                            state.deficits_bytes[class] = 0;
                         }
                     }
                     current = 0;
                 }
-                state.current_class = current as u64;
-                // A selection scans at most `u64::MAX` deficit rounds across at most `u64::MAX`
-                // classes, so the exact instrumentation count is strictly below `u128::MAX`.
-                scan_steps += 1;
             }
         }
         SchedulerKind::WeightedRoundRobin(state) => {
@@ -8221,6 +8484,16 @@ mod tests {
     use super::TransitionState;
     use crate::stage_index::StageScanProbe;
 
+    #[test]
+    fn scalar_run_and_dispatch_count_use_the_inlined_pop() {
+        let source = include_str!("scalar.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        assert_eq!(source.matches("run_scalar_event_loop::<true>(").count(), 2);
+        assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
+    }
+
     /// The CPU executor builds one `TransitionState` per LP and stores it inline in every LP, so
     /// each byte here is a per-LP cost of every CPU run: on E1's 9,472 LPs the LP arrays grow by
     /// 9,472 bytes per byte, and the serial worker walks them. At `main` (948a0e9) it is 512 B.
@@ -8554,9 +8827,12 @@ mod tests {
     #[test]
     fn transition_state_keeps_main_size() {
         const MAIN_TRANSITION_STATE_BYTES: usize = 512;
+        // The probes are zero-sized in production. Include their trailing padding
+        // when instrumentation is enabled, leaving the production budget unchanged.
+        let probes =
+            std::mem::size_of::<StageScanProbe>() + std::mem::size_of::<super::PfcServiceProbe>();
         let bound = MAIN_TRANSITION_STATE_BYTES
-            + std::mem::size_of::<StageScanProbe>()
-            + std::mem::size_of::<super::PfcServiceProbe>();
+            + probes.next_multiple_of(std::mem::align_of::<TransitionState<'static>>());
         let size = std::mem::size_of::<TransitionState<'static>>();
         assert!(
             size <= bound,

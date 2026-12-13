@@ -5,11 +5,11 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_collective_check
+lake build days_collective_check
 
 # P10C_COLLECTIVE_CHECKER substitutes a drop-in checker (run-p10c-collective-differential.sh).
-checker="${P10C_COLLECTIVE_CHECKER:-$lean_dir/.lake/build/bin/p10c_collective_check}"
-fixture_dir="$lean_dir/fixtures/p10c"
+checker="${P10C_COLLECTIVE_CHECKER:-$lean_dir/.lake/build/bin/days_collective_check}"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 
@@ -61,6 +61,7 @@ mutate_case() {
   local source="$2"
   local program="$3"
   local expected_output="$4"
+  local expected_exit="${5:-1}"
   awk -F, -v OFS=, '
     NR == 1 {
       for (i = 1; i <= NF; i++) column[$i] = i
@@ -70,7 +71,7 @@ mutate_case() {
   '"$program"'
     { print }
   ' "$source" > "$campaign_case"
-  check_case "$label" "$campaign_case" 1 "$expected_output"
+  check_case "$label" "$campaign_case" "$expected_exit" "$expected_output"
 }
 
 allgather="$fixture_dir/collective_allgather_executor_accept.csv"
@@ -222,13 +223,13 @@ mutate_case "rank-to-node-mapping" "$allgather" \
   'REJECT: line 3: collective rank-to-node mapping is inconsistent'
 mutate_case "u64-parser-bound" "$allgather" \
   'NR == 2 { $column["time_ns"] = "18446744073709551616" }' \
-  "REJECT: line 2: value exceeds u64: '18446744073709551616'"
+  "line 2: value exceeds u64: '18446744073709551616'" 2
 mutate_case "progress-after-stop" "$allgather" \
   'NR > 1 { $column["stop_time_ns"] = 7 }' \
   'REJECT: line 2: collective progress occurs after the simulation stop time'
 mutate_case "unknown-stage-kind" "$allgather" \
   'NR == 2 { $column["stage_kind"] = "packet_distribution" }' \
-  "REJECT: line 2: invalid stage kind: 'packet_distribution'"
+  "line 2: invalid stage kind: 'packet_distribution'" 2
 
 # Review F3: certified segments and completing signals.
 # R2: rows 5 and 6 merged, so node 0's inbound completes at 12 ns with 4 bytes although the 12 ns
@@ -613,5 +614,5 @@ mutate_case "zero-send-release-counted-twice" "$zero_row_diamond" \
   '$column["flow_id"] == 33 { $column["inbound_predecessor_bytes"] = 5400 }' \
   'REJECT: line 180: after inbound completion flag disagrees with the delivered total'
 
-echo "P10c exact-integer collective campaign checks: $checked"
+echo "Days exact-integer collective campaign checks: $checked"
 exit "$failures"

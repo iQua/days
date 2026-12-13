@@ -98,7 +98,7 @@ Each engine prints its records in this order:
 
 A scenario with a `[workload.aicb]` table prints one `record=days_workload` line first, as soon as it is compiled and before the engine's records; its fields are listed on the [Workloads](/docs/configuration/workloads#the-run-manifest) page.
 
-Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs. Every other field is determined by the scenario and options.
+Fields ending in `_ns` that measure elapsed time (`wall_ns`, `run_ns`, `lowering_ns`, `device_ns`, and the CPU timing fields) are wall-clock measurements and vary between runs, and so do the CPU ratios computed from them: `mean_lp_time_efficiency`, `mean_worker_efficiency`, `mean_worker_utilization`, `lp_busy_ns_per_timed_active_lp`, `machinery_ns_per_timed_physical_probe` and `wall_ns_per_physical_probe`. To compare the simulated state of two runs, use the `days_result` byte length and fingerprint.
 
 ### `days_result`
 
@@ -156,6 +156,6 @@ cargo run --release --features metal --bin days -- --engine metal \
   configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml
 ```
 
-The final record reports `result_bytes=101690 result_fnv1a64=d7de73ee33579682`, the same values that `--engine scalar` and `--engine cpu` report for this fixture.
+The final record reports `result_bytes=102538 result_fnv1a64=b39c4c693ba3e330`, the same values that `--engine scalar` and `--engine cpu` report for this fixture.
 
 See [Examples](/docs/examples) for larger fixtures and the warm-start workflow.

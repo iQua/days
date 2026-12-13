@@ -1,0 +1,2 @@
+exit=2
+line 3: FIFO packet size exceeds u64

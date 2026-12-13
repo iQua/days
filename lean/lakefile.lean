@@ -9,52 +9,56 @@ lean_lib LeanGuard where
 lean_lib DaysExecutor where
 
 @[default_target]
-lean_exe dcqcn_check where
-  root := `LeanGuard.Main
+lean_exe legacy_dcqcn_check where
+  root := `LeanGuard.Legacy.DcqcnMain
 
-lean_exe pfc_check where
-  root := `LeanGuard.PfcMain
+lean_exe legacy_pfc_check where
+  root := `LeanGuard.Legacy.PfcMain
 
-lean_exe cubic_check where
-  root := `LeanGuard.CubicMain
+lean_exe legacy_cubic_check where
+  root := `LeanGuard.Legacy.CubicMain
 
-lean_exe tcp_check where
-  root := `LeanGuard.TcpMain
+lean_exe days_tcp_check where
+  root := `LeanGuard.Days.TcpMain
 
-lean_exe drr_check where
-  root := `LeanGuard.DrrMain
+lean_exe legacy_drr_check where
+  root := `LeanGuard.Legacy.DrrMain
 
-lean_exe wfq_check where
-  root := `LeanGuard.WfqMain
+lean_exe legacy_wfq_check where
+  root := `LeanGuard.Legacy.WfqMain
 
-lean_exe sp_check where
-  root := `LeanGuard.SpMain
+lean_exe days_sp_check where
+  root := `LeanGuard.Days.SpMain
 
-lean_exe p10c_mechanisms_check where
-  root := `LeanGuard.P10cMain
+lean_exe days_mechanisms_check where
+  root := `LeanGuard.Days.MechanismMain
 
-lean_exe p10c_aqm_check where
-  root := `LeanGuard.P10cAqmMain
+lean_exe days_aqm_check where
+  root := `LeanGuard.Days.AqmMain
 
-lean_exe p10c_dcqcn_check where
-  root := `LeanGuard.P10cDcqcnMain
+lean_exe days_dcqcn_check where
+  root := `LeanGuard.Days.DcqcnMain
 
-lean_exe p10c_collective_check where
-  root := `LeanGuard.P10cCollectiveMain
+lean_exe days_collective_check where
+  root := `LeanGuard.Days.CollectiveMain
 
-lean_exe aqm_check where
-  root := `LeanGuard.AqmMain
+lean_exe legacy_aqm_check where
+  root := `LeanGuard.Legacy.AqmMain
 
-lean_exe aqm_dcqcn_check where
-  root := `LeanGuard.AqmDcqcnMain
+lean_exe legacy_aqm_dcqcn_check where
+  root := `LeanGuard.Legacy.AqmDcqcnMain
 
-lean_exe p10c_roce_check where
-  root := `LeanGuard.P10cRoceMain
+lean_exe days_roce_check where
+  root := `LeanGuard.Days.RoceMain
 
 -- Test-only: the collective checker's differential harness and cost budget (not shipped).
-lean_exe p10c_collective_diff where
-  root := `LeanGuard.P10cCollectiveDiffMain
+lean_exe days_collective_diff where
+  root := `LeanGuard.Days.CollectiveDiffMain
 
--- Test-only: the P10c AQM checker's differential harness (not shipped).
-lean_exe p10c_aqm_diff where
-  root := `LeanGuard.P10cAqmDiffMain
+-- Test-only: the Days AQM checker's differential harness (not shipped).
+lean_exe days_aqm_diff where
+  root := `LeanGuard.Days.AqmDiffMain
+
+-- Common producer schema and event inventory, independent of protocol replay.
+lean_exe days_witness_schema where
+  root := `LeanGuard.Shared.WitnessMain

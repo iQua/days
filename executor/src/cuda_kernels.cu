@@ -76,12 +76,8 @@ constexpr uint TCP_LEDGER_META_WORDS = 6;
 constexpr uint TCP_LEDGER_RECORD_WORDS = 5;
 constexpr uint TCP_LEDGER_META_HEAD = 4;
 constexpr uint TCP_LEDGER_META_HIGH_WATER = 5;
-constexpr uint RATIONAL_WORDS = 10;
-constexpr uint BIG_LIMBS = 10;
-constexpr uint WIDE_LIMBS = 16;
-constexpr uint PRODUCT_LIMBS = 20;
-constexpr uint SCHEDULER_NODE_WORDS = 29;
-constexpr uint SCHEDULER_CLASS_WORDS = 12;
+constexpr uint SCHEDULER_NODE_WORDS = 8;
+constexpr uint SCHEDULER_CLASS_WORDS = 2;
 constexpr ulong NONE = 0xfffffffffffffffful;
 
 constexpr uint C_ERROR = 0;
@@ -246,7 +242,7 @@ constexpr ulong SR_IS_STAGE = 64;
 constexpr ulong SR_LOCAL_JOIN = 128;
 constexpr ulong SR_INBOUND_JOIN = 256;
 constexpr ulong SR_LOCAL_CREDITED = 512;
-constexpr ulong SR_INBOUND_CREDIT = 1024;
+constexpr ulong SR_INBOUND_CREDIT = 1ul << 31; // In the immutable list word.
 constexpr ulong SR_JOIN_ONE = 1ul << 32;
 constexpr uint PFC_ROW_HEADER_WORDS = 5;
 constexpr uint PFC_INGRESS_WORDS = 43;
@@ -290,14 +286,11 @@ constexpr uint N_COUNTER_2 = 9;
 constexpr uint S_KIND = 0;
 constexpr uint S_CLASS_COUNT = 1;
 constexpr uint S_CLASS_OFFSET = 2;
-constexpr uint S_QUEUE_TAG_OFFSET = 3;
-constexpr uint S_LAST_UPDATED = 4;
-constexpr uint S_VIRTUAL_TIME = 5;
-constexpr uint S_IN_SERVICE_TAG = 15;
-constexpr uint S_AQM_KIND = 25;
-constexpr uint S_AQM_RECORD = 26;
-constexpr uint S_AQM_CAPACITY = 27;
-constexpr uint S_AQM_KMIN = 28;
+constexpr uint S_CURRENT_CLASS = 3;
+constexpr uint S_AQM_KIND = 4;
+constexpr uint S_AQM_RECORD = 5;
+constexpr uint S_AQM_CAPACITY = 6;
+constexpr uint S_AQM_KMIN = 7;
 constexpr uint AQM_RECORD_KMAX = 0;
 constexpr uint AQM_RECORD_PMAX_NUMERATOR = 1;
 constexpr uint AQM_RECORD_SPAN = 2;
@@ -305,7 +298,6 @@ constexpr uint AQM_RECORD_QUEUE_KEY = 3;
 
 constexpr uint SC_VALUE = 0;
 constexpr uint SC_ACTIVE = 1;
-constexpr uint SC_FINISH = 2;
 
 constexpr uint E_TIME = 0;
 constexpr uint E_PHASE = 1;
@@ -347,7 +339,6 @@ constexpr ulong ROCE_PACING_TIMER_PACKET = 10;
 constexpr ulong STAGE_NOTIFY_PACKET = 11;
 constexpr ulong SCHED_FIFO = 0;
 constexpr ulong SCHED_SP = 1;
-constexpr ulong SCHED_WFQ = 2;
 constexpr ulong SCHED_DRR = 3;
 constexpr ulong SCHED_WRR = 4;
 constexpr ulong AQM_TAILDROP = 0;
@@ -507,7 +498,6 @@ constexpr ulong TCP_RTO_GRANULARITY = 1000000ul;
 constexpr ulong ERROR_CAPACITY = 1;
 constexpr ulong ERROR_TRANSITION_CAPACITY = 2;
 constexpr ulong ERROR_SEMANTIC = 3;
-constexpr ulong ERROR_WFQ_ARITHMETIC = 100;
 constexpr ulong ARENA_FEL = 1;
 constexpr ulong ARENA_QUEUE = 2;
 constexpr ulong ARENA_OUTBOX = 3;
@@ -844,13 +834,6 @@ __device__ __forceinline__ void set_semantic_error(ulong *error, ulong code, ulo
     }
 }
 
-__device__ __forceinline__ void set_wfq_arithmetic_error(ulong *error, ulong node) {
-    if (error[L_ERROR] == 0) {
-        error[L_ERROR] = ERROR_WFQ_ARITHMETIC;
-        error[L_ERROR_NODE] = node;
-    }
-}
-
 // T20g item 2 live-state contract.
 //
 // `pending_events` denotes LIVE events, so a superseded retransmission timeout is removed from the
@@ -933,10 +916,7 @@ __device__ __forceinline__ bool heap_push(
         return false;
     }
     ulong child = count;
-    // A kernel-side timeout push is always the arming transition's new live timer, so it claims
-    // the flow's slot before the sift-up starts repairing positions. The slot must be empty first:
-    // firing clears it and an eager disarm clears it, so a live slot here is a removal the
-    // live-state contract required and some transition did not perform.
+    // Firing and eager disarm both clear the old slot before an arm.
     bool arming_timer =
         record[E_KIND] == RETRANSMISSION_TIMEOUT && record[PK_FLOW] < params[P_FLOW_COUNT];
     ulong slot_word = 0;
@@ -950,7 +930,24 @@ __device__ __forceinline__ bool heap_push(
     copy_thread_to_device(record, records, offset + child);
     meta[base + 3] = count + 1;
     if (arming_timer) {
-        tcp_state[slot_word] = offset + child + 1;
+        // Only an LP with imported timeout residue at or beyond this deadline can have
+        // an earlier matching key. Its linear heap stores that bound in the unused head.
+        ulong owner = offset + child;
+        if (record[E_TIME] <= meta[base + 2]) {
+            for (ulong slot = offset; slot < offset + count; ++slot) {
+                ulong pos = slot * EVENT_WORDS;
+                if (records[pos + E_KIND] == RETRANSMISSION_TIMEOUT &&
+                    records[pos + E_TIME] == record[E_TIME] &&
+                    records[pos + E_PAYLOAD] == record[E_PAYLOAD] &&
+                    stored_key_less(records, slot, owner)) {
+                    owner = slot;
+                }
+            }
+            // An unowned import had no flow at load. Give it the armed flow before
+            // heap_swap repairs ownership, leaving the later event as residue.
+            records[owner * EVENT_WORDS + PK_FLOW] = record[PK_FLOW];
+        }
+        tcp_state[slot_word] = owner + 1;
     }
     while (child != 0) {
         ulong parent = (child - 1) / 2;
@@ -1774,8 +1771,7 @@ __device__ __forceinline__ bool queue_pop(
     ulong node,
     ulong *meta,
     const ulong *records,
-    ulong *record,
-    ulong &physical
+    ulong *record
 ) {
     ulong base = node * QUEUE_META_WORDS;
     ulong offset = meta[base];
@@ -1785,8 +1781,7 @@ __device__ __forceinline__ bool queue_pop(
     if (count == 0) {
         return false;
     }
-    physical = head;
-    copy_device_to_thread(records, offset + physical, record);
+    copy_device_to_thread(records, offset + head, record);
     meta[base + 2] = (head + 1) % max(capacity, 1ul);
     meta[base + 3] = count - 1;
     return true;
@@ -1797,8 +1792,7 @@ __device__ __forceinline__ bool queue_remove_at(
     ulong logical,
     ulong *meta,
     ulong *records,
-    ulong *record,
-    ulong &physical
+    ulong *record
 ) {
     ulong base = node * QUEUE_META_WORDS;
     ulong offset = meta[base];
@@ -1809,9 +1803,9 @@ __device__ __forceinline__ bool queue_remove_at(
         return false;
     }
     if (logical == 0) {
-        return queue_pop(node, meta, records, record, physical);
+        return queue_pop(node, meta, records, record);
     }
-    physical = (head + logical) % max(capacity, 1ul);
+    ulong physical = (head + logical) % max(capacity, 1ul);
     copy_device_to_thread(records, offset + physical, record);
     for (ulong cursor = logical; cursor + 1 < count; ++cursor) {
         ulong source = offset + (head + cursor + 1) % max(capacity, 1ul);
@@ -2484,15 +2478,13 @@ __device__ __forceinline__ ulong floor_cube_root_u128(unsigned __int128 value) {
     return low;
 }
 
-__device__ __forceinline__ ulong cubic_k_ns(ulong w_max_scaled) {
-    if (w_max_scaled == 0) {
+__device__ __forceinline__ ulong cubic_k_ns(ulong gap_scaled) {
+    if (gap_scaled == 0) {
         return 0;
     }
-    // Wmax <= 2e15 makes the exact K radicand at most 111 bits. Candidate cubes are
-    // conceptually 192 bits, but comparison divides the 128-bit bound before multiplying the
-    // third factor. The general WFQ 320/512/640-bit machinery is unnecessary for this proof.
+    // (W_max - cwnd_epoch) / C in ns cubed is at most 5e33 < 2^114.
     unsigned __int128 radicand =
-        static_cast<unsigned __int128>(w_max_scaled) * 3 * 1000000000000000000ul / 4;
+        static_cast<unsigned __int128>(gap_scaled) * 2500000000000000000ul;
     return floor_cube_root_u128(radicand);
 }
 
@@ -2500,7 +2492,7 @@ __device__ __forceinline__ ulong cubic_magnitude(ulong distance) {
     constexpr ulong denominator = 5000000000000000000ul;
     // An unrestricted d^3 and 2*d^3 need 192 and 193 bits. Saturation lets us compare against a
     // 127-bit threshold before forming them: if the comparison succeeds, the exact cube and
-    // scaled numerator fit in 128 bits; otherwise the scalar BigUint quotient necessarily
+    // scaled numerator fit in 128 bits; otherwise the scalar quotient necessarily
     // saturates to u64::MAX as well.
     unsigned __int128 threshold =
         (static_cast<unsigned __int128>(NONE) * denominator + (denominator - 1)) / 2;
@@ -2526,27 +2518,6 @@ __device__ __forceinline__ ulong cubic_window_scaled(
     return min(max(saturating_add_u64(w_max_scaled, magnitude), CUBIC_SCALE), CUBIC_MAX_WINDOW);
 }
 
-__device__ __forceinline__ ulong tcp_friendly_window_scaled(
-    ulong w_max_scaled,
-    ulong elapsed_ns,
-    ulong rtt_ns
-) {
-    ulong base = mul_div_u64(w_max_scaled, 7, 10);
-    unsigned __int128 numerator =
-        static_cast<unsigned __int128>(CUBIC_SCALE) * 9 * elapsed_ns;
-    unsigned __int128 denominator = static_cast<unsigned __int128>(17) * max(rtt_ns, 1ul);
-    ulong growth = u128_to_u64(numerator / denominator);
-    return min(max(saturating_add_u64(base, growth), CUBIC_SCALE), CUBIC_MAX_WINDOW);
-}
-
-__device__ __forceinline__ ulong cubic_ack_step(ulong cwnd, ulong target) {
-    ulong distance = cwnd < target ? target - cwnd : cwnd - target;
-    ulong delta = u128_to_u64(
-        static_cast<unsigned __int128>(distance) * CUBIC_SCALE / max(cwnd, CUBIC_SCALE)
-    );
-    return target >= cwnd ? saturating_add_u64(cwnd, delta) : (cwnd > delta ? cwnd - delta : 0);
-}
-
 __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     if (control[CTL_KIND] == 0) {
         return control[CTL_CWND];
@@ -2557,23 +2528,57 @@ __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     );
 }
 
-__device__ __forceinline__ void controller_recovery_exit(ulong *control) {
-    if (control[CTL_KIND] == 0) {
-        control[CTL_CWND] = max(control[CTL_SSTHRESH], control[CTL_MSS]);
-        control[CTL_EXTRA_0] = 0;
-    } else {
-        control[CTL_CWND] = min(max(control[CTL_SSTHRESH], CUBIC_SCALE), CUBIC_MAX_WINDOW);
+// Days TCP v1. A nonzero kind word holds W_est + 1, preserving the device stride.
+__device__ __forceinline__ void cubic_start_epoch(ulong *control, ulong now_ns) {
+    ulong cwnd = control[CTL_CWND];
+    control[CTL_EPOCH] = now_ns;
+    if (control[CTL_EXTRA_0] == 0) {
+        control[CTL_EXTRA_0] = cwnd;
     }
-    control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-    control[CTL_DUP_ACKS] = 0;
-    control[CTL_RECOVERY_HIGH] = 0;
+    if (control[CTL_W_LAST_MAX] == 0) {
+        control[CTL_W_LAST_MAX] = cwnd;
+    }
+    control[CTL_KIND] = cwnd + 1;
+    ulong peak = control[CTL_EXTRA_0];
+    control[CTL_K] = cubic_k_ns(peak > cwnd ? peak - cwnd : 0);
 }
 
-__device__ __forceinline__ void controller_fast_retransmit(
-    ulong *control,
-    ulong flight,
-    ulong now_ns
-) {
+__device__ __forceinline__ void cubic_avoidance(ulong *control, ulong acked, ulong now_ns) {
+    if (control[CTL_EPOCH] == NONE) {
+        cubic_start_epoch(control, now_ns);
+    }
+    ulong elapsed = now_ns >= control[CTL_EPOCH] ? now_ns - control[CTL_EPOCH] : 0;
+    ulong cwnd = control[CTL_CWND];
+    ulong estimate = control[CTL_KIND] - 1;
+    bool below_prior = estimate < control[CTL_W_LAST_MAX];
+    ulong growth = mul_div_u64(
+        acked, below_prior ? 9 * CUBIC_SCALE : CUBIC_SCALE, below_prior ? 17 * cwnd : cwnd
+    );
+    estimate = min(saturating_add_u64(estimate, growth), CUBIC_MAX_WINDOW);
+    control[CTL_KIND] = estimate + 1;
+    ulong peak = control[CTL_EXTRA_0];
+    if (cubic_window_scaled(peak, control[CTL_K], elapsed) < estimate) {
+        control[CTL_CWND] = max(cwnd, estimate);
+    } else {
+        ulong target = cubic_window_scaled(
+            peak, control[CTL_K], saturating_add_u64(elapsed, control[CTL_SRTT])
+        );
+        target = min(max(target, cwnd), cwnd + cwnd / 2);
+        ulong delta = mul_div_u64(target - cwnd, CUBIC_SCALE, cwnd);
+        control[CTL_CWND] = min(cwnd + delta, CUBIC_MAX_WINDOW);
+    }
+}
+
+__device__ __forceinline__ void cubic_reduce(ulong *control, ulong flight) {
+    ulong scaled = min(mul_div_u64(flight, CUBIC_SCALE, control[CTL_MSS]), CUBIC_MAX_WINDOW);
+    control[CTL_SSTHRESH] = max(mul_div_u64(scaled, 7, 10), 2 * CUBIC_SCALE);
+    control[CTL_W_LAST_MAX] = control[CTL_CWND];
+    control[CTL_EPOCH] = NONE;
+    control[CTL_K] = 0;
+    control[CTL_KIND] = 1;
+}
+
+__device__ __forceinline__ void controller_fast_retransmit(ulong *control, ulong flight) {
     if (control[CTL_KIND] == 0) {
         ulong minimum = saturating_mul_u64(control[CTL_MSS], 2);
         control[CTL_SSTHRESH] = max(flight / 2, minimum);
@@ -2582,39 +2587,25 @@ __device__ __forceinline__ void controller_fast_retransmit(
         );
         control[CTL_EXTRA_0] = 0;
     } else {
-        ulong previous_max = control[CTL_W_LAST_MAX];
+        cubic_reduce(control, flight);
         ulong current = control[CTL_CWND];
-        control[CTL_W_LAST_MAX] = current;
-        control[CTL_EXTRA_0] =
-            previous_max > 0 && current < previous_max ? mul_div_u64(current, 17, 20) : current;
-        ulong flight_scaled = min(
-            u128_to_u64(static_cast<unsigned __int128>(flight) * CUBIC_SCALE /
-                max(control[CTL_MSS], 1ul)),
-            CUBIC_MAX_WINDOW
-        );
-        ulong reduced = max(mul_div_u64(flight_scaled, 7, 10), CUBIC_SCALE);
-        control[CTL_SSTHRESH] = max(reduced, 2 * CUBIC_SCALE);
-        control[CTL_CWND] = min(reduced, CUBIC_MAX_WINDOW);
-        control[CTL_EPOCH] = now_ns;
-        control[CTL_K] = cubic_k_ns(control[CTL_EXTRA_0]);
+        control[CTL_EXTRA_0] = current < control[CTL_EXTRA_0]
+            ? mul_div_u64(current, 17, 20)
+            : current;
+        control[CTL_CWND] = min(control[CTL_SSTHRESH] + 3 * CUBIC_SCALE, CUBIC_MAX_WINDOW);
     }
     control[CTL_PHASE] = TCP_FAST_RECOVERY;
 }
 
-__device__ __forceinline__ bool controller_duplicate_ack(
-    ulong *control,
-    ulong flight,
-    ulong now_ns
-) {
+__device__ __forceinline__ bool controller_duplicate_ack(ulong *control, ulong flight) {
     control[CTL_DUP_ACKS] = saturating_add_u64(control[CTL_DUP_ACKS], 1);
-    if (control[CTL_DUP_ACKS] == 3) {
-        controller_fast_retransmit(control, flight, now_ns);
-        return true;
-    }
-    if (control[CTL_DUP_ACKS] > 3 && control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+    if (control[CTL_PHASE] == TCP_FAST_RECOVERY) {
         control[CTL_CWND] = control[CTL_KIND] == 0
             ? saturating_add_u64(control[CTL_CWND], control[CTL_MSS])
-            : min(saturating_add_u64(control[CTL_CWND], CUBIC_SCALE), CUBIC_MAX_WINDOW);
+            : min(control[CTL_CWND] + CUBIC_SCALE, CUBIC_MAX_WINDOW);
+    } else if (control[CTL_DUP_ACKS] == 3 && control[CTL_RECOVERY_HIGH] == 0) {
+        controller_fast_retransmit(control, flight);
+        return true;
     }
     return false;
 }
@@ -2627,104 +2618,72 @@ __device__ __forceinline__ void controller_new_ack(
     ulong acknowledgment
 ) {
     control[CTL_DUP_ACKS] = 0;
-    if (control[CTL_KIND] == 0) {
-        if (control[CTL_PHASE] == TCP_SLOW_START) {
-            control[CTL_CWND] = saturating_add_u64(
-                control[CTL_CWND], min(control[CTL_MSS], acknowledged_bytes)
-            );
-            if (control[CTL_CWND] >= control[CTL_SSTHRESH]) {
-                control[CTL_CWND] = control[CTL_SSTHRESH];
-                control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-                control[CTL_EXTRA_0] = 0;
-            }
-        } else if (control[CTL_PHASE] == TCP_CONGESTION_AVOIDANCE) {
-            control[CTL_EXTRA_0] = saturating_add_u64(control[CTL_EXTRA_0], acknowledged_bytes);
-            while (control[CTL_EXTRA_0] >= max(control[CTL_CWND], 1ul)) {
-                control[CTL_EXTRA_0] -= max(control[CTL_CWND], 1ul);
-                control[CTL_CWND] = saturating_add_u64(control[CTL_CWND], control[CTL_MSS]);
-            }
-        } else if (control[CTL_RECOVERY_HIGH] != 0 && acknowledgment >= control[CTL_RECOVERY_HIGH]) {
-            controller_recovery_exit(control);
-        } else {
-            control[CTL_CWND] = saturating_add_u64(control[CTL_SSTHRESH], control[CTL_MSS]);
-        }
-        return;
+    ulong high = control[CTL_RECOVERY_HIGH];
+    if (acknowledgment > high) {
+        control[CTL_RECOVERY_HIGH] = 0;
+    }
+    bool cubic = control[CTL_KIND] != 0;
+    ulong acked = acknowledged_bytes;
+    ulong segment = control[CTL_MSS];
+    if (cubic) {
+        ulong sample = max(rtt_sample, 1ul);
+        control[CTL_SRTT] = control[CTL_SRTT] == 0
+            ? sample
+            : u128_to_u64((static_cast<unsigned __int128>(control[CTL_SRTT]) * 7 + sample) / 8);
+        acked = mul_div_u64(acknowledged_bytes, CUBIC_SCALE, segment);
+        segment = CUBIC_SCALE;
     }
 
-    ulong sample = max(rtt_sample, 1ul);
-    control[CTL_SRTT] = control[CTL_SRTT] == 0
-        ? sample
-        : u128_to_u64((static_cast<unsigned __int128>(control[CTL_SRTT]) * 7 + sample) / 8);
-    if (control[CTL_PHASE] == TCP_SLOW_START) {
-        ulong segments = acknowledged_bytes / max(control[CTL_MSS], 1ul) +
-            ulong(acknowledged_bytes % max(control[CTL_MSS], 1ul) != 0);
-        control[CTL_CWND] = min(
-            saturating_add_u64(control[CTL_CWND], saturating_mul_u64(segments, CUBIC_SCALE)),
-            CUBIC_MAX_WINDOW
-        );
+    if (control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+        if (high != 0 && acknowledgment >= high) {
+            control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
+            control[CTL_CWND] = max(control[CTL_SSTHRESH], segment);
+            if (cubic) {
+                cubic_start_epoch(control, now_ns);
+            } else {
+                control[CTL_EXTRA_0] = 0;
+            }
+        } else {
+            ulong debit = acked >= segment ? acked - segment : acked;
+            ulong cwnd = control[CTL_CWND];
+            control[CTL_CWND] = max(segment, cwnd > debit ? cwnd - debit : 0);
+        }
+    } else if (control[CTL_PHASE] == TCP_SLOW_START) {
+        ulong window = saturating_add_u64(control[CTL_CWND], min(segment, acked));
+        control[CTL_CWND] = cubic ? min(window, CUBIC_MAX_WINDOW) : window;
         if (control[CTL_CWND] >= control[CTL_SSTHRESH]) {
             control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-            control[CTL_EPOCH] = now_ns;
-            if (control[CTL_EXTRA_0] == 0) {
-                control[CTL_EXTRA_0] = control[CTL_CWND];
-                control[CTL_K] = 0;
-            }
-        }
-    } else if (control[CTL_PHASE] == TCP_CONGESTION_AVOIDANCE) {
-        if (control[CTL_EPOCH] == NONE) {
-            control[CTL_EPOCH] = now_ns;
-            if (control[CTL_EXTRA_0] == 0) {
-                control[CTL_EXTRA_0] = control[CTL_CWND];
-                control[CTL_K] = 0;
+            if (cubic) {
+                cubic_start_epoch(control, now_ns);
             } else {
-                control[CTL_K] = cubic_k_ns(control[CTL_EXTRA_0]);
+                control[CTL_CWND] = control[CTL_SSTHRESH];
+                control[CTL_EXTRA_0] = 0;
             }
         }
-        ulong elapsed = now_ns >= control[CTL_EPOCH] ? now_ns - control[CTL_EPOCH] : 0;
-        ulong cubic_now = cubic_window_scaled(control[CTL_EXTRA_0], control[CTL_K], elapsed);
-        ulong friendly = tcp_friendly_window_scaled(
-            control[CTL_EXTRA_0], elapsed, max(control[CTL_SRTT], 1ul)
-        );
-        if (cubic_now < friendly) {
-            control[CTL_CWND] = min(friendly, CUBIC_MAX_WINDOW);
-        } else {
-            ulong target = cubic_window_scaled(
-                control[CTL_EXTRA_0], control[CTL_K],
-                saturating_add_u64(elapsed, max(control[CTL_SRTT], 1ul))
-            );
-            control[CTL_CWND] = min(
-                max(cubic_ack_step(control[CTL_CWND], target), CUBIC_SCALE),
-                CUBIC_MAX_WINDOW
-            );
+    } else if (cubic) {
+        cubic_avoidance(control, acked, now_ns);
+    } else {
+        control[CTL_EXTRA_0] = saturating_add_u64(control[CTL_EXTRA_0], acked);
+        while (control[CTL_EXTRA_0] >= max(control[CTL_CWND], 1ul)) {
+            control[CTL_EXTRA_0] -= max(control[CTL_CWND], 1ul);
+            control[CTL_CWND] = saturating_add_u64(control[CTL_CWND], segment);
         }
-    } else if (control[CTL_RECOVERY_HIGH] != 0 && acknowledgment >= control[CTL_RECOVERY_HIGH]) {
-        controller_recovery_exit(control);
     }
 }
 
-__device__ __forceinline__ void controller_timeout(ulong *control, ulong flight) {
+__device__ __forceinline__ void controller_timeout(ulong *control, ulong flight, ulong recovery_high) {
     if (control[CTL_KIND] == 0) {
         control[CTL_SSTHRESH] = max(flight / 2, saturating_mul_u64(control[CTL_MSS], 2));
         control[CTL_CWND] = control[CTL_MSS];
         control[CTL_EXTRA_0] = 0;
     } else {
-        ulong flight_scaled = min(
-            u128_to_u64(static_cast<unsigned __int128>(flight) * CUBIC_SCALE /
-                max(control[CTL_MSS], 1ul)),
-            CUBIC_MAX_WINDOW
-        );
-        control[CTL_SSTHRESH] = min(
-            max(mul_div_u64(flight_scaled, 7, 10), 2 * CUBIC_SCALE), CUBIC_MAX_WINDOW
-        );
+        cubic_reduce(control, flight);
         control[CTL_CWND] = CUBIC_SCALE;
         control[CTL_EXTRA_0] = 0;
-        control[CTL_W_LAST_MAX] = 0;
-        control[CTL_EPOCH] = NONE;
-        control[CTL_K] = 0;
     }
     control[CTL_PHASE] = TCP_SLOW_START;
     control[CTL_DUP_ACKS] = 0;
-    control[CTL_RECOVERY_HIGH] = 0;
+    control[CTL_RECOVERY_HIGH] = recovery_high;
 }
 
 __device__ __forceinline__ ulong update_rto(
@@ -2743,329 +2702,6 @@ __device__ __forceinline__ ulong update_rto(
     }
     ulong variance = max(saturating_mul_u64(rtt_var, 4), TCP_RTO_GRANULARITY);
     return min(max(saturating_add_u64(srtt, variance), TCP_MIN_RTO), TCP_MAX_RTO);
-}
-
-__device__ __forceinline__ void big_clear(uint *value, uint limbs) {
-    for (uint limb = 0; limb < limbs; ++limb) {
-        value[limb] = 0;
-    }
-}
-
-__device__ __forceinline__ bool big_is_zero(const uint *value, uint limbs) {
-    for (uint limb = 0; limb < limbs; ++limb) {
-        if (value[limb] != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-__device__ __forceinline__ void big_copy(
-    const uint *source,
-    uint *target,
-    uint limbs
-) {
-    for (uint limb = 0; limb < limbs; ++limb) {
-        target[limb] = source[limb];
-    }
-}
-
-__device__ __forceinline__ void big_load(
-    const ulong *source,
-    ulong offset,
-    uint *target
-) {
-    for (uint word = 0; word < 5; ++word) {
-        ulong packed = source[offset + word];
-        target[word * 2] = uint(packed);
-        target[word * 2 + 1] = uint(packed >> 32);
-    }
-}
-
-__device__ __forceinline__ void big_store(
-    const uint *source,
-    ulong *target,
-    ulong offset
-) {
-    for (uint word = 0; word < 5; ++word) {
-        target[offset + word] =
-            ulong(source[word * 2]) | (ulong(source[word * 2 + 1]) << 32);
-    }
-}
-
-__device__ __forceinline__ int big_compare(
-    const uint *left,
-    const uint *right,
-    uint limbs
-) {
-    for (int limb = int(limbs) - 1; limb >= 0; --limb) {
-        if (left[limb] != right[limb]) {
-            return left[limb] < right[limb] ? -1 : 1;
-        }
-    }
-    return 0;
-}
-
-__device__ __forceinline__ ulong big_remainder_u64(
-    const uint *value,
-    uint limbs,
-    ulong divisor
-) {
-    ulong remainder = 0;
-    for (int bit = int(limbs * 32) - 1; bit >= 0; --bit) {
-        bool carry = (remainder >> 63) != 0;
-        ulong shifted =
-            (remainder << 1) |
-            ulong((value[uint(bit) / 32] >> (uint(bit) % 32)) & 1u);
-        if (carry || shifted >= divisor) {
-            shifted -= divisor;
-        }
-        remainder = shifted;
-    }
-    return remainder;
-}
-
-__device__ __forceinline__ ulong big_div_u64(
-    const uint *value,
-    uint limbs,
-    ulong divisor,
-    uint *quotient
-) {
-    big_clear(quotient, limbs);
-    ulong remainder = 0;
-    for (int bit = int(limbs * 32) - 1; bit >= 0; --bit) {
-        bool carry = (remainder >> 63) != 0;
-        ulong shifted =
-            (remainder << 1) |
-            ulong((value[uint(bit) / 32] >> (uint(bit) % 32)) & 1u);
-        if (carry || shifted >= divisor) {
-            shifted -= divisor;
-            quotient[uint(bit) / 32] |= 1u << (uint(bit) % 32);
-        }
-        remainder = shifted;
-    }
-    return remainder;
-}
-
-__device__ __forceinline__ ulong gcd_u64(ulong left, ulong right) {
-    while (right != 0) {
-        ulong remainder = left % right;
-        left = right;
-        right = remainder;
-    }
-    return left;
-}
-
-__device__ __forceinline__ void big_multiply(
-    const uint *left,
-    uint left_limbs,
-    const uint *right,
-    uint right_limbs,
-    uint *product,
-    uint product_limbs
-) {
-    big_clear(product, product_limbs);
-    for (uint left_limb = 0; left_limb < left_limbs; ++left_limb) {
-        ulong carry = 0;
-        for (uint right_limb = 0; right_limb < right_limbs; ++right_limb) {
-            uint output = left_limb + right_limb;
-            ulong current =
-                ulong(left[left_limb]) * ulong(right[right_limb]) +
-                ulong(product[output]) + carry;
-            product[output] = uint(current);
-            carry = current >> 32;
-        }
-        product[left_limb + right_limbs] = uint(carry);
-    }
-}
-
-__device__ __forceinline__ bool big_add(
-    uint *target,
-    const uint *addend,
-    uint limbs
-) {
-    ulong carry = 0;
-    for (uint limb = 0; limb < limbs; ++limb) {
-        ulong sum = ulong(target[limb]) + ulong(addend[limb]) + carry;
-        target[limb] = uint(sum);
-        carry = sum >> 32;
-    }
-    return carry == 0;
-}
-
-__device__ __forceinline__ void u64_limbs(ulong value, uint *limbs) {
-    limbs[0] = uint(value);
-    limbs[1] = uint(value >> 32);
-}
-
-__device__ __forceinline__ void multiply_u64(ulong left, ulong right, uint *product) {
-    uint left_limbs[2];
-    uint right_limbs[2];
-    u64_limbs(left, left_limbs);
-    u64_limbs(right, right_limbs);
-    big_multiply(left_limbs, 2, right_limbs, 2, product, 4);
-}
-
-__device__ __forceinline__ bool rational_compare(
-    const uint *left_num,
-    const uint *left_den,
-    const uint *right_num,
-    const uint *right_den,
-    int &ordering
-) {
-    if (big_is_zero(left_den, BIG_LIMBS) || big_is_zero(right_den, BIG_LIMBS)) {
-        return false;
-    }
-    uint left_product[PRODUCT_LIMBS];
-    uint right_product[PRODUCT_LIMBS];
-    big_multiply(
-        left_num,
-        BIG_LIMBS,
-        right_den,
-        BIG_LIMBS,
-        left_product,
-        PRODUCT_LIMBS
-    );
-    big_multiply(
-        right_num,
-        BIG_LIMBS,
-        left_den,
-        BIG_LIMBS,
-        right_product,
-        PRODUCT_LIMBS
-    );
-    ordering = big_compare(left_product, right_product, PRODUCT_LIMBS);
-    return true;
-}
-
-__device__ __forceinline__ void rational_load(
-    const ulong *state,
-    ulong offset,
-    uint *numerator,
-    uint *denominator
-) {
-    big_load(state, offset, numerator);
-    big_load(state, offset + 5, denominator);
-}
-
-__device__ __forceinline__ void rational_store(
-    const uint *numerator,
-    const uint *denominator,
-    ulong *state,
-    ulong offset
-) {
-    big_store(numerator, state, offset);
-    big_store(denominator, state, offset + 5);
-}
-
-__device__ __forceinline__ void rational_zero(ulong *state, ulong offset) {
-    for (uint word = 0; word < RATIONAL_WORDS; ++word) {
-        state[offset + word] = 0;
-    }
-    state[offset + 5] = 1;
-}
-
-__device__ __forceinline__ void rational_copy(
-    ulong *state,
-    ulong source,
-    ulong target
-) {
-    for (uint word = 0; word < RATIONAL_WORDS; ++word) {
-        state[target + word] = state[source + word];
-    }
-}
-
-__device__ __forceinline__ bool rational_add_small(
-    const uint *input_num,
-    const uint *input_den,
-    const uint *small_num_input,
-    ulong small_den_input,
-    uint *output_num,
-    uint *output_den
-) {
-    if (small_den_input == 0 || big_is_zero(input_den, BIG_LIMBS)) {
-        return false;
-    }
-    uint small_num[4];
-    big_copy(small_num_input, small_num, 4);
-    ulong small_den = small_den_input;
-    ulong small_gcd = gcd_u64(big_remainder_u64(small_num, 4, small_den), small_den);
-    if (small_gcd > 1) {
-        uint reduced[4];
-        if (big_div_u64(small_num, 4, small_gcd, reduced) != 0) {
-            return false;
-        }
-        big_copy(reduced, small_num, 4);
-        small_den /= small_gcd;
-    }
-
-    ulong denominator_gcd =
-        gcd_u64(big_remainder_u64(input_den, BIG_LIMBS, small_den), small_den);
-    uint denominator_base[BIG_LIMBS];
-    if (
-        big_div_u64(
-            input_den,
-            BIG_LIMBS,
-            denominator_gcd,
-            denominator_base
-        ) != 0
-    ) {
-        return false;
-    }
-    ulong left_scale = small_den / denominator_gcd;
-    uint left_scale_limbs[2];
-    u64_limbs(left_scale, left_scale_limbs);
-    uint numerator[WIDE_LIMBS];
-    big_multiply(
-        input_num,
-        BIG_LIMBS,
-        left_scale_limbs,
-        2,
-        numerator,
-        WIDE_LIMBS
-    );
-    uint right[WIDE_LIMBS];
-    big_multiply(
-        denominator_base,
-        BIG_LIMBS,
-        small_num,
-        4,
-        right,
-        WIDE_LIMBS
-    );
-    if (!big_add(numerator, right, WIDE_LIMBS)) {
-        return false;
-    }
-
-    ulong result_gcd =
-        gcd_u64(big_remainder_u64(numerator, WIDE_LIMBS, denominator_gcd), denominator_gcd);
-    uint reduced_num[WIDE_LIMBS];
-    if (big_div_u64(numerator, WIDE_LIMBS, result_gcd, reduced_num) != 0) {
-        return false;
-    }
-    ulong right_scale = small_den / result_gcd;
-    uint right_scale_limbs[2];
-    u64_limbs(right_scale, right_scale_limbs);
-    uint reduced_den[WIDE_LIMBS];
-    big_multiply(
-        denominator_base,
-        BIG_LIMBS,
-        right_scale_limbs,
-        2,
-        reduced_den,
-        WIDE_LIMBS
-    );
-    for (uint limb = BIG_LIMBS; limb < WIDE_LIMBS; ++limb) {
-        if (reduced_num[limb] != 0 || reduced_den[limb] != 0) {
-            return false;
-        }
-    }
-    if (big_is_zero(reduced_den, BIG_LIMBS)) {
-        return false;
-    }
-    big_copy(reduced_num, output_num, BIG_LIMBS);
-    big_copy(reduced_den, output_den, BIG_LIMBS);
-    return true;
 }
 
 __device__ __forceinline__ bool serialization_ns(
@@ -3106,28 +2742,6 @@ __device__ __forceinline__ bool serialization_ns(
         quotient += 1;
     }
     result = quotient;
-    return true;
-}
-
-__device__ __forceinline__ bool scheduler_active_weight_sum(
-    ulong node_base,
-    const ulong *scheduler_state,
-    ulong &weight_sum
-) {
-    ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
-    ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
-    weight_sum = 0;
-    for (ulong class_index = 0; class_index < class_count; ++class_index) {
-        ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
-        if (scheduler_state[class_base + SC_ACTIVE] == 0) {
-            continue;
-        }
-        ulong weight = scheduler_state[class_base + SC_VALUE];
-        if (weight_sum > NONE - weight) {
-            return false;
-        }
-        weight_sum += weight;
-    }
     return true;
 }
 
@@ -3229,7 +2843,7 @@ __device__ __forceinline__ bool drr_select_position(
     ulong node_base = node * SCHEDULER_NODE_WORDS;
     ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
     ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
-    ulong current = scheduler_state[node_base + S_LAST_UPDATED];
+    ulong current = scheduler_state[node_base + S_CURRENT_CLASS];
     if (class_count == 0 || current >= class_count) {
         set_semantic_error(error, 33, node);
         return false;
@@ -3259,13 +2873,13 @@ __device__ __forceinline__ bool drr_select_position(
             size <= deficit
         ) {
             scheduler_state[class_base + SC_ACTIVE] = deficit - size;
-            scheduler_state[node_base + S_LAST_UPDATED] = class_index;
+            scheduler_state[node_base + S_CURRENT_CLASS] = class_index;
             position = candidate;
             return true;
         }
     }
 
-    // After the first wrap, every nonempty class gains its quantum once per complete scan.
+    // A class with enough saved credit resumes on the first wrap without a new grant.
     // Compute the first selectable round directly; this is exact even when it is u64::MAX.
     ulong selected_class = NONE;
     ulong selected_position = 0;
@@ -3317,7 +2931,7 @@ __device__ __forceinline__ bool drr_select_position(
 
     for (ulong class_index = 0; class_index < class_count; ++class_index) {
         ulong ignored_position = 0;
-        ulong ignored_size = 0;
+        ulong head_size = 0;
         ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
         if (!scheduler_first_packet_for_class<MECHANISMS>(
             node,
@@ -3329,13 +2943,16 @@ __device__ __forceinline__ bool drr_select_position(
             scheduler_state,
             paused_mask,
             ignored_position,
-            ignored_size
+            head_size
         )) {
-            scheduler_state[class_base + SC_ACTIVE] = 0;
+            // A paused backlog retains its credit without gaining more.
             continue;
         }
         ulong quantum = scheduler_state[class_base + SC_VALUE];
         ulong deficit = scheduler_state[class_base + SC_ACTIVE];
+        if (deficit >= head_size) {
+            continue;
+        }
         if (quantum == 0 || minimum_rounds > (NONE - deficit) / quantum) {
             set_semantic_error(error, 33, node);
             return false;
@@ -3349,7 +2966,7 @@ __device__ __forceinline__ bool drr_select_position(
         return false;
     }
     scheduler_state[selected_base + SC_ACTIVE] = selected_deficit - selected_size;
-    scheduler_state[node_base + S_LAST_UPDATED] = selected_class;
+    scheduler_state[node_base + S_CURRENT_CLASS] = selected_class;
     position = selected_position;
     return true;
 }
@@ -3368,7 +2985,7 @@ __device__ __forceinline__ bool wrr_select_position(
     ulong node_base = node * SCHEDULER_NODE_WORDS;
     ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
     ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
-    ulong current = scheduler_state[node_base + S_LAST_UPDATED];
+    ulong current = scheduler_state[node_base + S_CURRENT_CLASS];
     if (class_count == 0 || current >= class_count) {
         set_semantic_error(error, 34, node);
         return false;
@@ -3401,13 +3018,13 @@ __device__ __forceinline__ bool wrr_select_position(
                 )
             ) {
                 scheduler_state[class_base + SC_ACTIVE] = sent + 1;
-                scheduler_state[node_base + S_LAST_UPDATED] = current;
+                scheduler_state[node_base + S_CURRENT_CLASS] = current;
                 position = candidate;
                 return true;
             }
             scheduler_state[class_base + SC_ACTIVE] = 0;
             current = (current + 1) % class_count;
-            scheduler_state[node_base + S_LAST_UPDATED] = current;
+            scheduler_state[node_base + S_CURRENT_CLASS] = current;
         }
     }
     set_semantic_error(error, 34, node);
@@ -3480,68 +3097,6 @@ __device__ __forceinline__ bool switch_admission_action(
     return false;
 }
 
-__device__ __forceinline__ void local_rational_zero(uint *numerator, uint *denominator) {
-    big_clear(numerator, BIG_LIMBS);
-    big_clear(denominator, BIG_LIMBS);
-    denominator[0] = 1;
-}
-
-__device__ __forceinline__ bool wfq_advanced_virtual_time(
-    ulong node,
-    ulong time,
-    ulong rate,
-    ulong *error,
-    ulong *scheduler_state,
-    uint *numerator,
-    uint *denominator
-) {
-    ulong node_base = node * SCHEDULER_NODE_WORDS;
-    ulong last_updated = scheduler_state[node_base + S_LAST_UPDATED];
-    if (time < last_updated) {
-        set_semantic_error(error, 26, node);
-        return false;
-    }
-    rational_load(
-        scheduler_state,
-        node_base + S_VIRTUAL_TIME,
-        numerator,
-        denominator
-    );
-    ulong elapsed = time - last_updated;
-    if (elapsed == 0) {
-        return true;
-    }
-    ulong weight_sum;
-    if (
-        !scheduler_active_weight_sum(node_base, scheduler_state, weight_sum) ||
-        weight_sum == 0 ||
-        weight_sum > NONE / 1000000000ul
-    ) {
-        set_wfq_arithmetic_error(error, node);
-        return false;
-    }
-    uint increment[4];
-    multiply_u64(elapsed, rate, increment);
-    uint result_num[BIG_LIMBS];
-    uint result_den[BIG_LIMBS];
-    if (
-        !rational_add_small(
-            numerator,
-            denominator,
-            increment,
-            weight_sum * 1000000000ul,
-            result_num,
-            result_den
-        )
-    ) {
-        set_wfq_arithmetic_error(error, node);
-        return false;
-    }
-    big_copy(result_num, numerator, BIG_LIMBS);
-    big_copy(result_den, denominator, BIG_LIMBS);
-    return true;
-}
-
 __device__ __forceinline__ bool sp_queue_insert(
     ulong node,
     const ulong *record,
@@ -3596,269 +3151,6 @@ __device__ __forceinline__ bool sp_queue_insert(
         offset + (head + insertion) % max(capacity, 1ul)
     );
     queue_meta[meta_base + 3] = count + 1;
-    return true;
-}
-
-__device__ __forceinline__ bool wfq_queue_insert(
-    ulong node,
-    const ulong *record,
-    const uint *finish_num,
-    const uint *finish_den,
-    ulong *error,
-    ulong *queue_meta,
-    ulong *queue_records,
-    ulong *scheduler_state
-) {
-    ulong meta_base = node * QUEUE_META_WORDS;
-    ulong offset = queue_meta[meta_base];
-    ulong capacity = queue_meta[meta_base + 1];
-    ulong head = queue_meta[meta_base + 2];
-    ulong count = queue_meta[meta_base + 3];
-    if (count >= capacity) {
-        set_capacity_error(error, ARENA_QUEUE, node, capacity, count + 1);
-        return false;
-    }
-    ulong node_base = node * SCHEDULER_NODE_WORDS;
-    ulong tag_offset = scheduler_state[node_base + S_QUEUE_TAG_OFFSET];
-    ulong insertion = count;
-    for (ulong logical = 0; logical < count; ++logical) {
-        ulong physical = (head + logical) % max(capacity, 1ul);
-        uint queued_num[BIG_LIMBS];
-        uint queued_den[BIG_LIMBS];
-        rational_load(
-            scheduler_state,
-            tag_offset + physical * RATIONAL_WORDS,
-            queued_num,
-            queued_den
-        );
-        int ordering;
-        if (!rational_compare(queued_num, queued_den, finish_num, finish_den, ordering)) {
-            set_wfq_arithmetic_error(error, node);
-            return false;
-        }
-        if (ordering > 0) {
-            insertion = logical;
-            break;
-        }
-    }
-    for (ulong logical = count; logical > insertion; --logical) {
-        ulong source_physical = (head + logical - 1) % max(capacity, 1ul);
-        ulong target_physical = (head + logical) % max(capacity, 1ul);
-        copy_device_record(
-            queue_records,
-            offset + source_physical,
-            queue_records,
-            offset + target_physical
-        );
-        rational_copy(
-            scheduler_state,
-            tag_offset + source_physical * RATIONAL_WORDS,
-            tag_offset + target_physical * RATIONAL_WORDS
-        );
-    }
-    ulong destination = (head + insertion) % max(capacity, 1ul);
-    copy_thread_to_device(record, queue_records, offset + destination);
-    rational_store(
-        finish_num,
-        finish_den,
-        scheduler_state,
-        tag_offset + destination * RATIONAL_WORDS
-    );
-    queue_meta[meta_base + 3] = count + 1;
-    return true;
-}
-
-__device__ __forceinline__ bool wfq_enqueue(
-    ulong node,
-    const ulong *record,
-    ulong rate,
-    ulong *error,
-    ulong *queue_meta,
-    ulong *queue_records,
-    ulong *scheduler_state
-) {
-    ulong node_base = node * SCHEDULER_NODE_WORDS;
-    ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
-    ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
-    if (class_count == 0 || record[E_TIME] < scheduler_state[node_base + S_LAST_UPDATED]) {
-        set_semantic_error(error, 28, node);
-        return false;
-    }
-    ulong class_index = record[PK_FLOW] % class_count;
-    ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
-    ulong weight = scheduler_state[class_base + SC_VALUE];
-    ulong active = scheduler_state[class_base + SC_ACTIVE];
-    if (weight == 0 || active == NONE) {
-        set_semantic_error(error, 29, node);
-        return false;
-    }
-
-    ulong active_weight_sum;
-    if (!scheduler_active_weight_sum(node_base, scheduler_state, active_weight_sum)) {
-        set_wfq_arithmetic_error(error, node);
-        return false;
-    }
-    bool idle = active_weight_sum == 0;
-    uint virtual_num[BIG_LIMBS];
-    uint virtual_den[BIG_LIMBS];
-    if (idle) {
-        local_rational_zero(virtual_num, virtual_den);
-    } else if (
-        !wfq_advanced_virtual_time(
-            node,
-            record[E_TIME],
-            rate,
-            error,
-            scheduler_state,
-            virtual_num,
-            virtual_den
-        )
-    ) {
-        return false;
-    }
-
-    uint start_num[BIG_LIMBS];
-    uint start_den[BIG_LIMBS];
-    if (idle) {
-        local_rational_zero(start_num, start_den);
-    } else {
-        uint class_num[BIG_LIMBS];
-        uint class_den[BIG_LIMBS];
-        rational_load(
-            scheduler_state,
-            class_base + SC_FINISH,
-            class_num,
-            class_den
-        );
-        int ordering;
-        if (!rational_compare(virtual_num, virtual_den, class_num, class_den, ordering)) {
-            set_wfq_arithmetic_error(error, node);
-            return false;
-        }
-        if (ordering >= 0) {
-            big_copy(virtual_num, start_num, BIG_LIMBS);
-            big_copy(virtual_den, start_den, BIG_LIMBS);
-        } else {
-            big_copy(class_num, start_num, BIG_LIMBS);
-            big_copy(class_den, start_den, BIG_LIMBS);
-        }
-    }
-
-    uint service[4];
-    multiply_u64(record[PK_SIZE], 8, service);
-    uint finish_num[BIG_LIMBS];
-    uint finish_den[BIG_LIMBS];
-    if (
-        !rational_add_small(
-            start_num,
-            start_den,
-            service,
-            weight,
-            finish_num,
-            finish_den
-        )
-    ) {
-        set_wfq_arithmetic_error(error, node);
-        return false;
-    }
-    if (
-        !wfq_queue_insert(
-            node,
-            record,
-            finish_num,
-            finish_den,
-            error,
-            queue_meta,
-            queue_records,
-            scheduler_state
-        )
-    ) {
-        return false;
-    }
-
-    if (idle) {
-        rational_zero(scheduler_state, node_base + S_VIRTUAL_TIME);
-        for (ulong reset_class = 0; reset_class < class_count; ++reset_class) {
-            rational_zero(
-                scheduler_state,
-                class_offset + reset_class * SCHEDULER_CLASS_WORDS + SC_FINISH
-            );
-        }
-    } else {
-        rational_store(
-            virtual_num,
-            virtual_den,
-            scheduler_state,
-            node_base + S_VIRTUAL_TIME
-        );
-    }
-    rational_store(
-        finish_num,
-        finish_den,
-        scheduler_state,
-        class_base + SC_FINISH
-    );
-    scheduler_state[class_base + SC_ACTIVE] = active + 1;
-    scheduler_state[node_base + S_LAST_UPDATED] = record[E_TIME];
-    return true;
-}
-
-__device__ __forceinline__ bool wfq_complete(
-    ulong node,
-    const ulong *record,
-    ulong rate,
-    ulong *error,
-    ulong *scheduler_state
-) {
-    ulong node_base = node * SCHEDULER_NODE_WORDS;
-    ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
-    ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
-    if (class_count == 0) {
-        set_semantic_error(error, 30, node);
-        return false;
-    }
-    ulong class_index = record[PK_FLOW] % class_count;
-    ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
-    ulong active = scheduler_state[class_base + SC_ACTIVE];
-    if (active == 0) {
-        set_semantic_error(error, 31, node);
-        return false;
-    }
-    uint virtual_num[BIG_LIMBS];
-    uint virtual_den[BIG_LIMBS];
-    if (
-        !wfq_advanced_virtual_time(
-            node,
-            record[E_TIME],
-            rate,
-            error,
-            scheduler_state,
-            virtual_num,
-            virtual_den
-        )
-    ) {
-        return false;
-    }
-
-    scheduler_state[class_base + SC_ACTIVE] = active - 1;
-    bool any_active = false;
-    for (ulong other = 0; other < class_count; ++other) {
-        ulong other_base = class_offset + other * SCHEDULER_CLASS_WORDS;
-        any_active = any_active || scheduler_state[other_base + SC_ACTIVE] != 0;
-    }
-    rational_zero(scheduler_state, node_base + S_IN_SERVICE_TAG);
-    if (any_active) {
-        rational_store(
-            virtual_num,
-            virtual_den,
-            scheduler_state,
-            node_base + S_VIRTUAL_TIME
-        );
-    } else {
-        rational_zero(scheduler_state, node_base + S_VIRTUAL_TIME);
-        rational_zero(scheduler_state, class_base + SC_FINISH);
-    }
-    scheduler_state[node_base + S_LAST_UPDATED] = record[E_TIME];
     return true;
 }
 
@@ -4403,7 +3695,12 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
             if (allowance == 0 || sequence >= total) {
                 break;
             }
-            ulong size = min(min(generators[generator + G_TCP_MSS], total - sequence), allowance);
+            // CUBIC keeps fractional credit until the next segment or tail fits.
+            ulong segment = min(generators[generator + G_TCP_MSS], total - sequence);
+            if (segment > allowance && generators[generator + G_CONTROL + CTL_KIND] != 0) {
+                break;
+            }
+            ulong size = min(segment, allowance);
             if (size == 0 || sequence > NONE - size || flight > NONE - size) {
                 set_semantic_error(error, 48, node);
                 return false;
@@ -4416,6 +3713,10 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
                 observed, tcp_state
             )) {
                 return false;
+            }
+            // A recovery duplicate or partial ACK permits one fresh segment.
+            if (generators[generator + G_CONTROL + CTL_PHASE] == TCP_FAST_RECOVERY) {
+                break;
             }
         }
     }
@@ -4643,6 +3944,18 @@ __device__ __forceinline__ void dcqcn_materialize_if_due(ulong *row, bool frozen
     }
 }
 
+// Predict the pending tick without accruing credit. DCQCN uses a unit denominator.
+__device__ __forceinline__ ulong dcqcn_tick_status(const ulong *row, ulong size) {
+    ulong tick_low, tick_high, cost_low, cost_high, credit_low, credit_high;
+    u128_from_mul_u64(row[G_RATE_NUMERATOR], row[G_RATE_INTERVAL], tick_low, tick_high);
+    u128_from_mul_u64(size, 8ul * DCQCN_SCALE, cost_low, cost_high);
+    bool scheduled = u128_add(
+            row[G_RATE_CREDIT_LOW], row[G_RATE_CREDIT_HIGH], tick_low, tick_high,
+            credit_low, credit_high) &&
+        u128_at_least(credit_low, credit_high, cost_low, cost_high);
+    return scheduled ? 0 : 1;
+}
+
 // `host_dcqcn_pacing_timer`: the T25 rate tick paced at the controller's current rate. The
 // controller's due instants at or before the tick apply first (bound now + 1), and the tick that
 // finishes or stops the flow freezes the controller (P16 rulings D2 and D11).
@@ -4728,24 +4041,7 @@ __device__ __forceinline__ bool dcqcn_pacing_timer(
             }
             size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
         }
-        ulong next_tick_low;
-        ulong next_tick_high;
-        u128_from_mul_u64(
-            row[G_DCQCN_CURRENT_RATE], row[G_RATE_INTERVAL], next_tick_low, next_tick_high);
-        ulong next_cost_low;
-        ulong next_cost_high;
-        if (!u128_mul(size << 3, size >> 61, scale_low, scale_high,
-                next_cost_low, next_cost_high)) {
-            set_semantic_error(error, 62, node);
-            return false;
-        }
-        ulong next_credit_low;
-        ulong next_credit_high;
-        bool next_scheduled = u128_add(
-                credit_low, credit_high, next_tick_low, next_tick_high,
-                next_credit_low, next_credit_high) &&
-            u128_at_least(next_credit_low, next_credit_high, next_cost_low, next_cost_high);
-        row[G_STATUS] = next_scheduled ? 0 : 1;
+        row[G_STATUS] = dcqcn_tick_status(row, size);
         row[G_DEPARTURE] = candidate;
         row[G_PAYLOAD] = payload;
         ulong next_packet[EVENT_WORDS];
@@ -4818,7 +4114,11 @@ __device__ __forceinline__ bool dcqcn_cnp_arrival(
     }
     if (row[G_STATUS] == 0 || row[G_STATUS] == 1) {
         dcqcn_on_feedback(row, event[E_TIME]);
-        row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
+        if (row[G_RATE_NUMERATOR] != row[G_DCQCN_CURRENT_RATE]) {
+            row[G_RATE_NUMERATOR] = row[G_DCQCN_CURRENT_RATE];
+            ulong size = min(row[G_RATE_PACKET_SIZE], row[G_RATE_TOTAL] - row[G_BYTES]);
+            row[G_STATUS] = dcqcn_tick_status(row, size);
+        }
     }
     return record_arrival(
         node, event, 3, error, params, summary, observation_meta, observed, arrivals);
@@ -5146,15 +4446,15 @@ __device__ __noinline__ void roce_settle(ulong *row, ulong parked_status) {
 
 // `restart_roce_pacer` for non-feedback callers (timeout and PFC RESUME): a parked pacer with
 // packets to send restarts on the first point of its pacing grid strictly after `now` (ruling D3).
-// `tick` is the restarted tick's time, or NONE when the pacer stays as it is; a restart beyond the
-// stop time leaves it Stopped. False on overflow.
+// A restart through the stop sets `emit_tick`, one beyond the stop leaves the pacer Stopped.
+// False on overflow.
 __device__ __forceinline__ bool roce_restart(
     ulong *row,
     ulong now,
     ulong stop,
-    ulong &tick
+    bool &emit_tick
 ) {
-    tick = NONE;
+    emit_tick = false;
     // Every non-feedback restart attempt ends a window park (ruling D7).
     row[G_ROCE_WINDOW_PARKED] = 0;
     ulong total = row[G_RATE_TOTAL];
@@ -5179,7 +4479,7 @@ __device__ __forceinline__ bool roce_restart(
     row[G_DEPARTURE] = time;
     if (time <= stop) {
         row[G_ROCE_PACER_ARMED] = 1;
-        tick = time;
+        emit_tick = true;
     } else {
         row[G_STATUS] = 3;
     }
@@ -5190,8 +4490,8 @@ __device__ __forceinline__ bool roce_restart(
 // (design §2.4) when `window_parked` holds (at or before floor: stay parked while bound unless
 // variable-window due <= floor, else re-arm at floor without re-anchoring; strictly past floor:
 // F2 re-anchor at `now`), and D3 otherwise. Out of line for G12 register budget (design §4);
-// returns `{ok, tick}` by value so `tick` never spills to local memory.
-__device__ __noinline__ ulong2 roce_restart_feedback(
+// returns `{ok, emit_tick}` by value to avoid spilling the output to local memory.
+__device__ __noinline__ uint2 roce_restart_feedback(
     ulong *row,
     ulong now,
     ulong stop
@@ -5201,7 +4501,7 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
     ulong total = row[G_RATE_TOTAL];
     if (row[G_ROCE_PACER_ARMED] != 0 || row[G_ROCE_NEXT_PSN] >= total ||
         row[G_ROCE_SND_UNA] >= total) {
-        return make_ulong2(1ul, NONE);
+        return make_uint2(1, 0);
     }
     if (window_parked) {
         ulong floor = row[G_DEPARTURE];
@@ -5209,23 +4509,23 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
             if (row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
                 !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= floor)) {
                 row[G_ROCE_WINDOW_PARKED] = 1;
-                return make_ulong2(1ul, NONE);
+                return make_uint2(1, 0);
             }
             if (floor <= stop) {
                 row[G_ROCE_PACER_ARMED] = 1;
-                return make_ulong2(1ul, floor);
+                return make_uint2(1, 1);
             }
             row[G_STATUS] = 3;
-            return make_ulong2(1ul, NONE);
+            return make_uint2(1, 0);
         }
         row[G_RATE_FIRST] = now;
         row[G_DEPARTURE] = now;
         if (now <= stop) {
             row[G_ROCE_PACER_ARMED] = 1;
-            return make_ulong2(1ul, now);
+            return make_uint2(1, 1);
         }
         row[G_STATUS] = 3;
-        return make_ulong2(1ul, NONE);
+        return make_uint2(1, 0);
     }
     ulong first = row[G_RATE_FIRST];
     ulong interval = row[G_RATE_INTERVAL];
@@ -5236,16 +4536,16 @@ __device__ __noinline__ ulong2 roce_restart_feedback(
         ulong product_high;
         u128_from_mul_u64(ticks + 1, interval, product_low, product_high);
         if (ticks == NONE || product_high != 0 || !checked_add(product_low, first, time)) {
-            return make_ulong2(0ul, NONE);
+            return make_uint2(0, 0);
         }
     }
     row[G_DEPARTURE] = time;
     if (time <= stop) {
         row[G_ROCE_PACER_ARMED] = 1;
-        return make_ulong2(1ul, time);
+        return make_uint2(1, 1);
     }
     row[G_STATUS] = 3;
-    return make_ulong2(1ul, NONE);
+    return make_uint2(1, 0);
 }
 
 // P18 f2park (design §2.4 clauses 1, 3 and 4): whether a closing send parks with `next` as its
@@ -5258,32 +4558,33 @@ __device__ __noinline__ bool roce_closing_park(const ulong *row, ulong next) {
 
 // P18 f2park (§2.6 C2): post-`dcqcn_on_feedback` due-guard recheck for a variable-window pair
 // still parked at or before its floor. Out of line for G12 register budget.
-__device__ __noinline__ ulong roce_feedback_recheck_due(
+__device__ __noinline__ bool roce_feedback_recheck_due(
     ulong *row,
     ulong now,
     ulong stop,
-    ulong tick
+    bool emit_tick
 ) {
     ulong floor = row[G_DEPARTURE];
     if (now <= floor && dcqcn_due(row) <= floor) {
         row[G_ROCE_WINDOW_PARKED] = 0;
         if (floor <= stop) {
             row[G_ROCE_PACER_ARMED] = 1;
-            return floor;
+            return true;
         }
         row[G_STATUS] = 3;
     }
-    return tick;
+    return emit_tick;
 }
 
-// Emits the queue pair's restarted pacing tick, then its re-armed timeout (`emit_roce_timers`).
+// Emit only timers installed by this transition, in Scalar order. The row stores
+// their deadlines separately, so every timestamp including ULONG_MAX is valid.
 __device__ __forceinline__ bool roce_emit_timers(
     ulong node,
     const ulong *event,
     const ulong *row,
     ulong flow,
-    ulong tick,
-    ulong timeout,
+    bool emit_tick,
+    bool emit_timeout,
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -5297,14 +4598,15 @@ __device__ __forceinline__ bool roce_emit_timers(
 ) {
     ulong token[EVENT_WORDS];
     roce_token_packet(row, flow, token);
-    if (tick != NONE && !emit_child(
-            node, event, node, PACING_TIMER, tick, token, error, params, node_state, fel_meta,
-            fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
+    if (emit_tick && !emit_child(
+            node, event, node, PACING_TIMER, row[G_DEPARTURE], token, error, params, node_state,
+            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
         return false;
     }
-    return timeout == NONE || emit_child(
-        node, event, node, RETRANSMISSION_TIMEOUT, timeout, token, error, params, node_state,
-        fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
+    return !emit_timeout || emit_child(
+        node, event, node, RETRANSMISSION_TIMEOUT, row[G_ROCE_RTO_DEADLINE], token, error, params,
+        node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+        tcp_state);
 }
 
 // `host_roce_pacing_timer`: one tick of credit at the controller's current rate, the packet at the
@@ -5370,7 +4672,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
     ulong size = 0;
     ulong payload = 0;
     bool retransmission = false;
-    ulong timeout = NONE;
+    bool emit_timeout = false;
     if (psn < total) {
         ulong tick_low;
         ulong tick_high;
@@ -5406,11 +4708,13 @@ __device__ __forceinline__ bool roce_pacing_tick(
                 row[G_PACKETS] += 1;
             }
             if (row[G_ROCE_RTO] != 0 && !outstanding_before) {
+                ulong timeout;
                 if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
                     set_semantic_error(error, 81, node);
                     return false;
                 }
                 row[G_ROCE_RTO_DEADLINE] = timeout;
+                emit_timeout = true;
             }
             emitted = true;
         }
@@ -5418,7 +4722,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
         row[G_RATE_CREDIT_HIGH] = credit_high;
     }
     ulong parked = 1;
-    ulong tick = NONE;
+    bool emit_tick = false;
     if (row[G_ROCE_NEXT_PSN] < total) {
         ulong next;
         if (!checked_add(now, row[G_RATE_INTERVAL], next)) {
@@ -5431,7 +4735,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
                 row[G_ROCE_WINDOW_PARKED] = 1;
             } else {
                 row[G_ROCE_PACER_ARMED] = 1;
-                tick = next;
+                emit_tick = true;
             }
         } else {
             parked = 3;
@@ -5439,7 +4743,7 @@ __device__ __forceinline__ bool roce_pacing_tick(
     }
     roce_settle(row, parked);
     if (!roce_emit_timers(
-            node, event, row, flow, tick, timeout, error, params, node_state, fel_meta,
+            node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta,
             fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state)) {
         return false;
     }
@@ -5522,8 +4826,8 @@ __device__ __forceinline__ bool roce_feedback_arrival(
     ulong snd_una = row[G_ROCE_SND_UNA];
     ulong snd_una_before = snd_una;
     bool stale = nack ? acknowledgment < snd_una : acknowledgment <= snd_una;
-    ulong tick = NONE;
-    ulong timeout = NONE;
+    bool emit_tick = false;
+    bool emit_timeout = false;
     if (!stale) {
         bool outstanding_before = snd_una < row[G_BYTES];
         snd_una = max(snd_una, acknowledgment);
@@ -5536,21 +4840,23 @@ __device__ __forceinline__ bool roce_feedback_arrival(
                 return false;
             }
             if (snd_una < row[G_BYTES]) {
+                ulong timeout;
                 if (!checked_add(now, row[G_ROCE_RTO], timeout)) {
                     set_semantic_error(error, 84, node);
                     return false;
                 }
                 row[G_ROCE_RTO_DEADLINE] = timeout;
+                emit_timeout = true;
             } else {
                 row[G_ROCE_RTO_DEADLINE] = 0;
             }
         }
-        ulong2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
+        uint2 restarted = roce_restart_feedback(row, now, params[P_STOP_TIME]);
         if (restarted.x == 0) {
             set_semantic_error(error, 84, node);
             return false;
         }
-        tick = restarted.y;
+        emit_tick = restarted.y != 0;
     }
     if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
         dcqcn_settle(row, now);
@@ -5563,12 +4869,12 @@ __device__ __forceinline__ bool roce_feedback_arrival(
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
         if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0) {
-            tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], tick);
+            emit_tick = roce_feedback_recheck_due(row, now, params[P_STOP_TIME], emit_tick);
         }
     }
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
-        node, event, row, flow, tick, timeout, error, params, node_state, fel_meta, fel_records,
+        node, event, row, flow, emit_tick, emit_timeout, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
@@ -5609,16 +4915,16 @@ __device__ __forceinline__ bool roce_timeout(
     dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
     row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
     ulong timeout;
-    ulong tick;
+    bool emit_tick;
     if (!checked_add(now, row[G_ROCE_RTO], timeout) ||
-        !roce_restart(row, now, params[P_STOP_TIME], tick)) {
+        !roce_restart(row, now, params[P_STOP_TIME], emit_tick)) {
         set_semantic_error(error, 85, node);
         return false;
     }
     row[G_ROCE_RTO_DEADLINE] = timeout;
     roce_settle(row, row[G_STATUS]);
     return roce_emit_timers(
-        node, event, row, flow, tick, timeout, error, params, node_state, fel_meta, fel_records,
+        node, event, row, flow, emit_tick, true, error, params, node_state, fel_meta, fel_records,
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
@@ -5853,14 +5159,14 @@ __device__ __forceinline__ bool roce_resume_parked(
             }
             // A phase-0 transition: the controller's due instants before the RESUME apply first.
             dcqcn_materialize_if_due(generator, false, event[E_TIME]);
-            ulong tick;
-            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], tick)) {
+            bool emit_tick;
+            if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
                 set_semantic_error(error, 88, node);
                 return false;
             }
             roce_settle(generator, generator[G_STATUS]);
             if (!roce_emit_timers(
-                    node, event, generator, flow, tick, NONE, error, params, node_state, fel_meta,
+                    node, event, generator, flow, emit_tick, false, error, params, node_state, fel_meta,
                     fel_records, remote_meta, remote_staging, stream_state, stream_records,
                     tcp_state)) {
                 return false;
@@ -5951,51 +5257,6 @@ __device__ __forceinline__ bool pfc_frame_arrival(
     return true;
 }
 
-// Removes the WFQ packet at `logical` together with its finish tag, which moves to the in-service
-// tag. Later records and their tags shift down one slot, as `queue_remove_at` shifts records, so
-// every tag stays with its packet.
-__device__ __forceinline__ bool wfq_remove_at(
-    ulong node,
-    ulong logical,
-    ulong *queue_meta,
-    ulong *queue_records,
-    ulong *scheduler_state,
-    ulong *record
-) {
-    ulong base = node * QUEUE_META_WORDS;
-    ulong offset = queue_meta[base];
-    ulong capacity = max(queue_meta[base + 1], 1ul);
-    ulong head = queue_meta[base + 2];
-    ulong count = queue_meta[base + 3];
-    if (logical >= count) {
-        return false;
-    }
-    ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
-    ulong tag_offset = scheduler_state[scheduler_base + S_QUEUE_TAG_OFFSET];
-    ulong physical = (head + logical) % capacity;
-    copy_device_to_thread(queue_records, offset + physical, record);
-    rational_copy(
-        scheduler_state, tag_offset + physical * RATIONAL_WORDS,
-        scheduler_base + S_IN_SERVICE_TAG);
-    if (logical == 0) {
-        rational_zero(scheduler_state, tag_offset + physical * RATIONAL_WORDS);
-        queue_meta[base + 2] = (head + 1) % capacity;
-        queue_meta[base + 3] = count - 1;
-        return true;
-    }
-    for (ulong cursor = logical; cursor + 1 < count; ++cursor) {
-        ulong source = (head + cursor + 1) % capacity;
-        ulong target = (head + cursor) % capacity;
-        copy_device_record(queue_records, offset + source, queue_records, offset + target);
-        rational_copy(
-            scheduler_state, tag_offset + source * RATIONAL_WORDS,
-            tag_offset + target * RATIONAL_WORDS);
-    }
-    rational_zero(scheduler_state, tag_offset + ((head + count - 1) % capacity) * RATIONAL_WORDS);
-    queue_meta[base + 3] = count - 1;
-    return true;
-}
-
 // P16 G1: `activate_wrapped_stage`, for a stage whose prerequisites this event completed. Its
 // generator must be `Blocked` (an unreleased stage always is; Scalar's release test requires it).
 //   TCP: `prepare_tcp_attempts` from sequence 0 with the window filled at the release time, as an
@@ -6044,7 +5305,7 @@ __device__ __forceinline__ bool stage_release(
         row[G_DEPARTURE] = now;
         roce_settle(row, row[G_STATUS]);
         return roce_emit_timers(
-            node, event, row, flow, now, NONE, error, params, node_state, fel_meta, fel_records,
+            node, event, row, flow, true, false, error, params, node_state, fel_meta, fel_records,
             remote_meta, remote_staging, stream_state, stream_records, tcp_state);
     }
     ulong deadline;
@@ -6195,7 +5456,7 @@ __device__ __forceinline__ bool stage_after_event(
     ulong region = params[P_STAGE_OFFSET];
     ulong list = tcp_state[region + flow * STAGE_ROW_WORDS +
         (inbound ? SR_INBOUND_SUCCESSORS : SR_LOCAL_SUCCESSORS)];
-    ulong count = list & 0xfffffffful;
+    ulong count = list & (SR_INBOUND_CREDIT - 1);
     if (count == 0) {
         return true;
     }
@@ -6224,7 +5485,8 @@ __device__ __forceinline__ bool stage_after_event(
     ulong successors = region + (list >> 32);
     // The advance of this flow's frontier since it was last credited, for its inbound joins.
     ulong advance = 0;
-    if (inbound && (tcp_state[region + flow * STAGE_ROW_WORDS + SR_FLAGS] & SR_INBOUND_CREDIT) != 0) {
+    // The receiver never reads the predecessor's source-owned flags.
+    if ((list & SR_INBOUND_CREDIT) != 0) {
         ulong *credit = tcp_state + successors - 1;
         if (frontier < *credit) {
             set_semantic_error(error, 101, node);
@@ -6353,7 +5615,8 @@ __device__ __forceinline__ bool dispatch_event(
         // P16 G1: a compute stage's timer (Scalar's `host_compute_timer`).
         if (MECHANISMS && params[P_STAGE_OFFSET] != NONE && flow < params[P_FLOW_COUNT] &&
             generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
-            generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT) {
+            generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT &&
+            generators[generator + G_NOTIFY_BYTES] == 0) {
             return compute_timer(node, event, error, params, generators, tcp_state);
         }
         if (flow >= params[P_FLOW_COUNT] || generators[generator + G_VALID] == 0 ||
@@ -6599,15 +5862,12 @@ __device__ __forceinline__ bool dispatch_event(
                     set_semantic_error(error, 6, node);
                     return false;
                 }
-                if (!checked_add(
-                    event[E_TIME],
-                    generators[generator_base + 13],
-                    candidate
-                )) {
-                    set_semantic_error(error, 6, node);
-                    return false;
+                // The interval is half-open. A finished source needs no representable successor.
+                ulong interval = generators[generator_base + 13];
+                semantic_next = event[E_TIME] < end && interval < end - event[E_TIME];
+                if (semantic_next) {
+                    candidate = event[E_TIME] + interval;
                 }
-                semantic_next = candidate < end;
             }
             if (semantic_next && candidate <= params[P_STOP_TIME]) {
                 ulong sequence = node_state[node_base + N_NEXT_PAYLOAD];
@@ -6719,7 +5979,6 @@ __device__ __forceinline__ bool dispatch_event(
             return false;
         }
         ulong selected[EVENT_WORDS];
-        ulong selected_physical;
         ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
         ulong scheduler_kind = role == SWITCH
             ? scheduler_state[scheduler_base + S_KIND]
@@ -6768,21 +6027,9 @@ __device__ __forceinline__ bool dispatch_event(
         }
         bool positional = scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR ||
             (MECHANISMS && paused_mask != 0);
-        bool wfq_tagged_removal =
-            MECHANISMS && scheduler_kind == SCHED_WFQ && paused_mask != 0;
-        bool removed = MECHANISMS && wfq_tagged_removal
-            ? wfq_remove_at(
-                node, selected_position, queue_meta, queue_records, scheduler_state, selected)
-            : positional
-            ? queue_remove_at(
-                node,
-                selected_position,
-                queue_meta,
-                queue_records,
-                selected,
-                selected_physical
-            )
-            : queue_pop(node, queue_meta, queue_records, selected, selected_physical);
+        bool removed = positional
+            ? queue_remove_at(node, selected_position, queue_meta, queue_records, selected)
+            : queue_pop(node, queue_meta, queue_records, selected);
         if (!removed) {
             if (positional) {
                 set_semantic_error(error, 35, node);
@@ -6799,17 +6046,20 @@ __device__ __forceinline__ bool dispatch_event(
             }
             queue_meta[queue_base + 4] = queued_bytes - selected[PK_SIZE];
         }
-        if (role == SWITCH && scheduler_kind == SCHED_WFQ && !wfq_tagged_removal) {
-            ulong tag_offset = scheduler_state[scheduler_base + S_QUEUE_TAG_OFFSET];
-            rational_copy(
-                scheduler_state,
-                tag_offset + selected_physical * RATIONAL_WORDS,
-                scheduler_base + S_IN_SERVICE_TAG
-            );
-            rational_zero(
-                scheduler_state,
-                tag_offset + selected_physical * RATIONAL_WORDS
-            );
+        if (scheduler_kind == SCHED_DRR) {
+            // Reset at the debit only if no physical waiter remains, including
+            // packets hidden from the selection by a PFC pause.
+            ulong classes = scheduler_state[scheduler_base + S_CLASS_COUNT];
+            ulong current = scheduler_state[scheduler_base + S_CURRENT_CLASS];
+            ulong credit = scheduler_state[scheduler_base + S_CLASS_OFFSET] +
+                current * SCHEDULER_CLASS_WORDS + SC_ACTIVE;
+            ulong ignored_position, ignored_size;
+            if (scheduler_state[credit] != 0 && !scheduler_first_packet_for_class<MECHANISMS>(
+                node, classes, current, queue_meta, queue_records, params,
+                scheduler_state, 0, ignored_position, ignored_size
+            )) {
+                scheduler_state[credit] = 0;
+            }
         }
         // PFC drain: the dequeued packet leaves its ingress monitor's occupancy, and crossing XON
         // releases the pause with a resume frame, emitted before the transmission's children.
@@ -6919,23 +6169,6 @@ __device__ __forceinline__ bool dispatch_event(
         ) {
             set_semantic_error(error, 15, node);
             return false;
-        }
-        ulong scheduler_base = node * SCHEDULER_NODE_WORDS;
-        if (role == SWITCH && scheduler_state[scheduler_base + S_KIND] == SCHED_WFQ) {
-            ulong egress = node_state[node_base + N_EGRESS];
-            if (
-                egress == NONE ||
-                egress >= params[P_LINK_COUNT] ||
-                !wfq_complete(
-                    node,
-                    event,
-                    links[egress * LINK_WORDS + 2],
-                    error,
-                    scheduler_state
-                )
-            ) {
-                return false;
-            }
         }
         node_state[node_base + N_SERVICE_VALID] = 0;
         uint departure_counter = role == HOST ? N_COUNTER_1 : N_COUNTER_2;
@@ -7107,16 +6340,6 @@ __device__ __forceinline__ bool dispatch_event(
             inserted = sp_queue_insert(
                 node,
                 event,
-                error,
-                queue_meta,
-                queue_records,
-                scheduler_state
-            );
-        } else if (scheduler_kind == SCHED_WFQ) {
-            inserted = wfq_enqueue(
-                node,
-                event,
-                links[egress * LINK_WORDS + 2],
                 error,
                 queue_meta,
                 queue_records,
@@ -7297,6 +6520,7 @@ __device__ __forceinline__ bool dispatch_event(
                 flight_before > acknowledged_bytes ? flight_before - acknowledged_bytes : 0;
             generators[generator + G_TCP_HIGHEST_ACK] = acknowledgment;
             generators[generator + G_TCP_DUP_ACKS] = 0;
+            generators[generator + G_TCP_RECOVERY_HIGH] = generators[generator + G_CONTROL + CTL_RECOVERY_HIGH];
             if (generators[generator + G_TCP_TIMER_ACTIVE] != 0) {
                 if (!heap_remove_timer(
                     node,
@@ -7326,7 +6550,7 @@ __device__ __forceinline__ bool dispatch_event(
             acknowledgment < generators[generator + G_TCP_TOTAL] && flight_before != 0) {
             ulong recovery_high = generators[generator + G_TCP_NEXT];
             bool fast = controller_duplicate_ack(
-                generators + generator + G_CONTROL, flight_before, event[E_TIME]
+                generators + generator + G_CONTROL, flight_before
             );
             generators[generator + G_TCP_DUP_ACKS] =
                 generators[generator + G_CONTROL + CTL_DUP_ACKS];
@@ -7352,7 +6576,7 @@ __device__ __forceinline__ bool dispatch_event(
                 }
                 retransmit = true;
                 retransmit_sequence = acknowledgment;
-            } else if (generators[generator + G_TCP_DUP_ACKS] > 3) {
+            } else if (generators[generator + G_CONTROL + CTL_PHASE] == TCP_FAST_RECOVERY) {
                 fill = true;
             }
             handled_ack = true;
@@ -7413,7 +6637,10 @@ __device__ __forceinline__ bool dispatch_event(
         }
         generators[generator + G_TCP_TIMER_ACTIVE] = 0;
         ulong flight = generators[generator + G_TCP_FLIGHT];
-        controller_timeout(generators + generator + G_CONTROL, flight);
+        ulong recovery_high = generators[generator + G_TCP_NEXT];
+        controller_timeout(generators + generator + G_CONTROL, flight, recovery_high);
+        generators[generator + G_TCP_DUP_ACKS] = 0;
+        generators[generator + G_TCP_RECOVERY_HIGH] = recovery_high;
         generators[generator + G_TCP_RTO] = min(
             saturating_mul_u64(generators[generator + G_TCP_TIMER_RTO], 2), TCP_MAX_RTO
         );
@@ -7465,13 +6692,15 @@ __device__ __forceinline__ bool dispatch_event(
         }
         if (MECHANISMS && packet_kind == DATA_PACKET &&
             event[PK_FLOW] < params[P_FLOW_COUNT] &&
-            flows[flow_base + 1] == node &&
-            tcp_state[params[P_TCP_RECEIVER_OFFSET] + TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS] >=
-                DCQCN_RECEIVER_NO_CNP) {
-            return dcqcn_data_arrival(
-                node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
-                queue_records, remote_meta, remote_staging, stream_state, stream_records,
-                summary, observation_meta, observed, arrivals, tcp_state);
+            flows[flow_base + 1] == node) {
+            ulong receiver = tcp_state[params[P_TCP_RECEIVER_OFFSET] +
+                                       TARGET_FLOW_ROW(event[PK_FLOW], params) * TCP_RECEIVER_WORDS];
+            if (receiver == DCQCN_RECEIVER_NO_CNP || receiver == DCQCN_RECEIVER_LAST_CNP) {
+                return dcqcn_data_arrival(
+                    node, event, error, params, node_state, fel_meta, fel_records, queue_meta,
+                    queue_records, remote_meta, remote_staging, stream_state, stream_records,
+                    summary, observation_meta, observed, arrivals, tcp_state);
+            }
         }
         ulong disposition = 2;
         if (
@@ -7581,9 +6810,8 @@ static __device__ inline bool load_fel_root(
 // T21 fix 1 — the per-block reduction partials, `CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS`
 // words appended after the FEL-root cache in the same scratch region.
 //
-// A sweep block writes ONLY its own row, and only from lane 0 after that block's own
-// `__syncthreads()`. A combine reads rows written by a PREVIOUS dispatch. There is therefore no
-// cross-block ordering to establish: the dispatch boundary establishes it.
+// Lane 0 writes only its block's row. It publishes the identity directly for an empty block
+// or the result after the block reduction. The combine reads every row in a later dispatch.
 static __device__ inline ulong round_scratch_partials(const ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET] +
         params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
@@ -7641,6 +6869,19 @@ static __device__ inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
+// The horizon kernels launch 32 full warps per block. Reduce unsigned times
+// lexicographically: only lanes with the least high word can supply the low word.
+// Vote on validity separately because a real head can have all 64 bits set.
+__device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = valid ? uint(minimum >> 32) : ~0u;
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = valid && high == best_high ? uint(minimum) : ~0u;
+    uint best_low = __reduce_min_sync(mask, low);
+    valid = __any_sync(mask, valid);
+    minimum = valid ? (ulong(best_high) << 32) | best_low : 0;
+}
+
 // T21 fix 1 — the horizon's Θ(N) FEL-root sweep, on the whole grid.
 //
 // This is the most expensive of the five re-gridded phases: it is the one that pays `fel_peek` per
@@ -7653,8 +6894,8 @@ static __device__ inline ulong load_compaction_count(
 // the next dispatch.
 extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7663,13 +6904,21 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ) {
         return;
     }
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= OWNED_LP_COUNT) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, 0);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong minimum = 0;
     bool valid = false;
     for (ulong index = first; index < OWNED_LP_COUNT; index += stride) {
         ulong node = OWNED_LP(index);
-        ulong candidate;
+        ulong candidate = 0;
         bool present = fel_root_time(
             node,
             params,
@@ -7686,27 +6935,21 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            if (
-                validity[lane + stride_lanes] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride_lanes] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride_lanes];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, minima[0]);
-        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(validity[0]));
+        store_round_partial(stream_state, params, blockIdx.x, 0, minimum);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(valid));
     }
 }
 
@@ -7718,8 +6961,8 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
 // so both dispatches take the same branch, and the combine never reads partials the sweep skipped.
 extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7744,30 +6987,23 @@ extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            if (
-                validity[lane + stride] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane != 0) {
         return;
     }
-    minimum = minima[0];
     if (
-        validity[0] == 0 ||
+        !valid ||
         (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
     ) {
         control[C_DONE] = 1;
@@ -8003,6 +7239,17 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 }
 #endif
 
+// Both round-control launches use 32 whole warps. NONE is the unsigned
+// minimum's identity. The unfinished vote is independent of the winning LP.
+__device__ __forceinline__ void reduce_round_control_warp(ulong &first_error, uint &unfinished) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = uint(first_error >> 32);
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = high == best_high ? uint(first_error) : ~0u;
+    first_error = (ulong(best_high) << 32) | __reduce_min_sync(mask, low);
+    unfinished = __any_sync(mask, unfinished);
+}
+
 // T21 fix 1 — the round-control scans, on the whole grid.
 //
 // One active-worklist scan, two partition-free reductions. `days_round_reset` cleared every LP's
@@ -8016,8 +7263,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 // worklist was divided, and the active set needs no construction beyond the existing compaction.
 extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8026,7 +7273,15 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
         return;
     }
 
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= control[C_ACTIVE]) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, NONE);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong first_error = NONE;
     uint unfinished = 0;
@@ -8043,25 +7298,21 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
             break;
         }
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride_lanes]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride_lanes];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, first_errors[0]);
-        store_round_partial(
-            stream_state,
-            params,
-            blockIdx.x,
-            1,
-            ulong(unfinished_lanes[0])
-        );
+        store_round_partial(stream_state, params, blockIdx.x, 0, first_error);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(unfinished));
     }
 }
 
@@ -8069,8 +7320,8 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
 // and nothing between the two dispatches writes a word it reads.
 extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8092,27 +7343,29 @@ extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
         );
         unfinished |= uint(load_round_partial(stream_state, params, block, 1) != 0);
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane != 0) {
         return;
     }
-    if (first_errors[0] != NONE) {
-        ulong state = first_errors[0] * LP_STATE_WORDS;
+    if (first_error != NONE) {
+        ulong state = first_error * LP_STATE_WORDS;
         control[C_ERROR] = lp_state[state + L_ERROR];
         control[C_ERROR_ARENA] = lp_state[state + L_ERROR_ARENA];
         control[C_ERROR_NODE] = lp_state[state + L_ERROR_NODE];
         control[C_ERROR_CAPACITY] = lp_state[state + L_ERROR_CAPACITY];
         control[C_ERROR_DEMAND] = lp_state[state + L_ERROR_DEMAND];
-    } else if (unfinished_lanes[0] != 0) {
+    } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
         control[C_CONTINUATION] = 2;
@@ -8346,7 +7599,7 @@ __device__ void merge_audit(
         stream += params[P_NODE_COUNT]
     ) {
 #endif
-        ulong count = stream_state[stream * META_WORDS + 3];
+        ulong count;
         if (stream < params[P_SERVICE_STREAM_BASE]) {
             ulong batch = params[P_CHANNEL_BATCH_OFFSET] + stream * CHANNEL_BATCH_WORDS;
             count = stream_state[batch + 2] - stream_state[VISIBILITY_ROW(params, stream) + 1] +
@@ -8357,6 +7610,8 @@ __device__ void merge_audit(
                 count = 0;
             }
 #endif
+        } else {
+            count = stream_state[stream * META_WORDS + 3];
         }
         nonempty += ulong(count != 0);
     }
@@ -8533,6 +7788,12 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
     __shared__ ulong values[1024];
     __shared__ uint exceeded[1024];
+    // Only lane zero publishes a streams + Summary round. Select it from immutable
+    // parameters before any other lane can read the continuation word it clears.
+    bool fast = params[P_STREAMS_ENABLED] != 0 && params[P_FULL_OBSERVATIONS] == 0;
+    if (fast && lane != 0) {
+        return;
+    }
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8541,18 +7802,9 @@ extern "C" __global__ void days_round_finalize(DAYS_BUFFERS) {
         return;
     }
 
-    // T24: on the streams + Summary path, every possible post-control error is already published
-    // directly to `control`, stream merge writes no LP error, and cumulative observation totals are
-    // disabled. The host omits the sweep for exactly this lowered-image predicate; this ordered
-    // dispatch remains as the publish boundary before the next horizon sweep.
-    if (
-        params[P_STREAMS_ENABLED] != 0 &&
-        params[P_FULL_OBSERVATIONS] == 0
-    ) {
-        if (lane == 0) {
-            control[C_CONTINUATION] = 0;
-            control[C_ROUNDS] += 1;
-        }
+    if (fast) {
+        control[C_CONTINUATION] = 0;
+        control[C_ROUNDS] += 1;
         return;
     }
 

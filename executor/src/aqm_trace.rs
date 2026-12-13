@@ -1,4 +1,4 @@
-//! Stable CSV projection of the ECN ramp's enqueue decisions for LeanGuard (`p10c_aqm_check`),
+//! Stable CSV projection of the ECN ramp's enqueue decisions for LeanGuard (`days_aqm_check`),
 //! which recomputes each decision and its stateless draw from the row and the image seed.
 
 use std::fmt::{self, Write};
@@ -93,7 +93,7 @@ pub fn aqm_transitions_csv(
     Ok(csv)
 }
 
-/// The certificate's name for a packet kind; `p10c_aqm_check` treats `data`, `tcp_data` and
+/// The certificate's name for a packet kind; `days_aqm_check` treats `data`, `tcp_data` and
 /// `roce_data` as data.
 const fn packet_kind(kind: PacketKind) -> &'static str {
     match kind {
@@ -131,8 +131,8 @@ mod tests {
         TcpDataHeader,
     };
 
-    /// `p10c_aqm_check` treats exactly `data`, `tcp_data` and `roce_data` as data packets
-    /// (`dataKind` in `lean/LeanGuard/P10c/AqmEventLog.lean`); the names must follow
+    /// `days_aqm_check` treats exactly `data`, `tcp_data` and `roce_data` as data packets
+    /// (`dataKind` in `lean/LeanGuard/Days/AqmEventLog.lean`); the names must follow
     /// `PacketKind::is_data`, the executor's marking rule.
     #[test]
     fn packet_kind_names_follow_the_marking_rule() {

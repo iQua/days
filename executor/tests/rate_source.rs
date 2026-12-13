@@ -1,3 +1,6 @@
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -471,7 +474,7 @@ fn rate_certificate_is_generated_byte_for_byte_by_the_scalar_oracle() {
     .unwrap();
     assert_eq!(
         csv,
-        include_str!("../../lean/fixtures/p10c/rate_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/rate_executor_accept.csv")
     );
 }
 
@@ -682,7 +685,7 @@ fn blocked_rate_source_reserves_every_pacing_tick_in_the_time_domain() {
         .expect_err("the blocked source's next pacing deadline exceeds u64")
         .to_string();
     assert!(
-        error.contains("latest pacing time exceeds u64"),
+        error.contains("service and timer horizon"),
         "expected a pacing-time closure diagnostic, got: {error}"
     );
 }
@@ -1022,4 +1025,49 @@ fn current_global_horizon_has_zero_pacing_interval_effect() {
             .all(|pair| pair[1] - pair[0] >= 3),
         "validated emissions must be separated by at least the pacing interval"
     );
+}
+
+#[test]
+fn unissued_pacing_token_cannot_also_wait_for_service() {
+    let image = rate_image(
+        RateGenerator {
+            first_pacing_time_ns: 0,
+            pacing_interval_ns: 1,
+            packet_size_bytes: 1,
+            total_bytes: 2,
+            rate_numerator_bits_per_second: 8_000_000_000,
+            rate_denominator: 1,
+            credit_quanta: 0,
+        },
+        GeneratorStatus::Scheduled,
+        10,
+    );
+    let checkpoint = admission::checkpoint(image, 1);
+    let token = checkpoint.host_states[0].generators[0]
+        .next_emission
+        .payload;
+    assert_eq!(checkpoint.host_states[0].in_service, Some(TOKEN));
+    assert_ne!(token, TOKEN);
+    let mut queued = checkpoint.clone();
+    queued.host_states[0].queue.push_back(token);
+
+    admission::reject(&queued, "PacingTimer input and mutable state");
+    let mut in_flight = checkpoint.clone();
+    let host = &mut in_flight.host_states[0];
+    in_flight.initial_events.push(Event {
+        key: EventKey {
+            time_ns: 2,
+            phase: event_phase(EventKind::RemoteArrival),
+            origin_node: SOURCE,
+            origin_seq: host.next_origin_seq,
+        },
+        target: SINK,
+        kind: EventKind::RemoteArrival,
+        payload: token,
+    });
+    host.next_origin_seq += 1;
+    in_flight.initial_events.sort_by_key(|e| e.key);
+    admission::reject(&in_flight, "also has a live packet placement");
+    let drained = admission::resume(&checkpoint, None);
+    assert_eq!(drained.summary.received_packets, 2);
 }

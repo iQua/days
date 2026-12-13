@@ -35,7 +35,7 @@ The strict legacy loader rejects inactive combinations. It permits the historica
 | --- | --- | --- | --- | --- |
 | `FIFO` | yes | yes | yes | none |
 | `SP` | yes | yes | yes | optional `priorities` |
-| `WFQ` | yes | yes | yes, with bounded exact rationals | `weights` |
+| `WFQ` | yes | yes | no | `weights` |
 | `DRR` | yes | yes | yes | `weights` |
 | `WRR` | yes | yes | yes | `weights` |
 | `VirtualClock` | yes | no | no | optional `vticks` |
@@ -44,7 +44,9 @@ All classed schedulers map `class_id = flow_id % class_count`.
 
 For SP, `priorities[class_id]` gives the service priority; larger values run first, with FIFO order inside a priority. Missing legacy priorities default to `[1]`. Exact lowering uses the same default.
 
-Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta. Metal and CUDA reject WFQ checkpoints whose rational numerator or denominator exceeds the device representation; the error reports the field and required bit width.
+Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta. In Days AGO, DRR visits classes in fixed index order, resets a class's deficit when its last packet leaves for service, and keeps the deficit of a class that PFC has paused; see [Schedulers](/docs/components/schedulers#disciplines).
+
+For WFQ in Days AGO, use `--engine scalar` or `--engine cpu`. Exact fluid virtual time can require arbitrarily large denominators, so Metal and CUDA reject both fresh WFQ images and WFQ checkpoints at validation.
 
 Legacy VirtualClock defaults missing `vticks` to `[1.0]`. Each tick is seconds per bit. Exact lowering returns:
 
@@ -90,7 +92,7 @@ The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix
 
 `pmax` is an exact decimal in `(0, 1]`, lowered to a fraction in lowest terms (`0.2` is `1/5`). The step is the special case `kmin_bytes = kmax_bytes` with `pmax = 1`: it marks every ECN-capable data packet at or above the threshold. Lowering refuses `kmin_bytes` of zero, `kmin_bytes > kmax_bytes`, `kmax_bytes > ecn_capacity_bytes`, a step with `pmax` below one, and a span beyond 64 bits.
 
-The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `p10c_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
+The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `days_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
 
 The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets). Days AGO decides at enqueue, where SimAI marks at dequeue; both decision points exist in switch hardware.
 

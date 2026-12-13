@@ -1,4 +1,4 @@
-//! INPUT-only ECMP manifest exported for LeanGuard (`p10c_mechanisms_check ecmp`).
+//! INPUT-only routing manifest exported for LeanGuard.
 //!
 //! The manifest carries only scenario inputs and physical-fabric LP ownership: policy, seed,
 //! topology parameters, host attachments, directed physical packet links (excluding virtual
@@ -11,11 +11,12 @@ use days_executor::{LinkId, NodeId};
 
 use crate::topos::build::PairingPolicy;
 
-/// Which ECMP routing policy a scenario selects.
+/// Which routing policy a scenario selects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EcmpManifestPolicy {
     FatTreeEcmp,
     SimAiEcmp,
+    ShortestPath,
 }
 
 /// Topology parameters needed by Lean to reconstruct and verify the physical fabric.
@@ -30,6 +31,11 @@ pub enum EcmpTopologyParams {
         nics_per_asw: u32,
         asws: u32,
         psws: u32,
+    },
+    /// Shortest-path graph. The canonical directed links supply the edges,
+    /// including each torus port (low 32 bits identify the graph vertex).
+    Graph {
+        switches: u64,
     },
 }
 
@@ -170,7 +176,7 @@ pub struct EcmpFlowInputs {
     pub traffic: Option<EcmpTrafficInputs>,
 }
 
-/// Complete INPUT-only ECMP manifest for one scenario.
+/// Complete INPUT-only routing manifest for one scenario.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EcmpInputManifest {
     pub policy: EcmpManifestPolicy,
@@ -189,10 +195,12 @@ impl EcmpInputManifest {
         let mut csv = String::from(MANIFEST_HEADER);
 
         let policy_name = match self.policy {
+            EcmpManifestPolicy::ShortestPath => "shortest_path",
             EcmpManifestPolicy::FatTreeEcmp => "fat_tree_ecmp",
             EcmpManifestPolicy::SimAiEcmp => "simai_ecmp",
         };
         let topo_str = match self.topology {
+            EcmpTopologyParams::Graph { switches } => switches.to_string(),
             EcmpTopologyParams::FatTree { k } => format!("{k}"),
             EcmpTopologyParams::SpectrumX {
                 gpus,

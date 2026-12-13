@@ -135,6 +135,25 @@ jobs:
         with:
           key: ${{ matrix.shard }}
 
+      - name: Cache Lean toolchain and build artifacts
+        if: matrix.shard == 'leanguard'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            lean/.lake
+          key: ${{ runner.os }}-leanguard-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.lean', 'lean/lake-manifest.json', 'lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-leanguard-
+
+      - name: Install elan
+        if: matrix.shard == 'leanguard'
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
       - name: Run test shard ${{ matrix.shard }}
         shell: bash
         env:
@@ -193,6 +212,34 @@ jobs:
           cargo run --release -p days-legacy --example basic
           cargo run --release -p days-legacy --example ecn
           cargo run --release -p days-legacy --example switch
+
+  cuda-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [changes, lint]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.lint.result == 'success' }}
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run host-only CUDA planner tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p days --features cuda-planner-test \
+            --test planner_bit_equal --test p16_stage_sizing -- --show-output | tee planner.log
+          passed=$(awk '/^test result: ok\./ { p += $4 } END { print p + 0 }' planner.log)
+          echo "record=cuda_planner_counts passed=$passed"
+          if [ "$passed" -le 0 ]; then
+            echo "::error::expected positive host-only CUDA planner test count, got $passed"
+            exit 1
+          fi
+
+      - name: Report test inventory by backend
+        shell: bash
+        run: .github/test-shards.sh inventory host cuda-planner cuda
 
   scaling:
     runs-on: ubuntu-latest

@@ -187,40 +187,43 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
     type Fingerprint = (u64, u64);
     // Pinned at `598e66ab` (Summary and Full, Scalar oracle).
     let pins: [(&str, Fingerprint, Fingerprint); 15] = [
+        // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
         (
             "configs/leanguard/tcp_reno.toml",
-            (28_886, 0x0b85_deb1_df13_cb1f),
-            (1_366_179, 0xa066_2588_b59c_4444),
+            (28_898, 0xb75a_96f7_2fb7_24a7),
+            (1_366_149, 0x5718_340e_689b_1d8e),
         ),
         (
             "configs/leanguard/tcp_cubic.toml",
-            (34_707, 0x0bd7_282f_18c7_0b15),
-            (1_458_847, 0x079e_6a5a_7b93_6b3e),
+            (35_022, 0xf9f9_443e_ca5c_65f8),
+            (1_440_022, 0x7ba0_68f1_c0c0_14fd),
         ),
         (
             "configs/leanguard/pfc_switch.toml",
             (32_863, 0x40cb_6035_9609_bc64),
             (391_794, 0xbb02_ceaf_4c04_749d),
         ),
+        // Updated at P21 L10 (RC-29 DRR credit reset on drain).
         (
             "configs/leanguard/sched_drr.toml",
-            (13_954, 0x5348_496c_5504_9470),
-            (97_897, 0x2c10_d7ae_9cca_eac2),
+            (13_951, 0x77c0_1aa3_84bf_2fa2),
+            (100_398, 0xaee7_11ec_ed14_ef84),
         ),
         (
             "configs/leanguard/sched_wrr.toml",
             (13_924, 0x8a82_8653_b9b1_2bae),
             (97_251, 0x4d89_8241_ab2a_ef14),
         ),
+        // Updated at P21 L10 (RC-30 exact DKS fluid WFQ).
         (
             "configs/leanguard/sched_wfq.toml",
             (19_530, 0xa864_8b3e_a7c9_8526),
-            (328_600, 0x3802_1a75_aacb_02e3),
+            (328_600, 0xfe6a_bd31_3337_3f7c),
         ),
         (
             "configs/leanguard/wfq_pfc.toml",
-            (47_879, 0x9f08_70cd_c554_25fc),
-            (1_133_453, 0x46b8_8481_3955_01e5),
+            (47_879, 0x026b_9b20_6c67_9944),
+            (1_128_365, 0x1685_dba6_c91a_3bc4),
         ),
         (
             "configs/leanguard/sched_sp.toml",
@@ -247,15 +250,17 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
             (68_721, 0x2c2d_176f_8d3a_013e),
             (321_069_532, 0x2a60_eaac_42de_2041),
         ),
+        // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
         (
             "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
-            (97_352, 0x991e_e784_2613_06ac),
-            (1_928_636, 0x1803_ce6c_9edf_8ef9),
+            (97_382, 0xca26_0b0f_ff1e_24e4),
+            (1_929_053, 0xb0ec_38c4_d6a3_5d32),
         ),
+        // Updated at P21 L8 (RC-20: actual 60 B ACK max_frame_bytes).
         (
             "configs/p16/rail_mini_roce.toml",
-            (663_358, 0xe751_9b33_3b17_eb1b),
-            (28_355_971, 0xb932_6699_1852_e044),
+            (663_358, 0x2dfa_b3b6_7734_cf2b),
+            (28_355_971, 0x64e2_a374_2cf6_1974),
         ),
         (
             "configs/p15/roce_gbn_lossy.toml",
@@ -321,12 +326,13 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
             (1_193_902_468, 0xbf9d_7e74_f6a2_535f),
             (34_728_375_360, 0xa628_9de5_271f_b02c),
         ),
+        // Updated at P21 L11 (Days TCP v1: RFC 9438 CUBIC).
         (
             "E5",
             scenario_path("configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml"),
             30_000,
-            (89_095_514, 0x8add_978d_cd0b_917e),
-            (1_397_521_950, 0x959a_2346_4ee3_f22e),
+            (89_529_690, 0x5a5d_a9ee_02fa_d4d2),
+            (1_400_167_966, 0x41e8_6ae6_e675_2a0e),
         ),
         (
             "e1long",

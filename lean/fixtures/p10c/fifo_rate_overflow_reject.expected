@@ -1,2 +1,0 @@
-exit=1
-REJECT: line 2: FIFO rate exceeds u64

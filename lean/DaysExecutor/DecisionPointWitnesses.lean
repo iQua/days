@@ -219,7 +219,7 @@ private theorem privatePayload_alternateTransition
   exact htransition.2.2.2.2
 
 private theorem privatePayload_emissionsMismatch :
-    ¬ ServiceDecisionEmissionsMatch tinyQueuePrivatePayloadTransition := by
+    ¬ ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueuePrivatePayloadTransition := by
   intro hmatch
   have hwitness :=
     hmatch privatePayloadWitnessNode queueCounterexampleReady
@@ -228,7 +228,7 @@ private theorem privatePayload_emissionsMismatch :
         privatePayloadWitnessNode queueCounterexampleReady
         privatePayloadWitnessState)
       privatePayload_witnessTransition
-  exact (by decide : ¬ ServiceDecisionChildrenMatch
+  exact (by decide : ¬ ServiceDecisionChildrenMatch queueCounterexampleImage
     (tinyQueuePrivatePayloadResult
       privatePayloadWitnessNode queueCounterexampleReady
       privatePayloadWitnessState)) hwitness
@@ -247,7 +247,8 @@ private theorem privatePayload_privateRelevant :
   have halternateState :
       ({ privateState := privatePayloadAlternateState.privateState
          serviceQueue := privatePayloadWitnessState.serviceQueue
-         committedService := privatePayloadWitnessState.committedService } :
+         committedService := privatePayloadWitnessState.committedService
+         marked := privatePayloadWitnessState.marked } :
         RoleState TinyQueueStateFamily .switch) =
         privatePayloadAlternateState := by
     rfl
@@ -262,7 +263,7 @@ private theorem privatePayload_privateRelevant :
       privatePayloadAlternateState)) hsame
 
 private theorem privatePayload_incomplete :
-    ¬ CompleteActualServiceStartDiscipline
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage
       tinyQueuePrivatePayloadTransition := by
   intro hcomplete
   exact privatePayload_emissionsMismatch hcomplete.2.2.2.1
@@ -274,9 +275,7 @@ private theorem erasure_privateIrrelevant :
   rcases htransition with
     ⟨hnode, htarget, hrole, hcompletion, rfl⟩
   let alternateState : RoleState TinyQueueStateFamily node.kind :=
-    { privateState
-      serviceQueue := state.serviceQueue
-      committedService := state.committedService }
+    { state with privateState }
   let alternateResult :=
     tinyQueueErasurePreemptingResult node event alternateState
   refine ⟨alternateResult, ?_, ?_⟩
@@ -306,12 +305,12 @@ private theorem erasure_privateIrrelevant :
           stateReferenceConsumptions, ownedRoleStateReferences]
 
 private theorem erasure_emissionsMatch :
-    ServiceDecisionEmissionsMatch
+    ServiceDecisionEmissionsMatch queueCounterexampleImage
       tinyQueueErasurePreemptingTransition := by
   intro node event state result htransition
   rcases htransition with ⟨_, _, _, _, rfl⟩
-  unfold ServiceDecisionChildrenMatch tinyQueueErasurePreemptingResult
-    tinyQueueTransitionResult
+  rw [ServiceDecisionChildrenMatch.serviceOnly _ _ (fun _ => rfl)]
+  unfold tinyQueueErasurePreemptingResult tinyQueueTransitionResult
   cases hkind : event.kind <;>
     simp [hkind, tinyQueueSelectedPacket, tinyQueueServiceChildren,
       tinyQueueDecisions]
@@ -366,7 +365,7 @@ private theorem erasure_notNonPreemptive :
       erasureWitnessState).nextState) hwitness
 
 private theorem erasure_incomplete :
-    ¬ CompleteActualServiceStartDiscipline
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage
       tinyQueueErasurePreemptingTransition := by
   intro hcomplete
   exact erasure_notNonPreemptive hcomplete.2.2.2.2

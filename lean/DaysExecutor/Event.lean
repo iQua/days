@@ -132,6 +132,14 @@ instance (a b : EventKey) : Decidable (a < b) := by
   unfold EventKey.lexLT
   infer_instance
 
+theorem EventKey.lt_implies_le {left right : EventKey} (hlt : left < right) :
+    left ≤ right := by
+  change EventKey.lexLT left right at hlt
+  change EventKey.lexLE left right
+  unfold EventKey.lexLT at hlt
+  unfold EventKey.lexLE
+  omega
+
 /--
 Trichotomy of the strict canonical key order used by Rust's ordered maps at
 `executor/src/scalar.rs:341-359`.
@@ -227,13 +235,16 @@ def eventPhase : EventKind → Nat
 @[simp] theorem pacingTimer_fallbackHeap : eventFelClass .pacingTimer = .fallbackHeap := rfl
 
 /--
-Persistent fixed-width semantic event mirroring `executor/src/event.rs:90-101` (`Event`).
+Rust event header (`executor/src/event.rs:90–101`) paired with the CE bit of
+the transported copy (`executor/src/cpu.rs:1199–1202,1236–1239`). This extra
+projection is separate from the Rust key and does not affect queue ordering.
 -/
 structure Event where
   key : EventKey
   target : NodeId
   kind : EventKind
   payload : PayloadId
+  ecnMarked : Bool := false
   deriving DecidableEq, Repr
 
 /--

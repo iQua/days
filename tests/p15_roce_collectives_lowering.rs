@@ -211,8 +211,18 @@ fn roce_collectives_need_a_nonempty_chunk_per_rank() {
 /// Ruling C3: the retransmission timeout may be off on a RoCE collective, as on a plain pair.
 #[test]
 fn roce_collectives_accept_the_timeout_off() {
-    let image = lower("roce_allgather_lossless.toml");
-    assert!(roce_stages(&image).iter().all(|(generator, _, _)| matches!(
+    let name = "roce_allgather_lossless.toml";
+    let image = lower(name);
+    let stages = roce_stages(&image);
+    assert_eq!(
+        stages.len(),
+        4 * 3,
+        "four AllGather ranks, three steps each"
+    );
+    let config = fixture_text(name).parse::<toml::Table>().unwrap();
+    let roce = &config["collective"][0]["traffic"]["roce"];
+    assert_eq!(roce["retransmit_timeout_ns"].as_integer(), Some(0));
+    assert!(stages.iter().all(|(generator, _, _)| matches!(
         generator.kind,
         FlowGeneratorKind::Roce(roce) if roce.rto_ns == 0
     )));

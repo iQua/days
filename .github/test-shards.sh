@@ -4,36 +4,38 @@
 #   .github/test-shards.sh plan          check the layout; print the shard names as a JSON array,
 #                                        and each target's shard and each shard's commands to stderr
 #   .github/test-shards.sh list          check the layout; print "shard package target" per target
-#   .github/test-shards.sh run <shard>   check the layout; run the shard's cargo commands in order
+#   .github/test-shards.sh run <shard>   check the layout; build Lean targets if needed; run the
+#                                        shard's cargo commands in order and verify positive counts
+#   .github/test-shards.sh inventory [backend...]
+#                                        report runnable and ignored test counts by backend
+#                                        (default: host; also supports cuda-planner, metal,
+#                                        metal-hooks, cuda, cuda-hooks)
 #
 # Every mode first checks the layout below against `cargo metadata`: each target that
 # `cargo test -p <package> <flags>` builds or runs (lib and bin unit tests, integration tests,
 # examples, benches marked `test = true`, doctests) must belong to exactly one shard, and every
 # workspace member must be either tested here or listed as untested. A new test file therefore
 # lands in its package's whole-package or `rest` unit; the check fails on a target in no shard or
-# in two, on a test target name that does not exist, and on a new workspace member.
+# in two, on a test target name that does not exist, on a new workspace member, and on any
+# integration test calling `lean/.lake/build/bin` outside a `lean_shard`.
 #
 # Layout lines:
 #   package <name> [<cargo test flags>...]   a tested package and the flags of its old CI line
 #   untested <name>...                       workspace members CI does not test
+#   lean_shard <name>...                     shards that build every LeanGuard executable first
 #   shard <name> <unit>...                   one CI job; units run in the order given
 # Units:
-#   <package>          the package's whole default selection: `cargo test -p <package> <flags>`
-#   <package>:<test>   one integration test target: `cargo test -p <package> <flags> --test <test>`
-#   <package>:rest     every target of the package not named in a `<package>:<test>` unit. It
-#                      first runs the package's default build (`--no-run`), so it compiles every
-#                      example and test target exactly as the unsharded command did, then runs
-#                      the remaining targets, then the doctests (`--doc` cannot be combined with
-#                      other target selections).
-# Every test command passes `-- --show-output`, as the unsharded commands did.
-#
-# Balance (debug, from the hosted per-target times in days-gpu evidence/P17/cishards): five shards
-# of roughly equal hosted time, so the slowest shard sets CI's wall time as low as the largest
-# unit allows (`days-validation`, whose `width_via_load_full` alone takes 5 to 9 minutes). The
-# named `days` targets are the slow ones that the balance moves out of `rest`. `rest`, where new
-# `days` test files land, is kept about a minute under the slowest shard; it also carries the one
-# full `days` build (`--no-run`) and the doctests. In each shard the `days` unit runs first, so a
-# later package reuses the `days` build.
+#   <package>              the package's whole default selection: `cargo test -p <package> <flags>`
+#   <package>:<test>       one integration test target: `cargo test -p <package> <flags> --test <test>`
+#   <package>:<test>+ignored
+#                          same, also passing `--include-ignored`
+#   <package>:rest         every target of the package not named in a `<package>:<test>` unit. It
+#                          first runs the package's default build (`--no-run`), so it compiles every
+#                          example and test target exactly as the unsharded command did, then runs
+#                          the remaining targets, then the doctests (`--doc` cannot be combined with
+#                          other target selections).
+# Every test command passes `-- --show-output`, as the unsharded commands did. Lean shards also pass
+# `--test-threads=1` so `/dev/stdin` checker probes never race.
 set -euo pipefail
 
 LAYOUT='
@@ -41,17 +43,19 @@ package days-executor
 package days --features test
 package days-legacy --features test
 package days-validation --features test
-untested xtask
+package xtask
+lean_shard leanguard
 
 shard validation days-validation
 shard width-via-load days:width_via_load_fixtures days:p16_aicb_scenario
 shard roce-fixtures-executor days:p15_roce_fixtures days-executor
 shard roce-collectives days:p15_roce_collectives days:p16_aicb_runs days:executor_small_lookahead days:p16_roce_window
-shard rest days:rest days-legacy
+shard leanguard days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv days:l16_manifest+ignored days:l16_transport+ignored days:l16_witnesses+ignored days:l17_replay+ignored days:l18_dcqcn+ignored days:l18_roce+ignored days:l18_transport+ignored days:l19_collective+ignored days:l24_coverage+ignored
+shard rest days:rest days-legacy xtask
 '
 
 # Resolves the layout against the metadata on stdin into
-#   {errors: [...], shards: [{name, commands: [[arg...]...]}], coverage: [[shard, package, target]...]}
+#   {errors: [...], lean_shards: [...], shards: [{name, lean, commands: [[arg...]...]}], coverage: [[shard, package, target]...]}
 # shellcheck disable=SC2016 # jq program, not shell.
 RESOLVE='
 def words: [splits(" +")] | map(select(. != ""));
@@ -84,41 +88,54 @@ def default_targets:
 ([$layout | splits("\n") | words | select(length > 0)]) as $rows
 | ([$rows[] | select(.[0] == "package") | {key: .[1], value: .[2:]}] | from_entries) as $flags
 | ([$rows[] | select(.[0] == "untested") | .[1:][]]) as $untested
+| ([$rows[] | select(.[0] == "lean_shard") | .[1:][]]) as $lean_shards
 | ([$rows[] | select(.[0] == "shard") | {name: .[1], units: .[2:]}]) as $shards
 | ([.packages[] | default_targets | select(.err) | .err]) as $target_errors
 | ([.packages[] | {key: .name, value: [default_targets | select(.err | not)]}] | from_entries) as $targets
 | ([.packages[].name]) as $members
-| ([$shards[].units[] | select(contains(":") and (endswith(":rest") | not))]) as $named
-| def expand($unit):
-    ($unit | split(":")) as $u
+| ([$shards[].units[] | select(contains(":") and (endswith(":rest") | not)) | sub("\\+ignored$"; "")]) as $named
+| def expand($shard; $unit):
+    ($unit | endswith("+ignored")) as $incl_ignored
+    | ($unit | sub("\\+ignored$"; "")) as $clean
+    | ($clean | split(":")) as $u
     | $u[0] as $p
+    | (if ($lean_shards | index($shard)) != null then ["--test-threads=1"] else [] end) as $extra
+    | (if $incl_ignored then ["--include-ignored"] else [] end) as $ign
     | if ($flags | has($p) | not) then
         {err: "unit \($unit): \($p) is not a tested package"}
       elif ($u | length) == 1 then
-        {targets: [$targets[$p][].id],
-         commands: [["cargo", "test", "-p", $p] + $flags[$p] + ["--", "--show-output"]]}
+        if $incl_ignored then
+          {err: "unit \($unit): +ignored is supported only on <package>:<test> units"}
+        else
+          {targets: [$targets[$p][].id],
+           commands: [["cargo", "test", "-p", $p] + $flags[$p] + ["--"] + $extra + ["--show-output"]]}
+        end
       elif $u[1] == "rest" then
-        ([$named[] | select(startswith($p + ":")) | "test:" + split(":")[1]]) as $taken
-        | [$targets[$p][] | select(.id as $id | $taken | index($id) | not)] as $rest
-        | ([$rest[] | select(.id != "doc") | .run[]]) as $run
-        | {targets: [$rest[].id],
-           commands: (
-             [["cargo", "test", "-p", $p] + $flags[$p] + ["--no-run"]]
-             + (if ($run | length) > 0
-                then [["cargo", "test", "-p", $p] + $flags[$p] + $run + ["--", "--show-output"]]
-                else [] end)
-             + (if ($rest | any(.id == "doc"))
-                then [["cargo", "test", "-p", $p] + $flags[$p] + ["--doc", "--", "--show-output"]]
-                else [] end))}
+        if $incl_ignored then
+          {err: "unit \($unit): +ignored is not supported on :rest"}
+        else
+          ([$named[] | select(startswith($p + ":")) | "test:" + split(":")[1]]) as $taken
+          | [$targets[$p][] | select(.id as $id | $taken | index($id) | not)] as $rest
+          | ([$rest[] | select(.id != "doc") | .run[]]) as $run
+          | {targets: [$rest[].id],
+             commands: (
+               [["cargo", "test", "-p", $p] + $flags[$p] + ["--no-run"]]
+               + (if ($run | length) > 0
+                  then [["cargo", "test", "-p", $p] + $flags[$p] + $run + ["--"] + $extra + ["--show-output"]]
+                  else [] end)
+               + (if ($rest | any(.id == "doc"))
+                  then [["cargo", "test", "-p", $p] + $flags[$p] + ["--doc", "--"] + $extra + ["--show-output"]]
+                  else [] end))}
+        end
       elif ([$targets[$p][].id] | index("test:" + $u[1])) == null then
         {err: "unit \($unit): \($p) has no integration test target \($u[1])"}
       else
         {targets: ["test:" + $u[1]],
-         commands: [["cargo", "test", "-p", $p] + $flags[$p] + ["--test", $u[1], "--", "--show-output"]]}
+         commands: [["cargo", "test", "-p", $p] + $flags[$p] + ["--test", $u[1], "--"] + $extra + $ign + ["--show-output"]]}
       end;
-  ([$shards[] | .name as $s | .units[] | expand(.) as $e
+  ([$shards[] | .name as $s | .units[] | expand($s; .) as $e
     | if $e.err then {err: $e.err} else {shard: $s, unit: ., e: $e} end]) as $expanded
-| ([$expanded[] | select(.err == null) | .shard as $s | (.unit | split(":")[0]) as $p
+| ([$expanded[] | select(.err == null) | .shard as $s | (.unit | sub("\\+ignored$"; "") | split(":")[0]) as $p
     | .e.targets[] | [$s, $p, .]]) as $coverage
 | ([$targets | to_entries[] | select(.key as $p | $flags | has($p)) | .key as $p
     | .value[] | [$p, .id]]) as $all
@@ -131,6 +148,8 @@ def default_targets:
       + [($flags | keys[]), $untested[] | select(. as $m | $members | index($m) | not)
          | "\(.) is in the layout but is not a workspace member"]
       + [$untested[] | select(. as $m | $flags | has($m)) | "\(.) is both tested and untested"]
+      + [$lean_shards[] | select(. as $ls | ([$shards[].name] | index($ls)) == null)
+         | "lean_shard \(.) does not name a defined shard"]
       + [$shards[] | select((.name | test("^[a-z0-9-]+$") | not) or (.units | length) == 0)
          | "shard \(.name // "") needs a lowercase name and at least one unit"]
       + [$shards | group_by(.name)[] | select(length > 1) | "shard \(.[0].name) is defined twice"]
@@ -141,8 +160,11 @@ def default_targets:
          | if ($in | length) == 0 then "\($p) \($t) is in no shard"
            else "\($p) \($t) is in more than one shard unit: \($in | join(", "))" end]
     ),
+    lean_shards: $lean_shards,
     shards: [$shards[] | .name as $s
-      | {name: $s, commands: [$expanded[] | select(.shard == $s) | .e.commands[]]}],
+      | {name: $s,
+         lean: (($lean_shards | index($s)) != null),
+         commands: [$expanded[] | select(.shard == $s) | .e.commands[]]}],
     coverage: $coverage
   }
 '
@@ -153,6 +175,24 @@ resolve() {
     jq --arg layout "$LAYOUT" "$RESOLVE" <<< "$metadata"
 }
 
+check_lean_ordering() {
+    local bad=0
+    local file name shard is_lean
+    for file in tests/*.rs; do
+        [ -e "$file" ] || continue
+        if grep -Eq 'Command::new\([^)]*lean/\.lake/build/bin|\.join\("lean/\.lake/build/bin"\)|const [A-Z0-9_]+: &str = "lean/\.lake/build/bin/|mod l18;' "$file"; then
+            name=$(basename "$file" .rs)
+            shard=$(jq -r --arg t "test:$name" '.coverage[] | select(.[1] == "days" and .[2] == $t) | .[0]' <<< "$resolved")
+            is_lean=$(jq -r --arg s "$shard" '.lean_shards | index($s) != null' <<< "$resolved")
+            if [ "$is_lean" != "true" ]; then
+                echo "::error::test shards: $file calls lean/.lake/build/bin/* but is in non-lean shard '${shard:-none}'" >&2
+                bad=1
+            fi
+        fi
+    done
+    return "$bad"
+}
+
 resolved=$(resolve)
 errors=$(jq -r '.errors[]' <<< "$resolved")
 if [ -n "$errors" ]; then
@@ -161,6 +201,102 @@ if [ -n "$errors" ]; then
     done <<< "$errors"
     exit 1
 fi
+check_lean_ordering
+
+count_list() {
+    local count
+    count=$(grep -c ': test$' || true)
+    printf '%s' "$count"
+}
+
+inventory_backend() {
+    local backend="$1"
+    local total_all=0 total_ign=0 total_run=0
+    local specs=()
+    case "$backend" in
+        host)
+            specs=(
+                "days-executor|"
+                "days|--features test"
+                "days-legacy|--features test"
+                "days-validation|--features test"
+                "xtask|"
+            )
+            ;;
+        cuda-planner)
+            specs=(
+                "days-executor|--features cuda-planner-test"
+                "days|--features cuda-planner-test"
+            )
+            ;;
+        metal)
+            if [ "$(uname -s)" != "Darwin" ]; then
+                echo "record=test_inventory backend=metal status=unavailable_on_host"
+                return 0
+            fi
+            specs=(
+                "days-executor|--features metal,planner-test-hooks"
+                "days|--features test,metal"
+                "days-validation|--features test,metal"
+            )
+            ;;
+        metal-hooks)
+            if [ "$(uname -s)" != "Darwin" ]; then
+                echo "record=test_inventory backend=metal-hooks status=unavailable_on_host"
+                return 0
+            fi
+            specs=(
+                "days-executor|--features metal-test-hooks"
+                "days|--features test,metal-test-hooks"
+            )
+            ;;
+        cuda)
+            if ! command -v nvcc >/dev/null 2>&1; then
+                echo "record=test_inventory backend=cuda status=unavailable_on_host"
+                return 0
+            fi
+            specs=(
+                "days-executor|--features cuda,planner-test-hooks"
+                "days|--features test,cuda"
+                "days-validation|--features test,cuda"
+            )
+            ;;
+        cuda-hooks)
+            if ! command -v nvcc >/dev/null 2>&1; then
+                echo "record=test_inventory backend=cuda-hooks status=unavailable_on_host"
+                return 0
+            fi
+            specs=(
+                "days-executor|--features cuda-test-hooks"
+                "days|--features test,cuda-test-hooks"
+            )
+            ;;
+        *)
+            echo "::error::test shards: unknown inventory backend '$backend'" >&2
+            return 2
+            ;;
+    esac
+
+    local spec pkg flags all ign run
+    for spec in "${specs[@]}"; do
+        pkg="${spec%%|*}"
+        flags="${spec#*|}"
+        # shellcheck disable=SC2086
+        all=$(cargo test --locked -p "$pkg" $flags -- --list 2>/dev/null | count_list)
+        # shellcheck disable=SC2086
+        ign=$(cargo test --locked -p "$pkg" $flags -- --list --ignored 2>/dev/null | count_list)
+        run=$((all - ign))
+        total_all=$((total_all + all))
+        total_ign=$((total_ign + ign))
+        total_run=$((total_run + run))
+        echo "record=test_inventory_package backend=$backend package=$pkg runnable=$run ignored=$ign total=$all"
+    done
+    echo "record=test_inventory backend=$backend status=ok runnable=$total_run ignored=$total_ign total=$total_all"
+    if [ "$total_run" -le 0 ]; then
+        echo "::error::test shards: backend $backend has 0 runnable tests" >&2
+        return 1
+    fi
+}
 
 case "${1:-}" in
     plan)
@@ -171,26 +307,66 @@ case "${1:-}" in
     list)
         jq -r '.coverage[] | @tsv' <<< "$resolved"
         ;;
+    inventory)
+        shift
+        if [ "$#" -eq 0 ]; then
+            inventory_backend host
+        else
+            for backend in "$@"; do
+                inventory_backend "$backend"
+            done
+        fi
+        ;;
     run)
         shard=${2:?usage: test-shards.sh run <shard>}
+        is_lean=$(jq -r --arg s "$shard" '.shards[] | select(.name == $s) | .lean' <<< "$resolved")
         commands=$(jq -r --arg s "$shard" '.shards[] | select(.name == $s) | .commands[] | @sh' \
             <<< "$resolved")
         if [ -z "$commands" ]; then
             echo "::error::test shards: no shard named $shard" >&2
             exit 1
         fi
+        if [ "$is_lean" = "true" ]; then
+            echo "+ bash lean/scripts/build-all-executables.sh"
+            bash lean/scripts/build-all-executables.sh
+        fi
         # Read every command before running any, so a test reading stdin cannot consume them.
         lines=()
         while IFS= read -r command; do
             lines+=("$command")
         done <<< "$commands"
+        shard_passed=0
+        shard_failed=0
+        shard_ignored=0
+        tmp_log=$(mktemp)
+        trap 'rm -f "$tmp_log"' EXIT
         for command in "${lines[@]}"; do
             echo "+ $command"
-            eval "$command"
+            eval "$command" 2>&1 | tee "$tmp_log"
+            if [[ "$command" != *"--no-run"* ]]; then
+                read -r cmd_p cmd_f cmd_i < <(awk '
+                    /^test result: (ok|FAILED)\./ {
+                        p += $4; f += $6; i += $8
+                    }
+                    END { printf "%d %d %d\n", p+0, f+0, i+0 }
+                ' "$tmp_log")
+                shard_passed=$((shard_passed + cmd_p))
+                shard_failed=$((shard_failed + cmd_f))
+                shard_ignored=$((shard_ignored + cmd_i))
+                if [[ ( "$command" == *"--test "* || "$command" == *"'--test' "* ) && "$command" != *"--doc"* ]] && [ "$cmd_p" -le 0 ]; then
+                    echo "::error::test shards: command executed 0 tests: $command" >&2
+                    exit 1
+                fi
+            fi
         done
+        echo "record=test_shard_counts shard=$shard passed=$shard_passed failed=$shard_failed ignored=$shard_ignored"
+        if [ "$shard_passed" -le 0 ]; then
+            echo "::error::test shards: shard $shard executed 0 passing tests" >&2
+            exit 1
+        fi
         ;;
     *)
-        echo "usage: test-shards.sh plan | list | run <shard>" >&2
+        echo "usage: test-shards.sh plan | list | run <shard> | inventory [backend...]" >&2
         exit 2
         ;;
 esac

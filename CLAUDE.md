@@ -115,3 +115,13 @@ orchestrator with a task notification, and review starts immediately.
   running. On each wakeup, run `lane_list` and read any `idle` or `blocked`
   lane. The fallback also covers work the harness cannot track (remote
   campaigns, GitHub Actions runs).
+
+## Reviews: guard against hair-splitting (user rule, repeated many times)
+
+Astra reviewers love splitting hairs. Never let "fixes" for never-to-happen edge cases add complexity.
+
+- **Reachability decides severity.** Every review finding must state whether it is reachable from a fresh config or an unedited producer run. Only reachable findings can be HIGH or MEDIUM. Hand-built inputs, near-`u64::MAX` times and configurations no user would write are LOW: record them, never fix them.
+- **No complex fixes for unreachable cases.** If such a class must be closed, use ONE simple admission refusal or a documented limitation, never special-case arithmetic or bookkeeping.
+- **Filter before forwarding.** Before sending review findings back to a lane, strike the unreachable ones. A fix round that grows the code for edge cases is reverted.
+- **Cap the loop.** One delta round. After that, any remaining finding needs a demonstrated producer-reachable failure to keep the lane open. Time-box lanes at about 2 hours or 2 review rounds.
+- **Papers get clarity reviews only:** writing quality, never code-level fact checks.

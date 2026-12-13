@@ -117,6 +117,8 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
     let mut shape = None;
     let mut size = None;
     let mut pg = None;
+    let mut placement_seen = false;
+    let mut dimensions_seen = false;
     for attr in &node.attributes {
         match (attr.name.as_str(), &attr.value) {
             ("comm_type", Some(AttributeValue::Int64(value))) if shape.is_none() => {
@@ -136,10 +138,11 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
                 });
             }
             ("comm_size", Some(AttributeValue::Int64(value))) if size.is_none() => {
-                size = u64::try_from(*value).ok().filter(|&value| value > 0);
-                if size.is_none() {
-                    return Err(invalid(MISMATCH, "comm_size must be positive"));
-                }
+                // An explicit zero must match across ranks before ASTRA pads it.
+                size = Some(
+                    u64::try_from(*value)
+                        .map_err(|_| invalid(MISMATCH, "comm_size must be nonnegative"))?,
+                );
             }
             ("pg_name", Some(AttributeValue::String(value))) if pg.is_none() => {
                 pg = Some(if value.is_empty() {
@@ -150,7 +153,24 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
                         .map_err(|_| invalid(MISMATCH, "invalid pg_name"))?
                 });
             }
-            ("comm_type" | "comm_size" | "pg_name", _) => {
+            ("is_cpu_op", Some(AttributeValue::Bool(cpu))) if !placement_seen => {
+                if *cpu {
+                    return Err(invalid("UnsupportedChakraCollective", "CPU communication"));
+                }
+                placement_seen = true;
+            }
+            ("involved_dim", Some(AttributeValue::BoolList(mask))) if !dimensions_seen => {
+                // The rail replay has one active dimension. An omitted mask enables
+                // all dimensions, as does ASTRA's default all-true list.
+                if mask.is_empty() || mask.contains(&false) {
+                    return Err(invalid(
+                        "UnsupportedChakraCollective",
+                        "unsupported dimension mask",
+                    ));
+                }
+                dimensions_seen = true;
+            }
+            ("comm_type" | "comm_size" | "pg_name" | "is_cpu_op" | "involved_dim", _) => {
                 return Err(node_error(
                     MISMATCH,
                     rank,
@@ -176,6 +196,9 @@ fn parse_step(node: &Node, rank: u64, groups: &BTreeMap<u32, Group>) -> Result<S
     let shape = shape.ok_or_else(|| invalid(MISMATCH, "collective is missing comm_type"))?;
     let mut bytes = size.ok_or_else(|| invalid(MISMATCH, "collective is missing comm_size"))?;
     if shape == CollectiveShape::AllGather {
+        if bytes == 0 {
+            return Err(invalid(MISMATCH, "AllGather comm_size must be positive"));
+        }
         bytes = bytes
             .checked_mul(group.ranks.len() as u64)
             .ok_or_else(|| invalid(MISMATCH, "AllGather payload overflows bytes"))?;
@@ -480,16 +503,75 @@ impl WorkloadBuilder {
             after,
         )
     }
+
+    /// Consecutive collectives can change communicators. Each instance joins
+    /// just the preceding groups it shares hosts with and its compute anchor.
+    fn issue(
+        &mut self,
+        instances: Vec<Communication>,
+        groups: &BTreeMap<u32, Group>,
+        stream: u32,
+        anchor: Option<usize>,
+        previous: &mut Vec<usize>,
+    ) -> Result<(), ChakraError> {
+        let mut previous_at_rank = Vec::new();
+        if !previous.is_empty() {
+            // A non-root collective must name a compute predecessor in Days.
+            if anchor.is_none() {
+                return Err(ChakraError::new(
+                    DEPENDENCIES,
+                    "consecutive model collectives have no shared compute ancestor",
+                ));
+            }
+            previous_at_rank.resize(groups[&0].ranks.len(), None);
+            for op in previous.drain(..) {
+                for &rank in &self.inner.groups[self.inner.operations[op].group] {
+                    previous_at_rank[rank as usize] = Some(op);
+                }
+            }
+        }
+        for c in instances {
+            let group = &groups[&c.pg];
+            if group.local {
+                return Err(ChakraError::new(
+                    DEPENDENCIES,
+                    "terminal data collective is server-local",
+                ));
+            }
+            let mut after = anchor.as_slice().to_vec();
+            if !previous_at_rank.is_empty() {
+                let shared = group
+                    .ranks
+                    .iter()
+                    .filter_map(|&rank| previous_at_rank[rank as usize])
+                    .collect::<BTreeSet<_>>();
+                after.extend(shared);
+            }
+            previous.push(self.collective(c, &group.ranks, stream, after));
+        }
+        self.next_ordinal += 1;
+        Ok(())
+    }
 }
 
-fn sorted_instances(
+/// Chakra's ASTRA replay conversion, after occurrence and rank matching.
+/// With one dataset split, Sys.cc:1009-1018 (518bd513) raises non-AllGather
+/// chunks to the world size before the ring or mesh splits by communicator.
+fn astra_instances(
     operations: impl Iterator<Item = Communication>,
     groups: &BTreeMap<u32, Group>,
 ) -> Vec<Communication> {
+    let world = groups[&0].ranks.len() as u64;
     let mut instances = operations
         .map(|c| (c.pg, c))
         .collect::<BTreeMap<_, _>>()
         .into_values()
+        .map(|mut c| {
+            if c.shape != CollectiveShape::AllGather {
+                c.bytes = c.bytes.max(world);
+            }
+            c
+        })
         .collect::<Vec<_>>();
     instances.sort_unstable_by_key(|c| groups[&c.pg].ranks[0]);
     instances
@@ -579,6 +661,7 @@ fn lower_plans(
     let mut local = Vec::new();
     let mut previous = Vec::new();
     let mut anchors = BTreeMap::new();
+    let mut model_anchor = None;
     for (i, step) in first.model.iter().enumerate() {
         match *step {
             Step::Compute(ns) => {
@@ -613,10 +696,11 @@ fn lower_plans(
                         _ => Err(divergent()),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let instances = sorted_instances(all.into_iter(), groups);
+                let instances = astra_instances(all.into_iter(), groups);
                 if groups[&c.pg].local {
                     let first_group = &groups[&c.pg];
-                    let shape = local_shape(c, first_group)?;
+                    let replay = instances[0];
+                    let shape = local_shape(replay, first_group)?;
                     if c.shape == CollectiveShape::AllToAll {
                         let first_delay = local_delay(shape, locality, mtu)?;
                         for other in instances {
@@ -624,12 +708,26 @@ fn lower_plans(
                             let other_shape = local_shape(other, other_group)?;
                             let other_delay = local_delay(other_shape, locality, mtu)?;
                             if other_delay != first_delay {
+                                let describe = |group: &Group, delay| {
+                                    let mut text =
+                                        format!("{} ranks: {delay} ns", group.ranks.len());
+                                    if c.bytes != replay.bytes {
+                                        if let Ok(raw) = local_shape(c, group)
+                                            .and_then(|shape| local_delay(shape, locality, mtu))
+                                        {
+                                            text.push_str(&format!(
+                                                " ({raw} ns before ASTRA padding)"
+                                            ));
+                                        }
+                                    }
+                                    text
+                                };
                                 return Err(ChakraError::new(
                                     UNEQUAL_LOCAL_ALL_TO_ALL,
                                     format!(
-                                        "server-local all-to-all communicators have unequal fused delays ({} ranks: {first_delay} ns vs {} ranks: {other_delay} ns)",
-                                        first_group.ranks.len(),
-                                        other_group.ranks.len(),
+                                        "server-local all-to-all communicators have unequal fused delays ({} vs {})",
+                                        describe(first_group, first_delay),
+                                        describe(other_group, other_delay),
                                     ),
                                 ));
                             }
@@ -644,34 +742,16 @@ fn lower_plans(
                     pending.add_local(local.len());
                     local.push(shape);
                 } else {
-                    let index = if let Some(compute) =
-                        take_compute(&mut pending, &mut local, locality, mtu)?
+                    if let Some(compute) = take_compute(&mut pending, &mut local, locality, mtu)? {
+                        model_anchor =
+                            Some(builder.push(ranks, compute, 0, std::mem::take(&mut previous)));
+                    } else if let Some(&anchor) = i.checked_sub(1).and_then(|pos| anchors.get(&pos))
                     {
-                        builder.push(ranks, compute, 0, std::mem::take(&mut previous))
-                    } else {
-                        // A queue fork can have emitted the immediately preceding compute.
-                        let index = i
-                            .checked_sub(1)
-                            .and_then(|position| anchors.get(&position))
-                            .copied()
-                            .ok_or_else(|| {
-                                ChakraError::new(
-                                    DEPENDENCIES,
-                                    "model collective has no preceding compute",
-                                )
-                            })?;
+                        // A queue fork already emitted the preceding compute.
                         previous.clear();
-                        index
-                    };
-                    for instance in instances {
-                        previous.push(builder.collective(
-                            instance,
-                            &groups[&instance.pg].ranks,
-                            0,
-                            vec![index],
-                        ));
+                        model_anchor = Some(anchor);
                     }
-                    builder.next_ordinal += 1;
+                    builder.issue(instances, groups, 0, model_anchor, &mut previous)?;
                 }
             }
         }
@@ -680,7 +760,7 @@ fn lower_plans(
         builder.push(ranks, compute, 0, previous);
     }
 
-    let mut previous_at_rank = vec![None; ranks.len()];
+    let mut previous = Vec::new();
     for (i, step) in first.queue.iter().enumerate() {
         let all = plans
             .iter()
@@ -692,29 +772,18 @@ fn lower_plans(
         {
             return Err(divergent());
         }
-        let mut current_at_rank = vec![None; ranks.len()];
-        for instance in sorted_instances(all.into_iter(), groups) {
-            let group = &groups[&instance.pg];
-            if group.local {
-                return Err(ChakraError::new(
-                    DEPENDENCIES,
-                    "terminal data collective is server-local",
-                ));
-            }
-            let shared = group
-                .ranks
-                .iter()
-                .filter_map(|&rank| previous_at_rank[rank as usize])
-                .collect::<BTreeSet<_>>();
-            let mut after = vec![anchors[&step.anchor]];
-            after.extend(shared);
-            let index = builder.collective(instance, &group.ranks, 1, after);
-            for &rank in &group.ranks {
-                current_at_rank[rank as usize] = Some(index);
-            }
-        }
-        previous_at_rank = current_at_rank;
-        builder.next_ordinal += 1;
+        let instances = astra_instances(all.into_iter(), groups);
+        builder.issue(
+            instances,
+            groups,
+            1,
+            Some(anchors[&step.anchor]),
+            &mut previous,
+        )?;
     }
     Ok(builder.inner)
 }
+
+#[cfg(test)]
+#[path = "lower_tests.rs"]
+mod tests;

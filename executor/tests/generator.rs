@@ -558,3 +558,22 @@ fn converging_emissions_keep_canonical_flow_order_at_the_source() {
         ]
     );
 }
+
+#[test]
+fn p21_finished_duration_does_not_need_an_unrepresentable_successor() {
+    // The only emission, the link arrival and the duration end all fit.
+    let mut image = image(GeneratorStatus::Scheduled, 1, 1);
+    image.stop_time_ns = 10;
+    image.initial_events[0].key.time_ns = 1;
+    let generator = &mut image.host_states[0].generators[0];
+    generator.next_emission.departure_time_ns = 1;
+    generator.kind = FlowGeneratorKind::Constant(ConstantGenerator {
+        first_departure_ns: 1,
+        interval_ns: u64::MAX,
+        packet_size_bytes: 1,
+        termination: GeneratorTermination::DurationNs(2),
+    });
+    validate(&image, Backend::Scalar).unwrap();
+    let run = run_scalar(&image, None).expect("no second emission lies within [1, 3)");
+    assert_eq!(run.summary.received_packets, 1);
+}

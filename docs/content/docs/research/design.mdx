@@ -32,14 +32,21 @@ protocols are compiled state machines over an immutable image.
 
 ## The proof surface
 
-Trace replay is not the only mechanized story. The `lean/DaysExecutor*`
-development proves five theorems about the execution machinery itself: the
-validity of the shipped horizon policy, serializability of each round and
-of whole runs, the service-start discipline those equalities require (with
-executable countermodels showing each clause necessary), and the
-intra-round reordering license that lets device backends batch work. An
-audit driver checks that every declaration these theorems reach rests only
-on Lean's three standard axioms.
+Besides trace replay, the `lean/DaysExecutor*` development proves five
+theorems about the execution model itself: the horizon Rust computes bounds
+every unseen remote event (F1); a successful round, and a whole run of
+successful rounds, has the same result as the canonical serial execution,
+given seven replay conditions (F2, F3); these hold, and services start only
+at `TxReady`, under a complete service contract (F4, with counterexamples
+that refute incomplete versions of the contract; they do not show the
+contract is necessary); and, given dependency completeness and commutation
+of independent steps, events at different targets in one round can run in
+any order that keeps each packet's causal order and each target's event
+order (F5). An audit driver checks that every declaration these theorems
+reach rests only on Lean's three standard axioms. The theorems are about the
+modelled handlers: the Lean comments cite the Rust source for each modelled
+transition, but that the Rust handlers implement the model is not proved;
+see [Executor proof surface](/docs/verification/design#executor-proof-surface).
 
 ## Trace certificates: workflow and trust boundary
 
@@ -57,8 +64,10 @@ trace. The canonical key differs by lineage:
 
 - **Legacy protocol families** sort rows by `(time_ns, event_id)` and
   reject duplicate keys. Canonicalization costs `O(n log n)` before the
-  linear replay.
-- **Days AGO families** (`tcp_check`, `sp_check`, `p10c_*`) key on the full `EventKey`
+  replay. Given launch data (`--pause-clock-ns`), the legacy PFC checker
+  instead rejects duplicate keys, pairs frames in `(event_id, time_ns)`
+  order, and replays by resolved simulator time and `event_id`.
+- **Days AGO families** (`days_*_check`) key on the full `EventKey`
   `(time_ns, phase, origin_node, origin_sequence)`; several strict-order
   checkers require the trace to arrive already in canonical order and
   reject otherwise, so the sort-based cost model does not apply to them.

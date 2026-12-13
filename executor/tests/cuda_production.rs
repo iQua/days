@@ -1,5 +1,9 @@
 #![cfg(feature = "cuda")]
 
+#[allow(dead_code)]
+#[path = "support/l7_admission.rs"]
+mod admission;
+
 use std::collections::VecDeque;
 
 use days_executor::{
@@ -524,7 +528,7 @@ fn cuda_two_runs_are_byte_exact() {
 
 #[test]
 fn cuda_continuation_state_crosses_graph_waves_exactly() {
-    let image = long_continuation_image();
+    let image = admission::after_ready(long_continuation_image(), 1);
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar continuation oracle must run");
     let uncapped = run_cuda_with_observations(

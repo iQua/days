@@ -11,7 +11,7 @@
 //!
 //! Every fixture lowers with those delays, runs to completion on Scalar, and equals Scalar on CPU
 //! (1, 2 and 4 workers), Metal and CUDA, under Full and Summary observation, at the stop, at stop/2
-//! and at checkpoints; its progress certificate is pinned under `lean/fixtures/p10c/`, where the
+//! and at checkpoints; its progress certificate is pinned under `lean/fixtures/days/p10c/`, where the
 //! LeanGuard collective campaign accepts it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -456,7 +456,7 @@ fn cpu_matches_scalar_on_every_fixture_and_checkpoint() {
     }
 }
 
-/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/p10c/`
+/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/p10c/`
 /// (`collective_collops_<label>_executor_accept.csv`). Set
 /// `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to regenerate.
 #[test]
@@ -469,7 +469,7 @@ fn the_certificates_are_scalar_generated() {
         )
         .unwrap_or_else(|error| panic!("{label}: {error}"));
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("lean/fixtures/p10c")
+            .join("lean/fixtures/days/p10c")
             .join(format!(
                 "collective_collops_{}_executor_accept.csv",
                 label.replace('-', "_")

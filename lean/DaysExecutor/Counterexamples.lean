@@ -482,11 +482,10 @@ abbrev TinyQueueStateFamily : StateFamily :=
   fun _ => TinyQueuePrivateState
 
 /-- Immutable descriptor data for the two concrete packet IDs. -/
-def queueCounterexampleDescriptor (payload : PayloadId) : PacketDescriptor :=
+def queueCounterexampleDescriptor (payload : PayloadId) : PacketIdentity :=
   { id := payload
     flow := 0
     sizeBytes := 1
-    ecnMarked := false
     kind := .data }
 
 /--
@@ -567,7 +566,7 @@ def queueCounterexampleImage : SimulationImage TinyQueueStateFamily :=
           eventKind := .remoteArrival
           minDelayNs := 1 } ]
     initialEvents := queueCounterexampleStartPending
-    packetDescriptor := queueCounterexampleDescriptor
+    packetIdentity := queueCounterexampleDescriptor
     initialPacketStore := fun node =>
       if node = 1 then
         [ownedReferenceFixtureEntry 12
@@ -758,7 +757,7 @@ def referenceCountBpacCommutativityCheck : Bool :=
   let remoteEnvelope : RemoteEnvelope :=
     { source := referenceCountPEvent.target
       event := referenceCountAEvent
-      packet := queueCounterexampleDescriptor referenceCountAEvent.payload }
+      packet := (queueCounterexampleDescriptor referenceCountAEvent.payload).toDescriptor false }
   let roundAfterExchange : NodeId → List PacketStoreEntry :=
     fun node =>
       installRemoteEnvelopesFor node [remoteEnvelope]
@@ -973,7 +972,7 @@ def tinyQueueTransitionResult
     packetReferenceIncrements :=
       stateReferenceIncrements queueCounterexampleImage node state nextState
     packetReferenceConsumptions :=
-      ownedEventReference queueCounterexampleImage event ::
+      eventPacketReferences queueCounterexampleImage event ++
         stateReferenceConsumptions queueCounterexampleImage node state nextState
     summaryDelta := RunSummary.zero
     observedPackets := []
@@ -1103,7 +1102,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           (ownedEnvelopeReference
             { source := node.id
               event := remote
-              packet := queueCounterexampleDescriptor remote.payload })
+              packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false })
           sourceStoreAfterEmission
       let sourceStoreAfterCompletion :=
         applyPacketEffects afterCompletion sourceStoreAfterExchange
@@ -1122,7 +1121,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           readyResult.nextState.committedService = [12] ∧
           readyResult.nextState.committedService.Nodup ∧
           readyResult.decisions.map ServiceDecision.packet = [12] ∧
-          ServiceDecisionChildrenMatch readyResult ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage readyResult ∧
           readyResult.children.map Event.kind =
             [.txComplete, .remoteArrival] ∧
           readyResult.children.map Event.payload = [12, 12] ∧
@@ -1131,7 +1130,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           afterArrival.nextState.committedService.Nodup ∧
           afterArrival.decisions = [] ∧
           ObservationRecordsUseEventKey remote afterArrival ∧
-          ServiceDecisionChildrenMatch afterArrival ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage afterArrival ∧
           CommittedServiceTransitionValid
             remote afterArrival.decisions readyResult.nextState afterArrival.nextState ∧
           afterArrival.nextState.committedService = [12] ∧
@@ -1140,7 +1139,7 @@ def fifoStrengthenedServiceContractCheck : Bool :=
           afterCompletion.nextState.committedService.Nodup ∧
           afterCompletion.decisions = [] ∧
           ObservationRecordsUseEventKey completion afterCompletion ∧
-          ServiceDecisionChildrenMatch afterCompletion ∧
+          ServiceDecisionChildrenMatch queueCounterexampleImage afterCompletion ∧
           CommittedServiceTransitionValid
             completion afterCompletion.decisions
               afterArrival.nextState afterCompletion.nextState ∧
@@ -1165,7 +1164,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
       kind := .remoteArrival
       payload }
   let envelope : RemoteEnvelope :=
-    { source := 1, event, packet := descriptor }
+    { source := 1, event, packet := descriptor.toDescriptor false }
   let state := queueCounterexampleLocalState node
   let eventReference := ownedEventReference queueCounterexampleImage event
   let envelopeReference := ownedEnvelopeReference envelope
@@ -1185,7 +1184,7 @@ def packetLifetimeRemovalRaceRejectedCheck : Bool :=
       (acquireOwnedReference envelopeReference held)
   decide (consumeThenIncrement = incrementThenConsume) &&
     decide (envelope.packet =
-      queueCounterexampleImage.packetDescriptor envelope.event.payload) &&
+      (queueCounterexampleImage.packetIdentity envelope.event.payload).toDescriptor envelope.event.ecnMarked) &&
     decide (PacketReferencesHeld [eventReference] held) &&
     decide (PacketReferencesHeld [envelopeReference] envelopeHeld) &&
     decide (ReferenceConsumptionsValid
@@ -1247,7 +1246,7 @@ def referenceProvenanceLaundererRejectedCheck : Bool :=
     ownedEnvelopeReference
       { source := node.id
         event := remote
-        packet := queueCounterexampleDescriptor remote.payload }
+        packet := (queueCounterexampleDescriptor remote.payload).toDescriptor false }
   let forged :=
     { tinyQueueTransitionResult false node e2 state with
       packetReferenceIncrements := [foreignCompletion, foreignEnvelope]
@@ -1420,9 +1419,9 @@ def PrivatePayloadSmugglerCountermodel : Prop :=
     ActualServiceStartDiscipline tinyQueuePrivatePayloadTransition ∧
     ServiceDecisionTraceComplete tinyQueuePrivatePayloadTransition ∧
     CommittedServiceNonPreemptive tinyQueuePrivatePayloadTransition ∧
-    ¬ ServiceDecisionEmissionsMatch tinyQueuePrivatePayloadTransition ∧
+    ¬ ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueuePrivatePayloadTransition ∧
     ¬ TxReadySelectionPrivateIrrelevant tinyQueuePrivatePayloadTransition ∧
-    ¬ CompleteActualServiceStartDiscipline tinyQueuePrivatePayloadTransition
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueuePrivatePayloadTransition
 
 /--
 Forbidden erasure-preemptor. A `RemoteArrival` applies its ordinary queue effect and then silently
@@ -1533,9 +1532,9 @@ def CommittedServiceErasurePreemptorCountermodel : Prop :=
     ActualServiceStartDiscipline tinyQueueErasurePreemptingTransition ∧
     ServiceDecisionTraceComplete tinyQueueErasurePreemptingTransition ∧
     TxReadySelectionPrivateIrrelevant tinyQueueErasurePreemptingTransition ∧
-    ServiceDecisionEmissionsMatch tinyQueueErasurePreemptingTransition ∧
+    ServiceDecisionEmissionsMatch queueCounterexampleImage tinyQueueErasurePreemptingTransition ∧
     ¬ CommittedServiceNonPreemptive tinyQueueErasurePreemptingTransition ∧
-    ¬ CompleteActualServiceStartDiscipline tinyQueueErasurePreemptingTransition
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage tinyQueueErasurePreemptingTransition
 
 /-- Concrete initial machine for both modeled executions. -/
 def queueCounterexampleMachine : MachineState TinyQueueStateFamily :=
@@ -1576,13 +1575,13 @@ def ReachableEagerSelectionCountermodel : Prop :=
       queueCounterexampleImage
       (tinyQueueTransition true)
       queueCounterexampleMachine ∧
-    CompleteActualServiceStartDiscipline (tinyQueueTransition false) ∧
+    CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
     ActualServiceStartDiscipline (tinyQueueTransition true) ∧
     ServiceDecisionTraceComplete (tinyQueueTransition true) ∧
-    ServiceDecisionEmissionsMatch (tinyQueueTransition true) ∧
+    ServiceDecisionEmissionsMatch queueCounterexampleImage (tinyQueueTransition true) ∧
     CommittedServiceNonPreemptive (tinyQueueTransition true) ∧
     ¬ TxReadySelectionPrivateIrrelevant (tinyQueueTransition true) ∧
-    ¬ CompleteActualServiceStartDiscipline (tinyQueueTransition true) ∧
+    ¬ CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition true) ∧
     ∃ canonicalFinish eagerFinish,
       ExecutionInOrder
         queueCounterexampleImage

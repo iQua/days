@@ -1,4 +1,4 @@
-import DaysExecutor.Event
+import DaysExecutor.Timers
 
 namespace DaysExecutor
 
@@ -13,7 +13,7 @@ inductive NodeKind where
 /-- Stable flow identifier used by immutable packet descriptors. -/
 abbrev FlowId := Nat
 
-/-- PFC control data carried by an ordinary reverse-channel `RemoteArrival`. -/
+/-- PFC control data carried by a reverse-channel `RemoteArrival` (scalar.rs:6812–6855). -/
 structure PfcHeader where
   controlledLink : LinkId
   priority : Nat
@@ -21,19 +21,48 @@ structure PfcHeader where
   deriving DecidableEq, Repr, Ord
 
 /--
-Packet payload category at the abstraction used by the executor proofs. PFC remains a typed packet
-payload and deliberately does not extend `EventKind`.
+PFC and StageNotify are packet payloads on the existing `RemoteArrival` event kind
+(`executor/src/scalar.rs:2943–2947,3545–3554`). A StageNotify also names the sender's
+`PacingTimer` before it crosses the lane (`scalar.rs:2249–2269,2402–2423,4194–4197`).
 -/
 inductive PacketKind where
   | data
   | feedback
   | pfc (header : PfcHeader)
+  /-- Permanent source-local, zero-byte token (executor/src/image.rs:1062–1063). -/
+  | rocePacingTimer
+  | stageNotify
   deriving DecidableEq, Repr, Ord
 
 /--
-Immutable packet data carried alongside remote events by the CPU backend, mirroring
-`executor/src/image.rs:162-173` (`PacketDescriptor`).
+Semantic classification of Rust's channel indices. The validator separates PFC monitors and
+notify lanes from routed service (`executor/src/validate.rs:809–813,6238–6280`).
+The PFC link below is the *controlled* link, distinct from the channel's reverse link.
 -/
+inductive DeliveryLane where
+  | service
+  | pfc (controlledLink : LinkId)
+  | stageNotify
+  deriving DecidableEq, Repr
+
+/-- The descriptor determines the lane independently of the decision trace. -/
+def PacketKind.deliveryLane : PacketKind → Option DeliveryLane
+  | .data | .feedback => some .service
+  | .pfc header => some (.pfc header.controlledLink)
+  | .stageNotify => some .stageNotify
+  | .rocePacingTimer => none
+
+/-- Per-attempt identity shared by all holders. Projecting the Rust descriptor
+(`executor/src/image.rs:956–963,1004–1044`) leaves the mutable CE bit on the wire.
+A retry has a fresh payload ID, even when it repeats the same sequence number. -/
+structure PacketIdentity where
+  id : PayloadId
+  flow : FlowId
+  sizeBytes : Nat
+  kind : PacketKind
+  deriving DecidableEq, Repr
+
+/-- A particular wire copy or observation, including its current CE bit. -/
 structure PacketDescriptor where
   id : PayloadId
   flow : FlowId
@@ -41,6 +70,44 @@ structure PacketDescriptor where
   ecnMarked : Bool
   kind : PacketKind
   deriving DecidableEq, Repr
+
+def PacketDescriptor.identity (packet : PacketDescriptor) : PacketIdentity :=
+  ⟨packet.id, packet.flow, packet.sizeBytes, packet.kind⟩
+
+def PacketIdentity.toDescriptor (p : PacketIdentity) (ce : Bool) : PacketDescriptor :=
+  ⟨p.id, p.flow, p.sizeBytes, ce, p.kind⟩
+
+@[simp] theorem PacketIdentity.id_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).id = p.id := rfl
+
+@[simp] theorem PacketIdentity.ecnMarked_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).ecnMarked = ce := rfl
+
+@[simp] theorem PacketIdentity.identity_toDescriptor (p : PacketIdentity) (ce : Bool) :
+    (p.toDescriptor ce).identity = p := rfl
+
+@[simp] theorem PacketDescriptor.toDescriptor_identity (p : PacketDescriptor) :
+    p.identity.toDescriptor p.ecnMarked = p := rfl
+
+/-- A successful ECN decision only sets CE (executor/src/scalar.rs:3176–3205,6883–6889). -/
+def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
+  { packet with ecnMarked := true }
+
+@[simp] theorem PacketDescriptor.identity_markEcn (packet : PacketDescriptor) :
+    packet.markEcn.identity = packet.identity := rfl
+
+/-- The original sequence of a TCP wire attempt and whether its ID is
+in the initial packet table. A generated retry can be on the wire even
+when its ID is unavailable for delayed wakeup readback (L7 scalar.rs:7473–7479). -/
+structure TcpAttempt where
+  sequence : Nat
+  imported : Bool
+
+/-- A partial ACK can move a ledger entry's sequence and size without
+changing the packet on the wire (executor/src/tcp_ledger.rs:154–189). -/
+structure TcpSegment where
+  sequence : Nat
+  packet : PacketIdentity
 
 /--
 The structural holder of one descriptor reference. Rust's pending futures are keyed by
@@ -63,7 +130,7 @@ inductive ReferenceOwner where
 
 /-- One immutable descriptor reference paired with its exact structural holder. -/
 structure OwnedPacketReference where
-  descriptor : PacketDescriptor
+  descriptor : PacketIdentity
   owner : ReferenceOwner
   deriving DecidableEq, Repr
 
@@ -73,7 +140,7 @@ length has the same aggregate meaning as the former reference count, while exact
 prevents a transition from consuming another event's hold.
 -/
 structure PacketStoreEntry where
-  descriptor : PacketDescriptor
+  descriptor : PacketIdentity
   owners : List ReferenceOwner
   deriving DecidableEq, Repr
 
@@ -98,6 +165,9 @@ structure RoleState (State : StateFamily) (kind : NodeKind) where
   privateState : State kind
   serviceQueue : List PayloadId
   committedService : List PayloadId
+  /-- Wire copies marked while queued or in service at this LP. A sender ledger
+  seed or wakeup by itself has no place here (tcp_ledger.rs:130–150). -/
+  marked : List PayloadId := []
 
 /--
 Semantic LP identity and role-specific state slot mirroring
@@ -159,8 +229,8 @@ def linkArrivalTimeNs (link : LinkDescriptor) (startTimeNs bytes : Nat) : Nat :=
   startTimeNs + linkDelayNs link bytes
 
 /--
-Declared cross-LP event channel mirroring `executor/src/image.rs:209-220`
-(`RemoteChannel`).
+Declared cross-LP event channel (`executor/src/image.rs:1171–1182`) with its semantic
+lane derived during validation, not an extra field in the Rust event.
 -/
 structure RemoteChannel where
   source : NodeId
@@ -168,6 +238,15 @@ structure RemoteChannel where
   link : LinkId
   eventKind : EventKind
   minDelayNs : Nat
+  lane : DeliveryLane := .service
+  deriving DecidableEq, Repr
+
+/-- Host pair and whole-chunk size of a delay-only flow (validate.rs:1167–1178,4331–4383). -/
+structure NotifyFlow where
+  flow : FlowId
+  source : NodeId
+  target : NodeId
+  chunkBytes : Nat
   deriving DecidableEq, Repr
 
 /--
@@ -182,11 +261,17 @@ structure SimulationImage (State : StateFamily) where
   channels : List RemoteChannel
   initialEvents : List Event
   /--
-  Immutable semantic descriptor oracle. Rust materializes generated descriptors on demand and
-  transports them in `RemoteEnvelope`; the model uses this total oracle to state descriptor
-  identity without pretending `initial_packets` is a whole-run table.
+  Immutable identity by wire-attempt ID. Generated packets can appear on demand.
+  The transport and local state carry the per-copy CE bit separately.
   -/
-  packetDescriptor : PayloadId → PacketDescriptor
+  packetIdentity : PayloadId → PacketIdentity
+  /-- Initial packet-table CE, consulted only for imports and permanent pins
+  (executor/src/scalar.rs:1607–1619, validate.rs:7469–7506). -/
+  initialCE : PayloadId → Bool := fun _ => false
+  /-- Permanent LP holds from image preparation, separate from dispatch
+  reference counts. These include the RoCE pacer and imported orphan packets
+  (executor/src/cpu.rs:3896–3907,3927–3947). -/
+  pinnedPayloads : NodeId → List PayloadId := fun _ => []
   /--
   Per-LP initial descriptor owners derived from futures, queues, and in-service state by the CPU
   constructor at `executor/src/cpu.rs:3053-3166`; this is semantic prepared-image data, not an
@@ -196,6 +281,67 @@ structure SimulationImage (State : StateFamily) where
   /-- Initial per-origin allocation cursor derived from role state during image preparation. -/
   initialNextOriginSeq : NodeId → Nat
   payloadBytes : PayloadId → Nat
+  /-- Physical switch identifier of a switch LP (`executor/src/validate.rs:1274–1288`). -/
+  physicalSwitch : NodeId → Nat := id
+  /-- Packet ingress link and priority at a monitor (`scalar.rs:2973–2986,6750–6774`). -/
+  pfcIngress : NodeId → PayloadId → Option (LinkId × Nat) := fun _ _ => none
+  notifyFlows : List NotifyFlow := []
+  /-- All active TCP timers and outstanding RoCE deadlines of this LP's finite
+  sender table (scalar.rs:3994–3997,5027–5052,7183–7203). Feedback checks both
+  projections for duplicate flows and attempts, independently of the event queue. -/
+  armedTimers : (node : NodeDescriptor) → RoleState State node.kind →
+    List (FlowId × ArmedTimer) := fun _ _ => []
+  /-- The host's normalized unacknowledged segments. Their size may reflect a
+  partial ACK, unlike the wire attempt (tcp_ledger.rs:130–150,154–189). -/
+  tcpSegments : (node : NodeDescriptor) → RoleState State node.kind →
+    List TcpSegment := fun _ _ => []
+  /-- Per-wire TCP metadata, absent for other payloads. -/
+  tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
+  /-- Sender's fixed MSS if its state is present (L7 validate.rs:9092–9106). -/
+  tcpMss : FlowId → Option Nat := fun _ => none
+
+def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
+    (state : RoleState State node.kind) (flow : FlowId) : Option ArmedTimer :=
+  (image.armedTimers node state).lookup flow
+
+/-- A wakeup, timer or control token never carries CE. Imported data packets
+may already be marked (executor/src/validate.rs:4820–4824, scalar.rs:2718–2741).
+The CE echo carried in a RoCE feedback header is a separate field. -/
+def EventMarkValid (image : SimulationImage State) (e : Event) : Prop :=
+  e.ecnMarked = true →
+    (image.packetIdentity e.payload).kind = .data ∧
+      (e.kind = .packetArrival ∨ e.kind = .remoteArrival ∨ e.kind = .txComplete)
+
+def RoleState.wireCopies (state : RoleState State kind) : List PayloadId :=
+  state.serviceQueue ++ state.committedService
+
+/-- Marks belong to data actually queued or committed here. They cannot be
+read from another LP, a sender seed or a previous observation. -/
+def LocalMarksValid (image : SimulationImage State) (state : RoleState State kind) : Prop :=
+  state.marked.Nodup ∧ ∀ p ∈ state.marked,
+    p ∈ state.wireCopies ∧ (image.packetIdentity p).kind = .data
+
+/-- Initial siblings and the committed owner come from the *same* imported
+packet. Subsequent copies are LP-local and may have different marks. -/
+def Event.carriesWire (event : Event) : Bool :=
+  event.kind == .packetArrival || event.kind == .remoteArrival || event.kind == .txComplete
+
+def InitialMarksValid (image : SimulationImage State) : Prop :=
+  (∀ e ∈ image.initialEvents, EventMarkValid image e ∧
+    (e.carriesWire = true → e.ecnMarked = image.initialCE e.payload)) ∧
+  (∀ kind, ∀ state ∈ image.stateArena kind, LocalMarksValid image state ∧
+    ∀ p ∈ state.wireCopies, state.marked.contains p = image.initialCE p) ∧
+  (∀ node ∈ image.nodes, ∀ p ∈ image.pinnedPayloads node.id,
+    (image.initialCE p = true → (image.packetIdentity p).kind = .data) ∧
+    ((image.packetIdentity p).kind = .rocePacingTimer →
+      node.kind = .host ∧ (image.packetIdentity p).sizeBytes = 0))
+
+theorem InitialMarksValid.siblings {image : SimulationImage State} (h : InitialMarksValid image)
+    {first second : Event} (hf : first ∈ image.initialEvents) (hs : second ∈ image.initialEvents)
+    (hfw : first.carriesWire = true) (hsw : second.carriesWire = true)
+    (hid : first.payload = second.payload) :
+    first.ecnMarked = second.ecnMarked := by
+  rw [(h.1 first hf).2 hfw, (h.1 second hs).2 hsw, hid]
 
 /--
 Small total list lookup used for Rust's checked state-slot indexing at
@@ -277,12 +423,27 @@ Unique directed-link identifiers required by checked Rust lookup at
 def UniqueLinkIds (image : SimulationImage State) : Prop :=
   (image.links.map LinkDescriptor.id).Nodup
 
+/-- Rust counts direct channels before classifying them as notify lanes. A service channel
+on a second direct link is another candidate (`executor/src/validate.rs:6329–6354`). -/
+def notifyLaneCandidates (image : SimulationImage State) (flow : NotifyFlow) : List RemoteChannel :=
+  image.channels.filter fun channel =>
+    channel.source = flow.source ∧ channel.target = flow.target ∧
+      ∃ link ∈ image.links, link.id = channel.link ∧
+        link.source = flow.source ∧ link.physicalTarget = flow.target
+
 /--
-Unique `(link, route-selected target)` channel declarations, mirroring duplicate rejection at
-`executor/src/validate.rs:1047-1051`.
+Routed service keys by link and target (`executor/src/validate.rs:6270–6278`).
+PFC keys by controller and controlled link, whose source fixes the target (1422–1429,
+1473–1481). Sibling controllers can therefore share a reverse link and target.
+Each ordered host pair with notify flows has exactly one dedicated lane (6338–6367).
 -/
 def UniqueChannelRoutes (image : SimulationImage State) : Prop :=
-  (image.channels.map fun channel => (channel.link, channel.target)).Nodup
+  (image.notifyFlows.map NotifyFlow.flow).Nodup ∧
+    (image.channels.map fun channel =>
+      (channel.lane, if channel.lane = .service then channel.link else channel.source,
+        channel.target)).Nodup ∧
+    ∀ flow ∈ image.notifyFlows,
+      (notifyLaneCandidates image flow).map RemoteChannel.lane = [.stageNotify]
 
 /--
 Every initial event targets a declared LP, matching validation at
@@ -307,8 +468,8 @@ transported at `executor/src/cpu.rs:664-667`.
 -/
 def DescriptorOracleWellFormed (image : SimulationImage State) : Prop :=
   ∀ payload,
-    (image.packetDescriptor payload).id = payload ∧
-      (image.packetDescriptor payload).sizeBytes = image.payloadBytes payload
+    (image.packetIdentity payload).id = payload ∧
+      (image.packetIdentity payload).sizeBytes = image.payloadBytes payload
 
 /--
 An owned descriptor store is in the strict payload-key order exposed by Rust's
@@ -343,15 +504,40 @@ def ownedReferenceCount
 def ownedEventReference
     (image : SimulationImage State)
     (event : Event) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor event.payload
+  { descriptor := image.packetIdentity event.payload
     owner := .pendingEvent event.key }
+
+/--
+A retransmission timeout contributes no packet owner in the model. An imported
+timeout can name a payload even without an active arm or a live descriptor
+(`a4ca3b34:executor/src/scalar.rs:163–169`, `validate.rs:2380–2406,6673–6680`).
+`TxReady` holds its own wakeup token independently of the selected packet.
+The Scalar export rule for a shared ID is specified in `gatherResidents`.
+-/
+def eventPacketReferences (image : SimulationImage State) (event : Event) :
+    List OwnedPacketReference :=
+  if event.kind = .retransmissionTimeout then [] else [ownedEventReference image event]
+
+theorem eq_ownedEventReference_of_mem {image : SimulationImage State} {event : Event}
+    {reference : OwnedPacketReference} (h : reference ∈ eventPacketReferences image event) :
+    reference = ownedEventReference image event := by
+  unfold eventPacketReferences at h
+  split at h
+  · contradiction
+  · exact List.mem_singleton.mp h
+
+/-- Exact future-list owners at one LP, excluding packetless timers. -/
+def pendingOwnedReferencesFor (image : SimulationImage State) (target : NodeId)
+    (pending : List Event) : List OwnedPacketReference :=
+  (pending.filter fun event =>
+    event.target = target ∧ event.kind ≠ .retransmissionTimeout).map (ownedEventReference image)
 
 /-- The hold owned by one queue residency at an LP. -/
 def ownedQueueReference
     (image : SimulationImage State)
     (node : NodeId)
     (payload : PayloadId) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor payload
+  { descriptor := image.packetIdentity payload
     owner := .queueEntry node payload }
 
 /-- The hold owned by one committed in-service slot at an LP. -/
@@ -359,7 +545,7 @@ def ownedInServiceReference
     (image : SimulationImage State)
     (node : NodeId)
     (payload : PayloadId) : OwnedPacketReference :=
-  { descriptor := image.packetDescriptor payload
+  { descriptor := image.packetIdentity payload
     owner := .inService node payload }
 
 /--
@@ -374,13 +560,26 @@ def ownedRoleStateReferences
   state.serviceQueue.map (ownedQueueReference image node.id) ++
     state.committedService.map (ownedInServiceReference image node.id)
 
+/-- Removing the processed event splits the pending owners into the consumed
+part and the retained part. A timer consumes the empty list. -/
+theorem pendingOwnedReferencesFor_split (image : SimulationImage State)
+    (target : NodeId) (pending : List Event) (event : Event)
+    (hevent : event ∈ pending) (htarget : event.target = target) :
+    (pendingOwnedReferencesFor image target pending).Perm
+      (eventPacketReferences image event ++ pendingOwnedReferencesFor image target
+        (pending.erase event)) := by
+  have h := ((List.perm_cons_erase hevent).filter fun candidate =>
+    decide (candidate.target = target ∧ candidate.kind ≠ .retransmissionTimeout)).map
+      (ownedEventReference image)
+  by_cases htimer : event.kind = .retransmissionTimeout <;>
+    simpa [pendingOwnedReferencesFor, eventPacketReferences, htarget, htimer] using h
+
 /-- Initial pending and mutable-state owners assigned to one LP. -/
 def initialOwnedReferencesFor
     (image : SimulationImage State)
     (node : NodeDescriptor)
     (state : RoleState State node.kind) : List OwnedPacketReference :=
-  ((image.initialEvents.filter fun event => event.target = node.id).map
-      (ownedEventReference image)) ++
+  pendingOwnedReferencesFor image node.id image.initialEvents ++
     ownedRoleStateReferences image node state
 
 /--
@@ -419,7 +618,7 @@ def InitialPacketStoresWellFormed (image : SimulationImage State) : Prop :=
         ∀ entry ∈ image.initialPacketStore node.id,
           entry.owners ≠ [] ∧
             entry.owners.Nodup ∧
-            entry.descriptor = image.packetDescriptor entry.descriptor.id) ∧
+            entry.descriptor = image.packetIdentity entry.descriptor.id) ∧
     ∀ node ∈ image.nodes, ∀ state,
       stateAt? image node = some state →
       OwnedReferencesMatchStore
@@ -438,14 +637,37 @@ theorem initialPacketStore_sorted_of_wellFormed
     DescriptorStoreSorted (image.initialPacketStore node.id) :=
   (hwellFormed.1 node hnode).1
 
-/--
-Every origin's prepared cursor lies above all of its initial event sequences, matching validation
-at `executor/src/validate.rs:1876-1927`.
--/
+/-- Imported packet IDs across all LPs, including pins and sender-only segments.
+An unowned timeout has no packet to reserve (executor/src/validate.rs:643–659,6673–6688).
+Repeated holds do not change the reservation. -/
+def initialPayloadIds (image : SimulationImage State) : List PayloadId :=
+  (image.initialEvents.filter fun e => e.kind != .retransmissionTimeout).map Event.payload ++
+    image.nodes.flatMap fun node =>
+      (image.initialPacketStore node.id).map (fun entry => entry.descriptor.id) ++
+      image.pinnedPayloads node.id ++
+      (stateAt? image node).toList.flatMap fun state =>
+        state.wireCopies ++ (image.tcpSegments node state).map (fun segment => segment.packet.id)
+
+/-- A switch shares its origin cursor with PFC payload allocation. Reservation uses
+the ID's residue, independent of the packet kind, its holder or the key of an imported
+event (executor/src/validate.rs:643–659,8659–8681). -/
+def SwitchPayloadsReserved (image : SimulationImage State) (cursor : NodeId → Nat)
+    (ids : List PayloadId) : Prop :=
+  ∀ node ∈ image.nodes, node.kind = .switch →
+    ∀ p ∈ ids, p % image.nodes.length = node.id → p / image.nodes.length < cursor node.id
+
+instance (image : SimulationImage State) (cursor : NodeId → Nat) (ids : List PayloadId) :
+    Decidable (SwitchPayloadsReserved image cursor ids) := by
+  unfold SwitchPayloadsReserved
+  infer_instance
+
+/-- Every event origin advances its sequence. In addition the switch cursor
+reserves imported payloads (executor/src/validate.rs:8659–8681). -/
 def InitialOriginSequencesReserved (image : SimulationImage State) : Prop :=
-  ∀ node ∈ image.nodes, ∀ event ∈ image.initialEvents,
+  (∀ node ∈ image.nodes, ∀ event ∈ image.initialEvents,
     event.key.originNode = node.id →
-    event.key.originSeq < image.initialNextOriginSeq node.id
+    event.key.originSeq < image.initialNextOriginSeq node.id) ∧
+  SwitchPayloadsReserved image image.initialNextOriginSeq (initialPayloadIds image)
 
 /--
 Every directed link has a positive serialization rate, mirroring the checked error at
@@ -482,18 +704,59 @@ def DeclaredChannelEndpoints (image : SimulationImage State) : Prop :=
     (∃ source ∈ image.nodes, source.id = channel.source) ∧
     (∃ target ∈ image.nodes, target.id = channel.target)
 
-/--
-Channel/link source consistency mirroring `executor/src/validate.rs:1015-1045`.
+/-- A declared LP of a specified role. -/
+def HasRole (image : SimulationImage State) (id : NodeId) (kind : NodeKind) : Prop :=
+  ∃ node ∈ image.nodes, node.id = id ∧ node.kind = kind
 
-The channel target is intentionally not equated with `LinkDescriptor.physicalTarget`: after the
-port-LP split, Rust permits a route-selected egress LP behind the physical receiving node
-(`executor/src/image.rs:188-192`).
+/--
+Host identity is the LP itself. Only switch ports can have distinct LP IDs at one physical
+location (`executor/src/event.rs:3–7`, `executor/src/validate.rs:1274–1288`).
+-/
+def SamePhysicalLocation (image : SimulationImage State) (a b : NodeId) : Prop :=
+  a = b ∨ (HasRole image a .switch ∧ HasRole image b .switch ∧
+    image.physicalSwitch a = image.physicalSwitch b)
+
+/--
+Ordinary transmitters own their egress link. A PFC controller owns the event, but a sibling
+port on the same switch may own the reverse link. The recipient owns the controlled link,
+including host-link PFC (`executor/src/validate.rs:1398–1505`, `src/scenario/compile.rs:5168–5199`).
+Notify uses a dedicated positive-latency host pair, independent of link serialization
+(`executor/src/validate.rs:6316–6369`, `src/scenario/compile.rs:5088–5101`).
+-/
+def ChannelLinkValid (image : SimulationImage State) (channel : RemoteChannel)
+    (link : LinkDescriptor) : Prop :=
+  match channel.lane with
+  | .service => link.source = channel.source
+  | .pfc controlledLink =>
+      HasRole image channel.source .switch ∧
+      SamePhysicalLocation image link.source channel.source ∧
+      SamePhysicalLocation image link.physicalTarget channel.target ∧
+      channel.minDelayNs = linkDelayNs link 64 ∧
+      ∃ controlled ∈ image.links, controlled.id = controlledLink ∧
+        controlled.source = channel.target ∧
+        SamePhysicalLocation image controlled.physicalTarget channel.source
+  | .stageNotify =>
+      link.source = channel.source ∧ link.physicalTarget = channel.target ∧
+      channel.source ≠ channel.target ∧
+      HasRole image channel.source .host ∧ HasRole image channel.target .host ∧
+      0 < channel.minDelayNs ∧
+      (∃ flow ∈ image.notifyFlows, flow.source = channel.source ∧ flow.target = channel.target) ∧
+      ∀ other ∈ image.channels, other.lane = .service → other.link ≠ channel.link
+
+instance (image : SimulationImage State) (channel : RemoteChannel) (link : LinkDescriptor) :
+    Decidable (ChannelLinkValid image channel link) := by
+  unfold ChannelLinkValid SamePhysicalLocation HasRole
+  split <;> infer_instance
+
+/--
+Routed arrivals may target a different egress LP at the physical receiving switch
+(`executor/src/image.rs:1145–1157`). All three lanes deliver the same event kind.
 -/
 def ChannelsReferenceDirectedLinks (image : SimulationImage State) : Prop :=
   ∀ channel ∈ image.channels,
     ∃ link ∈ image.links,
       link.id = channel.link ∧
-      link.source = channel.source ∧
+      ChannelLinkValid image channel link ∧
       channel.eventKind = .remoteArrival
 
 /--
@@ -518,6 +781,7 @@ def StaticImageWellFormed (image : SimulationImage State) : Prop :=
     DeclaredLinkEndpoints image ∧
     PositiveChannelBounds image ∧
     DeclaredChannelEndpoints image ∧
-    ChannelsReferenceDirectedLinks image
+    ChannelsReferenceDirectedLinks image ∧
+    InitialMarksValid image
 
 end DaysExecutor

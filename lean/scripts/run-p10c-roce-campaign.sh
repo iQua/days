@@ -55,10 +55,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build p10c_roce_check
+lake build days_roce_check
 
-checker="$lean_dir/.lake/build/bin/p10c_roce_check"
-fixture_dir="$lean_dir/fixtures/p10c"
+checker="$lean_dir/.lake/build/bin/days_roce_check"
+fixture_dir="$lean_dir/fixtures/days/p10c"
 failures=0
 checked=0
 mutations=0
@@ -143,20 +143,21 @@ run_external_traces() {
 }
 if [[ -n "${P10C_ROCE_CAMPAIGN_NESTED:-}" ]]; then
   run_external_traces
-  echo "P10c RoCE campaign checks (external traces only): $checked"
+  echo "Days RoCE campaign checks (external traces only): $checked"
   exit "$failures"
 fi
 
-# mutate_receiver <label> <source.csv> <awk program> <expected REJECT line>
+# mutate_receiver <label> <source.csv> <awk program> <expected output> [expected exit]
 mutate_receiver() {
   local label="$1"
   local source="$2"
   local program="$3"
   local expected_output="$4"
+  local expected_exit="${5:-1}"
   local mutated="$campaign_tmp/receiver.csv"
   awk -F, -v OFS=, "$program" "$source" > "$mutated"
   mutations=$((mutations + 1))
-  if check_case "receiver/$label" 1 "$expected_output" receiver "$mutated"; then
+  if check_case "receiver/$label" "$expected_exit" "$expected_output" receiver "$mutated"; then
     mutations_caught=$((mutations_caught + 1))
   fi
 }
@@ -263,10 +264,10 @@ mutate_receiver "duplicate-key" "$rules" \
   'REJECT: line 4: duplicate or backward canonical event key'
 mutate_receiver "u64-parser-bound" "$rules" \
   'NR == 2 { $14 = "18446744073709551616" } { print }' \
-  "REJECT: line 2: value exceeds u64: '18446744073709551616'"
+  "line 2: value exceeds u64: '18446744073709551616'" 2
 mutate_receiver "half-blank-nack-mark" "$rules" \
   'NR == 4 { $27 = 7 } { print }' \
-  'REJECT: line 4: after_last_nack_psn and after_last_nack_time_ns must be both present or both blank'
+  'line 4: after_last_nack_psn and after_last_nack_time_ns must be both present or both blank' 2
 
 # --- Sender (joined with the DCQCN controller log) --------------------------------------------
 gbn="$fixture_dir/roce_sender_gbn_accept.csv"
@@ -301,10 +302,11 @@ mutate_sender() {
   local stop="$4"
   local program="$5"
   local expected_output="$6"
+  local expected_exit="${7:-1}"
   local mutated="$campaign_tmp/sender.csv"
   awk -F, -v OFS=, "$program" "$source" > "$mutated"
   mutations=$((mutations + 1))
-  if check_case "sender/$label" 1 "$expected_output" \
+  if check_case "sender/$label" "$expected_exit" "$expected_output" \
       sender "$mutated" "$dcqcn" --pfc "${source%.csv}.pfc.csv" $stop; then
     mutations_caught=$((mutations_caught + 1))
   fi
@@ -420,7 +422,7 @@ mutate_sender "payload-allocation-order" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'REJECT: sender: line 3: RoCE sender payloads out of allocation order (node_id=1)'
 mutate_sender "u128-credit-bound" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 2 { $32 = "340282366920938463463374607431768211456" } { print }' \
-  "REJECT: sender: line 2: value exceeds u128: '340282366920938463463374607431768211456'"
+  "sender: line 2: value exceeds u128: '340282366920938463463374607431768211456'" 2
 # Amendment 6: the joins between the sender rows and the controller rows.
 mutate_sender "echo-without-feedback-row" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 4 { $22 = 1 } { print }' \
@@ -658,8 +660,9 @@ mutate_nocc() {
     sender) sender="$mutated" ;;
     dcqcn) dcqcn="$mutated" ;;
   esac
+  local expected_exit="${6:-1}"
   mutations=$((mutations + 1))
-  if check_case "nocc/$label" 1 "$expected_output" \
+  if check_case "nocc/$label" "$expected_exit" "$expected_output" \
       trace "$sender" "$base.receiver.csv" "$dcqcn" --pfc "$base.pfc.csv" \
       "$(cat "$base.stop_time_ns")"; then
     mutations_caught=$((mutations_caught + 1))
@@ -712,10 +715,10 @@ mutate_nocc "mode-spliced-mid-trace" nocc_echo sender \
   'REJECT: sender: line 40: RoCE sender config discontinuity (node_id=2, flow_id=2)'
 mutate_nocc "unknown-mode" nocc_echo sender \
   'NR == 2 { $46 = "hpcc" } { print }' \
-  "REJECT: sender: line 2: invalid RoCE congestion_control: 'hpcc'"
+  "sender: line 2: invalid RoCE congestion_control: 'hpcc'" 2
 mutate_nocc "mode-column-missing" nocc_echo sender \
   '{ for (i = 46; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
-  'REJECT: sender: line 1: sender log lacks P16 sender schema column(s): congestion_control'
+  'sender: line 1: sender log lacks P16 sender schema column(s): congestion_control' 2
 
 # --- Pending events must fire (review H1) -----------------------------------------------------
 # A full run executes exactly the events with time <= stop_time_ns (scalar.rs run loop), so a
@@ -817,10 +820,11 @@ mutate_amended() {
   local stop="$5"
   local program="$6"
   local expected_output="$7"
+  local expected_exit="${8:-1}"
   local mutated="$campaign_tmp/amended.csv"
   awk -F, -v OFS=, "$program" "$source" > "$mutated"
   mutations=$((mutations + 1))
-  if check_case "sender/$label" 1 "$expected_output" \
+  if check_case "sender/$label" "$expected_exit" "$expected_output" \
       sender "$mutated" "$dcqcn" --pfc "$pfc" "$stop"; then
     mutations_caught=$((mutations_caught + 1))
   fi
@@ -863,7 +867,7 @@ mutate_amended "rewind-while-paused-not-restarting" "$paused" "$paused_dcqcn" "$
   'REJECT: sender: line 8: RoCE sender after-state mismatch'
 mutate_amended "class-paused-not-a-bit" "$paused" "$paused_dcqcn" "$paused_pfc" "$paused_stop" \
   'NR == 4 { $8 = 2 } { print }' \
-  "REJECT: sender: line 4: invalid bit: '2'"
+  "sender: line 4: invalid bit: '2'" 2
 mutate_amended "paused-tick-lost" "$paused" "$paused_dcqcn" "$paused_pfc" "$paused_stop" \
   'NR == 4 { for (i = 28; i <= 36; i++) before[i] = $i; next } NR == 6 { for (i = 28; i <= 36; i++) $i = before[i] } { print }' \
   'REJECT: sender: line 5: pending RoCE pacing tick at 2000 did not fire before this row (node_id=1, flow_id=3)'
@@ -906,7 +910,7 @@ fi
 # layouts are gone; their committed fixtures were converted. Deleting or renaming a column of a
 # current log is therefore a schema rejection, never a reading under another layout.
 lacks() {
-  echo "REJECT: sender: line 1: sender log lacks P16 sender schema column(s): $1"
+  echo "sender: line 1: sender log lacks P16 sender schema column(s): $1"
 }
 # drop_column <name>: an awk program printing every row without the named column.
 drop_column() {
@@ -930,28 +934,30 @@ rename_column() {
 wn_fmt="$fixture_dir/roce_trace_window_prefix_executor_accept"
 # format_trace <label> <expected exit> <expected output> <sender log>: the window prefix's trace.
 format_trace() {
-  mutations=$((mutations + $2))
+  local is_mut=0
+  [[ "$2" != 0 ]] && is_mut=1
+  mutations=$((mutations + is_mut))
   if check_case "format/$1" "$2" "$3" \
       trace "$4" "$wn_fmt.receiver.csv" "$wn_fmt.dcqcn.csv" --pfc "$wn_fmt.pfc.csv" \
       --horizon-ns "$(cat "$wn_fmt.horizon_ns")" "$(cat "$wn_fmt.stop_time_ns")"; then
-    mutations_caught=$((mutations_caught + $2))
+    mutations_caught=$((mutations_caught + is_mut))
   fi
 }
 format_trace "window-prefix-intact" 0 "ACCEPT" "$wn_fmt.sender.csv"
 drop_columns initial_rate_bps < "$wn_fmt.sender.csv" > "$campaign_tmp/format.csv"
-format_trace "initial-rate-column-deleted" 1 "$(lacks initial_rate_bps)" "$campaign_tmp/format.csv"
+format_trace "initial-rate-column-deleted" 2 "$(lacks initial_rate_bps)" "$campaign_tmp/format.csv"
 drop_columns initial_rate_bps maximum_rate_bps < "$wn_fmt.sender.csv" > "$campaign_tmp/format.csv"
-format_trace "both-rate-columns-deleted" 1 "$(lacks "maximum_rate_bps, initial_rate_bps")" "$campaign_tmp/format.csv"
+format_trace "both-rate-columns-deleted" 2 "$(lacks "maximum_rate_bps, initial_rate_bps")" "$campaign_tmp/format.csv"
 awk -F, -v OFS=, "$(rename_column maximum_rate_bps maximum_rate)" "$wn_fmt.sender.csv" > "$campaign_tmp/format.csv"
-format_trace "marker-renamed" 1 "$(lacks maximum_rate_bps)" "$campaign_tmp/format.csv"
+format_trace "marker-renamed" 2 "$(lacks maximum_rate_bps)" "$campaign_tmp/format.csv"
 awk -F, -v OFS=, "$(rename_column maximum_rate_bps maximum_rate)" "$wn_fmt.sender.csv" \
   | drop_columns initial_rate_bps > "$campaign_tmp/format.csv"
-format_trace "marker-renamed-and-initial-rate-deleted" 1 "$(lacks "maximum_rate_bps, initial_rate_bps")" "$campaign_tmp/format.csv"
+format_trace "marker-renamed-and-initial-rate-deleted" 2 "$(lacks "maximum_rate_bps, initial_rate_bps")" "$campaign_tmp/format.csv"
 # The reviewer's probe: the paused fixture with flow 3 re-rated to 9 Gb/s (its credit chain
 # recomputed) and initial_rate_bps deleted, which would leave the re-rate untied.
 awk -F, -v OFS=, "$(rerate 9000000000)" "$paused" | drop_columns initial_rate_bps > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
-if check_case "format/re-rated-pair-with-initial-rate-deleted" 1 "$(lacks initial_rate_bps)" \
+if check_case "format/re-rated-pair-with-initial-rate-deleted" 2 "$(lacks initial_rate_bps)" \
     sender "$campaign_tmp/format.csv" "$paused_dcqcn" --pfc "$paused_pfc" "$paused_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
@@ -960,7 +966,7 @@ fi
 drop_columns class_paused window_blocked data_class window_bytes variable_window maximum_rate_bps \
   initial_rate_bps < "$gbn" > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
-if check_case "format/pre-p16-unamended-layout" 1 \
+if check_case "format/pre-p16-unamended-layout" 2 \
     "$(lacks "class_paused, window_blocked, data_class, window_bytes, variable_window, maximum_rate_bps, initial_rate_bps")" \
     sender "$campaign_tmp/format.csv" "$gbn_dcqcn" --pfc "$gbn_pfc" "$gbn_stop"; then
   mutations_caught=$((mutations_caught + 1))
@@ -968,7 +974,7 @@ fi
 drop_columns window_blocked window_bytes variable_window maximum_rate_bps initial_rate_bps \
   < "$paused" > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
-if check_case "format/pre-p16-amended-layout" 1 \
+if check_case "format/pre-p16-amended-layout" 2 \
     "$(lacks "window_blocked, window_bytes, variable_window, maximum_rate_bps, initial_rate_bps")" \
     sender "$campaign_tmp/format.csv" "$paused_dcqcn" --pfc "$paused_pfc" "$paused_stop"; then
   mutations_caught=$((mutations_caught + 1))
@@ -1104,7 +1110,7 @@ mutate_pfc "partial-resume-leaves-class-paused" "$resume" "$resume_dcqcn" "$resu
   'REJECT: sender: line 8: RoCE resume row without a host RESUME of data_class 3 at node 1 at this event key'
 mutate_amended "data-class-out-of-range" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
   'NR == 2 { $10 = 8 } { print }' \
-  "REJECT: sender: line 2: data_class exceeds 7: '8'"
+  "sender: line 2: data_class exceeds 7: '8'" 2
 mutate_amended "data-class-discontinuity" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
   'NR == 5 { $10 = 4 } { print }' \
   'REJECT: sender: line 5: RoCE data_class discontinuity (node_id=1, flow_id=3)'
@@ -1115,11 +1121,17 @@ expect_warrant_reject "amended-log-without-pfc-log" \
   'REJECT: sender: the log carries data_class (Amendment 3); pass its PFC log with --pfc' \
   sender "$resume" "$resume_dcqcn" "$resume_stop"
 drop_columns data_class < "$resume" > "$campaign_tmp/amendment2-layout.csv"
-expect_warrant_reject "pause-rows-without-data-class" "$(lacks data_class)" \
-  sender "$campaign_tmp/amendment2-layout.csv" "$resume_dcqcn" "$resume_stop"
+mutations=$((mutations + 1))
+if check_case "warrant/pause-rows-without-data-class" 2 "$(lacks data_class)" \
+    sender "$campaign_tmp/amendment2-layout.csv" "$resume_dcqcn" "$resume_stop"; then
+  mutations_caught=$((mutations_caught + 1))
+fi
 drop_columns data_class < "$gbn" > "$campaign_tmp/amendment2-layout.csv"
-expect_warrant_reject "pfc-log-without-data-class" "$(lacks data_class)" \
-  sender "$campaign_tmp/amendment2-layout.csv" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop"
+mutations=$((mutations + 1))
+if check_case "warrant/pfc-log-without-data-class" 2 "$(lacks data_class)" \
+    sender "$campaign_tmp/amendment2-layout.csv" "$gbn_dcqcn" --pfc "$amended_gbn_pfc" "$gbn_stop"; then
+  mutations_caught=$((mutations_caught + 1))
+fi
 
 # --- Ruling C6: a pair whose first ticks are class-paused (no rate yet) ------------------------
 # A class-paused tick writes no rate, so a pair paused at its first tick has no known rate until
@@ -1286,7 +1298,7 @@ awk -F, -v OFS=, -v cut="$p_line" -v n="$n_line" -v c="$p_ctl" \
 expect_hp_reject "delete the host RESUME record" \
   "REJECT: sender: line $r_line: RoCE resume row without a host RESUME of data_class 3 at node $r_node at this event key" \
   "$hp.sender.csv" "$hp.receiver.csv" "$hp.dcqcn.csv" "$campaign_tmp/hp.pfc.csv"
-# 7b. The same deletion without the repair: the P10c PFC rules see the controller set jump.
+# 7b. The same deletion without the repair: the Days PFC rules see the controller set jump.
 awk -v cut="$p_line" 'NR != cut' "$hp.pfc.csv" > "$campaign_tmp/hp.pfc.csv"
 expect_hp_reject "delete the host RESUME record (unrepaired)" \
   "REJECT: pfc: line $((n_line - 1)): PFC controller-set discontinuity for queue (node_id=$r_node, queue_id=0, controlled_link=$p_link, priority=3)" \
@@ -1450,7 +1462,7 @@ expect_hp_reject "resume-restart-re-anchored" \
 # The anchor after is a required column.
 mutate_nocc "anchor-column-missing" nocc_echo sender \
   '{ for (i = 47; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
-  'REJECT: sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns'
+  'sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns' 2
 
 # --- Amendment 9 (P18 f2park floor rule & controller_due_ns) -----------------------------------
 # Hand accept fixture covering closing-send parks, early ACK (< floor), exact-floor ACK (== floor,
@@ -1475,7 +1487,7 @@ anchor_reject "f2park-exact-floor-ack-reanchors-on-window-timeout" "$wt" \
 # Column 48 (controller_due_ns) is required and cross-checked against the controller log.
 mutate_nocc "due-column-missing" nocc_echo sender \
   '{ NF = 47; print }' \
-  'REJECT: sender: line 1: sender log lacks P16 sender schema column(s): controller_due_ns'
+  'sender: line 1: sender log lacks P16 sender schema column(s): controller_due_ns' 2
 mutate_sender "due-forged-when-pristine" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 2 { $48 = 99999 } { print }' \
   'REJECT: sender: line 2: RoCE controller_due_ns (99999) differs from the controller'"'"'s due instant (18446744073709551615)'
@@ -1598,5 +1610,5 @@ fi
 
 run_external_traces
 
-echo "P10c RoCE campaign checks: $checked; mutations caught: $mutations_caught/$mutations"
+echo "Days RoCE campaign checks: $checked; mutations caught: $mutations_caught/$mutations"
 exit "$failures"

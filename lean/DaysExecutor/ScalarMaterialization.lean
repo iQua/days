@@ -36,7 +36,8 @@ def materializeScalarResult
           applyPacketEffects result (before.packetStore target)
         else
           before.packetStore target)
-    pending := insertEvents result.children (before.pending.erase event)
+    pending :=
+      insertEvents result.children (dispatchResidue event result.supersededTimer before.pending)
     summary := RunSummary.add before.summary result.summaryDelta
     observedPackets :=
       result.observedPackets.foldl
@@ -90,14 +91,16 @@ theorem materializeScalarResult_available
         child.key ∉ before.allocatedKeys)
     (hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference image event ::
+        (eventPacketReferences image event ++
           stateReferenceConsumptions image node
             (before.localState node) result.nextState))
     (hincrements :
       ReferenceIncrementsValid image node
         (before.localState node) result)
     (hnewStateNodup :
-      (ownedRoleStateReferences image node result.nextState).Nodup) :
+      (ownedRoleStateReferences image node result.nextState).Nodup)
+    (htimers : TimerUpdateValid image node event (before.localState node) result before.pending)
+    (hwire : WireEffectsValid image node event (before.localState node) result) :
     let after :=
       materializeScalarResult image node event result before
     AvailableEventStep image transition event before after ∧
@@ -130,9 +133,9 @@ theorem materializeScalarResult_available
       CanonicalPending after.pending := by
     unfold after materializeScalarResult
     exact canonicalPending_insertEvents result.children
-      (before.pending.erase event)
-      (canonicalPending_erase event before.pending hbefore.1)
-      hchildKeys hfreshPending
+      (dispatchResidue event result.supersededTimer before.pending)
+      (canonicalPending_dispatchResidue hbefore.1)
+      hchildKeys (freshEventKeys_dispatchResidue hfreshPending)
   have hdescriptorResult :=
     hdescriptors node event (before.localState node) result htransition
   have hsourceCoherent :
@@ -143,12 +146,12 @@ theorem materializeScalarResult_available
     exact scalar_source_store_coherent image horacle node event result
       before hbefore hnode hevent htarget hvalidConsumptions
       hincrements hdescriptorResult.1 hdescriptorResult.2.1
-      hchildKeys hchildrenFresh hafterCanonical hnewStateNodup
+      hafterCanonical hnewStateNodup
   have happlies :
       AppliesScalarTransitionResult image node event result
         before after := by
     refine ⟨?_, ?_, ?_, ⟨rfl, rfl, rfl, rfl⟩,
-      hvalidConsumptions, hincrements⟩
+      hvalidConsumptions, hincrements, htimers, hwire⟩
     · simp [after, materializeScalarResult]
     · unfold after materializeScalarResult
       simp only

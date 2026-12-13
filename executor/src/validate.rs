@@ -13,9 +13,6 @@ use crate::{
     SimulationImage, event_phase, resolve_transition,
 };
 
-const DEVICE_WFQ_BITS: u64 = 320;
-const DEVICE_WFQ_MAX_TOTAL_WEIGHT: u64 = u64::MAX / 1_000_000_000;
-
 /// Execution target whose representational limits are checked before running.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
@@ -133,10 +130,58 @@ impl Error for ValidationError {
 /// Per-flow counts of preloaded TCP acknowledgment arrivals.
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct PreloadedTcpAcks {
-    /// Every initial event that is a preloaded TCP ACK arrival for the flow.
+    /// Raw table count for the independent index comparison.
     total: u64,
-    /// The subset of `total` keyed at or below `image.stop_time_ns`.
+    /// Arrivals through the inclusive stop.
     within_stop_time: u64,
+    /// Distinct instants already covered by the runtime trigger allowance.
+    serialized: u64,
+    last_serialized_ns: u64,
+}
+
+impl PreloadedTcpAcks {
+    fn extra_triggers(self, status: GeneratorStatus) -> u64 {
+        // A scheduled source emission can use the same instant independently.
+        if status == GeneratorStatus::Scheduled {
+            self.within_stop_time
+        } else {
+            self.within_stop_time - self.serialized
+        }
+    }
+}
+
+/// No new transmission can complete on the reverse route's final link at or
+/// before the first pending instant. A later completion also excludes a second
+/// arrival in that slot if the link is still serving this ACK. Service and
+/// sibling validation check the owner, payload and exact propagation delay.
+fn serialized_tcp_ack(
+    image: &SimulationImage,
+    event: &crate::Event,
+    flow: &FlowDescriptor,
+) -> bool {
+    let Some(egress) = flow.reverse_route.last().and_then(|&id| link(image, id)) else {
+        return false;
+    };
+    let completion = event.key.time_ns.saturating_sub(egress.propagation_ns);
+    if completion <= image.initial_events[0].key.time_ns {
+        return true;
+    }
+    let Some(origin_seq) = event.key.origin_seq.checked_sub(1) else {
+        return false;
+    };
+    let key = crate::EventKey {
+        time_ns: completion,
+        phase: event_phase(EventKind::TxComplete),
+        origin_node: event.key.origin_node,
+        origin_seq,
+    };
+    image
+        .initial_events
+        .binary_search_by_key(&key, |e| e.key)
+        .is_ok_and(|index| {
+            let sibling = image.initial_events[index];
+            sibling.kind == EventKind::TxComplete && sibling.payload == event.payload
+        })
 }
 
 /// Generator-keyed views of the initial packet and event tables, and a flow-keyed view of the
@@ -170,8 +215,8 @@ struct FlowIndex {
     packet_items: Vec<usize>,
     /// `initial_packets` indices whose flow falls outside the dense flow table.
     unindexed_packets: Vec<usize>,
-    /// Preloaded TCP ACK arrival counts per dense flow slot.
-    preloaded_tcp_acks: Vec<PreloadedTcpAcks>,
+    /// Only flows with pending ACK arrivals need trigger bookkeeping.
+    preloaded_tcp_acks: HashMap<crate::FlowId, PreloadedTcpAcks>,
     /// Retransmission-timeout event counts per `(target, payload, deadline_ns)` identity.
     ///
     /// A `BTreeMap` rather than a flow-slot vector because the query key is a timer's executable
@@ -239,7 +284,7 @@ impl FlowIndex {
             }
         }
 
-        let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
+        let mut preloaded_tcp_acks = HashMap::<_, PreloadedTcpAcks>::new();
         let mut pfc_arrival_origins = HashMap::new();
         let mut retransmission_timeouts = BTreeMap::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
@@ -280,11 +325,19 @@ impl FlowIndex {
             if event.target != image.flows[slot].source {
                 continue;
             }
-            // Both counts are bounded by `initial_events.len()`, so neither can leave `u64`.
-            let counts = &mut preloaded_tcp_acks[slot];
+            // All counts are bounded by initial_events.len(). Credit at most
+            // one ACK per flow and instant, even in a burst of imported ACKs.
+            let counts = preloaded_tcp_acks.entry(packet.flow).or_default();
             counts.total += 1;
             if admissible {
                 counts.within_stop_time += 1;
+                let time = event.key.time_ns;
+                if (counts.serialized == 0 || counts.last_serialized_ns != time)
+                    && serialized_tcp_ack(image, event, &image.flows[slot])
+                {
+                    counts.serialized += 1;
+                    counts.last_serialized_ns = time;
+                }
             }
         }
 
@@ -461,9 +514,10 @@ impl FlowIndex {
     }
 
     /// Returns the preloaded TCP ACK arrival counts of `id`.
-    fn preloaded_tcp_acks(&self, image: &SimulationImage, id: crate::FlowId) -> PreloadedTcpAcks {
-        dense_flow_slot(image, id)
-            .and_then(|slot| self.preloaded_tcp_acks.get(slot).copied())
+    fn preloaded_tcp_acks(&self, id: crate::FlowId) -> PreloadedTcpAcks {
+        self.preloaded_tcp_acks
+            .get(&id)
+            .copied()
             .unwrap_or_default()
     }
 
@@ -664,22 +718,26 @@ pub fn validate(image: &SimulationImage, backend: Backend) -> Result<(), Validat
     validate_passes(image, backend, None)
 }
 
+/// Capture needs the same node IDs and state ownership as execution, including on
+/// from-zero test images that deliberately exercise guards outside production limits.
+pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), ValidationError> {
+    validate_node_ids(image)?;
+    validate_state_ownership(image)
+}
+
 /// An image validated once for the backend that will run it (P18 c4, ruling 2(a)).
 ///
 /// A device run used to validate its image twice: `compile` for Scalar, then the device entry for
 /// the device (431 G instructions at the 1,024-GPU flagship). A `ValidatedImage` carries the
-/// verdict instead: its fields are private and it hands out only shared references, so the image
-/// cannot change after validation, and a device entry given one validated for its own backend
-/// skips validation.
+/// verdict instead: its fields are private and it hands out only shared references. A device
+/// entry can reuse its own verdict until [`RunImage::take_states`] extracts the state tables.
 ///
 /// What it accepts is exactly what the two validations together accepted. For a device backend
 /// [`ValidatedImage::new`] runs the Scalar validation and then the device's own refusals, reusing
-/// the Scalar passes' products: the device's capability checks, its queue capacity and WFQ limits
+/// the Scalar passes' products: the device's capability checks, its queue capacity limit
 /// (`validate_owned_service_state`) and the parallel backends' zero-delay channel check, in
 /// [`validate`]'s order, so the first device error is the one the device validation reports.
-/// Every other device-dependent difference makes the device validation weaker than Scalar's: the
-/// global-time bound sums the service time of a subset of the initial packets on a device
-/// (`validate_global_time_capacity`), so a Scalar-valid image passes it there too.
+/// Time capacity is a property of the image and is identical on every backend.
 #[derive(Clone, Debug)]
 pub struct ValidatedImage {
     image: SimulationImage,
@@ -718,8 +776,8 @@ impl std::ops::Deref for ValidatedImage {
 }
 
 /// The image a device run is given: borrowed, which the run validates for its backend as it always
-/// has, or a [`ValidatedImage`] it takes over (P18 c4), which it validates only if it was validated
-/// for another backend.
+/// has, or a [`ValidatedImage`] it takes over (P18 c4), which it revalidates for another backend
+/// or after state extraction.
 #[derive(Debug)]
 pub enum RunImage<'image> {
     Borrowed(&'image SimulationImage),
@@ -747,13 +805,20 @@ impl RunImage<'_> {
         }
     }
 
-    /// Validates the image for `backend` unless it already was.
+    /// Reuses the verdict only while the image still owns its validated tables.
     pub fn validate_for(&self, backend: Backend) -> Result<(), ValidationError> {
-        match self {
-            Self::Validated(image) if image.backend() == backend => Ok(()),
-            _ => validate(self.image(), backend),
+        if let Self::Validated(image) = self {
+            // Validation proves a bijection between nodes and state slots. The only mutation
+            // possible is take_states, which empties both tables and leaves the nodes intact.
+            if image.backend() == backend
+                && image.host_states.len() + image.switch_states.len() == image.nodes.len()
+            {
+                return Ok(());
+            }
         }
+        validate(self.image(), backend)
     }
+
     /// The host and switch states a run's readback rebuilds into its result (P18 c5): a borrowed
     /// image's are cloned, as before; a validated image's are moved out, since the run consumes
     /// it, so the result does not hold a second copy beside the image. Taken once, after the
@@ -804,7 +869,7 @@ fn validate_passes(
     validate_generators(image, &flow_index)?;
     validate_backend_capabilities(image, backend)?;
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
-    validate_tcp_segment_ledger(image, &flow_index)?;
+    validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
     let (mut out_of_band_channels, pfc_ingresses) = validate_pfc(image, &flow_index)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
@@ -815,10 +880,10 @@ fn validate_passes(
     // `future_work` is a pure function of the image and was previously recomputed by
     // `validate_counters`. It is computed at its first consumer so that a rejection raised while
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
-    let future_work = validate_global_time_capacity(image, &flow_index, backend)?;
+    let future_work = validate_global_time_capacity(image, &flow_index)?;
     validate_service_event_consistency(image)?;
     validate_counters(image, &future_work)?;
-    validate_origin_sequences(image, &flow_index, &future_work)?;
+    validate_origin_sequences(image, &flow_index, &future_work, &actions)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
     validate_preloaded_arrival_capacity(image)?;
     validate_initial_payload_positions(image, &pfc_ingresses)?;
@@ -863,9 +928,14 @@ fn validate_backend_capabilities(
         match queue.scheduler {
             SchedulerKind::Fifo
             | SchedulerKind::StaticPriority { .. }
-            | SchedulerKind::WeightedFairQueue(_)
             | SchedulerKind::DeficitRoundRobin(_)
             | SchedulerKind::WeightedRoundRobin(_) => {}
+            SchedulerKind::WeightedFairQueue(_) => {
+                return Err(ValidationError::new(format!(
+                    "{backend} rejected this image. {}",
+                    crate::device_scheduler::WFQ_DEVICE_REFUSAL
+                )));
+            }
         }
     }
     Ok(())
@@ -1326,7 +1396,7 @@ fn derived_pfc_max_frame_bytes(
         }
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
-        let executable = executable_generator_packets(image, generator)? != 0;
+        let executable = executable_generator_packets(image, flow_index, generator)? != 0;
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
         let priority = usize::from(flow.priority);
         let feedback_priority = usize::from(flow.feedback_priority);
@@ -1359,10 +1429,10 @@ fn derived_pfc_max_frame_bytes(
             FlowGeneratorKind::Dcqcn(dcqcn) => (executable
                 || live_dcqcn_cnp_flows.contains(&flow.id))
             .then_some(dcqcn.cnp_size_bytes),
-            // Every data arrival at the receiver can answer with an ACK or NACK and a CNP, so
-            // feedback is live while data can still be sent or is in flight.
-            FlowGeneratorKind::Roce(roce) => (executable || roce.snd_una < generator.bytes_emitted)
-                .then(|| roce_feedback_max_bytes(image, flow)),
+            FlowGeneratorKind::Roce(roce) => (executable
+                || roce.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id))
+            .then(|| roce_feedback_max_bytes(image, flow)),
             FlowGeneratorKind::Constant(_) | FlowGeneratorKind::Rate(_) => None,
         };
         if let Some(size) = feedback {
@@ -1631,6 +1701,7 @@ fn validate_pfc<'image>(
         }
     }
 
+    let mut missing_tags = BTreeMap::new();
     for owner in image
         .nodes
         .iter()
@@ -1644,6 +1715,21 @@ fn validate_pfc<'image>(
             let (Some(egress_link), Some(pfc)) = (queue.egress_link, queue.pfc.as_ref()) else {
                 continue;
             };
+            if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
+                if !wfq.packet_finish_times.is_empty() {
+                    let switch = &image.switch_states[owner.state_slot as usize];
+                    if let Some(masks) = wfq_bypassed_priorities(
+                        image,
+                        switch,
+                        queue,
+                        wfq,
+                        egress_link,
+                        &controlled_priorities,
+                    )? {
+                        missing_tags.insert(egress_link, masks);
+                    }
+                }
+            }
             let expected = controllers_by_link_priority.get(&egress_link);
             for priority in 0..8 {
                 let unexpected = pfc.paused_by_controller[priority]
@@ -1657,6 +1743,36 @@ fn validate_pfc<'image>(
                         owner.id, controller
                     )));
                 }
+            }
+        }
+    }
+
+    if !missing_tags.is_empty() {
+        // A departed packet has no descriptor. Check all historical gaps in one route
+        // pass, requiring another priority of the same WFQ class on this egress.
+        for flow in &image.flows {
+            // Generic feedback uses the data priority on the reverse path. CNPs
+            // and RoCE replies can use a separate feedback priority there.
+            let data = 1u8 << flow.priority;
+            for (route, priorities) in [
+                (&flow.route, data),
+                (&flow.reverse_route, data | (1 << flow.feedback_priority)),
+            ] {
+                for link in route {
+                    if let Some(masks) = missing_tags.get_mut(link) {
+                        let class = (flow.id.0 % masks.len() as u64) as usize;
+                        if priorities & !masks[class] != 0 {
+                            masks[class] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        for (link, masks) in missing_tags {
+            if let Some(class) = masks.iter().position(|&mask| mask != 0) {
+                return Err(ValidationError::new(format!(
+                    "link {link:?} WFQ class {class} has no route at a bypassing priority"
+                )));
             }
         }
     }
@@ -2049,7 +2165,7 @@ fn validate_roce_generator(
     }
     // Credit capacity: every remaining tick at the maximum rate stays within u128 (checked
     // arithmetic: exact, and no heap allocation per queue pair).
-    let ticks = roce_grid_ticks(image, &generator, roce);
+    let ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
     u128::from(controller.config.maximum_rate_bps)
         .checked_mul(u128::from(pacer.pacing_interval_ns))
         .and_then(|tick| tick.checked_mul(u128::from(ticks)))
@@ -2074,11 +2190,6 @@ fn validate_roce_generator(
             "armed retransmission timer has no single pending event",
         ));
     }
-    if roce.rto_ns > u64::MAX - image.stop_time_ns {
-        return Err(invalid(
-            "retransmission timeout exceeds the deadline headroom",
-        ));
-    }
     if unreleased {
         validate_unreleased_roce_stage(generator, roce).map_err(invalid)?;
     }
@@ -2100,6 +2211,11 @@ fn validate_roce_generator(
             .is_some_and(|mark| mark.expected_psn > receiver.expected_psn)
     {
         return Err(invalid("receiver state disagrees with its sender"));
+    }
+    if !crate::roce::can_reach_acks(&roce, receiver.ack_every_packets) {
+        return Err(invalid(
+            "cannot guarantee ACK progress with retransmit_timeout_ns = 0: increase window_bytes or reduce ack_every_packets",
+        ));
     }
     Ok(())
 }
@@ -2142,8 +2258,16 @@ fn validate_roce_packets(image: &SimulationImage) -> Result<(), ValidationError>
             }
         }
         if let Some(ack) = ack {
-            let frontier = roce_receiver(image, flow).ok_or_else(invalid)?.expected_psn;
-            if !roce_boundary(ack, pacer.mtu_bytes, pacer.total_bytes) || ack > frontier {
+            let receiver = roce_receiver(image, flow).ok_or_else(invalid)?;
+            if packet.size_bytes != receiver.ack_size_bytes {
+                return Err(ValidationError::new(format!(
+                    "RoCE reply {:?} of flow {:?} has size {}, expected receiver ack_size_bytes {}",
+                    packet.id, packet.flow, packet.size_bytes, receiver.ack_size_bytes
+                )));
+            }
+            if !roce_boundary(ack, pacer.mtu_bytes, pacer.total_bytes)
+                || ack > receiver.expected_psn
+            {
                 return Err(invalid());
             }
         }
@@ -2316,8 +2440,8 @@ fn first_receiver<'a, T>(
     }
 }
 
-/// A resident emission belongs to its flow's source. A TCP attempt can have outlived its
-/// packet: only the armed (payload, deadline) pair at its allocating host then identifies it.
+/// A resident emission belongs to its flow's source. An ACK can rearm
+/// last_attempt without sending, even after its packet has been delivered.
 fn validate_timeout_owners(
     image: &SimulationImage,
     index: &FlowIndex,
@@ -2351,21 +2475,41 @@ fn validate_timeout_owners(
         }
         // Only a timeout stored away from its allocating host needs this index. Build each
         // such host once, including when a checkpoint contains many harmless stale attempts.
-        let active = active_tcp_by_host.entry(allocator).or_insert_with(|| {
-            image.host_states[owner.state_slot as usize]
-                .generators
-                .iter()
-                .filter_map(|g| {
-                    let FlowGeneratorKind::Tcp(tcp) = g.kind else {
-                        return None;
-                    };
-                    tcp.active_timer
-                        .map(|timer| ((timer.attempt, timer.deadline_ns), g.flow))
-                })
-                .collect::<HashMap<_, _>>()
+        let (active, rearm) = active_tcp_by_host.entry(allocator).or_insert_with(|| {
+            let mut active = HashMap::new();
+            let mut rearm = HashMap::new();
+            for g in &image.host_states[owner.state_slot as usize].generators {
+                let FlowGeneratorKind::Tcp(tcp) = &g.kind else {
+                    continue;
+                };
+                let Some(timer) = tcp.active_timer else {
+                    continue;
+                };
+                active.insert((timer.attempt, timer.deadline_ns), g.flow);
+                // With one byte left in flight, any advancing ACK retires
+                // the attempt. A new send or retransmit gets a fresh ID.
+                if tcp.bytes_in_flight > 1 {
+                    rearm.insert(tcp.last_attempt, g.flow);
+                }
+            }
+            (active, rearm)
         });
         if let Some(&flow) = active.get(&(payload, deadline)) {
             return Err(foreign_timeout_token(payload, flow, allocator, target));
+        }
+        // A new ACK uses the bounded RTT estimator. Keep harmless E5
+        // residue outside the interval in which a rearm could claim it.
+        let Some(&flow) = rearm.get(&payload) else {
+            continue;
+        };
+        if index
+            .first_admissible_event_time_ns
+            .is_some_and(|first| deadline.saturating_sub(first) >= crate::tcp::MIN_RTO_NS)
+            && deadline.saturating_sub(image.stop_time_ns) <= crate::tcp::MAX_RTO_NS
+        {
+            return Err(ValidationError::new(format!(
+                "foreign timeout overlaps a possible TCP rearm for flow {flow:?}, payload {payload:?}"
+            )));
         }
     }
     Ok(())
@@ -2377,6 +2521,7 @@ fn validate_generators(
 ) -> Result<(), ValidationError> {
     let mut arrival_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
     let mut pacing_counts = BTreeMap::<(NodeId, PayloadId, u64), usize>::new();
+    let mut claimed_ticks = 0;
     for event in image
         .initial_events
         .iter()
@@ -2408,7 +2553,7 @@ fn validate_generators(
     let mut tcp_receivers = BTreeMap::new();
     let mut dcqcn_receivers = BTreeMap::new();
     let mut collective_positions = BTreeMap::<CollectivePosition, crate::FlowId>::new();
-    let mut claimed_tcp_timers = BTreeMap::<(NodeId, PayloadId, u64), crate::FlowId>::new();
+    let mut tcp_attempt_owners = BTreeMap::new();
     let mut compute_positions = BTreeMap::<(u64, u32), crate::FlowId>::new();
     for owner in image
         .nodes
@@ -2465,8 +2610,13 @@ fn validate_generators(
                     owner.id, receiver.flow
                 ))
             })?;
+            if receiver.cnp_size_bytes != 64 {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} DCQCN receiver requires a 64-byte CNP",
+                    receiver.flow
+                )));
+            }
             if receiver_flow.target != owner.id
-                || receiver.cnp_size_bytes == 0
                 || dcqcn_receiver_owners
                     .insert(receiver.flow, owner.id)
                     .is_some()
@@ -2561,6 +2711,8 @@ fn validate_generators(
                 if is_compute_generator(generator) || is_notify_generator(generator) {
                     // `validate_compute_stage` and `validate_notify_timer` own every invariant of
                     // a timer-only stage.
+                    claimed_ticks +=
+                        usize::from(generator.next_emission.status == GeneratorStatus::Scheduled);
                     continue;
                 }
             }
@@ -2589,7 +2741,6 @@ fn validate_generators(
                     )));
                 }
                 let remaining = remaining_generator_packets(generator)?;
-                validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
                 if tcp.highest_ack > tcp.next_sequence
                     || tcp.bytes_in_flight != tcp.next_sequence - tcp.highest_ack
                     || generator.feedback.outstanding_bytes != tcp.bytes_in_flight
@@ -2611,6 +2762,22 @@ fn validate_generators(
                         "flow {:?} TCP recovery can retransmit beyond next sequence {}",
                         flow.id, tcp.next_sequence
                     )));
+                }
+                // The fixed-point profile bounds both device intermediates and
+                // the W_est + 1 controller tag in the existing generator row.
+                if let crate::TcpCongestionControl::Cubic(c) = tcp.control {
+                    use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as S};
+                    if !(S..=MAX).contains(&c.cwnd_scaled)
+                        || c.ssthresh_scaled > MAX
+                        || c.w_est_scaled > MAX
+                        || c.w_max_scaled > MAX
+                        || c.w_last_max_scaled > MAX
+                    {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} CUBIC window outside the fixed-point domain",
+                            flow.id
+                        )));
+                    }
                 }
                 match generator.next_emission.status {
                     GeneratorStatus::Scheduled if remaining == 0 => {
@@ -2657,12 +2824,56 @@ fn validate_generators(
                         let timer = tcp
                             .active_timer
                             .expect("blocked timer validation established an active timer");
-                        if let Some(first_flow) = claimed_tcp_timers
-                            .insert((owner.id, timer.attempt, timer.deadline_ns), flow.id)
+                        // A QP owns its permanent token. Its validator requires
+                        // any timeout using that token to be its one armed RTO.
+                        let active_packet = packet(image, timer.attempt);
+                        if let Some(token) = active_packet
+                            .filter(|packet| packet.kind == PacketKind::RocePacingTimer)
                         {
                             return Err(ValidationError::new(format!(
-                                "flows {first_flow:?} and {:?} TCP active retransmission timers share event identity at node {:?}, payload {:?}, deadline {}",
-                                flow.id, owner.id, timer.attempt, timer.deadline_ns
+                                "TCP and RoCE flows {:?} and {:?} share an active timeout at node {:?}, payload {:?}, deadline {}",
+                                flow.id, token.flow, owner.id, timer.attempt, timer.deadline_ns
+                            )));
+                        }
+                        // Both IDs were allocated by this source. An ACK can
+                        // rearm from last_attempt without sending, even if the
+                        // packet is gone. Reserve each ID across deadlines.
+                        let mut claim = |attempt: PayloadId, deadline: Option<u64>| {
+                            if let Some((first_flow, first_deadline)) =
+                                tcp_attempt_owners.insert(attempt, (flow.id, deadline))
+                            {
+                                if deadline.is_some() && deadline == first_deadline {
+                                    return Err(ValidationError::new(format!(
+                                        "flows {first_flow:?} and {:?} TCP active retransmission timers share event identity at node {:?}, payload {:?}, deadline {}",
+                                        flow.id, owner.id, timer.attempt, timer.deadline_ns
+                                    )));
+                                }
+                                return Err(ValidationError::new(format!(
+                                    "flow {:?} TCP attempt is reserved by another flow {first_flow:?}, payload {attempt:?}",
+                                    flow.id
+                                )));
+                            }
+                            Ok(())
+                        };
+                        claim(timer.attempt, Some(timer.deadline_ns))?;
+                        if tcp.last_attempt != timer.attempt {
+                            claim(tcp.last_attempt, None)?;
+                        }
+                        let last_packet = if tcp.last_attempt == timer.attempt {
+                            active_packet
+                        } else {
+                            packet(image, tcp.last_attempt)
+                        };
+                        if let Some(other) = last_packet.filter(|p| p.flow != flow.id) {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} TCP last attempt belongs to another flow {:?}, payload {:?}",
+                                flow.id, other.flow, other.id
+                            )));
+                        }
+                        if let Some(other) = active_packet.filter(|p| p.flow != flow.id) {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} TCP active attempt belongs to another flow {:?}, payload {:?}",
+                                flow.id, other.flow, other.id
                             )));
                         }
                     }
@@ -2688,6 +2899,8 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
+                validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
+                validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -2708,6 +2921,12 @@ fn validate_generators(
                             flow.id, packet.id, packet.kind
                         )));
                     };
+                    if packet.flow != flow.id {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} scheduled TCP packet {:?} belongs to flow {:?}",
+                            flow.id, packet.id, packet.flow
+                        )));
+                    }
                     if header.sequence != tcp.next_sequence
                         || header.sent_time_ns != generator.next_emission.departure_time_ns
                         || header.retransmission
@@ -2843,6 +3062,13 @@ fn validate_generators(
                                 flow.id, generator.next_emission.payload
                             ))
                         })?;
+                    claimed_ticks += 1;
+                    if packet.ecn_marked {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} unissued pacing token is ECN-marked",
+                            flow.id
+                        )));
+                    }
                     let expected_size = rate.packet_size_bytes.min(remaining_bytes);
                     if packet.flow != flow.id
                         || packet.kind != PacketKind::Data
@@ -2932,7 +3158,6 @@ fn validate_generators(
                     || rate.total_bytes == 0
                     || rate.rate_denominator != 1
                     || rate.rate_numerator_bits_per_second != dcqcn.controller.current_rate_bps
-                    || dcqcn.cnp_size_bytes == 0
                 {
                     return Err(ValidationError::new(format!(
                         "flow {:?} DCQCN rate, packet, CNP, or controller state is inconsistent",
@@ -3015,6 +3240,13 @@ fn validate_generators(
                             flow.id, generator.next_emission.payload
                         ))
                     })?;
+                    claimed_ticks += 1;
+                    if data.ecn_marked {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} unissued pacing token is ECN-marked",
+                            flow.id
+                        )));
+                    }
                     let expected_size = rate.packet_size_bytes.min(remaining_bytes);
                     if data.flow != flow.id
                         || data.kind != PacketKind::Data
@@ -3078,7 +3310,7 @@ fn validate_generators(
                     )));
                 }
                 let target = node(image, flow.target).expect("flow validation established target");
-                let receiver = first_receiver(
+                first_receiver(
                     &mut dcqcn_receivers,
                     target.state_slot,
                     &image.host_states[target.state_slot as usize].dcqcn_receivers,
@@ -3091,9 +3323,9 @@ fn validate_generators(
                         flow.id, flow.target
                     ))
                 })?;
-                if receiver.cnp_size_bytes != dcqcn.cnp_size_bytes {
+                if dcqcn.cnp_size_bytes != 64 {
                     return Err(ValidationError::new(format!(
-                        "flow {:?} DCQCN receiver and sender CNP sizes disagree",
+                        "flow {:?} DCQCN sender requires a 64-byte CNP",
                         flow.id
                     )));
                 }
@@ -3110,6 +3342,9 @@ fn validate_generators(
                     roce,
                     &pacing_counts,
                 )?;
+                // A finished QP can still have an armed tick. A parked one retains
+                // its descriptor even though no tick is pending.
+                claimed_ticks += usize::from(roce.pacer_armed);
                 continue;
             }
 
@@ -3298,20 +3533,61 @@ fn validate_generators(
             )));
         }
     }
+    // Each claim above verified exactly one (host, payload, deadline) and
+    // the token's flow and role. A packet has one flow and each flow one
+    // generator, so claims are distinct. Any remaining key is unowned.
+    if claimed_ticks != pacing_counts.len() {
+        return Err(ValidationError::new(
+            "PacingTimer has no matching generator",
+        ));
+    }
     validate_roce_packets(image)?;
-    for packet in image
-        .initial_packets
-        .iter()
-        .filter(|packet| matches!(packet.kind, PacketKind::TcpData(_) | PacketKind::TcpAck(_)))
-    {
-        if !owners
-            .get(&packet.flow)
-            .is_some_and(|(.., transport)| *transport == GeneratorTransport::Tcp)
-        {
-            return Err(ValidationError::new(format!(
-                "TCP packet {:?} for flow {:?} requires a TCP generator",
-                packet.id, packet.flow
-            )));
+    for packet in &image.initial_packets {
+        match packet.kind {
+            PacketKind::TcpData(_) | PacketKind::TcpAck(_) => {
+                if !owners
+                    .get(&packet.flow)
+                    .is_some_and(|(.., transport)| *transport == GeneratorTransport::Tcp)
+                {
+                    return Err(ValidationError::new(format!(
+                        "TCP packet {:?} for flow {:?} requires a TCP generator",
+                        packet.id, packet.flow
+                    )));
+                }
+            }
+            PacketKind::Data => {
+                let protocol = match owners.get(&packet.flow) {
+                    Some((.., GeneratorTransport::Tcp)) => "TCP",
+                    Some((.., GeneratorTransport::Roce)) => "RoCE",
+                    _ => continue,
+                };
+                return Err(ValidationError::new(format!(
+                    "packet {:?} is generic Data on a {protocol} flow {:?}",
+                    packet.id, packet.flow
+                )));
+            }
+            PacketKind::StageNotify => {
+                // Only the one emission checked by validate_notify_timer may
+                // credit this stage, either still scheduled or in flight.
+                if !flow_index.has_stage_generators()
+                    || !flow_index
+                        .generator_for_flow(image, packet.flow)
+                        .is_some_and(|g| {
+                            is_notify_generator(g)
+                                && g.next_emission.payload == packet.id
+                                && matches!(
+                                    g.next_emission.status,
+                                    GeneratorStatus::Scheduled | GeneratorStatus::Finished
+                                )
+                        })
+                {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} StageNotify has no matching emission for payload {:?}",
+                        packet.flow, packet.id
+                    )));
+                }
+            }
+            _ => {}
         }
     }
     for event in image
@@ -3621,10 +3897,60 @@ fn validate_preloaded_arrival_capacity(image: &SimulationImage) -> Result<(), Va
     Ok(())
 }
 
-fn validate_tcp_segment_ledger(
+// Check even duplicates that ledger seeding will trim or discard as acknowledged.
+fn validate_tcp_sequences(
     image: &SimulationImage,
     flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    tcp: &crate::TcpGenerator,
+    receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
+    let mut previous_end = receiver.next_expected_sequence;
+    if previous_end > tcp.total_bytes {
+        return Err(ValidationError::new(format!(
+            "flow {:?} TCP receive frontier exceeds total bytes",
+            generator.flow
+        )));
+    }
+    for range in &receiver.out_of_order {
+        if range.start <= previous_end || range.start >= range.end || range.end > tcp.total_bytes {
+            return Err(ValidationError::new(format!(
+                "flow {:?} has a noncanonical TCP receive range {}..{} after byte {}",
+                generator.flow, range.start, range.end, previous_end
+            )));
+        }
+        previous_end = range.end;
+    }
+    for packet in flow_index.packets_for_flow(image, generator.flow) {
+        let PacketKind::TcpData(header) = packet.kind else {
+            continue;
+        };
+        if header
+            .sequence
+            .checked_add(packet.size_bytes)
+            .is_none_or(|end| end > tcp.total_bytes)
+        {
+            return Err(ValidationError::new(format!(
+                "flow {:?} TCP data exceeds its byte sequence space at payload {:?}",
+                generator.flow, packet.id
+            )));
+        }
+        if header.sequence < tcp.next_sequence
+            || generator.next_emission.status == GeneratorStatus::Scheduled
+                && packet.id == generator.next_emission.payload
+                && header.sequence == tcp.next_sequence
+        {
+            continue;
+        }
+        return Err(ValidationError::new(format!(
+            "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
+            generator.flow, header.sequence, tcp.next_sequence
+        )));
+    }
+    Ok(())
+}
+
+fn validate_tcp_segment_ledger(image: &SimulationImage) -> Result<(), ValidationError> {
     let ledger = crate::tcp_ledger::seed_image(image).map_err(|conflict| {
         ValidationError::new(format!(
             "TCP flow {:?} sequence {} changed segment size from {} to {} bytes",
@@ -3638,22 +3964,6 @@ fn validate_tcp_segment_ledger(
         let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
             continue;
         };
-        for packet in flow_index.packets_for_flow(image, generator.flow) {
-            let PacketKind::TcpData(header) = packet.kind else {
-                continue;
-            };
-            if header.sequence < tcp.next_sequence
-                || generator.next_emission.status == GeneratorStatus::Scheduled
-                    && packet.id == generator.next_emission.payload
-                    && header.sequence == tcp.next_sequence
-            {
-                continue;
-            }
-            return Err(ValidationError::new(format!(
-                "flow {:?} TCP segment ledger has unexpected initial segment at sequence {} at or beyond next sequence {}",
-                generator.flow, header.sequence, tcp.next_sequence
-            )));
-        }
         let mut expected_sequence = tcp.highest_ack;
         if let Some(segments) = ledger.get(&generator.flow) {
             for (&sequence, packet) in segments.range(tcp.highest_ack..tcp.next_sequence) {
@@ -4369,13 +4679,23 @@ fn validate_notify_timer(
                 {
                     None => true,
                     Some(_) => {
-                        notify(emission.payload).is_some()
-                            && events(
-                                crate::EventKind::RemoteArrival,
+                        let arrival = emission
+                            .departure_time_ns
+                            .checked_add(constant.first_departure_ns);
+                        if !arrival.is_some_and(|time| {
+                            events(
+                                EventKind::RemoteArrival,
                                 flow.target,
                                 emission.payload,
-                                None,
+                                Some(time),
                             ) == 1
+                        }) {
+                            return Err(ValidationError::new(format!(
+                                "flow {:?} notify arrival does not match its lane delay",
+                                flow.id
+                            )));
+                        }
+                        notify(emission.payload).is_some()
                     }
                 }
         }
@@ -4469,6 +4789,12 @@ fn validate_compute_stage(
         }
         GeneratorStatus::Finished => stage.activated,
         GeneratorStatus::Scheduled => {
+            if emission.departure_time_ns < compute.duration_ns {
+                return Err(ValidationError::new(format!(
+                    "flow {:?} compute deadline precedes its duration",
+                    flow.id
+                )));
+            }
             stage.activated
                 && emission.departure_time_ns <= image.stop_time_ns
                 && packet(image, emission.payload).is_some_and(|token| {
@@ -4647,16 +4973,21 @@ fn validate_blocked_tcp_timer(
         .state_slot as usize;
     let next_payload_seq = image.host_states[state_slot].next_payload_seq;
     let node_count = u64::try_from(image.nodes.len()).unwrap_or(u64::MAX);
-    let attempt_sequence = timer
-        .attempt
-        .0
-        .checked_sub(owner.0)
-        .filter(|offset| node_count != 0 && offset % node_count == 0)
-        .map(|offset| offset / node_count);
-    if attempt_sequence.is_none_or(|sequence| sequence >= next_payload_seq) {
+    let allocated = |attempt: PayloadId| {
+        attempt.0.checked_sub(owner.0).is_some_and(|offset| {
+            node_count != 0 && offset % node_count == 0 && offset / node_count < next_payload_seq
+        })
+    };
+    if !allocated(timer.attempt) {
         return Err(ValidationError::new(format!(
             "flow {flow:?} TCP active retransmission timer attempt {:?} was not allocated by source node {owner:?}",
             timer.attempt
+        )));
+    }
+    if tcp.last_attempt != timer.attempt && !allocated(tcp.last_attempt) {
+        return Err(ValidationError::new(format!(
+            "flow {flow:?} TCP last attempt was not allocated by source node {owner:?}, payload {:?}",
+            tcp.last_attempt
         )));
     }
     let matching_events =
@@ -4954,11 +5285,10 @@ fn validate_packets_and_derive_delays(
                     )
                 }
                 FlowGeneratorKind::Roce(roce) => {
-                    let feedback_can_be_emitted =
-                        generator_can_emit || roce.snd_una < generator.bytes_emitted;
-                    // A queue pair's feedback is its ACKs and NACKs (P16: no CNP).
-                    let feedback_sizes = roce_receiver(image, flow)
-                        .map_or([0], |receiver| [receiver.ack_size_bytes]);
+                    let feedback_can_be_emitted = generator_can_emit
+                        || roce.snd_una < generator.bytes_emitted
+                        || resident_roce_data(image, flow_index, flow.id);
+                    let feedback_size = roce_feedback_max_bytes(image, flow);
                     for (index, link_id) in flow.reverse_route.iter().enumerate() {
                         let link = link(image, *link_id)
                             .expect("validated reverse route names an existing link");
@@ -4967,15 +5297,13 @@ fn validate_packets_and_derive_delays(
                             route_target(image, &flow.reverse_route, index, flow.source)
                                 .expect("validated reverse route has a direct target"),
                         );
-                        for size in feedback_sizes {
-                            let delay = link.delay_ns(size).map_err(|error| {
-                                ValidationError::new(format!(
-                                    "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
-                                    link.id, flow.id
-                                ))
-                            })?;
-                            insert_derived_delay(&mut possible, route, delay);
-                        }
+                        let delay = link.delay_ns(feedback_size).map_err(|error| {
+                            ValidationError::new(format!(
+                                "link {:?} delay overflows for flow {:?} RoCE feedback: {error}",
+                                link.id, flow.id
+                            ))
+                        })?;
+                        insert_derived_delay(&mut possible, route, delay);
                         if feedback_can_be_emitted {
                             required.insert(route);
                         }
@@ -5178,7 +5506,6 @@ fn validate_owned_service_state(
                 queue,
                 pending_event_frontier,
             )?;
-            validate_device_scheduler_capability(owner.id, queue_index, queue, backend)?;
             if queue.in_service.is_some() && queue.tx_ready_pending {
                 return Err(ValidationError::new(format!(
                     "switch node {:?} queue {queue_index} cannot be in service and have TxReady pending",
@@ -5240,84 +5567,6 @@ fn validate_owned_service_state(
                 }
             }
         }
-    }
-    Ok(())
-}
-
-fn validate_device_scheduler_capability(
-    owner: NodeId,
-    queue_index: usize,
-    queue: &crate::SwitchQueueState,
-    backend: Backend,
-) -> Result<(), ValidationError> {
-    if !matches!(backend, Backend::Metal | Backend::Cuda) {
-        return Ok(());
-    }
-    let SchedulerKind::WeightedFairQueue(state) = &queue.scheduler else {
-        return Ok(());
-    };
-
-    let total_weight = state
-        .weights
-        .iter()
-        .fold(BigUint::from(0_u8), |sum, weight| {
-            sum + BigUint::from(*weight)
-        });
-    if total_weight > BigUint::from(DEVICE_WFQ_MAX_TOTAL_WEIGHT) {
-        return Err(ValidationError::new(format!(
-            "switch node {owner:?} queue {queue_index} WFQ total weight {total_weight} makes the 1_000_000_000 * active-weight denominator exceed u64; backend {backend} requires a total weight at most {DEVICE_WFQ_MAX_TOTAL_WEIGHT} (Scalar and Cpu are unbounded)"
-        )));
-    }
-
-    validate_device_rational(
-        owner,
-        queue_index,
-        backend,
-        "virtual time",
-        &state.virtual_time,
-    )?;
-    for (class, finish) in state.finish_times.iter().enumerate() {
-        validate_device_rational(
-            owner,
-            queue_index,
-            backend,
-            &format!("finish state for class {class}"),
-            finish,
-        )?;
-    }
-    for (payload, finish) in &state.packet_finish_times {
-        validate_device_rational(
-            owner,
-            queue_index,
-            backend,
-            &format!("finish tag for packet {payload:?}"),
-            finish,
-        )?;
-    }
-    Ok(())
-}
-
-fn validate_device_rational(
-    owner: NodeId,
-    queue_index: usize,
-    backend: Backend,
-    field: &str,
-    value: &crate::ExactRational,
-) -> Result<(), ValidationError> {
-    for (component, integer) in [("numerator", value.numer()), ("denominator", value.denom())] {
-        let bits = integer.bits();
-        if bits > DEVICE_WFQ_BITS {
-            return Err(ValidationError::new(format!(
-                "switch node {owner:?} queue {queue_index} WFQ {field} {component} requires {bits} bits; backend {backend} exact-rational limit is {DEVICE_WFQ_BITS} bits (Scalar and Cpu are unbounded)"
-            )));
-        }
-    }
-
-    let canonical = crate::ExactRational::new(value.numer().clone(), value.denom().clone());
-    if canonical.numer() != value.numer() || canonical.denom() != value.denom() {
-        return Err(ValidationError::new(format!(
-            "switch node {owner:?} queue {queue_index} WFQ {field} is not a reduced canonical rational; backend {backend} requires canonical checkpoint rationals (Scalar and Cpu are unbounded)"
-        )));
     }
     Ok(())
 }
@@ -5635,7 +5884,7 @@ fn drr_generator_frames(
         };
         return Ok((data, ack));
     }
-    let active = executable_generator_packets(image, generator)? != 0;
+    let active = executable_generator_packets(image, flow_index, generator)? != 0;
     let (data, feedback) = match generator.kind {
         FlowGeneratorKind::Constant(constant) => (constant.packet_size_bytes, 0),
         FlowGeneratorKind::Rate(rate) => (
@@ -5652,7 +5901,10 @@ fn drr_generator_frames(
         ),
         FlowGeneratorKind::Roce(roce) => (
             roce_future_data_max_bytes(roce),
-            if active || roce.snd_una < generator.bytes_emitted {
+            if active
+                || roce.snd_una < generator.bytes_emitted
+                || resident_roce_data(image, flow_index, flow.id)
+            {
                 roce_feedback_max_bytes(image, flow)
             } else {
                 0
@@ -5902,8 +6154,22 @@ fn validate_scheduler_state(
                 )));
             }
 
+            let service = queue.in_service.map(|payload| {
+                let class = scheduler_class(image, payload, state.weights.len())
+                    .expect("packet and flow validation precede scheduler-state validation");
+                (payload, class, &state.packet_finish_times[&payload])
+            });
+            let priority = |id| {
+                let packet = packet(image, id).expect("validated queue payload");
+                flow(image, packet.flow)
+                    .expect("validated flow")
+                    .packet_priority(packet.kind)
+            };
+            let mut check_order = service;
             let mut previous = None;
-            let mut maximum_waiting_finish = vec![None; state.weights.len()];
+            // PFC queues close their history against the enabled priorities in validate_pfc.
+            let mut maximum_waiting_finish =
+                queue.pfc.is_none().then(|| vec![None; state.weights.len()]);
             for payload in &queue.queue {
                 let finish = &state.packet_finish_times[payload];
                 let class = scheduler_class(image, *payload, state.weights.len())
@@ -5923,37 +6189,56 @@ fn validate_scheduler_state(
                         "switch node {owner:?} queue {queue_index} WFQ waiting queue is not ordered by nondecreasing exact finish tag at packet {payload:?}"
                     )));
                 }
-                maximum_waiting_finish[class] = Some(finish);
+                // A later tag may already have departed at a different priority.
+                // Within one class and eligibility group, the first waiter must
+                // still follow the packet in service. The rest are ordered above.
+                if let Some((serving, _, tag)) = check_order.filter(|&(id, c, _)| {
+                    c == class && (queue.pfc.is_none() || priority(id) == priority(*payload))
+                }) {
+                    if tag >= finish {
+                        let reason = if queue.pfc.is_some() {
+                            "cannot bypass its own PFC priority"
+                        } else {
+                            "must precede its first waiting packet"
+                        };
+                        return Err(ValidationError::new(format!(
+                            "switch node {owner:?} queue {queue_index} WFQ in-service packet {serving:?} {reason} in class {class}"
+                        )));
+                    }
+                    check_order = None;
+                }
+                if let Some(maxima) = &mut maximum_waiting_finish {
+                    maxima[class] = Some(finish);
+                }
                 previous = Some(finish);
             }
-            if let Some(payload) = queue.in_service {
-                let in_service_finish = &state.packet_finish_times[&payload];
+            if let Some((payload, class, in_service_finish)) = service {
                 if in_service_finish.numer() == &BigUint::from(0_u8) {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} WFQ finish tag for in-service packet {payload:?} must be positive"
                     )));
                 }
+                if in_service_finish > &state.finish_times[class] {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} WFQ in-service packet {payload:?} finish tag exceeds class {class} finish state"
+                    )));
+                }
+                if maximum_waiting_finish
+                    .as_ref()
+                    .is_some_and(|maxima| maxima[class].is_none())
+                    && in_service_finish != &state.finish_times[class]
+                {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its in-service packet {payload:?} tag"
+                    )));
+                }
             }
-            for (class, maximum) in maximum_waiting_finish.into_iter().enumerate() {
-                if let Some(maximum) = maximum {
-                    if maximum != &state.finish_times[class] {
+            if let Some(maxima) = maximum_waiting_finish {
+                for (class, maximum) in maxima.into_iter().enumerate() {
+                    if maximum.is_some_and(|tag| tag != &state.finish_times[class]) {
                         return Err(ValidationError::new(format!(
                             "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its maximum waiting tag"
                         )));
-                    }
-                    continue;
-                }
-
-                if let Some(payload) = queue.in_service {
-                    let in_service_class = scheduler_class(image, payload, state.weights.len())
-                        .expect("packet and flow validation precede scheduler-state validation");
-                    if class == in_service_class {
-                        let in_service_finish = &state.packet_finish_times[&payload];
-                        if in_service_finish != &state.finish_times[class] {
-                            return Err(ValidationError::new(format!(
-                                "switch node {owner:?} queue {queue_index} WFQ finish state for class {class} does not equal its in-service packet {payload:?} tag"
-                            )));
-                        }
                     }
                 }
             }
@@ -5977,6 +6262,18 @@ fn validate_scheduler_state(
             let bounds = flow_index
                 .drr_frames
                 .get_or_init(|| drr_frame_bounds(image));
+            // Only an imported visit can carry credit. The head that earned
+            // the last grant is either still waiting (possibly paused) or
+            // already debited, leaving less than a quantum. Drain leaves zero.
+            let mut waiting = Vec::new();
+            if state.deficits_bytes.iter().any(|&credit| credit != 0) {
+                waiting.resize(state.quanta_bytes.len(), 0);
+                for &id in &queue.queue {
+                    let packet = packet(image, id).expect("validated queue payload");
+                    let class = (packet.flow.0 % waiting.len() as u64) as usize;
+                    waiting[class] = waiting[class].max(packet.size_bytes);
+                }
+            }
             for (class, (&quantum, frame)) in state
                 .quanta_bytes
                 .iter()
@@ -5984,12 +6281,19 @@ fn validate_scheduler_state(
                 .enumerate()
             {
                 let maximum_frame = bounds.maximum_frame(image, flow_index, frame)?;
-                if maximum_frame == 0 {
-                    continue;
-                }
-                if quantum.checked_add(maximum_frame - 1).is_none() {
+                // Immediately before every refill D < head size, including
+                // the last refill of a run of analytically skipped rounds.
+                if maximum_frame != 0 && quantum.checked_add(maximum_frame - 1).is_none() {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} DRR class {class} cannot accumulate enough deficit for a {maximum_frame}-byte packet without overflowing"
+                    )));
+                }
+                let credit = state.deficits_bytes[class];
+                if credit != 0
+                    && (waiting[class] == 0 || credit.saturating_sub(quantum) >= waiting[class])
+                {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} DRR class {class} deficit {credit} exceeds the grant for its waiting backlog"
                     )));
                 }
             }
@@ -6052,6 +6356,62 @@ fn validate_drop_mark_policy(
     }
 }
 
+/// A class's latest assigned tag may be in service ahead of older, paused packets,
+/// or already gone. RESUME can have taken effect since the bypass. Check the enabled
+/// priorities, not just the current pause bits. Return only gaps needing a departed tag.
+fn wfq_bypassed_priorities(
+    image: &SimulationImage,
+    switch: &crate::SwitchState,
+    queue: &crate::SwitchQueueState,
+    wfq: &crate::WfqSchedulerState,
+    link: LinkId,
+    controlled: &BTreeSet<(LinkId, u8)>,
+) -> Result<Option<Vec<u8>>, ValidationError> {
+    let classes = wfq.weights.len();
+    let mut skipped = vec![0u8; classes];
+    let mut latest_in_service = None;
+    for &id in queue.in_service.iter().chain(&queue.queue) {
+        let packet = packet(image, id).expect("validated queue payload");
+        let class = (packet.flow.0 % classes as u64) as usize;
+        let priority = flow(image, packet.flow)
+            .expect("validated flow")
+            .packet_priority(packet.kind);
+        if wfq.packet_finish_times[&id] < wfq.finish_times[class] {
+            skipped[class] |= 1 << priority;
+        } else if queue.in_service == Some(id) {
+            latest_in_service = Some(class);
+        } else {
+            // Waiting tags are ordered. The last tag is still waiting, so no bypass
+            // is needed to explain the class history.
+            skipped[class] = 0;
+        }
+    }
+    let mut departed = 0;
+    for (class, mask) in skipped.iter_mut().enumerate() {
+        if *mask == 0 {
+            continue;
+        }
+        if (0..8)
+            .any(|priority| *mask & (1 << priority) != 0 && !controlled.contains(&(link, priority)))
+        {
+            return Err(ValidationError::new(format!(
+                "link {link:?} WFQ class {class} cannot bypass an uncontrolled priority"
+            )));
+        }
+        if latest_in_service == Some(class) {
+            *mask = 0;
+        } else {
+            departed += 1;
+        }
+    }
+    if departed > switch.departed_packets {
+        return Err(ValidationError::new(format!(
+            "link {link:?} WFQ history requires at least {departed} prior departures"
+        )));
+    }
+    Ok((departed != 0).then_some(skipped))
+}
+
 fn scheduler_class(
     image: &SimulationImage,
     payload: PayloadId,
@@ -6094,6 +6454,26 @@ fn validate_payload_egress(
     Ok(())
 }
 
+// Delivery or drop can exhaust the only packet on either route. The
+// checkpoint still carries its channels. Index declared endpoints only
+// on a miss in the packet/generator delay table.
+fn declared_channel_routes(image: &SimulationImage) -> BTreeSet<(LinkId, NodeId)> {
+    let mut routes = BTreeSet::new();
+    for flow in &image.flows {
+        for (route, terminal) in [
+            (&flow.route, flow.target),
+            (&flow.reverse_route, flow.source),
+        ] {
+            for (index, &link) in route.iter().enumerate() {
+                let target = route_target(image, route, index, terminal)
+                    .expect("validated route has a direct target");
+                routes.insert((link, target));
+            }
+        }
+    }
+    routes
+}
+
 fn validate_channels(
     image: &SimulationImage,
     backend: Backend,
@@ -6101,6 +6481,7 @@ fn validate_channels(
     pfc_channels: &BTreeSet<usize>,
 ) -> Result<(), ValidationError> {
     let mut channels_by_route = BTreeMap::<(LinkId, NodeId), usize>::new();
+    let mut declared_routes = None;
     for (index, channel) in image.channels.iter().enumerate() {
         let link = link(image, channel.link).ok_or_else(|| {
             ValidationError::new(format!(
@@ -6141,11 +6522,13 @@ fn validate_channels(
                 channel.link, channel.target,
             )));
         }
-        let Some(derived) = derived_delays
-            .possible
-            .get(&(channel.link, channel.target))
-            .copied()
-        else {
+        let route = (channel.link, channel.target);
+        let derived = derived_delays.possible.get(&route).copied();
+        if derived.is_none()
+            && !declared_routes
+                .get_or_insert_with(|| declared_channel_routes(image))
+                .contains(&route)
+        {
             return Err(ValidationError::new(format!(
                 "channel {index} references link {:?} to node {:?}, which has no possible route-selected packet emission",
                 channel.link, channel.target,
@@ -6156,7 +6539,9 @@ fn validate_channels(
                 "parallel backend {backend} channel {index} has zero min_delay_ns"
             )));
         }
-        if channel.min_delay_ns > derived {
+        // Only routes with a resident packet or a generator have a
+        // serialization bound. Never relax that bound on a shared route.
+        if let Some(derived) = derived.filter(|&bound| channel.min_delay_ns > bound) {
             return Err(ValidationError::new(format!(
                 "channel {index} declares min_delay_ns {}, exceeding derived bound {derived} for link {:?}",
                 channel.min_delay_ns, channel.link
@@ -6381,16 +6766,6 @@ fn validate_events(
                         event.kind, event.target, event.payload
                     )));
                 }
-                if event.kind == EventKind::TxReady {
-                    validate_remaining_route_time(
-                        image,
-                        flow,
-                        packet,
-                        event.key.time_ns,
-                        event.target,
-                        index,
-                    )?;
-                }
             }
             EventKind::RemoteArrival => {
                 if packet.kind == PacketKind::StageNotify {
@@ -6600,9 +6975,11 @@ fn executable_rate_pacing_ticks(
     }
     remaining_generator_packets(generator)?;
     let rate = pacing_rate(generator);
-    let available_ticks = BigUint::from(
-        (image.stop_time_ns - generator.next_emission.departure_time_ns) / rate.pacing_interval_ns,
-    ) + 1_u8;
+    let available_ticks = BigUint::from(ticks_from(
+        generator.next_emission.departure_time_ns,
+        image.stop_time_ns,
+        rate.pacing_interval_ns,
+    ));
     Ok(remaining_rate_pacing_ticks(generator)?.min(available_ticks))
 }
 
@@ -6695,18 +7072,13 @@ fn dcqcn_payload_allocations(
     rate_payload_allocations(image, generator.with_generator(&fastest))
 }
 
-/// Pacing ticks a RoCE queue pair can still run until the stop time, its pending one included.
-///
-/// Every tick lies on the grid anchored at `first_pacing_time_ns` and emits at most one data
-/// packet, so this also bounds the pair's future data packets and data payload allocations. An
-/// armed pacer ticks from its pending departure. A parked pacer of a pair that has not finished
-/// can restart on any later grid point, so every grid point up to the stop time bounds it. A
-/// finished or stopped pair with a parked pacer ticks no more.
+/// The device planner has no event index. Allow the entire grid for parked senders
+/// there, and use the tighter checkpoint bound below for validation.
 pub(crate) fn roce_grid_ticks(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
     roce: crate::RoceGenerator,
-) -> u64 {
+) -> u128 {
     let start = if roce.pacer_armed {
         generator.next_emission.departure_time_ns
     } else if generator.next_emission.status == GeneratorStatus::Blocked {
@@ -6714,10 +7086,52 @@ pub(crate) fn roce_grid_ticks(
     } else {
         return 0;
     };
-    if start > image.stop_time_ns || roce.pacer.pacing_interval_ns == 0 {
+    ticks_from(start, image.stop_time_ns, roce.pacer.pacing_interval_ns)
+}
+
+/// The inclusive unit grid from zero through MAX has 2^64 points.
+pub(crate) fn ticks_from(start: u64, stop: u64, interval: u64) -> u128 {
+    if start > stop || interval == 0 {
         return 0;
     }
-    (image.stop_time_ns - start) / roce.pacer.pacing_interval_ns + 1
+    u128::from((stop - start) / interval) + 1
+}
+
+/// Crediting ticks are at least one interval apart and each sends at most one packet.
+/// A parked sender cannot spend time preceding the first event in this checkpoint.
+fn remaining_roce_ticks(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+    roce: crate::RoceGenerator,
+) -> Result<u64, ValidationError> {
+    let count = |ticks| {
+        u64::try_from(ticks).map_err(|_| ValidationError::new("RoCE pacing tick count exceeds u64"))
+    };
+    if roce.pacer_armed || generator.next_emission.status != GeneratorStatus::Blocked {
+        return count(roce_grid_ticks(image, &generator, roce));
+    }
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Ok(0);
+    };
+    // A stage release or feedback at or beyond a window park's floor may tick
+    // immediately, off grid. Before the floor (itself on grid), the next grid
+    // point also bounds that restart. Rewinds and PFC resumes use the next grid.
+    let start = if generator.stage.is_some_and(|stage| !stage.activated)
+        || roce.window_parked && first >= generator.next_emission.departure_time_ns
+    {
+        first
+    } else {
+        let Some(next) = crate::roce::restart_time_ns(&roce, first) else {
+            return Ok(0);
+        };
+        next
+    };
+    count(ticks_from(
+        start,
+        image.stop_time_ns,
+        roce.pacer.pacing_interval_ns,
+    ))
 }
 
 /// Pacing ticks beyond [`roce_grid_ticks`] that a RoCE queue pair can still run until the stop
@@ -6747,23 +7161,31 @@ pub(crate) fn roce_restart_ticks(roce: crate::RoceGenerator, grid_ticks: u64) ->
 /// Retransmission-timeout installations a RoCE queue pair can still make until the stop time.
 ///
 /// A timeout is installed when a send makes data outstanding (at most one per pacing tick), when
-/// an ACK or NACK advances or rewinds the pair (at most one per data arrival at its receiver, so
-/// at most `data_packets`), and when a timeout fires and re-arms (at most one per `rto_ns` until
+/// an ACK or NACK advances or rewinds the pair (including already resident replies),
+/// and when a timeout fires and re-arms (at most one per `rto_ns` until
 /// the stop time). With the timeout off there are none.
 fn roce_timer_installations(
     image: &SimulationImage,
-    roce: crate::RoceGenerator,
+    flow_index: &FlowIndex,
+    rto_ns: u64,
+    armed_deadline: Option<u64>,
     pacing_ticks: u64,
-    data_packets: u64,
+    feedback_packets: u64,
 ) -> Result<u64, ValidationError> {
-    if roce.rto_ns == 0 {
+    if rto_ns == 0 || (armed_deadline.is_none() && pacing_ticks == 0) {
         return Ok(0);
     }
-    let timeouts = image.stop_time_ns / roce.rto_ns + 1;
-    pacing_ticks
-        .checked_add(data_packets)
-        .and_then(|total| total.checked_add(timeouts))
-        .ok_or_else(|| ValidationError::new("RoCE timer installation bound exceeds u64"))
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Ok(0);
+    };
+    // An unarmed pair can start its timer chain immediately. Once armed, that
+    // installation has been issued. Only the actual deadline can fire before
+    // first + RTO, even if feedback replaces a distant imported deadline.
+    // Every subsequent firing needs a full RTO after the preceding one.
+    let start = armed_deadline.map_or(first, |deadline| deadline.min(first.saturating_add(rto_ns)));
+    let timers = ticks_from(start, image.stop_time_ns, rto_ns);
+    u64::try_from(u128::from(pacing_ticks) + u128::from(feedback_packets) + timers)
+        .map_err(|_| ValidationError::new("RoCE timer installation bound exceeds u64"))
 }
 
 /// The RoCE receiver of `flow`, held by the flow's target host in canonical `FlowId` order.
@@ -6784,6 +7206,14 @@ fn roce_receiver<'a>(
         .binary_search_by_key(&flow.id, |receiver| receiver.flow)
         .ok()
         .map(|index| &receivers[index])
+}
+
+// A completed sender can still have retransmissions on the wire. Their
+// ACKs need the same reverse channels, DRR allowance and PFC headroom.
+fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::FlowId) -> bool {
+    index
+        .packets_for_flow(image, flow)
+        .any(|packet| matches!(packet.kind, PacketKind::RoceData(_)))
 }
 
 /// The largest feedback packet of a RoCE flow: an ACK or NACK (P16: no CNP).
@@ -6809,55 +7239,6 @@ fn roce_future_data_min_bytes(roce: crate::RoceGenerator) -> u64 {
     }
 }
 
-fn latest_dcqcn_pacing_time(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let FlowGeneratorKind::Dcqcn(dcqcn) = generator.kind else {
-        unreachable!("DCQCN pacing deadline requires DCQCN state")
-    };
-    let slowest = with_rate_numerator(generator, dcqcn.controller.config.minimum_rate_bps);
-    latest_rate_pacing_time(image, generator.with_generator(&slowest))
-}
-
-fn latest_rate_pacing_time(
-    image: &SimulationImage,
-    generator: StagedGenerator<'_>,
-) -> Result<u64, ValidationError> {
-    let rate = pacing_rate(generator);
-    let first_time = generator.next_emission.departure_time_ns;
-    if first_time > image.stop_time_ns {
-        return Ok(0);
-    }
-
-    let ticks_to_finish = remaining_rate_pacing_ticks(generator)?;
-    let available_ticks =
-        BigUint::from((image.stop_time_ns - first_time) / rate.pacing_interval_ns) + 1_u8;
-    let executed_ticks = ticks_to_finish.clone().min(available_ticks.clone());
-    let computed_additions = if ticks_to_finish > available_ticks {
-        available_ticks
-    } else {
-        ticks_to_finish - 1_u8
-    };
-    let maximum_computed_time =
-        BigUint::from(first_time) + BigUint::from(rate.pacing_interval_ns) * computed_additions;
-    if maximum_computed_time > BigUint::from(u64::MAX) {
-        return Err(ValidationError::new(format!(
-            "flow {:?} latest pacing time exceeds u64",
-            generator.flow
-        )));
-    }
-
-    let latest_event_time = BigUint::from(first_time)
-        + BigUint::from(rate.pacing_interval_ns) * (executed_ticks - 1_u8);
-    u64::try_from(latest_event_time).map_err(|_| {
-        ValidationError::new(format!(
-            "flow {:?} latest pacing time exceeds u64",
-            generator.flow
-        ))
-    })
-}
-
 /// Bounds the reachable simulation time, and returns the future-work reservation it derives.
 ///
 /// The reservation is a pure function of the image and is consumed again by `validate_counters`,
@@ -6866,64 +7247,17 @@ fn latest_rate_pacing_time(
 fn validate_global_time_capacity(
     image: &SimulationImage,
     flow_index: &FlowIndex,
-    backend: Backend,
 ) -> Result<FutureWork, ValidationError> {
     let mut service_bound = 0_u64;
-    let live_payloads = flow_index.live_payloads(image);
-    let service_payloads = if matches!(backend, Backend::Metal | Backend::Cuda) {
-        let mut payloads = image
-            .host_states
-            .iter()
-            .flat_map(|state| state.queue.iter().copied().chain(state.in_service))
-            .chain(image.switch_states.iter().flat_map(|state| {
-                state
-                    .queues
-                    .iter()
-                    .flat_map(|queue| queue.queue.iter().copied().chain(queue.in_service))
-            }))
-            .collect::<BTreeSet<_>>();
-        for (index, event) in image.initial_events.iter().enumerate() {
-            if event.kind == EventKind::RetransmissionTimeout {
-                continue;
-            }
-            let packet = packet(image, event.payload).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "initial event {index} references unknown packet {:?}",
-                    event.payload
-                ))
-            })?;
-            let flow = flow(image, packet.flow).ok_or_else(|| {
-                ValidationError::new(format!(
-                    "packet {:?} references unknown flow {:?}",
-                    packet.id, packet.flow
-                ))
-            })?;
-            let terminal = packet_terminal(flow, packet.kind);
-            if event.kind != EventKind::RemoteArrival || event.target != terminal {
-                payloads.insert(event.payload);
-            }
-        }
-        Some(payloads)
-    } else {
-        None
-    };
-    let scheduled_payloads = image
-        .host_states
-        .iter()
-        .flat_map(staged_generators)
-        .filter_map(|generator| pending_emission_payload(&generator))
-        .collect::<BTreeSet<_>>();
-    for packet in &image.initial_packets {
-        if matches!(packet.kind, PacketKind::Pfc(_))
-            || scheduled_payloads.contains(&packet.id)
-            || matches!(packet.kind, PacketKind::TcpData(_)) && !live_payloads.contains(&packet.id)
-            || service_payloads
-                .as_ref()
-                .is_some_and(|payloads| !payloads.contains(&packet.id))
-        {
+    let mut timer_bound = 0_u64;
+    for packet in executable_resident_packets(image, flow_index) {
+        let flow = flow(image, packet.flow).expect("packet validation established the flow");
+        // A packet whose only placement is an arrival at its destination
+        // has no link service left, even at the inclusive endpoint.
+        let position = flow_index.position(image, packet.id);
+        if position.first_crossing != usize::MAX && position.first_selection == usize::MAX {
             continue;
         }
-        let flow = flow(image, packet.flow).expect("packet validation established the flow");
         for link_id in packet_route(flow, packet.kind) {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
@@ -6939,7 +7273,32 @@ fn validate_global_time_capacity(
     }
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
-        let remaining = executable_generator_packets(image, generator)?;
+        let remaining = executable_generator_packets(image, flow_index, generator)?;
+        // A timer already in the FEL contributes its absolute time below.
+        // Reserve one further interval for any live generator. Backoff and
+        // learned TCP timeouts share the protocol cap, but an imported
+        // initial RTO can be larger.
+        if flow_index.first_admissible_event_time_ns.is_some()
+            && matches!(
+                generator.next_emission.status,
+                GeneratorStatus::Scheduled | GeneratorStatus::Blocked
+            )
+        {
+            timer_bound = timer_bound.max(match generator.kind {
+                FlowGeneratorKind::Tcp(tcp) => tcp.rto_ns.max(crate::tcp::MAX_RTO_NS),
+                FlowGeneratorKind::Roce(roce) => roce.rto_ns.max(roce.pacer.pacing_interval_ns),
+                FlowGeneratorKind::Rate(rate) => rate.pacing_interval_ns,
+                FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.rate.pacing_interval_ns,
+                // A staged timer waits for compute or notification service.
+                // Notifications store the lane delay in first_departure_ns.
+                FlowGeneratorKind::Constant(c) if generator.stage.is_some() => {
+                    c.interval_ns.max(c.first_departure_ns)
+                }
+                // A finite constant source need not compute an unused successor.
+                FlowGeneratorKind::Constant(c) if remaining > 1 => c.interval_ns,
+                FlowGeneratorKind::Constant(_) => 0,
+            });
+        }
         if remaining == 0 {
             continue;
         }
@@ -6984,39 +7343,33 @@ fn validate_global_time_capacity(
     let work = future_work(image, flow_index)?;
     for generator in image.host_states.iter().flat_map(staged_generators) {
         let flow = flow(image, generator.flow).expect("generator validation established the flow");
-        // DCQCN reserves its CNPs; a RoCE queue pair reserves its ACKs, NACKs and CNPs at the
-        // largest of their sizes.
-        let (feedback_size_bytes, cnp_count) = match generator.kind {
-            FlowGeneratorKind::Dcqcn(dcqcn) => (
-                dcqcn.cnp_size_bytes,
-                work.dcqcn_cnp_by_flow[flow.id.0 as usize],
-            ),
-            FlowGeneratorKind::Roce(_) => (
-                roce_feedback_max_bytes(image, flow),
-                work.feedback_by_flow[flow.id.0 as usize],
-            ),
+        // Resident replies were charged above. Each resident or future data packet
+        // can generate at most one new reply, including on a marked queue pair.
+        let feedback_size_bytes = match generator.kind {
+            FlowGeneratorKind::Dcqcn(dcqcn) => dcqcn.cnp_size_bytes,
+            FlowGeneratorKind::Roce(_) => roce_feedback_max_bytes(image, flow),
             _ => continue,
         };
+        let replies = work.data_by_flow[flow.id.0 as usize];
         for link_id in &flow.reverse_route {
             let link = link(image, *link_id).expect("flow validation established the route link");
             let delay = link
                 .delay_ns(feedback_size_bytes)
                 .expect("feedback/link delay validation already succeeded");
-            let flow_delay = delay.checked_mul(cnp_count).ok_or_else(|| {
+            let flow_delay = delay.checked_mul(replies).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows for flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows for flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
             service_bound = service_bound.checked_add(flow_delay).ok_or_else(|| {
                 ValidationError::new(format!(
-                    "DCQCN CNP reverse-route time bound overflows while adding flow {:?} on link {:?}",
+                    "feedback reverse-route time bound overflows while adding flow {:?} on link {:?}",
                     flow.id, link.id
                 ))
             })?;
         }
     }
-    let reserves_pfc_time = work.pfc_by_channel.iter().any(|frames| *frames != 0);
     for (channel_index, frames) in work.pfc_by_channel.iter().copied().enumerate() {
         if frames == 0 {
             continue;
@@ -7033,84 +7386,26 @@ fn validate_global_time_capacity(
             ))
         })?;
     }
+    // validate_events established key order. Include pending events
+    // beyond the stop, since these can be present in an imported save.
     let maximum_initial_time = image
         .initial_events
-        .iter()
-        .filter(|event| event.key.time_ns <= image.stop_time_ns)
-        .map(|event| event.key.time_ns)
-        .max()
-        .unwrap_or(0);
-    let maximum_generator_time = image
-        .host_states
-        .iter()
-        .flat_map(staged_generators)
-        .filter(|generator| {
-            generator.next_emission.status == GeneratorStatus::Scheduled
-                || generator.next_emission.status == GeneratorStatus::Blocked
-                    && matches!(
-                        generator.kind,
-                        FlowGeneratorKind::Rate(_) | FlowGeneratorKind::Dcqcn(_)
-                    )
-                || matches!(generator.kind, FlowGeneratorKind::Roce(_))
-        })
-        .map(|generator| match generator.kind {
-            FlowGeneratorKind::Constant(constant) => {
-                let remaining = executable_generator_packets(image, generator)?;
-                let intervals = remaining.saturating_sub(1);
-                constant
-                    .interval_ns
-                    .checked_mul(intervals)
-                    .and_then(|offset| {
-                        generator
-                            .next_emission
-                            .departure_time_ns
-                            .checked_add(offset)
-                    })
-                    .ok_or_else(|| {
-                        ValidationError::new(format!(
-                            "flow {:?} latest generated departure time exceeds u64",
-                            generator.flow
-                        ))
-                    })
-            }
-            FlowGeneratorKind::Tcp(_) => Ok(image.stop_time_ns),
-            FlowGeneratorKind::Rate(_) => latest_rate_pacing_time(image, generator),
-            FlowGeneratorKind::Dcqcn(_) => {
-                let pacing = if matches!(
-                    generator.next_emission.status,
-                    GeneratorStatus::Scheduled | GeneratorStatus::Blocked
-                ) {
-                    latest_dcqcn_pacing_time(image, generator)?
-                } else {
-                    0
-                };
-                Ok(pacing)
-            }
-            // Pacing ticks run at most to the stop time; a retransmission timeout
-            // armed before it ends within `rto_ns`, which generator validation bounds.
-            FlowGeneratorKind::Roce(_) => Ok(image.stop_time_ns),
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .max()
-        .unwrap_or(0);
-    let maximum_work_time = maximum_initial_time.max(maximum_generator_time);
-    let bound_name = if reserves_pfc_time {
-        "conservative service/PFC time bound"
-    } else {
-        "conservative service bound"
-    };
-    maximum_work_time.checked_add(service_bound).ok_or_else(|| {
-        if maximum_generator_time <= maximum_initial_time {
+        .last()
+        .map_or(0, |event| event.key.time_ns);
+    let latest = image.stop_time_ns.max(maximum_initial_time);
+    latest
+        .checked_add(service_bound)
+        .and_then(|time| time.checked_add(timer_bound))
+        .ok_or_else(|| {
+            let service = if work.pfc_by_channel.iter().any(|&frames| frames != 0) {
+                "service including PFC"
+            } else {
+                "service"
+            };
             ValidationError::new(format!(
-                "maximum initial event time {maximum_initial_time} plus {bound_name} {service_bound} overflows"
+                "time {latest} plus conservative service and timer horizon ({service_bound} ns {service}, {timer_bound} ns timers) exceeds u64"
             ))
-        } else {
-            ValidationError::new(format!(
-                "maximum generator departure time {maximum_generator_time} plus {bound_name} {service_bound} overflows"
-            ))
-        }
-    })?;
+        })?;
     Ok(work)
 }
 
@@ -7214,39 +7509,54 @@ fn validate_completion_state(
 }
 
 fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), ValidationError> {
-    let mut owners = BTreeMap::<PayloadId, String>::new();
+    let mut owners = BTreeMap::new();
     for node in &image.nodes {
         match node.kind {
             NodeKind::Host => {
                 let state = &image.host_states[node.state_slot as usize];
-                for payload in state.queue.iter().copied().chain(state.in_service) {
-                    record_mutable_payload(&mut owners, payload, format!("host {:?}", node.id))?;
-                }
+                record_mutable_payloads(
+                    &mut owners,
+                    node.id,
+                    None,
+                    &state.queue,
+                    state.in_service,
+                )?;
             }
             NodeKind::Switch => {
                 let state = &image.switch_states[node.state_slot as usize];
                 for (queue_index, queue) in state.queues.iter().enumerate() {
-                    for payload in queue.queue.iter().copied().chain(queue.in_service) {
-                        record_mutable_payload(
-                            &mut owners,
-                            payload,
-                            format!("switch {:?} queue {queue_index}", node.id),
-                        )?;
-                    }
+                    record_mutable_payloads(
+                        &mut owners,
+                        node.id,
+                        Some(queue_index),
+                        &queue.queue,
+                        queue.in_service,
+                    )?;
                 }
             }
         }
     }
-    for event in image
-        .initial_events
-        .iter()
-        .filter(|event| event.kind == EventKind::PacketArrival)
-    {
-        if let Some(location) = owners.get(&event.payload) {
-            return Err(ValidationError::new(format!(
-                "payload {:?} is both a PacketArrival input and mutable state at {location}",
-                event.payload
-            )));
+    // A transmission creates TxComplete and RemoteArrival together, but
+    // a waiting packet cannot already be in flight.
+    for event in &image.initial_events {
+        match event.kind {
+            EventKind::PacketArrival | EventKind::PacingTimer => {
+                if let Some(location) = owners.get(&event.payload) {
+                    return Err(ValidationError::new(format!(
+                        "payload {:?} is both a {:?} input and mutable state at {location}",
+                        event.payload, event.kind
+                    )));
+                }
+            }
+            EventKind::RemoteArrival => {
+                if let Some(location) = owners.get(&event.payload).filter(|owner| owner.waiting) {
+                    return Err(ValidationError::new(format!(
+                        "payload {:?} is both queued and in flight at {location}",
+                        event.payload
+                    )));
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -7258,6 +7568,14 @@ fn validate_initial_payload_positions(
 ) -> Result<(), ValidationError> {
     let mut events_by_payload = BTreeMap::<PayloadId, Vec<(usize, crate::Event)>>::new();
     for (index, event) in image.initial_events.iter().copied().enumerate() {
+        // Service wakeups are local to the issuing instant. Fresh images
+        // never seed them and a checkpoint drains all events at that time.
+        if event.kind == EventKind::TxReady {
+            return Err(ValidationError::new(format!(
+                "image contains a pending TxReady at initial event {index} on {:?}",
+                event.target
+            )));
+        }
         events_by_payload
             .entry(event.payload)
             .or_default()
@@ -7281,6 +7599,24 @@ fn validate_initial_payload_positions(
                     *other,
                 );
             }
+        }
+
+        // A QP's pacer and retransmission timeout share a permanent token.
+        // An unissued packet cannot simultaneously travel on a link.
+        if events.len() > 1
+            && events
+                .iter()
+                .any(|(_, event)| event.kind == EventKind::PacingTimer)
+            && events.iter().any(|(_, event)| {
+                !matches!(
+                    event.kind,
+                    EventKind::PacingTimer | EventKind::RetransmissionTimeout
+                )
+            })
+        {
+            return Err(ValidationError::new(format!(
+                "PacingTimer payload {payload:?} also has a live packet placement"
+            )));
         }
 
         let completions = events
@@ -7309,6 +7645,17 @@ fn validate_initial_payload_positions(
                 *remote_arrivals[0],
                 *remote_arrivals[1],
             );
+        }
+
+        // TCP sends always emit both siblings. Without the arrival there
+        // is no delivery to retire the wire copy (including its CE mark).
+        if !completions.is_empty()
+            && remote_arrivals.is_empty()
+            && packet(image, payload).is_some_and(|p| matches!(p.kind, PacketKind::TcpData(_)))
+        {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} TCP data completion has no RemoteArrival"
+            )));
         }
 
         if let (Some(completion), Some(remote_arrival)) =
@@ -7426,15 +7773,40 @@ fn routed_arrival_link(
         })
 }
 
-fn record_mutable_payload(
-    owners: &mut BTreeMap<PayloadId, String>,
-    payload: PayloadId,
-    location: String,
+#[derive(Clone, Copy)]
+struct MutableLocation {
+    node: NodeId,
+    queue: Option<usize>,
+    waiting: bool,
+}
+
+impl fmt::Display for MutableLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.queue {
+            Some(queue) => write!(f, "switch {:?} queue {queue}", self.node),
+            None => write!(f, "host {:?}", self.node),
+        }
+    }
+}
+
+fn record_mutable_payloads(
+    owners: &mut BTreeMap<PayloadId, MutableLocation>,
+    node: NodeId,
+    queue: Option<usize>,
+    waiting: &VecDeque<PayloadId>,
+    in_service: Option<PayloadId>,
 ) -> Result<(), ValidationError> {
-    if let Some(first) = owners.insert(payload, location.clone()) {
-        return Err(ValidationError::new(format!(
-            "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
-        )));
+    for payload in waiting.iter().copied().chain(in_service) {
+        let location = MutableLocation {
+            node,
+            queue,
+            waiting: in_service != Some(payload),
+        };
+        if let Some(first) = owners.insert(payload, location) {
+            return Err(ValidationError::new(format!(
+                "payload {payload:?} has duplicate mutable ownership at {first} and {location}"
+            )));
+        }
     }
     Ok(())
 }
@@ -7442,7 +7814,6 @@ fn record_mutable_payload(
 struct FutureWork {
     data_by_flow: Vec<u64>,
     feedback_by_flow: Vec<u64>,
-    dcqcn_cnp_by_flow: Vec<u64>,
     pfc_by_node: Vec<u64>,
     pfc_by_channel: Vec<u64>,
 }
@@ -7490,7 +7861,6 @@ fn future_work(
 ) -> Result<FutureWork, ValidationError> {
     let mut data_by_flow = vec![0_u64; image.flows.len()];
     let mut feedback_by_flow = vec![0_u64; image.flows.len()];
-    let mut dcqcn_cnp_by_flow = vec![0_u64; image.flows.len()];
     let resident_packets = executable_resident_packets(image, flow_index);
     for packet in &resident_packets {
         let counts = if packet.kind.is_data() {
@@ -7507,7 +7877,7 @@ fn future_work(
         match generator.kind {
             FlowGeneratorKind::Constant(_) => add_packet_count(
                 &mut data_by_flow[generator.flow.0 as usize],
-                executable_generator_packets(image, generator)?,
+                executable_generator_packets(image, flow_index, generator)?,
             )?,
             FlowGeneratorKind::Tcp(_) => {
                 let preloaded_data = data_by_flow[generator.flow.0 as usize];
@@ -7521,26 +7891,15 @@ fn future_work(
             }
             FlowGeneratorKind::Rate(_) => add_packet_count(
                 &mut data_by_flow[generator.flow.0 as usize],
-                executable_generator_packets(image, generator)?,
+                executable_generator_packets(image, flow_index, generator)?,
             )?,
-            FlowGeneratorKind::Dcqcn(_) => {
-                let count = executable_generator_packets(image, generator)?;
+            FlowGeneratorKind::Dcqcn(_) | FlowGeneratorKind::Roce(_) => {
+                // Unreliable DCQCN may send a CNP. RoCE may send an ACK or NACK
+                // with the ECN echo. Both have at most one reply per data arrival.
                 let index = generator.flow.0 as usize;
+                let count = executable_generator_packets(image, flow_index, generator)?;
                 add_packet_count(&mut data_by_flow[index], count)?;
-                let cnp_count = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = cnp_count;
-                add_packet_count(&mut feedback_by_flow[index], cnp_count)?;
-            }
-            FlowGeneratorKind::Roce(_) => {
-                // At most one data packet per pacing tick; every data arrival, resident or
-                // future, can answer with one ACK or NACK and one CNP.
-                let count = executable_generator_packets(image, generator)?;
-                let index = generator.flow.0 as usize;
-                add_packet_count(&mut data_by_flow[index], count)?;
-                let arrivals = data_by_flow[index];
-                dcqcn_cnp_by_flow[index] = arrivals;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
-                add_packet_count(&mut feedback_by_flow[index], arrivals)?;
+                add_packet_count(&mut feedback_by_flow[index], data_by_flow[index])?;
             }
         }
     }
@@ -7654,7 +8013,6 @@ fn future_work(
     Ok(FutureWork {
         data_by_flow,
         feedback_by_flow,
-        dcqcn_cnp_by_flow,
         pfc_by_node,
         pfc_by_channel,
     })
@@ -7919,6 +8277,7 @@ fn remaining_generator_packets(generator: StagedGenerator<'_>) -> Result<u64, Va
 
 fn executable_generator_packets(
     image: &SimulationImage,
+    flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
 ) -> Result<u64, ValidationError> {
     if matches!(generator.kind, FlowGeneratorKind::Rate(_))
@@ -7939,7 +8298,7 @@ fn executable_generator_packets(
     }
     if let FlowGeneratorKind::Roce(roce) = generator.kind {
         remaining_generator_packets(generator)?;
-        return Ok(roce_grid_ticks(image, &generator, roce));
+        return remaining_roce_ticks(image, flow_index, generator, roce);
     }
     match generator.next_emission.status {
         GeneratorStatus::Scheduled => remaining_generator_packets(generator),
@@ -7950,11 +8309,25 @@ fn executable_generator_packets(
     }
 }
 
-/// Conservative bound on timer installations reachable during the configured run.
-///
-/// Runtime TCP feedback is serialized by a positive-delay reverse route. A phase-0 ACK cancels
-/// the flow's single phase-1 timer, so at most one runtime send-plan trigger per timestamp can
-/// install a timer. Preloaded ACK events bypass that serialization and are reserved separately.
+/// From the earliest pending event through the inclusive stop, the serialized
+/// return link allows one runtime ACK per instant. An advancing ACK cancels
+/// the active timeout. Only additional imported triggers need extra slots.
+fn tcp_trigger_upper_bound(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+) -> Option<u64> {
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Some(0);
+    };
+    let extra = flow_index
+        .preloaded_tcp_acks(generator.flow)
+        .extra_triggers(generator.next_emission.status);
+    (image.stop_time_ns - first)
+        .checked_add(1)?
+        .checked_add(extra)
+}
+
 /// A Scheduled emission beyond the stop time cannot install a timer in this run.
 fn tcp_timer_install_upper_bound(
     image: &SimulationImage,
@@ -7976,23 +8349,12 @@ fn tcp_timer_install_upper_bound(
     {
         return Ok(0);
     }
-    let Some(first_event_time) = flow_index.first_admissible_event_time_ns else {
-        return Ok(0);
-    };
-    let preloaded_ack_events = flow_index
-        .preloaded_tcp_acks(image, generator.flow)
-        .within_stop_time;
-    image
-        .stop_time_ns
-        .checked_sub(first_event_time)
-        .and_then(|span| span.checked_add(1))
-        .and_then(|timestamps| timestamps.checked_add(preloaded_ack_events))
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} TCP finite-run timer installation bound exceeds u64",
-                generator.flow
-            ))
-        })
+    tcp_trigger_upper_bound(image, flow_index, generator).ok_or_else(|| {
+        ValidationError::new(format!(
+            "flow {:?} TCP finite-run timer installation bound exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 fn validate_tcp_timer_capacity(
@@ -8008,26 +8370,13 @@ fn validate_tcp_timer_capacity(
             generator.flow, tcp.timer_generation
         )));
     }
-    if installations == 0 {
-        return Ok(());
-    }
-    let deadline_headroom = u64::MAX - image.stop_time_ns;
-    if tcp.rto_ns > deadline_headroom {
-        return Err(ValidationError::new(format!(
-            "flow {:?} TCP retransmission timeout {} exceeds deadline headroom {deadline_headroom} for stop time {}",
-            generator.flow, tcp.rto_ns, image.stop_time_ns
-        )));
-    }
     Ok(())
 }
 
 /// Conservative finite-run bound used only to reserve counters and node-strided PayloadIds.
 ///
-/// Nominal fresh segments are counted once. Every send-plan trigger can add at most one additional
-/// congestion-window-limited fragment and one retransmission. Runtime ACKs for a flow are
-/// serialized over its positive-delay reverse route, and a phase-0 ACK cancels the flow's single
-/// active phase-1 timer, so there is at most one runtime trigger per timestamp. Preloaded ACK
-/// events bypass that serialization and are therefore counted individually.
+/// Each send-plan trigger can add one congestion-window-limited fragment
+/// and one retransmission on top of the nominal fresh segments.
 fn tcp_attempt_upper_bound(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -8040,27 +8389,15 @@ fn tcp_attempt_upper_bound(
         return Ok(0);
     }
     let FlowGeneratorKind::Tcp(tcp) = generator.kind else {
-        return executable_generator_packets(image, generator);
+        return executable_generator_packets(image, flow_index, generator);
     };
     if tcp.highest_ack >= tcp.total_bytes {
         return Ok(0);
     }
-    let preloaded_ack_events = flow_index.preloaded_tcp_acks(image, generator.flow).total;
-    let triggers = image
-        .stop_time_ns
-        .checked_add(1)
-        .and_then(|timestamps| timestamps.checked_add(preloaded_ack_events));
-    remaining_generator_packets(generator)?
-        .checked_add(
-            triggers
-                .and_then(|count| count.checked_mul(2))
-                .ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} TCP finite-run attempt bound exceeds u64",
-                        generator.flow
-                    ))
-                })?,
-        )
+    let remaining = remaining_generator_packets(generator)?;
+    tcp_trigger_upper_bound(image, flow_index, generator)
+        .and_then(|count| count.checked_mul(2))
+        .and_then(|extra| remaining.checked_add(extra))
         .ok_or_else(|| {
             ValidationError::new(format!(
                 "flow {:?} TCP finite-run attempt bound exceeds u64",
@@ -8090,10 +8427,43 @@ fn check_counter(
     Ok(())
 }
 
+/// Per target host, count imported RESUMEs plus the frames that can race a
+/// runtime RESUME, and the largest single control lane's share of those frames.
+fn host_pfc_wakeup_bounds(
+    image: &SimulationImage,
+    work: &FutureWork,
+    actions: &PfcActions,
+) -> Vec<(u128, u128)> {
+    let mut bounds = vec![(0_u128, 0_u128); image.nodes.len()];
+    for (lane, channel) in image.channels.iter().enumerate() {
+        let target = channel.target.0 as usize;
+        if image.nodes[target].kind != NodeKind::Host {
+            continue;
+        }
+        let (total, largest) = &mut bounds[target];
+        let mut frames = u128::from(work.pfc_by_channel[lane]);
+        if !actions.is_empty() {
+            for priority in 0..8 {
+                if let Some(pending) = actions.get(&(lane as u32, priority)) {
+                    let pauses = pending.iter().filter(|&&pause| pause).count();
+                    frames += pauses as u128;
+                    // Every imported RESUME may need its own wakeup, even
+                    // if another PAUSE prevents it from starting service.
+                    *total += (pending.len() - pauses) as u128;
+                }
+            }
+        }
+        *total += frames;
+        *largest = (*largest).max(frames);
+    }
+    bounds
+}
+
 fn validate_origin_sequences(
     image: &SimulationImage,
     flow_index: &FlowIndex,
     work: &FutureWork,
+    actions: &PfcActions,
 ) -> Result<(), ValidationError> {
     let mut maximum = BTreeMap::<NodeId, u64>::new();
     for event in &image.initial_events {
@@ -8104,6 +8474,7 @@ fn validate_origin_sequences(
     }
     let mut transmissions_by_node = vec![0_u128; image.nodes.len()];
     let mut emissions_by_node = vec![0_u128; image.nodes.len()];
+    let mut pfc_wakeups = None;
     for (flow, (data_count, feedback_count)) in image
         .flows
         .iter()
@@ -8124,13 +8495,16 @@ fn validate_origin_sequences(
         .filter(|node| node.kind == NodeKind::Host)
     {
         let state = &image.host_states[owner.state_slot as usize];
+        let mut resident_roce_data = 0_u128;
+        let mut roce_data = 0_u128;
+        let mut send_timer_slots = 0_u128;
         for generator in staged_generators(state) {
             let emissions = match generator.kind {
                 FlowGeneratorKind::Constant(_) if is_compute_generator(generator) => {
                     compute_future_timers(generator).unwrap_or(0)
                 }
                 FlowGeneratorKind::Constant(_) => {
-                    let remaining = executable_generator_packets(image, generator)?;
+                    let remaining = executable_generator_packets(image, flow_index, generator)?;
                     let scheduled =
                         u64::from(generator.next_emission.status == GeneratorStatus::Scheduled);
                     remaining.saturating_sub(scheduled)
@@ -8167,9 +8541,22 @@ fn validate_origin_sequences(
                     // Every pacing tick, restarts included (F2's off the grid too), and every
                     // timeout installation is one emitted event (a conservative count: the pending
                     // tick already exists).
-                    let pacing_ticks = roce_grid_ticks(image, &generator, roce);
-                    let data_packets = executable_generator_packets(image, generator)?;
-                    let timers = roce_timer_installations(image, roce, pacing_ticks, data_packets)?;
+                    let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
+                    let slot = generator.flow.0 as usize;
+                    resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
+                    roce_data += u128::from(work.data_by_flow[slot]);
+                    let feedback_packets = work.feedback_by_flow[slot];
+                    let timers = roce_timer_installations(
+                        image,
+                        flow_index,
+                        roce.rto_ns,
+                        (roce.snd_una < generator.bytes_emitted).then_some(roce.rto_deadline_ns),
+                        pacing_ticks,
+                        feedback_packets,
+                    )?;
+                    if roce.rto_ns != 0 {
+                        send_timer_slots += u128::from(pacing_ticks);
+                    }
                     let restarts = roce_restart_ticks(roce, pacing_ticks);
                     pacing_ticks
                         .checked_add(timers)
@@ -8183,6 +8570,47 @@ fn validate_origin_sequences(
                 }
             };
             emissions_by_node[owner.id.0 as usize] += u128::from(emissions);
+        }
+        // The route pass charges every resident packet at its source. Count the
+        // entire host queue conservatively when other traffic shares it.
+        let slot = owner.id.0 as usize;
+        let queued = state.queue.len() as u128;
+        if state.pfc.is_some() {
+            // One potential reply per remaining data arrival, plus replies
+            // already issued. Both kinds of started transmission have spent
+            // TxReady, TxComplete and RemoteArrival at this host.
+            let resident_replies = state
+                .roce_receivers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|receiver| {
+                    let i = receiver.flow.0 as usize;
+                    u128::from(work.feedback_by_flow[i] - work.data_by_flow[i])
+                })
+                .sum::<u128>();
+            // Paced sends and completions test eligibility after all PAUSEs.
+            // Other traffic, including phase-0 replies, may wake a paused queue.
+            let other = transmissions_by_node[slot] - roce_data - resident_replies;
+            let started = (resident_roce_data + resident_replies).saturating_sub(queued);
+            transmissions_by_node[slot] -= started;
+            if transmissions_by_node[slot] != 0 {
+                // A runtime RESUME can lose its wakeup only to a PAUSE on
+                // another lane. Same-lane PAUSEs come first (phase 0 before
+                // phase 2, equal delay, older sequence for imported frames).
+                // Every such race uses a distinct frame outside the busiest lane.
+                let (total, largest) = pfc_wakeups
+                    .get_or_insert_with(|| host_pfc_wakeup_bounds(image, work, actions))[slot];
+                let wakeups = other + total - largest;
+                // The unarmed timer grid includes the first installation.
+                // Each subsequent send-side installation needs a distinct
+                // disarming reply, which cannot itself install a timer. Thus
+                // the separate per-send allowance can cover extra wakeups.
+                emissions_by_node[slot] += wakeups.saturating_sub(send_timer_slots);
+            }
+        } else if resident_roce_data != 0 {
+            let local = queued + u128::from(state.in_service.is_some());
+            transmissions_by_node[slot] -= resident_roce_data.saturating_sub(local);
         }
     }
     for (node_index, pfc_frames) in work.pfc_by_node.iter().copied().enumerate() {
@@ -8293,6 +8721,18 @@ fn validate_payload_sequences(
                 payloads.push((sequence, packet.id));
             }
         }
+        // A packetless imported timeout may refer to a retired identity,
+        // but cannot occupy a slot the host may allocate during this run.
+        for &(_, payload, _) in flow_index.retransmission_timeouts.keys() {
+            let owner = (payload.0 % node_count) as usize;
+            let node = &image.nodes[owner];
+            let sequence = payload.0 / node_count;
+            if node.kind == NodeKind::Host
+                && sequence >= image.host_states[node.state_slot as usize].next_payload_seq
+            {
+                payload_sequences_by_owner[owner].push((sequence, payload));
+            }
+        }
     }
     for owner in image
         .nodes
@@ -8323,7 +8763,9 @@ fn validate_payload_sequences(
                 continue;
             }
             let remaining = match generator.kind {
-                FlowGeneratorKind::Constant(_) => executable_generator_packets(image, generator)?,
+                FlowGeneratorKind::Constant(_) => {
+                    executable_generator_packets(image, flow_index, generator)?
+                }
                 FlowGeneratorKind::Tcp(_) => tcp_attempt_upper_bound(image, flow_index, generator)?,
                 FlowGeneratorKind::Rate(_) => rate_payload_allocations(image, generator)?,
                 FlowGeneratorKind::Dcqcn(_) => dcqcn_payload_allocations(image, generator)?,
@@ -8340,7 +8782,7 @@ fn validate_payload_sequences(
                             ))
                         })?;
                     allocations = allocations
-                        .checked_add(executable_generator_packets(image, generator)?)
+                        .checked_add(executable_generator_packets(image, flow_index, generator)?)
                         .ok_or_else(|| {
                             ValidationError::new(format!(
                                 "node {:?} generated-packet count exceeds u64",
@@ -8398,7 +8840,7 @@ fn validate_payload_sequences(
         }
         for receiver in &state.dcqcn_receivers {
             allocations = allocations
-                .checked_add(work.dcqcn_cnp_by_flow[receiver.flow.0 as usize])
+                .checked_add(work.data_by_flow[receiver.flow.0 as usize])
                 .ok_or_else(|| {
                     ValidationError::new(format!(
                         "node {:?} generated DCQCN CNP count exceeds u64",
@@ -8441,6 +8883,12 @@ fn validate_payload_sequences(
         }
         for (sequence, payload) in &payload_sequences_by_owner[owner.id.0 as usize] {
             if (state.next_payload_seq..end_sequence).contains(sequence) {
+                if packet(image, *payload).is_none() {
+                    return Err(ValidationError::new(format!(
+                        "node {:?} imported timeout overlaps a future payload {payload:?}",
+                        owner.id
+                    )));
+                }
                 return Err(ValidationError::new(format!(
                     "node {:?} future payload sequence {sequence} collides with initial packet {:?}",
                     owner.id, payload
@@ -8621,7 +9069,22 @@ fn flow(image: &SimulationImage, id: crate::FlowId) -> Option<&FlowDescriptor> {
         .filter(|flow| flow.id == id)
 }
 
-fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
+/// Look up a sender in the completed host table. A partition has no
+/// host state for a sender owned by another slice.
+pub(crate) fn tcp_sender_mss<'a>(
+    image: &SimulationImage,
+    id: crate::FlowId,
+    host: impl Fn(usize) -> Option<&'a crate::HostState>,
+) -> Option<u64> {
+    let source = node(image, flow(image, id)?.source)?;
+    let state = host(source.state_slot as usize)?;
+    match ascending_generator(state, id)?.kind {
+        FlowGeneratorKind::Tcp(tcp) => Some(tcp.mss_bytes),
+        _ => None,
+    }
+}
+
+pub(crate) fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::PacketDescriptor> {
     image
         .initial_packets
         .binary_search_by_key(&id, |packet| packet.id)
@@ -8838,7 +9301,6 @@ mod legacy_scans {
             (Ok(left), Ok(right)) => {
                 let matches = left.data_by_flow == right.data_by_flow
                     && left.feedback_by_flow == right.feedback_by_flow
-                    && left.dcqcn_cnp_by_flow == right.dcqcn_cnp_by_flow
                     && left.pfc_by_node == right.pfc_by_node
                     && left.pfc_by_channel == right.pfc_by_channel;
                 if matches {
@@ -9095,7 +9557,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
     }
 
     for generator in image.host_states.iter().flat_map(staged_generators) {
-        let acks = flow_index.preloaded_tcp_acks(image, generator.flow);
+        let acks = flow_index.preloaded_tcp_acks(generator.flow);
         let scanned_total = legacy_scans::preloaded_ack_events(image, generator.flow) as u64;
         let scanned_within =
             legacy_scans::preloaded_ack_events_within_stop_time(image, generator.flow) as u64;
@@ -9109,7 +9571,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
         // with executable packets left, and the helper's arithmetic assumes that guard. The
         // comparison keeps it so that the gate evaluates the helper exactly where the validator
         // does, on images whose generators have already retired included.
-        let executable = executable_generator_packets(image, generator).unwrap_or(0);
+        let executable = executable_generator_packets(image, &flow_index, generator).unwrap_or(0);
         if let (FlowGeneratorKind::Tcp(tcp), true) = (generator.kind, executable != 0) {
             let indexed = tcp_future_data_max_frame(image, &flow_index, generator, tcp);
             let scanned = legacy_scans::tcp_future_data_max_frame(image, generator, tcp);
@@ -9209,6 +9671,13 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
 #[cfg(test)]
 mod tests {
     use super::StagedGenerator;
+
+    // Data and feedback per flow, PFC per node and per channel. A separate CNP
+    // vector would duplicate the data count and cost eight bytes per flow.
+    #[test]
+    fn future_work_fits_four_tables() {
+        assert!(size_of::<super::FutureWork>() <= 4 * size_of::<Vec<u64>>());
+    }
 
     /// Every validator that asks about a generator's stage receives this view by value, so its
     /// size is the number of bytes copied per call, once per generator in each of the validators

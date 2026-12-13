@@ -1,6 +1,6 @@
 # RED checker contract
 
-This document records the RED behavior that `aqm_check` is intended to
+This document records the RED behavior that `legacy_aqm_check` is intended to
 validate.
 
 ## Sources
@@ -58,7 +58,7 @@ must not be trusted to provide `count`.
 
 ## Coverage labels
 
-`aqm_check --coverage-out <path>` reports RED coverage with labels tied to the
+`legacy_aqm_check --coverage-out <path>` reports RED coverage with labels tied to the
 corrected RED model:
 
 - `red_avg_under_min`, `red_avg_between`, and `red_avg_over_max` identify RED

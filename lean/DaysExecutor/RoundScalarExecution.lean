@@ -23,19 +23,19 @@ theorem childReferencesAvailable_of_wellFormed
     (hwellFormed : MachineWellFormed image machine)
     (hchildren : ∀ child ∈ children, child ∈ machine.pending) :
     ChildReferencesAvailableAtTargets image machine children := by
-  intro child hchild
+  intro child hchild hpacket
   have hpending := hchildren child hchild
   rcases hwellFormed.2.2.2.1 child hpending with
     ⟨_, target, htarget, htargetEq, _⟩
   have howned :
       ownedEventReference image child ∈
         machineOwnedReferencesFor image machine target := by
-    unfold machineOwnedReferencesFor
+    unfold machineOwnedReferencesFor pendingOwnedReferencesFor
     apply List.mem_append_left
     apply List.mem_map.mpr
     exact ⟨child,
       List.mem_filter.mpr
-        ⟨hpending, by simpa only [decide_eq_true_eq] using htargetEq⟩,
+        ⟨hpending, decide_eq_true ⟨htargetEq, hpacket⟩⟩,
       rfl⟩
   have hnodup :=
     machineOwnedReferencesFor_nodup image machine hwellFormed
@@ -77,18 +77,18 @@ theorem localRoundStep_materializes_scalar
   rcases hprogress with
     ⟨hscalarBeforeWellFormed, huniverse, hlocal, hsummary,
       hobserved, hdepartures, harrivals, hpendingCover, hcursors,
-      hallocated, hemissions⟩
+      hallocated, hemissions, _, _⟩
   rcases hcpu with
     ⟨hnode, hleast, result, htransition, hfreshUniverse,
       hcpuAllocates, hcpuApplies, hcpuSourceCoherent, _,
       hcpuPending, hcpuEmissions, hroundHeld, emittedRemote,
-      hremoteFrom, hsourceOutbox, hotherOutboxes⟩
+      hremoteFrom, hsourceOutbox, hotherOutboxes, _⟩
   rcases hcpuAllocates with
     ⟨hsequence, hchildKeys, hchildFreshAllocated, hallocatedAfter,
       hcursorNode, hcursorOther⟩
   rcases hcpuApplies with
     ⟨hcpuState, hcpuStore, hcpuOther, hcpuOutput,
-      hcpuConsumptions, hcpuIncrements⟩
+      hcpuConsumptions, hcpuIncrements, hcpuTimers, hcpuWire⟩
   let scalarAfter :=
     materializeLocalScalarStep image node event result
       scalarBefore cpuAfter
@@ -144,12 +144,11 @@ theorem localRoundStep_materializes_scalar
   have hafterCanonical :
       CanonicalPending
         (insertEvents result.children
-          (scalarBefore.pending.erase event)) :=
+          (dispatchResidue event result.supersededTimer scalarBefore.pending)) :=
     canonicalPending_insertEvents result.children
-      (scalarBefore.pending.erase event)
-      (canonicalPending_erase event scalarBefore.pending
-        hscalarBeforeWellFormed.1)
-      hchildKeys hfreshScalar
+      (dispatchResidue event result.supersededTimer scalarBefore.pending)
+      (canonicalPending_dispatchResidue hscalarBeforeWellFormed.1)
+      hchildKeys (freshEventKeys_dispatchResidue hfreshScalar)
   have hnewStateNodup :
       (ownedRoleStateReferences image node result.nextState).Nodup := by
     rw [← hcpuState]
@@ -166,17 +165,13 @@ theorem localRoundStep_materializes_scalar
     exact scalar_source_store_coherent image horacle node event result
       scalarBefore hscalarBeforeWellFormed hnode heventScalar
       hleast.2.1.1 hscalarConsumptions hscalarIncrements
-      hdescriptorResult.1 hdescriptorResult.2.1 hchildKeys
-      (by
-        intro child hchild
-        rw [← hallocated]
-        exact hchildFreshAllocated child hchild)
+      hdescriptorResult.1 hdescriptorResult.2.1
       hafterCanonical hnewStateNodup
   have hscalarApplies :
       AppliesScalarTransitionResult image node event result
         scalarBefore scalarAfter := by
     refine ⟨?_, ?_, ?_, ?_, hscalarConsumptions,
-      hscalarIncrements⟩
+      hscalarIncrements, ?_, ?_⟩
     · unfold scalarAfter materializeLocalScalarStep
       simp only
       exact hcpuState
@@ -206,6 +201,10 @@ theorem localRoundStep_materializes_scalar
       · unfold scalarAfter materializeLocalScalarStep
         simp only
         rw [hcpuArrivals, harrivals]
+    · rw [← hlocal node hnode]
+      exact hcpuTimers.transfer (hprogressSaved.cancelledTimer_eq event _)
+    · rw [← hlocal node hnode]
+      exact hcpuWire
   have hscalarEmissions :
       scalarAfter.emissions =
         scalarBefore.emissions ++

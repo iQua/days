@@ -20,7 +20,7 @@
 //! fixed semantic identity (the image seed, the switch LP, the queue slot, the transmission
 //! attempt's payload id), so the draw does not depend on event order, partitioning or allocation,
 //! and nothing (an ACK included) can consume or reset it. LeanGuard recomputes it
-//! (`lean/LeanGuard/P10c/Semantics.lean`, namespace `Aqm`).
+//! (`lean/LeanGuard/Days/Semantics.lean`, namespace `Aqm`).
 
 use crate::EcnRampPolicy;
 use crate::splitmix::mix;

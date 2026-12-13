@@ -2,6 +2,7 @@ use rand::prelude::*;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -56,6 +57,8 @@ pub struct MinimizeSummary {
     pub kept_changes: usize,
     pub accept: bool,
     pub minimized_config_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,7 +82,8 @@ pub struct CampaignPlannedCase {
     pub mutations: Vec<Mutation>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TargetProtocol {
     Dcqcn,
     Aqm,
@@ -168,7 +172,7 @@ struct SeedIndexEntry {
     protocol_tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Mutation {
     SetLogPath {
@@ -250,7 +254,7 @@ pub enum Mutation {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseMetadataV1 {
     version: u32,
     case_id: String,
@@ -263,14 +267,14 @@ struct CaseMetadataV1 {
     campaign: Option<CampaignMetadataV1>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseParent {
     kind: String,
     id: String,
     path: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CasePaths {
     case_dir: String,
     config: String,
@@ -278,7 +282,7 @@ struct CasePaths {
     run_summary: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseResult {
     accept: bool,
     days_status: String,
@@ -287,16 +291,16 @@ struct CaseResult {
     traces: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CoverageInfo {
     mode: String,
     observed: Vec<String>,
     novelty: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CampaignMetadataV1 {
-    protocol: String,
+    protocol: TargetProtocol,
     goal_coverpoints: Vec<String>,
     max_calibration_iters: usize,
     seed_filter: Vec<String>,
@@ -445,55 +449,10 @@ pub fn fuzz(
         let config_path = work_dir.join("config.toml");
         write_toml(&config_path, &config)?;
 
-        let run = run_leanguard(
-            &leanguard_run,
-            opts.legacy_runner.as_deref(),
-            &opts.checker_dir,
-            &config_path,
-            opts.allow_nondeterministic,
+        let (accept, mut run_summary, parsed) = generated_case(
+            run_leanguard(&leanguard_run, opts, &config_path, None),
+            &mut errors,
         );
-
-        let (accept, run_summary, parsed) = match run {
-            Ok(output) => {
-                if output.stdout.trim().is_empty() {
-                    errors += 1;
-                    let json_value = serde_json::json!({
-                        "version": 1,
-                        "accept": false,
-                        "days": "error",
-                        "days_error": "leanguard-run produced no output"
-                    });
-                    let json = serde_json::to_string_pretty(&json_value)
-                        .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                    (false, json, None)
-                } else {
-                    let json = extract_json(&output.stdout).unwrap_or(output.stdout);
-                    match parse_run_summary(&json) {
-                        Ok(parsed) => (parsed.accept, json, Some(parsed)),
-                        Err(e) => {
-                            errors += 1;
-                            let json_value = serde_json::json!({
-                                "version": 1,
-                                "accept": false,
-                                "days": "error",
-                                "days_error": format!("Invalid run summary JSON: {e}")
-                            });
-                            let json = serde_json::to_string_pretty(&json_value)
-                                .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                            (false, json, None)
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                errors += 1;
-                let json_value =
-                    serde_json::json!({"version":1,"accept":false,"days":"error","days_error":e});
-                let json = serde_json::to_string_pretty(&json_value)
-                    .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                (false, json, None)
-            }
-        };
 
         let final_dir = if accept {
             accepted += 1;
@@ -521,19 +480,13 @@ pub fn fuzz(
         apply_log_path(&mut final_config, &final_log_dir);
         write_toml(&final_config_path, &final_config)?;
 
-        let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&run_summary)
-            .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-        if let Some(obj) = run_summary_value.as_object_mut() {
-            obj.insert(
-                "config_path".to_string(),
-                serde_json::Value::String(final_config_path.display().to_string()),
-            );
-            obj.insert(
-                "log_path".to_string(),
-                serde_json::Value::String(final_log_dir.display().to_string()),
-            );
-        }
-        write_json(&final_run_summary_path, &run_summary_value)?;
+        relocate_summary(
+            &mut run_summary,
+            &final_config_path,
+            &log_dir,
+            &final_log_dir,
+        );
+        write_json(&final_run_summary_path, &run_summary)?;
 
         let mutations_path = final_dir.join("mutations.json");
         write_json(&mutations_path, &mutations)?;
@@ -562,7 +515,7 @@ pub fn fuzz(
         let metadata = build_case_metadata(BuildCaseMetadataArgs {
             case_id: &case_id,
             parent,
-            case_dir: &final_dir,
+            case_dir: &canonical_case_dir(&final_dir)?,
             config_path: &final_config_path,
             log_dir: &final_log_dir,
             run_summary_path: &final_run_summary_path,
@@ -707,6 +660,14 @@ fn campaign_with_options(
         let mut parsed: Option<ParsedRunSummary>;
         let mut dcqcn_summary: Option<DcqcnTraceSummary>;
 
+        let campaign_metadata = CampaignMetadataV1 {
+            protocol: campaign_opts.protocol,
+            goal_coverpoints: campaign_opts.goal_coverpoints.clone(),
+            max_calibration_iters: campaign_opts.max_calibration_iters,
+            seed_filter: campaign_opts.seed_filter.clone(),
+            rng_seed: seed,
+            use_trace_signature: campaign_opts.use_trace_signature,
+        };
         let max_iters = campaign_opts.max_calibration_iters;
         let mut iter = 0;
         loop {
@@ -717,60 +678,10 @@ fn campaign_with_options(
             apply_log_path(&mut config, &log_dir);
             write_toml(&config_path, &config)?;
 
-            let run = run_leanguard(
-                &leanguard_run,
-                opts.legacy_runner.as_deref(),
-                &opts.checker_dir,
-                &config_path,
-                opts.allow_nondeterministic,
+            (accept, run_summary, parsed) = generated_case(
+                run_leanguard(&leanguard_run, opts, &config_path, Some(&campaign_metadata)),
+                &mut errors,
             );
-
-            let (run_accept, run_json, run_parsed) = match run {
-                Ok(output) => {
-                    if output.stdout.trim().is_empty() {
-                        errors += 1;
-                        let json_value = serde_json::json!({
-                            "version": 1,
-                            "accept": false,
-                            "days": "error",
-                            "days_error": "leanguard-run produced no output"
-                        });
-                        let json = serde_json::to_string_pretty(&json_value)
-                            .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                        (false, json, None)
-                    } else {
-                        let json = extract_json(&output.stdout).unwrap_or(output.stdout);
-                        match parse_run_summary(&json) {
-                            Ok(parsed) => (parsed.accept, json, Some(parsed)),
-                            Err(e) => {
-                                errors += 1;
-                                let json_value = serde_json::json!({
-                                    "version": 1,
-                                    "accept": false,
-                                    "days": "error",
-                                    "days_error": format!("Invalid run summary JSON: {e}")
-                                });
-                                let json = serde_json::to_string_pretty(&json_value)
-                                    .unwrap_or_else(|_| {
-                                        "{\"version\":1,\"accept\":false}".to_string()
-                                    });
-                                (false, json, None)
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors += 1;
-                    let json_value = serde_json::json!({"version":1,"accept":false,"days":"error","days_error":e});
-                    let json = serde_json::to_string_pretty(&json_value)
-                        .unwrap_or_else(|_| "{\"version\":1,\"accept\":false}".to_string());
-                    (false, json, None)
-                }
-            };
-
-            accept = run_accept;
-            run_summary = run_json;
-            parsed = run_parsed;
             dcqcn_summary = None;
 
             if accept && campaign_opts.protocol == TargetProtocol::Dcqcn {
@@ -846,19 +757,13 @@ fn campaign_with_options(
         apply_log_path(&mut final_config, &final_log_dir);
         write_toml(&final_config_path, &final_config)?;
 
-        let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&run_summary)
-            .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-        if let Some(obj) = run_summary_value.as_object_mut() {
-            obj.insert(
-                "config_path".to_string(),
-                serde_json::Value::String(final_config_path.display().to_string()),
-            );
-            obj.insert(
-                "log_path".to_string(),
-                serde_json::Value::String(final_log_dir.display().to_string()),
-            );
-        }
-        write_json(&final_run_summary_path, &run_summary_value)?;
+        relocate_summary(
+            &mut run_summary,
+            &final_config_path,
+            &log_dir,
+            &final_log_dir,
+        );
+        write_json(&final_run_summary_path, &run_summary)?;
 
         let mutations_path = final_dir.join("mutations.json");
         write_json(&mutations_path, &mutations)?;
@@ -880,18 +785,10 @@ fn campaign_with_options(
             id: entry.seed_id.clone(),
             path: entry.seed_path.clone(),
         };
-        let campaign_metadata = CampaignMetadataV1 {
-            protocol: campaign_opts.protocol.as_str().to_string(),
-            goal_coverpoints: campaign_opts.goal_coverpoints.clone(),
-            max_calibration_iters: campaign_opts.max_calibration_iters,
-            seed_filter: campaign_opts.seed_filter.clone(),
-            rng_seed: seed,
-            use_trace_signature: campaign_opts.use_trace_signature,
-        };
         let metadata = build_case_metadata(BuildCaseMetadataArgs {
             case_id: &case_id,
             parent,
-            case_dir: &final_dir,
+            case_dir: &canonical_case_dir(&final_dir)?,
             config_path: &final_config_path,
             log_dir: &final_log_dir,
             run_summary_path: &final_run_summary_path,
@@ -918,77 +815,172 @@ fn campaign_with_options(
     })
 }
 
+fn canonical_case_dir(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize()
+        .map_err(|e| format!("Cannot resolve case directory {}: {e}", path.display()))
+}
+
+fn read_case_metadata(
+    path: &Path,
+    case_id: &str,
+    case_dir: &Path,
+    corpus: &CorpusPaths,
+) -> Result<Option<CaseMetadataV1>, String> {
+    // A generated case must use its own corpus, even if replay is invoked
+    // from inside the case with the default --corpus-root.
+    let owner = case_dir
+        .parent()
+        .filter(|dir| dir.ends_with("accepted") || dir.ends_with("rejected"))
+        .and_then(Path::parent)
+        .filter(|root| {
+            case_dir.join("mutations.json").is_file()
+                || root
+                    .join("metadata")
+                    .join(format!("{case_id}.json"))
+                    .is_file()
+        });
+    if let Some(root) = owner {
+        if corpus.root.canonicalize().as_deref().ok() != Some(root) {
+            return Err(format!(
+                "Use --corpus-root {} for this case",
+                root.display()
+            ));
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && owner.is_none() => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("Expected a file at {}", path.display()));
+        }
+        Ok(_) => {}
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let saved: CaseMetadataV1 = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Invalid case metadata {}: {e}", path.display()))?;
+    // Older V1 generators recorded paths relative to their working directory.
+    let recorded = Path::new(&saved.paths.case_dir);
+    let relative_match = owner.is_some()
+        && recorded.is_relative()
+        && recorded.components().count() >= 2
+        && case_dir.ends_with(recorded);
+    if saved.version != 1
+        || saved.case_id != case_id
+        || (!relative_match && canonical_case_dir(recorded)? != case_dir)
+    {
+        return Err(format!("{} does not identify this case", path.display()));
+    }
+    Ok(Some(saved))
+}
+
 pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, String> {
     let corpus = CorpusPaths::new(&opts.corpus_root);
-    corpus.ensure()?;
 
-    let config_path = case_dir.join("config.toml");
-    if !config_path.exists() {
-        return Err(format!("Missing config.toml under {}", case_dir.display()));
-    }
-
-    let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
-    let log_dir = case_dir.join("logs");
-
-    let mut config = read_toml(&config_path)?;
-    apply_log_path(&mut config, &log_dir);
-    write_toml(&config_path, &config)?;
-
-    let output = run_leanguard(
-        &leanguard_run,
-        opts.legacy_runner.as_deref(),
-        &opts.checker_dir,
-        &config_path,
-        opts.allow_nondeterministic,
-    )?;
-    let (json, parsed) = parse_run_output(&output)?;
-    let accept = parsed.accept;
-
-    let run_summary_path = case_dir.join("run_summary.json");
-    let mut run_summary_value = serde_json::from_str::<serde_json::Value>(&json)
-        .unwrap_or_else(|_| serde_json::json!({"version":1,"accept":false}));
-    if let Some(obj) = run_summary_value.as_object_mut() {
-        obj.insert(
-            "config_path".to_string(),
-            serde_json::Value::String(config_path.display().to_string()),
-        );
-        obj.insert(
-            "log_path".to_string(),
-            serde_json::Value::String(log_dir.display().to_string()),
-        );
-    }
-    write_json(&run_summary_path, &run_summary_value)?;
-
+    // Resolve "." and aliases before choosing a record. Never write through
+    // a basename collision, even on the error path for an invalid config.
+    let case_dir = canonical_case_dir(case_dir)?;
     let case_id = case_dir
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
+        .ok_or("Invalid case name")?;
+    if case_id.eq_ignore_ascii_case("global_coverage")
+        || case_id.eq_ignore_ascii_case("seeds_index")
+    {
+        return Err(format!("Reserved corpus name: {case_id}"));
+    }
     let metadata_path = corpus.metadata_dir.join(format!("{case_id}.json"));
-    let coverage_info = build_coverage_info(Some(&parsed), &log_dir, accept, None, false);
-    let metadata = build_case_metadata(BuildCaseMetadataArgs {
-        case_id: &case_id,
-        parent: CaseParent {
-            kind: "case".to_string(),
-            id: case_id.clone(),
-            path: case_dir.display().to_string(),
-        },
-        case_dir,
-        config_path: &config_path,
-        log_dir: &log_dir,
-        run_summary_path: &run_summary_path,
-        mutations: Vec::new(),
-        parsed: Some(parsed),
-        coverage: Some(coverage_info),
-        campaign: None,
+    let saved = read_case_metadata(&metadata_path, case_id, &case_dir, &corpus)?;
+    corpus.ensure()?;
+    let campaign = saved.as_ref().and_then(|m| m.campaign.as_ref());
+    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
+    let config_path = case_dir.join("config.toml");
+    let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
+    let log_dir = case_dir.join("logs");
+    let run = read_toml(&config_path).and_then(|mut config| {
+        if log_dir.exists() {
+            fs::remove_dir_all(&log_dir)
+                .map_err(|e| format!("Failed to clean log dir {}: {e}", log_dir.display()))?;
+        }
+        fs::create_dir_all(&log_dir)
+            .map_err(|e| format!("Failed to create log dir {}: {e}", log_dir.display()))?;
+        apply_log_path(&mut config, &log_dir);
+        write_toml(&config_path, &config)?;
+        run_leanguard(&leanguard_run, opts, &config_path, campaign)
     });
+    // Invalidate a previous success even if discovery or invocation fails.
+    // Persist both records before returning the error to the CLI.
+    let (summary, parsed, error) = match run {
+        Ok((summary, parsed)) => (summary, parsed, None),
+        Err(error) => {
+            let summary = failed_summary(&error);
+            let parsed = parse_run_summary(&summary, use_trace_signature)?;
+            (summary, parsed, Some(error))
+        }
+    };
+    let accept = parsed.accept;
+    let run_summary_path = case_dir.join("run_summary.json");
+    write_json(&run_summary_path, &summary)?;
+
+    let coverage = build_coverage_info(Some(&parsed), &log_dir, accept, None, use_trace_signature);
+    let metadata = if let Some(mut saved) = saved {
+        // Retain the original campaign, parent and mutations across replays.
+        saved.result = case_result(Some(parsed));
+        saved.coverage = coverage;
+        saved
+    } else {
+        build_case_metadata(BuildCaseMetadataArgs {
+            case_id,
+            parent: CaseParent {
+                kind: "case".to_string(),
+                id: case_id.to_string(),
+                path: case_dir.display().to_string(),
+            },
+            case_dir: &case_dir,
+            config_path: &config_path,
+            log_dir: &log_dir,
+            run_summary_path: &run_summary_path,
+            mutations: Vec::new(),
+            parsed: Some(parsed),
+            coverage: Some(coverage),
+            campaign: None,
+        })
+    };
     write_json(&metadata_path, &metadata)?;
 
+    if let Some(error) = error {
+        return Err(error);
+    }
     Ok(ReplaySummary {
         case_dir: case_dir.display().to_string(),
         accept,
         run_summary_path: run_summary_path.display().to_string(),
     })
+}
+
+// Match the first failed stage, including the exact checker diagnostic.
+// Missing executables, invalid inputs and simulator failures are not
+// reproductions of a checker rejection.
+fn first_rejection(summary: &Value) -> Option<(&str, &str, &str)> {
+    let checked_existing = summary["mode"] == "check-only" && summary["days"] == "skipped";
+    if summary["accept"] != false || (summary["days"] != "ok" && !checked_existing) {
+        return None;
+    }
+    let first = summary["checker_results"]
+        .as_array()?
+        .iter()
+        .find(|result| result["status"] != "accept")?;
+    if first["status"] != "reject" {
+        return None;
+    }
+    let checker = first["checker"].as_str()?.trim();
+    // A wrapper may print a fixed banner on one stream and the actual
+    // rejection on the other. Preserve both without depending on whitespace.
+    let stdout = first["stdout"].as_str().unwrap_or_default().trim();
+    let stderr = first["stderr"].as_str().unwrap_or_default().trim();
+    if checker.is_empty() || (stdout.is_empty() && stderr.is_empty()) {
+        return None;
+    }
+    Some((checker, stdout, stderr))
 }
 
 pub fn minimize(
@@ -997,76 +989,78 @@ pub fn minimize(
     max_iters: usize,
 ) -> Result<MinimizeSummary, String> {
     let config_path = case_dir.join("config.toml");
-    if !config_path.exists() {
-        return Err(format!("Missing config.toml under {}", case_dir.display()));
-    }
-
+    let mut current = read_toml(&config_path)?;
     let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
-    let work_dir = case_dir.join("minimize_work");
-    fs::create_dir_all(&work_dir)
-        .map_err(|e| format!("Failed to create minimize work dir: {e}"))?;
-
-    let baseline_accept = if let Ok(content) = fs::read_to_string(case_dir.join("run_summary.json"))
-    {
-        parse_run_summary(&content)?.accept
-    } else {
-        let output = run_leanguard(
-            &leanguard_run,
-            opts.legacy_runner.as_deref(),
-            &opts.checker_dir,
-            &config_path,
-            opts.allow_nondeterministic,
-        )?;
-        let (_, parsed) = parse_run_output(&output)?;
-        parsed.accept
+    let mut result = MinimizeSummary {
+        case_dir: case_dir.display().to_string(),
+        iterations: 0,
+        kept_changes: 0,
+        accept: false,
+        minimized_config_path: config_path.display().to_string(),
+        skip_reason: None,
     };
 
-    if baseline_accept {
+    // Write the scratch path only to the copy passed to the subprocess.
+    // Neither a previous minimize invocation nor another candidate can seed it.
+    let attempt = |config: &toml::Value| -> Result<Value, String> {
+        let dir = case_dir.join(format!("minimize-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        let mut scratch = config.clone();
+        apply_log_path(&mut scratch, &dir.join("logs"));
+        let path = dir.join("config.toml");
+        let run = write_toml(&path, &scratch)
+            .and_then(|()| invoke_leanguard(&leanguard_run, opts, &path, false));
+        fs::remove_dir_all(&dir).map_err(|e| format!("Cannot remove {}: {e}", dir.display()))?;
+        // A shorter duration may emit no trace. A discovery refusal cannot
+        // match a rejection, but should not undo earlier successful shrinks.
+        let (_, summary) = run?;
+        Ok(summary)
+    };
+
+    let baseline = attempt(&current)?;
+    if baseline["accept"] == true {
         return Err("Case is already accepted; minimize expects a failing case.".to_string());
     }
+    let Some(target) = first_rejection(&baseline) else {
+        result.skip_reason = Some("Baseline did not reproduce a checker rejection".into());
+        return Ok(result);
+    };
+    // A saved failure can constrain the target, never replace the fresh run.
+    let saved_path = case_dir.join("run_summary.json");
+    match fs::read(&saved_path) {
+        Ok(bytes) => {
+            let saved: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Invalid {}: {e}", saved_path.display()))?;
+            if first_rejection(&saved) != Some(target) {
+                result.skip_reason =
+                    Some("Baseline does not match a saved checker rejection".into());
+                return Ok(result);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot read {}: {e}", saved_path.display())),
+    }
 
-    let mut current = read_toml(&config_path)?;
-    let mut kept_changes = 0;
-    let mut iterations = 0;
-
-    type ShrinkerFn = fn(&toml::Value) -> Option<(toml::Value, Mutation)>;
-    let shrinkers: Vec<ShrinkerFn> = vec![
+    let shrinkers = [
         shrink_duration,
         shrink_flow_count,
         shrink_traffic_size_or_duration,
         shrink_uniform_ranges,
     ];
-
     for shrinker in shrinkers {
-        if iterations >= max_iters {
+        if result.iterations >= max_iters {
             break;
         }
-
-        if let Some((mut candidate, _mutation)) = shrinker(&current) {
-            iterations += 1;
-            let log_dir = work_dir.join(format!("logs_{iterations}"));
-            apply_log_path(&mut candidate, &log_dir);
-
-            let candidate_path = work_dir.join("candidate.toml");
-            write_toml(&candidate_path, &candidate)?;
-
-            let output = run_leanguard(
-                &leanguard_run,
-                opts.legacy_runner.as_deref(),
-                &opts.checker_dir,
-                &candidate_path,
-                opts.allow_nondeterministic,
-            );
-            let output = output?;
-            let (_, parsed) = parse_run_output(&output)?;
-            if !parsed.accept {
+        if let Some((candidate, _)) = shrinker(&current) {
+            result.iterations += 1;
+            if first_rejection(&attempt(&candidate)?) == Some(target) {
                 current = candidate;
-                kept_changes += 1;
+                result.kept_changes += 1;
             }
         }
     }
 
-    if kept_changes > 0 {
+    if result.kept_changes > 0 {
         let backup_path = case_dir.join("config.orig.toml");
         if !backup_path.exists() {
             fs::copy(&config_path, &backup_path)
@@ -1074,15 +1068,7 @@ pub fn minimize(
         }
         write_toml(&config_path, &current)?;
     }
-
-    let accept = false;
-    Ok(MinimizeSummary {
-        case_dir: case_dir.display().to_string(),
-        iterations,
-        kept_changes,
-        accept,
-        minimized_config_path: config_path.display().to_string(),
-    })
+    Ok(result)
 }
 
 #[derive(Debug)]
@@ -1095,13 +1081,8 @@ struct ParsedRunSummary {
     coverage_union: Vec<String>,
 }
 
-fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("Failed to parse run summary: {e}"))?;
-    let accept = value
-        .get("accept")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+fn parse_run_summary(value: &Value, use_trace_signature: bool) -> Result<ParsedRunSummary, String> {
+    let accept = value["accept"].as_bool().ok_or("Missing run verdict")?;
     let days_status = value
         .get("days")
         .and_then(|v| v.as_str())
@@ -1126,7 +1107,32 @@ fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
         })
         .unwrap_or_default();
 
-    let coverage_union = parse_coverage(&value);
+    let results = value["checker_results"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if accept && (days_status != "ok" || traces.is_empty() || results.is_empty()) {
+        return Err("Accepted run lacks a successful simulation, traces or checker results".into());
+    }
+    let mut points = BTreeSet::new();
+    for result in results {
+        let checker = result["checker"].as_str().unwrap_or_default();
+        if accept && (checker.is_empty() || result["status"] != "accept") {
+            return Err("Accepted run contains an unsuccessful checker".into());
+        }
+        let mut coverage = result["coverage"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.trim().is_empty())
+            .peekable();
+        if accept && !use_trace_signature && coverage.peek().is_none() {
+            return Err(format!("Missing checker coverpoints for {checker}"));
+        }
+        points.extend(coverage);
+    }
+    let coverage_union = points.into_iter().map(str::to_owned).collect();
 
     Ok(ParsedRunSummary {
         accept,
@@ -1136,61 +1142,6 @@ fn parse_run_summary(json: &str) -> Result<ParsedRunSummary, String> {
         traces,
         coverage_union,
     })
-}
-
-fn parse_coverage(value: &serde_json::Value) -> Vec<String> {
-    let mut union_set: BTreeSet<String> = BTreeSet::new();
-
-    if let Some(checkers) = value.get("checker_results").and_then(|v| v.as_array()) {
-        for checker in checkers {
-            let name = checker
-                .get("checker")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let coverage = checker
-                .get("coverage")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                });
-            if let (Some(_name), Some(mut coverage)) = (name, coverage) {
-                coverage.sort();
-                coverage.dedup();
-                for item in &coverage {
-                    union_set.insert(item.clone());
-                }
-            }
-        }
-    }
-
-    if let Some(coverage) = value.get("coverage") {
-        if let Some(union) = coverage.get("union").and_then(|v| v.as_array()) {
-            for item in union.iter().filter_map(|v| v.as_str()) {
-                union_set.insert(item.to_string());
-            }
-        }
-        if let Some(map) = coverage.get("per_checker").and_then(|v| v.as_object()) {
-            for (_checker, points) in map {
-                let points = points
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                if !points.is_empty() {
-                    for item in points {
-                        union_set.insert(item);
-                    }
-                }
-            }
-        }
-    }
-
-    union_set.into_iter().collect()
 }
 
 fn build_coverage_info(
@@ -1208,28 +1159,14 @@ fn build_coverage_info(
         };
     };
 
-    let (mode, mut observed) = if prefer_trace_signature {
-        let signatures = trace_signature_entries(log_dir, &parsed.traces);
-        if !signatures.is_empty() {
-            ("trace_signature", signatures)
-        } else if !parsed.coverage_union.is_empty() {
-            ("checker_coverpoints", parsed.coverage_union.clone())
-        } else {
-            ("stub", Vec::new())
-        }
-    } else if !parsed.coverage_union.is_empty() {
-        ("checker_coverpoints", parsed.coverage_union.clone())
+    let (mode, observed) = if prefer_trace_signature {
+        (
+            "trace_signature",
+            trace_signature_entries(log_dir, &parsed.traces),
+        )
     } else {
-        let signatures = trace_signature_entries(log_dir, &parsed.traces);
-        if signatures.is_empty() {
-            ("stub", Vec::new())
-        } else {
-            ("trace_signature", signatures)
-        }
+        ("checker_coverpoints", parsed.coverage_union.clone())
     };
-
-    observed.sort();
-    observed.dedup();
 
     let novelty = if observed.is_empty() || !accept {
         "unknown".to_string()
@@ -1347,9 +1284,8 @@ struct BuildCaseMetadataArgs<'a> {
     campaign: Option<CampaignMetadataV1>,
 }
 
-fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
-    let now = unix_seconds();
-    let result = args.parsed.map_or_else(
+fn case_result(parsed: Option<ParsedRunSummary>) -> CaseResult {
+    parsed.map_or_else(
         || CaseResult {
             accept: false,
             days_status: "unknown".to_string(),
@@ -1364,8 +1300,12 @@ fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
             trace_discovery_mode: parsed.trace_mode,
             traces: parsed.traces,
         },
-    );
+    )
+}
 
+fn build_case_metadata(args: BuildCaseMetadataArgs<'_>) -> CaseMetadataV1 {
+    let now = unix_seconds();
+    let result = case_result(args.parsed);
     let coverage = args.coverage.unwrap_or(CoverageInfo {
         mode: "stub".to_string(),
         observed: Vec::new(),
@@ -2571,67 +2511,134 @@ fn resolve_leanguard_run(explicit: Option<&Path>) -> Result<PathBuf, String> {
     }))
 }
 
-struct RunOutput {
-    stdout: String,
-}
-
-fn run_leanguard(
+fn invoke_leanguard(
     leanguard_run: &Path,
-    legacy_runner: Option<&Path>,
-    checker_dir: &Path,
+    opts: &TestGenOptions,
     config_path: &Path,
-    allow_nondeterministic: bool,
-) -> Result<RunOutput, String> {
+    use_trace_signature: bool,
+) -> Result<(i32, Value), String> {
     let mut cmd = Command::new(leanguard_run);
     cmd.arg("--config")
         .arg(config_path)
         .arg("--checker-dir")
-        .arg(checker_dir);
-    if let Some(path) = legacy_runner {
+        .arg(&opts.checker_dir);
+    if !use_trace_signature {
+        cmd.arg("--coverage");
+    }
+    if let Some(path) = &opts.legacy_runner {
         cmd.arg("--legacy-runner").arg(path);
     }
-    if allow_nondeterministic {
+    if opts.allow_nondeterministic {
         cmd.arg("--allow-nondeterministic");
     }
     let output = cmd
         .output()
         .map_err(|e| format!("Failed to run leanguard-run: {e}"))?;
-    let exit_code = output.status.code();
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    match exit_code {
-        Some(2) => {
-            return Err(format!(
-                "leanguard-run failed with exit code 2: {}",
-                stderr.trim()
-            ));
-        }
-        None => {
-            return Err(format!(
-                "leanguard-run terminated without exit code: {}",
-                stderr.trim()
-            ));
-        }
-        _ => {}
-    }
-    if stdout.trim().is_empty() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(code @ 0..=2) = output.status.code() else {
         return Err(format!(
-            "leanguard-run produced no output: {}",
-            stderr.trim()
+            "leanguard-run failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
+    };
+    let summary: Value = serde_json::from_str(extract_json(&stdout)?)
+        .map_err(|e| format!("Invalid run summary: {e}"))?;
+    // A saved check-only rejection can identify the target, but a live
+    // attempt must always produce its own simulation.
+    if summary["mode"] == "check-only" || summary["days"] == "skipped" {
+        return Err("leanguard-run skipped trace generation".into());
     }
-
-    Ok(RunOutput { stdout })
+    if summary["accept"].as_bool() != Some(output.status.success()) {
+        return Err("leanguard-run verdict disagrees with its exit status".into());
+    }
+    if code == 2
+        && (summary["days"] != "ok"
+            || !summary["checker_results"]
+                .as_array()
+                .is_some_and(Vec::is_empty))
+    {
+        return Err(summary["days_error"]
+            .as_str()
+            .unwrap_or("leanguard-run refused input")
+            .into());
+    }
+    Ok((code, summary))
 }
 
-fn parse_run_output(output: &RunOutput) -> Result<(String, ParsedRunSummary), String> {
-    let json = extract_json(&output.stdout)
-        .map_err(|e| format!("Invalid JSON from leanguard-run: {e}"))?;
-    let parsed = parse_run_summary(&json)?;
-    Ok((json, parsed))
+fn run_leanguard(
+    leanguard_run: &Path,
+    opts: &TestGenOptions,
+    config_path: &Path,
+    campaign: Option<&CampaignMetadataV1>,
+) -> Result<(Value, ParsedRunSummary), String> {
+    let use_trace_signature = campaign.is_some_and(|c| c.use_trace_signature);
+    let (code, summary) = invoke_leanguard(leanguard_run, opts, config_path, use_trace_signature)?;
+    if code == 2 {
+        return Err(summary["days_error"]
+            .as_str()
+            .unwrap_or("Trace discovery failed")
+            .into());
+    }
+    let parsed = parse_run_summary(&summary, use_trace_signature)?;
+    if let Some(campaign) = campaign.filter(|_| parsed.accept) {
+        let expected = format!("legacy_{}_check", campaign.protocol.as_str());
+        if !summary["checker_results"]
+            .as_array()
+            .is_some_and(|results| results.iter().any(|result| result["checker"] == expected))
+        {
+            return Err(format!("Missing campaign checker: {expected}"));
+        }
+    }
+    Ok((summary, parsed))
 }
 
-fn extract_json(stdout: &str) -> Result<String, String> {
+fn failed_summary(error: &str) -> Value {
+    serde_json::json!({"version":1, "accept":false, "days":"error", "days_error":error, "checker_results":[]})
+}
+
+// Keep failures in the corpus, but never count a runner error as an acceptance.
+fn generated_case(
+    run: Result<(Value, ParsedRunSummary), String>,
+    errors: &mut usize,
+) -> (bool, Value, Option<ParsedRunSummary>) {
+    match run {
+        Ok((summary, parsed)) => (parsed.accept, summary, Some(parsed)),
+        Err(error) => {
+            *errors += 1;
+            (false, failed_summary(&error), None)
+        }
+    }
+}
+
+// Fuzz and campaign move the entire logs directory out of the work area.
+fn relocate_summary(summary: &mut Value, config: &Path, old_logs: &Path, logs: &Path) {
+    summary["config_path"] = Value::String(config.display().to_string());
+    summary["log_path"] = Value::String(logs.display().to_string());
+    let relocate = |value: &mut Value| {
+        if let Some(suffix) = value
+            .as_str()
+            .and_then(|s| Path::new(s).strip_prefix(old_logs).ok())
+        {
+            *value = Value::String(logs.join(suffix).display().to_string());
+        }
+    };
+    if let Some(results) = summary
+        .get_mut("checker_results")
+        .and_then(Value::as_array_mut)
+    {
+        for result in results {
+            if let Some(path) = result.get_mut("coverage_path") {
+                relocate(path);
+            }
+            if let Some(argv) = result.get_mut("argv").and_then(Value::as_array_mut) {
+                argv.iter_mut().skip(1).for_each(relocate);
+            }
+        }
+    }
+}
+
+fn extract_json(stdout: &str) -> Result<&str, String> {
     let start = stdout
         .find('{')
         .ok_or_else(|| "Missing JSON start".to_string())?;
@@ -2641,7 +2648,7 @@ fn extract_json(stdout: &str) -> Result<String, String> {
     if end <= start {
         return Err("Invalid JSON boundaries".to_string());
     }
-    Ok(stdout[start..=end].to_string())
+    Ok(&stdout[start..=end])
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {

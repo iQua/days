@@ -118,8 +118,7 @@ fn pfc_controls(image: &SimulationImage) -> usize {
         .count()
 }
 
-/// Every PFC image the device tests run, with checkpoints of the active ones taken while pause
-/// state is live.
+/// Every PFC image, including checkpoints taken while pause state is live.
 fn pfc_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in [
@@ -197,15 +196,32 @@ fn the_incast_pauses_two_priorities_under_every_discipline() {
     }
 }
 
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+fn device_images(backend: Backend) -> impl Iterator<Item = (String, SimulationImage)> {
+    pfc_images().into_iter().filter(move |(name, image)| {
+        if name.starts_with("incast WFQ") {
+            let error = validate(image, backend).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("WFQ requires exact unbounded arithmetic"),
+                "{name}: {error}"
+            );
+            return false;
+        }
+        true
+    })
+}
+
 #[cfg(feature = "cuda")]
 mod cuda {
     use days_executor::{CudaConfig, ObservationMode, run_cuda_with_observations};
 
-    use super::{pfc_images, scalar};
+    use super::{Backend, device_images, scalar};
 
     #[test]
     fn cuda_pfc_fixtures_incasts_and_checkpoints_match_scalar() {
-        for (name, image) in pfc_images() {
+        for (name, image) in device_images(Backend::Cuda) {
             for horizon in [None, Some(image.stop_time_ns / 3)] {
                 let expected = scalar(&image, horizon);
                 for (streams_enabled, round_threads_per_block) in
@@ -242,11 +258,11 @@ mod cuda {
 mod metal {
     use days_executor::{MetalConfig, ObservationMode, run_metal_with_observations};
 
-    use super::{pfc_images, scalar};
+    use super::{Backend, device_images, scalar};
 
     #[test]
     fn metal_pfc_fixtures_incasts_and_checkpoints_match_scalar() {
-        for (name, image) in pfc_images() {
+        for (name, image) in device_images(Backend::Metal) {
             for horizon in [None, Some(image.stop_time_ns / 3)] {
                 let expected = scalar(&image, horizon);
                 for (streams_enabled, round_threads_per_threadgroup) in

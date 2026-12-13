@@ -3,7 +3,7 @@
 //! It is image semantics: the lowering sizes each pair's stage from it, the image keeps the
 //! parameters of every seeded collective ([`crate::SimulationImage::seeded_all_to_alls`]), and
 //! LeanGuard re-derives the same matrix from the progress certificate (pure `Nat` arithmetic in
-//! `lean/LeanGuard/P10c/Collective/SeededMatrix.lean`). Every draw is an integer.
+//! `lean/LeanGuard/Days/Collective/SeededMatrix.lean`). Every draw is an integer.
 
 use crate::splitmix::mix;
 
@@ -58,6 +58,13 @@ impl SplitMix64 {
     }
 }
 
+/// Check the byte layout and reserve before filling any entries.
+fn reserved<T>(len: usize) -> Option<Vec<T>> {
+    let mut items = Vec::new();
+    items.try_reserve_exact(len).ok()?;
+    Some(items)
+}
+
 impl SeededAllToAll {
     /// Dispatch copy counts by source and target, including copies retained locally.
     fn dispatch_counts(&self, ranks: u64) -> Option<Vec<u64>> {
@@ -71,21 +78,25 @@ impl SeededAllToAll {
         self.tokens.checked_mul(self.topk)?;
         let n = usize::try_from(ranks).ok()?;
         let experts = usize::try_from(self.experts).ok()?;
-        let mut counts = vec![0_u64; n.checked_mul(n)?];
+        let pairs = n.checked_mul(n)?;
+        let mut counts = reserved(pairs)?;
+        counts.resize(pairs, 0_u64);
         if self.tokens == 0 || self.topk == 0 {
             return Some(counts);
         }
         let per_rank = self.experts / ranks;
         let key = mix(mix(mix(self.seed) ^ self.matrix) ^ self.group);
         // The popularity order: a Fisher-Yates permutation of the experts.
-        let mut order = (0..self.experts).collect::<Vec<_>>();
+        let mut chosen = reserved::<(u64, u64)>(self.topk as usize)?;
+        let mut cumulative = reserved(experts)?;
+        let mut order = reserved(experts)?;
+        order.extend(0..self.experts);
         let mut stream = SplitMix64(mix(key ^ 0x5045_524d));
         for index in (1..experts).rev() {
             let other = usize::try_from(stream.below(index as u64 + 1)).ok()?;
             order.swap(index, other);
         }
         // Cumulative integer weights by expert.
-        let mut cumulative = Vec::with_capacity(experts);
         let mut total = 0_u64;
         for &popularity in &order {
             let weight = match self.skew {
@@ -95,7 +106,6 @@ impl SeededAllToAll {
             total = total.checked_add(weight)?;
             cumulative.push(total);
         }
-        let mut chosen = Vec::<(u64, u64)>::with_capacity(self.topk as usize);
         for source in 0..n {
             let mut stream = SplitMix64(mix(key ^ (source as u64 + 1)));
             for _ in 0..self.tokens {
@@ -134,7 +144,8 @@ impl SeededAllToAll {
     /// These counts always refer to the forward routing, including when sizing its adjoint.
     pub fn received_copies(&self, ranks: u64) -> Option<Vec<u64>> {
         let counts = self.dispatch_counts(ranks)?;
-        let mut received = vec![0_u64; ranks as usize];
+        let mut received = reserved(ranks as usize)?;
+        received.resize(ranks as usize, 0_u64);
         for row in counts.chunks_exact(received.len()) {
             for (total, &copies) in received.iter_mut().zip(row) {
                 *total = total.checked_add(copies)?;

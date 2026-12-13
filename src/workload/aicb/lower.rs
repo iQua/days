@@ -82,7 +82,10 @@ pub fn lower_plan(
         // What the next segment follows at this stage's ranks.
         let mut previous: Vec<usize> = Vec::new();
         let mut segments = chain.segments.iter();
-        for item in &chain.items {
+        // A send or receive may directly precede the next collective.
+        // Keep the compute that gated the transfers for native R4.
+        let mut anchor = 0..0;
+        for (index, item) in chain.items.iter().enumerate() {
             let end = match *item {
                 ChainItem::Collective(op) if !plan.ops[op].fuses_into_segment() => {
                     SegmentEnd::Collective(op)
@@ -92,32 +95,57 @@ pub fn lower_plan(
                 ChainItem::Receive(transfer) => SegmentEnd::Receive(transfer),
                 _ => continue,
             };
-            let segment = segments
-                .next()
-                .ok_or_else(|| AicbError::new("a cross-host point has no preceding delay"))?;
-            if segment.end != end {
-                return Err(AicbError::new(format!(
-                    "the chain's segment ends at {:?}, its cross-host point is {end:?}",
-                    segment.end
-                )));
-            }
-            let compute =
-                builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?;
+            // Roots and adjacent pipeline points consume no delay segment.
+            let follows_transfer = index > 0
+                && matches!(
+                    chain.items[index - 1],
+                    ChainItem::Send(_) | ChainItem::Receive(_)
+                );
+            let compute = if (index == 0 || follows_transfer)
+                && matches!(end, SegmentEnd::Collective(_) | SegmentEnd::Receive(_))
+            {
+                0..0
+            } else {
+                let segment = segments
+                    .next()
+                    .ok_or_else(|| AicbError::new("a cross-host point has no preceding delay"))?;
+                if segment.end != end {
+                    return Err(AicbError::new(format!(
+                        "the chain's segment ends at {:?}, its cross-host point is {end:?}",
+                        segment.end
+                    )));
+                }
+                builder.segment(plan, segment, &ranks, &mut previous, locality, mtu_bytes)?
+            };
             match end {
                 SegmentEnd::Terminal => unreachable!("a terminal segment has no network boundary"),
                 SegmentEnd::Collective(op) => {
                     let collective = &plan.ops[op];
                     let ordinal = ordinals[&op];
+                    // A real segment has already consumed previous. For an immediate
+                    // issue, keep the prior compute and join only the matching pairs.
+                    let pending = std::mem::take(&mut previous);
+                    let compute = if pending.is_empty() {
+                        compute
+                    } else {
+                        anchor.clone()
+                    };
                     for instance in builder.stage_instances(collective.group, stage) {
                         let kind = builder.collective(collective, instance, ordinal)?;
+                        let members = builder.groups.family(collective.group).group(instance);
+                        let mut after = predecessors(&compute, ranks[0], members);
+                        // Each transfer contributes one pair per stage rank, in order.
+                        for pairs in pending.chunks(ranks.len()) {
+                            after.extend(
+                                members
+                                    .iter()
+                                    .map(|&rank| pairs[(rank as u64 - ranks[0]) as usize]),
+                            );
+                        }
                         previous.push(builder.push_instance(
                             collective.group,
                             instance,
-                            predecessors(
-                                &compute,
-                                ranks[0],
-                                builder.groups.family(collective.group).group(instance),
-                            ),
+                            after,
                             0,
                             kind,
                         ));
@@ -135,12 +163,26 @@ pub fn lower_plan(
                         builder.workload.operations[operation].after =
                             predecessors(&compute, ranks[0], &builder.workload.groups[group][..1]);
                     }
+                    anchor = compute;
                     previous.extend(operations);
                 }
                 SegmentEnd::Receive(transfer) => {
                     let operations =
                         builder.transfer(&mut transfers, transfer, &transfer_ordinals, plan)?;
-                    previous.extend(compute);
+                    if matches!(chain.items.get(index + 1), Some(ChainItem::Collective(op)) if !plan.ops[*op].fuses_into_segment())
+                    {
+                        // An adjacent send has already set the compute anchor.
+                        if !compute.is_empty() {
+                            anchor = compute;
+                        }
+                        if anchor.is_empty() {
+                            return Err(AicbError::new(
+                                "a pipeline collective after a receive needs a compute ancestor",
+                            ));
+                        }
+                    } else {
+                        previous.extend(compute);
+                    }
                     previous.extend(operations);
                 }
             }
@@ -238,7 +280,7 @@ impl Builder<'_> {
             };
             Some((op.steps, op.message_bytes, port_concurrency))
         });
-        let duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
+        let mut duration_ns = fused_duration_ns(segment.delay_ns, local_shapes, locality, mtu)
             .map_err(|err| match err {
                 DelayOverflow::LocalCollective => {
                     AicbError::new("a single-server collective's delay overflows")
@@ -248,18 +290,40 @@ impl Builder<'_> {
         if let ExpertRouting::Imbalanced(p) = self.routing {
             for &id in &segment.single_server_ops {
                 let op = &plan.ops[id];
-                if let (GroupKind::Tp, Some(m)) = (op.group, op.matrix) {
-                    self.experts
-                        .charge(
-                            (p, u64::from(m.matrix)),
-                            self.groups.ep.groups(),
-                            hosts.clone(),
-                            (m.bytes_per_copy, op.steps, op.channels),
-                            locality,
-                            mtu,
-                        )
-                        .map_err(AicbError::new)?;
-                }
+                let (GroupKind::Tp, Some(m)) = (op.group, op.matrix) else {
+                    continue;
+                };
+                let Some(group) = m.dispatch_group else {
+                    // Standalone EP1 retains every copy. Its common delay must
+                    // neither read nor populate a later dispatch's matrix.
+                    let delay = p
+                        .tokens_per_rank
+                        .checked_mul(u64::from(p.topk))
+                        .and_then(|copies| copies.checked_mul(m.bytes_per_copy))
+                        .and_then(|bytes| {
+                            locality.local_expert_tp_delay_ns(
+                                bytes,
+                                u64::from(op.channels),
+                                u64::from(op.steps),
+                                mtu,
+                            )
+                        })
+                        .ok_or_else(|| AicbError::new("local expert TP delay overflows"))?;
+                    duration_ns = duration_ns
+                        .checked_add(delay)
+                        .ok_or_else(|| AicbError::new("a fused segment's delay overflows"))?;
+                    continue;
+                };
+                self.experts
+                    .charge(
+                        (p, u64::from(m.matrix)),
+                        self.groups.family(group).groups(),
+                        hosts.clone(),
+                        (m.bytes_per_copy, op.steps, op.channels),
+                        locality,
+                        mtu,
+                    )
+                    .map_err(AicbError::new)?;
             }
             if self.experts.pending() {
                 return self
@@ -476,3 +540,7 @@ impl WireCollective {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "pipeline_tests.rs"]
+mod tests;

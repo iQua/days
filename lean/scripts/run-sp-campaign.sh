@@ -5,10 +5,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
 
 cd "$lean_dir"
-lake build sp_check
+lake build days_sp_check
 
-checker="$lean_dir/.lake/build/bin/sp_check"
-fixture_dir="$lean_dir/fixtures/sp"
+checker="$lean_dir/.lake/build/bin/days_sp_check"
+fixture_dir="$lean_dir/fixtures/days/sp"
 failures=0
 checked=0
 

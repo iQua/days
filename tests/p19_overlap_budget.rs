@@ -255,8 +255,9 @@ fn overlap_device_width_stays_constant_across_visits_and_ga() {
     assert_eq!(w_v2_g2, w_v8_g2, "host width grew with layer visits");
     assert_eq!(w_v2_g2, w_v2_g4, "host width grew with GA");
     // Stream 0 (1) + Stream 1 (max(Joint=2, EP=1)=2) + Stream 2 (max(EDP=1, DP=1, World=2)=2) = 5.
-    assert!(
-        w_v2_g2.iter().all(|&w| w <= 5),
-        "unexpectedly wide host stage bound: {w_v2_g2:?}"
+    assert_eq!(
+        w_v2_g2,
+        vec![5; 8],
+        "expected eight hosts each at width 5: {w_v2_g2:?}"
     );
 }

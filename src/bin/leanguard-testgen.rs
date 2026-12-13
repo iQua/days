@@ -122,11 +122,11 @@ fn main() {
             println!("{json}");
         }
         Ok(Err(e)) => {
-            eprintln!("{e}");
+            eprintln!("Failed to serialize JSON: {e}");
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("Failed to serialize JSON: {e}");
+            eprintln!("{e}");
             std::process::exit(1);
         }
     }

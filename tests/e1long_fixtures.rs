@@ -19,9 +19,12 @@
 //! 3. **Frozen anchor** — the scalar `RunResult` fingerprint recorded when the fixture was
 //!    authored.
 //!
-//! The anchors carry `#[ignore]` and name the horizon each was frozen at, because two of the four
+//! The anchors carry `#[ignore]` and name the horizon each was frozen at, because three of the four
 //! points are anchored at a PREFIX horizon rather than the fixture's own 20 ms; see the constant
 //! table at the bottom of this file, which states which is which and why.
+
+#[path = "support/e1.rs"]
+mod e1;
 
 use std::fmt::{self, Debug, Write as _};
 use std::path::PathBuf;
@@ -39,8 +42,6 @@ const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const HORIZON_NS: u64 = 20_000_000;
 /// On-wire packet: 1,460 B payload + 80 B header, matched to GeDES exactly.
 const WIRE_BYTES: u64 = 1_540;
-/// Every host is a source.
-const FLOW_COUNT: u64 = 8_192;
 
 /// The four points, as `(load, fixture, inter-packet interval ns, per-flow packets, size bytes)`.
 const POINTS: [(u32, &str, u64, u64, i64); 4] = [
@@ -210,9 +211,15 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 #[test]
 fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
     for (name, interval_ns, frozen_sourced) in E1_POINTS {
-        let per_flow = emissions_admitted(20_000, interval_ns);
+        let short = e1::Traffic::read(name);
+        assert_eq!((short.horizon_ns, short.interval_ns), (20_000, interval_ns));
+        let per_flow = emissions_admitted(short.horizon_ns, short.interval_ns);
+        assert!(
+            per_flow <= short.packets_per_flow,
+            "{name} must fund each emission"
+        );
         assert_eq!(
-            u128::from(per_flow) * u128::from(FLOW_COUNT),
+            u128::from(per_flow) * u128::from(short.hosts),
             frozen_sourced,
             "{name}: floor(20000/{interval_ns}) + 1 = {per_flow} per flow does not reproduce the \
              frozen anchor; the model that authored E1-LONG's budgets is wrong"
@@ -358,10 +365,22 @@ fn e1long_budgets_are_minimal_and_sufficient_for_the_twenty_millisecond_horizon(
 /// 20 ms span, and the rest of such a run is a drained fabric. E1-LONG must exceed 99.9 %.
 #[test]
 fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
-    const E1_PACKETS_PER_FLOW: u64 = 1_540_000 / WIRE_BYTES;
-    for (_, name, interval_ns, per_flow, _) in POINTS {
-        let e1_last = (E1_PACKETS_PER_FLOW - 1) * interval_ns;
-        let long_last = (per_flow - 1) * interval_ns;
+    for ((_, name, interval_ns, per_flow, _), (short_name, _, _)) in
+        POINTS.into_iter().zip(E1_POINTS)
+    {
+        let short = e1::Traffic::read(short_name);
+        let long = e1::Traffic::read(name);
+        assert_eq!(
+            (short.interval_ns, long.interval_ns),
+            (interval_ns, interval_ns)
+        );
+        assert_eq!(
+            (short.packets_per_flow, long.packets_per_flow),
+            (1_000, per_flow)
+        );
+        assert_eq!(long.horizon_ns, HORIZON_NS);
+        let e1_last = (short.packets_per_flow - 1) * short.interval_ns;
+        let long_last = (long.packets_per_flow - 1) * long.interval_ns;
         assert!(
             e1_last * 100 < HORIZON_NS * 7,
             "{name}: E1's budget was expected to drain inside 7% of the span, got {e1_last} ns"
@@ -373,31 +392,18 @@ fn e1long_traffic_persists_the_full_span_where_e1s_budget_drains_early() {
     }
 }
 
-/// The achieved offered load of each point, computed the way an external arm computes its own.
-///
-/// Identical to E1's, because the interval is identical -- which is the point: E1-LONG changes the
-/// SPAN, not the LOAD, so the two families are one sweep in load and a pair in span.
+/// The E1-LONG pacing and measured prefix must agree with E1 at the same span.
 #[test]
 fn e1long_achieved_offered_load_matches_e1s_disclosed_values() {
-    const DISCLOSED: [f64; 4] = [10.000_000_0, 29.975_669_1, 60.097_561_0, 89.927_007_3];
-    for ((load, name, interval_ns, _, _), disclosed) in POINTS.into_iter().zip(DISCLOSED) {
-        // 1,540 B packet, 100 Gbit/s host: load = size * 8 / (interval_ns * 100).
-        let achieved = WIRE_BYTES as f64 * 8.0 / (interval_ns as f64 * 100.0) * 100.0;
-        assert!(
-            (achieved - disclosed).abs() < 1e-6,
-            "{name}: achieved {achieved} disagrees with the disclosed {disclosed}"
-        );
-        assert!(
-            (achieved - f64::from(load)).abs() <= 0.10,
-            "{name}: achieved {achieved} is further than the disclosed 0.098 pp from nominal"
-        );
+    for (load, name, _, per_flow, _) in POINTS {
+        e1::check_load(name, load, HORIZON_NS, per_flow);
     }
 }
 
 /// Sourced-packet totals, stated as a fixture property rather than left to a run to discover.
 ///
 /// These are the numbers a cross-arm table compares against GeDES F4's `tx_packets`, so they are
-/// pinned here and re-asserted against the actual run in the anchors below.
+/// analytical full-span totals. Only the 10% anchor runs the entire 20 ms.
 #[test]
 fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
     const EXPECTED: [u128; 4] = [132_988_928, 398_639_104, 799_219_712, 1_195_917_312];
@@ -406,7 +412,15 @@ fn e1long_sourced_packet_totals_are_the_pinned_cross_arm_quantities() {
     for (((_, name, _, per_flow, _), expected), gedes) in
         POINTS.into_iter().zip(EXPECTED).zip(GEDES_TX)
     {
-        assert_eq!(u128::from(per_flow) * u128::from(FLOW_COUNT), expected);
+        let long = e1::Traffic::read(name);
+        assert_eq!(long.horizon_ns, HORIZON_NS);
+        assert_eq!(long.packets_per_flow, per_flow);
+        assert_eq!(
+            emissions_admitted(long.horizon_ns, long.interval_ns),
+            per_flow
+        );
+        let total = u128::from(long.packets_per_flow) * u128::from(long.hosts);
+        assert_eq!(total, expected, "{name}");
         // The gap against GeDES must be no worse than the disclosed interval rounding (0.163%).
         let relative = (expected as f64 - gedes as f64).abs() / gedes as f64;
         assert!(
@@ -524,7 +538,7 @@ fn static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point() {
 macro_rules! e1long_anchor {
     (
         $test:ident, $fixture:literal, $horizon:expr,
-        $sourced:literal, $dropped:literal, $bytes:literal, $fnv:literal
+        $sourced:literal, $percent:literal, $dropped:literal, $bytes:literal, $fnv:literal
     ) => {
         #[test]
         #[ignore = "explicit P12 E1-LONG anchor: see ANCHOR HORIZONS below"]
@@ -533,6 +547,9 @@ macro_rules! e1long_anchor {
             let horizon: Option<u64> = $horizon;
             let scalar = scalar_run(&image, horizon);
             assert_eq!(scalar.summary.sourced_packets, $sourced, "{} sourced", $fixture);
+            e1::Traffic::read($fixture).check_window(
+                &image, scalar.summary, horizon.unwrap_or(image.stop_time_ns), $percent,
+            );
             assert_eq!(
                 scalar.summary.dropped_packets, $dropped,
                 "{}: frozen drop count moved -- E1-LONG's loss is a structural property of static \
@@ -581,6 +598,7 @@ e1long_anchor!(
     "e1long_open_k32_load_10.toml",
     None,
     132_988_928,
+    10.000_144,
     0,
     70_900_544,
     0x9f9e_8d13_e311_1ff2
@@ -590,6 +608,7 @@ e1long_anchor!(
     "e1long_open_k32_load_30.toml",
     Some(200_000),
     3_989_504,
+    29.999_2,
     2_506,
     172_686_274,
     0x642e_36cd_58f8_f5bb
@@ -599,6 +618,7 @@ e1long_anchor!(
     "e1long_open_k32_load_60.toml",
     Some(200_000),
     7_995_392,
+    60.121_6,
     440_564,
     776_891_569,
     0xa605_defe_7f00_8d65
@@ -608,6 +628,7 @@ e1long_anchor!(
     "e1long_open_k32_load_90.toml",
     Some(200_000),
     11_960_320,
+    89.936,
     2_200_132,
     1_313_022_440,
     0xa3cf_8acc_e34c_0780

@@ -306,13 +306,6 @@ fn device_planners_are_bit_equal_to_legacy_planning_across_fixture_families() {
             ),
         ),
         (
-            "weighted-fair-queue",
-            compile_variant(
-                "weighted-fair-queue",
-                &[("discipline = \"FIFO\"", "discipline = \"WFQ\"")],
-            ),
-        ),
-        (
             "static-priority",
             compile_variant(
                 "static-priority",
@@ -347,6 +340,39 @@ fn device_planners_are_bit_equal_to_legacy_planning_across_fixture_families() {
         true,
         ObservationMode::Full,
         false,
+    );
+}
+
+#[test]
+fn device_planners_refuse_wfq_before_sizing() {
+    let image = compile_variant(
+        "weighted-fair-queue",
+        &[("discipline = \"FIFO\"", "discipline = \"WFQ\"")],
+    );
+    let refusal = "WFQ requires exact unbounded arithmetic";
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    assert!(
+        assert_metal_planner_bit_equal_for_testing(
+            &image,
+            None,
+            MetalConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains(refusal)
+    );
+    #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+    assert!(
+        assert_cuda_planner_bit_equal_for_testing(
+            &image,
+            None,
+            CudaConfig::default(),
+            ObservationMode::Full,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains(refusal)
     );
 }
 
@@ -452,6 +478,8 @@ fn assert_0695_initial_plan(
         .sum::<usize>();
     let p18_shared_route_bytes =
         (every_route_words - distinct_route_words) * std::mem::size_of::<u64>();
+    // P21 removed two rational tags and a tag offset per LP. FIFO has no class rows.
+    let p21_wfq_bytes = image.nodes.len() * (29 - 8) * size_of::<u64>();
     assert_eq!(
         strict.total_device_bytes,
         expected_total_device_bytes
@@ -461,11 +489,12 @@ fn assert_0695_initial_plan(
             + p16_stage_params_bytes
             - p17_generator_id_bytes
             - p18_staging_bytes
-            - p18_shared_route_bytes,
+            - p18_shared_route_bytes
+            - p21_wfq_bytes,
         "{backend} initial plan bytes, pre-T21 anchor plus the derived round-scratch region, \
          the P14 PFC-offset params word, the P15 RoCE-offset params word and the P16 \
-         stage-offset params word, less the P17 generator stream ids, the P18 staging and the \
-         P18 repeated routes",
+         stage-offset params word, less the P17 generator stream ids, P18 staging and \
+         repeated routes, and P21 WFQ metadata",
     );
 }
 

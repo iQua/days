@@ -14,8 +14,7 @@ helps to know which one a page is about:
    run serializability, the service-start discipline, and the intra-round
    reordering license. These govern the executor itself.
 2. **Days AGO certificates**: trace-level conformance for the Days AGO
-   protocols (`tcp_check`, `sp_check`, and the `p10c_*` checkers), keyed by
-   the full `EventKey` order.
+   protocols (`days_*_check`), keyed by the full `EventKey` order.
 3. **Legacy LeanGuard CSV replay**: the original certificate machinery for
    the legacy engine's floating-point protocols, keyed by
    `(time_ns, event_id)`.

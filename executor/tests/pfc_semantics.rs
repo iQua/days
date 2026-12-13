@@ -1,3 +1,6 @@
+#[path = "support/wfq.rs"]
+mod wfq;
+
 use std::collections::{BTreeSet, VecDeque};
 
 use days_executor::{
@@ -649,6 +652,130 @@ fn live_pfc_checkpoint_image(stop_time_ns: u64) -> SimulationImage {
 }
 
 #[test]
+fn p21_a3_proto_wfq_checkpoint_survives_a_pfc_bypass() {
+    let mut image = path_image();
+    image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
+    // One WFQ class, two PFC priorities. Only the first packet is paused.
+    image.flows.push(FlowDescriptor {
+        id: FlowId(1),
+        priority: 0,
+        feedback_priority: 0,
+        ..image.flows[0].clone()
+    });
+    image.initial_packets.push(PacketDescriptor {
+        flow: FlowId(1),
+        ..data_packet(DATA_1, 1)
+    });
+    image.host_states[0].next_origin_seq = 2;
+    for (origin_seq, payload) in [(0, DATA_0), (1, DATA_1)] {
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 2 + origin_seq,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SOURCE,
+                origin_seq,
+            },
+            target: UPSTREAM,
+            kind: EventKind::RemoteArrival,
+            payload,
+        });
+    }
+    add_control(&mut image, 1, 0, true);
+    add_control(&mut image, 6, 1, false);
+    validate(&image, Backend::Scalar).unwrap();
+    let result = run_scalar_with_observations(&image, Some(5), ObservationMode::Full).unwrap();
+    assert_eq!(result.switch_states[0].queues[0].queue, [DATA_0]);
+    assert_eq!(result.switch_states[0].departed_packets, 1);
+    image.host_states = result.host_states;
+    image.switch_states = result.switch_states;
+    image.initial_packets = result.resident_packets;
+    image.initial_events = result.pending_events;
+    validate(&image, Backend::Scalar).expect("a Scalar prefix must be resumable after bypass");
+}
+
+#[test]
+fn wfq_checkpoint_keeps_same_priority_service_order_after_bypass() {
+    use days_executor::{ExactRational, RunImage, ValidatedImage};
+
+    let mut image = path_image();
+    image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
+    image.flows.push(FlowDescriptor {
+        id: FlowId(1),
+        priority: 0,
+        feedback_priority: 0,
+        ..image.flows[0].clone()
+    });
+    // Two priority-3 packets wait together while priority 0 bypasses both.
+    let bypasser = PayloadId(8);
+    image.initial_packets.push(data_packet(DATA_1, 1));
+    image.initial_packets.push(PacketDescriptor {
+        flow: FlowId(1),
+        ..data_packet(bypasser, 1)
+    });
+    image.host_states[0].next_origin_seq = 3;
+    for (origin_seq, payload) in [(0, DATA_0), (1, DATA_1), (2, bypasser)] {
+        image.initial_events.push(Event {
+            key: EventKey {
+                time_ns: 2 + origin_seq,
+                phase: event_phase(EventKind::RemoteArrival),
+                origin_node: SOURCE,
+                origin_seq,
+            },
+            target: UPSTREAM,
+            kind: EventKind::RemoteArrival,
+            payload,
+        });
+    }
+    add_control(&mut image, 1, 0, true);
+    add_control(&mut image, 6, 1, false);
+    let result = run_scalar_with_observations(&image, Some(7), ObservationMode::Full).unwrap();
+    image.host_states = result.host_states;
+    image.switch_states = result.switch_states;
+    image.initial_packets = result.resident_packets;
+    image.initial_events = result.pending_events;
+
+    wfq::assert_host_only(&image);
+    let backends = [
+        Backend::Scalar,
+        Backend::Cpu { workers: 1 },
+        Backend::Cpu { workers: 2 },
+    ];
+    for backend in backends {
+        validate(&image, backend).unwrap();
+        let cached = RunImage::from(ValidatedImage::new(image.clone(), backend).unwrap());
+        cached.validate_for(backend).unwrap();
+    }
+
+    let queue = &mut image.switch_states[0].queues[0];
+    assert_eq!(queue.in_service, Some(DATA_0));
+    assert_eq!(queue.queue, [DATA_1]);
+    let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler else {
+        unreachable!()
+    };
+    let tag = |n: u8| ExactRational::from_integer(n.into());
+    assert_eq!(wfq.finish_times[0], tag(24));
+    let tags = &mut wfq.packet_finish_times;
+    assert_eq!(tags[&DATA_0], tag(8));
+    assert_eq!(tags[&DATA_1], tag(16));
+    // Swap only the surviving tags. The departed maximum cannot explain this order.
+    let first = tags.insert(DATA_0, tags[&DATA_1].clone()).unwrap();
+    tags.insert(DATA_1, first);
+    for backend in backends {
+        let error = validate(&image, backend).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot bypass its own PFC priority"),
+            "{backend:?}: {error}"
+        );
+        assert_eq!(
+            ValidatedImage::new(image.clone(), backend).unwrap_err(),
+            error
+        );
+    }
+}
+
+#[test]
 fn live_pfc_checkpoints_revalidate_across_pause_and_resume_delivery() {
     for (stop_time_ns, expected_upstream, expected_asserted) in [
         (1, false, true),
@@ -966,7 +1093,7 @@ fn pfc_certificate_is_generated_byte_for_byte_by_the_scalar_oracle() {
 
     assert_eq!(
         pfc_transitions_csv(&records).unwrap(),
-        include_str!("../../lean/fixtures/p10c/pfc_executor_accept.csv")
+        include_str!("../../lean/fixtures/days/p10c/pfc_executor_accept.csv")
     );
 }
 
@@ -2157,4 +2284,67 @@ fn validator_confines_a_separate_feedback_priority_to_dcqcn_and_roce_flows() {
     image.flows[0].feedback_priority = 1;
     let error = validate(&image, Backend::Scalar).unwrap_err().to_string();
     assert!(error.contains("DCQCN or RoCE"), "{error}");
+}
+
+#[test]
+fn drr_paused_backlog_keeps_its_grant_without_banking_more() {
+    // Priority 3 pauses after the first debit. Flow 2 can bypass a paused
+    // waiter of its own DRR class. Class 1 then causes a wrap during pause.
+    for bypass in [false, true] {
+        let mut image = path_image();
+        image.switch_states[0].queues[0].scheduler =
+            SchedulerKind::deficit_round_robin(vec![u64::MAX, 1]);
+        for id in [1, 2] {
+            image.flows.push(FlowDescriptor {
+                id: FlowId(id),
+                priority: 0,
+                feedback_priority: 0,
+                ..image.flows[0].clone()
+            });
+        }
+        image.initial_packets.clear();
+        for flow in [0, 0, 1, 1, 1].into_iter().chain(bypass.then_some(2)) {
+            let origin_seq = image.host_states[0].next_origin_seq;
+            let payload = PayloadId(4 * origin_seq);
+            image.initial_packets.push(PacketDescriptor {
+                flow: FlowId(flow),
+                ..data_packet(payload, 1)
+            });
+            image.initial_events.push(Event {
+                key: EventKey {
+                    time_ns: 0,
+                    phase: event_phase(EventKind::RemoteArrival),
+                    origin_node: SOURCE,
+                    origin_seq,
+                },
+                target: UPSTREAM,
+                kind: EventKind::RemoteArrival,
+                payload,
+            });
+            image.host_states[0].next_origin_seq += 1;
+            image.host_states[0].next_payload_seq += 1;
+        }
+        add_control(&mut image, 1, 0, true);
+        let resume = 3 + u64::from(bypass);
+        add_control(&mut image, resume, 1, false);
+        image.stop_time_ns = resume - 1;
+        let prefix = run_scalar_cpu(&image);
+        let SchedulerKind::DeficitRoundRobin(state) = &prefix.switch_states[0].queues[0].scheduler
+        else {
+            unreachable!()
+        };
+        assert_eq!(state.current_class, 1);
+        assert_eq!(state.deficits_bytes, [u64::MAX - 1 - u64::from(bypass), 0]);
+        image.stop_time_ns = 100;
+        let full = run_scalar_cpu(&image);
+        image.host_states = prefix.host_states;
+        image.switch_states = prefix.switch_states;
+        image.initial_packets = prefix.resident_packets;
+        image.initial_events = prefix.pending_events;
+        let drained = run_scalar_cpu(&image);
+        assert_eq!(drained.switch_states, full.switch_states);
+        assert_eq!(drained.host_states, full.host_states);
+        assert!(drained.pending_events.is_empty());
+        assert!(drained.resident_packets.is_empty());
+    }
 }

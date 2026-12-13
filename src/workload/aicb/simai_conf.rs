@@ -462,12 +462,19 @@ pub fn derive_fabric(
     {
         return Err(AicbError::new("the rail shape has a zero count or rate"));
     }
-    let segment = shape.gpus_per_server * shape.nics_per_asw;
+    let segment = shape
+        .gpus_per_server
+        .checked_mul(shape.nics_per_asw)
+        .ok_or_else(|| AicbError::new("the rail segment size overflows"))?;
     if shape.gpus > segment && !shape.gpus.is_multiple_of(segment) {
         return Err(AicbError::new("the rail shape's last segment is ragged"));
     }
     let gpus_per_asw = shape.gpus.min(segment) / shape.gpus_per_server;
-    let asws = shape.gpus.div_ceil(segment) * shape.gpus_per_server;
+    let asws = shape
+        .gpus
+        .div_ceil(segment)
+        .checked_mul(shape.gpus_per_server)
+        .ok_or_else(|| AicbError::new("the ASW count overflows"))?;
     // SimAI's `nic_rate` is the first host's device 1, its NVLink (the generator lists it first);
     // a port faster than it gets a smaller PFC shift (`common.h:841-866`).
     let shift_of = |rate: u64| {
@@ -479,9 +486,9 @@ pub fn derive_fabric(
         }
         shift
     };
-    let simai_headroom = |rate: u64| -> u64 {
+    let simai_headroom = |rate: u64| {
         u64::try_from(u128::from(rate) * u128::from(shape.link_delay_ns) / 8 / 1_000_000_000 * 3)
-            .expect("bounded by u64 rates and delays")
+            .ok()
     };
     let tier = |ports: &[(u64, u64)], name: &str| -> Result<PfcTier, AicbError> {
         let mut shifts = ports.iter().map(|&(rate, _)| shift_of(rate));
@@ -492,7 +499,8 @@ pub fn derive_fabric(
             )));
         }
         let reserved = ports.iter().try_fold(0_u64, |sum, &(rate, count)| {
-            sum.checked_add(count.checked_mul(simai_headroom(rate) + PFC_RESERVE_BYTES)?)
+            let per_port = simai_headroom(rate)?.checked_add(PFC_RESERVE_BYTES)?;
+            sum.checked_add(count.checked_mul(per_port)?)
         });
         let free = reserved
             .and_then(|reserved| buffer_bytes.checked_sub(reserved))
@@ -580,7 +588,9 @@ pub fn derive_fabric(
             pfc_line_rate_bytes(rate, shape.link_delay_ns, reverse).map_err(AicbError::new)?;
         let minimum = pfc_required_headroom_bytes(mtu, line).map_err(AicbError::new)?;
         let minimum = u64::try_from(minimum).map_err(|_| AicbError::new("a headroom overflows"))?;
-        headroom_by_rate.insert(rate, simai_headroom(rate).max(minimum));
+        let headroom =
+            simai_headroom(rate).ok_or_else(|| AicbError::new("a headroom overflows"))?;
+        headroom_by_rate.insert(rate, headroom.max(minimum));
     }
 
     let (g_line, g_literal) = conf.required("EWMA_GAIN")?;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The trace directory is normally the committed fixtures, lean/fixtures/tcp: Days AGO Scalar
+# The trace directory is normally the committed fixtures, lean/fixtures/days/tcp: Days AGO Scalar
 # certificates that executor/tests/tcp_semantics.rs (adversarial images) and
 # tests/leanguard_certificates.rs (TOML scenarios lowered by the Days AGO compiler) regenerate byte
 # for byte. CI runs it on that directory.
@@ -16,11 +16,11 @@ mkdir -p "$2"
 results_dir="$(cd "$2" && pwd)"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lean_dir="$(cd "$script_dir/.." && pwd)"
-checker="$lean_dir/.lake/build/bin/tcp_check"
+checker="$lean_dir/.lake/build/bin/days_tcp_check"
 
 mkdir -p "$results_dir"
 cd "$lean_dir"
-lake build tcp_check
+lake build days_tcp_check
 
 shopt -s nullglob
 traces=("$trace_dir"/*-tcp-events.csv)

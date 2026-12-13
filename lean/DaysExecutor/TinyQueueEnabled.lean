@@ -341,7 +341,7 @@ private theorem tinyQueue_ownedRoleStateReference_oracle
       reference ∈
         ownedRoleStateReferences queueCounterexampleImage node state) :
     reference.descriptor =
-      queueCounterexampleImage.packetDescriptor reference.descriptor.id := by
+      queueCounterexampleImage.packetIdentity reference.descriptor.id := by
   unfold ownedRoleStateReferences at hreference
   rw [List.mem_append] at hreference
   rcases hreference with hqueue | hservice
@@ -363,8 +363,9 @@ private theorem tinyQueueTransition_descriptors (eager : Bool) :
   constructor
   · intro reference hreference
     unfold tinyQueueTransitionResult at hreference
-    rcases List.mem_cons.mp hreference with rfl | hreference
-    · rfl
+    rcases List.mem_append.mp hreference with hevent | hreference
+    · rw [eq_ownedEventReference_of_mem hevent]
+      rfl
     · exact tinyQueue_ownedRoleStateReference_oracle node state reference
         (tinyQueue_listBagDifference_mem _ _ hreference)
   · intro descriptor hdescriptor
@@ -418,6 +419,8 @@ private theorem tinyQueue_materialized_available
     (hevent : event ∈ machine.pending)
     (htarget : event.target = node.id)
     (hsupport : roleSupports node.kind event.kind)
+    (hwire : WireEffectsValid queueCounterexampleImage node event (machine.localState node)
+      (tinyQueueTransitionResult eager node event (machine.localState node)))
     (hguard :
       event.kind = .txComplete →
         event.payload ∈ (machine.localState node).committedService)
@@ -457,7 +460,7 @@ private theorem tinyQueue_materialized_available
     · simp [tinyQueueTransitionResult, hkind, tinyQueueServiceChildren]
   have hconsumptions :
       result.packetReferenceConsumptions.Perm
-        (ownedEventReference queueCounterexampleImage event ::
+        (eventPacketReferences queueCounterexampleImage event ++
           stateReferenceConsumptions queueCounterexampleImage node
             (machine.localState node) result.nextState) := by
     rfl
@@ -476,6 +479,8 @@ private theorem tinyQueue_materialized_available
       node hnode event result machine hwellFormed hevent htarget
       htransition horigin hchildKeys hchildrenFresh
       hconsumptions hincrements hnewStateNodup
+      (by simp [TimerUpdateValid, FeedbackTimerEffect, result, tinyQueueTransitionResult,
+        queueCounterexampleImage, queueCounterexampleDescriptor, cancelledTimer]) hwire
   exact ⟨materializeScalarResult queueCounterexampleImage
       node event result machine, havailable.1⟩
 
@@ -511,7 +516,9 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
       subst node
       refine tinyQueue_materialized_available eager machine hwellFormed
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
-        queueCounterexampleArrival hevent htarget hsupport ?_ ?_ ?_ ?_
+        queueCounterexampleArrival hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
+      · rw [hswitch]
+        cases eager <;> decide
       · simp [queueCounterexampleArrival]
       · simp [ChildrenUseOriginSequence, tinyQueueTransitionResult,
           tinyQueueServiceChildren,
@@ -533,7 +540,9 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
       subst node
       refine tinyQueue_materialized_available eager machine hwellFormed
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
-        queueCounterexampleReady hevent htarget hsupport ?_ ?_ ?_ ?_
+        queueCounterexampleReady hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
+      · rw [hswitch]
+        cases eager <;> decide
       · simp [queueCounterexampleReady]
       · rw [hswitch]
         have hcursorAtSwitch :
@@ -584,7 +593,9 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
         subst node
         refine tinyQueue_materialized_available eager machine hwellFormed
           tinyQueueTerminalNode tinyQueueTerminalNode_mem
-          tinyQueueRemote (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_
+          tinyQueueRemote (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_ ?_
+        · rw [hterminal]
+          cases eager <;> decide
         · simp [tinyQueueRemote]
         · simp [ChildrenUseOriginSequence, tinyQueueTransitionResult,
             tinyQueueServiceChildren,
@@ -603,7 +614,9 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
         subst node
         refine tinyQueue_materialized_available eager machine hwellFormed
           tinyQueueSwitchNode tinyQueueSwitchNode_mem
-          tinyQueueCompletion (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_
+          tinyQueueCompletion (by rw [hpending]; simp) htarget hsupport ?_ ?_ ?_ ?_ ?_
+        · rw [hswitch]
+          cases eager <;> decide
         · intro _
           rw [hswitch]
           cases eager <;>
@@ -627,7 +640,9 @@ theorem tinyQueueTransition_enabledOnReachable (eager : Bool) :
       subst node
       refine tinyQueue_materialized_available eager machine hwellFormed
         tinyQueueSwitchNode tinyQueueSwitchNode_mem
-        tinyQueueCompletion hevent htarget hsupport ?_ ?_ ?_ ?_
+        tinyQueueCompletion hevent htarget hsupport ?_ ?_ ?_ ?_ ?_
+      · rw [hswitch]
+        cases eager <;> decide
       · intro _
         rw [hswitch]
         cases eager <;>
