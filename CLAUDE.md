@@ -1,19 +1,18 @@
-## Work is delegated to codex lanes
+## Work is delegated to lanes
 
 The orchestrating session plans, orchestrates, verifies, and merges. Work
-goes to codex lanes, each running `gpt-6.3-astra` in its own Rex tab. Pick the
-reasoning effort by the kind of work:
+goes to lanes, each in its own Rex tab. Route by the kind of work (user rule,
+Dec 13, 2026):
 
-| Work | Effort |
-|---|---|
-| Coding: implementation, fixes, tests, refactors, mechanical migrations | `xhigh` |
-| Writing: docs, READMEs, PR bodies, paper prose | `xhigh` |
-| Measurement, exploration and fact-gathering | `xhigh` |
-| Reviews, audits and design reviews | `max` |
-| Long autonomous loops (autoresearch, babysitting a campaign) | `persistent` |
+| Work | Agent | Effort |
+|---|---|---|
+| Coding: implementation, fixes, tests, refactors, mechanical migrations | agy `gemini-4-neon-xhigh` (`KIND=agy`) | `xhigh` |
+| Measurement, exploration and fact-gathering | agy `gemini-4-neon-xhigh` (`KIND=agy`) | `xhigh` |
+| Reviews, audits and design reviews (and only these) | codex `gpt-6.3-astra` (`KIND=codex`) | `max` |
+| Writing: docs, READMEs, PR bodies, paper prose | Opus or Fable subagents | high |
 
-`persistent` is told to keep going and to take on follow-up work on its own,
-so its brief needs hard limits: an explicit scope, stop rules (elapsed time,
+Long autonomous loops (autoresearch, babysitting a campaign) are coding lanes.
+Their briefs need hard limits: an explicit scope, stop rules (elapsed time,
 trial count, no-progress count), the host and timing rules, and "no push".
 
 - Give each lane a complete, self-contained brief: the task, the exact files,
@@ -39,13 +38,14 @@ trial count, no-progress count), the host and timing rules, and "no push".
 ## Lanes via Rex
 
 Launch lanes with the orchestrate skill's `launch.sh`. It opens an unfocused
-Rex tab named after the lane in `ORCH_REX_SESSION`, starts codex with the
+Rex tab named after the lane in `ORCH_REX_SESSION`, starts agy or codex with the
 unattended flags (Rex runs programs directly, without shell aliases), accepts
 a first-run trust prompt, and waits for the working indicator:
 
 ```bash
 cd ~/Playground/days
-export ORCH_MUX=rex ORCH_REX_SESSION=<session id> MODEL=gpt-6.3-astra KIND=codex
+export ORCH_MUX=rex ORCH_REX_SESSION=<session id> MODEL=gemini-4-neon-xhigh KIND=agy
+# reviews: MODEL=gpt-6.3-astra KIND=codex, effort max
 ~/.claude/skills/orchestrate/scripts/launch.sh <lane> <worktree> <effort> \
   "Read and follow <brief path> exactly."
 ```
