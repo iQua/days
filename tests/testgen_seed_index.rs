@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tempfile::tempdir;
 
-use days::utils::testgen::{TestGenOptions, seed_index};
+use days::utils::testgen::{TestGenEngine, TestGenOptions, seed_index};
 
 #[test]
 fn test_seed_index_creates_corpus() {
@@ -17,6 +17,7 @@ fn test_seed_index_creates_corpus() {
     fs::copy(&seed_src, seeds_src.join("simple.toml")).expect("copy seed");
 
     let opts = TestGenOptions {
+        engine: TestGenEngine::Legacy,
         corpus_root: corpus_root.clone(),
         checker_dir: PathBuf::from("lean/.lake/build/bin"),
         leanguard_run: None,

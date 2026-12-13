@@ -15,6 +15,8 @@ fn script(path: &Path, commands: &str) {
 fn testgen(dir: &Path) -> assert_cmd::Command {
     let mut cmd = cargo_bin_cmd!("leanguard-testgen");
     cmd.current_dir(dir).args([
+        "--engine",
+        "legacy",
         "--corpus-root",
         "corpus",
         "--checker-dir",
@@ -508,6 +510,7 @@ fn replay_from_inside_a_case_recognizes_older_relative_metadata() {
     fs::write(&metadata, old.to_string()).unwrap();
     let result = run(cargo_bin_cmd!("leanguard-testgen")
         .current_dir(&case)
+        .args(["--engine", "legacy"])
         .arg("--corpus-root")
         .arg(dir.join("corpus"))
         .arg("--legacy-runner")

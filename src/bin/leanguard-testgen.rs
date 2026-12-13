@@ -1,13 +1,32 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 use days::utils::testgen::{
-    CampaignArgs, TestGenOptions, campaign, fuzz, minimize, replay, seed_index,
+    CampaignArgs, TestGenEngine, TestGenOptions, campaign, fuzz, minimize, replay, seed_index,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum EngineArg {
+    Legacy,
+    Days,
+}
+
+impl From<EngineArg> for TestGenEngine {
+    fn from(value: EngineArg) -> Self {
+        match value {
+            EngineArg::Legacy => TestGenEngine::Legacy,
+            EngineArg::Days => TestGenEngine::Days,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "leanguard-testgen")]
 struct Cli {
+    /// Simulator and checker family: Days (default) or frozen legacy Days.
+    #[arg(long, value_enum, default_value_t = EngineArg::Days)]
+    engine: EngineArg,
+
     #[arg(long, default_value = "leanguard_corpus")]
     corpus_root: PathBuf,
 
@@ -17,7 +36,7 @@ struct Cli {
     #[arg(long)]
     leanguard_run: Option<PathBuf>,
 
-    /// Path forwarded to leanguard-run for legacy trace generation.
+    /// Path forwarded to leanguard-run for legacy trace generation (`--engine legacy` only).
     #[arg(long)]
     legacy_runner: Option<PathBuf>,
 
@@ -70,6 +89,7 @@ enum Command {
 fn main() {
     let cli = Cli::parse();
     let opts = TestGenOptions {
+        engine: cli.engine.into(),
         corpus_root: cli.corpus_root,
         checker_dir: cli.checker_dir,
         leanguard_run: cli.leanguard_run,

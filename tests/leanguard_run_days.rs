@@ -221,14 +221,21 @@ fn days_sp_accepts_with_coverage_and_rejects_mutation() {
 
 #[test]
 fn days_aqm_accepts_and_rejects_mutation() {
-    assert_accept_then_reject_on_mutation(
+    let accepted = assert_accept_then_reject_on_mutation(
         "configs/leanguard/aqm_roce_acks.toml",
-        &[],
+        &["--coverage"],
         "days_aqm_check",
         "aqm_events.csv",
         "ecn_after",
         |cells, col| cells[col("action")] == "mark",
         |v| if v == "1" { "0".into() } else { "1".into() },
+    );
+    let aqm = find_checker(&accepted, "days_aqm_check");
+    assert!(
+        aqm["coverage"]
+            .as_array()
+            .is_some_and(|pts| pts.iter().any(|p| p == "at_or_above_kmax")),
+        "{aqm}"
     );
 }
 
@@ -238,10 +245,16 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
     let log_path = tmp.path().join("logs");
     let config = repo_path("configs/p14/dcqcn_t26.toml");
 
-    let accepted = run_days(&config, &log_path, &[], 0);
+    let accepted = run_days(&config, &log_path, &["--coverage"], 0);
     let dcqcn = find_checker(&accepted, "days_dcqcn_check:trace");
     assert_eq!(dcqcn["status"], "accept");
     assert_eq!(dcqcn["argv"][1], "trace");
+    assert!(
+        dcqcn["coverage"]
+            .as_array()
+            .is_some_and(|pts| pts.iter().any(|p| p == "first_feedback_arm")),
+        "{dcqcn}"
+    );
 
     // Mutate one DCQCN transition field.
     let dcqcn_path = log_path.join("dcqcn_events.csv");

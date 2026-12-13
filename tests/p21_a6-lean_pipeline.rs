@@ -127,7 +127,13 @@ fn minimize_must_not_replace_a_checker_failure_with_a_simulator_error() {
     fs::write(dir.path().join("run_summary.json"),
         r#"{"accept":false,"days":"ok","checker_results":[{"checker":"legacy_aqm_check","status":"reject","stderr":"REJECT: line 12: invalid TailDrop decision"}]}"#).unwrap();
     let result = cargo_bin_cmd!("leanguard-testgen")
-        .args(["--legacy-runner", "/usr/bin/false", "minimize"])
+        .args([
+            "--engine",
+            "legacy",
+            "--legacy-runner",
+            "/usr/bin/false",
+            "minimize",
+        ])
         .arg(dir.path())
         .args(["--max-iters", "1"])
         .output()
@@ -165,6 +171,7 @@ fn testgen_replay_should_request_checker_coverpoints() {
     .unwrap();
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
     cargo_bin_cmd!("leanguard-testgen")
+        .args(["--engine", "legacy"])
         .arg("--corpus-root")
         .arg(dir.path())
         .arg("--legacy-runner")
