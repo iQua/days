@@ -1,0 +1,57 @@
+---
+title: WAN Overlays
+description: Per-edge delays and rates, node names and coordinates, how they reach the viewer, and the Abilene and globe scenarios.
+---
+
+**Scope: Days AGO.** A custom-graph scenario can describe a wide-area or overlay network: per-edge delays and rates for the simulation, and names and coordinates for the display. The [topology page](/docs/configuration/topology#per-edge-delay-and-rate-in-days-ago) is the reference for the TOML syntax. This page explains how the fields reach the viewer.
+
+## Simulation fields: `link.edge_attributes`
+
+`link.edge_attributes` holds one table per pair in `edges`, in the same order. Each table sets the one-way `propagation_ns` and may set `rate_bps`. Both values apply in both directions of the edge. Host attachments keep `link.propagation_ns` and `switch.port_rate`.
+
+These values change the simulation image, because they set the link descriptors and channel delays. They also set the safe window: `L` is the smallest channel delay, including host attachments. In the Abilene scenario the limiting channel is the Chicago to Indianapolis link, 1,317,536 ns of propagation plus 1 ns to serialize one byte, so every round is 1,317,537 ns wide.
+
+## Display fields: `nodes`
+
+The root array `nodes` gives each physical node a name, a position or both. In a custom graph, a row applies to switch `id` and to the host attached to it, so a site's router and host share one name and location. In a generated topology, each row also needs `kind = "host"` or `kind = "switch"`. Positions are either geographic (`lat`, `lon` in degrees) or Cartesian (`x`, `y`, `z`) for the whole array.
+
+These fields stay outside the simulation image. Removing `nodes`, renaming a site or moving it leaves the image fingerprint, the Summary, every round and the display digest unchanged.
+
+## From scenario to viewer
+
+`days-viz record` reads the same scenario text that it lowers. It joins the `nodes` rows to the DICT hardware table by original kind and ID, and writes a [placement block](/docs/visualization/wire-format#optional-placement-block):
+
+- When every device has coordinates, the block uses system 1 (geographic) or 2 (Cartesian).
+- When only some devices have coordinates, it uses system 0 (names only) and reports the omitted positions. It never invents a coordinate.
+- Devices without a label get `host-ID` or `switch-ID`, using the original decimal ID.
+- Names are unique within each kind after expansion. A host and a router at one site may share a name.
+
+The viewer places a geographic block on a globe and a Cartesian block in 3D space. See [Layouts](/docs/visualization/viewer#layouts). An arc between two sites follows a great circle on the globe. It does not show the physical cable route, the propagation delay or where packets are.
+
+## The Abilene and globe scenarios
+
+Two scenarios in `configs/viz/` use both kinds of fields. Each WAN edge has a propagation delay equal to the great-circle distance divided by two-thirds of the speed of light, rounded up to a nanosecond. Each site has one host on a 2 ms, 100 Mb/s access link. The traffic is seeded random TCP/CUBIC transfers: large transfers at time zero and a burst of 12,000-byte transfers at 50 ms, through 12-packet FIFO TailDrop queues.
+
+| Scenario | Network | Rounds | Events | Recording |
+|---|---|---:|---:|---|
+| `configs/viz/abilene.toml` | 11 sites, 14 links at 9,953,280,000 b/s (OC-192c) | 421 | 102,255 | `days-viz record` accepts it. |
+| `configs/viz/globe.toml` | 512 synthetic sites, 1,365 links at 100 Mb/s or 50 Mb/s | 7,783 | 471,342 | Above the recorder's 4,096-round limit for offline export. |
+
+Record Abilene and replay it into the viewer:
+
+```bash
+target/release/days-viz record configs/viz/abilene.toml --backend scalar --out abilene.dvz
+target/release/days-viz serve abilene.dvz --port 8080 --pace 6
+```
+
+Then open `http://127.0.0.1:8079/?demo=recorder` in a running [viewer](/docs/visualization/viewer#start). The recording has 423 records and 721,656 bytes. The viewer's `?demo=globe` world uses the 512 positions and links of `configs/viz/globe.toml` with synthetic traffic, not a recorded run.
+
+Both scenarios also run with the `days` CLI. On an Apple M5 Max, Scalar, CPU-16 and Metal returned identical Summary bytes for each.
+
+### Data credits
+
+The Abilene network (February 2005) comes from the [Internet Topology Zoo](https://github.com/mroughan/InternetTopologyZoo/blob/51118849b99534f01010d885d66321433a7eef9e/graphml/Abilene.graphml): S. Knight, H. X. Nguyen, N. Falkner, R. Bowden and M. Roughan, "[The Internet Topology Zoo](https://doi.org/10.1109/JSAC.2011.111002)," IEEE Journal on Selected Areas in Communications, 2011. It is used under the [Creative Commons Attribution 4.0 International licence (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+
+Changes: the GraphML was converted to TOML, keeping the site IDs, names, coordinates and all 14 links. Every link is labelled OC-192c and is modeled at its gross line rate of 9,953,280,000 b/s ([RFC 4842, Appendix A](https://www.rfc-editor.org/rfc/rfc4842.html#appendix-A)). The propagation delays, host attachments and traffic were added. The header of `configs/viz/abilene.toml` repeats this attribution.
+
+The globe scenario is synthetic. Its sites are drawn from a seeded random generator (seed 584) with uniform sine of latitude and uniform longitude, at least 250 km apart. Each site links to its four nearest neighbours at 100 Mb/s, and 128 extra pairs at least 5,000 km apart link at 50 Mb/s.
