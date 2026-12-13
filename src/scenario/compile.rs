@@ -4139,8 +4139,7 @@ fn lower_impl<const CAPTURE: bool>(
         model.flow_sets,
         (model.collectives, model.computes, &model.streams),
         profile,
-        &host_topology_ids,
-        &hosts,
+        (&host_topology_ids, &hosts),
         model.seed,
         &mut groups_csv,
     )?;
@@ -5789,8 +5788,7 @@ fn canonical_flows<const CAPTURE: bool>(
         &BTreeMap<String, u32>,
     ),
     profile: TopologyProfile,
-    hosts: &BTreeSet<u64>,
-    host_attachments: &HostAttachments,
+    (hosts, host_attachments): (&BTreeSet<u64>, &HostAttachments),
     seed: u64,
     groups_csv: &mut String,
 ) -> Result<CanonicalFlows, CompileError> {
