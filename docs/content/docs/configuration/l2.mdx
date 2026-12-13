@@ -47,7 +47,25 @@ Days AGO requires `[link.pfc]` with eight-entry `xoff`, `xon`, and `buffer_capac
 PFC refresh/drain timers are outside the T25 executor mechanism; use edge-triggered XOFF/XON
 ```
 
+`[link.pfc]` takes effect only with `mode = "Pfc"`; with any other mode, lowering refuses the table rather than ignoring it:
+
+```text
+`link.pfc` requires link mode Pfc
+```
+
+P21 change: earlier releases ignored a `[link.pfc]` table without `mode = "Pfc"`. Add the mode, or remove the table.
+
 For an enabled priority, validation requires `xon < xoff <= buffer_capacity`. Set `xoff = 0` to disable that priority. A zero `pause_quanta` entry also disables its priority during lowering. Exact execution models pause/resume state, not a timed pause duration.
+
+Validation also requires headroom above XOFF on every monitored link and enabled priority, so that the bytes in flight when a PAUSE is sent still fit:
+
+```text
+buffer_capacity - xoff >= (F - 1) + ceil(R * (P + D) / 8e9) + F
+```
+
+`F` is the largest frame that can still reach the link in that priority, `R` the controlled link's rate in bits per second, `P` its propagation delay and `D` the time a 64-byte PAUSE frame takes on the reverse link, both in nanoseconds. The three terms are a frame already being received when XOFF is crossed, the bytes the link delivers before the PAUSE takes effect, and one more frame. A shortfall fails with "PFC priority p has A bytes of headroom, below derived requirement H".
+
+`F` is computed from the frames each flow can actually send. A RoCE queue pair contributes the smaller of its MTU and its transfer size on its data route and priority, and its `ack_size_bytes` on each hop of its reverse route in its `feedback_priority`. Other flows contribute their packet size forward. A priority that several flows share takes the largest of their frames. TCP ACKs are 40 bytes; PFC PAUSE and RESUME frames and the CNPs of unreliable DCQCN flows are 64 bytes. The same reply size sets the lookahead of the reverse channels.
 
 Each switch egress port monitors every switch-to-switch link that feeds it, separately per link and priority: the thresholds apply to the bytes that arrived over that link and wait in that port's queue. A paused upstream port serves the first queued packet whose priority is not paused; the packet in service is never preempted.
 
