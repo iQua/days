@@ -23,10 +23,10 @@ winner   = DICT updates END
 updates  = (ROUND | SNAPSHOT | GAP SNAPSHOT)*
 ```
 
-- `seq` counts emitted records from zero and advances by one across INVALIDATE and dictionary replacement. A missing sequence number is an error.
-- `round` counts semantic rounds within the attempt. Only a GAP can skip rounds.
+- `seq` counts emitted records from zero and advances by one across INVALIDATE and dictionary replacement. A missing sequence number is an error. Only END may carry `seq = 2^64 − 1`.
+- `round` counts semantic rounds within the attempt, from zero. Only a GAP can skip rounds. A ROUND index must be below `2^64 − 1`.
 - A live attempt sets the provisional flag on DICT and on every update. INVALIDATE always has the flag set. END never has it. Attempts never interleave, and a confirmed attempt cannot be invalidated.
-- A retry starts with a new DICT, a strictly larger attempt number, the same run ID, image identity, `L` and `E`, and round zero.
+- A retry starts with a new DICT, a strictly larger attempt number, the same run ID, the same `image_bytes`, `image_fnv`, `stop`, `end` and `lookahead`, and round zero.
 - A committed recording contains one unflagged DICT, unflagged updates and END. Its attempt number may be above zero. A late joiner receives DICT, then `GAP [0, n)` with reason 3, then a SNAPSHOT at `n`.
 
 ## Common header (32 bytes)
@@ -65,22 +65,22 @@ The size without placement is `116 + 24 n_hw + 16 n_lp + 48 n_links + Σ(4 + 4 c
 
 **Scalar fields.**
 
-- `image_bytes` and `image_fnv` identify the starting image (see [Checks](#checks)). `stop` is the configured stop, inclusive. `end` is `E`, at most `stop + 1`. `lookahead` is `L`; 0 means the image has no channels. A channel with zero delay is rejected.
+- `image_bytes` and `image_fnv` identify the starting image (see [Checks](#checks)); `image_bytes` must be positive. `stop` is the configured stop, inclusive. `end` is `E`, at most `stop + 1`. `lookahead` is `L`; 0 means the image has no channels. A channel with zero delay is rejected.
 - The three unit codes must be 1: nanoseconds, bytes and bits per second.
-- `mode` 0 sends one row per directed link and requires no groups. `mode` 1 sends one row per group, and the groups must cover every directed link exactly once. `R`, the row count, is `n_links` or `n_groups` accordingly.
+- `mode` 0 sends one row per directed link and requires `n_groups = 0`. `mode` 1 sends one row per group; it requires at least one group, every group nonempty, and the groups must cover every directed link exactly once. `R`, the row count, is `n_links` or `n_groups` accordingly.
 - `backend` names the run that supplied the round windows: 0 synthetic conformance data, 1 round Scalar, 2 CPU, 3 Metal, 4 CUDA, 5 partitioned.
-- `k` is the number of partitions that report rows. `k = 0` omits partition rows and requires `partition = 0` on every LP.
+- `k` is the number of partitions that report rows. `k = 0` omits partition rows and requires `partition = 0` on every LP. Otherwise `k ≤ n_lp`.
 
 **Tables.** All table indexes are zero-based `u32` and must be in range. IDs are the simulator's semantic IDs, even with holes. Tables are sorted by key with no duplicates. Route hops keep traversal order. The dictionary is immutable within an attempt.
 
 | Table | Key | Rules |
 |---|---|---|
-| Hardware | `(kind, id)` | Kind 0 is an end host, kind 1 a switch (including WAN routers and overlay forwarding nodes). Tier 0 means unspecified and is required for hosts. Switch tiers 1 (access or leaf) and 2 (spine) are used only when known. `has_server` is 0 or 1 and only hosts with known server membership set it; `server` is zero otherwise. |
+| Hardware | `(kind, id)` | Kind 0 is an end host, kind 1 a switch (including WAN routers and overlay forwarding nodes). Tier 0 means unspecified and is required for hosts. A switch tier is 0, 1 (access or leaf) or 2 (spine); 1 and 2 are used only when known. `has_server` is 0 or 1 and only hosts with known server membership set it; `server` is zero otherwise. |
 | LP | `NodeId` | `hw` indexes Hardware. All egress LPs of one switch share its hardware entry. With `k > 0`, `partition < k` and every partition owns at least one LP. |
-| Link | `LinkId` | One entry per packet egress direction, including idle ones. `sender` indexes the owning LP and `to` indexes the receiving hardware. `rate > 0`. `limit_unit` is 0 for unbounded (limit 0), 1 for a TailDrop packet capacity or 2 for an ECN-ramp byte capacity. Finite limits are positive. Host injection links are unbounded. |
+| Link | `LinkId` | One entry per packet egress direction, including idle ones. `sender` indexes the owning LP and `to` indexes the receiving hardware. `rate > 0`. `limit_unit` is 0 for unbounded (limit 0), 1 for a TailDrop packet capacity or 2 for an ECN-ramp byte capacity. Finite limits are positive. A link whose sender is a host must have `limit_unit = 0`. |
 | Group | First member's `LinkId` | Members are strictly increasing Link indexes. |
-| Route | `FlowId` | `source` and `target` index LPs. Both priorities are 0 to 7. `forward` and `reverse` list Link indexes in traversal order and must form a connected path between the endpoints. Delay-only notifications and compute have two empty paths. A missing route means unreported, not idle. |
-| Stage | Generator `FlowId` | The flow must have a Route entry. Role 0 is a collective, with algorithm 0 to 4 (RingAllReduce, AllGather, ReduceScatter, AllToAll, SendRecv) and phase 0 to 3 (ReduceScatter, AllGather, AllToAll, SendRecv). Role 1 is compute, with zero algorithm, phase, channel and step. `stream` is the issue stream. Stages are labels only. |
+| Route | `FlowId` | `source` and `target` index LPs. Both priorities are 0 to 7. `forward` and `reverse` list Link indexes in traversal order. A nonempty forward path starts with a link whose `sender` is exactly the `source` LP; each later link's sender LP is on the hardware the previous link reached; the last link reaches the hardware of the `target` LP. The reverse path follows the same rule from `target` to `source`. Either path may be empty. Delay-only notifications and compute have two empty paths. A missing route means unreported, not idle. |
+| Stage | Generator `FlowId` | The flow must have a Route entry. Role 0 is a collective, with algorithm 0 to 4 (RingAllReduce, AllGather, ReduceScatter, AllToAll, SendRecv), phase 0 to 3 (ReduceScatter, AllGather, AllToAll, SendRecv) and a one-based `step` (at least 1). Role 1 is compute: its route has two empty paths, and algorithm, phase, channel and step are zero. Other roles are rejected. `stream` is the issue stream. Stages are labels only. |
 
 ### Optional placement block
 
@@ -119,7 +119,7 @@ A ROUND is `88 + 32 R + 32 k` bytes. Sample `i` describes Link `i` or Group `i` 
 - `events` counts dispatched semantic transitions. `messages` counts each child event sent to a different LP once, in the round that produced it.
 - `busy ≤ H − F` in every row. The meaning of each Sample field is on the [overview](/docs/visualization#what-it-shows).
 - `digest` is the running display digest after this round.
-- Partition `i` is rank `i`. `valid` bit 0 means `local` is present and bit 1 means `sent` is present; an absent value is zero. `local` is the least pending time among the rank's LPs before the drain, and the minimum over present values equals `F`. A rank has positive events exactly when its `local` is below `H`, and the rank events sum to `events`. `sent` is the least arrival time among records the rank sent to other ranks during the drain. A present `sent` requires `k > 1`, positive rank events, positive `messages` and `sent ≥ H`.
+- Partition `i` is rank `i`. `valid` bit 0 means `local` is present and bit 1 means `sent` is present; `valid` has no other bits, and an absent value must be written as zero. `local` is the least pending time among the rank's LPs before the drain, and the minimum over present values equals `F`. A rank is active when bit 0 is set and `local < H`. A rank has positive events exactly when it is active, so a rank with no `local` has zero events. The rank events sum to `events`. `sent` is the least arrival time among records the rank sent to other ranks during the drain. A present `sent` requires `k > 1`, positive rank events, positive `messages` and `sent ≥ H`.
 
 ## GAP, SNAPSHOT, END and INVALIDATE
 
@@ -138,10 +138,10 @@ A reader keeps a recovery state: the number of rounds `n`, the previous `H`, cum
 
 - **GAP** marks rounds `[first, next)` as missing. `first = n` and `next > first`. Reasons: 1 backpressure, 2 intentional decimation, 3 late join (only with `first = 0`). The next record must be a SNAPSHOT with `resume = next`.
 - **SNAPSHOT** is the state after rounds `[0, resume)` of this attempt, with `resume > 0`. `prev_h` is `H` of round `resume − 1`. Each State sums `busy` and the three counts and copies the last `wait` and `paused`. For groups, `busy_total` sums the per-round maxima. Without a preceding GAP, a snapshot must equal the locally accumulated state exactly.
-- **END** requires `rounds = n`, matching totals and digest, and the final Summary fingerprint. Nothing follows END. A run with no rounds is DICT then END with zero totals and the seed digest.
+- **END** requires `rounds = n`, matching event and message totals, the matching display digest and `result_bytes > 0`. The producer writes the successful Summary fingerprint into `result_bytes` and `result_fnv`; readers cannot check those two values against the run. Nothing follows END. A run with no rounds is DICT then END with zero totals and the seed digest.
 - **INVALIDATE** discards the whole visible attempt. Reasons: 1 capacity restart, 2 execution or readback failure, 3 recording failure.
 
-**Snapshot bounds after a gap.** With `q = next − first` and `ΔH = prev_h − old_H` (old `H` is zero when joining before the first round): totals and horizons must not decrease, `prev_h ≤ E` and `ΔH ≥ q`. With finite `L`, `ΔH ≥ (q − 1) L + (1 if prev_h = E else L)`. Without channels, `q = 1`, `first = 0`, `prev_h = E` and no messages. Each row's busy increase is at most `ΔH` and, with finite `L`, at most `q L`. Each decision total grows by at most `q (2^32 − 1)`. Events grow by at least `q`. These checks bound the anchor; they cannot verify the missing rounds.
+**Snapshot bounds after a gap.** With `q = next − first` and `ΔH = prev_h − old_H` (old `H` is zero when joining before the first round): totals and horizons must not decrease, `prev_h ≤ E` and `ΔH ≥ q`. With finite `L`, `ΔH ≥ (q − 1) L + (1 if prev_h = E else L)`. Without channels, `q = 1`, `first = 0`, `prev_h = E` and no messages. Each row's busy increase is at most `ΔH` and, with finite `L`, at most `q L`. Each of `marks_total`, `xoff_total` and `xon_total` grows by at most `q (2^32 − 1)` per row. Global events grow by at least `q` and at most `q (2^64 − 1)`; global messages grow by at most `q (2^64 − 1)`. These checks bound the anchor; they cannot verify the missing rounds.
 
 ## Checks
 
@@ -171,6 +171,7 @@ Both readers reject, before exposing the offending data:
 
 - bad magic, another version, unknown tags, flags, units or codes, nonzero reserved bytes, and bytes after END;
 - inconsistent counts, sizes, references, order, times, totals or digests, and stale data from a discarded attempt;
+- any violation of the field rules above, including a zero `image_bytes` or `result_bytes`, `end > stop + 1`, a mode and group table that disagree, a route path that does not connect its endpoints, a collective `step` of zero, a partition row whose activity disagrees with its events, a replacement DICT that changes `image_bytes`, `image_fnv`, `stop`, `end` or `lookahead`, and a sequence or round number at the limits above;
 - a ROUND in which more ranks report a send than there are messages;
 - a ROUND in which the sum of `xoff + xon` over all rows exceeds `messages`, or a SNAPSHOT in which the increase of those totals exceeds the increase in `messages_total`;
 - a `wait` above the byte limit of a direction with `limit_unit = 2`, or, for a group whose members all have byte limits, above the largest member limit.
