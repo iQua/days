@@ -157,6 +157,13 @@ def checkCauseTotalReference (rows : List Row) (row : Row) : Except String Unit 
       "cause byte total disagrees with the cause stage"
     require row.srcLine (row.causeKind = cause.stageKind.carrier)
       "cause kind disagrees with the cause stage"
+  else
+    require row.srcLine
+      ((rows.find? (·.causeFlowId = row.causeFlowId)).map (·.causeKind) = some row.causeKind)
+      "cause kind disagrees with an earlier row of the same cause"
+  if row.stageKind = .compute && row.cause = .inboundArrival && row.causeKind = .tcp then
+    require row.srcLine (row.packetSizeBytes = 0)
+      "compute stage inbound transport columns disagree with its inbound predecessor"
 
 def checkPredecessorsReference (rows : List Row) (row : Row) : Except String Unit := do
   checkCauseTotalReference rows row
@@ -190,6 +197,7 @@ def checkChannelRingsReference (rows : List Row) : Except String Unit := do
   let named := rows.filter fun row => (inboundRank row).isSome
   let firsts := named.filter fun row =>
     (named.find? fun other => sameGroup other row && other.channel = row.channel) = some row
+  let mut ringOrders : Std.HashMap (GroupId × Nat) (Array Nat × Std.HashMap Nat Nat) := ∅
   for first in firsts do
     let pairs := named.filterMap fun row =>
       if sameGroup row first && row.channel = first.channel then
@@ -197,8 +205,11 @@ def checkChannelRingsReference (rows : List Row) : Except String Unit := do
       else none
     let next := pairs.foldl (fun map (before, rank) => map.insert before rank)
       (∅ : Std.HashMap Nat Nat)
-    require first.srcLine (singleCycle first.groupSize next)
-      "channel ring predecessor ranks are not one ring"
+    let some order := cycleOrder first.groupSize next
+      | throw s!"line {first.srcLine}: channel ring predecessor ranks are not one ring"
+    ringOrders := ringOrders.insert (groupId first, first.channel) order
+  let channelsOf := (entryLookupsReference rows).channels
+  checkChannelOwners ringOrders channelsOf rows
 
 /-- The receiver's in-order frontier after the half-open segments `[start, stop)` arrive, as
 `tcp_receive_range` computes it: sorted by start, extended from zero through every segment that
@@ -411,6 +422,19 @@ def checkInboundDeliveryHostsReference (rows : List Row) (row : Row) : Except St
       require row.srcLine (first.nodeId = row.nodeId)
         "an inbound predecessor is delivered to more than one host"
 
+def checkLocalCreditsReference (rows : List Row) : Except String Unit := do
+  let rec go (previous : List Row) : List Row → Except String Unit
+    | [] => pure ()
+    | row :: rest => do
+        if row.cause = .localCompletion then
+          require row.srcLine
+            (!previous.any fun prior =>
+              sameStage prior row && prior.cause = .localCompletion &&
+                prior.causeFlowId = row.causeFlowId)
+            "local predecessor credited a collective stage more than once"
+        go (row :: previous) rest
+  go [] rows
+
 def checkRowsReference (rows : List Row) : Except String Unit := do
   require 1 (!rows.isEmpty) "empty collective activation trace"
   let canonical ← canonicalize rows
@@ -429,5 +453,7 @@ def checkRowsReference (rows : List Row) : Except String Unit := do
     checkNotifyDeliveryReference canonical row
   for row in canonical do checkNotifyCauseLabelReference canonical row
   for row in canonical do checkUnloggedNotifyOriginReference canonical row
+  checkEventTriggers canonical
+  checkLocalCreditsReference canonical
 
 end LeanGuard.Days.CollectiveEventLog

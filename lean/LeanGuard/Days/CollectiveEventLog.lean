@@ -460,7 +460,8 @@ def policiesAgree (row : Row) (algorithm : Collective.Algorithm) : Bool :=
           match sends with
           | .ringNext =>
               row.channel = 0 && (chunk = .equalRemainderLast || chunk = .uniformFloor)
-          | .channels => chunk = .uniformFloor
+          | .channels =>
+              chunk = .uniformFloor || (row.channel = 0 && chunk = .equalRemainderLast)
           | _ => false
   | _, _ => false
 
@@ -479,9 +480,10 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
     "collective algorithm, phase, rank, or step is illegal"
   require row.srcLine (row.declaredTotalBytes > 0)
     "declared collective total must be positive"
-  require row.srcLine (row.groupSize ≤ row.declaredTotalBytes)
-    (if tcp then "TCP collective declared total must cover every rank"
-      else "RoCE collective declared total must cover every rank")
+  if row.chunkPolicy != some .seeded then
+    require row.srcLine (row.groupSize ≤ row.declaredTotalBytes)
+      (if tcp then "TCP collective declared total must cover every rank"
+        else "RoCE collective declared total must cover every rank")
   if tcp then
     require row.srcLine
       (row.packetSizeBytes > 0 && row.intervalNs = 0 && row.durationNs = 0)
@@ -499,9 +501,14 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
     "collective chunk or channel policy is inconsistent with its algorithm"
   require row.srcLine ((row.chunkPolicy = some .seeded) = row.seededMatrix.isSome)
     "seeded matrix parameters name exactly the seeded all-to-all rows"
+  if let some params := row.seededMatrix then
+    let copies := params.tokens * params.topk
+    require row.srcLine
+      (copies ≤ Collective.maxU64 && copies * params.bytesPerCopy = row.declaredTotalBytes)
+      "seeded collective declared total does not equal tokens * topk * bytes_per_copy"
   let owner := Collective.stageOwner algorithm phase row.groupSize row.rank row.step
   match algorithm.isRing, row.chunkPolicy, row.channelPolicy with
-  | true, some .equalRemainderLast, _ =>
+  | true, some .equalRemainderLast, some .ringNext =>
       let expectedBounds := Collective.chunkBounds row.declaredTotalBytes row.groupSize owner
       require row.srcLine
         (row.chunkOffsetBytes = expectedBounds.1 && row.chunkBytes = expectedBounds.2)
@@ -512,8 +519,8 @@ def checkTransportRow (row : Row) (algorithm : Collective.Algorithm) (phase : Co
       require row.srcLine (row.chunkBytes = bytes && row.chunkOffsetBytes = owner * bytes)
         "collective chunk does not match its chunk policy"
   | true, _, _ =>
-      -- A channel's message size depends on the channel count, checked per collective by
-      -- `checkCoverage`.
+      -- A channel's message size and owner rotation depend on the channel count and ring order,
+      -- checked per collective by `checkCoverage` and `checkChannelRings`.
       pure ()
   | false, _, _ =>
       -- A seeded pair's bytes come from a routing matrix this checker does not re-derive.
@@ -742,8 +749,9 @@ structure LookupIndex where
   successorLocal : Std.HashMap StageId (Option Nat) := ∅
   /-- The (group, flow) pairs of the trace. -/
   groupFlows : Std.HashSet (GroupId × Nat) := ∅
-  /-- For each cause flow, the byte total the first row it causes states. -/
+  /-- For each cause flow, the byte total and carrier the first row it causes states. -/
   causeTotals : Std.HashMap Nat Nat := ∅
+  causeKinds : Std.HashMap Nat Collective.Carrier := ∅
   /-- For each flow, the first inbound row at which its delivery to a receiving stage completes
   (the arrivals it caused there reach its byte total). -/
   delivered : Std.HashMap Nat Row := ∅
@@ -769,6 +777,7 @@ def lookupIndex (rows : List Row) : LookupIndex := Id.run do
       byStage := insertFirst index.byStage (stageId row) row
       groupFlows := index.groupFlows.insert (group, row.flowId)
       causeTotals := insertFirst index.causeTotals row.causeFlowId row.causeTotalBytes
+      causeKinds := insertFirst index.causeKinds row.causeFlowId row.causeKind
       rankNode := insertFirst index.rankNode (group, row.rank) row.nodeId
       nodeRank := insertFirst index.nodeRank (group, row.nodeId) row.rank }
     if index.channels.getD group 0 < row.channel + 1 then
@@ -834,6 +843,12 @@ def checkCauseTotal (index : LookupIndex) (row : Row) : Except String Unit := do
       "cause byte total disagrees with the cause stage"
     require row.srcLine (row.causeKind = cause.stageKind.carrier)
       "cause kind disagrees with the cause stage"
+  else
+    require row.srcLine (index.causeKinds.getD row.causeFlowId row.causeKind = row.causeKind)
+      "cause kind disagrees with an earlier row of the same cause"
+  if row.stageKind = .compute && row.cause = .inboundArrival && row.causeKind = .tcp then
+    require row.srcLine (row.packetSizeBytes = 0)
+      "compute stage inbound transport columns disagree with its inbound predecessor"
 
 /-- The lookups `checkEntryPredecessors` reads: keyed from a `LookupIndex` here, by list scans in
 the test-only reference. -/
@@ -1017,28 +1032,108 @@ def checkPredecessors (index : LookupIndex) (row : Row) : Except String Unit := 
   | .tcp, none | .roce, none | .notify, none => pure ()
   | .compute, _ => checkComputePredecessors index row
 
-/-- Whether `next` (each rank's successor, as `(rank, successor)` pairs) is one cycle through all
-`n` ranks: `n` known successors, and walking from the first rank returns to it after exactly `n`
-steps. A permutation of two or more cycles, or a partial map, is not one ring. -/
-def singleCycle (n : Nat) (next : Std.HashMap Nat Nat) : Bool := Id.run do
-  if n = 0 || next.size != n then return false
-  let some (start, _) := next.toList.head? | return false
+/-- Walks `next` (each rank's successor) from its first entry and returns `(order, position)` when
+the map is a single cycle through all `n` ranks. -/
+def cycleOrder (n : Nat) (next : Std.HashMap Nat Nat) :
+    Option (Array Nat × Std.HashMap Nat Nat) := Id.run do
+  if n = 0 || next.size != n then return none
+  let some (start, _) := next.toList.head? | return none
   let mut current := start
+  let mut order : Array Nat := Array.mkEmpty n
+  let mut pos : Std.HashMap Nat Nat := ∅
   for step in [0:n] do
+    order := order.push current
+    pos := pos.insert current step
     match next.get? current with
-    | none => return false
+    | none => return none
     | some successor =>
         current := successor
         -- Back at the start before the last step: a shorter cycle.
-        if current = start && step + 1 < n then return false
-  pure (current = start)
+        if current = start && step + 1 < n then return none
+  if current = start then some (order, pos) else none
+
+/-- Whether `next` (each rank's successor, as `(rank, successor)` pairs) is one cycle through all
+`n` ranks. -/
+def singleCycle (n : Nat) (next : Std.HashMap Nat Nat) : Bool :=
+  (cycleOrder n next).isSome
+
+/-- Expected `(chunk_offset_bytes, chunk_bytes)` for `owner` on a channel ring. -/
+def channelOwnerChunk (row : Row) (algorithm : Collective.Algorithm) (channels owner : Nat) :
+    Nat × Nat :=
+  match row.chunkPolicy with
+  | some .uniformFloor =>
+      let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
+        channels
+      ((owner * channels + row.channel) * bytes, bytes)
+  | _ => Collective.chunkBounds row.declaredTotalBytes row.groupSize owner
+
+/-- Verify chunk owner rotation on every channel-ring row, using the reconstructed cycle order
+(`ringOrders`) when available, exact root/2-rank identities otherwise, and a single-cycle check on
+inferred step-2 owners for ungated 3-rank rings whose step-1 roots are unlogged. -/
+def checkChannelOwners
+    (ringOrders : Std.HashMap (GroupId × Nat) (Array Nat × Std.HashMap Nat Nat))
+    (channelsOf : GroupId → Nat) (rows : List Row) : Except String Unit := do
+  let mut inferredPrev : Std.HashMap (GroupId × Nat × Nat) Nat := ∅
+  let mut inferredNext : Std.HashMap (GroupId × Nat × Nat) Nat := ∅
+  let mut inferredSucc : Std.HashMap (GroupId × Nat) (Std.HashMap Nat Nat) := ∅
+  let mut inferredChannels : Array (GroupId × Nat × Nat × Nat) := #[]
+  for row in rows do
+    if row.channelPolicy != some .channels then continue
+    let (some algorithm, some phase) := (row.algorithm, row.collectivePhase) | continue
+    let group := groupId row
+    let c := channelsOf group
+    let expectedOwner? : Option Nat :=
+      match ringOrders.get? (group, row.channel) with
+      | some (order, pos) =>
+          let p := pos.getD row.rank 0
+          let ownerPos :=
+            (p + row.groupSize - row.step + Collective.ownerOffset algorithm phase) % row.groupSize
+          some (order.getD ownerPos 0)
+      | none =>
+          if row.step = 1 && phase = algorithm.firstPhase then some row.rank
+          else if algorithm = .ringAllReduce && phase = .allGather &&
+              row.step = 1 && row.groupSize = 2 then some (1 - row.rank)
+          else none
+    match expectedOwner? with
+    | some expectedOwner =>
+        let bounds := channelOwnerChunk row algorithm c expectedOwner
+        require row.srcLine
+          (row.chunkOffsetBytes = bounds.1 && row.chunkBytes = bounds.2)
+          "channel ring chunk owner does not follow the ring rotation"
+    | none =>
+        let owner := match row.chunkPolicy with
+          | some .uniformFloor =>
+              let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes
+                row.groupSize c
+              (row.chunkOffsetBytes / max bytes 1) / max c 1
+          | _ =>
+              let base := row.declaredTotalBytes / max row.groupSize 1
+              min (row.chunkOffsetBytes / max base 1) (row.groupSize - 1)
+        let bounds := channelOwnerChunk row algorithm c owner
+        require row.srcLine
+          (owner < row.groupSize && owner != row.rank &&
+            row.chunkOffsetBytes = bounds.1 && row.chunkBytes = bounds.2)
+          "channel ring chunk owner does not follow the ring rotation"
+        let rankKey := (group, row.channel, row.rank)
+        let ownerKey := (group, row.channel, owner)
+        require row.srcLine
+          (inferredPrev.getD rankKey owner = owner &&
+            inferredNext.getD ownerKey row.rank = row.rank)
+          "channel ring chunk owner does not follow the ring rotation"
+        inferredPrev := inferredPrev.insert rankKey owner
+        inferredNext := inferredNext.insert ownerKey row.rank
+        let chKey := (group, row.channel)
+        if !inferredSucc.contains chKey then
+          inferredChannels := inferredChannels.push (group, row.channel, row.srcLine, row.groupSize)
+        inferredSucc := inferredSucc.insert chKey
+          ((inferredSucc.getD chKey ∅).insert owner row.rank)
+  for (group, channel, line, n) in inferredChannels do
+    require line (singleCycle n (inferredSucc.getD (group, channel) ∅))
+      "channel ring chunk owner does not follow the ring rotation"
 
 /-- Each channel ring is one ring: every logged rank of a channel names one previous rank at every
-step, no two ranks name the same one, and the successors form a single cycle through the group's
-ranks (an AllGather split into two smaller rings would not gather). One pass in canonical order
-keeps, per (collective, channel), each rank's previous rank and each previous rank's successor;
-then each channel that names any predecessor is walked once, in the order its first row appears.
-A channel whose predecessors are all unlogged roots (an ungated three-rank ring) names none. -/
+step, no two ranks name the same one, the successors form a single cycle through the group's
+ranks, and every stage's chunk offset and size follow that cycle's owner rotation. -/
 def checkChannelRings (index : LookupIndex) (rows : List Row) : Except String Unit := do
   let mut previous : Std.HashMap (GroupId × Nat × Nat) Nat := ∅
   let mut next : Std.HashMap (GroupId × Nat × Nat) Nat := ∅
@@ -1061,9 +1156,12 @@ def checkChannelRings (index : LookupIndex) (rows : List Row) : Except String Un
           channels := channels.push (group, row.channel, row.srcLine, row.groupSize)
         successors := successors.insert channel
           ((successors.getD channel ∅).insert inbound.rank row.rank)
+  let mut ringOrders : Std.HashMap (GroupId × Nat) (Array Nat × Std.HashMap Nat Nat) := ∅
   for (group, channel, line, n) in channels do
-    require line (singleCycle n (successors.getD (group, channel) ∅))
-      "channel ring predecessor ranks are not one ring"
+    let some order := cycleOrder n (successors.getD (group, channel) ∅)
+      | throw s!"line {line}: channel ring predecessor ranks are not one ring"
+    ringOrders := ringOrders.insert (group, channel) order
+  checkChannelOwners ringOrders (fun group => index.channels.getD group 1) rows
 
 def segmentOf (row : Row) : Nat × Nat :=
   (row.segmentSequence, row.segmentSequence + row.segmentBytes)
@@ -1205,9 +1303,13 @@ def localPredecessorTotal (row : Row) : Option Nat :=
       if isRoot row then some row.causeTotalBytes
       else if row.chunkPolicy = some .equalRemainderLast then
         let position := localPredecessorPosition row phase
-        let owner :=
-          Collective.stageOwner algorithm position.phase row.groupSize position.rank position.step
-        some (Collective.chunkBounds row.declaredTotalBytes row.groupSize owner).2
+        if row.channelPolicy = some .ringNext then
+          let owner :=
+            Collective.stageOwner algorithm position.phase row.groupSize position.rank position.step
+          some (Collective.chunkBounds row.declaredTotalBytes row.groupSize owner).2
+        else if position.step = 1 && position.phase = algorithm.firstPhase then
+          some (Collective.chunkBounds row.declaredTotalBytes row.groupSize row.rank).2
+        else some row.causeTotalBytes
       else some row.chunkBytes
   | _, _, _ => some row.causeTotalBytes
 
@@ -1540,13 +1642,19 @@ def checkCoverage (rows : List Row) : Except String Unit := do
     require row.srcLine (tally.stages = expected)
       s!"incomplete collective progress coverage for collective_id={row.collectiveId}: expected {expected}, found {tally.stages}"
     if let (some algorithm, some .channels) := (row.algorithm, row.channelPolicy) then
-      let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
-        tally.channels
-      let slot := row.chunkOffsetBytes / max bytes 1
-      require row.srcLine
-        (row.chunkBytes = bytes && row.chunkOffsetBytes % max bytes 1 = 0 &&
-          slot % tally.channels = row.channel && slot < row.groupSize * tally.channels)
-        "collective chunk does not match its chunk policy"
+      match row.chunkPolicy with
+      | some .uniformFloor =>
+          let bytes := Collective.uniformFloorBytes algorithm row.declaredTotalBytes row.groupSize
+            tally.channels
+          let slot := row.chunkOffsetBytes / max bytes 1
+          require row.srcLine
+            (row.chunkBytes = bytes && row.chunkOffsetBytes % max bytes 1 = 0 &&
+              slot % tally.channels = row.channel && slot < row.groupSize * tally.channels)
+            "collective chunk does not match its chunk policy"
+      | some .equalRemainderLast =>
+          require row.srcLine (tally.channels = 1)
+            "collective chunk or channel policy is inconsistent with its algorithm"
+      | _ => pure ()
     let final ← requireSome row.srcLine "final collective stage progress"
       (index.finals.get? (stageId row))
     require row.srcLine
@@ -1608,6 +1716,31 @@ def checkInboundDeliveryHosts (index : LookupIndex) (causeHosts : Std.HashMap Na
             "an inbound predecessor is delivered to more than one host"
       | none => hosts := hosts.insert flow row.nodeId
 
+/-- One dispatched event runs on a single host for a single cause flow. -/
+def checkEventTriggers : List Row → Except String Unit
+  | [] => pure ()
+  | first :: rest =>
+      let rec go (previous : Row) : List Row → Except String Unit
+        | [] => pure ()
+        | row :: tail => do
+            if previous.key = row.key then
+              require row.srcLine
+                (row.nodeId = previous.nodeId && row.cause = previous.cause &&
+                  row.causeFlowId = previous.causeFlowId)
+                "same event key credited different hosts or causes"
+            go row tail
+      go first rest
+
+/-- Each local predecessor of a join may credit a stage at most once. -/
+def checkLocalCredits (rows : List Row) : Except String Unit := do
+  let mut credited : Std.HashSet (StageId × Nat) := ∅
+  for row in rows do
+    if row.cause = .localCompletion then
+      let key := (stageId row, row.causeFlowId)
+      require row.srcLine (!credited.contains key)
+        "local predecessor credited a collective stage more than once"
+      credited := credited.insert key
+
 def checkRows (rows : List Row) : Except String Unit := do
   require 1 (!rows.isEmpty) "empty collective activation trace"
   let canonical ← canonicalize rows
@@ -1627,5 +1760,7 @@ def checkRows (rows : List Row) : Except String Unit := do
     checkNotifyDelivery index row
   checkNotifyCauseLabels canonical
   checkUnloggedNotifyOrigins index canonical
+  checkEventTriggers canonical
+  checkLocalCredits canonical
 
 end LeanGuard.Days.CollectiveEventLog

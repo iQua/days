@@ -65,6 +65,8 @@ private def checkCompanion (horizonNs : Option Nat) (rows : List Row) : Except S
     checkLocalSignal index row
     checkNotifyDelivery index row
   checkInboundReplay canonical
+  checkEventTriggers canonical
+  checkLocalCredits canonical
 
 def checkStages (stop horizonNs : Option Nat) (collective : List CollectiveEventLog.Row)
     (sender : List SenderRow) (receiver : List ReceiverRow) : Except String Unit := do
