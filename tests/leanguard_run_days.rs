@@ -1,0 +1,563 @@
+//! End-to-end integration tests for `leanguard-run --engine days`.
+//!
+//! Covers every Days LeanGuard checker family (single-log, companion-joined,
+//! and witness-directory modes): one real scenario ACCEPTs and a single-field
+//! CSV mutation REJECTs, plus `--exclusive-horizon-ns`, `--coverage`, and
+//! L21 non-empty `log_path` refusal.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use assert_cmd::cargo::cargo_bin_cmd;
+use serde_json::{Value, json};
+
+fn checker_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("lean/.lake/build/bin")
+}
+
+fn repo_path(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
+
+fn run_leanguard(args: &[&str], expected_code: i32) -> Value {
+    let mut cmd = cargo_bin_cmd!("leanguard-run");
+    cmd.args(args);
+    let assert = cmd.assert().code(expected_code);
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    let summary: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("invalid JSON ({e}):\nstdout: {stdout}"));
+    assert_eq!(summary["accept"], expected_code == 0, "{summary}");
+    summary
+}
+
+fn run_days(config: &Path, log_path: &Path, extra: &[&str], expected_code: i32) -> Value {
+    let checker_dir = checker_dir();
+    let mut args = vec![
+        "--engine",
+        "days",
+        "--config",
+        config.to_str().unwrap(),
+        "--log-path",
+        log_path.to_str().unwrap(),
+        "--checker-dir",
+        checker_dir.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    let summary = run_leanguard(&args, expected_code);
+    for result in summary["checker_results"].as_array().unwrap() {
+        assert!(
+            result["argv"].as_array().is_some_and(|a| !a.is_empty()),
+            "missing argv in {result}"
+        );
+        assert!(
+            result["exit_code"].is_i64(),
+            "missing exit_code in {result}"
+        );
+        assert!(result["stdout"].is_string(), "missing stdout in {result}");
+        assert!(result["stderr"].is_string(), "missing stderr in {result}");
+        assert!(
+            result["runtime_ms"]
+                .as_f64()
+                .is_some_and(|ms| ms.is_finite() && ms >= 0.0),
+            "missing or invalid runtime_ms in {result}"
+        );
+    }
+    summary
+}
+
+fn find_checker<'a>(summary: &'a Value, name: &str) -> &'a Value {
+    summary["checker_results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["checker"] == name)
+        .unwrap_or_else(|| panic!("checker `{name}` not found in {summary}"))
+}
+
+/// Replaces one cell in the first data row matching `row_pred` and returns the original text.
+fn mutate_csv_field(
+    path: &Path,
+    column: &str,
+    row_pred: impl Fn(&[&str], &dyn Fn(&str) -> usize) -> bool,
+    mutate: impl FnOnce(&str) -> String,
+) -> String {
+    let original = fs::read_to_string(path).unwrap();
+    let mut lines: Vec<String> = original.lines().map(str::to_owned).collect();
+    assert!(lines.len() >= 2, "{} has no data rows", path.display());
+    let header_line = lines[0].clone();
+    let headers: Vec<String> = header_line.split(',').map(str::to_owned).collect();
+    let col_idx = |name: &str| -> usize {
+        headers
+            .iter()
+            .position(|h| h == name)
+            .unwrap_or_else(|| panic!("column `{name}` not in {header_line}"))
+    };
+    let target_col = col_idx(column);
+    let mut mutated = false;
+    for line in lines.iter_mut().skip(1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(',').collect();
+        if row_pred(&cells, &col_idx) {
+            let mut owned: Vec<String> = cells.iter().map(|s| (*s).to_owned()).collect();
+            let replacement = mutate(&owned[target_col]);
+            assert_ne!(
+                owned[target_col],
+                replacement,
+                "mutation did not change `{column}` in {}",
+                path.display()
+            );
+            owned[target_col] = replacement;
+            *line = owned.join(",");
+            mutated = true;
+            break;
+        }
+    }
+    assert!(
+        mutated,
+        "no matching row to mutate `{column}` in {}",
+        path.display()
+    );
+    let mut out = lines.join("\n");
+    if original.ends_with('\n') {
+        out.push('\n');
+    }
+    fs::write(path, out).unwrap();
+    original
+}
+
+fn bump_u64(value: &str) -> String {
+    (value.parse::<u64>().unwrap() + 1).to_string()
+}
+
+fn assert_accept_then_reject_on_mutation(
+    config_rel: &str,
+    extra: &[&str],
+    expected_checker: &str,
+    csv_rel: &str,
+    column: &str,
+    row_pred: impl Fn(&[&str], &dyn Fn(&str) -> usize) -> bool,
+    mutate: impl FnOnce(&str) -> String,
+) -> Value {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    let config = repo_path(config_rel);
+
+    let accepted = run_days(&config, &log_path, extra, 0);
+    assert_eq!(accepted["days"], "ok");
+    assert_eq!(accepted["determinism"], "ok");
+    assert_eq!(accepted["trace_discovery"]["mode"], "manifest");
+    assert_eq!(
+        find_checker(&accepted, expected_checker)["status"],
+        "accept"
+    );
+
+    let csv_path = log_path.join(csv_rel);
+    let original = mutate_csv_field(&csv_path, column, row_pred, mutate);
+
+    let mut check_only_args = vec!["--mode", "check-only"];
+    check_only_args.extend_from_slice(extra);
+    let rejected = run_days(&config, &log_path, &check_only_args, 1);
+    assert_eq!(rejected["days"], "skipped");
+    let checker = find_checker(&rejected, expected_checker);
+    assert_eq!(checker["status"], "reject", "{rejected}");
+    assert_eq!(checker["exit_code"], 1, "{rejected}");
+    assert!(
+        checker["stderr"].as_str().unwrap().contains("REJECT:"),
+        "{checker}"
+    );
+
+    fs::write(&csv_path, original).unwrap();
+    accepted
+}
+
+#[test]
+fn days_tcp_reno_and_cubic_accept_with_coverage_and_reject_mutation() {
+    for (config, expected_cp) in [
+        ("configs/leanguard/tcp_reno.toml", "reno_new_ack"),
+        ("configs/leanguard/tcp_cubic.toml", "cubic_new_ack_exact"),
+    ] {
+        let accepted = assert_accept_then_reject_on_mutation(
+            config,
+            &["--coverage"],
+            "days_tcp_check",
+            "tcp_events.csv",
+            "after_cwnd_bytes",
+            |_, _| true,
+            bump_u64,
+        );
+        let tcp = find_checker(&accepted, "days_tcp_check");
+        assert!(
+            tcp["coverage"]
+                .as_array()
+                .is_some_and(|pts| pts.iter().any(|p| p == expected_cp)),
+            "{tcp}"
+        );
+        assert!(
+            accepted["coverage"]["per_checker"]["days_tcp_check"].is_array(),
+            "{accepted}"
+        );
+    }
+}
+
+#[test]
+fn days_sp_accepts_with_coverage_and_rejects_mutation() {
+    let accepted = assert_accept_then_reject_on_mutation(
+        "configs/leanguard/sched_sp.toml",
+        &["--coverage"],
+        "days_sp_check",
+        "sp_events.csv",
+        "priority",
+        |cells, col| cells[col("kind")] == "schedule",
+        bump_u64,
+    );
+    let sp = find_checker(&accepted, "days_sp_check");
+    assert!(
+        sp["coverage"].as_array().is_some_and(|pts| !pts.is_empty()),
+        "{sp}"
+    );
+}
+
+#[test]
+fn days_aqm_accepts_and_rejects_mutation() {
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/aqm_roce_acks.toml",
+        &[],
+        "days_aqm_check",
+        "aqm_events.csv",
+        "ecn_after",
+        |cells, col| cells[col("action")] == "mark",
+        |v| if v == "1" { "0".into() } else { "1".into() },
+    );
+}
+
+#[test]
+fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    let config = repo_path("configs/p14/dcqcn_t26.toml");
+
+    let accepted = run_days(&config, &log_path, &[], 0);
+    let dcqcn = find_checker(&accepted, "days_dcqcn_check:trace");
+    assert_eq!(dcqcn["status"], "accept");
+    assert_eq!(dcqcn["argv"][1], "trace");
+
+    // Mutate one DCQCN transition field.
+    let dcqcn_path = log_path.join("dcqcn_events.csv");
+    let orig_dcqcn = mutate_csv_field(&dcqcn_path, "after_current_rate_bps", |_, _| true, bump_u64);
+    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
+    assert_eq!(
+        find_checker(&rejected, "days_dcqcn_check:trace")["status"],
+        "reject"
+    );
+    fs::write(&dcqcn_path, orig_dcqcn).unwrap();
+
+    // Mutate one CNP companion field.
+    let cnp_path = log_path.join("dcqcn_cnp_arrivals.csv");
+    let orig_cnp = mutate_csv_field(&cnp_path, "time_ns", |_, _| true, bump_u64);
+    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
+    assert_eq!(
+        find_checker(&rejected, "days_dcqcn_check:trace")["status"],
+        "reject"
+    );
+    fs::write(&cnp_path, orig_cnp).unwrap();
+}
+
+#[test]
+fn days_mechanisms_single_log_families_accept_and_reject_mutation() {
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/pfc_switch.toml",
+        &[],
+        "days_mechanisms_check:pfc",
+        "pfc_events.csv",
+        "after_occupancy_bytes",
+        |cells, col| cells[col("kind")] == "threshold",
+        bump_u64,
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/sched_drr.toml",
+        &[],
+        "days_mechanisms_check:drr",
+        "drr_events.csv",
+        "selected_payload",
+        |_, _| true,
+        bump_u64,
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/sched_wrr.toml",
+        &[],
+        "days_mechanisms_check:wrr",
+        "wrr_events.csv",
+        "selected_payload",
+        |_, _| true,
+        bump_u64,
+    );
+    let wfq = assert_accept_then_reject_on_mutation(
+        "configs/leanguard/wfq_pfc.toml",
+        &[],
+        "days_mechanisms_check:wfq",
+        "wfq_events.csv",
+        "after_last_updated_ns",
+        |cells, col| cells[col("kind")] != "initial",
+        bump_u64,
+    );
+    // WFQ with PFC monitor passes the PFC companion as the 4th argv element.
+    assert_eq!(
+        find_checker(&wfq, "days_mechanisms_check:wfq")["argv"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/sched_fifo.toml",
+        &[],
+        "days_mechanisms_check:fifo",
+        "fifo_events.csv",
+        "departure_time_ns",
+        |cells, col| cells[col("kind")] == "schedule",
+        bump_u64,
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/taildrop_tor_incast.toml",
+        &[],
+        "days_mechanisms_check:taildrop",
+        "taildrop_events.csv",
+        "disposition",
+        |cells, col| cells[col("kind")] == "arrival",
+        |v| {
+            if v == "admit" {
+                "drop".into()
+            } else {
+                "admit".into()
+            }
+        },
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/ecmp_fattree_short.toml",
+        &[],
+        "days_mechanisms_check:ecmp",
+        "ecmp_events.csv",
+        "egress_link",
+        |cells, col| cells[col("kind")] == "tx_start",
+        bump_u64,
+    );
+}
+
+#[test]
+fn days_mechanisms_rate_check_only_accepts_and_rejects_mutation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    fs::create_dir_all(&log_path).unwrap();
+    let rate_path = log_path.join("rate_events.csv");
+    fs::copy(
+        repo_path("lean/fixtures/days/p10c/rate_executor_accept.csv"),
+        &rate_path,
+    )
+    .unwrap();
+    let config = repo_path("configs/leanguard/sched_fifo.toml");
+
+    let accepted = run_days(&config, &log_path, &["--mode", "check-only"], 0);
+    assert_eq!(
+        find_checker(&accepted, "days_mechanisms_check:rate")["status"],
+        "accept"
+    );
+
+    mutate_csv_field(&rate_path, "after_credit_quanta", |_, _| true, bump_u64);
+    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
+    assert_eq!(
+        find_checker(&rejected, "days_mechanisms_check:rate")["status"],
+        "reject"
+    );
+}
+
+#[test]
+fn days_roce_trace_and_collective_single_log_accept_and_reject_mutation() {
+    assert_accept_then_reject_on_mutation(
+        "configs/leanguard/taildrop_roce.toml",
+        &[],
+        "days_roce_check:trace",
+        "roce_sender_events.csv",
+        "after_snd_una",
+        |cells, col| cells[col("kind")] == "ack",
+        bump_u64,
+    );
+    assert_accept_then_reject_on_mutation(
+        "configs/p16/rail_mini_tcp_allgather.toml",
+        &[],
+        "days_collective_check",
+        "collective_events.csv",
+        "after_inbound_bytes",
+        |cells, col| cells[col("cause")] == "inbound_arrival",
+        bump_u64,
+    );
+}
+
+#[test]
+fn days_witness_checkers_and_horizon_accept_and_reject_mutation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_path = tmp.path().join("logs");
+    let config = repo_path("configs/p15/roce_feedback_priority.toml");
+    let extra = [
+        "--exclusive-horizon-ns",
+        "300000",
+        "--witness-checker",
+        "replay,roce,schema",
+    ];
+
+    let accepted = run_days(&config, &log_path, &extra, 0);
+    let roce_trace = find_checker(&accepted, "days_roce_check:trace");
+    let trace_argv: Vec<&str> = roce_trace["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        trace_argv
+            .windows(2)
+            .any(|w| w == ["--horizon-ns", "300000"]),
+        "{trace_argv:?}"
+    );
+    let run_csv = fs::read_to_string(log_path.join("witnesses/run.csv")).unwrap();
+    assert!(run_csv.contains(",300000,"), "{run_csv}");
+
+    for (checker, file, column, row_pred) in [
+        (
+            "days_roce_check:witnesses",
+            "witnesses/roce.csv",
+            "snd_una",
+            (|cells: &[&str], col: &dyn Fn(&str) -> usize| cells[col("at")] == "final")
+                as fn(&[&str], &dyn Fn(&str) -> usize) -> bool,
+        ),
+        (
+            "days_mechanisms_check:replay",
+            "witnesses/links.csv",
+            "propagation_ns",
+            |_, _| true,
+        ),
+        (
+            "days_witness_schema",
+            "witnesses/run.csv",
+            "dispatches",
+            |_, _| true,
+        ),
+    ] {
+        assert_eq!(find_checker(&accepted, checker)["status"], "accept");
+        let path = log_path.join(file);
+        let original = mutate_csv_field(&path, column, row_pred, bump_u64);
+        let mut check_only = vec!["--mode", "check-only"];
+        check_only.extend_from_slice(&extra);
+        let rejected = run_days(&config, &log_path, &check_only, 1);
+        assert_eq!(
+            find_checker(&rejected, checker)["status"],
+            "reject",
+            "{rejected}"
+        );
+        fs::write(&path, original).unwrap();
+    }
+
+    // Collective witnesses on a mixed TCP+RoCE inbound join.
+    assert_accept_then_reject_on_mutation(
+        "tests/l16_mixed.toml",
+        &["--witness-checker", "collective"],
+        "days_collective_check:witnesses",
+        "witnesses/groups.csv",
+        "duration_ns",
+        |cells, col| cells[col("group_kind")] == "compute",
+        bump_u64,
+    );
+}
+
+#[test]
+fn days_engine_refuses_non_empty_log_path_and_invalid_cross_engine_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let logs = tmp.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    fs::write(logs.join("stale.csv"), "keep\n").unwrap();
+
+    // L21 refusal via TOML `log_path`.
+    let config = tmp.path().join("with_log_path.toml");
+    let base = fs::read_to_string(repo_path("configs/leanguard/sched_drr.toml")).unwrap();
+    fs::write(
+        &config,
+        format!("log_path = {:?}\n{base}", logs.to_str().unwrap()),
+    )
+    .unwrap();
+    let checker_dir = checker_dir();
+    let refused = run_leanguard(
+        &[
+            "--engine",
+            "days",
+            "--config",
+            config.to_str().unwrap(),
+            "--checker-dir",
+            checker_dir.to_str().unwrap(),
+        ],
+        2,
+    );
+    assert_eq!(refused["days"], "error");
+    assert_eq!(refused["checker_results"], json!([]));
+    assert!(
+        refused["days_error"]
+            .as_str()
+            .unwrap()
+            .contains("log_path must be empty"),
+        "{refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(logs.join("stale.csv")).unwrap(),
+        "keep\n"
+    );
+
+    // L21 refusal via CLI `--log-path`.
+    let refused_override = run_days(
+        &repo_path("configs/leanguard/sched_drr.toml"),
+        &logs,
+        &[],
+        2,
+    );
+    assert_eq!(refused_override["days"], "error");
+    assert!(
+        refused_override["days_error"]
+            .as_str()
+            .unwrap()
+            .contains("log_path must be empty"),
+        "{refused_override}"
+    );
+
+    // Cross-engine flag refusals.
+    let cfg = config.to_str().unwrap();
+    for (args, expected_err) in [
+        (
+            vec!["--config", cfg, "--exclusive-horizon-ns", "100"],
+            "--exclusive-horizon-ns requires --engine days",
+        ),
+        (
+            vec!["--config", cfg, "--witness-checker", "roce"],
+            "--witness-checker requires --engine days",
+        ),
+        (
+            vec!["--config", cfg, "--log-path", logs.to_str().unwrap()],
+            "--log-path requires --engine days",
+        ),
+        (
+            vec![
+                "--engine",
+                "days",
+                "--config",
+                cfg,
+                "--legacy-runner",
+                "/usr/bin/true",
+            ],
+            "--legacy-runner applies only to --engine legacy",
+        ),
+    ] {
+        let out = run_leanguard(&args, 2);
+        assert!(
+            out["days_error"].as_str().unwrap().contains(expected_err),
+            "{out}"
+        );
+    }
+}
