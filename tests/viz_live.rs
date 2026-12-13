@@ -30,8 +30,7 @@ fn check_pulse(mut bytes: Vec<u8>, tentative: bool) {
     assert_eq!(bytes, include_bytes!("../viz/golden/pulse.bin"));
 }
 
-#[test]
-fn live_stdout_is_tentative_and_file_contains_only_the_confirmed_winner() {
+fn live_pulse(exact: bool, check: impl Fn(Vec<u8>, bool)) {
     let mut args = vec![
         "record",
         "--live",
@@ -43,13 +42,16 @@ fn live_stdout_is_tentative_and_file_contains_only_the_confirmed_winner() {
         "--tap-headroom-bytes",
         "1048576",
     ];
+    if exact {
+        args.push("--exact");
+    }
     let raw = run(&args);
     assert!(
         raw.status.success(),
         "{}",
         String::from_utf8_lossy(&raw.stderr)
     );
-    check_pulse(raw.stdout, true);
+    check(raw.stdout, true);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("winner.dvz");
     args.extend(["--tap-pages", "8", "--out", out.to_str().unwrap()]);
@@ -59,7 +61,73 @@ fn live_stdout_is_tentative_and_file_contains_only_the_confirmed_winner() {
         "{}",
         String::from_utf8_lossy(&file.stderr)
     );
-    check_pulse(std::fs::read(&out).unwrap(), false);
+    check(std::fs::read(&out).unwrap(), false);
+}
+
+#[test]
+fn live_stdout_is_tentative_and_file_contains_only_the_confirmed_winner() {
+    live_pulse(true, check_pulse);
+}
+
+#[test]
+fn default_live_windows_preserve_pulse_bytes_digest_and_summary() {
+    fn check(mut stream: &[u8], tentative: bool) {
+        // Independent DVIZ2 seed for the six ungrouped links of pulse.bin.
+        let mut hash = 0x78e9_0d1d_e02c_3226_u64;
+        let golden = include_bytes!("../viz/golden/pulse.bin");
+        let mut completed = [0u128; 6];
+        let mut next = 0;
+        let mut seq = 0;
+        loop {
+            let n = u32::from_le_bytes(stream[8..12].try_into().unwrap()) as usize;
+            let (frame, rest) = stream.split_at(n);
+            stream = rest;
+            assert_eq!(&frame[..6], b"DVIZ\x02\0");
+            assert_eq!(frame[7], u8::from(tentative && frame[6] != 5));
+            assert_eq!(u64::from_le_bytes(frame[24..32].try_into().unwrap()), seq);
+            seq += 1;
+            match frame[6] {
+                1 if seq == 1 => assert_eq!(&frame[32..], &golden[32..648]),
+                7 => {
+                    assert_eq!(n, 120 + 48 * 6);
+                    let first = u64::from_le_bytes(frame[32..40].try_into().unwrap());
+                    assert_eq!(first, next);
+                    next = u64::from_le_bytes(frame[40..48].try_into().unwrap());
+                    assert!(first < next && next <= 5);
+                    if first == 0 {
+                        assert_eq!(next, 1);
+                        assert_eq!(&frame[136..152], &1000u128.to_le_bytes());
+                        assert_eq!(&frame[152..160], &1u64.to_le_bytes());
+                        assert_eq!(frame[160], 1);
+                    }
+                    let mut feed = |bytes: &[u8]| {
+                        for &b in bytes {
+                            hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                        }
+                    };
+                    feed(&frame[32..112]);
+                    for (sum, row) in completed.iter_mut().zip(frame[120..].as_chunks::<48>().0) {
+                        *sum += u128::from_le_bytes(row[..16].try_into().unwrap());
+                        assert_eq!(&row[42..], &[0; 6]);
+                        feed(&row[..42]);
+                    }
+                    assert_eq!(&frame[112..120], &hash.to_le_bytes());
+                }
+                5 => {
+                    assert_eq!(next, 5);
+                    assert_eq!(completed, [2000, 0, 0, 1000, 0, 0]);
+                    let end = &golden[golden.len() - 96..];
+                    assert_eq!(&frame[32..72], &end[32..72]);
+                    assert_eq!(&frame[72..80], &hash.to_le_bytes());
+                    assert_eq!(&frame[80..], &end[80..]);
+                    assert!(stream.is_empty());
+                    break;
+                }
+                tag => panic!("unexpected tag {tag}"),
+            }
+        }
+    }
+    live_pulse(false, |bytes, tentative| check(&bytes, tentative));
 }
 
 #[test]
@@ -67,33 +135,24 @@ fn no_grant_or_a_short_grant_emits_no_dictionary_and_preserves_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("old.dvz");
     std::fs::write(&out, b"existing").unwrap();
-    for args in [
-        vec!["record", "--live", PULSE],
-        vec![
-            "record",
-            "--live",
-            PULSE,
-            "--tap-pages",
-            "1000000",
-            "--tap-headroom-bytes",
-            "1048576",
-        ],
-        vec![
-            "record",
-            "--live",
-            PULSE,
-            "--out",
-            out.to_str().unwrap(),
-            "--tap-headroom-bytes",
-            "1",
-        ],
+    for extra in [
+        vec![],
+        vec!["--tap-pages", "1000000", "--tap-headroom-bytes", "1048576"],
+        vec!["--out", out.to_str().unwrap(), "--tap-headroom-bytes", "1"],
     ] {
-        let result = run(&args);
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("tap-headroom-bytes"));
-        assert_eq!(std::fs::read(&out).unwrap(), b"existing");
-        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        let mut args = vec!["record", "--live", PULSE];
+        args.extend(extra);
+        for exact in [false, true] {
+            if exact {
+                args.push("--exact");
+            }
+            let result = run(&args);
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("tap-headroom-bytes"));
+            assert_eq!(std::fs::read(&out).unwrap(), b"existing");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
     }
 }
 
@@ -121,6 +180,7 @@ fn live_server_rejects_an_unrepresentable_worker_layout_before_listening() {
         .args([
             "serve",
             "--live",
+            "--exact",
             PULSE,
             "--port",
             "0",
@@ -156,6 +216,7 @@ mod pipe {
     const ARGS: &[&str] = &[
         "record",
         "--live",
+        "--exact",
         "configs/viz/abilene.toml",
         "--tap-pages",
         "16",
@@ -178,6 +239,7 @@ mod pipe {
         cmd.args([
             "record",
             "--live",
+            "--exact",
             "viz/recorder/rail.toml",
             "--workers",
             "16",

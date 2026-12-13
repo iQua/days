@@ -306,3 +306,68 @@ impl Collect for &mut Windows<'_> {
         }
     }
 }
+
+#[test]
+fn cadence_and_reserved_finish_cover_full_ring_without_a_sleep() {
+    use super::Record;
+    let mut image = crate::safe_horizon::tests::idle_cost_image(0, 10);
+    image.host_states[1].egress_link = LinkId(1);
+    let (tap, mut rx) = VizObserver::with_slots(vec![vec![0, 1]], 1);
+    let mut tap = tap.with_windows().with_host_headroom(1 << 20);
+    let mut windows = &mut Windows::new(&image, None, 1, &mut tap).unwrap();
+    let start = Instant::now();
+    for (round, ms, requested) in [
+        (0, 0, true),
+        (1, 32, false),
+        (2, 33, true),
+        (3, 66, true),
+        (4, 67, false),
+    ] {
+        assert_eq!(
+            windows.request(start + Duration::from_millis(ms)),
+            requested
+        );
+        if requested || round == 4 {
+            windows.owners[0].with(|samples| {
+                samples.clear();
+                for i in 0..2 {
+                    samples.push((
+                        LinkId(i),
+                        WindowSample {
+                            completed_bytes: u128::from(round + 1),
+                            waiting: u64::from(i + 1),
+                            wait: u128::from(20 - i),
+                            in_service: i as u8,
+                            paused: 1 << i,
+                        },
+                    ));
+                }
+            });
+        }
+        windows.merged(round, round, u128::from(round) + 1, 2, 1);
+    }
+    windows.publish(true);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    let Some(Record::Window(a)) = rx.try_recv() else {
+        panic!("missing first window")
+    };
+    assert_eq!((a.first, a.next, a.rows[0].completed_bytes), (0, 1, 2));
+    let Some(Record::Window(b)) = rx.try_recv() else {
+        panic!("missing reserved Finish")
+    };
+    assert_eq!(
+        (b.first, b.next, b.f, b.h, b.events, b.messages, b.skipped),
+        (1, 5, 1, 5, 8, 4, 2)
+    );
+    assert_eq!(
+        b.rows,
+        [WindowSample {
+            completed_bytes: 8,
+            waiting: 2,
+            wait: 20,
+            in_service: 1,
+            paused: 3
+        }]
+    );
+    assert!(rx.try_recv().is_none());
+}

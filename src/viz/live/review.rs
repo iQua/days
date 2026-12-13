@@ -40,10 +40,13 @@ unsafe impl GlobalAlloc for FailOnce {
     }
 }
 
-fn allocation_probe(path: &str, after: usize, bytes: usize) {
+fn allocation_probe(path: &str, after: usize, bytes: usize, windows: bool) {
     let (image, dict) = prepare(Path::new(path), None, None, Backend::Cpu(16)).unwrap();
     let (tap, rx) = VizObserver::channel(vec![], 16);
     let mut tap = tap.with_host_headroom(BUDGET);
+    if windows {
+        tap = tap.with_windows();
+    }
     let cpu = std::thread::scope(|scope| {
         let reader = scope.spawn(move || {
             let mut frames = 0;
@@ -51,7 +54,8 @@ fn allocation_probe(path: &str, after: usize, bytes: usize) {
             if after == 0 {
                 FAIL_SIZE.set(bytes);
             }
-            let result = drain(rx, dict, 1, false, |batch| {
+            let result = drain(rx, dict, 1, windows, false, |batch| {
+                assert_eq!(batch[4], 1 + u8::from(windows));
                 if batch[6] == 6 {
                     invalidation = Some((
                         u64::from_le_bytes(batch[24..32].try_into().unwrap()),
@@ -85,7 +89,10 @@ fn allocation_probe(path: &str, after: usize, bytes: usize) {
             assert_eq!(invalidation, Some((1, 3)));
             assert_eq!(frames, 2);
         } else {
-            assert!(remaining > 0, "row storage allocated again after ROUND 0");
+            assert!(
+                remaining > 0,
+                "row storage allocated again after the first sample"
+            );
             status.unwrap();
         }
         cpu
@@ -95,32 +102,46 @@ fn allocation_probe(path: &str, after: usize, bytes: usize) {
 
 #[test]
 fn row_reserve_failure_after_dict_preserves_summary() {
-    allocation_probe(RAIL, 1, ROWS * size_of::<Sample>());
+    allocation_probe(RAIL, 1, ROWS * size_of::<Sample>(), false);
+}
+
+#[test]
+fn window_reserve_failure_invalidates_and_success_reuses_storage() {
+    for after in [1, 2] {
+        allocation_probe(RAIL, after, ROWS * size_of::<WindowSample>(), true);
+    }
 }
 
 #[test]
 fn snapshot_and_encoding_reserve_failures_preserve_summary() {
-    allocation_probe(RAIL, 1, ROWS * size_of::<State>());
+    allocation_probe(RAIL, 1, ROWS * size_of::<State>(), false);
     // Rail's DICT is larger than the batch target and is reused for all batches.
     let (_, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(16)).unwrap();
     let mut batch = Batch::default();
     batch.append(0, Body::Dict(dict)).unwrap();
-    allocation_probe(RAIL, 0, batch.bytes.len());
+    allocation_probe(RAIL, 0, batch.bytes.len(), false);
     // The small DICT needs a separate growth after the first handoff.
     allocation_probe(
         "viz/recorder/pulse.toml",
         1,
         BATCH_TARGET + 52 + 96 + 80 * 6,
+        false,
     );
 }
 
 #[test]
 fn row_storage_is_reused_after_round_zero() {
-    allocation_probe(RAIL, 2, ROWS * size_of::<Sample>());
+    allocation_probe(RAIL, 2, ROWS * size_of::<Sample>(), false);
 }
 
 #[test]
 fn blocked_writer_discards_the_backlog_at_sequence_two() {
+    for windows in [false, true] {
+        blocked_writer(windows);
+    }
+}
+
+fn blocked_writer(windows: bool) {
     let (image, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(1)).unwrap();
     let config = CpuConfig {
         workers: 1,
@@ -139,13 +160,16 @@ fn blocked_writer_discards_the_backlog_at_sequence_two() {
             let (release, wait) = std::sync::mpsc::sync_channel(0);
             let (tap, rx) = VizObserver::channel(vec![], 4);
             let mut tap = tap.with_host_headroom(BUDGET);
+            if windows {
+                tap = tap.with_windows();
+            }
             let dict = dict.clone();
             let started = std::sync::Arc::new(std::sync::Barrier::new(2));
             let ready = started.clone();
             let reader = scope.spawn(move || {
                 let mut frames = Vec::new();
                 ready.wait();
-                let status = drain(rx, dict, 1, false, |mut batch| {
+                let status = drain(rx, dict, 1, windows, false, |mut batch| {
                     while !batch.is_empty() {
                         let len = u32::from_le_bytes(batch[8..12].try_into().unwrap()) as usize;
                         let seq = u64::from_le_bytes(batch[24..32].try_into().unwrap());
@@ -172,10 +196,13 @@ fn blocked_writer_discards_the_backlog_at_sequence_two() {
         if frames.is_empty() || frames == [(1, 1, 0), (6, 1, 1)] {
             continue;
         }
-        assert_eq!(frames, [(1, 1, 0), (2, 1, 1), (6, 1, 2)]);
+        assert_eq!(
+            frames,
+            [(1, 1, 0), (if windows { 7 } else { 2 }, 1, 1), (6, 1, 2)]
+        );
         return;
     }
-    panic!("writer never reached ROUND 0 before discard");
+    panic!("writer never reached the first sample before discard");
 }
 
 #[test]
@@ -205,4 +232,64 @@ fn invalidate_reuses_the_sequence_of_the_first_unsent_record() {
     });
     assert!(result.is_err());
     assert_eq!(calls, 1);
+}
+
+// Exercise both sides of the actual v2 wire, including the final partial
+// window. The large sustained Summary alone formats to about 690 MB.
+fn check_window_recording(fixture: &str) {
+    let path = Path::new(fixture);
+    let scalar = run_scalar(&days::scenario::compile_config(fixture).unwrap(), None).unwrap();
+    let expected = super::super::fingerprint(&scalar).unwrap();
+    let recording = Source::Windows {
+        workers: 2,
+        pages: 1,
+        tap_headroom_bytes: BUDGET,
+    }
+    .record(path, None, None, 1)
+    .unwrap();
+    let mut decoder = wire::Decoder::default();
+    let mut completed = 0u128;
+    let mut windows = 0;
+    let mut end = None;
+    decoder
+        .push(&recording, |record| {
+            assert_eq!(record.header.flags, 0);
+            match record.body {
+                Body::Dict(_) => (),
+                Body::Window(w) => {
+                    windows += 1;
+                    completed += w.rows.iter().map(|s| s.completed_bytes).sum::<u128>();
+                }
+                Body::End(e) => end = Some(e),
+                _ => panic!("unexpected v2 record"),
+            }
+        })
+        .unwrap();
+    decoder.finish().unwrap();
+    let e = end.unwrap();
+    assert!(windows >= 2 && windows < e.rounds);
+    assert_eq!(completed, scalar.summary.departed_bytes);
+    assert_eq!(
+        (e.result_bytes, e.result_fnv),
+        (expected.bytes, expected.hash)
+    );
+    eprintln!(
+        "{fixture} rounds={} windows={windows} completed_bytes={completed} scalar_bytes={} result={:016x} digest={:016x}",
+        e.rounds, e.result_bytes, e.result_fnv, e.digest
+    );
+}
+
+#[test]
+fn live_window_totals_and_end_match_scalar() {
+    check_window_recording(RAIL);
+    check_window_recording("configs/viz/abilene.toml");
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "run the large Summary check in release mode"
+)]
+fn sustained_live_window_totals_and_end_match_scalar() {
+    check_window_recording("configs/p19/inkling-inference-ep32.toml");
 }

@@ -58,8 +58,14 @@ pub enum Backend {
 
 pub enum Source {
     Offline(Backend),
-    /// A single CPU attempt. Zero host headroom leaves the tap closed.
+    /// Exact per-round v1. Zero host headroom leaves the tap closed.
     Live {
+        workers: usize,
+        pages: usize,
+        tap_headroom_bytes: usize,
+    },
+    /// Sampled CPU windows, DVIZ v2.
+    Windows {
         workers: usize,
         pages: usize,
         tap_headroom_bytes: usize,

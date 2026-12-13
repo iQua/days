@@ -1,4 +1,4 @@
-//! Bridge the single-owner CPU feed to the same v1 validator as offline recordings.
+//! Bridge the single-owner CPU feed to the same validator used on replay.
 //! Only the reader thread allocates wire frames or calls the output sink.
 use std::io;
 use std::path::Path;
@@ -8,7 +8,8 @@ use days_executor::CpuConfig;
 use days_executor::viz::{self, Record as Tap, VizObserver, VizReceiver};
 
 use super::wire::{
-    self, Body, Dict, Encoder, End, Gap, Header, Record, Round, Sample, Snapshot, State,
+    self, Body, Dict, Encoder, End, Gap, Header, Record, Round, Sample, Snapshot, State, Window,
+    WindowSample,
 };
 use super::{Backend, Source, prepare};
 
@@ -36,15 +37,24 @@ impl Source {
         mut sink: T,
         mut write: impl FnMut(&mut T, &[u8]) -> io::Result<()> + Send + 'static,
     ) -> Result<T, String> {
-        let Self::Live {
+        let windows = matches!(self, Self::Windows { .. });
+        let (Self::Live {
             workers,
             pages,
             tap_headroom_bytes,
-        } = *self
+        }
+        | Self::Windows {
+            workers,
+            pages,
+            tap_headroom_bytes,
+        }) = *self
         else {
             return Err("streaming requires a live CPU source".into());
         };
-        let (image, dict) = prepare(path, cut, focus, Backend::Cpu(workers))?;
+        let (image, mut dict) = prepare(path, cut, focus, Backend::Cpu(workers))?;
+        if windows {
+            dict.select_window_routes(focus);
+        }
         let config = CpuConfig {
             workers,
             ..Default::default()
@@ -58,9 +68,14 @@ impl Source {
         };
         let (tap, rx) = VizObserver::channel(groups, pages);
         let mut tap = tap.with_host_headroom(tap_headroom_bytes);
+        if windows {
+            tap = tap.with_windows();
+        }
         let timing = std::env::var_os("DAYS_VIZ_TIMING").is_some();
         let writer = match std::thread::Builder::new().spawn(move || {
-            drain(rx, dict, run_id, timing, |frame| write(&mut sink, frame))?;
+            drain(rx, dict, run_id, windows, timing, |frame| {
+                write(&mut sink, frame)
+            })?;
             Ok::<_, WriteError>(sink)
         }) {
             Ok(writer) => writer,
@@ -162,15 +177,33 @@ struct Batch {
     sent: u64,
 }
 
+#[derive(Default)]
+struct Buffers {
+    rows: Vec<Sample>,
+    states: Vec<State>,
+    samples: Vec<WindowSample>,
+}
+
 impl Batch {
-    // The DICT has already been validated and handed off. Keep room for
-    // the record crossing 64 KiB or the largest indivisible GAP + SNAPSHOT.
-    fn reserve(&mut self) -> Result<(Vec<Sample>, Vec<State>), wire::Error> {
-        let n = self.encoder.prefix().rows.len();
+    // Windows go out immediately. Only v1 batches need room for both the
+    // record crossing 64 KiB and an indivisible GAP + SNAPSHOT.
+    fn reserve(&mut self, windows: bool, n: usize) -> Result<Buffers, wire::Error> {
+        let capacity = if windows {
+            Window::frame_size(n)
+        } else {
+            BATCH_TARGET + 52 + 96 + 80 * n
+        };
         self.bytes
-            .try_reserve_exact(BATCH_TARGET + 52 + 96 + 80 * n)
+            .try_reserve_exact(capacity)
             .map_err(|_| wire::Error::Resource("live batch"))?;
-        Ok((wire::reserved(n)?, wire::reserved(n)?))
+        let mut buffers = Buffers::default();
+        if windows {
+            buffers.samples = wire::reserved(n)?;
+        } else {
+            buffers.rows = wire::reserved(n)?;
+            buffers.states = wire::reserved(n)?;
+        }
+        Ok(buffers)
     }
 
     // Encode immediately, returning ownership of the row scratch to the caller.
@@ -224,16 +257,23 @@ fn drain(
     mut rx: VizReceiver,
     dict: Dict,
     run_id: u64,
+    windows: bool,
     timing: bool,
     mut emit: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<(), WriteError> {
     let mut batch = Batch {
         run_id,
+        encoder: if windows {
+            Encoder::windows()
+        } else {
+            Encoder::default()
+        },
         ..Default::default()
     };
     let mut dict = Some(dict);
     let mut rows = Vec::new();
     let mut states = Vec::new();
+    let mut samples = Vec::new();
     let mut started = Instant::now();
     loop {
         if let Some((_, reason)) = rx.discarded() {
@@ -253,13 +293,47 @@ fn drain(
         match record {
             Tap::Start { attempt } => {
                 let d = dict.take().ok_or(WriteError::Feed("duplicate CPU start"))?;
+                let n = if d.mode == 0 {
+                    d.links.len()
+                } else {
+                    d.groups.len()
+                };
                 batch.append(*attempt, Body::Dict(d))?;
                 batch.flush(&rx, &mut emit)?;
-                let Ok(buffers) = batch.reserve() else {
+                let Ok(buffers) = batch.reserve(windows, n) else {
                     return batch.invalidate(rx.discarded().map_or(3, |(_, r)| r), &mut emit);
                 };
-                (rows, states) = buffers;
+                Buffers {
+                    rows,
+                    states,
+                    samples,
+                } = buffers;
                 continue;
+            }
+            Tap::Window(w) => {
+                if timing && w.first == 0 {
+                    mark("first_window", w.completed);
+                }
+                samples.clear();
+                if w.rows.len() > samples.capacity() {
+                    return batch.invalidate(3, &mut emit);
+                }
+                samples.extend_from_slice(&w.rows);
+                let window = Window {
+                    first: w.first,
+                    next: w.next,
+                    f: w.f,
+                    h: w.h,
+                    events: w.events,
+                    messages: w.messages,
+                    skipped: w.skipped,
+                    digest: w.digest,
+                    rows: samples,
+                };
+                let Body::Window(encoded) = batch.append(w.attempt, Body::Window(window))? else {
+                    unreachable!()
+                };
+                samples = encoded.rows;
             }
             Tap::Round(r) => {
                 if timing && r.round == 0 {
@@ -435,7 +509,7 @@ mod tests {
         drop(tap);
         let mut decoder = Decoder::default();
         let mut records = Vec::new();
-        let status = drain(rx, dict, 7, false, |bytes| {
+        let status = drain(rx, dict, 7, false, false, |bytes| {
             decoder.message(bytes, |r| records.push(r)).unwrap();
             Ok(())
         });
@@ -458,7 +532,7 @@ mod tests {
         drop(tap);
         let mut decoder = Decoder::default();
         let mut bodies = Vec::new();
-        drain(rx, dict, 2, false, |bytes| {
+        drain(rx, dict, 2, false, false, |bytes| {
             decoder.message(bytes, |r| bodies.push(r.body)).unwrap();
             Ok(())
         })

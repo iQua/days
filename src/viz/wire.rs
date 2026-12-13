@@ -1,8 +1,9 @@
-//! DVIZ v1. The file decoder and WebSocket decoder share one per-stream
+//! DVIZ v1 rounds and v2 windows. File and WebSocket decoders share one per-stream
 //! validator with the encoder. A record is published only after validation.
 mod placement;
 mod validate;
 
+pub use days_executor::viz::WindowSample;
 pub use placement::{Placement, PlacementNode};
 
 use validate::Stream;
@@ -15,7 +16,7 @@ const MAX_HOPS: usize = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid DVIZ v1 stream: {0}")]
+    #[error("invalid DVIZ stream: {0}")]
     Invalid(&'static str),
     #[error("DVIZ reader limit exceeded: {0}")]
     Resource(&'static str),
@@ -48,6 +49,7 @@ pub struct Record {
 pub enum Body {
     Dict(Dict),
     Round(Round),
+    Window(Window),
     Gap(Gap),
     Snapshot(Snapshot),
     End(End),
@@ -205,6 +207,39 @@ pub struct Round {
     pub digest: u64,
     pub rows: Vec<Sample>,
     pub partitions: Vec<Partition>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Window {
+    pub first: u64,
+    pub next: u64,
+    pub f: u64,
+    pub h: u128,
+    pub events: u128,
+    pub messages: u128,
+    pub skipped: u64,
+    pub digest: u64,
+    pub rows: Vec<WindowSample>,
+}
+
+impl Window {
+    pub(super) fn frame_size(rows: usize) -> usize {
+        120 + 48 * rows
+    }
+
+    pub fn digest_from(&self, seed: u64) -> u64 {
+        days_executor::viz::window_digest(
+            seed,
+            self.first,
+            self.next,
+            self.f,
+            self.h,
+            self.events,
+            self.messages,
+            self.skipped,
+            &self.rows,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -369,6 +404,30 @@ impl Input<'_> {
             }),
             5 => Body::End(End::read(self)?),
             6 => Body::Invalidate(Invalidate::read(self)?),
+            7 => Body::Window(Window {
+                first: self.u64()?,
+                next: self.u64()?,
+                f: self.u64()?,
+                h: self.u128()?,
+                events: self.u128()?,
+                messages: self.u128()?,
+                skipped: self.u64()?,
+                digest: self.u64()?,
+                rows: self.table(rows, |r| {
+                    let completed_bytes = r.u128()?;
+                    let wait = r.u128()?;
+                    let waiting = r.u64()?;
+                    let [in_service, paused] = r.take()?;
+                    r.zero::<6>()?;
+                    Ok(WindowSample {
+                        completed_bytes,
+                        wait,
+                        waiting,
+                        in_service,
+                        paused,
+                    })
+                })?,
+            }),
             _ => return Err(Error::Invalid("unknown tag")),
         })
     }
@@ -385,6 +444,22 @@ fn table_bytes(counts: [usize; 6], members: usize) -> u64 {
 }
 
 impl Dict {
+    // Routes and stages describe selected flows. Keep the complete direction
+    // projection even when a staged workload exceeds the reader table budget.
+    pub(super) fn select_window_routes(&mut self, focus: Option<u64>) {
+        if self.counts().iter().sum::<usize>() <= MAX_TABLES {
+            return;
+        }
+        let selected = focus.or_else(|| {
+            self.routes
+                .iter()
+                .find(|r| !r.forward.is_empty())
+                .map(|r| r.flow)
+        });
+        self.routes.retain(|r| Some(r.flow) == selected);
+        self.stages.retain(|s| Some(s.flow) == selected);
+    }
+
     fn counts(&self) -> [usize; 6] {
         [
             self.hardware.len(),
@@ -497,6 +572,24 @@ impl Body {
                 i.write(out);
                 6
             }
+            Self::Window(w) => {
+                out.extend(w.first.to_le_bytes());
+                out.extend(w.next.to_le_bytes());
+                out.extend(w.f.to_le_bytes());
+                out.extend(w.h.to_le_bytes());
+                out.extend(w.events.to_le_bytes());
+                out.extend(w.messages.to_le_bytes());
+                out.extend(w.skipped.to_le_bytes());
+                out.extend(w.digest.to_le_bytes());
+                for row in &w.rows {
+                    out.extend(row.completed_bytes.to_le_bytes());
+                    out.extend(row.wait.to_le_bytes());
+                    out.extend(row.waiting.to_le_bytes());
+                    out.extend([row.in_service, row.paused]);
+                    out.extend([0; 6]);
+                }
+                7
+            }
         }
     }
 }
@@ -505,6 +598,12 @@ impl Body {
 pub struct Encoder(Stream);
 
 impl Encoder {
+    pub fn windows() -> Self {
+        let mut encoder = Self::default();
+        encoder.0.windows = true;
+        encoder
+    }
+
     pub fn encode(&mut self, record: &Record) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.append(record, &mut bytes)?;
@@ -517,7 +616,8 @@ impl Encoder {
             .try_reserve_exact(len)
             .map_err(|_| Error::Resource("encoded batch"))?;
         let start = bytes.len();
-        bytes.extend_from_slice(b"DVIZ\x01\0\0\0\0\0\0\0");
+        bytes.extend_from_slice(b"DVIZ");
+        bytes.extend([1 + u8::from(self.0.windows), 0, 0, 0, 0, 0, 0, 0]);
         let h = record.header;
         bytes[start + 7] = h.flags;
         bytes.extend(h.attempt.to_le_bytes());
@@ -553,10 +653,10 @@ impl Encoder {
     }
 }
 
-fn header(bytes: &[u8], rows: usize, ranks: usize) -> Result<(Header, u8, usize)> {
+fn header(bytes: &[u8], stream: &mut Stream) -> Result<(Header, u8, usize)> {
     let mut input = Input(bytes);
     check(input.take()? == *b"DVIZ", "bad magic")?;
-    check(u16::from_le_bytes(input.take()?) == 1, "bad version")?;
+    stream.version(u16::from_le_bytes(input.take()?))?;
     let [tag, flags] = input.take()?;
     let len = input.u32()? as usize;
     let h = Header {
@@ -566,13 +666,15 @@ fn header(bytes: &[u8], rows: usize, ranks: usize) -> Result<(Header, u8, usize)
         seq: input.u64()?,
     };
     // Counts here come from a validated dictionary with a bounded table size.
+    let rows = stream.rows();
     let valid = match tag {
         1 => len >= 116,
-        2 => len == 88 + 32 * (rows + ranks),
+        2 => len == 88 + 32 * (rows + stream.k),
         3 => len == 52,
         4 => len == 96 + 80 * rows,
         5 => len == 96,
         6 => len == 36,
+        7 => len == Window::frame_size(rows),
         _ => return Err(Error::Invalid("unknown tag")),
     };
     check(valid, "bad length")?;
@@ -596,8 +698,6 @@ impl Decoder {
         self.failed = true;
         while !chunk.is_empty() {
             check(!self.stream.ended, "bytes after END")?;
-            let rows = self.stream.prefix.rows.len();
-            let ranks = self.stream.k;
             if self.bytes.len() < HEADER {
                 let n = (HEADER - self.bytes.len()).min(chunk.len());
                 self.bytes.extend_from_slice(&chunk[..n]);
@@ -606,13 +706,13 @@ impl Decoder {
                     break;
                 }
             }
-            let (header, tag, len) = header(&self.bytes, rows, ranks)?;
+            let (header, tag, len) = header(&self.bytes, &mut self.stream)?;
             let n = (len - self.bytes.len()).min(chunk.len());
             self.bytes.extend_from_slice(&chunk[..n]);
             chunk = &chunk[n..];
             if self.bytes.len() == len {
                 let mut input = Input(&self.bytes[HEADER..]);
-                let body = input.body(tag, rows, ranks)?;
+                let body = input.body(tag, self.stream.rows(), self.stream.k)?;
                 check(input.0.is_empty(), "payload length mismatch")?;
                 let record = Record { header, body };
                 self.stream.accept(&record)?;

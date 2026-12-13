@@ -26,13 +26,16 @@ enum Engine {
 
 #[derive(clap::Args)]
 struct RunOptions {
-    /// Observe CPU rounds in progress. Only END confirms a tentative stream.
+    /// Sample CPU windows about every 33 ms. Only END confirms a tentative stream.
     #[arg(long)]
     live: bool,
+    /// Use exact per-round DVIZ v1 instead of sampled DVIZ v2.
+    #[arg(long, requires = "live")]
+    exact: bool,
     /// Residual bytes reserved for the tap after ordinary and recorder memory.
     #[arg(long, requires = "live")]
     tap_headroom_bytes: Option<usize>,
-    /// Live ring size in 64-round pages (default 4), charged to tap headroom.
+    /// Live ring size in 64-record pages (default 4), charged to tap headroom.
     #[arg(long, requires = "live")]
     tap_pages: Option<NonZeroUsize>,
     /// CPU worker count (default 1).
@@ -64,10 +67,20 @@ impl RunOptions {
             if !matches!(engine, Engine::Cpu) {
                 return Err("--live requires the CPU backend".into());
             }
-            return Ok(Source::Live {
-                workers,
-                pages: self.tap_pages.map_or(4, NonZeroUsize::get),
-                tap_headroom_bytes: self.tap_headroom_bytes.unwrap_or(0),
+            let pages = self.tap_pages.map_or(4, NonZeroUsize::get);
+            let tap_headroom_bytes = self.tap_headroom_bytes.unwrap_or(0);
+            return Ok(if self.exact {
+                Source::Live {
+                    workers,
+                    pages,
+                    tap_headroom_bytes,
+                }
+            } else {
+                Source::Windows {
+                    workers,
+                    pages,
+                    tap_headroom_bytes,
+                }
             });
         }
         Ok(Source::Offline(match engine {
@@ -259,11 +272,17 @@ fn replay(bytes: &[u8], pace: Option<NonZeroU32>) -> Result<Vec<Frame<'_>>> {
             provisional = true;
             return;
         }
-        if let Body::Round(r) = record.body {
-            let start = *first.get_or_insert(r.f);
+        // WINDOW gauges describe the last cut, even across coalesced samples.
+        let sample = match record.body {
+            Body::Round(r) => Some((r.round, u128::from(r.f))),
+            Body::Window(w) => Some((w.next - 1, w.h)),
+            _ => None,
+        };
+        if let Some((round, cut)) = sample {
+            let start = *first.get_or_insert(cut);
             let ns = match pace {
-                Some(hz) => u128::from(r.round) * 1_000_000_000 / u128::from(hz.get()),
-                None => u128::from(r.f - start),
+                Some(hz) => u128::from(round) * 1_000_000_000 / u128::from(hz.get()),
+                None => cut - start,
             };
             delay = Duration::new((ns / 1_000_000_000) as u64, (ns % 1_000_000_000) as u32);
         }
@@ -292,6 +311,60 @@ fn send(socket: &mut TcpStream, frames: &[Frame<'_>]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_server_windows_replay_at_sampled_cuts_and_reject_malformed_streams() {
+        let Command::Serve { file, options, .. } = Command::try_parse_from([
+            "days-viz",
+            "serve",
+            "--live",
+            "viz/recorder/pulse.toml",
+            "--port",
+            "0",
+            "--tap-headroom-bytes",
+            "1048576",
+        ])
+        .unwrap() else {
+            unreachable!()
+        };
+        let source = options.source(Engine::Cpu).unwrap();
+        let bytes = source.record(&file, Some(2500), None, 2).unwrap();
+        let frames = replay(&bytes, None).unwrap();
+        assert_eq!(&frames[1].0[..7], b"DVIZ\x02\0\x07");
+        assert_eq!(frames[1].1, Duration::ZERO);
+        assert_eq!(frames.last().unwrap().1.as_nanos(), 2278 - 114);
+        let paced = replay(&bytes, NonZeroU32::new(100)).unwrap();
+        assert_eq!(paced.last().unwrap().1.as_millis(), 40);
+        assert_eq!(
+            paced
+                .iter()
+                .flat_map(|(f, _)| f.iter().copied())
+                .collect::<Vec<_>>(),
+            bytes
+        );
+        let first = frames[0].0.len();
+        let second = first + frames[1].0.len();
+        // CPU backend, mixed versions or tags, sequence, noncontiguous
+        // ranges, empty coverage, skipped cuts, digest, row and padding.
+        for (at, value) in [
+            (84, 1),
+            (first + 4, 1),
+            (first + 6, 2),
+            (first + 24, 2),
+            (second + 32, 0),
+            (first + 40, 0),
+            (first + 104, 1),
+            (first + 112, bytes[first + 112] ^ 1),
+            (first + 120, 1),
+            (first + 160, 2),
+            (first + 162, 1),
+            (bytes.len() - 96 + 4, 1),
+        ] {
+            let mut bad = bytes.clone();
+            bad[at] = value;
+            assert!(replay(&bad, None).is_err(), "accepted mutation at {at}");
+        }
+    }
 
     #[test]
     fn replay_preserves_bytes_pace_and_committed_only_rule() {
