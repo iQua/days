@@ -53,22 +53,16 @@ fn window_direct() -> Result<Arc<DirectMetal>, MetalError> {
             MetalError::Unavailable(format!("window MSL: {}", error.localizedDescription()))
         })?;
     let finalize = create_pipeline(&ordinary.device, &library, MetalKernel::Finalize)?;
-    MetalKernel::Finalize.check_limits(
-        PipelineLimits {
-            max_total_threads: finalize.maxTotalThreadsPerThreadgroup(),
-            static_threadgroup_memory: finalize.staticThreadgroupMemoryLength(),
-            device_threadgroup_memory: ordinary.device.maxThreadgroupMemoryLength(),
-        },
-        None,
-    )?;
     let mut pipelines = ordinary.pipelines.clone();
     pipelines[MetalKernel::Finalize as usize] = finalize;
-    let direct = Arc::new(DirectMetal {
+    let direct = DirectMetal {
         device: ordinary.device.clone(),
         queue: ordinary.queue.clone(),
         initialization_timings: ordinary.initialization_timings,
         pipelines,
-    });
+    };
+    direct.check_limits(None, None)?;
+    let direct = Arc::new(direct);
     *cached = Some(direct.clone());
     Ok(direct)
 }
@@ -116,7 +110,7 @@ struct Session<'a> {
     attempt: u32,
     seed: u64,
     shape: Option<Shape>,
-    senders: Vec<(u32, u32)>,
+    senders: Vec<u32>,
     previous: Vec<u128>,
     success: bool,
 }
@@ -185,7 +179,7 @@ impl Shape {
                 .size(),
         )?;
         if tap.windows {
-            host = host.checked_add(std::alloc::Layout::array::<(u32, u32)>(links).ok()?.size())?;
+            host = host.checked_add(std::alloc::Layout::array::<u32>(links).ok()?.size())?;
             host = host.checked_add(std::alloc::Layout::array::<u128>(rows).ok()?.size())?;
             return Some(Self {
                 links,
@@ -292,12 +286,9 @@ impl Session<'_> {
                 .prepare(&links, l, end, 0, config.max_capacity_retries)?;
             if self.tap.windows {
                 self.senders.try_reserve_exact(links.len()).ok()?;
-                for (i, &link) in links.iter().enumerate() {
-                    let lp = usize::try_from(image.links[link.0 as usize].source.0).ok()?;
-                    let host = u32::from(image.nodes.get(lp)?.kind == NodeKind::Host) << 31;
-                    let packed = u32::try_from(lp).ok().filter(|&v| v < (1 << 31))? | host;
+                for &link in &links {
                     self.senders
-                        .push((packed, u32::try_from(self.tap.group(i)).ok()?));
+                        .push(u32::try_from(image.links[link.0 as usize].source.0).ok()?);
                 }
                 self.previous.try_reserve_exact(shape.rows).ok()?;
                 self.previous.resize(shape.rows, 0);
@@ -551,9 +542,17 @@ fn paused_mask(lp: usize, pfc_offset: u64, scheduler: &[u64]) -> u8 {
     })
 }
 
+fn lp_events(lp: &[u64]) -> u128 {
+    lp.as_chunks::<LP_STATE_WORDS>()
+        .0
+        .iter()
+        .map(|row| u128::from(row[1]))
+        .sum()
+}
+
 struct WindowReader<'a> {
     tap: &'a mut VizObserver,
-    senders: &'a [(u32, u32)],
+    senders: &'a [u32],
     previous: &'a mut [u128],
     next: u64,
     events: u128,
@@ -574,37 +573,24 @@ impl Wave for WindowReader<'_> {
             return;
         }
         let now = Instant::now();
-        let due = self
-            .last
-            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(33));
-        if !done && !due {
+        if !crate::viz::window_due(&mut self.last, now) && !done {
             return;
         }
         if self.missed_at.is_some_and(|at| rounds > at) {
             self.skipped += 1;
             self.missed_at = None;
         }
-        if due {
-            self.last = Some(now);
-        }
         let Some(mut rows) = self.tap.window_buffer(done) else {
             self.missed_at = Some(rounds);
             return;
         };
-        let events: u128 = buffers.planes[LP]
-            .as_slice()
-            .as_chunks::<LP_STATE_WORDS>()
-            .0
-            .iter()
-            .take(buffers.node_count)
-            .map(|row| u128::from(row[1]))
-            .sum();
+        let events =
+            lp_events(&buffers.planes[LP].as_slice()[..buffers.node_count * LP_STATE_WORDS]);
         let messages = u128_at(control, CONTROL_MESSAGES_LO);
-        let Some(delta_events) = events.checked_sub(self.events) else {
-            self.tap.invalidate(3);
-            return;
-        };
-        let Some(delta_messages) = messages.checked_sub(self.messages) else {
+        let (Some(delta_events), Some(delta_messages)) = (
+            events.checked_sub(self.events),
+            messages.checked_sub(self.messages),
+        ) else {
             self.tap.invalidate(3);
             return;
         };
@@ -617,32 +603,26 @@ impl Wave for WindowReader<'_> {
         let scheduler = buffers.planes[27].as_slice();
         let pfc_offset = buffers.planes[1].word(PARAM_PFC_OFFSET);
         rows.fill(WindowSample::default());
-        for &(packed, row_idx) in self.senders {
-            let lp = (packed & 0x7fff_ffff) as usize;
-            let is_host = (packed >> 31) != 0;
+        for (i, &lp) in self.senders.iter().enumerate() {
+            let lp = lp as usize;
+            let nbase = lp * NODE_WORDS;
             let qbase = lp * QUEUE_META_WORDS;
-            let waiting = queue_meta[qbase + 3];
-            let wait = if is_host {
+            let wait = if node_state[nbase] == NodeKind::Host as u64 {
                 host_wait(queue_meta, qbase, queue_records)
             } else {
                 u128::from(queue_meta[qbase + 4])
             };
-            let departed = u128_at(summary, lp * SUMMARY_COUNTERS * 2 + 6);
-            let row = &mut rows[row_idx as usize];
-            row.completed_bytes += departed;
-            row.wait = row.wait.max(wait);
-            row.waiting = row.waiting.max(waiting);
-            row.in_service |= u8::from(node_state[lp * NODE_WORDS + 4] != 0);
-            row.paused |= paused_mask(lp, pfc_offset, scheduler);
+            rows[self.tap.group(i)].merge(WindowSample {
+                completed_bytes: u128_at(summary, lp * SUMMARY_COUNTERS * 2 + 6),
+                wait,
+                waiting: queue_meta[qbase + 3],
+                in_service: u8::from(node_state[nbase + 4] != 0),
+                paused: paused_mask(lp, pfc_offset, scheduler),
+            });
         }
-        for (row, prev) in rows.iter_mut().zip(self.previous.iter_mut()) {
-            let total = row.completed_bytes;
-            let Some(delta) = total.checked_sub(*prev) else {
-                self.tap.invalidate(3);
-                return;
-            };
-            row.completed_bytes = delta;
-            *prev = total;
+        if crate::viz::window_deltas(&mut rows, self.previous).is_none() {
+            self.tap.invalidate(3);
+            return;
         }
         self.tap.publish_window(WindowRecord {
             attempt: 0,
@@ -691,12 +671,7 @@ impl Wave for Reader<'_> {
         let (lp, base) = buffers.planes[LP].as_slice().split_at(s.prefix_words);
         // Include work from unfinished LPs. An empty continuation can
         // finalize a round in a later wave than its last productive drain.
-        let total = lp
-            .as_chunks::<LP_STATE_WORDS>()
-            .0
-            .iter()
-            .map(|row| u128::from(row[1]))
-            .sum();
+        let total = lp_events(lp);
         if total < self.total
             || !(self.next..=self.next.saturating_add(SLOTS as u64)).contains(&rounds)
         {

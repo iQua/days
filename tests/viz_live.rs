@@ -568,3 +568,135 @@ fn live_metal_windows_record_tentative_stdout_and_committed_file() {
         verify_v2_metal(&std::fs::read(&out).unwrap(), false, expected_bytes);
     }
 }
+
+#[test]
+#[cfg(all(unix, feature = "metal", target_vendor = "apple"))]
+fn metal_capacity_retry_drops_unsent_backlog_on_both_live_modes() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pulse = std::fs::read_to_string(PULSE).unwrap();
+    for exact in [false, true] {
+        // Host 0 overflows its stock 2,048-packet queue near 6.15 ms on the
+        // reviewer's long.toml (750 ns spacing, 7.5 ms cut). For debug --exact,
+        // 500 ns spacing hits the same 2,049-packet stock overflow near 2.05 ms
+        // so the full retry finishes well inside the 5 s blocked-socket bound.
+        let (spacing, cut) = if exact {
+            ("0.0000005", "2500000")
+        } else {
+            ("0.00000075", "7500000")
+        };
+        let cfg = dir.path().join(if exact {
+            "long-exact.toml"
+        } else {
+            "long.toml"
+        });
+        std::fs::write(
+            &cfg,
+            pulse
+                .replace("duration = 0.001", "duration = 0.010")
+                .replace("size = 2000\n", "size = 10000000\n")
+                .replace("0.0000001", spacing),
+        )
+        .unwrap();
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        let mut args = vec![
+            "record",
+            "--live",
+            "--backend",
+            "metal",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--exclusive-horizon-ns",
+            cut,
+        ];
+        if exact {
+            args.push("--exact");
+        }
+        let mut child = Command::new(env!("CARGO_BIN_EXE_days-viz"))
+            .args(&args)
+            .arg(&cfg)
+            .env("DAYS_VIZ_TIMING", "1")
+            .stdout(Stdio::from(std::os::fd::OwnedFd::from(writer)))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut confirmed = false;
+        let mut line = String::new();
+        while stderr.read_line(&mut line).unwrap() > 0 {
+            if line.contains("stage=output_start ") {
+                confirmed = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(confirmed, "missing stage=output_start for exact={exact}");
+        unsafe extern "C" {
+            fn ioctl(fd: std::ffi::c_int, request: std::ffi::c_ulong, ...) -> std::ffi::c_int;
+        }
+        const FIONREAD: std::ffi::c_ulong = 0x4004_667f;
+        let mut queued: std::ffi::c_int = 0;
+        let rc = unsafe { ioctl(reader.as_raw_fd(), FIONREAD, &mut queued) };
+        assert_eq!(rc, 0, "FIONREAD failed");
+        let queued = queued as usize;
+
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "days-viz failed for exact={exact}");
+
+        let (mut pos, mut seq) = (0usize, 0u64);
+        let mut stale_after_queued = Vec::new();
+        let mut stale_bytes_after_queued = 0usize;
+        let mut invalidation = None;
+        let mut ended_attempt = None;
+        while pos < data.len() {
+            let len = u32::from_le_bytes(data[pos + 8..pos + 12].try_into().unwrap()) as usize;
+            let version = u16::from_le_bytes(data[pos + 4..pos + 6].try_into().unwrap());
+            let tag = data[pos + 6];
+            let attempt = u32::from_le_bytes(data[pos + 12..pos + 16].try_into().unwrap());
+            let sn = u64::from_le_bytes(data[pos + 24..pos + 32].try_into().unwrap());
+            assert_eq!(version, if exact { 1 } else { 2 });
+            assert_eq!(sn, seq);
+            if matches!(tag, 2 | 3 | 4 | 7) && pos >= queued && attempt == 0 {
+                stale_after_queued.push(seq);
+                stale_bytes_after_queued += len;
+            }
+            if tag == 6 {
+                assert_eq!(
+                    u32::from_le_bytes(data[pos + 32..pos + 36].try_into().unwrap()),
+                    1
+                );
+                invalidation = Some((seq, attempt));
+            }
+            if tag == 5 {
+                ended_attempt = Some(attempt);
+            }
+            pos += len;
+            seq += 1;
+        }
+        assert_eq!(ended_attempt, Some(1), "expected retry attempt 1 winner");
+        assert!(
+            invalidation.is_some(),
+            "expected INVALIDATE(reason=1) after queued attempt 0 frames (exact={exact}, queued={queued})"
+        );
+        // At most one write already in progress when discard occurred may finish:
+        // one WINDOW frame in v2, or at most one 64 KiB round batch in v1.
+        if exact {
+            assert!(
+                stale_bytes_after_queued <= (64 << 10) + 4096,
+                "stale attempt 0 round batches sent after Metal discard: {stale_bytes_after_queued} bytes ({} frames)",
+                stale_after_queued.len()
+            );
+        } else {
+            assert!(
+                stale_after_queued.len() <= 1,
+                "stale attempt 0 WINDOWs sent after Metal discard: {stale_after_queued:?}"
+            );
+        }
+    }
+}

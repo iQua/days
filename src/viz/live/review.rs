@@ -54,7 +54,7 @@ fn allocation_probe(path: &str, after: usize, bytes: usize, windows: bool) {
             if after == 0 {
                 FAIL_SIZE.set(bytes);
             }
-            let result = drain(rx, dict, 1, windows, false, |batch| {
+            let result = drain(rx, dict, 1, windows, false, false, |batch| {
                 assert_eq!(batch[4], 1 + u8::from(windows));
                 if batch[6] == 6 {
                     invalidation = Some((
@@ -169,7 +169,7 @@ fn blocked_writer(windows: bool) {
             let reader = scope.spawn(move || {
                 let mut frames = Vec::new();
                 ready.wait();
-                let status = drain(rx, dict, 1, windows, false, |mut batch| {
+                let status = drain(rx, dict, 1, windows, false, false, |mut batch| {
                     while !batch.is_empty() {
                         let len = u32::from_le_bytes(batch[8..12].try_into().unwrap()) as usize;
                         let seq = u64::from_le_bytes(batch[24..32].try_into().unwrap());

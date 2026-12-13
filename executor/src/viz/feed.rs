@@ -118,8 +118,8 @@ struct Ring {
     slots: OnceLock<Vec<Slot>>,
     published: AtomicUsize,
     returned: AtomicUsize,
-    // Single attempt. Zero means no discard. Otherwise the high word is
-    // the attempt and the low word the nonzero v1 reason.
+    // Latest discarded attempt. Zero means no discard. Otherwise the high word
+    // is the attempt and the low word the nonzero v1 reason.
     discard: AtomicU64,
     closed: AtomicBool,
 }
@@ -150,6 +150,13 @@ impl Cursor {
             },
             Self { ring, next: 0 },
         )
+    }
+
+    fn discard(&self, attempt: u32, reason: u32) {
+        self.ring.discard.store(
+            (u64::from(attempt) << 32) | u64::from(reason),
+            Ordering::Release,
+        );
     }
 
     fn send(&mut self, record: Record) -> bool {
@@ -208,10 +215,11 @@ pub struct VizReceiver {
 }
 
 impl VizReceiver {
-    /// Return the discarded attempt and reason, even with unread rounds queued.
-    /// Check just before each transport handoff. On discard, drop unsent updates
-    /// and invalidate any visible attempt at the next outgoing sequence number.
-    /// This signal persists and does not consume the queued [Record::Invalidate].
+    /// Return the latest discarded attempt and reason, even with unread records
+    /// queued. Check before each transport handoff. For a terminal reason (2/3),
+    /// drop unsent updates and invalidate any visible attempt. For retry (1),
+    /// retract any visible attempt `<= discarded`, skip remaining records up to
+    /// that attempt, and continue with the replacement Start.
     /// Refusal before Start and normal completion both leave it unset.
     pub fn discarded(&self) -> Option<(u32, u32)> {
         let value = self.inbox.ring.discard.load(Ordering::Acquire);
@@ -693,8 +701,7 @@ impl VizObserver {
 
     pub(crate) fn invalidate(&mut self, reason: u32) {
         if let (Some(attempt), Some(mut tx)) = (self.attempt.take(), self.output.take()) {
-            let discard = (u64::from(attempt) << 32) | u64::from(reason);
-            tx.ring.discard.store(discard, Ordering::Release);
+            tx.discard(attempt, reason);
             tx.send(Record::Invalidate { attempt, reason });
         }
         self.pool = Pool::default();

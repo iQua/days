@@ -9,6 +9,8 @@
 mod feed;
 mod window;
 pub use window::{WindowRecord, WindowSample, window_digest};
+#[allow(unused_imports)]
+pub(crate) use window::{window_deltas, window_due};
 mod storage;
 pub use feed::*;
 use storage::{Storage, boxed};

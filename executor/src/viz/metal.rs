@@ -22,6 +22,9 @@ impl VizObserver {
         let Some(attempt) = self.attempt.take() else {
             return;
         };
+        if let Some(tx) = self.output.as_ref() {
+            tx.discard(attempt, 1);
+        }
         if !self.send(Record::Invalidate { attempt, reason: 1 }) {
             return;
         }
