@@ -35,7 +35,7 @@ Each recording draws a fresh random `run_id`, so two recordings of the same run 
 | `--workers N` | CPU worker count, default 1. Valid only with `--backend cpu`. |
 | `--out PATH` | Destination. The file is written beside it under a temporary name and renamed only after the whole stream is encoded. A failed run leaves no file. |
 | `--exclusive-horizon-ns T` | An optional exclusive cut in nanoseconds. Without it, `E` is the configured stop plus one. |
-| `--focus-flow ID` | Group directions by tier and keep both paths of flow `ID` as individual rows. |
+| `--focus-flow ID` | Group directions by tier and keep both paths of flow `ID` as individual rows. The flow must have a nonempty forward packet path. |
 
 The `windows` field of the output line names the source of the round windows. CPU records its own per-round windows (`backend` 2 in the DICT). Scalar records round Scalar windows (`backend` 1). Metal runs the Metal executor for the final Summary and the round count, requires both to equal round Scalar, and then uses the round Scalar windows (`backend` 1). The direct Metal executor has no per-round output, and a Metal tap is planned.
 
@@ -49,12 +49,17 @@ A Metal recording writes `backend` 1, the same as Scalar, so it differs from the
 
 ### Exact rows and their limits
 
-`record` computes every row exactly. It captures service starts, ECN admissions and PFC emissions from a Scalar Full run, reruns the original image to each round boundary for the exact queue and pause gauges, and checks the requested backend's Summary against the Scalar result. This offline work grows with the run, so `record` refuses inputs above any of these limits before staging a file:
+`record` computes every row exactly. It captures service starts, ECN admissions and PFC emissions from a Scalar Full run and checks the requested backend's Summary against the Scalar result. For the queue and pause gauges it reruns the original image with Scalar up to each nonfinal round boundary; the last round's gauges come from the Summary that the run returned. This offline work grows with the run, so `record` refuses inputs above any of these limits before staging a file:
 
 - 4,096 rounds;
-- 1,048,576 direction samples (directions × rounds);
+- 1,048,576 direction samples (ungrouped directions × rounds);
 - 1,000,000 events or 100,000,000 summed prefix events;
-- 128 MiB of variable Full diagnostics, which also bounds queue capacities and WFQ classes.
+- the Full-diagnostics budget of 128 MiB of variable payload, described below.
+
+The Full capture records scheduler decisions, so the recorder checks the image before running the backend:
+
+- A switch queue with a WFQ, WRR or DRR scheduler must use TailDrop with a positive packet capacity. WFQ is limited to four classes (`WFQ Full diagnostics exceed four classes`).
+- The recorder estimates the largest variable payload one event can add, from the scheduler state, the PFC controllers per controlled link and the stage dependencies. It subtracts one record per local stage dependency from 128 MiB and divides the rest by that estimate. The run's event count must not exceed the result (`Full diagnostics exceed the variable storage budget`).
 
 A refusal starts with `unsupported offline export` and names the limit. For example, `configs/viz/globe.toml` has 7,783 rounds:
 
@@ -66,11 +71,11 @@ Resumed images, overlapping service, zero-delay channels and missing identities 
 
 ### Rows and groups
 
-A scenario with at most 256 directed links is recorded with one row per direction (`mode` 0). A larger scenario is recorded with groups (`mode` 1): one group per directed tier pair, with the forward and reverse paths of the first routed flow kept as single-direction groups. `--focus-flow ID` selects that flow instead, and it also forces grouping on a small scenario. The groups use the reductions described on the [architecture page](/docs/visualization/architecture#why-rounds-and-not-events).
+A scenario with at most 256 directed links is recorded with one row per direction (`mode` 0). A larger scenario is recorded with groups (`mode` 1). The forward and reverse paths of the first route with a nonempty forward path are kept as single-direction groups. Every other direction joins the group for its ordered pair of `(kind, tier)` values at the sending and receiving hardware, so hosts stay separate from untiered switches. `--focus-flow ID` selects that flow instead, and it also forces grouping on a small scenario. A flow without a packet path, such as a delay-only notification or a compute stage, is refused with `focus flow ID has no packet route`. The groups use the reductions described on the [architecture page](/docs/visualization/architecture#why-rounds-and-not-events).
 
 ### Names and coordinates
 
-If the scenario has a root `nodes` array, `record` writes a [placement block](/docs/visualization/wire-format#optional-placement-block) with each device's name and, when every device has coordinates, its position. Partial coordinates produce names only. See [WAN overlays](/docs/visualization/wan-overlays).
+If the scenario has a nonempty root `nodes` array, `record` writes a [placement block](/docs/visualization/wire-format#optional-placement-block); an empty or missing array writes none. Every device gets a name: the supplied one, or `host-ID` or `switch-ID` from its kind and original ID. When every device has coordinates, the block carries them. When only some do, `record` prints `days-viz: coordinates supplied for N/M hardware entries, omitting positions` and writes names only. See [WAN overlays](/docs/visualization/wan-overlays).
 
 ## Replay
 
