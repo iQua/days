@@ -62,6 +62,8 @@ Each row supplies a name, coordinates, or both. Use one coordinate system throug
 
 Names take 1 to 255 UTF-8 bytes without NUL. With placement present, missing labels become `host-<id>` or `switch-<id>`. Names must be unique within each kind after expansion. `days::scenario::compile_config_with_display` returns the validated image and a separate `nodes` map keyed by `PhysicalNodeKey`. The map keeps partial positions for the caller. The recorder can include coordinates only when every physical node has them. Display metadata never changes image fingerprints, rates, propagation or routes.
 
+See [WAN overlays](/docs/visualization/wan-overlays) for how the visualization uses these fields.
+
 ### WAN examples
 
 - `configs/viz/abilene.toml` converts the [Internet Topology Zoo](https://github.com/mroughan/InternetTopologyZoo) Abilene network from February 2005, with 11 sites and 14 OC-192c links.

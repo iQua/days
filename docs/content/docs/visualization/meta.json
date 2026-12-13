@@ -1,0 +1,11 @@
+{
+  "title": "Visualization",
+  "pages": ["index", "architecture", "wire-format", "recorder", "viewer", "wan-overlays", "assets"],
+  "index": "Overview",
+  "architecture": "Architecture",
+  "wire-format": "Wire Format v1",
+  "recorder": "Recording and Replay",
+  "viewer": "Viewer",
+  "wan-overlays": "WAN Overlays",
+  "assets": "Hardware Assets"
+}

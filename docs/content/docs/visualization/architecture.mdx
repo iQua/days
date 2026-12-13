@@ -1,0 +1,96 @@
+---
+title: Visualization Architecture
+description: The executor tap, wire format v1, the recorder and the viewer; why the unit is a round; what observation costs when OFF and ON.
+---
+
+**Scope: Days AGO.** The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
+
+```text
+ available today:
+   scenario TOML -> days-viz record -> .dvz file -> days-viz serve -> viewer (viz/viewer)
+                    (offline, exact)                 (WebSocket)       three.js in Chrome
+
+ executor tap (days_executor::viz, CPU library API)
+   -> Rust records (Start, Round, Gap, End, Invalidate) -> a reader thread in the application
+
+ planned:
+   executor tap -> days-viz live source -> WebSocket -> viewer
+```
+
+| Part | Location | Job |
+|---|---|---|
+| Tap | `executor/src/viz.rs`, `executor/src/viz/` | During a CPU run, collect the six directional fields per round, reduce them to rows, keep the cumulative prefix and the running digest, and hand complete records to a reader thread without waiting for it. |
+| Wire format v1 | `src/viz/wire.rs`, `viz/viewer/wire.js`, `viz/golden/` | One byte format for files and WebSocket messages. See [Wire format v1](/docs/visualization/wire-format). |
+| Recorder | `viz/recorder/`, `src/viz/` | Build the dictionary from the scenario, encode records, write committed recordings and replay them. See [Recording and replay](/docs/visualization/recorder). |
+| Viewer | `viz/viewer/` | Validate the stream, keep display history and render the network. See [Viewer](/docs/visualization/viewer). |
+
+## Why rounds and not events
+
+Packet animators such as NetAnim replay timestamped transmissions. That works offline, after a trace is complete. During a parallel run it does not:
+
+- If the display animates callbacks in arrival order, the worker schedule decides what the viewer sees. One worker can finish an event at 90 ns before another reports an independent event at 20 ns.
+- If the display polls each LP on a timer, it can pair a queue already drained at 90 ns with another queue still waiting for its 20 ns drain. Those two states never coexist in simulation time.
+- Sorting a full trace fixes the order but needs proof that the trace is complete before any prefix can be shown.
+
+Days AGO already computes a common boundary. After the drain and exchange of a round, every LP has processed all events before `H`, and no remote arrival can land before `H`. All gauges in a round therefore describe the same instant, and all counters cover the same interval `[F, H)` across workers and partitions. The viewer shows that interval and the state at its right edge.
+
+Three further rules keep the fields meaningful:
+
+- **Service is charged to every round it overlaps.** A 1,000 ns transmission that spans several 114 ns rounds adds to each of them. Charging it only at its start or its completion would make the link look idle while it is busy. Each direction carries its outstanding completion time across rounds, so an LP that dispatches nothing in a round still reports its ongoing service.
+- **Marks and pauses are counted at the decision.** An ECN mark counts on the admitting queue's outgoing link, even if the packet was already marked. A PFC Pause or Resume counts on the controlled incoming link at the moment it is emitted. The paused mask is read at the transmitter from the controllers that have actually paused it. Reading a final CE bit or comparing end masks would lose decisions.
+- **Groups keep the largest values.** A group takes the maximum `busy`, the maximum `wait`, the OR of `paused` and the sums of `marks`, `xoff` and `xon`. A mean would report 70% for a group with one saturated member. These reductions give the same result in any worker order. Group membership is fixed for an attempt.
+
+## The tap
+
+The tap is the `viz` feature of `days-executor`. It covers CPU runs, both direct (`days_executor::viz::run_cpu`) and partitioned (`days_executor::viz::run_partitioned`). Each takes an `Option<&mut VizObserver>`.
+
+- **Selection once per run.** With `None`, `run_cpu` calls the ordinary `days_executor::run_cpu`. `Some` requests observation: the run uses a separately instantiated worker if the observation session can be set up (see the memory grant below), and otherwise closes the feed and runs the ordinary CPU path. A partitioned run also declines observation, and runs ordinarily, when any rank is a device rank or when `cross_channel_capacity` is set. In the ordinary instantiation the collection hooks are zero-sized and disappear at compile time, so no worker checks whether it is being observed.
+- **Private counters.** Each worker owns preallocated counters for its active LPs and controlled links. Ownership moves only with the existing commands, replies and production reports. The coordinator folds the worker deltas at its merge, reduces rows, updates the cumulative prefix and the digest, and publishes. In a partitioned run only rank 0 publishes, after every rank's production report for the round has arrived.
+- **A ring that never blocks the simulation.** `VizObserver::channel(groups, pages)` creates a single-producer, single-consumer ring. Each page holds 64 rounds, and four pages are recommended. If the reader falls behind, the producer keeps accumulating the cumulative prefix, and the reader later receives a `Gap` record that carries the matching snapshot. The simulation loop does no recording or network output and never waits for the reader. (Admission at run entry reads available host memory: on macOS from the Mach VM statistics, on Linux from `/proc/meminfo` and the cgroup memory files. On other systems observation is always declined.)
+- **A residual memory grant.** The feed gets zero bytes until the caller passes a verified residual budget to `with_host_headroom`, after reserving the ordinary run's peak and all other work on the host. At run entry the executor computes the storage the feed needs and admits it only if it fits both the grant and the host's currently available memory. A missing or insufficient grant, or too little available memory, closes the feed before its first record, and the simulation runs normally.
+- **Attempts.** A failed run invalidates the started attempt. A successful run does not send `End` by itself: after the call returns, the application must call `confirm` (or `confirm_partitioned`) once with the actual result. That call computes the Summary fingerprint outside the executor call and sends `End`.
+
+The tap emits Rust records (`Start`, `Round`, `Gap`, `End`, `Invalidate`). The writer that consumes them supplies the dictionary, the run ID and the wire framing. `executor/VIZ.md` documents the reader loop and the build requirements for an application that uses the tap.
+
+## The recorder
+
+`days-viz` is a binary in the `days` package that requires the `viz` feature. It currently has two subcommands. `record` lowers a scenario, runs it to completion and produces a committed recording. It computes each row exactly from Scalar witnesses (service starts, admission decisions and PFC emissions) and requires the requested backend's Summary to equal the Scalar result. `serve` replays a committed recording to one WebSocket client at a time. The recorder's live source, which would turn tap records into a WebSocket feed, is reserved and returns an error.
+
+## The viewer
+
+The viewer is a static three.js application with a small Node server. Its decoder (`decoder.js`) applies the same validation rules as the Rust reader, using exact `BigInt` arithmetic for 64-bit and 128-bit fields. `source.js` feeds file chunks and WebSocket messages into the same decoder. `store.js` keeps display history and handles tentative attempts, INVALIDATE and END. The viewer can pause, seek and change speed without affecting the producer.
+
+## What OFF costs
+
+The goal is no penalty at all when observation is off. There are three ways to build Days, and they give different guarantees.
+
+| Build | What an OFF run executes | Evidence |
+|---|---|---|
+| Default (no `viz` feature) | The tap is compiled out. | Two separate experiments, each at its own revision. (1) The recorder change, whose only executor change was an empty `viz` feature, was built against its parent `2e17c5a5`: the parent built twice and the candidate with visualization compiled out gave byte-identical release CPU and Metal `days` executables (equal SHA-256), with matching symbols, load commands and disassembly. (2) The tap at `607865e0`: its compiled-out release CPU executable was byte-identical to the same parent's, with matching symbols, disassembly and sections. The merged branch also carries unrelated changes, such as WAN lowering, so its default executable differs from the parent's and is not evidence about the tap. |
+| Split build with `executor/build-viz.py` | The original, separately compiled ordinary libraries, linked into the same executable as the observed copy. The application chooses one of the two before lowering. | The helper compares the linked hot routines with the ordinary object code after linking and refuses to install a binary that differs. On the Mac, all nine checked routines matched, including `TransitionState::dispatch`, `CpuLp::drain_with`, `owned_worker_loop`, `run_owned_static_coordinator` and `run_coordinator`. |
+| `viz` feature enabled in a single library, called with `None` | The ordinary algorithm, selected once per run. | No machine-code identity guarantee. Adding the observed instantiation adds callers to shared functions, and the optimizer can lay out the ordinary drain and coordinator differently. An earlier measurement found +0.92% instructions on CPU-1 from this effect alone. |
+
+The split build is what supports the claim that an OFF run executes the same machine code as a build without visualization. It costs a second compilation of the two libraries and a larger executable. The measured benchmark consumer grew from 5,739,520 to 10,657,744 bytes. The stock `days` CLI is not a split-build consumer. `executor/VIZ.md` describes the consumer structure and the helper's checks.
+
+## What ON costs
+
+ON adds work in proportion to events and to rounds. The figures below were measured on an Apple M5 Max Mac with CPU-1 and CPU-2 at tap revision `607865e0`, with 64 groups, four pages, Summary results and a local draining reader. Later changes to the reader and to memory admission have not been re-measured. Each row is a separate series of 30 paired blocks. The median is the paired On/Off change in instructions per successful round, with a 95% bootstrap interval.
+
+| Input | Workers | On/Off median | 95% interval | Dispersion control |
+|---|---:|---:|---:|---|
+| 24-GPU MoE rail (917 rounds, 92.6 events per round) | 1 | +5.621% | [+4.931%, +6.129%] | Passed |
+| `configs/p19/inkling-inference-ep32.toml` (35,344 rounds, 160.6 events per round) | 1 | +5.082% | [+4.880%, +5.243%] | Passed |
+| 24-GPU MoE rail | 2 | +5.280% | [+3.383%, +6.333%] | Failed |
+| `inkling-inference-ep32` | 2 | +4.260% | [+2.862%, +5.623%] | Failed |
+| 24-GPU MoE rail, repeat | 2 | +5.567% | [+3.816%, +7.544%] | Failed |
+| `inkling-inference-ep32`, repeat | 2 | +4.105% | [+3.807%, +4.342%] | Passed |
+
+The cost has an attributed floor. In a CPU-1 profile of the same revision:
+
+- The worker drain adds about 69 to 71 instructions per event.
+- The reply, service carry, merge, validation, reduction into 64 groups, cumulative rows and digest, and publication add 9,266 instructions per round on the rail input and 11,280 on the inference input. Publishing a slot is part of these totals, at 159 and 168. The ordered digest over all 64 group rows and the cumulative prefix needed for late-join recovery are the largest fixed parts, and they remain even when most groups are idle.
+- The adaptive reader, outside the subtotal above, adds 827 and 1,334.
+
+Short rounds therefore pay a larger relative cost.
+
+The CPU-16 gates are pending. On berlin, a Linux host with a 24-core Threadripper PRO 5965WX, the split build passed the same check (all nine ordinary routines matched after linking), but hardware instruction counters were not available, so there is no CPU-16 instruction measurement. The quiet-host wall-time series is still running. On CPU-16 on the Mac, the tap delivered all 35,344 rounds of `inkling-inference-ep32` without a GAP and the Summary matched Scalar; that run measured delivery, not cost.
