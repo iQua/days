@@ -43,7 +43,7 @@ Choose **days-viz serve** or open [the recorder socket](http://127.0.0.1:8079/?d
 target/release/days-viz serve --live configs/viz/abilene.toml --port 8080 --tap-headroom-bytes 16777216 --tap-pages 16
 ```
 
-`record --live` streams tentative binary records to stdout. Add `--out FILE` to publish a committed recording after END. See the [recorder guide](../docs/content/docs/visualization/recorder.mdx).
+`record --live` streams tentative binary records to stdout. Add `--out FILE` to publish a committed recording after END, and `--trace TRACE` alongside `--out` (or `--out FILE` on `serve --live`) to capture both the tentative live stream and the confirmed `.dvz` from the same run. On Apple Silicon, run `bash viz/recorder/demo-retry.sh --open` to watch a live Metal run on `viz/recorder/retry.toml` visibly erase Attempt 0 on a stock capacity retry (`INVALIDATE`) before Attempt 1 confirms at `END`; verify live equals replay headlessly with `node viz/viewer/test/live-replay.js`. See the [recorder guide](../docs/content/docs/visualization/recorder.mdx).
 
 ### Controls
 

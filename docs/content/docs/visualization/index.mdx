@@ -39,12 +39,13 @@ The same byte format carries both live feeds and recordings. The difference is w
 | Part | Status |
 |---|---|
 | Wire format v1 (`DVIZ`) with golden test streams in `viz/golden/` | Available. A Rust reader and encoder in `src/viz/` and a browser reader in `viz/viewer/` pass the same conformance cases. |
-| `days-viz record` | Available. Exports a finished Scalar, CPU or Metal run. With `--live`, it records sampled CPU windows in DVIZ v2. Adding `--exact` retains v1. See [Recording and replay](/docs/visualization/recorder). |
-| `days-viz serve` | Available. Replays a recording or serves live CPU windows or rounds over a binary WebSocket on `127.0.0.1`. |
+| `days-viz record` | Available. Exports a finished Scalar, CPU or Metal run. With `--live`, it records sampled CPU or Metal windows in DVIZ v2 (`--out` + `--trace` saves both the live trace and the confirmed `.dvz` from the same run). Adding `--exact` retains v1. See [Recording and replay](/docs/visualization/recorder). |
+| `days-viz serve` | Available. Replays a recording or serves live CPU or Metal windows or rounds over a binary WebSocket on `127.0.0.1` (add `--out` with `--live` to also save the confirmed `.dvz`). |
 | Viewer (`viz/viewer/`) | Available. A full-screen three.js application for Chrome. It plays files, HTTP recordings, WebSocket feeds and built-in synthetic live feeds. See [Viewer](/docs/visualization/viewer). |
 | CPU tap (`days_executor::viz`) | Available as a library API behind the `viz` feature of `days-executor`. During a CPU run it produces tentative windows or rounds, and INVALIDATE if a started attempt fails. It does not emit END on its own: after a successful return the application must call `confirm` (or `confirm_partitioned`) once with the result. See `executor/VIZ.md`. |
-| Live CPU feed | Available. [Start a CPU run from the viewer](/docs/visualization/recorder#live-cpu-runs) with `days-viz serve --live`. Reserve memory for the tap first. |
-| Metal and CUDA taps | Planned. `days-viz record --backend metal` runs Metal for the endpoint and takes its round windows from round Scalar. |
+| Live CPU and Metal feeds | Available. [Start a live run from the viewer](/docs/visualization/recorder#live-cpu-runs) with `days-viz serve --live` (or run `bash viz/recorder/demo-retry.sh --open` for a live Metal capacity retry). Reserve memory for the tap first. |
+| Metal tap (`--features viz,metal`) | Available on Apple Silicon for both sampled v2 windows and exact v1 rounds, publishing tentative updates at wave boundaries and INVALIDATE across capacity retries. |
+| CUDA tap | Planned. |
 
 The stock `days` CLI has no visualization flag.
 
