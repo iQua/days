@@ -32,6 +32,8 @@ Every partition runs the round protocol of the single backends:
 [frontier, frontier + minimum_channel_lookahead)
 ```
 
+The window is clipped to the exclusive run end, `stop_time_ns + 1` or the requested exclusive horizon if that is earlier. An image with no channel has no lookahead, and its window runs to the run end.
+
 After round `r`, every partition runner sends one round message to every other runner. The message carries the runner's status, its least pending or sent time, and the frame addressed to that runner. Every runner then holds the same `k` messages, so each computes the same next frontier with no coordinator. Exchange 0 carries the initial minima, and exchange `r + 1` follows round `r`.
 
 That the least of the runners' minima is the frontier after a complete exchange is ruling R11(a), proved as `minimumLPFrontier_after_completeCanonicalExchange` in `lean/DaysExecutor/PartitionFrontier.lean`.
