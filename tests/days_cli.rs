@@ -4,8 +4,9 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 
 /// The TCP smoke fixture's complete-state fingerprint, identical on Scalar, CPU, Metal and CUDA.
+/// Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
 const SMOKE: &str = "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml";
-const SMOKE_RESULT: &str = "result_bytes=101690 result_fnv1a64=d7de73ee33579682";
+const SMOKE_RESULT: &str = "result_bytes=102538 result_fnv1a64=b39c4c693ba3e330";
 
 fn days(arguments: &[&str]) -> (bool, String, String) {
     let output = cargo_bin_cmd!("days")
@@ -318,9 +319,10 @@ fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
     );
     let result = record(&stdout, "days_result");
     assert_eq!(result.len(), 1);
+    // Updated at P21 L8 (RC-20: reverse 60 B ACK max_frame_bytes on sparse EP36 cells).
     assert!(
         result[0]
-            .contains("result_bytes=6230043 result_fnv1a64=5b95bb48baf2c503 pending_events=0 "),
+            .contains("result_bytes=6229755 result_fnv1a64=592ede00e716ed9d pending_events=0 "),
         "{stdout}"
     );
 }

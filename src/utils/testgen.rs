@@ -897,6 +897,12 @@ pub fn replay(opts: &TestGenOptions, case_dir: &Path) -> Result<ReplaySummary, S
     let leanguard_run = resolve_leanguard_run(opts.leanguard_run.as_deref())?;
     let log_dir = case_dir.join("logs");
     let run = read_toml(&config_path).and_then(|mut config| {
+        if log_dir.exists() {
+            fs::remove_dir_all(&log_dir)
+                .map_err(|e| format!("Failed to clean log dir {}: {e}", log_dir.display()))?;
+        }
+        fs::create_dir_all(&log_dir)
+            .map_err(|e| format!("Failed to create log dir {}: {e}", log_dir.display()))?;
         apply_log_path(&mut config, &log_dir);
         write_toml(&config_path, &config)?;
         run_leanguard(&leanguard_run, opts, &config_path, campaign)

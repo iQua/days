@@ -11,11 +11,14 @@ def main (args : List String) : IO UInt32 := do
   let run ← read "run.csv"
   let events ← read "events.csv"
   let packets ← read "packets.csv"
-  let result : Except String (Nat × Nat) := do
+  let parsed := do
     let info ← parseRun run
-    checkInventory info (← parseEvents events)
+    let evs ← parseEvents events
     let descriptors ← parsePackets packets
-    return (info.dispatches, descriptors.length)
-  match result with
-  | .error msg => IO.eprintln msg; return 1
-  | .ok (n, p) => IO.println s!"dispatches={n} packet_rows={p}"; return 0
+    return (info, evs, descriptors)
+  match parsed with
+  | .error msg => IO.eprintln msg; return 2
+  | .ok (info, evs, descriptors) =>
+    match checkInventory info evs with
+    | .error msg => IO.eprintln s!"REJECT: {msg}"; return 1
+    | .ok () => IO.println s!"dispatches={info.dispatches} packet_rows={descriptors.length}"; return 0

@@ -39,23 +39,8 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build all LeanGuard checkers
-        run: |
-          cd lean
-          lake build \
-            legacy_dcqcn_check \
-            legacy_pfc_check \
-            legacy_cubic_check \
-            legacy_drr_check \
-            legacy_wfq_check \
-            days_collective_check \
-            days_dcqcn_check \
-            days_roce_check \
-            legacy_aqm_check \
-            legacy_aqm_dcqcn_check \
-            days_tcp_check \
-            days_sp_check \
-            days_mechanisms_check
+      - name: Build all LeanGuard executables
+        run: bash lean/scripts/build-all-executables.sh
 
       - name: Install ripgrep
         run: |
@@ -119,14 +104,14 @@ jobs:
       - name: Run WFQ coverage fixture checks
         run: bash lean/scripts/run-wfq-coverage-fixtures.sh
 
-      - name: List LeanGuard checker binaries
-        run: ls -l lean/.lake/build/bin/*_check
+      - name: List LeanGuard executables
+        run: ls -l lean/.lake/build/bin/
 
-      - name: Upload LeanGuard checker binaries
+      - name: Upload LeanGuard executables
         uses: actions/upload-artifact@v4
         with:
           name: leanguard-checkers
-          path: lean/.lake/build/bin/*_check
+          path: lean/.lake/build/bin/*
           if-no-files-found: error
 
   protocol-traces:
@@ -188,8 +173,8 @@ jobs:
           name: leanguard-checkers
           path: lean/.lake/build/bin
 
-      - name: Make checker binaries executable
-        run: chmod +x lean/.lake/build/bin/*_check
+      - name: Make LeanGuard executables runnable
+        run: chmod +x lean/.lake/build/bin/*
 
       - name: Run Days and LeanGuard checkers
         env:
@@ -201,13 +186,14 @@ jobs:
             --config "${{ matrix.config }}" \
             --legacy-runner target/debug/days-legacy \
             --checker-dir lean/.lake/build/bin \
+            --coverage \
             > "$SUMMARY_PATH"
           status=$?
           set -e
           cat "$SUMMARY_PATH"
           exit "$status"
 
-      - name: Verify expected checkers accepted
+      - name: Verify expected checkers accepted with nonempty evidence
         env:
           SUMMARY_PATH: leanguard-${{ matrix.protocol }}.json
           EXPECTED_CHECKERS: ${{ matrix.checkers }}
@@ -223,9 +209,14 @@ jobs:
           with open(summary_path, "r", encoding="utf-8") as handle:
               summary = json.load(handle)
 
-          if not summary.get("accept"):
+          if not summary.get("accept") or summary.get("days") != "ok":
               print(json.dumps(summary, indent=2), file=sys.stderr)
               raise SystemExit("LeanGuard run did not accept the trace certificate")
+
+          traces = summary.get("trace_discovery", {}).get("traces") or []
+          if not traces:
+              print(json.dumps(summary, indent=2), file=sys.stderr)
+              raise SystemExit("LeanGuard run discovered no traces")
 
           results = {result["checker"]: result for result in summary.get("checker_results", [])}
           missing = [checker for checker in expected if checker not in results]
@@ -234,16 +225,40 @@ jobs:
               for checker in expected
               if checker in results and results[checker].get("status") != "accept"
           ]
+          empty_evidence = []
+          for checker in expected:
+              result = results.get(checker)
+              if not result:
+                  continue
+              stats = result.get("stats") or {}
+              rows = stats.get("rows", 0)
+              processed = stats.get("processed_rows", 0)
+              cover = result.get("coverage") or []
+              if rows <= 0 or processed != rows or not cover:
+                  empty_evidence.append(
+                      f"{checker}(rows={rows}, processed_rows={processed}, cover={len(cover)})"
+                  )
 
-          if missing or rejected:
+          if missing or rejected or empty_evidence:
               print(json.dumps(summary, indent=2), file=sys.stderr)
               if missing:
                   print(f"Missing expected checkers: {missing}", file=sys.stderr)
               if rejected:
                   print(f"Expected checkers did not accept: {rejected}", file=sys.stderr)
+              if empty_evidence:
+                  print(
+                      "Expected checkers lacked nonempty coverage/row evidence: "
+                      + ", ".join(empty_evidence),
+                      file=sys.stderr,
+                  )
               raise SystemExit(1)
 
-          print("Accepted checkers: " + ", ".join(expected))
+          details = [
+              f"{checker}(rows={results[checker]['stats']['processed_rows']}, "
+              f"cover={len(results[checker]['coverage'])})"
+              for checker in expected
+          ]
+          print("Accepted checkers with evidence: " + ", ".join(details))
           PY
 
       - name: Upload LeanGuard artifacts

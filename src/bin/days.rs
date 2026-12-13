@@ -1155,6 +1155,14 @@ mod tests {
     #[test]
     fn streaming_fingerprint_is_deterministic() {
         let value = vec![1_u64, 2, 3];
+        // Independent FNV-1a64 over `format!("{value:#?}")` ("[\n    1,\n    2,\n    3,\n]", 24 B).
+        assert_eq!(
+            fingerprint(&value),
+            super::Fingerprint {
+                bytes: 24,
+                fnv1a64: 0x11d1_ee2a_8792_4525,
+            }
+        );
         assert_eq!(fingerprint(&value), fingerprint(&value));
         assert_ne!(fingerprint(&value), fingerprint(&vec![3_u64, 2, 1]));
     }

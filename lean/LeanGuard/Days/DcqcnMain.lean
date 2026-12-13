@@ -21,15 +21,26 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | [path] =>
       let content ← IO.FS.readFile path
-      report (parseCsv content >>= checkRows)
+      match parseCsv content with
+      | .error error =>
+          IO.eprintln error
+          pure 2
+      | .ok rows => report (checkRows rows)
   | ["trace", dcqcnPath, cnpPath] =>
       let dcqcn ← IO.FS.readFile dcqcnPath
       let cnps ← IO.FS.readFile cnpPath
-      report do
+      let parsed := do
         let rows ← parseCsv dcqcn
-        checkRows rows
         let arrivals ← inRole "cnp" (parseCnpCsv cnps)
-        checkCnpJoin rows arrivals
+        pure (rows, arrivals)
+      match parsed with
+      | .error error =>
+          IO.eprintln error
+          pure 2
+      | .ok (rows, arrivals) =>
+          report do
+            checkRows rows
+            checkCnpJoin rows arrivals
   | _ =>
       IO.eprintln usage
       pure 2

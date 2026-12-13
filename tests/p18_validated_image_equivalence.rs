@@ -62,9 +62,19 @@ fn scenarios() -> Vec<PathBuf> {
 
 #[test]
 fn validating_once_for_a_device_matches_scalar_then_device() {
+    const EXPECTED_LEGACY_SKIPS: &[&str] = &[
+        "leanguard_aqm.toml",
+        "leanguard_cubic.toml",
+        "leanguard_dcqcn.toml",
+        "leanguard_drr.toml",
+        "leanguard_pfc.toml",
+        "leanguard_wfq.toml",
+    ];
     let mut checked = 0;
+    let mut skipped = Vec::new();
     for path in scenarios() {
         let Ok(image) = compile_config(&path) else {
+            skipped.push(path.file_name().unwrap().to_string_lossy().into_owned());
             continue;
         };
         for device in [Backend::Cuda, Backend::Metal] {
@@ -75,7 +85,11 @@ fn validating_once_for_a_device_matches_scalar_then_device() {
         }
     }
     println!("record=p18_validated_image_equivalence images_times_devices={checked}");
-    assert!(checked >= 40, "the corpus lowers: {checked} checks");
+    assert_eq!(
+        skipped, EXPECTED_LEGACY_SKIPS,
+        "unexpected lowering skip in validation corpus"
+    );
+    assert_eq!(checked, 102, "all 51 current scenarios on both devices");
 }
 
 /// A lowered image mutated into each device-only refusal class, with the class's name.
