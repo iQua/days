@@ -191,5 +191,51 @@ mutate_cnp "coincident-cnp-of-a-flow-without-ticks" coincident_prefix 'NR == 2 {
 mutate_cnp "multi-ignored-cnp-moved-before-the-freeze" multi 'NR == 2 { $1 = 100 } { print }' \
   "REJECT: cnp: line 2: CNP arrival at 100 before the freeze of flow $(awk -F, 'NR == 2 { print $2 }' "$(join multi cnp)") has no DCQCN feedback row"
 
+# --- Coverage JSON checks (--coverage-out in single-file and trace modes) ------------------------
+check_coverage() {
+  local label="$1"
+  local exp_exit="$2"
+  local exp_accept="$3"
+  local exp_rows="$4"
+  local exp_proc="$5"
+  local exp_cov="$6"
+  shift 6
+  checked=$((checked + 1))
+  local cov_json="$campaign_tmp/${label//\//_}.json"
+  set +e
+  "$checker" --coverage-out "$cov_json" "$@" >/dev/null 2>&1
+  local actual_exit=$?
+  set -e
+  if [[ "$actual_exit" != "$exp_exit" ]] || ! python3 - "$cov_json" "$exp_accept" "$exp_rows" "$exp_proc" "$exp_cov" <<'PY'
+import json, sys
+path, accept, rows, proc, cov = sys.argv[1:]
+d = json.load(open(path))
+assert d["checker"] == "days_dcqcn_check", d
+assert d["accept"] is (accept == "true"), d
+assert d["stats"]["rows"] == int(rows), d
+assert d["stats"]["processed_rows"] == int(proc), d
+assert len(d["cover"]) == int(cov), d
+if accept == "false":
+    assert d.get("error"), d
+PY
+  then
+    echo "coverage check failed: $label (exit=$actual_exit)" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok: coverage/$label"
+  fi
+}
+
+check_coverage "t26-single" 0 true 22 22 9 "$ticks"
+check_coverage "qp-timeout" 0 true 33 33 14 "$qp"
+check_coverage "coincident-prefix" 0 true 40 40 13 "$coincident"
+check_coverage "trace-blocked" 0 true 3618 3618 9 trace "$(join blocked_prefix dcqcn)" "$(join blocked_prefix cnp)"
+check_coverage "trace-coincident" 0 true 4042 4042 16 trace "$(join coincident_prefix dcqcn)" "$(join coincident_prefix cnp)"
+check_coverage "trace-multi" 0 true 400 400 2 trace "$(join multi dcqcn)" "$(join multi cnp)"
+awk -F, -v OFS=, 'NR == 4 { $9 = 1 } { print }' "$qp" > "$campaign_case"
+check_coverage "reject-feedback-frozen" 1 false 33 3 6 "$campaign_case"
+awk -F, -v OFS=, 'NR != 2 { print }' "$(join t26 cnp)" > "$cnp_case"
+check_coverage "trace-reject-cnp-dropped" 1 false 22 22 9 trace "$(join t26 dcqcn)" "$cnp_case"
+
 echo "Days exact-integer DCQCN (Mellanox form, P16) campaign checks: $checked"
 exit "$failures"
