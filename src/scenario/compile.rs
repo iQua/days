@@ -7333,6 +7333,22 @@ retransmit_timeout_ns = {timeout}
                 let error =
                     lower(&text).expect_err("unrepresentable TCP rearm must fail preflight");
                 assert!(error.to_string().contains("deadline headroom"), "{error}");
+
+                // Stop at the first send to get the identical seed and its
+                // first timer, then extend both runs to the offending stop.
+                let image = lower(&late_tcp(delay, delay, size, propagation)).unwrap();
+                let saved = checkpoint(image.clone(), u64::MAX);
+                for mut input in [image, saved] {
+                    input.stop_time_ns = u64::MAX - 1_000_000_000;
+                    for backend in BACKENDS {
+                        let error = validate(&input, backend).unwrap_err();
+                        assert!(error.to_string().contains("deadline headroom"), "{error}");
+                        assert_eq!(
+                            ValidatedImage::new(input.clone(), backend).unwrap_err(),
+                            error
+                        );
+                    }
+                }
             }
         }
 

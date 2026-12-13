@@ -133,10 +133,58 @@ impl Error for ValidationError {
 /// Per-flow counts of preloaded TCP acknowledgment arrivals.
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct PreloadedTcpAcks {
-    /// Every initial event that is a preloaded TCP ACK arrival for the flow.
+    /// Raw table count for the independent index comparison.
     total: u64,
-    /// The subset of `total` keyed at or below `image.stop_time_ns`.
+    /// Arrivals through the inclusive stop.
     within_stop_time: u64,
+    /// Distinct instants already covered by the runtime trigger allowance.
+    serialized: u64,
+    last_serialized_ns: u64,
+}
+
+impl PreloadedTcpAcks {
+    fn extra_triggers(self, status: GeneratorStatus) -> u64 {
+        // A scheduled source emission can use the same instant independently.
+        if status == GeneratorStatus::Scheduled {
+            self.within_stop_time
+        } else {
+            self.within_stop_time - self.serialized
+        }
+    }
+}
+
+/// No new transmission can complete on the reverse route's final link at or
+/// before the first pending instant. A later completion also excludes a second
+/// arrival in that slot if the link is still serving this ACK. Service and
+/// sibling validation check the owner, payload and exact propagation delay.
+fn serialized_tcp_ack(
+    image: &SimulationImage,
+    event: &crate::Event,
+    flow: &FlowDescriptor,
+) -> bool {
+    let Some(egress) = flow.reverse_route.last().and_then(|&id| link(image, id)) else {
+        return false;
+    };
+    let completion = event.key.time_ns.saturating_sub(egress.propagation_ns);
+    if completion <= image.initial_events[0].key.time_ns {
+        return true;
+    }
+    let Some(origin_seq) = event.key.origin_seq.checked_sub(1) else {
+        return false;
+    };
+    let key = crate::EventKey {
+        time_ns: completion,
+        phase: event_phase(EventKind::TxComplete),
+        origin_node: event.key.origin_node,
+        origin_seq,
+    };
+    image
+        .initial_events
+        .binary_search_by_key(&key, |e| e.key)
+        .is_ok_and(|index| {
+            let sibling = image.initial_events[index];
+            sibling.kind == EventKind::TxComplete && sibling.payload == event.payload
+        })
 }
 
 /// Generator-keyed views of the initial packet and event tables, and a flow-keyed view of the
@@ -170,8 +218,8 @@ struct FlowIndex {
     packet_items: Vec<usize>,
     /// `initial_packets` indices whose flow falls outside the dense flow table.
     unindexed_packets: Vec<usize>,
-    /// Preloaded TCP ACK arrival counts per dense flow slot.
-    preloaded_tcp_acks: Vec<PreloadedTcpAcks>,
+    /// Only flows with pending ACK arrivals need trigger bookkeeping.
+    preloaded_tcp_acks: HashMap<crate::FlowId, PreloadedTcpAcks>,
     /// Retransmission-timeout event counts per `(target, payload, deadline_ns)` identity.
     ///
     /// A `BTreeMap` rather than a flow-slot vector because the query key is a timer's executable
@@ -239,7 +287,7 @@ impl FlowIndex {
             }
         }
 
-        let mut preloaded_tcp_acks = vec![PreloadedTcpAcks::default(); flow_count];
+        let mut preloaded_tcp_acks = HashMap::<_, PreloadedTcpAcks>::new();
         let mut pfc_arrival_origins = HashMap::new();
         let mut retransmission_timeouts = BTreeMap::new();
         let mut first_admissible_event_time_ns: Option<u64> = None;
@@ -280,11 +328,19 @@ impl FlowIndex {
             if event.target != image.flows[slot].source {
                 continue;
             }
-            // Both counts are bounded by `initial_events.len()`, so neither can leave `u64`.
-            let counts = &mut preloaded_tcp_acks[slot];
+            // All counts are bounded by initial_events.len(). Credit at most
+            // one ACK per flow and instant, even in a burst of imported ACKs.
+            let counts = preloaded_tcp_acks.entry(packet.flow).or_default();
             counts.total += 1;
             if admissible {
                 counts.within_stop_time += 1;
+                let time = event.key.time_ns;
+                if (counts.serialized == 0 || counts.last_serialized_ns != time)
+                    && serialized_tcp_ack(image, event, &image.flows[slot])
+                {
+                    counts.serialized += 1;
+                    counts.last_serialized_ns = time;
+                }
             }
         }
 
@@ -461,9 +517,10 @@ impl FlowIndex {
     }
 
     /// Returns the preloaded TCP ACK arrival counts of `id`.
-    fn preloaded_tcp_acks(&self, image: &SimulationImage, id: crate::FlowId) -> PreloadedTcpAcks {
-        dense_flow_slot(image, id)
-            .and_then(|slot| self.preloaded_tcp_acks.get(slot).copied())
+    fn preloaded_tcp_acks(&self, id: crate::FlowId) -> PreloadedTcpAcks {
+        self.preloaded_tcp_acks
+            .get(&id)
+            .copied()
             .unwrap_or_default()
     }
 
@@ -2699,7 +2756,6 @@ fn validate_generators(
                     )));
                 }
                 let remaining = remaining_generator_packets(generator)?;
-                validate_tcp_timer_capacity(image, flow_index, generator, tcp)?;
                 if tcp.highest_ack > tcp.next_sequence
                     || tcp.bytes_in_flight != tcp.next_sequence - tcp.highest_ack
                     || generator.feedback.outstanding_bytes != tcp.bytes_in_flight
@@ -2843,6 +2899,7 @@ fn validate_generators(
                     ))
                 })?;
                 validate_tcp_sequences(image, flow_index, generator, &tcp, receiver)?;
+                validate_tcp_timer_capacity(image, flow_index, generator, tcp, receiver)?;
                 if receiver.ack_size_bytes != tcp.ack_size_bytes {
                     return Err(ValidationError::new(format!(
                         "flow {:?} TCP receiver ACK size {} does not match generator ACK size {}",
@@ -8699,11 +8756,25 @@ fn executable_generator_packets(
     }
 }
 
-/// Conservative bound on timer installations reachable during the configured run.
-///
-/// Runtime TCP feedback is serialized by a positive-delay reverse route. A phase-0 ACK cancels
-/// the flow's single phase-1 timer, so at most one runtime send-plan trigger per timestamp can
-/// install a timer. Preloaded ACK events bypass that serialization and are reserved separately.
+/// From the earliest pending event through the inclusive stop, the serialized
+/// return link allows one runtime ACK per instant. An advancing ACK cancels
+/// the active timeout. Only additional imported triggers need extra slots.
+fn tcp_trigger_upper_bound(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    generator: StagedGenerator<'_>,
+) -> Option<u64> {
+    let Some(first) = flow_index.first_admissible_event_time_ns else {
+        return Some(0);
+    };
+    let extra = flow_index
+        .preloaded_tcp_acks(generator.flow)
+        .extra_triggers(generator.next_emission.status);
+    (image.stop_time_ns - first)
+        .checked_add(1)?
+        .checked_add(extra)
+}
+
 /// A Scheduled emission beyond the stop time cannot install a timer in this run.
 fn tcp_timer_install_upper_bound(
     image: &SimulationImage,
@@ -8725,23 +8796,12 @@ fn tcp_timer_install_upper_bound(
     {
         return Ok(0);
     }
-    let Some(first_event_time) = flow_index.first_admissible_event_time_ns else {
-        return Ok(0);
-    };
-    let preloaded_ack_events = flow_index
-        .preloaded_tcp_acks(image, generator.flow)
-        .within_stop_time;
-    image
-        .stop_time_ns
-        .checked_sub(first_event_time)
-        .and_then(|span| span.checked_add(1))
-        .and_then(|timestamps| timestamps.checked_add(preloaded_ack_events))
-        .ok_or_else(|| {
-            ValidationError::new(format!(
-                "flow {:?} TCP finite-run timer installation bound exceeds u64",
-                generator.flow
-            ))
-        })
+    tcp_trigger_upper_bound(image, flow_index, generator).ok_or_else(|| {
+        ValidationError::new(format!(
+            "flow {:?} TCP finite-run timer installation bound exceeds u64",
+            generator.flow
+        ))
+    })
 }
 
 fn validate_tcp_timer_capacity(
@@ -8749,6 +8809,7 @@ fn validate_tcp_timer_capacity(
     flow_index: &FlowIndex,
     generator: StagedGenerator<'_>,
     tcp: crate::TcpGenerator,
+    receiver: &crate::TcpReceiverState,
 ) -> Result<(), ValidationError> {
     let installations = tcp_timer_install_upper_bound(image, flow_index, generator)?;
     if tcp.timer_generation.checked_add(installations).is_none() {
@@ -8761,22 +8822,81 @@ fn validate_tcp_timer_capacity(
         return Ok(());
     }
     let deadline_headroom = u64::MAX - image.stop_time_ns;
-    if tcp.rto_ns > deadline_headroom {
+    let mut required = tcp.rto_ns;
+    if required <= deadline_headroom && deadline_headroom < crate::tcp::MAX_RTO_NS {
+        required = tcp_rearm_bound(image, flow_index, generator.flow, &tcp, receiver);
+    }
+    if required > deadline_headroom {
         return Err(ValidationError::new(format!(
-            "flow {:?} TCP retransmission timeout {} exceeds deadline headroom {deadline_headroom} for stop time {}",
-            generator.flow, tcp.rto_ns, image.stop_time_ns
+            "flow {:?} TCP retransmission timeout {required} exceeds deadline headroom {deadline_headroom} for stop time {}",
+            generator.flow, image.stop_time_ns
         )));
     }
     Ok(())
 }
 
+/// Only needed within the final MAX_RTO_NS of the clock. An advancing ACK
+/// can grow the timer only if it leaves more bytes to acknowledge.
+fn tcp_rearm_bound(
+    image: &SimulationImage,
+    flow_index: &FlowIndex,
+    flow: crate::FlowId,
+    tcp: &crate::TcpGenerator,
+    receiver: &crate::TcpReceiverState,
+) -> u64 {
+    use crate::tcp::{MAX_RTO_NS, MIN_RTO_NS};
+
+    let stop = image.stop_time_ns;
+    let first = flow_index.first_admissible_event_time_ns.unwrap_or(stop);
+    let span = stop - first;
+    let partial = |end| tcp.highest_ack < end && end < tcp.total_bytes;
+    // A gated stage may start with a window-limited segment. An imported
+    // last MSS can also be split into shorter segments and ACKs.
+    let first_segment = tcp.mss_bytes.min(tcp.control.cwnd_bytes(tcp.mss_bytes));
+    let mut may_learn = tcp.total_bytes - tcp.highest_ack > first_segment
+        || partial(tcp.next_sequence)
+        || partial(receiver.next_expected_sequence);
+    let mut oldest = first;
+    for packet in flow_index.packets_for_flow(image, flow) {
+        let (end, sent) = match packet.kind {
+            PacketKind::TcpData(h) => {
+                (h.sequence.saturating_add(packet.size_bytes), h.sent_time_ns)
+            }
+            PacketKind::TcpAck(h) => (h.acknowledgment, h.echoed_sent_time_ns),
+            _ => continue,
+        };
+        may_learn |= partial(end);
+        oldest = oldest.min(sent);
+    }
+
+    let mut bound = tcp.rto_ns;
+    let mut minimum = tcp.rto_ns;
+    if may_learn {
+        // RTT samples are bounded by the oldest send. Both weighted
+        // averages stay within the extremes of their inputs, including
+        // deviations between two values in [0, srtt].
+        let srtt = tcp.srtt_ns.max(stop - oldest).max(1);
+        let variation = tcp.rtt_var_ns.max(srtt);
+        let learned = srtt.saturating_add(variation.saturating_mul(4));
+        bound = bound.max(learned.max(MIN_RTO_NS));
+        minimum = minimum.min(MIN_RTO_NS);
+    }
+    // Each doubling adds exactly the interval that just elapsed. A
+    // preloaded timer may have spent part of that interval before entry.
+    if span >= minimum {
+        bound = bound.saturating_add(span);
+    }
+    if let Some(timer) = tcp.active_timer.filter(|timer| timer.deadline_ns <= stop) {
+        let doubled = timer.rto_ns.saturating_mul(2);
+        bound = bound.max(doubled.saturating_add(stop - timer.deadline_ns));
+    }
+    bound.min(MAX_RTO_NS)
+}
+
 /// Conservative finite-run bound used only to reserve counters and node-strided PayloadIds.
 ///
-/// Nominal fresh segments are counted once. Every send-plan trigger can add at most one additional
-/// congestion-window-limited fragment and one retransmission. Runtime ACKs for a flow are
-/// serialized over its positive-delay reverse route, and a phase-0 ACK cancels the flow's single
-/// active phase-1 timer, so there is at most one runtime trigger per timestamp. Preloaded ACK
-/// events bypass that serialization and are therefore counted individually.
+/// Each send-plan trigger can add one congestion-window-limited fragment
+/// and one retransmission on top of the nominal fresh segments.
 fn tcp_attempt_upper_bound(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -8794,24 +8914,10 @@ fn tcp_attempt_upper_bound(
     if tcp.highest_ack >= tcp.total_bytes {
         return Ok(0);
     }
-    let preloaded_ack_events = flow_index.preloaded_tcp_acks(image, generator.flow).total;
-    // The earliest pending event bounds the remaining run. Reserving
-    // elapsed timestamps again can make an ACK invalidate its own save.
-    let triggers = flow_index
-        .first_admissible_event_time_ns
-        .map_or(Some(0), |first| (image.stop_time_ns - first).checked_add(1))
-        .and_then(|timestamps| timestamps.checked_add(preloaded_ack_events));
-    remaining_generator_packets(generator)?
-        .checked_add(
-            triggers
-                .and_then(|count| count.checked_mul(2))
-                .ok_or_else(|| {
-                    ValidationError::new(format!(
-                        "flow {:?} TCP finite-run attempt bound exceeds u64",
-                        generator.flow
-                    ))
-                })?,
-        )
+    let remaining = remaining_generator_packets(generator)?;
+    tcp_trigger_upper_bound(image, flow_index, generator)
+        .and_then(|count| count.checked_mul(2))
+        .and_then(|extra| remaining.checked_add(extra))
         .ok_or_else(|| {
             ValidationError::new(format!(
                 "flow {:?} TCP finite-run attempt bound exceeds u64",
@@ -9932,7 +10038,7 @@ pub fn assert_validate_flow_index_equivalent_for_testing(
     }
 
     for generator in image.host_states.iter().flat_map(staged_generators) {
-        let acks = flow_index.preloaded_tcp_acks(image, generator.flow);
+        let acks = flow_index.preloaded_tcp_acks(generator.flow);
         let scanned_total = legacy_scans::preloaded_ack_events(image, generator.flow) as u64;
         let scanned_within =
             legacy_scans::preloaded_ack_events_within_stop_time(image, generator.flow) as u64;
