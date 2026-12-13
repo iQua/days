@@ -131,8 +131,8 @@ pub enum WfqTransitionKind {
     /// A service start (`TxReady`, phase 2): the scheduler state is unchanged, and the served
     /// packet is the waiting packet with the least finish tag among those PFC does not pause.
     Select,
-    /// A service completion (`TxComplete`, phase 1): virtual time advances, the packet's class
-    /// leaves the active set when it was the class's last packet, and an idle scheduler resets.
+    /// A service completion (`TxComplete`, phase 1): advance through fluid departures,
+    /// retire the physical packet and reset virtual time on physical idle.
     Complete,
 }
 
@@ -142,9 +142,10 @@ pub enum WfqTransitionKind {
 pub struct WfqReplayState {
     pub virtual_time: ExactRational,
     pub last_updated_ns: u64,
-    /// Each class's last finish tag.
+    /// During a busy period a class contributes weight exactly while its last
+    /// finish tag exceeds virtual time. Equal virtual departures leave together.
     pub finish_times: Vec<ExactRational>,
-    /// Each class's queued plus in-service packets.
+    /// Physical counts (waiting plus in service), used for the idle reset.
     pub active_packets: Vec<u64>,
 }
 

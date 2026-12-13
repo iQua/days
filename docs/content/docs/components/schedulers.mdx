@@ -23,12 +23,14 @@ The event key gives arrivals phase 0, completions phase 1, and service selection
 | --- | --- | --- | --- |
 | `FIFO` | `Fifo` | yes | yes |
 | `SP` | `StaticPriority` | yes | yes |
-| `WFQ` | `WeightedFairQueue` | yes | yes |
+| `WFQ` | `WeightedFairQueue` | yes | rejected at validation |
 | `DRR` | `DeficitRoundRobin` | yes | yes |
 | `WRR` | `WeightedRoundRobin` | yes | yes |
 | `VirtualClock` | none | rejected at compilation | rejected at compilation |
 
-Classed schedulers use `flow_id % class_count`. SP orders larger configured priorities first. DRR stores byte quanta and deficits; each class quantum is `1500 * weight / smallest_weight` bytes. WRR stores per-class packet counts. WFQ stores virtual time and finish tags as reduced arbitrary-precision rationals on Scalar and CPU; Metal and CUDA use checked 320-bit rational components, and device validation requires each rational to fit.
+Classed schedulers use `flow_id % class_count`. SP orders larger configured priorities first. DRR tracks each class's deficit in bytes and grants a quantum of `1500 * weight / smallest_weight` bytes. WRR stores per-class packet counts.
+
+WFQ runs only on Scalar and CPU. It stores virtual time and finish tags as reduced arbitrary-precision rationals. A class contributes its weight to the virtual clock until its last finish tag is reached, even if its last packet has already left the link.
 
 Lowering rejects zero class weights. VirtualClock fails before image construction:
 

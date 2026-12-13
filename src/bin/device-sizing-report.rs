@@ -309,7 +309,7 @@ mod tests {
         for fixture in [
             "configs/ci/executor_smoke.toml",
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
-            "configs/leanguard/wfq_pfc.toml",
+            "configs/leanguard/fifo_pfc.toml",
             "configs/p14/dcqcn_simple_zero_xoff.toml",
             "configs/p15/hpcc_incast64_dragonfly.toml",
             "configs/p15/hostpfc_bidir_drr.toml",
@@ -336,6 +336,17 @@ mod tests {
                 check(&idle);
             }
         }
+    }
+
+    #[test]
+    fn wfq_has_no_device_projection() {
+        let image = days::scenario::compile_config("configs/leanguard/wfq_pfc.toml").unwrap();
+        let error = size_default_device_plan(&image).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("WFQ requires exact unbounded arithmetic")
+        );
     }
 
     #[test]

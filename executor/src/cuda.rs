@@ -518,9 +518,6 @@ fn decode_device_error(control: &[u64]) -> CudaError {
             node: identity.map(NodeId).unwrap_or(NodeId(0)),
             capacity,
         },
-        100 => CudaError::WfqArithmeticOverflow {
-            node: identity.map(NodeId).unwrap_or(NodeId(0)),
-        },
         // The channel-order diagnostic shares the channel capacity identity slot, which carries
         // an immutable stream index rather than an LP after targeted retry plumbing.
         ERROR_CHANNEL_ORDER => CudaError::DeviceExecution {
@@ -817,9 +814,6 @@ pub enum CudaError {
     RoundLimitExceeded {
         capacity: usize,
     },
-    WfqArithmeticOverflow {
-        node: NodeId,
-    },
     /// The host refused to launch the plain round kernel: the plan about to be uploaded holds DCQCN
     /// or PFC state, which the plain kernel compiles out
     /// (`device_mechanism::plain_round_kernel_refusal`). Only a round-kernel selection error (or a
@@ -893,10 +887,6 @@ impl fmt::Display for CudaError {
                 formatter,
                 "CUDA bounded graph waves exhausted their capacity of {capacity} rounds before \
                  termination"
-            ),
-            Self::WfqArithmeticOverflow { node } => write!(
-                formatter,
-                "CUDA WFQ arithmetic at LP {node:?} exceeds the exact 320-bit device limit; use Scalar or Cpu for this image"
             ),
             Self::MechanismsKernelRequired { node } => {
                 write!(
@@ -3333,12 +3323,8 @@ impl CudaPlan {
             inbound: inbound_words,
             stream_state: streams.state.words,
             stream_records: streams.records.len(),
-            scheduler: crate::planner_capacity::scheduler_words(
-                image,
-                &queue_caps,
-                max_controllers,
-            )
-            .map_err(CudaError::Validation)?,
+            scheduler: crate::planner_capacity::scheduler_words(image, max_controllers)
+                .map_err(CudaError::Validation)?,
         };
         let exchange = partition
             .map(|owner| owner.exchange_layout(image, &streams.state.channel_caps))
@@ -3535,7 +3521,7 @@ impl CudaPlan {
         }
 
         let mut scheduler_state =
-            prepare_device_schedulers(image, &queue_meta).map_err(CudaError::Validation)?;
+            prepare_device_schedulers(image).map_err(CudaError::Validation)?;
         let pfc_offset = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
@@ -6004,14 +5990,8 @@ impl CudaBuffers {
                         switch_queue.queue = queue.iter().map(|packet| packet.id).collect();
                         switch_queue.in_service = service.map(|packet| packet.id);
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
-                        restore_device_scheduler(
-                            lp,
-                            image.seed,
-                            &queue_meta,
-                            &scheduler_state,
-                            switch_queue,
-                        )
-                        .map_err(CudaError::Validation)?;
+                        restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
+                            .map_err(CudaError::Validation)?;
                         if params[PARAM_PFC_OFFSET] != NONE {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,

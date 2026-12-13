@@ -851,8 +851,7 @@ pub fn size_default_device_plan(
         inbound: inbound_producer_words,
         stream_state: stream_state_words,
         stream_records: stream_record_words,
-        scheduler: device_scheduler_word_count(image, &queue_capacities)
-            .map_err(DeviceSizingError)?,
+        scheduler: device_scheduler_word_count(image).map_err(DeviceSizingError)?,
     }
     .plane_words(image)?;
     // Both planners allocate `tcp_state` for every image (P16 G2: an image without TCP still

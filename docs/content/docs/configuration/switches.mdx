@@ -35,7 +35,7 @@ The strict legacy loader rejects inactive combinations. It permits the historica
 | --- | --- | --- | --- | --- |
 | `FIFO` | yes | yes | yes | none |
 | `SP` | yes | yes | yes | optional `priorities` |
-| `WFQ` | yes | yes | yes, with bounded exact rationals | `weights` |
+| `WFQ` | yes | yes | no | `weights` |
 | `DRR` | yes | yes | yes | `weights` |
 | `WRR` | yes | yes | yes | `weights` |
 | `VirtualClock` | yes | no | no | optional `vticks` |
@@ -44,7 +44,9 @@ All classed schedulers map `class_id = flow_id % class_count`.
 
 For SP, `priorities[class_id]` gives the service priority; larger values run first, with FIFO order inside a priority. Missing legacy priorities default to `[1]`. Exact lowering uses the same default.
 
-Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta. Metal and CUDA reject WFQ checkpoints whose rational numerator or denominator exceeds the device representation; the error reports the field and required bit width.
+Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta.
+
+For WFQ in Days AGO, use `--engine scalar` or `--engine cpu`. Exact fluid virtual time can require arbitrarily large denominators, so Metal and CUDA reject both fresh WFQ images and WFQ checkpoints at validation.
 
 Legacy VirtualClock defaults missing `vticks` to `[1.0]`. Each tick is seconds per bit. Exact lowering returns:
 

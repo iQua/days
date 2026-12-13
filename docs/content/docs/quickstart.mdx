@@ -42,7 +42,9 @@ A device run prints `record=days_protocol` (the run configuration), `record=days
 
 ## Rejected mechanisms
 
-Every mechanism Days AGO lowers runs on all four backends. Mechanisms outside its model are refused at lowering, before any backend is selected; for example a legacy drop policy:
+Run WFQ with `--engine scalar` or `--engine cpu`. Metal and CUDA reject it at validation.
+
+Days AGO rejects mechanisms outside its model at lowering, before backend selection. For example, the legacy RED drop policy produces this error.
 
 ```text
 unsupported drop policy `RED`; Days AGO's only drop rule is TailDrop (RED, RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or `switch.ecn_by_rate`

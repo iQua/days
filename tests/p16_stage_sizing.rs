@@ -159,6 +159,9 @@ fn projected_tcp_state_is_the_planners_allocation() {
 /// (`days-gpu/evidence/P18/diet-host/`). P18 ring writes, independently, drops the streams plan's
 /// remote staging plane and its per-slot channel ids ([`p18_staging_bytes`]); the two touch
 /// disjoint planes, so their derived amounts add.
+///
+/// P21 removes two rational tags and a tag offset per LP (29 to 8 words).
+/// These FIFO fixtures have no scheduler class rows.
 const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
     (
         "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
@@ -235,7 +238,8 @@ fn stageless_windowless_plans_keep_their_bytes() {
             let expected = if backend == "Metal" { metal } else { cuda }
                 - p17_generator_id_bytes(&image)
                 - p18_staging_bytes(&legacy)
-                - p18_shared_route_bytes(&image);
+                - p18_shared_route_bytes(&image)
+                - image.nodes.len() * (29 - 8) * size_of::<u64>();
             assert_eq!(
                 plane_words(&exact, "remote_staging"),
                 1,

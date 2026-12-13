@@ -1540,8 +1540,32 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
         Backend::Cuda,
     ];
 
+    fn has_wfq(image: &SimulationImage) -> bool {
+        image
+            .switch_states
+            .iter()
+            .flat_map(|s| &s.queues)
+            .any(|q| matches!(q.scheduler, SchedulerKind::WeightedFairQueue(_)))
+    }
+
+    fn checked_backends(image: &SimulationImage) -> &'static [Backend] {
+        if has_wfq(image) {
+            for backend in [Backend::Metal, Backend::Cuda] {
+                let error = validate(image, backend).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("WFQ requires exact unbounded arithmetic")
+                );
+            }
+            &BACKENDS[..3]
+        } else {
+            &BACKENDS
+        }
+    }
+
     fn reject(image: &SimulationImage, reason: &str) {
-        for backend in BACKENDS {
+        for &backend in checked_backends(image) {
             let error = validate(image, backend).unwrap_err();
             assert!(error.to_string().contains(reason), "{backend:?}: {error}");
             assert_eq!(
@@ -1557,7 +1581,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
         next.switch_states.clone_from(&result.switch_states);
         next.initial_packets.clone_from(&result.resident_packets);
         next.initial_events.clone_from(&result.pending_events);
-        for backend in BACKENDS {
+        for &backend in checked_backends(&next) {
             validate(&next, backend).unwrap();
             let cached = RunImage::from(ValidatedImage::new(next.clone(), backend).unwrap());
             cached.validate_for(backend).unwrap();
@@ -1565,7 +1589,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
         next
     }
 
-    // All backends must return the same complete state, pending events and packet observations.
+    // All accepting backends must return the same state, pending events and packet observations.
     // Host-only diagnostic planes are checked independently.
     fn full(image: &SimulationImage, end: Option<u64>) -> RunResult {
         let mut expected = run_scalar_with_observations(image, end, Full).unwrap();
@@ -1581,20 +1605,22 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
             assert_eq!(actual.diagnostics.take().as_ref(), Some(&diagnostics));
             assert_eq!(actual, expected);
         }
-        #[cfg(all(feature = "metal", target_vendor = "apple"))]
-        assert_eq!(
-            days_executor::run_metal_with_observations(image, end, Default::default(), Full)
-                .unwrap()
-                .result,
-            expected
-        );
-        #[cfg(feature = "cuda")]
-        assert_eq!(
-            days_executor::run_cuda_with_observations(image, end, Default::default(), Full)
-                .unwrap()
-                .result,
-            expected
-        );
+        if !has_wfq(image) {
+            #[cfg(all(feature = "metal", target_vendor = "apple"))]
+            assert_eq!(
+                days_executor::run_metal_with_observations(image, end, Default::default(), Full)
+                    .unwrap()
+                    .result,
+                expected
+            );
+            #[cfg(feature = "cuda")]
+            assert_eq!(
+                days_executor::run_cuda_with_observations(image, end, Default::default(), Full)
+                    .unwrap()
+                    .result,
+                expected
+            );
+        }
         expected.diagnostics = Some(diagnostics);
         expected
     }

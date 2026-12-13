@@ -9,8 +9,8 @@ fn assert_running_queue_byte_total(kernel: &str, metadata_declaration: &str) {
         .expect("device kernel must define switch admission");
     let admission = &kernel[admission_start..];
     let admission_end = admission
-        .find("local_rational_zero")
-        .expect("switch admission must precede the scheduler helpers");
+        .find("\n}")
+        .expect("switch admission must have a closing brace");
     let admission = &admission[..admission_end];
 
     assert!(
