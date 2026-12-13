@@ -77,7 +77,7 @@ fn required(
 }
 
 #[cfg(target_os = "macos")]
-fn available() -> Option<usize> {
+pub(super) fn available() -> Option<usize> {
     // Mach HOST_VM_INFO64 starts with free, active and inactive page counts.
     // The host send right acquired here is released on every return path.
     unsafe extern "C" {
@@ -106,7 +106,7 @@ fn available() -> Option<usize> {
 }
 
 #[cfg(target_os = "linux")]
-fn available() -> Option<usize> {
+pub(super) fn available() -> Option<usize> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb = info.lines().find_map(|s| s.strip_prefix("MemAvailable:"))?;
     let mut free = kb
@@ -131,7 +131,7 @@ fn available() -> Option<usize> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn available() -> Option<usize> {
+pub(super) fn available() -> Option<usize> {
     None
 }
 

@@ -8798,6 +8798,9 @@ impl TransitionState<'_> {
     pub(crate) fn viz_sourced(&self) -> u128 {
         self.summary.sourced_bytes
     }
+    pub(crate) fn viz_departed(&self) -> u128 {
+        self.summary.departed_bytes
+    }
     pub(crate) fn viz_wait(&self) -> u64 {
         self.switch_queue_bytes[0][0]
     }

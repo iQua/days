@@ -9,7 +9,7 @@ use crossbeam::atomic::AtomicCell;
 #[path = "stall.rs"]
 mod stall;
 
-use super::Directions;
+use super::{Directions, WindowRecord, WindowSample};
 use crate::partition::{PartitionedResult, slice::FnvWriter};
 use crate::{LinkId, RunResult, SimulationImage};
 
@@ -77,6 +77,7 @@ pub enum Record {
         attempt: u32,
     },
     Round(RoundRecord),
+    Window(WindowRecord),
     Gap {
         attempt: u32,
         first: u64,
@@ -104,6 +105,7 @@ type Page = (Vec<Sample>, Vec<Partition>);
 #[derive(Default)]
 struct Pool {
     rounds: Vec<Page>,
+    windows: Vec<Vec<WindowSample>>,
     recovery: Option<Vec<State>>,
     reclaimed: usize,
 }
@@ -179,6 +181,7 @@ impl Pool {
             let mut page = slot.take().expect("reader returned a complete slot");
             match std::mem::replace(&mut page[0], Record::Start { attempt: 0 }) {
                 Record::Round(r) => self.rounds.push((r.rows, r.partitions)),
+                Record::Window(w) => self.windows.push(w.rows),
                 Record::Gap { snapshot, .. } => self.recovery = Some(snapshot.rows),
                 _ => {}
             }
@@ -281,6 +284,7 @@ impl VizReceiver {
 pub struct VizObserver {
     output: Option<Cursor>,
     pub(super) headroom: usize,
+    pub(super) windows: bool,
     pool: Pool,
     groups: Vec<Vec<u32>>,
     group_of: Vec<usize>,
@@ -330,6 +334,7 @@ impl VizObserver {
             Self {
                 output: Some(output),
                 headroom: 0,
+                windows: false,
                 pool: Pool::default(),
                 groups,
                 group_of: Vec::new(),
@@ -359,6 +364,14 @@ impl VizObserver {
     /// a positive grant the feed closes before Start and CPU runs normally.
     pub fn with_host_headroom(mut self, bytes: usize) -> Self {
         self.headroom = bytes;
+        self
+    }
+
+    /// Sample the CPU owners at the first merge, approximately 30 Hz and Finish.
+    /// Each page holds 64 windows. Exact per-round collection remains the default
+    /// for existing executor clients. Windows require an unpartitioned CPU run.
+    pub fn with_windows(mut self) -> Self {
+        self.windows = true;
         self
     }
 
@@ -408,10 +421,17 @@ impl VizObserver {
         }
         bytes.add::<Slot>(slots.checked_add(5)?)?;
         bytes.add::<Record>(slots.checked_add(5)?)?;
-        bytes.add::<Page>(slots)?;
-        bytes.add::<Sample>(rows.checked_mul(slots.checked_add(1)?)?)?;
-        bytes.add::<Partition>(k.checked_mul(slots)?)?;
-        bytes.add::<State>(rows.checked_mul(2)?)?;
+        if self.windows {
+            // Reserve a terminal row buffer even if the reader holds every credit.
+            let count = slots.checked_add(1)?;
+            bytes.add::<Vec<WindowSample>>(count)?;
+            bytes.add::<WindowSample>(rows.checked_mul(count)?)?;
+        } else {
+            bytes.add::<Page>(slots)?;
+            bytes.add::<Sample>(rows.checked_mul(slots.checked_add(1)?)?)?;
+            bytes.add::<Partition>(k.checked_mul(slots)?)?;
+            bytes.add::<State>(rows.checked_mul(2)?)?;
+        }
         if !self.groups.is_empty() {
             bytes.add::<usize>(links)?;
         }
@@ -434,7 +454,10 @@ impl VizObserver {
             return None;
         }
 
-        let mut hash = feed(0xcbf29ce484222325, b"DVIZ1");
+        let mut hash = feed(
+            0xcbf29ce484222325,
+            if self.windows { b"DVIZ2" } else { b"DVIZ1" },
+        );
         hash = feed(hash, &lookahead.to_le_bytes());
         hash = feed(hash, &end.to_le_bytes());
         hash = feed(hash, &[u8::from(grouped)]);
@@ -473,12 +496,19 @@ impl VizObserver {
         self.lookahead = lookahead;
         self.end = end;
         self.prefix.digest = hash;
-        self.prefix.rows = filled(rows)?;
-        self.scratch = filled(rows)?;
-        self.pool.recovery = Some(filled(rows)?);
-        self.pool.rounds.try_reserve_exact(capacity).ok()?;
-        for _ in 0..capacity {
-            self.pool.rounds.push((filled(rows)?, filled(k)?));
+        if self.windows {
+            self.pool.windows.try_reserve_exact(capacity + 1).ok()?;
+            for _ in 0..=capacity {
+                self.pool.windows.push(filled(rows)?);
+            }
+        } else {
+            self.prefix.rows = filled(rows)?;
+            self.scratch = filled(rows)?;
+            self.pool.recovery = Some(filled(rows)?);
+            self.pool.rounds.try_reserve_exact(capacity).ok()?;
+            for _ in 0..capacity {
+                self.pool.rounds.push((filled(rows)?, filled(k)?));
+            }
         }
         // In addition to the round pages, reserve Start, an in-flight
         // recovery, terminal recovery, End and the empty cursor position.
@@ -593,6 +623,33 @@ impl VizObserver {
             self.gap = Some(round);
         }
         self.scratch = row.rows;
+    }
+
+    pub(super) fn window_buffer(&mut self, terminal: bool) -> Option<Vec<WindowSample>> {
+        let tx = self.output.as_ref()?;
+        if self.pool.windows.len() <= 1 {
+            self.pool.reclaim(&tx.ring);
+        }
+        if !terminal && self.pool.windows.len() <= 1 {
+            return None;
+        }
+        self.pool.windows.pop()
+    }
+
+    pub(super) fn group(&self, i: usize) -> usize {
+        self.group_of.get(i).copied().unwrap_or(i)
+    }
+
+    pub(super) fn publish_window(&mut self, mut w: WindowRecord) {
+        let p = &mut self.prefix;
+        w.digest = super::window_digest(
+            p.digest, w.first, w.next, w.f, w.h, w.events, w.messages, w.skipped, &w.rows,
+        );
+        p.digest = w.digest;
+        p.resume = w.next;
+        p.events_total += w.events;
+        p.messages_total += w.messages;
+        self.send(Record::Window(w));
     }
 
     pub(crate) fn invalidate(&mut self, reason: u32) {

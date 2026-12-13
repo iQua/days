@@ -7,6 +7,8 @@
 //! receiver or an invalid projection only disables the feed.
 
 mod feed;
+mod window;
+pub use window::{WindowRecord, WindowSample, window_digest};
 mod storage;
 pub use feed::*;
 use storage::{Storage, boxed};
@@ -32,6 +34,7 @@ pub fn run_cpu(
     observer: Option<&mut VizObserver>,
 ) -> Result<CpuRun, ExecutionError> {
     match observer {
+        Some(tap) if tap.windows => window::run(image, cut, config, tap),
         Some(tap) => observed(image, cut, config, tap, 0),
         None => crate::run_cpu(image, cut, config),
     }
@@ -46,7 +49,7 @@ pub fn run_partitioned(
 ) -> Result<PartitionedRun, PartitionError> {
     // Close an unfunded feed before allocating even the per-rank worker list.
     if let Some(tap) = observer {
-        if tap.headroom > 0 {
+        if !tap.windows && tap.headroom > 0 {
             return crate::partition::run::run_partitioned_observed(image, cut, config, tap);
         }
         tap.invalidate(3);
@@ -87,6 +90,9 @@ fn observed(
 pub(crate) trait Collect: Send {
     const ENABLED: bool;
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static;
+    fn request(&mut self, _now: Instant) -> bool {
+        false
+    }
     fn completed(&mut self) {}
     fn flush(&mut self) {}
     fn merged(&mut self, _round: u64, _f: u64, _h: u128, _events: u64, _messages: u64) {}
@@ -127,6 +133,11 @@ pub(crate) trait Drain {
     fn remote(&mut self, _parent: EventKind, _child: EventKind, _packet: &PacketDescriptor) {}
     fn next(&mut self, _time: Option<u64>) {}
     fn close(&mut self, _node: NodeDescriptor, _state: &TransitionState<'_>) {}
+    fn sample<'a, 'b: 'a>(
+        &mut self,
+        _owners: impl Iterator<Item = (NodeDescriptor, &'a TransitionState<'b>)>,
+    ) {
+    }
     fn reply(&mut self, _round: u64) {}
 }
 impl Drain for () {}

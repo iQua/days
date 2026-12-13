@@ -230,7 +230,9 @@ fn a_stalled_reader_gets_the_full_prefix_before_end() {
                     assert_eq!(*rounds, visible + lost);
                     digests.push(*digest);
                 }
-                Record::Invalidate { .. } => panic!("unexpected discard"),
+                Record::Invalidate { .. } | Record::Window(_) => {
+                    panic!("unexpected control or window")
+                }
             }
         }
         assert_eq!(visible, run.totals.rounds.min(slots as u64));
@@ -461,4 +463,24 @@ fn unknown_headroom_closes_a_partitioned_feed_before_start() {
         assert_eq!(run.result.into_run_result(&model).unwrap(), scalar);
         assert!(rx.try_recv().is_none() && rx.is_closed(), "ranks={ranks}");
     }
+}
+
+#[test]
+fn windows_do_not_publish_one_page_per_round() {
+    let mut model = direct_packets(1, 201);
+    add_sink_owned_egress(&mut model);
+    let (tap, mut rx) = VizObserver::channel(vec![], 4);
+    let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+    let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
+    tap.confirm(&run.result);
+    assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));
+    let mut records = 0;
+    while rx.try_recv().is_some() {
+        records += 1;
+    }
+    assert!(
+        records < run.totals.rounds,
+        "emitted {records} for {} rounds",
+        run.totals.rounds
+    );
 }

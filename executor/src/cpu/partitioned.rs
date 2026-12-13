@@ -323,10 +323,10 @@ impl<'image> Runner<'_, 'image> {
                 });
             let exclusive_horizon_ns = self.task.run_end.min(lookahead_end);
             for (worker, command) in self.commands.iter().enumerate() {
-                send_command(
-                    command,
+                #[rustfmt::skip]
+                send_command(command,
                     OwnedWorkerCommand::RunRound {
-                        exclusive_horizon_ns,
+                        exclusive_horizon_ns, #[cfg(feature = "viz")] sample: false,
                         expected_inbound_batches: expected[worker],
                     },
                 )
