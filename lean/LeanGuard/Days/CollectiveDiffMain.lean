@@ -384,19 +384,23 @@ def usage : String :=
 def main (args : List String) : IO UInt32 := do
   match args with
   | [path] =>
-      let content ← IO.FS.readFile path
-      let shipped := parseCsv content >>= checkRows
-      let reference := parseCsv content >>= checkRowsReference
-      if render shipped != render reference then
-        IO.eprintln s!"DIFFERENTIAL MISMATCH: shipped {render shipped} | reference {render reference}"
-        return 3
-      match shipped with
-      | .ok _ =>
-          IO.println "ACCEPT"
-          pure 0
+      match parseCsv (← IO.FS.readFile path) with
       | .error error =>
-          IO.eprintln s!"REJECT: {error}"
-          pure 1
+          IO.eprintln error
+          pure 2
+      | .ok rows =>
+          let shipped := checkRows rows
+          let reference := checkRowsReference rows
+          if render shipped != render reference then
+            IO.eprintln s!"DIFFERENTIAL MISMATCH: shipped {render shipped} | reference {render reference}"
+            return 3
+          match shipped with
+          | .ok _ =>
+              IO.println "ACCEPT"
+              pure 0
+          | .error error =>
+              IO.eprintln s!"REJECT: {error}"
+              pure 1
   | "mutate" :: seed :: perKind :: paths =>
       match seed.toNat?, perKind.toNat? with
       | some seed, some perKind => runMutate seed perKind paths

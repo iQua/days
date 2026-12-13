@@ -12,13 +12,18 @@ def main (args : List String) : IO UInt32 := do
   | ["witnesses", dir] => LeanGuard.Days.CollectiveWitness.checkDirectory dir
   | [path] =>
       let content ← IO.FS.readFile path
-      match parseCsv content >>= checkRows with
-      | .ok _ =>
-          IO.println "ACCEPT"
-          pure 0
+      match parseCsv content with
       | .error error =>
-          IO.eprintln s!"REJECT: {error}"
-          pure 1
+          IO.eprintln error
+          pure 2
+      | .ok rows =>
+          match checkRows rows with
+          | .ok _ =>
+              IO.println "ACCEPT"
+              pure 0
+          | .error error =>
+              IO.eprintln s!"REJECT: {error}"
+              pure 1
   | _ =>
       IO.eprintln usage
       pure 2
