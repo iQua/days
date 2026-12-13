@@ -269,3 +269,38 @@ fn replay_keeps_parked_host_pacers_through_a_pause_and_restarts_on_the_grid() {
         "pause",
     );
 }
+
+#[test]
+fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
+    let before = Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(552000), None]);
+    before.corrupt(
+        0,
+        "packets",
+        "final,463,0,tcp_data,1000,1,",
+        "final,463,0,tcp_data,1000,0,",
+        "resident packet 463",
+    );
+    let after = Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(552001), None]);
+    after.corrupt(
+        0,
+        "packets",
+        "final,463,0,tcp_data,1000,0,",
+        "final,463,0,tcp_data,1000,1,",
+        "resident packet 463",
+    );
+    for cut in [552500, 552960] {
+        Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(cut), None]);
+    }
+    let (image, routing) = lower(
+        &include_str!("../configs/p15/roce_mixed_tcp.toml")
+            .replace("duration = 0.02", "duration = 0.0005525"),
+    );
+    let short = Capture::run(image, routing, &[None]);
+    short.corrupt(
+        0,
+        "packets",
+        "final,463,0,tcp_data,1000,0,",
+        "final,463,0,tcp_data,1000,1,",
+        "resident packet 463",
+    );
+}

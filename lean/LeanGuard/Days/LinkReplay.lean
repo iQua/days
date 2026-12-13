@@ -292,15 +292,16 @@ private def checkResidents (packets final : Packets) (marked : Std.HashSet Nat)
     if row.stamp == .final && row.event.kind != "timeout" then live := live.insert row.event.payload
   for (id, p) in packets do
     if p.kind == "roce_pacing_timer" then live := live.insert id
+  let mut residents := live
   let outstanding ← rows ledger "at,flow_id,sequence,payload,size_bytes,sent_time_ns,retransmission"
     fun _ get => do return (← get "at", ← u64 (← get "payload"))
   for (cut, id) in outstanding do
-    if cut == "final" then live := live.insert id
-  unless live.size == final.size do throw "resident inventory size mismatch"
-  for id in live do
+    if cut == "final" then residents := residents.insert id
+  unless residents.size == final.size do throw "resident inventory size mismatch"
+  for id in residents do
     let p ← lookup packets id "packet"
     let observed ← lookup final id "resident packet"
-    unless observed == {p with stamp := .final, ce := marked.contains id} do
+    unless observed == {p with stamp := .final, ce := live.contains id && marked.contains id} do
       throw s!"resident packet {id} changed across cut"
 
 /-- Every service reserves a nonpreemptive interval and two unique events.
