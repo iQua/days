@@ -86,6 +86,9 @@ Deficit counters plus a round-robin pointer. Checks: scheduled packets
 satisfy deficit eligibility at service time; deficit/pointer updates match
 the reference rule; queue contents conserved under enqueue/schedule.
 
+In Days AGO, the round-robin pointer visits classes in fixed index order.
+The order in which classes become active does not change that sequence.
+
 ### CUBIC microbench (`cubic_events.csv`)
 
 Demonstrates the design generalizes to end-host congestion-control update

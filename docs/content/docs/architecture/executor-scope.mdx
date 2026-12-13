@@ -38,7 +38,8 @@ At each round, the executor finds the global frontier, adds the minimum channel 
 
 | Capability | Scalar | CPU | Metal | CUDA |
 | --- | --- | --- | --- | --- |
-| FIFO, strict priority, WFQ, DRR, WRR | Yes | Yes | Yes | Yes |
+| FIFO, strict priority, DRR, WRR | Yes | Yes | Yes | Yes |
+| WFQ | Yes | Yes | Rejected | Rejected |
 | TailDrop, ECN ramp | Yes | Yes | Yes | Yes |
 | TCP Reno, TCP CUBIC | Yes | Yes | Yes | Yes |
 | PFC, on switch links and host links | Yes | Yes | Yes | Yes |
@@ -47,7 +48,7 @@ At each round, the executor finds the global frontier, adds the minimum channel 
 | Collective and compute stages, counted joins, stage notifies | Yes | Yes | Yes | Yes |
 | Zero-delay channels | Yes | Rejected | Rejected | Rejected |
 
-Metal and CUDA use checked 320-bit rational components for WFQ. Validation checks checkpoint widths and static weight bounds; runtime arithmetic faults rather than committing an overflowing result. Scalar and CPU use unbounded `BigUint` rational arithmetic.
+Scalar and CPU use arbitrary-precision rationals for WFQ. The denominator of virtual time can grow without bound while a queue stays busy. Metal and CUDA reject any image containing a WFQ queue at validation, including a checkpoint.
 
 Device `RunResult` values contain the canonical state and measurement surface. Scalar and CPU can retain diagnostic-only observation planes; Metal and CUDA omit them. Byte comparisons normalize those reference-only fields first.
 
@@ -71,7 +72,7 @@ Each layer reports errors once it has enough information:
 | --- | --- |
 | Scenario compilation | An unknown key in any table (named with its table); nonzero `time_quantum_ns`; VirtualClock; the legacy drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`; BBR; unsupported flow dependencies or explicit per-flow routes; unsupported pairing/collective form; an `after` list that leaves a host uncovered; a traffic table with both or neither of `size` and `duration`; `[link.pfc]` without `mode = "Pfc"`; `edges` or `hosts` beside `[topology]`; a topology whose counts overflow; an AICB scenario whose trace, `SimAI.conf` or topology fails a check |
 | Image validation (`validate`, run by lowering and by the Metal and CUDA entry points; call it yourself before Scalar or CPU) | State tables that break a named invariant (see [Internals](/docs/internals#checkpoints-and-admission)); a timeout-free RoCE pair whose window cannot reach its next ACK; PFC headroom below the largest reachable frame's requirement |
-| Backend validation | Zero-lookahead parallel channel; invalid device WFQ width; device queue capacity beyond 32 bits |
+| Backend validation | Zero-lookahead parallel channel, WFQ on Metal or CUDA, device queue capacity beyond 32 bits |
 | Device planning | Arithmetic/memory-size overflow, an invalid arena layout, or a plan over the device's memory limit (`DeviceMemoryExceeded`; a single-device plan before its capacity-sized host planes are built, a partitioned CUDA plan before upload) |
 | Device attempt and retry | Capacity demand beyond the current plan or configured cap, invalid readback metadata, or checked arithmetic overflow |
 

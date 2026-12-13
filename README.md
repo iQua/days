@@ -22,9 +22,9 @@ strict-priority, DRR, WRR, and exact-rational WFQ scheduling; ring all-reduce,
 all-gather, reduce-scatter, all-to-all, and send/receive collectives over TCP
 or RoCE queue pairs with delay-only compute stages; fat-tree, torus, dragonfly,
 and Spectrum-X rail topologies; and AICB/SimAI training traces as workloads.
-Every mechanism Days AGO lowers runs on all four backends; a scenario outside
-its model is refused at lowering with a message naming the field, never with a
-silent fallback.
+WFQ runs only on Scalar and CPU. Metal and CUDA reject WFQ at validation.
+Days AGO rejects scenarios outside its model at lowering with a message
+naming the field. It never falls back silently.
 
 ## Quick start
 
