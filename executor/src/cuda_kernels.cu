@@ -7597,9 +7597,8 @@ static __device__ inline bool load_fel_root(
 // T21 fix 1 — the per-block reduction partials, `CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS`
 // words appended after the FEL-root cache in the same scratch region.
 //
-// A sweep block writes ONLY its own row, and only from lane 0 after that block's own
-// `__syncthreads()`. A combine reads rows written by a PREVIOUS dispatch. There is therefore no
-// cross-block ordering to establish: the dispatch boundary establishes it.
+// Lane 0 writes only its block's row. It publishes the identity directly for an empty block
+// or the result after the block reduction. The combine reads every row in a later dispatch.
 static __device__ inline ulong round_scratch_partials(const ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET] +
         params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
@@ -7657,6 +7656,19 @@ static __device__ inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
+// The horizon kernels launch 32 full warps per block. Reduce unsigned times
+// lexicographically: only lanes with the least high word can supply the low word.
+// Vote on validity separately because a real head can have all 64 bits set.
+__device__ __forceinline__ void reduce_horizon_warp(ulong &minimum, bool &valid) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = valid ? uint(minimum >> 32) : ~0u;
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = valid && high == best_high ? uint(minimum) : ~0u;
+    uint best_low = __reduce_min_sync(mask, low);
+    valid = __any_sync(mask, valid);
+    minimum = valid ? (ulong(best_high) << 32) | best_low : 0;
+}
+
 // T21 fix 1 — the horizon's Θ(N) FEL-root sweep, on the whole grid.
 //
 // This is the most expensive of the five re-gridded phases: it is the one that pays `fel_peek` per
@@ -7669,8 +7681,8 @@ static __device__ inline ulong load_compaction_count(
 // the next dispatch.
 extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7679,7 +7691,15 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
     ) {
         return;
     }
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= OWNED_LP_COUNT) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, 0);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong minimum = 0;
     bool valid = false;
@@ -7702,27 +7722,21 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            if (
-                validity[lane + stride_lanes] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride_lanes] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride_lanes];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, minima[0]);
-        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(validity[0]));
+        store_round_partial(stream_state, params, blockIdx.x, 0, minimum);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(valid));
     }
 }
 
@@ -7734,8 +7748,8 @@ extern "C" __global__ void days_horizon_sweep(DAYS_BUFFERS) {
 // so both dispatches take the same branch, and the combine never reads partials the sweep skipped.
 extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong minima[1024];
-    __shared__ uint validity[1024];
+    __shared__ ulong minima[32];
+    __shared__ uint validity[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -7760,30 +7774,23 @@ extern "C" __global__ void days_horizon(DAYS_BUFFERS) {
             valid = true;
         }
     }
-    minima[lane] = minimum;
-    validity[lane] = valid ? 1 : 0;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            if (
-                validity[lane + stride] != 0 &&
-                (
-                    validity[lane] == 0 ||
-                    minima[lane + stride] < minima[lane]
-                )
-            ) {
-                minima[lane] = minima[lane + stride];
-                validity[lane] = 1;
-            }
-        }
-        __syncthreads();
+    reduce_horizon_warp(minimum, valid);
+    if (lane % 32 == 0) {
+        minima[lane / 32] = minimum;
+        validity[lane / 32] = valid;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    minimum = minima[lane];
+    valid = validity[lane] != 0;
+    reduce_horizon_warp(minimum, valid);
     if (lane != 0) {
         return;
     }
-    minimum = minima[0];
     if (
-        validity[0] == 0 ||
+        !valid ||
         (control[C_RUN_END_HI] == 0 && minimum >= control[C_RUN_END_LO])
     ) {
         control[C_DONE] = 1;
@@ -8019,6 +8026,17 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 }
 #endif
 
+// Both round-control launches use 32 whole warps. NONE is the unsigned
+// minimum's identity. The unfinished vote is independent of the winning LP.
+__device__ __forceinline__ void reduce_round_control_warp(ulong &first_error, uint &unfinished) {
+    constexpr uint mask = 0xffffffffu;
+    uint high = uint(first_error >> 32);
+    uint best_high = __reduce_min_sync(mask, high);
+    uint low = high == best_high ? uint(first_error) : ~0u;
+    first_error = (ulong(best_high) << 32) | __reduce_min_sync(mask, low);
+    unfinished = __any_sync(mask, unfinished);
+}
+
 // T21 fix 1 — the round-control scans, on the whole grid.
 //
 // One active-worklist scan, two partition-free reductions. `days_round_reset` cleared every LP's
@@ -8032,8 +8050,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void days_round_mechanisms(DAYS_
 // worklist was divided, and the active set needs no construction beyond the existing compaction.
 extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8042,7 +8060,15 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
         return;
     }
 
-    ulong first = ulong(blockIdx.x) * ulong(blockDim.x) + ulong(threadIdx.x);
+    ulong block_first = ulong(blockIdx.x) * ulong(blockDim.x);
+    if (block_first >= control[C_ACTIVE]) {
+        if (lane == 0) {
+            store_round_partial(stream_state, params, blockIdx.x, 0, NONE);
+            store_round_partial(stream_state, params, blockIdx.x, 1, 0);
+        }
+        return;
+    }
+    ulong first = block_first + ulong(threadIdx.x);
     ulong stride = ulong(gridDim.x) * ulong(blockDim.x);
     ulong first_error = NONE;
     uint unfinished = 0;
@@ -8059,25 +8085,21 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
             break;
         }
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride_lanes = 512; stride_lanes != 0; stride_lanes >>= 1) {
-        if (lane < stride_lanes) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride_lanes]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride_lanes];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane == 0) {
-        store_round_partial(stream_state, params, blockIdx.x, 0, first_errors[0]);
-        store_round_partial(
-            stream_state,
-            params,
-            blockIdx.x,
-            1,
-            ulong(unfinished_lanes[0])
-        );
+        store_round_partial(stream_state, params, blockIdx.x, 0, first_error);
+        store_round_partial(stream_state, params, blockIdx.x, 1, ulong(unfinished));
     }
 }
 
@@ -8085,8 +8107,8 @@ extern "C" __global__ void days_round_control_sweep(DAYS_BUFFERS) {
 // and nothing between the two dispatches writes a word it reads.
 extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
     uint lane = threadIdx.x;
-    __shared__ ulong first_errors[1024];
-    __shared__ uint unfinished_lanes[1024];
+    __shared__ ulong first_errors[32];
+    __shared__ uint unfinished_lanes[32];
     if (
         control[C_ERROR] != 0 ||
         control[C_DONE] != 0 ||
@@ -8108,27 +8130,29 @@ extern "C" __global__ void days_round_control(DAYS_BUFFERS) {
         );
         unfinished |= uint(load_round_partial(stream_state, params, block, 1) != 0);
     }
-    first_errors[lane] = first_error;
-    unfinished_lanes[lane] = unfinished;
-    __syncthreads();
-    for (uint stride = 512; stride != 0; stride >>= 1) {
-        if (lane < stride) {
-            first_errors[lane] = min(first_errors[lane], first_errors[lane + stride]);
-            unfinished_lanes[lane] |= unfinished_lanes[lane + stride];
-        }
-        __syncthreads();
+    reduce_round_control_warp(first_error, unfinished);
+    if (lane % 32 == 0) {
+        first_errors[lane / 32] = first_error;
+        unfinished_lanes[lane / 32] = unfinished;
     }
+    __syncthreads();
+    if (lane >= 32) {
+        return;
+    }
+    first_error = first_errors[lane];
+    unfinished = unfinished_lanes[lane];
+    reduce_round_control_warp(first_error, unfinished);
     if (lane != 0) {
         return;
     }
-    if (first_errors[0] != NONE) {
-        ulong state = first_errors[0] * LP_STATE_WORDS;
+    if (first_error != NONE) {
+        ulong state = first_error * LP_STATE_WORDS;
         control[C_ERROR] = lp_state[state + L_ERROR];
         control[C_ERROR_ARENA] = lp_state[state + L_ERROR_ARENA];
         control[C_ERROR_NODE] = lp_state[state + L_ERROR_NODE];
         control[C_ERROR_CAPACITY] = lp_state[state + L_ERROR_CAPACITY];
         control[C_ERROR_DEMAND] = lp_state[state + L_ERROR_DEMAND];
-    } else if (unfinished_lanes[0] != 0) {
+    } else if (unfinished != 0) {
         control[C_RELAUNCHES] += 1;
     } else {
         control[C_CONTINUATION] = 2;
