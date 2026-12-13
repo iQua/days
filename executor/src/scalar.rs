@@ -58,6 +58,7 @@ pub enum TcpTransitionInput {
     },
     Timeout {
         flight_size_bytes: u64,
+        recovery_high_sequence: u64,
     },
 }
 
@@ -4011,6 +4012,7 @@ impl<'image> TransitionState<'image> {
                 tcp.highest_ack = acknowledgment;
                 acknowledged_through = Some(acknowledgment);
                 tcp.duplicate_acks = 0;
+                tcp.recovery_high_sequence = tcp.control.recovery_high_sequence();
                 superseded = tcp.active_timer.take();
                 if tcp.control.phase() == crate::TcpPhase::FastRecovery
                     && acknowledgment < tcp.recovery_high_sequence
@@ -4036,7 +4038,7 @@ impl<'image> TransitionState<'image> {
                         .set_recovery_high_sequence(tcp.recovery_high_sequence);
                     superseded = tcp.active_timer.take();
                     retransmit = Some(tcp.highest_ack);
-                } else if tcp.duplicate_acks > 3 {
+                } else if tcp.control.phase() == crate::TcpPhase::FastRecovery {
                     fill = true;
                 }
             }
@@ -4161,6 +4163,9 @@ impl<'image> TransitionState<'image> {
                 let flight_size_bytes = tcp.bytes_in_flight;
                 tcp.control
                     .on_timeout(tcp.bytes_in_flight, event.key.time_ns);
+                tcp.duplicate_acks = 0;
+                tcp.recovery_high_sequence = tcp.next_sequence;
+                tcp.control.set_recovery_high_sequence(tcp.next_sequence);
                 tcp.rto_ns = timer.rto_ns.saturating_mul(2).min(60_000_000_000);
                 let sequence = tcp.highest_ack;
                 generator.kind = FlowGeneratorKind::Tcp(tcp);
@@ -4172,7 +4177,10 @@ impl<'image> TransitionState<'image> {
                         node: node.id,
                         flow: generator.flow,
                         mss_bytes: tcp.mss_bytes,
-                        input: TcpTransitionInput::Timeout { flight_size_bytes },
+                        input: TcpTransitionInput::Timeout {
+                            flight_size_bytes,
+                            recovery_high_sequence: tcp.next_sequence,
+                        },
                         before,
                         after: tcp.control,
                     },
@@ -7166,6 +7174,10 @@ impl<'image> TransitionState<'image> {
                         retransmission: false,
                     }),
                 });
+                // A recovery duplicate or partial ACK permits one fresh segment.
+                if tcp.control.phase() == crate::TcpPhase::FastRecovery {
+                    break;
+                }
             }
         }
 

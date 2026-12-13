@@ -1,4 +1,6 @@
-//! Stable CSV projection for LeanGuard TCP transition replay.
+//! Days TCP v1 CSV projection for LeanGuard replay. In the existing 40 columns
+//! ca_credit carries Reno bytes or CUBIC W_est, w_last_max_scaled is cwnd_prior,
+//! and recovery_high_input carries next_sequence on duplicates and timeouts.
 
 use std::fmt::{self, Write};
 
@@ -62,9 +64,17 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
                 None,
                 Some(recovery_high_sequence),
             ),
-            TcpTransitionInput::Timeout { flight_size_bytes } => {
-                ("timeout", None, None, flight_size_bytes, None, None)
-            }
+            TcpTransitionInput::Timeout {
+                flight_size_bytes,
+                recovery_high_sequence,
+            } => (
+                "timeout",
+                None,
+                None,
+                flight_size_bytes,
+                None,
+                Some(recovery_high_sequence),
+            ),
         };
         let algorithm = record.before.label();
         debug_assert_eq!(algorithm, record.after.label());
@@ -179,6 +189,7 @@ mod tests {
             mss_bytes: 512,
             input: TcpTransitionInput::Timeout {
                 flight_size_bytes: 1024,
+                recovery_high_sequence: 1024,
             },
             before: control,
             after: control,
@@ -201,6 +212,7 @@ mod tests {
             mss_bytes: 512,
             input: TcpTransitionInput::Timeout {
                 flight_size_bytes: 1024,
+                recovery_high_sequence: 1024,
             },
             before: control,
             after: control,
