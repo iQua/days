@@ -58,16 +58,15 @@ Call `validate(&checkpoint, backend)`, or wrap it with `ValidatedImage::new(chec
 
 Validation checks a fixed list of invariants on the state tables. It does not establish that a state is reachable by any run, and it is not complete in either direction:
 
-- The admission tests save Scalar checkpoints at successive event times of their scenarios, feed each one back in unchanged, and require every backend's validator to accept it, directly and through `ValidatedImage::new`. Some checkpoints that a real run produces are still refused, each with a named validation error.
+- The admission tests save Scalar checkpoints at successive event times of their scenarios, feed each one back in unchanged, and require every backend's validator to accept it, directly and through `ValidatedImage::new`. A sample is evidence, not a proof that every produced checkpoint is accepted. The time rule below also refuses some checkpoints whose remaining deadlines would in fact fit, when the stop time lies close to `u64::MAX`.
 - Some states that no current run produces are accepted. For example, an imported retransmission timeout that no armed timer owns is accepted by design and stays schedulable until it fires, although a run removes a timeout as soon as feedback supersedes it.
 
 The checks that do exist each name the invariant they enforce. Some of them:
 
 | Check | Refusal |
 | --- | --- |
+| No `TxReady` service wakeup is pending. A run issues a wakeup at the instant of the event that needs it and consumes it within that instant, which a checkpoint cannot split, and lowering never seeds one. | `image contains a pending TxReady at initial event ... on ...` |
 | A packet waits in a queue or is in flight, not both. | `payload ... is both queued and in flight at ...` |
-| A marked TCP data packet that only a pending `TxReady` names must also have a pending arrival. | `payload ... marked TCP data has only a TxReady reference` |
-| An unmarked TCP data packet that only a pending `TxReady` at time 0 names must equal its sender's ledger entry. A later wakeup may outlive the ACK or retransmission of its packet and is not checked against the ledger. | `payload ... TCP data has only a TxReady reference and no matching ledger entry` |
 | A TCP data completion has its arrival. | `payload ... TCP data completion has no RemoteArrival` |
 | A TCP attempt belongs to one flow. | `flow ... TCP attempt is reserved by another flow ...`; `flow ... TCP last attempt belongs to another flow ...` |
 | A pacing timer has the generator, payload and deadline it was armed with. | `PacingTimer has no matching generator` |
@@ -78,6 +77,14 @@ The checks that do exist each name the invariant they enforce. Some of them:
 | WFQ finish tags are positive and ordered, and name exactly the waiting and in-service packets. | `... WFQ finish tag for waiting packet ... must be positive`, and related messages |
 
 Validation also checks the resources a checkpoint can use before the stop time: origin sequence numbers, payload identifiers, generated events, pacing credit and timer firings must stay representable. For a parked RoCE pair, and for the timeout firings of any pair with a nonzero timeout, the bound counts from the image's earliest pending event at or before the stop, whichever flow it belongs to. The ACK-progress rule of [RoCE queue pairs](/docs/configuration/flows#roce-queue-pairs) applies to timeout-free pairs only.
+
+One rule bounds time, for fresh images and checkpoints alike, on every backend. Let `latest` be the later of the stop time and the last pending event's time (a checkpoint can hold events beyond the stop). Validation adds a conservative service bound, the serialization and propagation of every resident and future packet on every link of its route plus reverse PFC frames, and one timer interval: the longest interval any live generator may still arm (for TCP the larger of its current RTO and the 60 s cap, for RoCE the larger of its RTO and pacing interval, for rate and DCQCN sources their pacing interval, for a staged or constant source its interval). If `latest + service + timer` exceeds `u64::MAX`, the image is refused:
+
+```text
+time ... plus conservative service and timer horizon (... ns service, ... ns timers) exceeds u64
+```
+
+The bound is deliberately loose: a run whose actual last deadline would fit can be refused when its stop time is within this margin of `u64::MAX`. Ordinary stop times are far from it.
 
 `ValidatedImage::new(image, backend)` validates once and carries the verdict. A device run reuses that verdict only while the image still owns the tables it was validated with: `RunImage::take_states` empties them, and the next run validates again.
 
