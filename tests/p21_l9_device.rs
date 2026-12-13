@@ -242,3 +242,52 @@ fn last_duration_emission_needs_no_successor_on_devices() {
     let result = check(&image, None, ObservationMode::Full);
     assert_eq!(result.host_states[0].generators[0].packets_emitted, 1);
 }
+
+#[test]
+fn fresh_images_and_producer_cuts_have_no_pending_tx_ready() {
+    for path in [
+        "configs/leanguard/ecmp_fattree_short.toml", // TCP
+        "configs/leanguard/aqm_roce_acks.toml",
+        "configs/leanguard/fifo_pfc.toml",
+    ] {
+        let mut image = compile_config(path).unwrap();
+        for _ in 0..40 {
+            // Save just past one event time, including every local
+            // continuation at that instant. Restore all four tables.
+            let Some(event) = image.initial_events.first() else {
+                break;
+            };
+            assert!(
+                image
+                    .initial_events
+                    .iter()
+                    .all(|e| e.kind != EventKind::TxReady),
+                "{path}"
+            );
+            let cut = Some(event.key.time_ns + 1);
+            let scalar = days_executor::run_scalar(&image, cut).unwrap();
+            for workers in [1, 2] {
+                let config = CpuConfig {
+                    workers,
+                    ..CpuConfig::default()
+                };
+                let cpu = days_executor::run_cpu(&image, cut, config).unwrap();
+                assert_eq!(cpu.result, scalar, "{path} at {cut:?}, CPU {workers}");
+            }
+            image.host_states = scalar.host_states;
+            image.switch_states = scalar.switch_states;
+            image.initial_events = scalar.pending_events;
+            image.initial_packets = scalar.resident_packets;
+            for backend in [
+                Backend::Scalar,
+                Backend::Cpu { workers: 1 },
+                Backend::Cpu { workers: 2 },
+                Backend::Metal,
+                Backend::Cuda,
+            ] {
+                validate(&image, backend).unwrap();
+                ValidatedImage::new(image.clone(), backend).unwrap();
+            }
+        }
+    }
+}
