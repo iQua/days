@@ -9,12 +9,12 @@ one `RunSummaryV1` JSON document.
 
 Select the engine with `--engine <legacy|days>`:
 
-- `--engine days`: compiles the scenario in-process (`compile_config` or
+- `--engine days` (default): compiles the scenario in-process (`compile_config` or
   `compile_config_with_witnesses`), runs the Scalar oracle in `ObservationMode::Full`
   with an optional `--exclusive-horizon-ns`, writes the Days single-log certificate CSVs
   and companions (plus `<log_path>/witnesses/` when `--witness-checker` is given), and
   dispatches to the `days_*_check` executables with their subcommands and companion files.
-- `--engine legacy` (default): launches the separately built `days-legacy` binary,
+- `--engine legacy`: launches the separately built `days-legacy` binary,
   discovers the seven legacy trace files, and invokes the `legacy_*_check` executables
   (plus `days_tcp_check` for `tcp_events.csv`).
 
@@ -27,14 +27,13 @@ build every checker the runner may select with the script CI uses:
 bash lean/scripts/build-all-executables.sh
 ```
 
-### Days (`--engine days`)
+### Days (`--engine days`, default)
 
 Compile and run a scenario in-process and check every emitted Days certificate:
 
 ```bash
 rm -rf logs/sched_drr
 cargo run --bin leanguard-run -- \
-  --engine days \
   --config configs/leanguard/sched_drr.toml \
   --log-path logs/sched_drr \
   --checker-dir lean/.lake/build/bin
@@ -45,7 +44,6 @@ Cut a run at an exclusive horizon and also run witness-directory checkers:
 ```bash
 rm -rf logs/roce_prefix
 cargo run --bin leanguard-run -- \
-  --engine days \
   --config configs/p15/roce_feedback_priority.toml \
   --log-path logs/roce_prefix \
   --exclusive-horizon-ns 300000 \
@@ -57,7 +55,6 @@ Re-check an existing Days log directory without rerunning the simulator:
 
 ```bash
 cargo run --bin leanguard-run -- \
-  --engine days \
   --mode check-only \
   --config configs/leanguard/sched_drr.toml \
   --log-path logs/sched_drr \
@@ -70,6 +67,7 @@ cargo run --bin leanguard-run -- \
 cargo build -p days-legacy --features dcqcn,l2_pfc,lean --bin days-legacy
 rm -rf logs/dcqcn_simple
 cargo run --bin leanguard-run -- \
+  --engine legacy \
   --config configs/dcqcn_simple.toml \
   --legacy-runner target/debug/days-legacy \
   --checker-dir lean/.lake/build/bin
@@ -83,6 +81,7 @@ Check an existing legacy log directory without rerunning the simulator:
 
 ```bash
 cargo run --bin leanguard-run -- \
+  --engine legacy \
   --config configs/dcqcn_simple.toml \
   --mode check-only \
   --checker-dir lean/.lake/build/bin
@@ -92,7 +91,7 @@ cargo run --bin leanguard-run -- \
 
 - `--config <path>`: required TOML path; `log_path` is read from it unless overridden
   with `--log-path` under `--engine days` (defaults to `./output` if absent).
-- `--engine <legacy|days>`: engine and checker family; default `legacy`.
+- `--engine <legacy|days>`: engine and checker family; default `days`.
 - `--mode <simulate-and-check|check-only>`: default `simulate-and-check`.
 - `--checker-dir <path>`: default `lean/.lake/build/bin`.
 - `--log-path <path>`: (`--engine days` only) override `log_path` from the config.
@@ -119,7 +118,8 @@ cargo run --bin leanguard-run -- \
 - `--coverage` and `--coverage-dir <path>`: request checker coverpoints and
   include their union/per-checker sets in the JSON summary. Under `--engine days`,
   `--coverage-out` is passed only to checkers that emit coverpoint reports (currently
-  `days_tcp_check` and `days_sp_check`), using one report file per checker ID.
+  `days_tcp_check`, `days_sp_check`, `days_aqm_check`, and `days_dcqcn_check`), using
+  one report file per checker ID.
 
 ## Discovery and checker selection
 

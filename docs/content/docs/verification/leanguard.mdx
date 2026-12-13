@@ -109,13 +109,15 @@ refuses the run.
 
 ## Simulate and check legacy traces
 
-`leanguard-run` runs the separately built `days-legacy` binary, discovers traces from `traces.json` (or a
-known-filename fallback), and invokes the matching checkers:
+`leanguard-run` defaults to `--engine days`; pass `--engine legacy` to run the separately built
+`days-legacy` binary, discover traces from `traces.json` (or a known-filename fallback), and
+invoke the matching legacy checkers:
 
 ```bash
 cargo build -p days-legacy --features dcqcn,lean,l2_pfc --bin days-legacy
 rm -rf logs/ci/leanguard_dcqcn
 cargo run --bin leanguard-run -- \
+  --engine legacy \
   --config configs/ci/leanguard_dcqcn.toml \
   --legacy-runner target/debug/days-legacy \
   --checker-dir lean/.lake/build/bin
@@ -125,6 +127,7 @@ Re-check the existing `log_path` without rerunning the simulator:
 
 ```bash
 cargo run --bin leanguard-run -- \
+  --engine legacy \
   --config configs/ci/leanguard_dcqcn.toml \
   --mode check-only \
   --checker-dir lean/.lake/build/bin
@@ -329,9 +332,10 @@ Committed Days AGO certificate fixtures can be checked directly, for example:
 ./.lake/build/bin/days_tcp_check fixtures/days/tcp/reno-compiled-tcp-events.csv
 ```
 
-The legacy checkers, `days_tcp_check`, and `days_sp_check` also accept
-`--coverage-out <path>`. `leanguard-run --coverage` uses that option and aggregates returned
-coverpoints. The other Days checkers do not expose the coverage flag.
+The legacy checkers, `days_tcp_check`, `days_sp_check`, `days_aqm_check`, and
+`days_dcqcn_check` also accept `--coverage-out <path>`. `leanguard-run --coverage` uses
+that option and aggregates returned coverpoints. The other Days checkers do not expose the
+coverage flag.
 
 ## Legacy certificate semantics
 
@@ -735,11 +739,14 @@ reject with a named message.
   `run-drr-fixtures.sh`, `run-drr-coverage-fixtures.sh`, `run-wfq-fixtures.sh`,
   `run-wfq-coverage-fixtures.sh`), on hand-written legacy-schema fixtures.
 
-`protocol-traces` runs `leanguard-run --coverage` with the legacy engine (`days-legacy`) on each
-of the six `configs/ci/leanguard_*.toml` fixtures. A step then reads the JSON summary and requires
-that the simulator succeeded, that at least one trace was discovered, that every expected checker
-accepted, and that each expected checker reported nonempty coverage and `stats` with `rows > 0`
-and `processed_rows == rows`. It certifies Legacy Days only.
+`protocol-traces` runs `leanguard-run --engine days --mode simulate-and-check --coverage` on
+Days scenarios covering TCP Reno and CUBIC (`days_tcp_check`), DCQCN (`days_dcqcn_check:trace`),
+AQM ECN ramp (`days_aqm_check`), PFC, DRR, and WFQ (`days_mechanisms_check` `pfc`/`drr`/`wfq`),
+Static Priority (`days_sp_check`), and producer witness replay (`--witness-checker replay`,
+`days_mechanisms_check:replay`). A verification step reads the JSON summary and checks that the
+run accepted, discovered traces from the manifest, ran every expected checker with finite
+`runtime_ms`, and recorded nonempty evidence (positive CSV rows, nonempty coverpoints with
+`processed_rows == rows` for coverage-emitting checkers, and `dispatches > 0` for witness replay).
 
 The main CI workflow's `leanguard` test shard builds every Lean executable, then runs the Rust
 tests that call the checkers, including the witness replay tests `l16_*` through `l19_*` and

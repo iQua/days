@@ -50,8 +50,8 @@ struct Cli {
     #[arg(long)]
     config: PathBuf,
 
-    /// Simulator and checker family: frozen legacy Days or in-process Days.
-    #[arg(long, value_enum, default_value_t = Engine::Legacy)]
+    /// Simulator and checker family: in-process Days (default) or frozen legacy Days.
+    #[arg(long, value_enum, default_value_t = Engine::Days)]
     engine: Engine,
 
     #[arg(long, value_enum, default_value_t = Mode::SimulateAndCheck)]
@@ -991,32 +991,33 @@ fn discover_days_traces(
         opt.ok_or_else(|| format!("Missing {what} for {}", log_path.join(owner).display()))
     };
 
-    for (file, exe, supports_coverage) in [
-        ("tcp_events.csv", "days_tcp_check", true),
-        ("aqm_events.csv", "days_aqm_check", false),
+    for (file, exe) in [
+        ("tcp_events.csv", "days_tcp_check"),
+        ("aqm_events.csv", "days_aqm_check"),
     ] {
         if present.contains(file) {
-            let inv = CheckerInvocation::new(exe, exe, vec![arg(file)]);
-            invocations.push(if supports_coverage {
-                inv.with_coverage()
-            } else {
-                inv
-            });
+            invocations.push(CheckerInvocation::new(exe, exe, vec![arg(file)]).with_coverage());
         }
     }
     if present.contains("dcqcn_events.csv") {
         if let Some(cnp) = &cnp {
-            invocations.push(CheckerInvocation::new(
-                "days_dcqcn_check:trace",
-                "days_dcqcn_check",
-                vec!["trace".into(), arg("dcqcn_events.csv"), cnp.clone().into()],
-            ));
+            invocations.push(
+                CheckerInvocation::new(
+                    "days_dcqcn_check:trace",
+                    "days_dcqcn_check",
+                    vec!["trace".into(), arg("dcqcn_events.csv"), cnp.clone().into()],
+                )
+                .with_coverage(),
+            );
         } else {
-            invocations.push(CheckerInvocation::new(
-                "days_dcqcn_check",
-                "days_dcqcn_check",
-                vec![arg("dcqcn_events.csv")],
-            ));
+            invocations.push(
+                CheckerInvocation::new(
+                    "days_dcqcn_check",
+                    "days_dcqcn_check",
+                    vec![arg("dcqcn_events.csv")],
+                )
+                .with_coverage(),
+            );
         }
     }
     for (file, mode, name, with_pfc) in [

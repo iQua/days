@@ -33,8 +33,6 @@ fn run_leanguard(args: &[&str], expected_code: i32) -> Value {
 fn run_days(config: &Path, log_path: &Path, extra: &[&str], expected_code: i32) -> Value {
     let checker_dir = checker_dir();
     let mut args = vec![
-        "--engine",
-        "days",
         "--config",
         config.to_str().unwrap(),
         "--log-path",
@@ -221,14 +219,26 @@ fn days_sp_accepts_with_coverage_and_rejects_mutation() {
 
 #[test]
 fn days_aqm_accepts_and_rejects_mutation() {
-    assert_accept_then_reject_on_mutation(
+    let accepted = assert_accept_then_reject_on_mutation(
         "configs/leanguard/aqm_roce_acks.toml",
-        &[],
+        &["--coverage"],
         "days_aqm_check",
         "aqm_events.csv",
         "ecn_after",
         |cells, col| cells[col("action")] == "mark",
         |v| if v == "1" { "0".into() } else { "1".into() },
+    );
+    let aqm = find_checker(&accepted, "days_aqm_check");
+    assert!(
+        aqm["coverage"]
+            .as_array()
+            .is_some_and(|pts| !pts.is_empty()),
+        "{aqm}"
+    );
+    assert!(
+        aqm["stats"]["rows"].as_u64().is_some_and(|n| n > 0)
+            && aqm["stats"]["processed_rows"] == aqm["stats"]["rows"],
+        "{aqm}"
     );
 }
 
@@ -238,15 +248,31 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
     let log_path = tmp.path().join("logs");
     let config = repo_path("configs/p14/dcqcn_t26.toml");
 
-    let accepted = run_days(&config, &log_path, &[], 0);
+    let accepted = run_days(&config, &log_path, &["--coverage"], 0);
     let dcqcn = find_checker(&accepted, "days_dcqcn_check:trace");
     assert_eq!(dcqcn["status"], "accept");
     assert_eq!(dcqcn["argv"][1], "trace");
+    assert!(
+        dcqcn["coverage"]
+            .as_array()
+            .is_some_and(|pts| !pts.is_empty()),
+        "{dcqcn}"
+    );
+    assert!(
+        dcqcn["stats"]["rows"].as_u64().is_some_and(|n| n > 0)
+            && dcqcn["stats"]["processed_rows"] == dcqcn["stats"]["rows"],
+        "{dcqcn}"
+    );
 
     // Mutate one DCQCN transition field.
     let dcqcn_path = log_path.join("dcqcn_events.csv");
     let orig_dcqcn = mutate_csv_field(&dcqcn_path, "after_current_rate_bps", |_, _| true, bump_u64);
-    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
+    let rejected = run_days(
+        &config,
+        &log_path,
+        &["--mode", "check-only", "--coverage"],
+        1,
+    );
     assert_eq!(
         find_checker(&rejected, "days_dcqcn_check:trace")["status"],
         "reject"
@@ -256,7 +282,12 @@ fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
     // Mutate one CNP companion field.
     let cnp_path = log_path.join("dcqcn_cnp_arrivals.csv");
     let orig_cnp = mutate_csv_field(&cnp_path, "time_ns", |_, _| true, bump_u64);
-    let rejected = run_days(&config, &log_path, &["--mode", "check-only"], 1);
+    let rejected = run_days(
+        &config,
+        &log_path,
+        &["--mode", "check-only", "--coverage"],
+        1,
+    );
     assert_eq!(
         find_checker(&rejected, "days_dcqcn_check:trace")["status"],
         "reject"
@@ -531,16 +562,41 @@ fn days_engine_refuses_non_empty_log_path_and_invalid_cross_engine_flags() {
     let cfg = config.to_str().unwrap();
     for (args, expected_err) in [
         (
-            vec!["--config", cfg, "--exclusive-horizon-ns", "100"],
+            vec![
+                "--engine",
+                "legacy",
+                "--config",
+                cfg,
+                "--exclusive-horizon-ns",
+                "100",
+            ],
             "--exclusive-horizon-ns requires --engine days",
         ),
         (
-            vec!["--config", cfg, "--witness-checker", "roce"],
+            vec![
+                "--engine",
+                "legacy",
+                "--config",
+                cfg,
+                "--witness-checker",
+                "roce",
+            ],
             "--witness-checker requires --engine days",
         ),
         (
-            vec!["--config", cfg, "--log-path", logs.to_str().unwrap()],
+            vec![
+                "--engine",
+                "legacy",
+                "--config",
+                cfg,
+                "--log-path",
+                logs.to_str().unwrap(),
+            ],
             "--log-path requires --engine days",
+        ),
+        (
+            vec!["--config", cfg, "--legacy-runner", "/usr/bin/true"],
+            "--legacy-runner applies only to --engine legacy",
         ),
         (
             vec![
