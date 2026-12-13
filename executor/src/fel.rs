@@ -19,7 +19,7 @@
 //! image that runs to `Ok` therefore produces the same bytes as with the ordered map; an image
 //! with a duplicate key still fails with `DuplicateEventKey`, possibly later in the run.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::event::{Event, EventKey, EventKind};
@@ -168,46 +168,29 @@ impl FutureEvents {
     }
 }
 
-/// Which container holds the next minimum event in [`ScalarFutureEvents::pop_hot`].
-#[derive(Clone, Copy)]
-enum PopSource {
-    Front,
-    Inbox,
-    Timer,
-}
-
-/// Initial capacity reserved on a radix bucket's first use so small runs avoid repeated doublings.
-const BUCKET_INITIAL_CAPACITY: usize = 64;
-
 /// The global future-event list of one Scalar run, popped in ascending `EventKey` order.
 ///
 /// Scalar holds all pending events of the whole network in one queue (often ~1M events, tens of
-/// megabytes). A flat binary heap exceeds L2/L3 cache and incurs dependent, branch-unpredictable
-/// cache misses per `pop`. Because Scalar execution is monotone in `key.time_ns` (every initial
-/// event has `time_ns >= 0`, and `TransitionState::insert_child` rejects any child with
+/// megabytes). A flat binary heap spills L2/L3 cache and incurs dependent, branch-unpredictable
+/// cache misses on every `pop`. Because Scalar execution is monotone in `key.time_ns` (every
+/// initial event has `time_ns >= 0`, and `TransitionState::insert_child` rejects any child with
 /// `child.key <= parent.key`), a 64-bucket monotone radix heap on `key.time_ns` partitions future
 /// events by the highest differing bit from `last_time_ns`:
 ///
 /// - `insert`: O(1) `xor` + `leading_zeros` and sequential append into a contiguous bucket `Vec`
-///   that keeps its high-water buffer across pulls (no per-event allocation).
-/// - `pop`: pops in O(1) from the L1-hot `front` (events at `last_time_ns`, sorted descending) or
-///   `inbox` (same-time children inserted during `last_time_ns`). When both empty, one linear
-///   sequential pass pulls the lowest non-empty bucket `b` into `front` and strictly lower buckets
-///   `0..b`, so each event moves strictly downward at most 64 times over its lifetime.
+///   that retains its high-water buffer across pulls (no per-event allocation).
+/// - `pop`: pops from `current`, a small min-heap holding only events at `last_time_ns`. When
+///   `current` empties, one linear pass pulls the lowest non-empty bucket `b` into `current` and
+///   strictly lower buckets `0..b`, so each event moves strictly downward at most 64 times.
 /// - `timers`: retransmission timeouts stay in a `BTreeMap` so `remove_superseded_timer` is
 ///   unchanged; `last_time_ns` never advances past the earliest pending timer.
 pub(crate) struct ScalarFutureEvents {
-    /// Current monotone timestamp floor. Every event in `front` and `inbox` has
-    /// `key.time_ns == last_time_ns`; every event in `buckets[b]` has `key.time_ns > last_time_ns`
-    /// with highest differing bit `b = 63 - (time_ns ^ last_time_ns).leading_zeros()`.
+    /// Current monotone timestamp floor. Every event in `current` has `key.time_ns == last_time_ns`;
+    /// every event in `buckets[b]` has `key.time_ns > last_time_ns` with highest differing bit
+    /// `b = 63 - (time_ns ^ last_time_ns).leading_zeros()`.
     last_time_ns: u64,
-    /// Pending non-timer events at `last_time_ns`, sorted descending by `EventKey` so `last()` is
-    /// the minimum key.
-    front: Vec<Event>,
-    /// Same-time non-timer events inserted while `last_time_ns` is active. Kept as a min-heap so
-    /// adversarial same-time insertions stay O(log k) worst-case; drained into `front` once
-    /// `front` empties so each event is sorted at most once.
-    inbox: BinaryHeap<Pending>,
+    /// Pending non-timer events at `last_time_ns`, ordered as a min-heap by `EventKey`.
+    current: BinaryHeap<Pending>,
     /// Future non-timer events (`time_ns > last_time_ns`), indexed by highest differing bit `0..64`.
     buckets: [Vec<Event>; 64],
     /// Minimum `time_ns` currently in each bucket (`u64::MAX` when empty).
@@ -228,8 +211,7 @@ impl ScalarFutureEvents {
     pub(crate) fn new() -> Self {
         Self {
             last_time_ns: 0,
-            front: Vec::new(),
-            inbox: BinaryHeap::new(),
+            current: BinaryHeap::new(),
             buckets: [const { Vec::new() }; 64],
             bucket_min: [u64::MAX; 64],
             non_empty: 0,
@@ -248,11 +230,7 @@ impl ScalarFutureEvents {
     fn push_bucket(&mut self, event: Event) {
         let time_ns = event.key.time_ns;
         let b = Self::bucket_index(time_ns, self.last_time_ns);
-        let bucket = &mut self.buckets[b];
-        if bucket.capacity() == 0 {
-            bucket.reserve(BUCKET_INITIAL_CAPACITY);
-        }
-        bucket.push(event);
+        self.buckets[b].push(event);
         if time_ns < self.bucket_min[b] {
             self.bucket_min[b] = time_ns;
         }
@@ -263,6 +241,18 @@ impl ScalarFutureEvents {
     /// duplicate is seen here; any other duplicate is reported when popped or drained.
     #[inline]
     pub(crate) fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+        debug_assert!(
+            event.key.time_ns >= self.last_time_ns,
+            "Scalar future-event list requires monotone timestamps: {:?} < floor {} ns",
+            event.key,
+            self.last_time_ns
+        );
+        if event.key.time_ns < self.last_time_ns {
+            return Err(ExecutionError::NonMonotoneEventTime {
+                floor_ns: self.last_time_ns,
+                key: event.key,
+            });
+        }
         if event.kind == EventKind::RetransmissionTimeout {
             if self.timers.insert(event.key, event).is_some() {
                 return Err(ExecutionError::DuplicateEventKey(event.key));
@@ -272,11 +262,7 @@ impl ScalarFutureEvents {
         if event.key.time_ns > self.last_time_ns {
             self.push_bucket(event);
         } else {
-            debug_assert_eq!(
-                event.key.time_ns, self.last_time_ns,
-                "Scalar future-event list requires monotone timestamps"
-            );
-            self.inbox.push(Pending(event));
+            self.current.push(Pending(event));
         }
         Ok(())
     }
@@ -284,7 +270,7 @@ impl ScalarFutureEvents {
     /// The minimum pending timestamp, in O(1) without pulling any bucket.
     #[inline]
     pub(crate) fn peek_min_time_ns(&self) -> Option<u64> {
-        let non_timer = if !self.front.is_empty() || !self.inbox.is_empty() {
+        let non_timer = if !self.current.is_empty() {
             Some(self.last_time_ns)
         } else if self.non_empty != 0 {
             Some(self.bucket_min[self.non_empty.trailing_zeros() as usize])
@@ -301,41 +287,25 @@ impl ScalarFutureEvents {
         }
     }
 
-    /// Moves all events from `inbox` into an empty `front`, sorted descending by `EventKey`.
-    #[cold]
+    /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
+    /// events at `new_last` into `current` (reusing its heap buffer via O(k) heapify) and
+    /// scattering the rest into strictly lower buckets `0..b`. Retains `buckets[b]`'s capacity.
     #[inline(never)]
-    fn drain_inbox_to_front(&mut self) {
-        self.front
-            .extend(self.inbox.drain().map(|pending| pending.0));
-        if self.front.len() > 1 {
-            self.front.sort_unstable_by_key(|event| Reverse(event.key));
-        }
-    }
-
-    /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `bucket_min[b]`, placing
-    /// all events at `last_time_ns` into `front` (sorted descending) and scattering the rest into
-    /// strictly lower buckets `0..b`. Retains `buckets[b]`'s buffer capacity.
-    #[cold]
-    #[inline(never)]
-    fn pull_next_bucket(&mut self) {
-        let b = self.non_empty.trailing_zeros() as usize;
-        let new_last = self.bucket_min[b];
+    fn pull_next_bucket(&mut self, b: usize, new_last: u64) {
+        debug_assert!(self.current.is_empty());
         self.bucket_min[b] = u64::MAX;
         self.non_empty &= !(1_u64 << b);
         self.last_time_ns = new_last;
 
+        let mut current = std::mem::take(&mut self.current).into_vec();
         let mut drained = std::mem::take(&mut self.buckets[b]);
         for event in drained.drain(..) {
             let time_ns = event.key.time_ns;
             if time_ns == new_last {
-                self.front.push(event);
+                current.push(Pending(event));
             } else {
                 let dst = Self::bucket_index(time_ns, new_last);
-                let bucket = &mut self.buckets[dst];
-                if bucket.capacity() == 0 {
-                    bucket.reserve(BUCKET_INITIAL_CAPACITY);
-                }
-                bucket.push(event);
+                self.buckets[dst].push(event);
                 if time_ns < self.bucket_min[dst] {
                     self.bucket_min[dst] = time_ns;
                 }
@@ -343,10 +313,7 @@ impl ScalarFutureEvents {
             }
         }
         self.buckets[b] = drained;
-
-        if self.front.len() > 1 {
-            self.front.sort_unstable_by_key(|event| Reverse(event.key));
-        }
+        self.current = BinaryHeap::from(current);
     }
 
     /// Removes and returns the minimum pending event. A pending event with the same key, which is
@@ -359,78 +326,45 @@ impl ScalarFutureEvents {
     /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
     #[inline(always)]
     pub(crate) fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
-        if self.front.is_empty() {
-            if !self.inbox.is_empty() {
-                if self.inbox.len() > 1 {
-                    self.drain_inbox_to_front();
-                }
-            } else if self.non_empty != 0 {
-                let b = self.non_empty.trailing_zeros() as usize;
-                let min_t = self.bucket_min[b];
-                // Never advance `last_time_ns` past an earlier pending timer.
-                let timer_strictly_earlier = !self.timers.is_empty()
-                    && self
-                        .timers
-                        .first_key_value()
-                        .is_some_and(|(timer, _)| timer.time_ns < min_t);
-                if !timer_strictly_earlier {
-                    self.pull_next_bucket();
-                }
-            }
-        }
-
-        let event = if let Some(front_event) = self.front.last() {
-            let mut winner_key = &front_event.key;
-            let mut source = PopSource::Front;
-            if let Some(inbox_pending) = self.inbox.peek() {
-                if inbox_pending.0.key < *winner_key {
-                    winner_key = &inbox_pending.0.key;
-                    source = PopSource::Inbox;
-                }
-            }
-            if !self.timers.is_empty() {
-                if let Some((timer_key, _)) = self.timers.first_key_value() {
-                    if *timer_key < *winner_key {
-                        source = PopSource::Timer;
-                    }
-                }
-            }
-            match source {
-                PopSource::Front => self.front.pop(),
-                PopSource::Inbox => self.inbox.pop().map(|pending| pending.0),
-                PopSource::Timer => self.timers.pop_first().map(|(_, event)| event),
-            }
-        } else if let Some(inbox_pending) = self.inbox.peek() {
-            if !self.timers.is_empty()
+        if self.current.is_empty() && self.non_empty != 0 {
+            let b = self.non_empty.trailing_zeros() as usize;
+            let min_t = self.bucket_min[b];
+            // Never advance `last_time_ns` past an earlier pending timer.
+            let timer_strictly_earlier = !self.timers.is_empty()
                 && self
                     .timers
                     .first_key_value()
-                    .is_some_and(|(timer_key, _)| *timer_key < inbox_pending.0.key)
-            {
-                self.timers.pop_first().map(|(_, event)| event)
-            } else {
-                self.inbox.pop().map(|pending| pending.0)
+                    .is_some_and(|(timer, _)| timer.time_ns < min_t);
+            if !timer_strictly_earlier {
+                self.pull_next_bucket(b, min_t);
             }
-        } else if !self.timers.is_empty() {
+        }
+
+        let from_timers = !self.timers.is_empty()
+            && self.timers.first_key_value().is_some_and(|(timer, _)| {
+                self.current
+                    .peek()
+                    .is_none_or(|pending| *timer < pending.0.key)
+            });
+        let event = if from_timers {
             self.timers.pop_first().map(|(_, event)| event)
         } else {
-            return Ok(None);
+            self.current.pop().map(|pending| pending.0)
         };
-
         let Some(event) = event else {
             return Ok(None);
         };
-        if self.front.last().is_some_and(|next| next.key == event.key)
-            || self
-                .inbox
-                .peek()
-                .is_some_and(|next| next.0.key == event.key)
+        // Any pending duplicate shares `event.key.time_ns`, so it cannot sit in `buckets[0..64]`.
+        let duplicate = self
+            .current
+            .peek()
+            .is_some_and(|next| next.0.key == event.key)
             || (!self.timers.is_empty()
                 && self
                     .timers
                     .first_key_value()
-                    .is_some_and(|(next, _)| *next == event.key))
-        {
+                    .is_some_and(|(next, _)| *next == event.key));
+        if duplicate {
             return Err(ExecutionError::DuplicateEventKey(event.key));
         }
         Ok(Some(event))
@@ -448,18 +382,23 @@ impl ScalarFutureEvents {
     ///
     /// Allocates exact capacity (zero when empty) so the returned `Vec` carries no spare capacity.
     pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
-        let total = self.front.len()
-            + self.inbox.len()
-            + self.buckets.iter().map(Vec::len).sum::<usize>()
-            + self.timers.len();
+        let mut total = self.current.len() + self.timers.len();
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            total += self.buckets[b].len();
+        }
         if total == 0 {
             return Ok(Vec::new());
         }
         let mut events = Vec::with_capacity(total);
-        events.extend(self.front);
-        events.extend(self.inbox.into_vec().into_iter().map(|pending| pending.0));
-        for bucket in self.buckets {
-            events.extend(bucket);
+        events.extend(self.current.into_vec().into_iter().map(|pending| pending.0));
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            events.extend(self.buckets[b].iter().copied());
         }
         events.extend(self.timers.into_values());
         events.sort_unstable_by_key(|event| event.key);
@@ -864,6 +803,37 @@ mod tests {
         assert!(matches!(
             queue.into_sorted_vec(),
             Err(ExecutionError::DuplicateEventKey(key)) if key == pending_dup.key
+        ));
+    }
+
+    /// Inserting an event before the current timestamp floor trips `debug_assert` in debug builds.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "monotone timestamps")]
+    fn scalar_future_events_debug_assert_rejects_non_monotone_insert() {
+        let mut queue = ScalarFutureEvents::new();
+        queue.insert(event(100, 1, EventKind::TxReady)).unwrap();
+        assert_eq!(queue.pop().unwrap().map(|e| e.key.time_ns), Some(100));
+        let _ = queue.insert(event(99, 2, EventKind::TxReady));
+    }
+
+    /// Inserting an event before the current timestamp floor returns a clear error in release.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn scalar_future_events_release_rejects_non_monotone_insert() {
+        let mut queue = ScalarFutureEvents::new();
+        queue.insert(event(100, 1, EventKind::TxReady)).unwrap();
+        assert_eq!(queue.pop().unwrap().map(|e| e.key.time_ns), Some(100));
+        let earlier = event(99, 2, EventKind::TxReady);
+        assert!(matches!(
+            queue.insert(earlier),
+            Err(ExecutionError::NonMonotoneEventTime { floor_ns: 100, key }) if key == earlier.key
+        ));
+        let earlier_timer = event(50, 3, EventKind::RetransmissionTimeout);
+        assert!(matches!(
+            queue.insert(earlier_timer),
+            Err(ExecutionError::NonMonotoneEventTime { floor_ns: 100, key })
+                if key == earlier_timer.key
         ));
     }
 }

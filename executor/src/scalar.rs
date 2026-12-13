@@ -281,6 +281,11 @@ pub enum ExecutionError {
         parent: EventKey,
         child: EventKey,
     },
+    /// An event inserted into Scalar's monotone future-event list preceded its timestamp floor.
+    NonMonotoneEventTime {
+        floor_ns: u64,
+        key: EventKey,
+    },
     /// A superseded retransmission timer had no scheduled event to remove.
     ///
     /// The live-state contract requires every armed timer to own exactly one pending event, so
@@ -835,6 +840,12 @@ impl fmt::Display for ExecutionError {
                 write!(
                     formatter,
                     "child key {child:?} does not advance parent {parent:?}"
+                )
+            }
+            Self::NonMonotoneEventTime { floor_ns, key } => {
+                write!(
+                    formatter,
+                    "event key {key:?} precedes Scalar future-event floor {floor_ns} ns"
                 )
             }
             Self::SupersededTimerMissing {
