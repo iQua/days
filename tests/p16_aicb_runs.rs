@@ -299,6 +299,7 @@ fn smoke_finish_time() {
         ObservationMode::Summary,
     );
     assert_eq!(unfinished(&next), 0);
+    assert_eq!(lo, 581_038_119, "smoke simulated finish moved");
     eprintln!(
         "SMOKE T_finish_ns={lo} (unfinished at horizon {lo}: {}; at {}: 0; pending at {}: {}) stop_time_ns={}",
         unfinished(&lo_result),

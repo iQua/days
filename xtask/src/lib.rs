@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use serde::Deserialize;
+use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -1072,14 +1073,14 @@ fn stage_path_table(expression: &Expr) -> Option<String> {
         Expr::Reference(reference) => stage_path_table(&reference.expr),
         Expr::Paren(paren) => stage_path_table(&paren.expr),
         Expr::Field(field) => match &field.member {
-            syn::Member::Named(ident) => Some(ident.to_string()),
+            syn::Member::Named(ident) => Some(normalized_ident(ident)),
             syn::Member::Unnamed(_) => None,
         },
         Expr::Path(path) => path
             .path
             .segments
             .last()
-            .map(|segment| segment.ident.to_string()),
+            .map(|segment| normalized_ident(&segment.ident)),
         _ => None,
     }
     .filter(|name| STAGE_PATH_TABLES.contains(&name.as_str()))
@@ -1139,8 +1140,19 @@ fn visit_assertion(visitor: &mut impl for<'a> Visit<'a>, mac: &syn::Macro) -> sy
                 input.parse::<Token![,]>()?;
             }
         }
-        for expr in Punctuated::<Expr, Token![,]>::parse_terminated(input)? {
-            visitor.visit_expr(&expr);
+        while !input.is_empty() {
+            if input.peek(syn::Ident::peek_any)
+                && input.peek2(Token![=])
+                && !input.peek2(Token![==])
+                && !input.peek2(Token![=>])
+            {
+                let _ = input.call(syn::Ident::parse_any)?;
+                input.parse::<Token![=]>()?;
+            }
+            visitor.visit_expr(&input.parse()?);
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
         }
         Ok(())
     })
@@ -1154,7 +1166,7 @@ impl<'ast> Visit<'ast> for StageBodyChecker<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        let method = call.method.to_string();
+        let method = normalized_ident(&call.method);
         if SCAN_METHODS.contains(&method.as_str()) {
             if let Some(table) = stage_path_table(&call.receiver) {
                 self.violation(
@@ -1184,7 +1196,7 @@ impl<'ast> Visit<'ast> for StageBodyChecker<'_> {
 
     fn visit_expr_field(&mut self, field: &'ast syn::ExprField) {
         if let syn::Member::Named(ident) = &field.member {
-            if RAW_HOST_FIELDS.contains(&ident.to_string().as_str()) {
+            if RAW_HOST_FIELDS.contains(&normalized_ident(ident).as_str()) {
                 self.violation(
                     ident.span(),
                     "reaches the raw host states; use the stage view".to_owned(),
@@ -1489,14 +1501,14 @@ fn host_table(expression: &Expr) -> Option<String> {
         Expr::Reference(reference) => host_table(&reference.expr),
         Expr::Paren(paren) => host_table(&paren.expr),
         Expr::Field(field) => match &field.member {
-            syn::Member::Named(ident) => Some(ident.to_string()),
+            syn::Member::Named(ident) => Some(normalized_ident(ident)),
             syn::Member::Unnamed(_) => None,
         },
         Expr::Path(path) => path
             .path
             .segments
             .last()
-            .map(|segment| segment.ident.to_string()),
+            .map(|segment| normalized_ident(&segment.ident)),
         _ => None,
     }
     .filter(|name| HOST_TABLES.contains(&name.as_str()))
@@ -1532,7 +1544,7 @@ impl<'ast> Visit<'ast> for TableScanFinder<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        let method = call.method.to_string();
+        let method = normalized_ident(&call.method);
         if TABLE_WALK_METHODS.contains(&method.as_str()) {
             if let Some(table) = host_table(&call.receiver) {
                 self.scan(call.method.span(), &table, format!("`.{method}()`"));
@@ -1552,7 +1564,7 @@ impl<'ast> Visit<'ast> for TableScanFinder<'_> {
 
     fn visit_expr_field(&mut self, field: &'ast syn::ExprField) {
         if let syn::Member::Named(ident) = &field.member {
-            let name = ident.to_string();
+            let name = normalized_ident(ident);
             if HOST_TABLES.contains(&name.as_str()) {
                 self.access(ident.span(), &name, "a field expression");
             }
@@ -1563,7 +1575,7 @@ impl<'ast> Visit<'ast> for TableScanFinder<'_> {
     fn visit_pat_struct(&mut self, pattern: &'ast syn::PatStruct) {
         for field in &pattern.fields {
             if let syn::Member::Named(ident) = &field.member {
-                let name = ident.to_string();
+                let name = normalized_ident(ident);
                 if HOST_TABLES.contains(&name.as_str()) {
                     self.access(ident.span(), &name, "a struct pattern");
                 }
@@ -2713,6 +2725,55 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
             scalar_table_violations(clean, &["stage"], &[]).unwrap(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn table_audit_handles_named_keyword_format_args_and_raw_table_idents() {
+        let clean_named = r#"fn stage() { assert!(true, "{type}", type = 1); }"#;
+        assert_eq!(
+            scalar_table_violations(clean_named, &["stage"], &[]).unwrap(),
+            Vec::<String>::new()
+        );
+
+        let named_scan =
+            r#"fn stage() { assert!(true, "{type:?}", type = state.generators.iter()); }"#;
+        assert_eq!(
+            table_scan_violations(named_scan, "scalar.rs", &[])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            stage_path_table_violations(named_scan, &["stage"])
+                .unwrap()
+                .len(),
+            1
+        );
+
+        for body in [
+            "let _ = state.r#generators.iter().any(ok);",
+            "assert!(state.r#generators.r#iter().any(ok));",
+            "let HostState { r#tcp_receivers: r, .. } = state; let _ = r;",
+        ] {
+            let source = format!("fn stage() {{ {body} }}");
+            let scan_violations = table_scan_violations(&source, "scalar.rs", &[]).unwrap();
+            assert!(
+                !scan_violations.is_empty(),
+                "raw table identifier escaped table scan audit: {body}"
+            );
+        }
+        for body in [
+            "let _ = state.r#generators.iter().any(ok);",
+            "assert!(state.r#generators.iter().any(ok));",
+        ] {
+            let source = format!("fn stage() {{ {body} }}");
+            let stage_violations = stage_path_table_violations(&source, &["stage"]).unwrap();
+            assert_eq!(
+                stage_violations.len(),
+                1,
+                "raw table identifier escaped stage audit: {body}: {stage_violations:?}"
+            );
+        }
     }
 
     #[test]
