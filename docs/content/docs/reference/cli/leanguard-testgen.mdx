@@ -54,14 +54,24 @@ cargo run --bin leanguard-testgen -- minimize <case_dir> [--max-iters 25]
 
 Attempt to shrink a failing case while preserving the failure (delta debugging over scenario mutations).
 
-`minimize` first reruns the case in a fresh scratch directory. It shrinks only a checker rejection
-that this rerun reproduces; if the case directory holds a saved `run_summary.json`, its first
-rejection must be the same one. Two rejections are the same when the same checker rejects with
-the same output on both standard output and standard error, line number included. Each shrunk
-candidate runs in its own scratch directory and is kept only if it gives that same rejection; a
-candidate that fails differently, accepts, or produces no trace is discarded. When the rerun does
-not reproduce the rejection, `minimize` makes no change and reports a `skip_reason`. The first
-change that is kept saves the original configuration as `config.orig.toml`.
+`minimize` first reruns the case in a fresh scratch directory.
+
+- If the rerun accepts, `minimize` stops with an error (`Case is already accepted; minimize
+  expects a failing case.`) and a nonzero exit code.
+- Otherwise the target is the rerun's first checker result that is not an acceptance. It must be
+  a rejection (exit code 1 from the checker), with a nonempty checker name and some output; a
+  simulator failure, a checker error or a missing checker gives no target. With no target,
+  `minimize` makes no change and reports `skip_reason = "Baseline did not reproduce a checker
+  rejection"`.
+- If the case directory holds a saved `run_summary.json`, its first rejection must equal the
+  target, or `minimize` makes no change and reports `skip_reason = "Baseline does not match a
+  saved checker rejection"`.
+
+Two rejections are equal when the checker name and both standard output and standard error,
+each trimmed of surrounding whitespace, are equal, so the line number in the message must match.
+Each shrunk candidate runs in its own scratch directory and is kept only if it gives the same
+rejection; a candidate that fails differently, accepts, or produces no trace is discarded. The
+first change that is kept saves the original configuration as `config.orig.toml`.
 
 ### `campaign`
 

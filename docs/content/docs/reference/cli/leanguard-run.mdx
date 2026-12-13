@@ -74,9 +74,15 @@ selection all end the run with exit code 2 and a `days_error` message, for examp
 Each simulate-and-check run starts from a clean set of traces. Before it runs the simulator, the
 runner moves any of the seven trace files and `traces.json` already in `log_path` to a new
 `.leanguard-previous-<random>` directory there, so a trace left by an earlier run can never stand
-in for a trace this run did not write. It moves only those files, so other files in `log_path`
-are untouched even when `log_path` is `.`. The moved files are kept, not deleted; remove old
+in for a trace this run did not write. The moved files are kept, not deleted; remove old
 `.leanguard-previous-*` directories yourself.
+
+The rotation moves only those eight files. The legacy simulator it then runs writes its own
+outputs into the same directory: at start-up it truncates `sources.csv`, `switches.csv` and
+`sinks.csv` (and `pfc.csv` when built with `l2_pfc`) with `File::create`, and it appends to
+`tcp_metrics.csv`, creating it if absent. A file of any of those names already in `log_path` is
+overwritten or extended, even when `log_path` is `.`. Give each scenario a `log_path` used only
+for its runs.
 
 The runner holds a lock on `log_path` from before discovery until the last checker exits:
 simulate-and-check takes it exclusively and check-only takes it shared. A run that cannot take
@@ -91,10 +97,14 @@ is never read.
 
 `RunSummaryV1` includes version/mode, config and log paths, determinism status,
 simulator status/error, trace-discovery mode/list, checker results, optional
-coverage, and final `accept`. With `--coverage`, each checker result also carries
-`stats`, the checker's own count of the rows it read (`rows`) and replayed
-(`processed_rows`). A checker that reports acceptance with `processed_rows = 0`,
-or with fewer processed rows than rows, is not counted as accepting.
+coverage, and final `accept`. With `--coverage`, the runner reads each checker's coverage
+report. A report is either a bare list of coverpoints or an object with `cover` and, optionally,
+`checker`, `accept` and `stats` (the checker's count of the rows it read, `rows`, and replayed,
+`processed_rows`). When `stats` is present it is copied into the checker result. A checker that
+exits 0 counts as an error instead of an acceptance if its report is missing or unreadable, names
+another checker, disagrees with the exit status, or has `stats` with `processed_rows = 0` or
+`processed_rows` different from `rows`. A report without `stats` is accepted without the row
+check, and a checker whose binary is missing (`missing_checker`) has no report.
 
 `accept` is true only when at least one checker ran and every checker accepted.
 
