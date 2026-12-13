@@ -3177,7 +3177,7 @@ inline bool drr_select_position(
         }
     }
 
-    // After the first wrap, every nonempty class gains its quantum once per complete scan.
+    // A class with enough saved credit resumes on the first wrap without a new grant.
     // Compute the first selectable round directly; this is exact even when it is u64::MAX.
     ulong selected_class = NONE;
     ulong selected_position = 0;
@@ -3229,7 +3229,7 @@ inline bool drr_select_position(
 
     for (ulong class_index = 0; class_index < class_count; ++class_index) {
         ulong ignored_position = 0;
-        ulong ignored_size = 0;
+        ulong head_size = 0;
         ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
         if (!scheduler_first_packet_for_class(
             node,
@@ -3241,13 +3241,16 @@ inline bool drr_select_position(
             scheduler_state,
             paused_mask,
             ignored_position,
-            ignored_size
+            head_size
         )) {
-            scheduler_state[class_base + SC_ACTIVE] = 0;
+            // A paused backlog retains its credit without gaining more.
             continue;
         }
         ulong quantum = scheduler_state[class_base + SC_VALUE];
         ulong deficit = scheduler_state[class_base + SC_ACTIVE];
+        if (deficit >= head_size) {
+            continue;
+        }
         if (quantum == 0 || minimum_rounds > (NONE - deficit) / quantum) {
             set_semantic_error(error, 33, node);
             return false;
@@ -6746,6 +6749,21 @@ inline bool dispatch_event(
                 return false;
             }
             queue_meta[queue_base + 4] = queued_bytes - selected[PK_SIZE];
+        }
+        if (scheduler_kind == SCHED_DRR) {
+            // Reset at the debit only if no physical waiter remains, including
+            // packets hidden from the selection by a PFC pause.
+            ulong classes = scheduler_state[scheduler_base + S_CLASS_COUNT];
+            ulong current = scheduler_state[scheduler_base + S_LAST_UPDATED];
+            ulong credit = scheduler_state[scheduler_base + S_CLASS_OFFSET] +
+                current * SCHEDULER_CLASS_WORDS + SC_ACTIVE;
+            ulong ignored_position, ignored_size;
+            if (scheduler_state[credit] != 0 && !scheduler_first_packet_for_class(
+                node, classes, current, queue_meta, queue_records, params,
+                scheduler_state, 0, ignored_position, ignored_size
+            )) {
+                scheduler_state[credit] = 0;
+            }
         }
         if (role == SWITCH && scheduler_kind == SCHED_WFQ && !wfq_tagged_removal) {
             ulong tag_offset = scheduler_state[scheduler_base + S_QUEUE_TAG_OFFSET];

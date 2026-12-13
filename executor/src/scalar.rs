@@ -5639,7 +5639,9 @@ impl<'image> TransitionState<'image> {
             pfc_transition,
             scheduler_transition,
         ) = 'service: {
-            let state = self.switch_state_mut(node)?;
+            // The plan above checked the slot. Borrow packets separately so DRR
+            // can distinguish a drained class from one with only paused waiters.
+            let state = &mut self.switch_states[state_slot];
             let (queue_slot, queue) = state
                 .queues
                 .iter_mut()
@@ -5737,6 +5739,19 @@ impl<'image> TransitionState<'image> {
                 .queue
                 .remove(position)
                 .ok_or(ExecutionError::InvalidSchedulerState(node.id))?;
+            if let SchedulerKind::DeficitRoundRobin(drr) = &mut queue.scheduler {
+                let class = drr.current_class as usize;
+                if drr.deficits_bytes[class] != 0
+                    && !queue.queue.iter().any(|id| {
+                        self.packets.get(id).is_some_and(|packet| {
+                            scheduler_class(packet.descriptor.flow, drr.quanta_bytes.len())
+                                == Some(class)
+                        })
+                    })
+                {
+                    drr.deficits_bytes[class] = 0;
+                }
+            }
             if let SchedulerKind::WeightedFairQueue(wfq) = &mut queue.scheduler {
                 wfq.packet_finish_times.get(&payload).ok_or(
                     ExecutionError::MissingWfqFinishTag {
@@ -7843,39 +7858,55 @@ fn scheduler_select_position(
                 .ok()
                 .filter(|class| *class < class_count)
                 .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+            let head = |class| {
+                packets
+                    .iter()
+                    .position(|packet| scheduler_class(packet.flow, class_count) == Some(class))
+            };
             let mut scan_steps = 0_u128;
             loop {
-                let position = packets
-                    .iter()
-                    .position(|packet| scheduler_class(packet.flow, class_count) == Some(current));
-                if let Some(position) = position {
+                if let Some(position) = head(current) {
                     let size = packets[position].size_bytes;
-                    if state.deficits_bytes[current] > 0 && size <= state.deficits_bytes[current] {
+                    if size <= state.deficits_bytes[current] {
                         state.deficits_bytes[current] -= size;
                         state.current_class = current as u64;
                         return Ok(Some((position, scan_steps)));
                     }
                 }
                 current += 1;
+                scan_steps += 1;
                 if current == class_count {
+                    // Skip exactly the complete rounds before the first service,
+                    // even for a one-byte quantum and a u64::MAX-byte head.
+                    let mut rounds = u64::MAX;
                     for class in 0..class_count {
-                        if packets
-                            .iter()
-                            .any(|packet| scheduler_class(packet.flow, class_count) == Some(class))
-                        {
-                            state.deficits_bytes[class] = state.deficits_bytes[class]
-                                .checked_add(state.quanta_bytes[class])
-                                .ok_or(ExecutionError::InvalidSchedulerState(node))?;
-                        } else {
-                            state.deficits_bytes[class] = 0;
+                        if let Some(position) = head(class) {
+                            let needed = packets[position]
+                                .size_bytes
+                                .saturating_sub(state.deficits_bytes[class]);
+                            rounds = rounds.min(needed.div_ceil(state.quanta_bytes[class]).max(1));
+                            if rounds == 1 {
+                                break;
+                            }
                         }
                     }
+                    for class in 0..class_count {
+                        let Some(position) = head(class) else {
+                            continue;
+                        };
+                        let deficit = &mut state.deficits_bytes[class];
+                        // A paused class retains its grant. A resumed or bypassing
+                        // head that fits spends that grant before getting another.
+                        if *deficit < packets[position].size_bytes {
+                            *deficit = state.quanta_bytes[class]
+                                .checked_mul(rounds)
+                                .and_then(|credit| deficit.checked_add(credit))
+                                .ok_or(ExecutionError::InvalidSchedulerState(node))?;
+                        }
+                    }
+                    scan_steps += u128::from(rounds - 1) * class_count as u128;
                     current = 0;
                 }
-                state.current_class = current as u64;
-                // A selection scans at most `u64::MAX` deficit rounds across at most `u64::MAX`
-                // classes, so the exact instrumentation count is strictly below `u128::MAX`.
-                scan_steps += 1;
             }
         }
         SchedulerKind::WeightedRoundRobin(state) => {

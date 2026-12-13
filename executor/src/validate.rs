@@ -6255,6 +6255,18 @@ fn validate_scheduler_state(
             let bounds = flow_index
                 .drr_frames
                 .get_or_init(|| drr_frame_bounds(image));
+            // Only an imported visit can carry credit. The head that earned
+            // the last grant is either still waiting (possibly paused) or
+            // already debited, leaving less than a quantum. Drain leaves zero.
+            let mut waiting = Vec::new();
+            if state.deficits_bytes.iter().any(|&credit| credit != 0) {
+                waiting.resize(state.quanta_bytes.len(), 0);
+                for &id in &queue.queue {
+                    let packet = packet(image, id).expect("validated queue payload");
+                    let class = (packet.flow.0 % waiting.len() as u64) as usize;
+                    waiting[class] = waiting[class].max(packet.size_bytes);
+                }
+            }
             for (class, (&quantum, frame)) in state
                 .quanta_bytes
                 .iter()
@@ -6262,12 +6274,19 @@ fn validate_scheduler_state(
                 .enumerate()
             {
                 let maximum_frame = bounds.maximum_frame(image, flow_index, frame)?;
-                if maximum_frame == 0 {
-                    continue;
-                }
-                if quantum.checked_add(maximum_frame - 1).is_none() {
+                // Immediately before every refill D < head size, including
+                // the last refill of a run of analytically skipped rounds.
+                if maximum_frame != 0 && quantum.checked_add(maximum_frame - 1).is_none() {
                     return Err(ValidationError::new(format!(
                         "switch node {owner:?} queue {queue_index} DRR class {class} cannot accumulate enough deficit for a {maximum_frame}-byte packet without overflowing"
+                    )));
+                }
+                let credit = state.deficits_bytes[class];
+                if credit != 0
+                    && (waiting[class] == 0 || credit.saturating_sub(quantum) >= waiting[class])
+                {
+                    return Err(ValidationError::new(format!(
+                        "switch node {owner:?} queue {queue_index} DRR class {class} deficit {credit} exceeds the grant for its waiting backlog"
                     )));
                 }
             }
