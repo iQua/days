@@ -32,6 +32,38 @@ in its TCP trace, which `days_tcp_check` reads.
 | Legacy Days | `lean/LeanGuard/Legacy/` | `lean/fixtures/legacy/` | `legacy_*_check` |
 | Days AGO | `lean/LeanGuard/Days/` | `lean/fixtures/days/` | `days_*_check` |
 
+P21 change: the checkers were renamed by producer. The legacy checkers gained a `legacy_` prefix
+(`dcqcn_check` is now `legacy_dcqcn_check`), the executor checkers a `days_` prefix in place of
+`p10c_` (`p10c_roce_check` is now `days_roce_check`, `p10c_aqm_diff` is `days_aqm_diff`), and
+`tcp_check` and `sp_check` are `days_tcp_check` and `days_sp_check`. The fixtures moved from
+`lean/fixtures/<set>/` to `lean/fixtures/legacy/<set>/` (`aqm`, `cubic`, `drr`, `wfq`) and
+`lean/fixtures/days/<set>/` (`p10c`, `sp`, `tcp`). The old names are not kept; update scripts
+that call them.
+
+## Certificate files
+
+Every checker reads its CSV inputs through one header contract (`lean/LeanGuard/Shared/Csv.lean`),
+which it applies before it reads any row:
+
+- The header is unquoted printable ASCII. Column names are trimmed, may come in any order, and may
+  include extra columns, but a name may appear only once: `line 1: duplicate column: time_ns`.
+  A duplicate cannot hide the column a checker reads.
+- Every required column must be present, even when the file has no data rows:
+  `line 1: missing required column: ...` lists each missing name.
+- The input a checker certifies (its main log) must have at least one data row:
+  `line 1: expected at least one data row`. A header alone certifies nothing.
+- A companion log that a run may legitimately leave empty may be header-only, with the full
+  schema: the PFC log beside a WFQ, FIFO, TailDrop or RoCE certificate, the FIFO log beside a
+  TailDrop certificate, the DCQCN log beside a RoCE sender log, the CNP arrival log of
+  `days_dcqcn_check trace`, and the collective log of `days_roce_check trace`. A header-only
+  companion still cannot satisfy a join that needs a row from it: a TailDrop queue must still
+  appear in its FIFO companion.
+
+The legacy checkers, `days_tcp_check`, `days_sp_check` and `days_aqm_check` report these errors
+as `line 1: ...` with exit code 2. `days_dcqcn_check`, `days_collective_check`,
+`days_mechanisms_check` and `days_roce_check` report them as `REJECT: line 1: ...` with exit code
+1 (see [Exit codes and diagnostics](#exit-codes-and-diagnostics)).
+
 ## Emit legacy traces
 
 The legacy engine emits protocol traces with Cargo feature `lean`. It writes them beneath
@@ -96,6 +128,11 @@ cargo run --bin leanguard-run -- \
 By default, simulate-and-check refuses `threading = "multiple"`; use
 `--allow-nondeterministic` only when unordered legacy emission is intentional.
 
+The runner accepts a run only when at least one checker ran and every checker accepted. It
+refuses, with exit code 2, a run that selects no trace or selects a trace with no data rows, and
+it moves traces left in `log_path` by an earlier run aside before simulating, so they cannot be
+checked in place of this run's; see [`leanguard-run`](/docs/reference/cli/leanguard-run).
+
 ## Run checkers directly
 
 After the build above, run these commands from `lean/`.
@@ -104,10 +141,11 @@ Legacy certificate checkers:
 
 ```bash
 ./.lake/build/bin/legacy_dcqcn_check <path/to/dcqcn_events.csv>
-./.lake/build/bin/legacy_pfc_check <path/to/pfc_events.csv>
+./.lake/build/bin/legacy_pfc_check [--time-quantum-ns <ns>] [--refresh-interval-bits <u64>] \
+  [--pause-clock-ns <frame_id>=<ns>[,<frame_bits>]]... <path/to/pfc_events.csv>
 ./.lake/build/bin/legacy_cubic_check <path/to/cubic_events.csv>
 ./.lake/build/bin/legacy_drr_check <path/to/drr_events.csv>
-./.lake/build/bin/legacy_wfq_check <path/to/wfq_events.csv>
+./.lake/build/bin/legacy_wfq_check [--time-quantum-ns <ns>] <path/to/wfq_events.csv>
 ./.lake/build/bin/legacy_aqm_check <path/to/aqm_events.csv>
 ./.lake/build/bin/legacy_aqm_dcqcn_check <path/to/aqm_events.csv> <path/to/dcqcn_events.csv>
 ```
@@ -260,6 +298,43 @@ Committed Days AGO certificate fixtures can be checked directly, for example:
 The legacy checkers, `days_tcp_check`, and `days_sp_check` also accept
 `--coverage-out <path>`. `leanguard-run --coverage` uses that option and aggregates returned
 coverpoints. The other Days checkers do not expose the coverage flag.
+
+## Legacy certificate semantics
+
+The legacy checkers replay the frozen legacy simulator (`legacy/`). Each one recomputes the
+decision a row records from the row's inputs and the queue's fixed settings, rather than accepting
+the recorded decision:
+
+- **DRR** (`legacy_drr_check`): the scan stops at the first nonempty class whose deficit, with the
+  quanta added on each visit, can pay for its head packet. The logged number of scan steps must
+  equal that count, and classes found empty are reset when the scan wraps.
+- **WFQ** (`legacy_wfq_check`): a departure time follows from the logged frame size and the
+  queue's fixed link rate, with the legacy simulator's rounding of start and finish times. A
+  departure the rate cannot reach, such as 1,000 bytes in 0 ns at 8 Mb/s, is rejected.
+- **AQM** (`legacy_aqm_check`): a queue's capacity (0 for unlimited), its unit and its drop
+  policy with its thresholds stay fixed for the run; the average queue length and the random draws
+  are observations.
+- **PFC** (`legacy_pfc_check`): a PAUSE sent at or above XOFF is a threshold PAUSE, and a PAUSE
+  below XOFF must be a refresh whose timer is due. A refresh timer that is overdue before the last
+  logged event is rejected.
+- **DCQCN** (`legacy_dcqcn_check`, `legacy_aqm_dcqcn_check`): rates and `alpha` are checked
+  against their declared integer bounds before the floating-point comparison, so a rate one above
+  the declared maximum is rejected even where binary64 cannot tell the two apart (above `2^53`).
+
+The legacy simulator can place WFQ and PFC events on a `time_quantum_ns` grid, and it keeps the PFC
+refresh interval and frame times in binary64 seconds. The CSVs record none of these. By default
+the checkers assume no quantum, a refresh interval of a whole number of nanoseconds, and frame
+times equal to the logged nanoseconds. For a trace that breaks these assumptions, give the values
+from the scenario:
+
+- `--time-quantum-ns <ns>` (WFQ and PFC): the scenario's `time_quantum_ns`.
+- `--refresh-interval-bits <u64>` (PFC): the refresh interval, as the decimal value of the bits of
+  its binary64 seconds.
+- `--pause-clock-ns <frame_id>=<ns>[,<frame_bits>]` (PFC, repeatable): the simulator time at which
+  a timed PAUSE frame was launched, and optionally the bits of its binary64 frame time.
+
+`leanguard-run` passes none of these options, so check such a trace by calling the checker
+directly. The six `configs/ci/leanguard_*.toml` scenarios need none of them.
 
 ## Days AGO AQM rows
 
@@ -578,8 +653,15 @@ Where P16 replaced such a search, the old list-scan functions stayed in a test-o
 ## Exit codes and diagnostics
 
 - `0`: `ACCEPT`
-- `1`: `REJECT: ...`, including malformed certificate data
+- `1`: `REJECT: ...`, including malformed rows
 - `2`: invalid command-line usage
+
+A certificate file that breaks the [header contract](#certificate-files) (a duplicate or missing
+column, or a main log without data rows) exits with code 2 and a `line 1: ...` message from the
+legacy checkers, `days_tcp_check`, `days_sp_check` and `days_aqm_check`, and with code 1 and
+`REJECT: line 1: ...` from `days_dcqcn_check`, `days_collective_check`, `days_mechanisms_check`
+and `days_roce_check`. A script that needs to tell a rejected certificate from an unreadable one
+must therefore look at the message as well as the exit code.
 
 Legacy checkers report failures in their canonical replay order, which may differ from physical CSV
 order. Days AGO diagnostics use the complete `EventKey`; `days_dcqcn_check` and `days_roce_check`

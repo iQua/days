@@ -54,6 +54,15 @@ cargo run --bin leanguard-testgen -- minimize <case_dir> [--max-iters 25]
 
 Attempt to shrink a failing case while preserving the failure (delta debugging over scenario mutations).
 
+`minimize` first reruns the case in a fresh scratch directory. It shrinks only a checker rejection
+that this rerun reproduces; if the case directory holds a saved `run_summary.json`, its first
+rejection must be the same one. Two rejections are the same when the same checker rejects with
+the same output on both standard output and standard error, line number included. Each shrunk
+candidate runs in its own scratch directory and is kept only if it gives that same rejection; a
+candidate that fails differently, accepts, or produces no trace is discarded. When the rerun does
+not reproduce the rejection, `minimize` makes no change and reports a `skip_reason`. The first
+change that is kept saves the original configuration as `config.orig.toml`.
+
 ### `campaign`
 
 ```bash
@@ -71,6 +80,16 @@ cargo run --bin leanguard-testgen -- campaign \
 Run a full generation campaign for a protocol.
 
 The command prints JSON summaries to stdout (or errors to stderr with a non-zero exit code).
+
+## Coverage and verdicts
+
+`fuzz`, `campaign`, `replay` and `minimize` call `leanguard-run` with `--coverage`, unless a
+campaign is run with `--use-trace-signature`. A case counts as accepted only when the simulator
+succeeded, at least one trace was checked, every checker accepted, and, with coverage, every
+checker reported at least one coverpoint. An accepted campaign case must also include its
+protocol's checker, `legacy_<protocol>_check`, among those that ran (`Missing campaign checker:
+...` otherwise), with or without `--use-trace-signature`. `replay` reruns a case with the protocol and coverage mode it was saved
+with, and a failed replay replaces the case's earlier acceptance records.
 
 ## Corpus layout and artifacts
 
