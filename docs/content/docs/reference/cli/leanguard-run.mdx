@@ -79,9 +79,11 @@ in for a trace this run did not write. The moved files are kept, not deleted; re
 
 The rotation moves only those eight files. The legacy simulator it then runs writes its own
 outputs into the same directory: at start-up it truncates `sources.csv`, `switches.csv` and
-`sinks.csv` (and `pfc.csv` when built with `l2_pfc`) with `File::create`, and it appends to
-`tcp_metrics.csv`, creating it if absent. A file of any of those names already in `log_path` is
-overwritten or extended, even when `log_path` is `.`. Give each scenario a `log_path` used only
+`sinks.csv` (and `pfc.csv` when built with `l2_pfc`) with `File::create`. When the scenario sets
+the root key `legacy_e5_metrics = true`, each TCP source's final report also appends a row to
+`tcp_metrics.csv`, creating it if absent; other runs leave that file as it is. A file of any of
+the truncated names, or `tcp_metrics.csv` in such a run, is overwritten or extended, even when
+`log_path` is `.`. Give each scenario a `log_path` used only
 for its runs.
 
 The runner holds a lock on `log_path` from before discovery until the last checker exits:

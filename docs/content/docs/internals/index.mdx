@@ -144,7 +144,7 @@ produced it.
 
 ## Backend capability validation
 
-`validate(image, backend)` runs before execution. Compilation may accept a mechanism that a particular backend then rejects deliberately.
+Call `validate(image, backend)`, or `ValidatedImage::new(image, backend)`, for the backend you will run before executing an image you built or edited. Scalar and CPU do not validate on entry; Metal and CUDA validate on entry unless they are given a `ValidatedImage` whose verdict they can reuse ([Checkpoints and admission](#checkpoints-and-admission)). Compilation may accept a mechanism that a particular backend then rejects deliberately.
 
 | Capability | Scalar | CPU | Metal | CUDA |
 | --- | --- | --- | --- | --- |
