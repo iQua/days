@@ -16,7 +16,31 @@ cargo test -p days-validation --features test -- --show-output
 
 If `cargo-nextest` is installed, the same package surface can be selected with `cargo nextest run`. Do not use `--all-features` on a machine that cannot build both device toolchains.
 
-`cargo xtask audit` runs two structural checks: only `days-validation` may depend on `days-legacy`, as a test-only dev-dependency; and every backend feature gate in `executor/src` must match a registered predicate and occurrence count.
+`cargo xtask audit` runs four structural checks and prints `PASS` for each:
+
+```text
+legacy boundary audit: PASS
+semantic feature-gate audit: PASS
+scalar.rs table-access audit (stage-path view, host-table scans): PASS
+host-table scan audit (cpu.rs, stage_index.rs): PASS
+```
+
+- **Legacy boundary:** only `days-validation` may depend on `days-legacy`, as a test-only dev-dependency.
+- **Semantic feature gates:** every backend feature gate in `executor/src` must match a registered predicate and occurrence count.
+- **`scalar.rs` table access:** the stage-path functions reach host tables only through the counted stage view, and no function scans a host table directly.
+- **Host-table scans** in `cpu.rs` and `stage_index.rs`.
+
+The two table audits are syntactic. They also read the operands and messages of the standard assertion macros (`assert!`, `assert_eq!`, `debug_assert!` and their relatives), so a table scan inside an assertion is reported, and a recognized macro whose arguments they cannot parse is reported as a violation. Other macros are not expanded.
+
+## Tests that must be able to fail
+
+A gate test is useful only if breaking the property it guards makes it fail. The gate tests follow three rules:
+
+- **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/p21_l20_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks each listed legacy-only fixture's refusal by its reason.
+- **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The E1 load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
+- **Real reads.** A test reads the fixture or the checker invocation it claims to check. The runner discovery tests in `tests/leanguard_run.rs` compare the full list of traces selected, checker names reported and checker executables actually invoked.
+
+When you add a gate test, run it once on an inverted control, an input with the property deliberately broken, and confirm that it fails.
 
 ## CI test shards
 
