@@ -80,11 +80,79 @@ fn every_host_injection_and_service_has_a_real_dispatch() {
     }
 }
 
+#[test]
+fn each_cnp_links_one_marked_arrival_to_one_sender_delivery() {
+    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let (_, w) = capture(&image, None);
+    let events = rows(&w.events);
+    let mut cnps = BTreeSet::new();
+    let mut triggers = BTreeSet::new();
+    for cnp in rows(&w.packets)
+        .into_iter()
+        .filter(|p| p["kind"] == "dcqcn_cnp")
+    {
+        assert!(cnps.insert(cnp["payload"].clone()));
+        assert!(triggers.insert(cnp["trigger_payload"].clone()));
+        let cause = events
+            .iter()
+            .find(|e| e["action"] == "dispatch" && e["at"] == cnp["at"])
+            .unwrap();
+        assert_eq!(cause["payload"], cnp["trigger_payload"]);
+        assert_eq!(cause["ce"], "1");
+        assert_eq!(cause["enqueued"], cnp["payload"]);
+    }
+    let delivered: Vec<_> = events
+        .iter()
+        .filter(|e| e["disposition"] == "feedback")
+        .map(|e| e["payload"].clone())
+        .collect();
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(cnps, delivered.into_iter().collect());
+}
+
 fn boundary(csv: &str, label: &str) -> Vec<String> {
     csv.lines()
         .filter_map(|line| line.strip_prefix(label).and_then(|s| s.strip_prefix(',')))
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn captured_prefix_and_suffix_match_metal_with_both_stream_settings() {
+    use days_executor::{Backend, MetalConfig, ValidatedImage, run_metal_with_observations};
+
+    for (file, cut) in [
+        ("configs/leanguard/ecmp_fattree_short.toml", 601),
+        ("configs/leanguard/fifo_pfc.toml", 20_000),
+        ("configs/p14/dcqcn_t26.toml", 600),
+        ("tests/l16_mixed.toml", 13_000),
+    ] {
+        let mut image = compile_config(file).unwrap();
+        for end in [Some(cut), None] {
+            let (mut scalar, _) = capture(&image, end);
+            scalar.diagnostics = None;
+            for streams_enabled in [false, true] {
+                let cfg = MetalConfig {
+                    streams_enabled,
+                    ..Default::default()
+                };
+                let full = ObservationMode::Full;
+                let metal = if streams_enabled {
+                    let cached = ValidatedImage::new(image.clone(), Backend::Metal).unwrap();
+                    run_metal_with_observations(cached, end, cfg, full)
+                } else {
+                    run_metal_with_observations(&image, end, cfg, full)
+                }
+                .unwrap();
+                assert_eq!(metal.result, scalar, "{file} {end:?} {streams_enabled}");
+            }
+            image.host_states = scalar.host_states;
+            image.switch_states = scalar.switch_states;
+            image.initial_packets = scalar.resident_packets;
+            image.initial_events = scalar.pending_events;
+        }
+    }
 }
 
 #[test]
