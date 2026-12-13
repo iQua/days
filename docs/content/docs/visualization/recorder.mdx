@@ -39,12 +39,13 @@ Each recording draws a fresh random `run_id`, so two recordings of the same run 
 
 The `windows` field of the output line names the source of the round windows. CPU records its own per-round windows (`backend` 2 in the DICT). Scalar records round Scalar windows (`backend` 1). Metal runs the Metal executor for the final Summary and the round count, requires both to equal round Scalar, and then uses the round Scalar windows (`backend` 1). The direct Metal executor has no per-round output, and a Metal tap is planned.
 
-For the same input the recordings agree on every round. On Abilene, the CPU and Metal recordings differ from the Scalar recording only in the `run_id` fields and the DICT `backend` byte:
+For the same input the recordings agree on every round. On Abilene, the CPU recording differs from the Scalar recording only in the `run_id` fields and the DICT `backend` byte:
 
 ```bash
 target/release/days-viz record configs/viz/abilene.toml --backend cpu --workers 4 --out abilene-cpu.dvz
-target/release/days-viz record configs/viz/abilene.toml --backend metal --out abilene-metal.dvz
 ```
+
+A Metal recording writes `backend` 1, the same as Scalar, so it differs from the Scalar recording only in the `run_id` fields and, after a capacity retry, the `attempt` field. Before its first round, a Metal run builds its compute pipelines, which compiles the Metal kernels unless the system shader cache already holds them. On a busy machine this can take many minutes.
 
 ### Exact rows and their limits
 
