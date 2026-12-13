@@ -13,6 +13,48 @@ use super::wire::{
 };
 use super::{Backend, Source, prepare};
 
+#[derive(Default)]
+struct Stager {
+    saved: Vec<u8>,
+    seq: u64,
+}
+
+impl Stager {
+    fn clear(&mut self) {
+        self.saved.clear();
+        self.seq = 0;
+    }
+
+    fn push(&mut self, mut batch: &[u8]) -> io::Result<()> {
+        while !batch.is_empty() {
+            let len = u32::from_le_bytes(batch[8..12].try_into().unwrap()) as usize;
+            let (frame, rest) = batch.split_at(len);
+            batch = rest;
+            // Committed recordings keep only the winning attempt.
+            if frame[6] == 6 {
+                self.clear();
+                continue;
+            }
+            if frame.len() > super::RECORDING_LIMIT - self.saved.len() {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            let required = self.saved.len() + frame.len();
+            if required > self.saved.capacity() {
+                // The limit is a power of two. Cap growth as well as length.
+                self.saved
+                    .try_reserve_exact(required.next_power_of_two() - self.saved.len())
+                    .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            }
+            let start = self.saved.len();
+            self.saved.extend_from_slice(frame);
+            self.saved[start + 7] = 0;
+            self.saved[start + 24..start + 32].copy_from_slice(&self.seq.to_le_bytes());
+            self.seq += 1;
+        }
+        Ok(())
+    }
+}
+
 impl Source {
     /// The reader can hand off tentative records and INVALIDATE, never END.
     /// The final handoff runs here with the remainder of the output deadline.
@@ -46,36 +88,45 @@ impl Source {
         stage: impl FnOnce(Vec<u8>) -> io::Result<T> + Send + 'static,
     ) -> Result<(T, Instant), String> {
         self.run_live(path, cut, focus, move |rx, dict, windows, timing| {
-            let mut saved = Vec::new();
-            let mut append = |frame: &[u8]| {
+            let mut stager = Stager::default();
+            let end = drain(rx, dict, run_id, windows, timing, true, |frame| {
                 if frame.is_empty() {
-                    saved.clear();
+                    stager.clear();
                     return Ok(());
                 }
-                if frame.len() > super::RECORDING_LIMIT - saved.len() {
-                    return Err(io::ErrorKind::FileTooLarge.into());
-                }
-                let required = saved.len() + frame.len();
-                if required > saved.capacity() {
-                    // The limit is a power of two. Cap growth as well as length.
-                    saved
-                        .try_reserve_exact(required.next_power_of_two() - saved.len())
-                        .map_err(|_| io::ErrorKind::OutOfMemory)?;
-                }
-                saved.extend_from_slice(frame);
-                Ok(())
-            };
-            let end = drain(rx, dict, run_id, windows, timing, true, &mut append)?;
-            append(&end)?;
-            // Clear provisional flags only on a complete, validated attempt.
-            let mut rest = saved.as_mut_slice();
-            while !rest.is_empty() {
-                rest[7] = 0;
-                let len = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
-                rest = &mut rest[len..];
-            }
-            Ok(stage(saved)?)
+                stager.push(frame)
+            })?;
+            stager.push(&end)?;
+            Ok(stage(stager.saved)?)
         })
+    }
+
+    /// Stream tentative records live and stage the confirmed winner from the
+    /// same run. Neither live END nor the staged file is published on failure.
+    pub(crate) fn stream_and_stage<T: Send + 'static>(
+        &self,
+        path: &Path,
+        cut: Option<u64>,
+        focus: Option<u64>,
+        run_id: u64,
+        mut emit: impl FnMut(&[u8], Option<Instant>) -> io::Result<()> + Send + 'static,
+        stage: impl FnOnce(Vec<u8>) -> io::Result<T> + Send + 'static,
+    ) -> Result<(T, Instant), String> {
+        let ((mut emit, end, prepared), deadline) =
+            self.run_live(path, cut, focus, move |rx, dict, windows, timing| {
+                let mut stager = Stager::default();
+                let end = drain(rx, dict, run_id, windows, timing, false, |bytes| {
+                    stager.push(bytes)?;
+                    emit(bytes, None)
+                })?;
+                stager.push(&end)?;
+                let prepared = stage(stager.saved)?;
+                Ok((emit, end, prepared))
+            })?;
+        super::remaining(deadline)?;
+        emit(&end, Some(deadline)).map_err(|e| e.to_string())?;
+        super::remaining(deadline)?;
+        Ok((prepared, deadline))
     }
 
     fn run_live<T: Send + 'static>(
@@ -891,6 +942,76 @@ mod tests {
             assert_eq!(records.last().unwrap().0, winner);
             assert_eq!(records.last().unwrap().2, 5);
         }
+    }
+
+    #[test]
+    fn stream_and_stage_matches_live_and_committed_and_preserves_failure_atomicity() {
+        let path = Path::new("viz/recorder/pulse.toml");
+        for windows in [true, false] {
+            let live = Source::Live {
+                backend: Backend::Cpu(2),
+                windows,
+                pages: 4,
+                tap_headroom_bytes: 1 << 20,
+            };
+            let live_bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = live_bytes.clone();
+            let (committed, _) = live
+                .stream_and_stage(
+                    path,
+                    Some(2500),
+                    None,
+                    11,
+                    move |frame, _| {
+                        sink.lock().unwrap().extend_from_slice(frame);
+                        Ok(())
+                    },
+                    Ok,
+                )
+                .unwrap();
+            let live_bytes = live_bytes.lock().unwrap().clone();
+            let mut live_recs = Vec::new();
+            let mut live_dec = Decoder::default();
+            live_dec.push(&live_bytes, |r| live_recs.push(r)).unwrap();
+            live_dec.finish().unwrap();
+
+            let mut comm_recs = Vec::new();
+            let mut comm_dec = Decoder::default();
+            comm_dec.push(&committed, |r| comm_recs.push(r)).unwrap();
+            comm_dec.finish().unwrap();
+
+            assert_eq!(live_recs.len(), comm_recs.len());
+            for (l, c) in live_recs.iter().zip(&comm_recs) {
+                assert_eq!(c.header.flags, 0);
+                assert_eq!(l.header.attempt, c.header.attempt);
+                assert_eq!(l.header.run_id, c.header.run_id);
+                assert_eq!(l.body, c.body);
+            }
+        }
+
+        // Disconnected live output must fail without invoking stage.
+        let staged = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let staged_flag = staged.clone();
+        let err = Source::Live {
+            backend: Backend::Cpu(1),
+            windows: true,
+            pages: 4,
+            tap_headroom_bytes: 1 << 20,
+        }
+        .stream_and_stage(
+            path,
+            Some(2500),
+            None,
+            12,
+            |_, _| Err(io::Error::new(io::ErrorKind::BrokenPipe, "client left")),
+            move |_| {
+                staged_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "client left");
+        assert!(!staged.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
 
