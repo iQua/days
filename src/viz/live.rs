@@ -1,5 +1,5 @@
 //! Bridge the single-owner CPU feed to the same validator used on replay.
-//! Only the reader thread allocates wire frames or calls the output sink.
+//! The reader stages END. Only the caller can publish it.
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,40 +14,77 @@ use super::wire::{
 use super::{Backend, Source, prepare};
 
 impl Source {
-    /// Emit batches of whole DVIZ records, tentative until the actual Summary confirms END.
-    pub fn stream(
+    /// The reader can hand off tentative records and INVALIDATE, never END.
+    /// The final handoff runs here with the remainder of the output deadline.
+    pub(crate) fn stream(
         &self,
         path: &Path,
         cut: Option<u64>,
         focus: Option<u64>,
         run_id: u64,
-        mut emit: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+        mut emit: impl FnMut(&[u8], Option<Instant>) -> io::Result<()> + Send + 'static,
     ) -> Result<(), String> {
-        self.stream_into(path, cut, focus, run_id, (), move |_, frame| emit(frame))
+        let ((mut emit, end), deadline) =
+            self.run_live(path, cut, focus, move |rx, dict, windows, timing| {
+                let end = drain(rx, dict, run_id, windows, timing, |bytes| emit(bytes, None))?;
+                Ok((emit, end))
+            })?;
+        super::remaining(deadline)?;
+        emit(&end, Some(deadline)).map_err(|e| e.to_string())
     }
 
-    // A scoped thread would join unconditionally on scope exit. Give the
-    // writer ownership of its destination so a stalled sink can be abandoned.
-    pub(super) fn stream_into<T: Send + 'static>(
+    /// Stage a validated recording privately. A late reader can only
+    /// write to the temporary file. The caller owns the rename.
+    pub(crate) fn stage_live<T: Send + 'static>(
         &self,
         path: &Path,
         cut: Option<u64>,
         focus: Option<u64>,
         run_id: u64,
-        mut sink: T,
-        mut write: impl FnMut(&mut T, &[u8]) -> io::Result<()> + Send + 'static,
-    ) -> Result<T, String> {
-        let windows = matches!(self, Self::Windows { .. });
-        let (Self::Live {
+        stage: impl FnOnce(Vec<u8>) -> io::Result<T> + Send + 'static,
+    ) -> Result<(T, Instant), String> {
+        self.run_live(path, cut, focus, move |rx, dict, windows, timing| {
+            let mut saved = Vec::new();
+            let mut append = |frame: &[u8]| {
+                if frame.len() > super::RECORDING_LIMIT - saved.len() {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+                let required = saved.len() + frame.len();
+                if required > saved.capacity() {
+                    // The limit is a power of two. Cap growth as well as length.
+                    saved
+                        .try_reserve_exact(required.next_power_of_two() - saved.len())
+                        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+                }
+                saved.extend_from_slice(frame);
+                Ok(())
+            };
+            let end = drain(rx, dict, run_id, windows, timing, &mut append)?;
+            append(&end)?;
+            // Clear provisional flags only on a complete, validated attempt.
+            let mut rest = saved.as_mut_slice();
+            while !rest.is_empty() {
+                rest[7] = 0;
+                let len = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
+                rest = &mut rest[len..];
+            }
+            Ok(stage(saved)?)
+        })
+    }
+
+    fn run_live<T: Send + 'static>(
+        &self,
+        path: &Path,
+        cut: Option<u64>,
+        focus: Option<u64>,
+        read: impl FnOnce(VizReceiver, Dict, bool, bool) -> Result<T, WriteError> + Send + 'static,
+    ) -> Result<(T, Instant), String> {
+        let Self::Live {
             workers,
             pages,
             tap_headroom_bytes,
-        }
-        | Self::Windows {
-            workers,
-            pages,
-            tap_headroom_bytes,
-        }) = *self
+            windows,
+        } = *self
         else {
             return Err("streaming requires a live CPU source".into());
         };
@@ -72,34 +109,36 @@ impl Source {
             tap = tap.with_windows();
         }
         let timing = std::env::var_os("DAYS_VIZ_TIMING").is_some();
-        let writer = match std::thread::Builder::new().spawn(move || {
-            drain(rx, dict, run_id, windows, timing, |frame| {
-                write(&mut sink, frame)
-            })?;
-            Ok::<_, WriteError>(sink)
-        }) {
-            Ok(writer) => writer,
-            Err(e) => {
-                drop(tap);
-                viz::run_cpu(&image, cut, config, None).map_err(|err| err.to_string())?;
-                return Err(format!("cannot start live writer: {e}"));
-            }
-        };
+        let writer =
+            match std::thread::Builder::new().spawn(move || read(rx, dict, windows, timing)) {
+                Ok(writer) => writer,
+                Err(e) => {
+                    drop(tap);
+                    viz::run_cpu(&image, cut, config, None).map_err(|err| err.to_string())?;
+                    return Err(format!("cannot start live writer: {e}"));
+                }
+            };
         if timing {
             mark("cpu_start", Instant::now());
         }
         let result = viz::run_cpu(&image, cut, config, Some(&mut tap));
-        let returned = Instant::now();
         if timing {
-            mark("cpu_return", returned);
+            mark("cpu_return", Instant::now());
         }
         if let Ok(cpu) = &result {
             tap.confirm(&cpu.result);
         }
+        // Confirmation hashes the Summary before queuing END. Only the
+        // remaining output work is timed, including any queued prefix.
+        let queued = Instant::now();
+        let deadline = queued + super::LIVE_TIMEOUT;
+        if timing {
+            mark("output_start", queued);
+        }
         drop(tap);
-        let output = join_writer(writer, returned + super::LIVE_TIMEOUT);
+        let output = join_writer(writer, deadline);
         result.map_err(|e| e.to_string())?;
-        output
+        Ok((output?, deadline))
     }
 }
 
@@ -109,10 +148,10 @@ fn join_writer<T>(
     writer: std::thread::JoinHandle<Result<T, WriteError>>,
     deadline: Instant,
 ) -> Result<T, String> {
-    while !writer.is_finished() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("live writer timed out, incomplete stream".into());
+    loop {
+        let left = super::remaining(deadline)?;
+        if writer.is_finished() {
+            break;
         }
         std::thread::sleep(left.min(Duration::from_millis(1)));
     }
@@ -220,11 +259,11 @@ impl Batch {
         Ok(record.body)
     }
 
-    fn invalidate(
+    fn invalidate<T>(
         &mut self,
         reason: u32,
         emit: &mut impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> Result<(), WriteError> {
+    ) -> Result<T, WriteError> {
         if self.sent != 0 {
             // The DICT buffer alone is large enough for this terminal control.
             self.encoder
@@ -260,7 +299,7 @@ fn drain(
     windows: bool,
     timing: bool,
     mut emit: impl FnMut(&[u8]) -> io::Result<()>,
-) -> Result<(), WriteError> {
+) -> Result<Vec<u8>, WriteError> {
     let mut batch = Batch {
         run_id,
         encoder: if windows {
@@ -271,9 +310,7 @@ fn drain(
         ..Default::default()
     };
     let mut dict = Some(dict);
-    let mut rows = Vec::new();
-    let mut states = Vec::new();
-    let mut samples = Vec::new();
+    let mut buffers = Buffers::default();
     let mut started = Instant::now();
     loop {
         if let Some((_, reason)) = rx.discarded() {
@@ -300,25 +337,21 @@ fn drain(
                 };
                 batch.append(*attempt, Body::Dict(d))?;
                 batch.flush(&rx, &mut emit)?;
-                let Ok(buffers) = batch.reserve(windows, n) else {
+                let Ok(reserved) = batch.reserve(windows, n) else {
                     return batch.invalidate(rx.discarded().map_or(3, |(_, r)| r), &mut emit);
                 };
-                Buffers {
-                    rows,
-                    states,
-                    samples,
-                } = buffers;
+                buffers = reserved;
                 continue;
             }
             Tap::Window(w) => {
                 if timing && w.first == 0 {
                     mark("first_window", w.completed);
                 }
-                samples.clear();
-                if w.rows.len() > samples.capacity() {
+                buffers.samples.clear();
+                if w.rows.len() > buffers.samples.capacity() {
                     return batch.invalidate(3, &mut emit);
                 }
-                samples.extend_from_slice(&w.rows);
+                buffers.samples.extend_from_slice(&w.rows);
                 let window = Window {
                     first: w.first,
                     next: w.next,
@@ -328,22 +361,22 @@ fn drain(
                     messages: w.messages,
                     skipped: w.skipped,
                     digest: w.digest,
-                    rows: samples,
+                    rows: buffers.samples,
                 };
                 let Body::Window(encoded) = batch.append(w.attempt, Body::Window(window))? else {
                     unreachable!()
                 };
-                samples = encoded.rows;
+                buffers.samples = encoded.rows;
             }
             Tap::Round(r) => {
                 if timing && r.round == 0 {
                     mark("first_round", r.completed);
                 }
-                rows.clear();
-                if r.rows.len() > rows.capacity() {
+                buffers.rows.clear();
+                if r.rows.len() > buffers.rows.capacity() {
                     return batch.invalidate(3, &mut emit);
                 }
-                rows.extend(r.rows.iter().map(|s| Sample {
+                buffers.rows.extend(r.rows.iter().map(|s| Sample {
                     busy: s.busy,
                     wait: s.wait,
                     marks: s.marks,
@@ -358,13 +391,13 @@ fn drain(
                     events: r.events,
                     messages: r.messages,
                     digest: r.digest,
-                    rows,
+                    rows: buffers.rows,
                     partitions: Vec::new(),
                 };
                 let Body::Round(encoded) = batch.append(r.attempt, Body::Round(round))? else {
                     unreachable!()
                 };
-                rows = encoded.rows;
+                buffers.rows = encoded.rows;
                 // Do not wait for another round. Flush on the first empty poll.
                 if r.round != 0
                     && batch.bytes.len() < BATCH_TARGET
@@ -378,11 +411,11 @@ fn drain(
                 first,
                 snapshot: s,
             } => {
-                states.clear();
-                if s.rows.len() > states.capacity() {
+                buffers.states.clear();
+                if s.rows.len() > buffers.states.capacity() {
                     return batch.invalidate(3, &mut emit);
                 }
-                states.extend(s.rows.iter().map(|r| State {
+                buffers.states.extend(s.rows.iter().map(|r| State {
                     busy_total: r.busy_total,
                     wait: r.wait,
                     paused: r.paused,
@@ -404,13 +437,13 @@ fn drain(
                     events_total: s.events_total,
                     messages_total: s.messages_total,
                     digest: s.digest,
-                    rows: states,
+                    rows: buffers.states,
                 };
                 let Body::Snapshot(encoded) = batch.append(*attempt, Body::Snapshot(snapshot))?
                 else {
                     unreachable!()
                 };
-                states = encoded.rows;
+                buffers.states = encoded.rows;
             }
             Tap::Invalidate { reason, .. } => return batch.invalidate(*reason, &mut emit),
             Tap::End {
@@ -422,17 +455,20 @@ fn drain(
                 result_bytes,
                 result_fnv,
             } => {
-                batch.append(
-                    *attempt,
-                    Body::End(End {
-                        rounds: *rounds,
-                        events_total: *events_total,
-                        messages_total: *messages_total,
-                        digest: *digest,
-                        result_bytes: *result_bytes,
-                        result_fnv: *result_fnv,
-                    }),
-                )?;
+                let attempt = *attempt;
+                let end = End {
+                    rounds: *rounds,
+                    events_total: *events_total,
+                    messages_total: *messages_total,
+                    digest: *digest,
+                    result_bytes: *result_bytes,
+                    result_fnv: *result_fnv,
+                };
+                // Keep END out of the last v1 batch, even on a full backlog.
+                batch.flush(&rx, &mut emit)?;
+                batch.append(attempt, Body::End(end))?;
+                batch.encoder.finish()?;
+                return Ok(batch.bytes);
             }
         }
         batch.flush(&rx, &mut emit)?;
@@ -440,7 +476,7 @@ fn drain(
     if dict.is_some() {
         return Err(WriteError::Feed(REFUSED));
     }
-    Ok(batch.encoder.finish()?)
+    Err(WriteError::Feed("incomplete CPU stream"))
 }
 
 #[cfg(test)]
@@ -464,16 +500,75 @@ mod tests {
     }
 
     #[test]
+    fn finished_staging_cannot_win_after_expiry() {
+        let writer = std::thread::spawn(|| Ok(()));
+        while !writer.is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(
+            join_writer(writer, Instant::now())
+                .unwrap_err()
+                .contains("timed out")
+        );
+    }
+
+    #[test]
+    fn abandoned_writer_cannot_deliver_end_after_release() {
+        use std::sync::mpsc::channel;
+        let path = Path::new("viz/recorder/pulse.toml");
+        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1)).unwrap();
+        let (tap, rx) = VizObserver::channel(vec![], 4);
+        let mut tap = tap.with_host_headroom(1 << 20);
+        let config = CpuConfig {
+            workers: 1,
+            ..Default::default()
+        };
+        let run = viz::run_cpu(&image, Some(2500), config, Some(&mut tap)).unwrap();
+        tap.confirm(&run.result);
+        drop(tap);
+
+        // END is already queued behind this blocked DICT. Even if the
+        // destination recovers later the abandoned writer cannot commit it.
+        let (frames, received) = channel();
+        let (release, wait) = channel();
+        let writer = std::thread::spawn(move || {
+            drain(rx, dict, 2, false, false, |bytes| {
+                frames.send(bytes.to_vec()).unwrap();
+                if bytes[6] == 1 {
+                    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                Ok(())
+            })
+        });
+        let mut decoder = Decoder::default();
+        let dict = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        decoder.message(&dict, |_| ()).unwrap();
+        assert!(
+            join_writer(writer, Instant::now())
+                .unwrap_err()
+                .contains("timed out")
+        );
+        release.send(()).unwrap();
+        for batch in received {
+            decoder
+                .message(&batch, |r| assert!(!matches!(r.body, Body::End(_))))
+                .unwrap();
+        }
+        assert!(decoder.finish().is_err());
+    }
+
+    #[test]
     fn disconnect_ends_only_the_output() {
         let path = Path::new("viz/recorder/pulse.toml");
         let live = Source::Live {
+            windows: false,
             workers: 1,
             pages: 4,
             tap_headroom_bytes: 1 << 20,
         };
         let mut frames = 0;
         let error = live
-            .stream(path, Some(2500), None, 7, move |_| {
+            .stream(path, Some(2500), None, 7, move |_, _| {
                 frames += 1;
                 assert!(frames <= 2, "writer continued after disconnect");
                 if frames == 2 {
@@ -532,11 +627,12 @@ mod tests {
         drop(tap);
         let mut decoder = Decoder::default();
         let mut bodies = Vec::new();
-        drain(rx, dict, 2, false, false, |bytes| {
+        let end = drain(rx, dict, 2, false, false, |bytes| {
             decoder.message(bytes, |r| bodies.push(r.body)).unwrap();
             Ok(())
         })
         .unwrap();
+        decoder.message(&end, |r| bodies.push(r.body)).unwrap();
         decoder.finish().unwrap();
         assert!(matches!(
             bodies.as_slice(),

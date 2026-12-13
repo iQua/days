@@ -1,5 +1,4 @@
-//! Unbuffered DVIZ stdout with a progress deadline for Unix pipes and sockets.
-use std::fs::File;
+//! Bound Unix pipe and socket writes, including partial END handoffs.
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Instant;
@@ -37,21 +36,19 @@ impl Drop for Nonblocking<'_> {
     }
 }
 
-pub(super) struct Stdout(File);
+pub(super) struct Output<'a, W>(pub &'a mut W, pub Option<Instant>);
 
-impl Stdout {
-    pub(super) fn new() -> io::Result<Self> {
-        // Bypass the global line buffer so a partial frame is never flushed on exit.
-        Ok(Self(File::from(io::stdout().as_fd().try_clone_to_owned()?)))
-    }
-}
-
-impl Write for Stdout {
+impl<W: Write + AsFd> Write for Output<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // write_all calls us again after each partial write. Only actual
-        // progress restarts the timer, never a signal or a spurious wake.
-        let deadline = Instant::now() + super::viz::LIVE_TIMEOUT;
+        // Tentative batches have a progress timeout. Every part of END,
+        // including a WebSocket header, shares the one absolute deadline.
+        let deadline = self
+            .1
+            .unwrap_or_else(|| Instant::now() + super::viz::LIVE_TIMEOUT);
         loop {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             match self.0.write(bytes) {
                 Err(e)
                     if matches!(
@@ -60,12 +57,9 @@ impl Write for Stdout {
                     ) => {}
                 result => return result,
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
+            let left = super::viz::remaining(deadline).map_err(|_| io::ErrorKind::TimedOut)?;
             let timeout = left.try_into().expect("five seconds fits a timespec");
-            let mut fds = [PollFd::new(&self.0, PollFlags::OUT)];
+            let mut fds = [PollFd::new(&*self.0, PollFlags::OUT)];
             match poll(&mut fds, Some(&timeout)) {
                 Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
                 Ok(_) | Err(Errno::INTR) => {}
@@ -77,4 +71,17 @@ impl Write for Stdout {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn expired_end_cannot_use_newly_available_output_space() {
+    use std::io::Read;
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    let deadline = Instant::now();
+    let err = Output(&mut writer, Some(deadline))
+        .write_all(b"END")
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    drop(writer);
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
 }

@@ -1,4 +1,13 @@
-pub(crate) const LIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const LIVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn remaining(deadline: Instant) -> Result<Duration, &'static str> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err("live writer timed out, incomplete stream")
+    } else {
+        Ok(left)
+    }
+}
 
 mod dictionary;
 mod live;
@@ -12,6 +21,7 @@ mod conformance;
 use std::fmt::{self, Write};
 use std::io::Write as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use days::scenario::compile_config_validated;
 use days::topos::route::RouteWorkers;
@@ -58,14 +68,9 @@ pub enum Backend {
 
 pub enum Source {
     Offline(Backend),
-    /// Exact per-round v1. Zero host headroom leaves the tap closed.
+    /// Sampled v2 windows or exact v1 rounds. Zero headroom closes either feed.
     Live {
-        workers: usize,
-        pages: usize,
-        tap_headroom_bytes: usize,
-    },
-    /// Sampled CPU windows, DVIZ v2.
-    Windows {
+        windows: bool,
         workers: usize,
         pages: usize,
         tap_headroom_bytes: usize,
@@ -219,31 +224,9 @@ impl Source {
         run_id: u64,
     ) -> Result<Vec<u8>, String> {
         let Self::Offline(backend) = self else {
-            // A CPU run has one attempt. Keep it private until the validated END.
-            let mut saved =
-                self.stream_into(path, cut, focus, run_id, Vec::new(), |saved, frame| {
-                    if frame.len() > RECORDING_LIMIT - saved.len() {
-                        return Err(std::io::ErrorKind::FileTooLarge.into());
-                    }
-                    let required = saved.len() + frame.len();
-                    if required > saved.capacity() {
-                        // The limit is a power of two. Cap growth as well as length.
-                        saved
-                            .try_reserve_exact(required.next_power_of_two() - saved.len())
-                            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
-                    }
-                    saved.extend_from_slice(frame);
-                    Ok(())
-                })?;
-            // Only the validated winner reaches this point. DVIZ flags
-            // are per record, even when the writer combined several.
-            let mut rest = saved.as_mut_slice();
-            while !rest.is_empty() {
-                rest[7] = 0;
-                let len = u32::from_le_bytes(rest[8..12].try_into().unwrap()) as usize;
-                rest = &mut rest[len..];
-            }
-            return Ok(saved);
+            return self
+                .stage_live(path, cut, focus, run_id, Ok)
+                .map(|(bytes, _)| bytes);
         };
         let (image, d) = prepare(path, cut, focus, *backend)?;
         let full_event_limit = witness::full_event_limit(&image)?;

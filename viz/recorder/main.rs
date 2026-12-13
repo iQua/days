@@ -6,10 +6,12 @@ mod pipe;
 pub mod viz;
 mod websocket;
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::num::{NonZeroU32, NonZeroUsize};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -67,20 +69,11 @@ impl RunOptions {
             if !matches!(engine, Engine::Cpu) {
                 return Err("--live requires the CPU backend".into());
             }
-            let pages = self.tap_pages.map_or(4, NonZeroUsize::get);
-            let tap_headroom_bytes = self.tap_headroom_bytes.unwrap_or(0);
-            return Ok(if self.exact {
-                Source::Live {
-                    workers,
-                    pages,
-                    tap_headroom_bytes,
-                }
-            } else {
-                Source::Windows {
-                    workers,
-                    pages,
-                    tap_headroom_bytes,
-                }
+            return Ok(Source::Live {
+                windows: !self.exact,
+                workers,
+                pages: self.tap_pages.map_or(4, NonZeroUsize::get),
+                tap_headroom_bytes: self.tap_headroom_bytes.unwrap_or(0),
             });
         }
         Ok(Source::Offline(match engine {
@@ -150,47 +143,71 @@ fn run(cmd: Command) -> Result<()> {
             let output = io::stdout();
             #[cfg(unix)]
             let _stdout_flags = pipe::Nonblocking::new(&output)?;
+            // Bypass line buffering for both DVIZ and --out status. Neither
+            // may be retried at exit after blocking flags have been restored.
+            #[cfg(unix)]
+            let mut stdout = File::from(output.as_fd().try_clone_to_owned()?);
+            #[cfg(not(unix))]
+            let mut stdout = io::stdout();
             let Some(out) = out else {
-                #[cfg(unix)]
-                let mut stdout = pipe::Stdout::new()?;
-                #[cfg(not(unix))]
-                let mut stdout = io::stdout();
                 source.stream(
                     &config,
                     options.exclusive_horizon_ns,
                     options.focus_flow,
                     run_id,
-                    move |frame| {
-                        stdout.write_all(frame)?;
-                        stdout.flush()
+                    move |frame, deadline| {
+                        #[cfg(unix)]
+                        return pipe::Output(&mut stdout, deadline).write_all(frame);
+                        #[cfg(not(unix))]
+                        stdout.write_all(frame).and_then(|()| stdout.flush())
                     },
                 )?;
                 return Ok(());
             };
-            let bytes = source.record(
-                &config,
-                options.exclusive_horizon_ns,
-                options.focus_flow,
-                run_id,
-            )?;
-            // Stage beside the destination. Never publish a partial or failed attempt.
             let tmp = out.with_added_extension(format!("{run_id}.tmp"));
+            // The command owns cleanup and publication, even when it has to
+            // abandon a reader blocked writing to the temporary file.
             let mut file = File::create_new(&tmp)?;
-            if let Err(e) = file.write_all(&bytes).and_then(|_| fs::rename(&tmp, &out)) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e.into());
-            }
+            let staged = tempfile::TempPath::try_from_path(tmp)?;
+            let stage = move |bytes: Vec<u8>| {
+                file.write_all(&bytes)?;
+                drop(file);
+                Ok(bytes.len())
+            };
+            let bytes = if options.live {
+                let (prepared, deadline) = source.stage_live(
+                    &config,
+                    options.exclusive_horizon_ns,
+                    options.focus_flow,
+                    run_id,
+                    stage,
+                )?;
+                viz::remaining(deadline)?;
+                prepared
+            } else {
+                stage(source.record(
+                    &config,
+                    options.exclusive_horizon_ns,
+                    options.focus_flow,
+                    run_id,
+                )?)?
+            };
+            staged.persist(&out)?;
             let windows = if matches!(backend, Engine::Cpu) {
                 "cpu"
             } else {
                 "scalar"
             };
-            writeln!(
-                io::stdout(),
+            let status = writeln!(
+                stdout,
                 "record=days_viz run_id={run_id} endpoint={backend:?} windows={windows} bytes={} out={}",
-                bytes.len(),
+                bytes,
                 out.display()
-            )?;
+            );
+            // A diagnostic cannot revoke an already published live file.
+            if !options.live {
+                status?;
+            }
         }
         Command::Serve {
             file,
@@ -230,12 +247,22 @@ fn run(cmd: Command) -> Result<()> {
                         send(&mut socket, frames)?;
                     } else {
                         let mut output = socket.try_clone()?;
+                        #[cfg(unix)]
+                        output.set_nonblocking(true)?;
                         if let Err(error) = options.source(Engine::Cpu)?.stream(
                             &file,
                             options.exclusive_horizon_ns,
                             options.focus_flow,
                             rand::random(),
-                            move |frame| websocket::binary(&mut output, frame),
+                            move |frame, deadline| {
+                                #[cfg(unix)]
+                                return websocket::binary(
+                                    &mut pipe::Output(&mut output, deadline),
+                                    frame,
+                                );
+                                #[cfg(not(unix))]
+                                websocket::binary(&mut output, frame)
+                            },
                         ) {
                             // A timed-out writer must never finish the attempt later.
                             let _ = socket.shutdown(std::net::Shutdown::Both);

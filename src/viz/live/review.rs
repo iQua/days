@@ -223,7 +223,7 @@ fn invalidate_reuses_the_sequence_of_the_first_unsent_record() {
         .unwrap();
     assert_eq!(batch.next, 4);
     let mut calls = 0;
-    let result = batch.invalidate(2, &mut |bytes| {
+    let result = batch.invalidate::<()>(2, &mut |bytes| {
         calls += 1;
         assert_eq!(bytes.len(), 36);
         assert_eq!(bytes[6], 6);
@@ -240,7 +240,8 @@ fn check_window_recording(fixture: &str) {
     let path = Path::new(fixture);
     let scalar = run_scalar(&days::scenario::compile_config(fixture).unwrap(), None).unwrap();
     let expected = super::super::fingerprint(&scalar).unwrap();
-    let recording = Source::Windows {
+    let recording = Source::Live {
+        windows: true,
         workers: 2,
         pages: 1,
         tap_headroom_bytes: BUDGET,

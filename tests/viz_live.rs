@@ -131,6 +131,52 @@ fn default_live_windows_preserve_pulse_bytes_digest_and_summary() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "run the large Summary check in release mode"
+)]
+fn ep32_confirmation_does_not_consume_the_output_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("ep32-12.toml");
+    let trace = dir.path().join("stdout.dvz");
+    let ep32 = include_str!("../configs/p19/inkling-inference-ep32.toml");
+    std::fs::write(
+        &config,
+        ep32.replace("decode_steps = 2", "decode_steps = 12"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_days-viz"))
+        .args(["record", "--live"])
+        .arg(config)
+        .args([
+            "--workers",
+            "2",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--exclusive-horizon-ns",
+            "5000",
+        ])
+        .stdout(std::fs::File::create(&trace).unwrap())
+        .output()
+        .unwrap();
+
+    // Scalar at this cut. Confirmation hashes the full 1.8 GB Summary.
+    let bytes = std::fs::read(trace).unwrap();
+    let end = bytes.last_chunk::<96>().unwrap();
+    assert_eq!(&end[..12], b"DVIZ\x02\0\x05\0\x60\0\0\0");
+    assert_eq!(&end[12..24], &bytes[12..24]);
+    assert_eq!(&end[32..40], &35u64.to_le_bytes());
+    assert_eq!(&end[40..56], &5943u128.to_le_bytes());
+    assert_eq!(&end[80..88], &1_812_396_855u64.to_le_bytes());
+    assert_eq!(&end[88..96], &0x5ffd_c95d_2f9f_8503u64.to_le_bytes());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn no_grant_or_a_short_grant_emits_no_dictionary_and_preserves_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("old.dvz");
@@ -205,7 +251,7 @@ fn live_server_rejects_an_unrepresentable_worker_layout_before_listening() {
 #[cfg(unix)]
 mod pipe {
     use super::*;
-    use rustix::fs::{OFlags, fcntl_getfl};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
@@ -254,6 +300,51 @@ mod pipe {
     }
 
     #[test]
+    fn stalled_or_closed_status_pipe_cannot_revoke_a_committed_file() {
+        use std::io::{ErrorKind, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("winner.dvz");
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let flags = fcntl_getfl(&writer).unwrap();
+        fcntl_setfl(&writer, flags | OFlags::NONBLOCK).unwrap();
+        for block in [&[0; 4096][..], &[0]] {
+            let error = loop {
+                if let Err(e) = writer.write_all(block) {
+                    break e;
+                }
+            };
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        }
+        fcntl_setfl(&writer, flags).unwrap();
+        let record = || {
+            std::fs::write(&out, b"previous").unwrap();
+            let child = Command::new(env!("CARGO_BIN_EXE_days-viz"))
+                .args([
+                    "record",
+                    "--live",
+                    "--exact",
+                    PULSE,
+                    "--exclusive-horizon-ns",
+                    "2500",
+                    "--tap-headroom-bytes",
+                    "1048576",
+                    "--out",
+                ])
+                .arg(&out)
+                .stdout(writer.try_clone().unwrap())
+                .stderr(writer.try_clone().unwrap())
+                .spawn()
+                .unwrap();
+            let result = bounded_exit(child, 9);
+            check_pulse(std::fs::read(&out).unwrap(), false);
+            assert!(result.status.success(), "{result:?}");
+        };
+        record();
+        drop(reader);
+        record();
+    }
+
+    #[test]
     fn unread_socket_stdout_exits_before_first_read() {
         let (mut reader, writer) = UnixStream::pair().unwrap();
         let child = rail()
@@ -289,7 +380,7 @@ mod pipe {
     }
 
     #[test]
-    fn slow_reader_cannot_renew_the_post_cpu_deadline() {
+    fn slow_reader_cannot_renew_the_output_deadline() {
         let (mut reader, writer) = std::io::pipe().unwrap();
         let child = rail().stdout(writer).spawn().unwrap();
         // Make enough space for another write every half second, far too
