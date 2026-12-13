@@ -56,7 +56,7 @@ Each synthetic feed starts a fresh five-minute run at 50 Hz when the page connec
 ## Live, tentative and confirmed data
 
 - A live feed is shown as **Tentative** by default. The HUD labels the position as the tentative head until a valid END arrives, and then shows **Confirmed**. **Confirmed** means the stream was internally consistent: END matched the round count, the event and message totals and the display digest, and gave a positive result length. The viewer displays the Summary fingerprint that the producer wrote into END; it does not check that fingerprint against the run.
-- INVALIDATE clears the discarded attempt and all its counters. A disconnect before END also clears tentative data.
+- INVALIDATE clears the discarded attempt and all its counters. A disconnect before END also clears tentative data. On Apple Silicon, run `bash viz/recorder/demo-retry.sh --open` to watch a live Metal capacity retry erase Attempt 0 and confirm Attempt 1 in the browser; see [Live Metal retry demo](/docs/visualization/recorder#live-metal-retry-demo).
 - To hide tentative rounds and wait for END, the switch depends on the source. For a feed opened with **URL**, clear **Show tentative rounds on live feeds** in that dialog. For a `?source=` link, append `&provisional=0`. The built-in live worlds and the `?demo=recorder` shortcut always show tentative rounds and ignore `&provisional=0`.
 - A committed recording sent over a socket, such as `days-viz serve`, is labelled **Buffered**. Its rounds are still marked **Tentative** until END arrives, and then **Confirmed**. File and HTTP playback keep only the winning attempt of a provisional trace.
 - Pausing a live feed separates the display cursor from the head. **Follow** returns to the latest round.

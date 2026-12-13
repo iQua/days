@@ -195,7 +195,7 @@ Reader resource limits are separate from these errors: at most 16 MiB per record
 
 ## Sampled windows in v2
 
-All records carry version 2. DICT, INVALIDATE and END keep their v1 layouts and attempt rules. DICT requires CPU (`backend = 2`) and `k = 0`. The only update is WINDOW (tag 7), with `120 + 48 × R` bytes including the common header. A zero-round run has no updates.
+All records carry version 2. DICT, INVALIDATE and END keep their v1 layouts and attempt rules. DICT requires CPU (`backend = 2`) or Metal (`backend = 3`) and `k = 0`. The only update is WINDOW (tag 7), with `120 + 48 × R` bytes including the common header. A zero-round run has no updates.
 
 ```text
 first:u64 next:u64 f:u64 h:u128 events:u128 messages:u128 skipped:u64 digest:u64
@@ -203,7 +203,7 @@ Row[R]
 Row = completed_bytes:u128 wait:u128 waiting:u64 in_service:u8 paused:u8 z6
 ```
 
-Windows cover consecutive nonempty round ranges `[first, next)` starting with `[0, 1)`. The first round starts at `f` and the last ends at `h`. Counts include all covered rounds. `skipped` counts intermediate sample cuts lost to a full ring. The next publication still covers every completed byte. END confirms the total number of rounds.
+Windows cover consecutive nonempty round ranges `[first, next)` starting at `first = 0` (CPU begins with `[0, 1)`; Metal's first wave may cover multiple rounds). The first round starts at `f` and the last ends at `h`. Counts include all covered rounds. `skipped` counts intermediate sample cuts lost to a full ring. The next publication still covers every completed byte. END confirms the total number of rounds.
 
 Each row gives a byte delta and the final waiting bytes, waiting packets, service bit and pause mask. Groups sum the delta, take independent queue maxima and combine bits with OR. Unsampled decisions and service durations are unavailable.
 

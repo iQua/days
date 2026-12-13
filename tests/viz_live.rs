@@ -700,3 +700,378 @@ fn metal_capacity_retry_drops_unsent_backlog_on_both_live_modes() {
         }
     }
 }
+
+mod live_equals_replay {
+    use super::*;
+    use std::fmt::Write as _;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+
+    const RETRY: &str = "viz/recorder/retry.toml";
+
+    struct ScalarOracle {
+        result_bytes: u64,
+        result_fnv: u64,
+        departed_bytes: u128,
+        rounds: u64,
+        events: u128,
+        messages: u128,
+    }
+
+    fn scalar_oracle(config: &str, cut: Option<u64>) -> ScalarOracle {
+        struct Fnv {
+            bytes: u64,
+            hash: u64,
+        }
+        impl std::fmt::Write for Fnv {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.bytes += s.len() as u64;
+                for &b in s.as_bytes() {
+                    self.hash = (self.hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                }
+                Ok(())
+            }
+        }
+        let image = days::scenario::compile_config(config).unwrap();
+        let run = days_executor::run_scalar_rounds(&image, cut).unwrap();
+        let mut fp = Fnv {
+            bytes: 0,
+            hash: 0xcbf29ce484222325,
+        };
+        write!(&mut fp, "{:#?}", run.result).unwrap();
+        let events = run
+            .rounds
+            .iter()
+            .map(|r| u128::from(r.events_processed))
+            .sum();
+        let messages = run
+            .rounds
+            .iter()
+            .map(|r| u128::from(r.messages_exchanged))
+            .sum();
+        ScalarOracle {
+            result_bytes: fp.bytes,
+            result_fnv: fp.hash,
+            departed_bytes: run.result.summary.departed_bytes,
+            rounds: run.rounds.len() as u64,
+            events,
+            messages,
+        }
+    }
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn spawn_serve(args: &[&str]) -> (ChildGuard, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_days-viz"))
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        while stderr.read_line(&mut line).unwrap() > 0 {
+            if let Some(url) = line.trim().strip_prefix("Serving ") {
+                let url = url.to_string();
+                // Drain remaining stderr on a helper thread so the server never blocks.
+                std::thread::spawn(move || {
+                    let mut sink = String::new();
+                    let _ = stderr.read_line(&mut sink);
+                });
+                return (ChildGuard(child), url);
+            }
+            line.clear();
+        }
+        let status = child.wait().unwrap();
+        panic!("days-viz serve exited before listening ({status}): {line}");
+    }
+
+    fn verify_with_node(
+        live: &str,
+        replay: &str,
+        replay_ws: Option<&str>,
+        expect_retry: u32,
+        oracle: &ScalarOracle,
+    ) -> String {
+        let mut cmd = Command::new("node");
+        cmd.args([
+            "viz/viewer/test/live-replay.js",
+            "--live",
+            live,
+            "--replay",
+            replay,
+            "--expect-retry",
+            &expect_retry.to_string(),
+            "--scalar-bytes",
+            &oracle.result_bytes.to_string(),
+            "--scalar-fnv",
+            &format!("0x{:016x}", oracle.result_fnv),
+            "--scalar-departed",
+            &oracle.departed_bytes.to_string(),
+            "--scalar-rounds",
+            &oracle.rounds.to_string(),
+            "--scalar-events",
+            &oracle.events.to_string(),
+            "--scalar-messages",
+            &oracle.messages.to_string(),
+        ]);
+        if let Some(ws) = replay_ws {
+            cmd.args(["--replay-ws", ws]);
+        }
+        let out = cmd
+            .output()
+            .expect("node must be available for decoder.js verification");
+        assert!(
+            out.status.success(),
+            "live-replay.js failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn cpu_live_equals_replay_across_three_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let retry_oracle = scalar_oracle(RETRY, None);
+
+        // 1. Default DVIZ v2 sampled windows via `days-viz record --live --out --trace`
+        //    plus WebSocket replay of the confirmed .dvz via `days-viz serve`.
+        let dvz = dir.path().join("cpu-v2.dvz");
+        let trace = dir.path().join("cpu-v2.trace");
+        let rec = run(&[
+            "record",
+            "--live",
+            "--backend",
+            "cpu",
+            "--workers",
+            "2",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--out",
+            dvz.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+            RETRY,
+        ]);
+        assert!(
+            rec.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rec.stderr)
+        );
+        let (_replay_srv, replay_ws) = spawn_serve(&[
+            "serve",
+            dvz.to_str().unwrap(),
+            "--port",
+            "0",
+            "--pace",
+            "100000",
+        ]);
+        let summary = verify_with_node(
+            trace.to_str().unwrap(),
+            dvz.to_str().unwrap(),
+            Some(&replay_ws),
+            0,
+            &retry_oracle,
+        );
+        assert!(summary.contains("\"views_equal\":true"), "{summary}");
+
+        // 2. Live WebSocket stream via `days-viz serve --live --out` compared
+        //    with the confirmed .dvz file written from the same run.
+        let ws_dvz = dir.path().join("cpu-ws.dvz");
+        let (_live_srv, live_ws) = spawn_serve(&[
+            "serve",
+            "--live",
+            RETRY,
+            "--backend",
+            "cpu",
+            "--workers",
+            "2",
+            "--port",
+            "0",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--out",
+            ws_dvz.to_str().unwrap(),
+        ]);
+        let ws_summary =
+            verify_with_node(&live_ws, ws_dvz.to_str().unwrap(), None, 0, &retry_oracle);
+        assert!(ws_summary.contains("\"views_equal\":true"), "{ws_summary}");
+
+        // 3. Exact DVIZ v1 rounds on pulse.toml via `days-viz record --live --exact`.
+        let pulse_oracle = scalar_oracle(PULSE, Some(2500));
+        let exact_dvz = dir.path().join("cpu-exact.dvz");
+        let exact_trace = dir.path().join("cpu-exact.trace");
+        let exact = run(&[
+            "record",
+            "--live",
+            "--exact",
+            "--backend",
+            "cpu",
+            "--workers",
+            "2",
+            "--exclusive-horizon-ns",
+            "2500",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--out",
+            exact_dvz.to_str().unwrap(),
+            "--trace",
+            exact_trace.to_str().unwrap(),
+            PULSE,
+        ]);
+        assert!(
+            exact.status.success(),
+            "{}",
+            String::from_utf8_lossy(&exact.stderr)
+        );
+        let exact_summary = verify_with_node(
+            exact_trace.to_str().unwrap(),
+            exact_dvz.to_str().unwrap(),
+            None,
+            0,
+            &pulse_oracle,
+        );
+        assert!(
+            exact_summary.contains("\"views_equal\":true"),
+            "{exact_summary}"
+        );
+
+        // 4. Refused tap must leave an existing --out file untouched even with --trace.
+        let preserved = dir.path().join("preserved.dvz");
+        let refused_trace = dir.path().join("refused.trace");
+        std::fs::write(&preserved, b"existing").unwrap();
+        let refused = run(&[
+            "record",
+            "--live",
+            "--backend",
+            "cpu",
+            "--out",
+            preserved.to_str().unwrap(),
+            "--trace",
+            refused_trace.to_str().unwrap(),
+            PULSE,
+        ]);
+        assert!(!refused.status.success());
+        assert_eq!(std::fs::read(&preserved).unwrap(), b"existing");
+    }
+
+    #[test]
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    fn metal_live_equals_replay_across_forced_capacity_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let oracle = scalar_oracle(RETRY, None);
+
+        // 1. Stock Metal capacity retry on viz/recorder/retry.toml via `days-viz record --live`
+        //    (DVIZ v2 sampled windows) plus WebSocket replay via `days-viz serve`.
+        let dvz = dir.path().join("metal-retry.dvz");
+        let trace = dir.path().join("metal-retry.trace");
+        let rec = run(&[
+            "record",
+            "--live",
+            "--backend",
+            "metal",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--out",
+            dvz.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+            RETRY,
+        ]);
+        assert!(
+            rec.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rec.stderr)
+        );
+        let (_replay_srv, replay_ws) = spawn_serve(&[
+            "serve",
+            dvz.to_str().unwrap(),
+            "--port",
+            "0",
+            "--pace",
+            "100000",
+        ]);
+        let summary = verify_with_node(
+            trace.to_str().unwrap(),
+            dvz.to_str().unwrap(),
+            Some(&replay_ws),
+            1,
+            &oracle,
+        );
+        assert!(summary.contains("\"views_equal\":true"), "{summary}");
+        assert!(summary.contains("\"winner_attempt\":1"), "{summary}");
+
+        // 2. Live WebSocket stream via `days-viz serve --live --backend metal --out`
+        //    (same path the INFOCOM demo script uses) compared with its confirmed .dvz.
+        let ws_dvz = dir.path().join("metal-ws-retry.dvz");
+        let (_live_srv, live_ws) = spawn_serve(&[
+            "serve",
+            "--live",
+            RETRY,
+            "--backend",
+            "metal",
+            "--port",
+            "0",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--out",
+            ws_dvz.to_str().unwrap(),
+        ]);
+        let ws_summary = verify_with_node(&live_ws, ws_dvz.to_str().unwrap(), None, 1, &oracle);
+        assert!(ws_summary.contains("\"views_equal\":true"), "{ws_summary}");
+        assert!(ws_summary.contains("\"winner_attempt\":1"), "{ws_summary}");
+
+        // 3. Exact DVIZ v1 rounds across the stock Metal capacity retry
+        //    (500 ns spacing hits the 2,049-packet overflow near 2.05 ms so both
+        //    debug and release finish quickly).
+        let exact_cfg = dir.path().join("retry-exact.toml");
+        let retry_text = std::fs::read_to_string(RETRY).unwrap();
+        std::fs::write(&exact_cfg, retry_text.replace("0.00000075", "0.0000005")).unwrap();
+        let exact_oracle = scalar_oracle(exact_cfg.to_str().unwrap(), Some(2_500_000));
+        let exact_dvz = dir.path().join("metal-exact-retry.dvz");
+        let exact_trace = dir.path().join("metal-exact-retry.trace");
+        let exact = run(&[
+            "record",
+            "--live",
+            "--exact",
+            "--backend",
+            "metal",
+            "--tap-headroom-bytes",
+            "16777216",
+            "--exclusive-horizon-ns",
+            "2500000",
+            "--out",
+            exact_dvz.to_str().unwrap(),
+            "--trace",
+            exact_trace.to_str().unwrap(),
+            exact_cfg.to_str().unwrap(),
+        ]);
+        assert!(
+            exact.status.success(),
+            "{}",
+            String::from_utf8_lossy(&exact.stderr)
+        );
+        let exact_summary = verify_with_node(
+            exact_trace.to_str().unwrap(),
+            exact_dvz.to_str().unwrap(),
+            None,
+            1,
+            &exact_oracle,
+        );
+        assert!(
+            exact_summary.contains("\"views_equal\":true"),
+            "{exact_summary}"
+        );
+        assert!(
+            exact_summary.contains("\"winner_attempt\":1"),
+            "{exact_summary}"
+        );
+    }
+}

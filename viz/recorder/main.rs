@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::num::{NonZeroU32, NonZeroUsize};
 #[cfg(unix)]
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
@@ -99,6 +99,9 @@ enum Command {
         backend: Option<Engine>,
         #[arg(long, required_unless_present = "live")]
         out: Option<PathBuf>,
+        /// Also write the tentative live protocol trace (requires --live and --out).
+        #[arg(long, requires = "live", requires = "out")]
+        trace: Option<PathBuf>,
         #[command(flatten)]
         options: RunOptions,
     },
@@ -113,6 +116,9 @@ enum Command {
         /// Replay rounds per second. By default use the recorded simulation clock.
         #[arg(long, conflicts_with = "live")]
         pace: Option<NonZeroU32>,
+        /// Also save the confirmed winner of each live run to this .dvz file.
+        #[arg(long, requires = "live")]
+        out: Option<PathBuf>,
         #[command(flatten)]
         options: RunOptions,
     },
@@ -134,12 +140,33 @@ fn main() -> std::process::ExitCode {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+fn prepare_staging(
+    out: &Path,
+    run_id: u64,
+) -> io::Result<(
+    tempfile::TempPath,
+    impl FnOnce(Vec<u8>) -> io::Result<usize>,
+)> {
+    let tmp = out.with_added_extension(format!("{run_id}.tmp"));
+    // The command owns cleanup and publication, even when it has to
+    // abandon a reader blocked writing to the temporary file.
+    let mut file = File::create_new(&tmp)?;
+    let staged = tempfile::TempPath::try_from_path(tmp)?;
+    let stage = move |bytes: Vec<u8>| {
+        file.write_all(&bytes)?;
+        drop(file);
+        Ok(bytes.len())
+    };
+    Ok((staged, stage))
+}
+
 fn run(cmd: Command) -> Result<()> {
     match cmd {
         Command::Record {
             config,
             backend,
             out,
+            trace,
             options,
         } => {
             let backend = backend.unwrap_or(Engine::Cpu);
@@ -170,24 +197,38 @@ fn run(cmd: Command) -> Result<()> {
                 )?;
                 return Ok(());
             };
-            let tmp = out.with_added_extension(format!("{run_id}.tmp"));
-            // The command owns cleanup and publication, even when it has to
-            // abandon a reader blocked writing to the temporary file.
-            let mut file = File::create_new(&tmp)?;
-            let staged = tempfile::TempPath::try_from_path(tmp)?;
-            let stage = move |bytes: Vec<u8>| {
-                file.write_all(&bytes)?;
-                drop(file);
-                Ok(bytes.len())
-            };
+            let (staged, stage) = prepare_staging(&out, run_id)?;
             let bytes = if options.live {
-                let (prepared, deadline) = source.stage_live(
-                    &config,
-                    options.exclusive_horizon_ns,
-                    options.focus_flow,
-                    run_id,
-                    stage,
-                )?;
+                let (prepared, deadline) = if let Some(trace_path) = trace {
+                    let trace_file = File::create(&trace_path)?;
+                    #[cfg(unix)]
+                    let _trace_flags = pipe::Nonblocking::new(&trace_file)?;
+                    #[cfg(unix)]
+                    let mut trace_out = File::from(trace_file.as_fd().try_clone_to_owned()?);
+                    #[cfg(not(unix))]
+                    let mut trace_out = trace_file;
+                    source.stream_and_stage(
+                        &config,
+                        options.exclusive_horizon_ns,
+                        options.focus_flow,
+                        run_id,
+                        move |frame, deadline| {
+                            #[cfg(unix)]
+                            return pipe::Output(&mut trace_out, deadline).write_all(frame);
+                            #[cfg(not(unix))]
+                            trace_out.write_all(frame).and_then(|()| trace_out.flush())
+                        },
+                        stage,
+                    )?
+                } else {
+                    source.stage_live(
+                        &config,
+                        options.exclusive_horizon_ns,
+                        options.focus_flow,
+                        run_id,
+                        stage,
+                    )?
+                };
                 viz::remaining(deadline)?;
                 prepared
             } else {
@@ -220,6 +261,7 @@ fn run(cmd: Command) -> Result<()> {
             backend,
             port,
             pace,
+            out,
             options,
         } => {
             let mut bytes = Vec::new();
@@ -256,21 +298,43 @@ fn run(cmd: Command) -> Result<()> {
                         let mut output = socket.try_clone()?;
                         #[cfg(unix)]
                         output.set_nonblocking(true)?;
-                        if let Err(error) = options.source(backend.unwrap_or(Engine::Cpu))?.stream(
-                            &file,
-                            options.exclusive_horizon_ns,
-                            options.focus_flow,
-                            rand::random(),
-                            move |frame, deadline| {
-                                #[cfg(unix)]
-                                return websocket::binary(
-                                    &mut pipe::Output(&mut output, deadline),
-                                    frame,
-                                );
-                                #[cfg(not(unix))]
-                                websocket::binary(&mut output, frame)
-                            },
-                        ) {
+                        let source = options.source(backend.unwrap_or(Engine::Cpu))?;
+                        let run_id = rand::random();
+                        let emit = move |frame: &[u8], deadline: Option<Instant>| {
+                            #[cfg(unix)]
+                            return websocket::binary(
+                                &mut pipe::Output(&mut output, deadline),
+                                frame,
+                            );
+                            #[cfg(not(unix))]
+                            websocket::binary(&mut output, frame)
+                        };
+                        let live_result = if let Some(out) = &out {
+                            let (staged, stage) = prepare_staging(out, run_id)?;
+                            source
+                                .stream_and_stage(
+                                    &file,
+                                    options.exclusive_horizon_ns,
+                                    options.focus_flow,
+                                    run_id,
+                                    emit,
+                                    stage,
+                                )
+                                .and_then(|(_, deadline)| {
+                                    viz::remaining(deadline).map_err(str::to_string).and_then(
+                                        |_| staged.persist(out).map_err(|e| e.to_string()),
+                                    )
+                                })
+                        } else {
+                            source.stream(
+                                &file,
+                                options.exclusive_horizon_ns,
+                                options.focus_flow,
+                                run_id,
+                                emit,
+                            )
+                        };
+                        if let Err(error) = live_result {
                             // A timed-out writer must never finish the attempt later.
                             let _ = socket.shutdown(std::net::Shutdown::Both);
                             return Err(error.into());
