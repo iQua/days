@@ -5611,6 +5611,37 @@ fn review_l9_wire_twin() {
 }
 
 #[test]
+fn review_l9_wire_twin_after_advancing_ack() {
+    for size in [500, 512, 524] {
+        let mut start = retired_copy_checkpoint(size);
+        let twin = start
+            .initial_events
+            .iter_mut()
+            .find(|e| e.payload == PayloadId(8))
+            .unwrap();
+        twin.key.time_ns = 6;
+        let mut first = *twin;
+        first.key.time_ns = 1;
+        first.key.origin_seq = start.host_states[0].next_origin_seq;
+        start.host_states[0].next_origin_seq += 1;
+        first.payload = FIRST;
+        start.initial_events.push(first);
+        start.initial_events.sort_by_key(|e| e.key);
+        // The advancing ACK at 5 retires the segment. Only the remote
+        // partition can still see its full length at the cut before 6.
+        admission::reject(&start, "TCP wakeup depends on a remote overlapping segment");
+
+        let twin = start
+            .initial_events
+            .iter_mut()
+            .find(|e| e.payload == PayloadId(8))
+            .unwrap();
+        twin.key.time_ns = 5;
+        admission::resume(&start, Some(6));
+    }
+}
+
+#[test]
 fn review_r2_two_wakes() {
     for size in [500, MSS + 12, MSS] {
         let start = two_wakes_checkpoint(size);

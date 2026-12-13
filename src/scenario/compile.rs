@@ -7353,6 +7353,34 @@ retransmit_timeout_ns = {timeout}
         }
 
         #[test]
+        fn late_tcp_retransmissions_reload_at_every_cut() {
+            let seconds = |t: u64| format!("{}.{:09}", t / 1_000_000_000, t % 1_000_000_000);
+            // The original and its retries overlap in flight across three
+            // 800 ms hops. None of the copies needs a new full route at reload.
+            for (span, headroom) in [
+                (1_500_000_000, 3_000_000_000),
+                (1_500_000_000, 4_000_000_000),
+                (2_999_999_999, 4_000_000_000),
+                (3_000_000_000, 4_000_000_000),
+            ] {
+                let stop = u64::MAX - headroom;
+                let text = late_tcp(&seconds(stop), &seconds(stop - span), 1000, 800_000_000);
+                let mut saved = lower(&text).unwrap();
+                let whole = checkpoint(saved.clone(), u64::MAX);
+                admits(&saved);
+                while let Some(event) = saved.initial_events.first() {
+                    let next = event.key.time_ns;
+                    if next > stop {
+                        break;
+                    }
+                    saved = checkpoint(saved, next + 1);
+                    admits(&saved);
+                }
+                assert_eq!(saved, whole);
+            }
+        }
+
+        #[test]
         fn late_tcp_preserves_exact_max_and_final_ack() {
             for (stop, delay, propagation, pending_at_max) in [
                 // The only send installs a deadline at MAX.
@@ -7886,17 +7914,24 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
             }
         }
 
-        #[test]
-        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
-            let line = fast_line("9212317256.147398924");
+        fn mixed_pfc_timers(stop: &str, bidirectional: bool) -> SimulationImage {
+            let line = fast_line(stop);
             let pfc = PFC
                 .replace("[link]", "[link]\npropagation_ns = 50")
                 .replace("6000, 500, 500", "30000, 30000, 30000");
             let timed = pair(2000, 0, 1, 1) + "ack_size_bytes = 64\n";
             let untimed = pair(2000, 0, 1, 0) + "ack_size_bytes = 64\n";
-            let text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}")
-                .replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
-            let image = lower(&text).unwrap();
+            let mut text = format!("{line}{pfc}{timed}{timed}{untimed}{untimed}{untimed}");
+            if bidirectional {
+                text.push_str(&untimed.replace("[[0, 1]]", "[[1, 0]]"));
+            }
+            let text = text.replace("pacing_interval_ns = 1000", "pacing_interval_ns = 10000");
+            lower(&text).unwrap()
+        }
+
+        #[test]
+        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
+            let image = mixed_pfc_timers("9212317256.147398924", false);
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
             assert!(whole.pending_events.is_empty());
@@ -7904,6 +7939,26 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                 let saved = checkpoint(image.clone(), cut);
                 if cut == 81 {
                     assert_eq!(saved.host_states[0].next_origin_seq, 187);
+                }
+                admits(&saved);
+                let resumed = run_scalar(&saved, None).unwrap();
+                assert_eq!(resumed.host_states, whole.host_states);
+                assert_eq!(resumed.switch_states, whole.switch_states);
+                assert_eq!(resumed.resident_packets, whole.resident_packets);
+                assert_eq!(resumed.pending_events, whole.pending_events);
+            }
+        }
+
+        #[test]
+        fn review_l9_bidirectional_host_pfc() {
+            let image = mixed_pfc_timers("9210937271.538199234", true);
+            admits(&image);
+            let whole = run_scalar(&image, None).unwrap();
+            assert!(whole.pending_events.is_empty());
+            for cut in [40, 41, 61, 81, 101, 120, 150, 211, 231, 283, 400, 10_001] {
+                let saved = checkpoint(image.clone(), cut);
+                if cut == 41 {
+                    assert_eq!(saved.host_states[0].next_origin_seq, 101);
                 }
                 admits(&saved);
                 let resumed = run_scalar(&saved, None).unwrap();
