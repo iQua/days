@@ -106,20 +106,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"feature = "viz""#,
-        count: 15,
-        purpose: "Direct Metal observation, pipeline selection, retry and wave completion",
+        count: 17,
+        purpose: "Direct Metal observation, pipeline selection, finalize override, retry and wave completion",
     },
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"not(feature = "viz")"#,
         count: 8,
         purpose: "Preserve the original Metal driver and library when compiled out",
-    },
-    AllowedFeatureGate {
-        path: "metal/viz.rs",
-        predicate: r#"feature = "metal-test-hooks""#,
-        count: 1,
-        purpose: "Keep the observed shader's test instrumentation in sync with the ordinary library",
     },
     AllowedFeatureGate {
         path: "viz.rs",

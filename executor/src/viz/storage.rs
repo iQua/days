@@ -41,14 +41,8 @@ fn required(
     workers: &[usize],
     k: usize,
 ) -> Option<usize> {
-    let links = image.host_states.len().checked_add(
-        image
-            .switch_states
-            .iter()
-            .filter(|s| s.queues.first().is_some_and(|q| q.egress_link.is_some()))
-            .count(),
-    )?;
-    let mut bytes = Storage(observer.storage(links, k)?);
+    let links = super::egress_links(image).count();
+    let mut bytes = Storage(observer.storage_for(links, k, 0)?.1);
     bytes.add::<Layout>(1)?;
     bytes.add::<Vec<Pool>>(1)?;
     bytes.add::<usize>(6)?; // strong and weak counts on three shared headers

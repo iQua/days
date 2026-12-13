@@ -120,3 +120,78 @@ test('tier windows sum completed bytes, maximize both queues and OR service and 
     { completed_bytes: wide + 99n, wait: 900n, waiting: 4n, in_service: 1, paused: 136 },
   ])
 })
+
+test('v2 Metal backend accepts a multi-round first wave and capacity retry while rejecting invalid backends', () => {
+  const [dict0, w0, , end0] = windowStream(1)
+  dict0[84] = 3
+  // Multi-round first wave [0, 5) covering all 5 rounds of pulse in one wave.
+  const first = Buffer.from(w0)
+  first.writeBigUInt64LE(5n, 40) // next = 5
+  first.writeBigUInt64LE(2278n, 56) // h = 2278
+  first.writeBigUInt64LE(0n, 64)
+  first.writeBigUInt64LE(19n, 72) // events = 19
+  first.writeBigUInt64LE(0n, 80)
+  first.writeBigUInt64LE(11n, 88) // messages = 11
+  first.writeBigUInt64LE(0n, 96)
+  // Recompute digest from DVIZ2 seed (same links as pulse).
+  const fnv = (h, bytes) => {
+    for (const x of bytes) h = BigInt.asUintN(64, (h ^ BigInt(x)) * 1099511628211n)
+    return h
+  }
+  const le = (v, n = 8) => {
+    const b = Buffer.alloc(n)
+    b.writeBigUInt64LE(BigInt.asUintN(64, BigInt(v)))
+    if (n === 16) b.writeBigUInt64LE(BigInt(v) >> 64n, 8)
+    return b
+  }
+  const seedParts = [Buffer.from('DVIZ2'), le(114), le(2500, 16), Buffer.of(0, 6, 0, 0, 0)]
+  for (let i = 0; i < 6; i++) seedParts.push(Buffer.of(1, 0, 0, 0), le(i))
+  let digest = fnv(0xcbf29ce484222325n, Buffer.concat(seedParts))
+  digest = fnv(digest, first.subarray(32, 112))
+  for (let i = 120; i < first.length; i += 48) digest = fnv(digest, first.subarray(i, i + 42))
+  first.writeBigUInt64LE(digest, 112)
+
+  // Retry sequence: DICT(attempt=0,seq=0) -> INVALIDATE(0,seq=1,reason=1) -> DICT(1,seq=2) -> WINDOW(1,seq=3) -> END(1,seq=4).
+  const inv = Buffer.alloc(36)
+  dict0.copy(inv, 0, 0, 32)
+  inv[6] = 6
+  inv[7] = 1
+  inv.writeUInt32LE(36, 8)
+  inv.writeBigUInt64LE(1n, 24)
+  inv.writeUInt32LE(1, 32)
+
+  const dict1 = Buffer.from(dict0)
+  dict1.writeUInt32LE(1, 12)
+  dict1.writeBigUInt64LE(2n, 24)
+
+  const win1 = Buffer.from(first)
+  win1.writeUInt32LE(1, 12)
+  win1.writeBigUInt64LE(3n, 24)
+
+  const end1 = Buffer.from(end0)
+  end1.writeUInt32LE(1, 12)
+  end1.writeBigUInt64LE(4n, 24)
+  end1.writeBigUInt64LE(5n, 32)
+  end1.writeBigUInt64LE(19n, 40)
+  end1.writeBigUInt64LE(0n, 48)
+  end1.writeBigUInt64LE(11n, 56)
+  end1.writeBigUInt64LE(0n, 64)
+  end1.writeBigUInt64LE(digest, 72)
+
+  const store = new Store({ live: true })
+  const decoder = new Decoder(r => store.accept(r))
+  decoder.message(Buffer.concat([dict0, inv, dict1, win1, end1]))
+  decoder.finish()
+  assert.equal(store.dict.backend, 3)
+  assert.equal(store.dict.attempt, 1)
+  assert.equal(store.committed, 4n)
+  assert.equal(store.current.first, 0n)
+  assert.equal(store.current.next, 5n)
+
+  // Invalid v2 backends (1 = Scalar, 4 = CUDA) and partitioned v2 (k = 1) stay rejected.
+  for (const [offset, value] of [[84, 1], [84, 4], [112, 1]]) {
+    const bad = Buffer.from(dict0)
+    bad[offset] = value
+    assert.throws(() => new Decoder().message(bad), WireError)
+  }
+})

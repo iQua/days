@@ -5825,10 +5825,18 @@ impl DirectMetal {
         } else {
             self.pipeline(MetalKernel::ExchangeMerge)
         };
+        #[cfg(feature = "viz")]
+        let custom_finalize = wave.finalize();
         let pipelines = ATTEMPT_DISPATCHES.map(|(kernel, _)| {
             if kernel == AttemptKernel::TargetMerge {
                 merge
             } else {
+                #[cfg(feature = "viz")]
+                if kernel == AttemptKernel::FinalControl {
+                    if let Some(finalize) = custom_finalize.as_deref() {
+                        return finalize;
+                    }
+                }
                 self.pipeline(kernel.metal_kernel_for(round_kernel))
             }
         });

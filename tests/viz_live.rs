@@ -453,3 +453,118 @@ mod pipe {
         assert!(normalize(resumed.stdout) == normalize(uninterrupted.stdout));
     }
 }
+
+#[test]
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+fn live_metal_windows_record_tentative_stdout_and_committed_file() {
+    // Reject invalid backend/worker combinations cleanly.
+    assert!(
+        !run(&["record", "--live", "--backend", "scalar", PULSE])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&[
+            "record",
+            "--live",
+            "--backend",
+            "metal",
+            "--workers",
+            "2",
+            PULSE
+        ])
+        .status
+        .success()
+    );
+
+    fn verify_v2_metal(mut stream: &[u8], tentative: bool, expected_bytes: u128) {
+        let mut completed = 0u128;
+        let mut windows = 0usize;
+        let mut ended = false;
+        let mut seq = 0u64;
+        while !stream.is_empty() {
+            let n = u32::from_le_bytes(stream[8..12].try_into().unwrap()) as usize;
+            let (frame, rest) = stream.split_at(n);
+            stream = rest;
+            assert_eq!(&frame[..6], b"DVIZ\x02\0");
+            assert_eq!(frame[7], u8::from(tentative && frame[6] != 5));
+            assert_eq!(u64::from_le_bytes(frame[24..32].try_into().unwrap()), seq);
+            seq += 1;
+            match frame[6] {
+                1 => {
+                    assert_eq!(frame[84], 3, "expected Metal backend=3 in DICT");
+                    completed = 0;
+                    windows = 0;
+                }
+                6 => {
+                    assert!(tentative, "committed recording must not contain INVALIDATE");
+                    assert_eq!(u32::from_le_bytes(frame[32..36].try_into().unwrap()), 1);
+                }
+                7 => {
+                    windows += 1;
+                    for row in frame[120..].as_chunks::<48>().0 {
+                        completed += u128::from_le_bytes(row[..16].try_into().unwrap());
+                    }
+                }
+                5 => {
+                    ended = true;
+                    assert!(stream.is_empty());
+                }
+                tag => panic!("unexpected DVIZ v2 tag {tag}"),
+            }
+        }
+        assert!(ended && windows >= 1);
+        assert_eq!(completed, expected_bytes);
+    }
+
+    for (fixture, cut, expected_bytes) in [
+        (PULSE, Some("2500"), 3000u128),
+        ("viz/recorder/rail.toml", None, {
+            let img = days::scenario::compile_config("viz/recorder/rail.toml").unwrap();
+            days_executor::run_scalar(&img, None)
+                .unwrap()
+                .summary
+                .departed_bytes
+        }),
+        ("configs/viz/abilene.toml", None, {
+            let img = days::scenario::compile_config("configs/viz/abilene.toml").unwrap();
+            days_executor::run_scalar(&img, None)
+                .unwrap()
+                .summary
+                .departed_bytes
+        }),
+    ] {
+        let mut args = vec![
+            "record",
+            "--live",
+            "--backend",
+            "metal",
+            fixture,
+            "--tap-headroom-bytes",
+            "16777216",
+        ];
+        if let Some(c) = cut {
+            args.extend(["--exclusive-horizon-ns", c]);
+        }
+        let raw = run(&args);
+        assert!(
+            raw.status.success(),
+            "{fixture} stdout failed: {}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        verify_v2_metal(&raw.stdout, true, expected_bytes);
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("metal.dvz");
+        args.extend(["--out", out.to_str().unwrap()]);
+        let file = run(&args);
+        assert!(
+            file.status.success(),
+            "{fixture} --out failed: {}",
+            String::from_utf8_lossy(&file.stderr)
+        );
+        let status = String::from_utf8_lossy(&file.stdout);
+        assert!(status.contains("windows=metal"), "{status}");
+        verify_v2_metal(&std::fs::read(&out).unwrap(), false, expected_bytes);
+    }
+}

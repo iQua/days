@@ -41,11 +41,7 @@ pub fn window_digest(
     skipped: u64,
     rows: &[WindowSample],
 ) -> u64 {
-    let mut add = |bytes: &[u8]| {
-        for &b in bytes {
-            seed = (seed ^ u64::from(b)).wrapping_mul(0x100000001b3);
-        }
-    };
+    let mut add = |bytes: &[u8]| seed = super::feed::feed(seed, bytes);
     add(&first.to_le_bytes());
     add(&next.to_le_bytes());
     add(&f.to_le_bytes());
@@ -162,14 +158,8 @@ impl Windows<'_> {
         workers: usize,
         observer: &'a mut VizObserver,
     ) -> Option<Windows<'a>> {
-        let n = image.host_states.len().checked_add(
-            image
-                .switch_states
-                .iter()
-                .filter(|s| s.queues.first().is_some_and(|q| q.egress_link.is_some()))
-                .count(),
-        )?;
-        let mut bytes = Storage(observer.storage(n, 0)?);
+        let n = super::egress_links(image).count();
+        let mut bytes = Storage(observer.storage_for(n, 0, 0)?.1);
         bytes.add::<LinkId>(n)?;
         bytes.add::<u128>(n)?;
         bytes.add::<(Vec<Reply<Samples>>, usize, usize)>(1)?;
@@ -180,13 +170,7 @@ impl Windows<'_> {
         }
         let mut links = Vec::new();
         links.try_reserve_exact(n).ok()?;
-        links.extend(image.host_states.iter().map(|h| h.egress_link));
-        links.extend(
-            image
-                .switch_states
-                .iter()
-                .filter_map(|s| s.queues.first()?.egress_link),
-        );
+        links.extend(super::egress_links(image));
         links.sort_unstable();
         let previous = filled(n, 0)?;
         let mut owners = Vec::new();

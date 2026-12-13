@@ -41,7 +41,7 @@ unsafe impl GlobalAlloc for FailOnce {
 }
 
 fn allocation_probe(path: &str, after: usize, bytes: usize, windows: bool) {
-    let (image, dict) = prepare(Path::new(path), None, None, Backend::Cpu(16)).unwrap();
+    let (image, dict) = prepare(Path::new(path), None, None, Backend::Cpu(16), true).unwrap();
     let (tap, rx) = VizObserver::channel(vec![], 16);
     let mut tap = tap.with_host_headroom(BUDGET);
     if windows {
@@ -116,7 +116,7 @@ fn window_reserve_failure_invalidates_and_success_reuses_storage() {
 fn snapshot_and_encoding_reserve_failures_preserve_summary() {
     allocation_probe(RAIL, 1, ROWS * size_of::<State>(), false);
     // Rail's DICT is larger than the batch target and is reused for all batches.
-    let (_, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(16)).unwrap();
+    let (_, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(16), true).unwrap();
     let mut batch = Batch::default();
     batch.append(0, Body::Dict(dict)).unwrap();
     allocation_probe(RAIL, 0, batch.bytes.len(), false);
@@ -142,7 +142,7 @@ fn blocked_writer_discards_the_backlog_at_sequence_two() {
 }
 
 fn blocked_writer(windows: bool) {
-    let (image, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(1)).unwrap();
+    let (image, dict) = prepare(Path::new(RAIL), None, None, Backend::Cpu(1), true).unwrap();
     let config = CpuConfig {
         workers: 1,
         fault_injection: Some(CpuFaultInjection {
@@ -241,8 +241,8 @@ fn check_window_recording(fixture: &str) {
     let scalar = run_scalar(&days::scenario::compile_config(fixture).unwrap(), None).unwrap();
     let expected = super::super::fingerprint(&scalar).unwrap();
     let recording = Source::Live {
+        backend: Backend::Cpu(2),
         windows: true,
-        workers: 2,
         pages: 1,
         tap_headroom_bytes: BUDGET,
     }

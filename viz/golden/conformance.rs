@@ -246,8 +246,8 @@ fn offline_pulse_matches_the_entire_cpu_stream() {
         .unwrap();
     assert!(matches!(&read(&grouped).unwrap()[0].body,Body::Dict(d) if d.mode == 1));
     let live = Source::Live {
+        backend: Backend::Cpu(2),
         windows: false,
-        workers: 2,
         pages: 4,
         tap_headroom_bytes: 1 << 20,
     };

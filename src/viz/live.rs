@@ -1,4 +1,4 @@
-//! Bridge the single-owner CPU feed to the same validator used on replay.
+//! Bridge a live CPU or Metal feed to the same validator used on replay.
 //! The reader stages END. Only the caller can publish it.
 use std::io;
 use std::path::Path;
@@ -46,6 +46,10 @@ impl Source {
         self.run_live(path, cut, focus, move |rx, dict, windows, timing| {
             let mut saved = Vec::new();
             let mut append = |frame: &[u8]| {
+                if frame.is_empty() {
+                    saved.clear();
+                    return Ok(());
+                }
                 if frame.len() > super::RECORDING_LIMIT - saved.len() {
                     return Err(io::ErrorKind::FileTooLarge.into());
                 }
@@ -59,7 +63,7 @@ impl Source {
                 saved.extend_from_slice(frame);
                 Ok(())
             };
-            let end = drain(rx, dict, run_id, windows, timing, &mut append)?;
+            let end = drain_into(rx, dict, run_id, windows, timing, true, &mut append)?;
             append(&end)?;
             // Clear provisional flags only on a complete, validated attempt.
             let mut rest = saved.as_mut_slice();
@@ -80,27 +84,54 @@ impl Source {
         read: impl FnOnce(VizReceiver, Dict, bool, bool) -> Result<T, WriteError> + Send + 'static,
     ) -> Result<(T, Instant), String> {
         let Self::Live {
-            workers,
+            backend,
             pages,
             tap_headroom_bytes,
             windows,
         } = *self
         else {
-            return Err("streaming requires a live CPU source".into());
+            return Err("streaming requires a live CPU or Metal source".into());
         };
-        let (image, mut dict) = prepare(path, cut, focus, Backend::Cpu(workers))?;
+        if matches!(backend, Backend::Scalar) {
+            return Err("streaming requires a live CPU or Metal source".into());
+        }
+        #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
+        if matches!(backend, Backend::Metal) {
+            return Err("Metal recording requires an Apple build with --features viz,metal".into());
+        }
+        let (image, mut dict) = prepare(path, cut, focus, backend, true)?;
         if windows {
             dict.select_window_routes(focus);
         }
-        let config = CpuConfig {
-            workers,
-            ..Default::default()
+        let run = |tap: Option<&mut VizObserver>| -> Result<days_executor::RunResult, String> {
+            match backend {
+                Backend::Cpu(workers) => {
+                    let config = CpuConfig {
+                        workers,
+                        ..Default::default()
+                    };
+                    viz::run_cpu(&image, cut, config, tap)
+                        .map(|cpu| cpu.result)
+                        .map_err(|e| e.to_string())
+                }
+                #[cfg(all(feature = "metal", target_vendor = "apple"))]
+                Backend::Metal => {
+                    let config = days_executor::MetalConfig {
+                        capacity_caps: days::STOCK_CAPACITY_CAPS,
+                        ..Default::default()
+                    };
+                    viz::run_metal(&image, cut, config, tap)
+                        .map(|metal| metal.result)
+                        .map_err(|e| format!("Metal run failed: {e:?}"))
+                }
+                _ => unreachable!(),
+            }
         };
         // The recorder owns the dictionary. The tap budgets its own projection.
         // Refuse a clearly unfunded copy before allocating any group buffers.
         let Some(groups) = projection(&dict.groups, tap_headroom_bytes) else {
             drop(dict);
-            viz::run_cpu(&image, cut, config, None).map_err(|e| e.to_string())?;
+            run(None)?;
             return Err(REFUSED.into());
         };
         let (tap, rx) = VizObserver::channel(groups, pages);
@@ -114,19 +145,19 @@ impl Source {
                 Ok(writer) => writer,
                 Err(e) => {
                     drop(tap);
-                    viz::run_cpu(&image, cut, config, None).map_err(|err| err.to_string())?;
+                    run(None)?;
                     return Err(format!("cannot start live writer: {e}"));
                 }
             };
         if timing {
             mark("cpu_start", Instant::now());
         }
-        let result = viz::run_cpu(&image, cut, config, Some(&mut tap));
+        let result = run(Some(&mut tap));
         if timing {
             mark("cpu_return", Instant::now());
         }
-        if let Ok(cpu) = &result {
-            tap.confirm(&cpu.result);
+        if let Ok(summary) = &result {
+            tap.confirm(summary);
         }
         // Confirmation hashes the Summary before queuing END. Only the
         // remaining output work is timed, including any queued prefix.
@@ -137,7 +168,7 @@ impl Source {
         }
         drop(tap);
         let output = join_writer(writer, deadline);
-        result.map_err(|e| e.to_string())?;
+        result?;
         Ok((output?, deadline))
     }
 }
@@ -161,7 +192,7 @@ fn join_writer<T>(
         .map_err(|e| e.to_string())
 }
 
-const REFUSED: &str = "CPU tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes";
+const REFUSED: &str = "Live tap refused before Start. Reserve ordinary memory, then supply sufficient --tap-headroom-bytes";
 
 fn projection(groups: &[Vec<u32>], budget: usize) -> Option<Vec<Vec<u32>>> {
     let mut remaining = budget.checked_sub(std::mem::size_of_val(groups))?;
@@ -270,7 +301,7 @@ impl Batch {
                 .invalidate(self.sent, reason, &mut self.bytes)?;
             emit(&self.bytes)?;
         }
-        Err(WriteError::Feed("CPU attempt invalidated"))
+        Err(WriteError::Feed("live attempt invalidated"))
     }
 
     fn flush(
@@ -293,11 +324,23 @@ impl Batch {
 }
 
 fn drain(
+    rx: VizReceiver,
+    dict: Dict,
+    run_id: u64,
+    windows: bool,
+    timing: bool,
+    emit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<Vec<u8>, WriteError> {
+    drain_into(rx, dict, run_id, windows, timing, false, emit)
+}
+
+fn drain_into(
     mut rx: VizReceiver,
     dict: Dict,
     run_id: u64,
     windows: bool,
     timing: bool,
+    committed: bool,
     mut emit: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<Vec<u8>, WriteError> {
     let mut batch = Batch {
@@ -310,7 +353,10 @@ fn drain(
         ..Default::default()
     };
     let mut dict = Some(dict);
+    let mut active = false;
+    let mut started_any = false;
     let mut buffers = Buffers::default();
+    let mut reserved = false;
     let mut started = Instant::now();
     loop {
         if let Some((_, reason)) = rx.discarded() {
@@ -329,18 +375,31 @@ fn drain(
         }
         match record {
             Tap::Start { attempt } => {
-                let d = dict.take().ok_or(WriteError::Feed("duplicate CPU start"))?;
+                if active {
+                    return Err(WriteError::Feed("duplicate live start"));
+                }
+                let d = dict
+                    .take()
+                    .ok_or(WriteError::Feed("duplicate live start"))?;
                 let n = if d.mode == 0 {
                     d.links.len()
                 } else {
                     d.groups.len()
                 };
-                batch.append(*attempt, Body::Dict(d))?;
-                batch.flush(&rx, &mut emit)?;
-                let Ok(reserved) = batch.reserve(windows, n) else {
-                    return batch.invalidate(rx.discarded().map_or(3, |(_, r)| r), &mut emit);
+                let Body::Dict(d) = batch.append(*attempt, Body::Dict(d))? else {
+                    unreachable!()
                 };
-                buffers = reserved;
+                dict = Some(d);
+                active = true;
+                started_any = true;
+                batch.flush(&rx, &mut emit)?;
+                if !reserved {
+                    let Ok(b) = batch.reserve(windows, n) else {
+                        return batch.invalidate(rx.discarded().map_or(3, |(_, r)| r), &mut emit);
+                    };
+                    buffers = b;
+                    reserved = true;
+                }
                 continue;
             }
             Tap::Window(w) => {
@@ -445,6 +504,27 @@ fn drain(
                 };
                 buffers.states = encoded.rows;
             }
+            Tap::Invalidate { reason: 1, .. } if active => {
+                active = false;
+                if committed {
+                    emit(&[])?;
+                    batch.encoder = if windows {
+                        Encoder::windows()
+                    } else {
+                        Encoder::default()
+                    };
+                    batch.bytes.clear();
+                    batch.next = 0;
+                    batch.sent = 0;
+                } else if batch.sent != 0 {
+                    batch.encoder.invalidate(batch.sent, 1, &mut batch.bytes)?;
+                    emit(&batch.bytes)?;
+                    batch.sent += 1;
+                    batch.next = batch.sent;
+                    batch.bytes.clear();
+                }
+                continue;
+            }
             Tap::Invalidate { reason, .. } => return batch.invalidate(*reason, &mut emit),
             Tap::End {
                 attempt,
@@ -473,10 +553,10 @@ fn drain(
         }
         batch.flush(&rx, &mut emit)?;
     }
-    if dict.is_some() {
+    if !started_any {
         return Err(WriteError::Feed(REFUSED));
     }
-    Err(WriteError::Feed("incomplete CPU stream"))
+    Err(WriteError::Feed("incomplete live stream"))
 }
 
 #[cfg(test)]
@@ -516,7 +596,7 @@ mod tests {
     fn abandoned_writer_cannot_deliver_end_after_release() {
         use std::sync::mpsc::channel;
         let path = Path::new("viz/recorder/pulse.toml");
-        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1)).unwrap();
+        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1), true).unwrap();
         let (tap, rx) = VizObserver::channel(vec![], 4);
         let mut tap = tap.with_host_headroom(1 << 20);
         let config = CpuConfig {
@@ -561,8 +641,8 @@ mod tests {
     fn disconnect_ends_only_the_output() {
         let path = Path::new("viz/recorder/pulse.toml");
         let live = Source::Live {
+            backend: Backend::Cpu(1),
             windows: false,
-            workers: 1,
             pages: 4,
             tap_headroom_bytes: 1 << 20,
         };
@@ -587,7 +667,7 @@ mod tests {
     #[test]
     fn discard_before_any_handoff_sends_nothing() {
         let path = Path::new("viz/recorder/pulse.toml");
-        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1)).unwrap();
+        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1), true).unwrap();
         let (tap, rx) = VizObserver::channel(vec![], 4);
         let mut tap = tap.with_host_headroom(1 << 20);
         let config = CpuConfig {
@@ -615,7 +695,7 @@ mod tests {
     #[test]
     fn stalled_writer_recovers_the_final_prefix_before_end() {
         let path = Path::new("viz/recorder/pulse.toml");
-        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1)).unwrap();
+        let (image, dict) = prepare(path, Some(2500), None, Backend::Cpu(1), true).unwrap();
         let (tap, rx) = VizObserver::with_slots(vec![], 1);
         let mut tap = tap.with_host_headroom(1 << 20);
         let config = CpuConfig {
@@ -648,6 +728,67 @@ mod tests {
                 Body::End(End { rounds: 5, .. })
             ]
         ));
+    }
+
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    #[test]
+    fn metal_retry_streams_invalidate_and_stages_only_the_winner() {
+        let path = Path::new("viz/recorder/pulse.toml");
+        let (image, dict) = prepare(path, Some(2500), None, Backend::Metal, true).unwrap();
+        let config = days_executor::MetalConfig {
+            max_channel_events_per_stream: Some(0),
+            ..Default::default()
+        };
+        for committed in [false, true] {
+            let (tap, rx) = VizObserver::channel(vec![], 4);
+            let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+            let run = viz::run_metal(&image, Some(2500), config, Some(&mut tap)).unwrap();
+            let winner = run.capacity_retry_trace.len() as u32;
+            assert!(winner >= 1);
+            tap.confirm(&run.result);
+            drop(tap);
+            let mut bytes = Vec::new();
+            let end = drain_into(rx, dict.clone(), 9, true, false, committed, |chunk| {
+                if chunk.is_empty() {
+                    bytes.clear();
+                } else {
+                    bytes.extend_from_slice(chunk);
+                }
+                Ok(())
+            })
+            .unwrap();
+            bytes.extend_from_slice(&end);
+            let mut decoder = Decoder::default();
+            let mut tags = Vec::new();
+            let mut attempts = Vec::new();
+            decoder
+                .push(&bytes, |r| {
+                    attempts.push(r.header.attempt);
+                    tags.push(match r.body {
+                        Body::Dict(_) => 1u8,
+                        Body::Window(_) => 7,
+                        Body::Invalidate(_) => 6,
+                        Body::End(_) => 5,
+                        _ => 0,
+                    });
+                })
+                .unwrap();
+            decoder.finish().unwrap();
+            if committed {
+                assert!(
+                    !tags.contains(&6),
+                    "committed stream kept INVALIDATE: {tags:?}"
+                );
+                assert!(attempts.iter().all(|&a| a == winner), "{attempts:?}");
+            } else {
+                assert!(
+                    tags.contains(&6),
+                    "tentative stream missing INVALIDATE: {tags:?}"
+                );
+                assert_eq!(attempts[0], 0);
+                assert_eq!(*attempts.last().unwrap(), winner);
+            }
+        }
     }
 }
 
