@@ -1,12 +1,15 @@
 import LeanGuard.Days.CollectiveEventLog
+import LeanGuard.Days.CollectiveWitness
 
 open LeanGuard.Days.CollectiveEventLog
 
 def usage : String :=
-  "usage: days_collective_check <events.csv>"
+  "usage: days_collective_check <events.csv>\n" ++
+  "       days_collective_check witnesses <directory>"
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["witnesses", dir] => LeanGuard.Days.CollectiveWitness.checkDirectory dir
   | [path] =>
       let content ← IO.FS.readFile path
       match parseCsv content >>= checkRows with
