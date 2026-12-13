@@ -144,15 +144,26 @@ def _clean_points(raw: Any) -> frozenset[str]:
     return frozenset(out)
 
 
+def _qualify_point(checker: str, point: str) -> str:
+    if not checker or "::" in point:
+        return point
+    return f"{checker}::{point}"
+
+
+def _qualify_points(checker: str, raw: Any) -> frozenset[str]:
+    return frozenset(_qualify_point(checker, pt) for pt in _clean_points(raw))
+
+
 def _extract_run_summary_coverpoints(
     summary: dict[str, Any],
     checker: str | None,
 ) -> tuple[bool, frozenset[str], set[str]]:
     """Extract coverpoints from a RunSummaryV1 JSON object.
 
-    Returns ``(matched, coverpoints, observed_checkers)``. When ``checker`` is
-    provided, ``matched`` is True only if the run actually invoked that checker
-    and it accepted.
+    Returns ``(matched, coverpoints, observed_checkers)`` where coverpoints are
+    qualified as ``<checker_id>::<coverpoint>`` (including subcommand). When
+    ``checker`` is provided, ``matched`` is True only if the run actually
+    invoked that checker and it accepted.
     """
     if summary.get("accept") is not True:
         return False, frozenset(), set()
@@ -167,35 +178,38 @@ def _extract_run_summary_coverpoints(
     checker_results = results if isinstance(results, list) else []
 
     observed_checkers: set[str] = set()
-    for key in per_checker:
+    by_checker: dict[str, set[str]] = {}
+    for key, raw_pts in per_checker.items():
         if isinstance(key, str) and key.strip():
-            observed_checkers.add(key.strip())
+            name = key.strip()
+            observed_checkers.add(name)
+            by_checker.setdefault(name, set()).update(_clean_points(raw_pts))
     for entry in checker_results:
         if isinstance(entry, dict):
             name = entry.get("checker")
             if isinstance(name, str) and name.strip():
-                observed_checkers.add(name.strip())
+                clean_name = name.strip()
+                observed_checkers.add(clean_name)
+                if entry.get("status") == "accept":
+                    by_checker.setdefault(clean_name, set()).update(
+                        _clean_points(entry.get("coverage"))
+                    )
 
     if checker is not None:
-        if checker in per_checker:
-            return True, _clean_points(per_checker[checker]), observed_checkers
-        for entry in checker_results:
-            if (
-                isinstance(entry, dict)
-                and entry.get("checker") == checker
-                and entry.get("status") == "accept"
-            ):
-                return True, _clean_points(entry.get("coverage")), observed_checkers
+        if checker in by_checker:
+            return True, _qualify_points(checker, list(by_checker[checker])), observed_checkers
         return False, frozenset(), observed_checkers
+
+    qualified: set[str] = set()
+    for chk, pts in by_checker.items():
+        for pt in pts:
+            qualified.add(_qualify_point(chk, pt))
+    if qualified:
+        return True, frozenset(qualified), observed_checkers
 
     if isinstance(coverage, dict) and isinstance(coverage.get("union"), list):
         return True, _clean_points(coverage["union"]), observed_checkers
-
-    union: set[str] = set()
-    for entry in checker_results:
-        if isinstance(entry, dict) and entry.get("status") == "accept":
-            union.update(_clean_points(entry.get("coverage")))
-    return True, frozenset(union), observed_checkers
+    return True, frozenset(), observed_checkers
 
 
 def _load_metadata_map(metadata_dir: Path) -> dict[str, tuple[Path, dict[str, Any]]]:
@@ -242,18 +256,29 @@ def _load_standalone_json(
             f"Requested checker {checker!r} does not match summary checker {data.get('checker')!r}"
         )
 
+    summary_checker = data.get("checker").strip() if isinstance(data.get("checker"), str) else ""
     cases: list[AcceptedCase] = []
     for case_id in sorted(raw_cases):
         if not isinstance(case_id, str) or not case_id.strip():
             raise ValueError(f"Invalid case_id {case_id!r} in {path}")
         entry = raw_cases[case_id]
         if isinstance(entry, list):
-            cases.append(AcceptedCase(case_id=case_id, coverpoints=_clean_points(entry)))
+            pts = (
+                _qualify_points(summary_checker, entry)
+                if summary_checker
+                else _clean_points(entry)
+            )
+            cases.append(AcceptedCase(case_id=case_id, coverpoints=pts))
         elif isinstance(entry, dict):
             if entry.get("accept", True) is not True:
                 continue
-            pts = entry.get("coverpoints", entry.get("observed", []))
-            cases.append(AcceptedCase(case_id=case_id, coverpoints=_clean_points(pts)))
+            raw_pts = entry.get("coverpoints", entry.get("observed", []))
+            pts = (
+                _qualify_points(summary_checker, raw_pts)
+                if summary_checker
+                else _clean_points(raw_pts)
+            )
+            cases.append(AcceptedCase(case_id=case_id, coverpoints=pts))
         else:
             raise ValueError(f"Invalid case entry for {case_id!r} in {path}")
 
@@ -506,6 +531,103 @@ def render_text_report(result: SetCoverResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _rebase_under(raw: str, old_roots: Sequence[Path], new_dir: Path) -> str:
+    p = Path(raw)
+    for old_dir in old_roots:
+        if p.is_absolute():
+            for cand, base in ((p, old_dir), (p.resolve(), old_dir.resolve())):
+                try:
+                    rel = cand.relative_to(base)
+                except ValueError:
+                    continue
+                return str(new_dir / rel)
+        elif not old_dir.is_absolute():
+            try:
+                rel = p.relative_to(old_dir)
+            except ValueError:
+                continue
+            return str(new_dir / rel)
+    return raw
+
+
+def _write_rebased_metadata(
+    src_meta_path: Path,
+    dest_meta_path: Path,
+    old_case_dir: Path | None,
+    dest_case_dir: Path | None,
+) -> Path | None:
+    meta = json.loads(src_meta_path.read_text(encoding="utf-8"))
+    recorded_case_dir: Path | None = None
+    if isinstance(meta, dict):
+        paths_obj = meta.get("paths")
+        if isinstance(paths_obj, dict):
+            if isinstance(paths_obj.get("case_dir"), str) and paths_obj["case_dir"].strip():
+                recorded_case_dir = Path(paths_obj["case_dir"])
+            if dest_case_dir is not None:
+                old_roots = [p for p in (old_case_dir, recorded_case_dir) if p is not None]
+                paths_obj["case_dir"] = str(dest_case_dir)
+                paths_obj["config"] = str(dest_case_dir / "config.toml")
+                paths_obj["log_dir"] = str(dest_case_dir / "logs")
+                paths_obj["run_summary"] = str(dest_case_dir / "run_summary.json")
+                for key, val in list(paths_obj.items()):
+                    if key not in ("case_dir", "config", "log_dir", "run_summary") and isinstance(
+                        val, str
+                    ):
+                        paths_obj[key] = _rebase_under(val, old_roots, dest_case_dir)
+    dest_meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return recorded_case_dir
+
+
+def _rebase_run_summary(
+    summary_path: Path, old_roots: Sequence[Path], dest_case_dir: Path
+) -> None:
+    if not summary_path.is_file():
+        return
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    if not isinstance(summary, dict):
+        return
+    if isinstance(summary.get("config_path"), str):
+        summary["config_path"] = str(dest_case_dir / "config.toml")
+    if isinstance(summary.get("log_path"), str):
+        summary["log_path"] = str(dest_case_dir / "logs")
+    results = summary.get("checker_results")
+    if isinstance(results, list):
+        for entry in results:
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("coverage_path"), str):
+                entry["coverage_path"] = _rebase_under(
+                    entry["coverage_path"], old_roots, dest_case_dir
+                )
+            argv = entry.get("argv")
+            if isinstance(argv, list) and len(argv) > 1:
+                entry["argv"] = [argv[0]] + [
+                    _rebase_under(arg, old_roots, dest_case_dir) if isinstance(arg, str) else arg
+                    for arg in argv[1:]
+                ]
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+
+def _rebase_config_log_path(config_path: Path, dest_case_dir: Path) -> None:
+    if not config_path.is_file():
+        return
+    lines = config_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    new_log_literal = json.dumps(str(dest_case_dir / "logs"))
+    changed = False
+    in_top_level = True
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_top_level = False
+        if in_top_level and re.match(r"^log_path\s*=", stripped):
+            newline = "\n" if line.endswith("\n") else ""
+            lines[idx] = f"log_path = {new_log_literal}{newline}"
+            changed = True
+            break
+    if changed:
+        config_path.write_text("".join(lines), encoding="utf-8")
+
+
 def write_minimal_corpus(
     output_dir: Path,
     result: SetCoverResult,
@@ -521,10 +643,22 @@ def write_minimal_corpus(
 
     for case_id in result.chosen_case_ids:
         case = cases_by_id[case_id]
+        dest_case_dir: Path | None = None
         if case.case_dir is not None and case.case_dir.is_dir():
-            shutil.copytree(case.case_dir, accepted_out / case_id)
+            dest_case_dir = (accepted_out / case_id).resolve()
+            shutil.copytree(case.case_dir, dest_case_dir)
+        recorded_case_dir: Path | None = None
         if case.metadata_path is not None and case.metadata_path.is_file():
-            shutil.copy2(case.metadata_path, metadata_out / case.metadata_path.name)
+            recorded_case_dir = _write_rebased_metadata(
+                case.metadata_path,
+                metadata_out / case.metadata_path.name,
+                case.case_dir,
+                dest_case_dir,
+            )
+        if dest_case_dir is not None:
+            old_roots = [p for p in (case.case_dir, recorded_case_dir) if p is not None]
+            _rebase_run_summary(dest_case_dir / "run_summary.json", old_roots, dest_case_dir)
+            _rebase_config_log_path(dest_case_dir / "config.toml", dest_case_dir)
 
     global_cov = {
         "version": 1,

@@ -1575,6 +1575,14 @@ struct ParsedRunSummary {
     per_checker_coverage: BTreeMap<String, Vec<String>>,
 }
 
+fn qualified_coverpoint(checker: &str, point: &str) -> String {
+    if checker.is_empty() || point.contains("::") {
+        point.to_string()
+    } else {
+        format!("{checker}::{point}")
+    }
+}
+
 fn parse_run_summary(
     value: &Value,
     engine: TestGenEngine,
@@ -1642,7 +1650,11 @@ fn parse_run_summary(
             return Err(format!("Missing checker coverpoints for {checker}"));
         }
         if !checker_points.is_empty() {
-            points.extend(checker_points.iter().cloned());
+            points.extend(
+                checker_points
+                    .iter()
+                    .map(|p| qualified_coverpoint(checker, p)),
+            );
             per_checker_coverage.insert(checker.to_string(), checker_points);
         }
     }
@@ -1745,7 +1757,7 @@ fn observed_protocol_coverpoints(
                 }
             }
             TestGenEngine::Legacy => {
-                for item in &parsed.coverage_union {
+                for item in parsed.per_checker_coverage.values().flatten() {
                     observed.insert(item.to_ascii_lowercase());
                 }
             }

@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use assert_cmd::cargo::cargo_bin_cmd;
 use days::scenario::compile_config;
@@ -308,7 +309,9 @@ fn days_campaigns_all_protocols_accept_and_report_coverpoints() {
                 protocol.as_str()
             );
             assert!(
-                summary.coverage_union.contains(cp),
+                spec.checker_ids
+                    .iter()
+                    .any(|cid| summary.coverage_union.contains(&format!("{cid}::{cp}"))),
                 "protocol coverpoint {cp} missing from coverage_union for {}",
                 protocol.as_str()
             );
@@ -701,4 +704,167 @@ fn days_goal_directed_calibration_reaches_rare_targets_faster_than_random() {
             .is_some_and(|arr| arr.iter().any(|v| v == "at_capacity_admit")),
         "CLI Days calibration missed at_capacity_admit: {cli_json}"
     );
+}
+
+#[test]
+fn days_cross_checker_coverage_identity_and_setcover_replay() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seeds_dir = tmp.path().join("seeds");
+    fs::create_dir_all(&seeds_dir).unwrap();
+    for rel in [
+        "configs/leanguard/testgen/sched_drr.toml",
+        "configs/leanguard/testgen/sched_wrr.toml",
+    ] {
+        let name = Path::new(rel).file_name().unwrap();
+        fs::copy(repo_root().join(rel), seeds_dir.join(name)).unwrap();
+    }
+
+    let full_corpus = tmp.path().join("full");
+    let full_opts = days_opts(full_corpus.clone());
+    seed_index(&full_opts, &seeds_dir).expect("seed-index");
+    let fuzz_summary = fuzz(&full_opts, 4, Some(10)).expect("fuzz");
+    assert_eq!(fuzz_summary.accepted, 4);
+    assert_eq!(fuzz_summary.lowering_failures, 0);
+    assert_eq!(
+        fuzz_summary.coverage_union.len(),
+        16,
+        "expected 16 distinct (checker, coverpoint) pairs: {:?}",
+        fuzz_summary.coverage_union
+    );
+    assert!(
+        fuzz_summary
+            .coverage_union
+            .iter()
+            .any(|cp| cp == "days_mechanisms_check:drr::multi_class_eligible")
+    );
+    assert!(
+        fuzz_summary
+            .coverage_union
+            .iter()
+            .any(|cp| cp == "days_mechanisms_check:wrr::multi_class_eligible")
+    );
+
+    let small_corpus = tmp.path().join("small");
+    let setcover = Command::new("python3")
+        .arg(repo_root().join("utils/setcover_corpus.py"))
+        .arg(&full_corpus)
+        .args(["--output-corpus"])
+        .arg(&small_corpus)
+        .args(["--format", "json"])
+        .output()
+        .expect("run setcover_corpus.py");
+    assert!(
+        setcover.status.success(),
+        "setcover_corpus.py failed: {}",
+        String::from_utf8_lossy(&setcover.stderr)
+    );
+    let sc_json: Value = serde_json::from_slice(&setcover.stdout).unwrap();
+    assert_eq!(sc_json["coverpoints_union"], 16, "{sc_json}");
+
+    // Count distinct (checker, coverpoint) pairs from per_checker in both corpora.
+    let count_pairs = |corpus: &Path| -> BTreeSet<(String, String)> {
+        let mut pairs = BTreeSet::new();
+        for entry in fs::read_dir(corpus.join("accepted")).unwrap() {
+            let summary: Value = serde_json::from_slice(
+                &fs::read(entry.unwrap().path().join("run_summary.json")).unwrap(),
+            )
+            .unwrap();
+            if let Some(per_checker) = summary["coverage"]["per_checker"].as_object() {
+                for (chk, pts) in per_checker {
+                    for pt in pts.as_array().into_iter().flatten() {
+                        pairs.insert((chk.clone(), pt.as_str().unwrap().to_owned()));
+                    }
+                }
+            }
+        }
+        pairs
+    };
+    assert_eq!(count_pairs(&full_corpus).len(), 16);
+    assert_eq!(count_pairs(&small_corpus), count_pairs(&full_corpus));
+
+    // Replaying every reduced case against the reduced corpus must succeed,
+    // while replaying it against the original corpus must still fail ownership.
+    let small_opts = days_opts(small_corpus.clone());
+    let mut selected_cases: Vec<PathBuf> = fs::read_dir(small_corpus.join("accepted"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    selected_cases.sort();
+    assert!(!selected_cases.is_empty());
+    for case_dir in &selected_cases {
+        assert!(
+            replay(&full_opts, case_dir).is_err(),
+            "ownership check must still refuse replaying reduced case under full corpus"
+        );
+        let replayed = replay(&small_opts, case_dir)
+            .unwrap_or_else(|e| panic!("replay of {} failed: {e}", case_dir.display()));
+        assert!(replayed.accept);
+    }
+}
+
+#[test]
+fn days_pfc_fixed_headroom_by_rate_campaign_lowers_and_accepts() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seed_dir = tmp.path().join("pfc_seed");
+    fs::create_dir_all(&seed_dir).unwrap();
+    let raw = fs::read_to_string(repo_root().join("configs/leanguard/testgen/pfc_switch.toml"))
+        .expect("read pfc_switch.toml");
+    let fixed = raw
+        .lines()
+        .map(|line| {
+            if line.starts_with("buffer_capacity = ") {
+                "headroom_by_rate = [{rate_bps = 8000000000, bytes = 4096}]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(seed_dir.join("pfc_switch.toml"), fixed).unwrap();
+
+    let corpus_root = tmp.path().join("pfc_corpus");
+    let opts = days_opts(corpus_root.clone());
+    seed_index(&opts, &seed_dir).expect("seed-index");
+    let summary = campaign(
+        &opts,
+        CampaignArgs {
+            protocol: "pfc".to_string(),
+            budget: 4,
+            rng_seed: Some(42),
+            goal: None,
+            max_calibration_iters: None,
+            seed_filter: None,
+            dry_run: false,
+            use_trace_signature: false,
+        },
+    )
+    .expect("pfc fixed-headroom campaign");
+
+    assert_eq!(summary.attempted, 4);
+    assert_eq!(summary.lowering_failures, 0, "{summary:?}");
+    assert_eq!(summary.accepted, 4, "{summary:?}");
+    assert_eq!(summary.rejected, 0, "{summary:?}");
+    assert_eq!(summary.errors, 0, "{summary:?}");
+
+    for entry in fs::read_dir(corpus_root.join("accepted")).unwrap() {
+        let case_dir = entry.unwrap().path();
+        let cfg_path = case_dir.join("config.toml");
+        compile_config(&cfg_path).unwrap_or_else(|e| {
+            panic!(
+                "mutated fixed-headroom config {} failed lowering: {e}",
+                cfg_path.display()
+            )
+        });
+        let cfg: toml::Value = toml::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        let prop_ns = cfg
+            .get("link")
+            .and_then(|l| l.get("propagation_ns"))
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(0);
+        assert_eq!(
+            prop_ns, 0,
+            "propagation_ns must not be increased under fixed headroom_by_rate"
+        );
+    }
 }

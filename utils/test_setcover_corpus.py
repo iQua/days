@@ -35,22 +35,26 @@ def _write_case(
 ) -> None:
     per_checker = per_checker or {}
     union = sorted({pt for pts in per_checker.values() for pt in pts})
+    qualified = sorted({f"{chk}::{pt}" for chk, pts in per_checker.items() for pt in pts})
     bucket = "accepted" if accept else "rejected"
     case_dir = corpus_root / bucket / case_id
     case_dir.mkdir(parents=True, exist_ok=True)
-    (case_dir / "config.toml").write_text("duration = 0.001\n", encoding="utf-8")
+    (case_dir / "config.toml").write_text(
+        f'duration = 0.001\nlog_path = "{case_dir / "logs"}"\n', encoding="utf-8"
+    )
 
     summary_path = case_dir / "run_summary.json"
     if write_run_summary:
         checker_results = [
             {
                 "checker": chk,
-                "argv": [chk, f"{chk}.csv"],
+                "argv": [chk, str(case_dir / "logs" / f"{chk}.csv")],
                 "status": "accept" if accept else "reject",
                 "exit_code": 0 if accept else 1,
                 "stdout": "ACCEPT\n" if accept else "",
                 "stderr": "" if accept else "REJECT\n",
                 "runtime_ms": 1.0,
+                "coverage_path": str(case_dir / "logs" / "coverage" / f"{chk}_coverage.json"),
                 "coverage": sorted(set(pts)),
             }
             for chk, pts in sorted(per_checker.items())
@@ -101,7 +105,7 @@ def _write_case(
             },
             "coverage": {
                 "mode": coverage_mode,
-                "observed": union,
+                "observed": qualified if coverage_mode == "checker_coverpoints" else union,
                 "novelty": "new" if accept else "unknown",
             },
             "campaign": {
@@ -261,7 +265,20 @@ class SetCoverCorpusTests(unittest.TestCase):
             global_cov = json.loads(
                 (min_corpus / "metadata" / "global_coverage.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(global_cov, {"version": 1, "observed": sorted(catalog_cps)})
+            self.assertEqual(
+                global_cov,
+                {"version": 1, "observed": [f"dcqcn_check::{pt}" for pt in sorted(catalog_cps)]},
+            )
+            rebased_meta = json.loads(
+                (min_corpus / "metadata" / f"{winner}.json").read_text(encoding="utf-8")
+            )
+            dest_case = (min_corpus / "accepted" / winner).resolve()
+            self.assertEqual(rebased_meta["paths"]["case_dir"], str(dest_case))
+            self.assertEqual(rebased_meta["paths"]["config"], str(dest_case / "config.toml"))
+            self.assertEqual(rebased_meta["paths"]["log_dir"], str(dest_case / "logs"))
+            self.assertEqual(
+                rebased_meta["paths"]["run_summary"], str(dest_case / "run_summary.json")
+            )
 
     def test_checker_filtering_days_colon_ids_and_trace_signature_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -304,7 +321,11 @@ class SetCoverCorpusTests(unittest.TestCase):
             self.assertEqual(dcqcn_res.chosen_case_ids, ["case_a", "case_b"])
             self.assertEqual(
                 dcqcn_res.covered_coverpoints,
-                ("decrease_cut", "first_feedback_arm", "rate_clamped_min"),
+                (
+                    "days_dcqcn_check:trace::decrease_cut",
+                    "days_dcqcn_check:trace::first_feedback_arm",
+                    "days_dcqcn_check:trace::rate_clamped_min",
+                ),
             )
 
             pfc_res, _ = sc.run_setcover(corpus, checker="days_mechanisms_check:pfc")
@@ -432,6 +453,70 @@ class SetCoverCorpusTests(unittest.TestCase):
                 rc_err = sc.main([str(f1), "--output-corpus", str(nonempty)])
             self.assertEqual(rc_err, 2)
             self.assertIn("must be empty", err.getvalue())
+
+    def test_cross_checker_identity_preserves_shared_names_and_rebases_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            full_corpus = root / "full"
+            small_corpus = root / "small"
+
+            _write_case(
+                full_corpus,
+                "case_0",
+                protocol="drr",
+                per_checker={
+                    "days_mechanisms_check:drr": ["class_count_ge_2", "multi_class_eligible", "scan_steps_zero"],
+                },
+            )
+            _write_case(
+                full_corpus,
+                "case_1",
+                protocol="wrr",
+                per_checker={
+                    "days_mechanisms_check:wrr": ["class_count_ge_2", "stay_on_cursor"],
+                },
+            )
+            # Only case_2 covers WRR's multi_class_eligible (same bare name as DRR).
+            _write_case(
+                full_corpus,
+                "case_2",
+                protocol="wrr",
+                per_checker={
+                    "days_mechanisms_check:wrr": ["class_count_ge_2", "multi_class_eligible", "stay_on_cursor"],
+                },
+            )
+
+            res, cases_by_id = sc.run_setcover(full_corpus)
+            self.assertEqual(res.accepted, 3)
+            self.assertEqual(res.coverpoints_union, 6)
+            self.assertEqual(res.chosen_case_ids, ["case_0", "case_2"])
+            self.assertIn("days_mechanisms_check:drr::multi_class_eligible", res.covered_coverpoints)
+            self.assertIn("days_mechanisms_check:wrr::multi_class_eligible", res.covered_coverpoints)
+            self.assertIn("days_mechanisms_check:drr::class_count_ge_2", res.covered_coverpoints)
+            self.assertIn("days_mechanisms_check:wrr::class_count_ge_2", res.covered_coverpoints)
+
+            sc.write_minimal_corpus(small_corpus, res, cases_by_id)
+            for cid in res.chosen_case_ids:
+                dest_case = (small_corpus / "accepted" / cid).resolve()
+                meta = json.loads(
+                    (small_corpus / "metadata" / f"{cid}.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(meta["paths"]["case_dir"], str(dest_case))
+                self.assertEqual(meta["paths"]["config"], str(dest_case / "config.toml"))
+                self.assertEqual(meta["paths"]["log_dir"], str(dest_case / "logs"))
+                self.assertEqual(meta["paths"]["run_summary"], str(dest_case / "run_summary.json"))
+
+                summary = json.loads((dest_case / "run_summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(summary["config_path"], str(dest_case / "config.toml"))
+                self.assertEqual(summary["log_path"], str(dest_case / "logs"))
+                self.assertTrue(
+                    summary["checker_results"][0]["coverage_path"].startswith(str(dest_case / "logs"))
+                )
+                self.assertTrue(
+                    summary["checker_results"][0]["argv"][1].startswith(str(dest_case / "logs"))
+                )
+                cfg_text = (dest_case / "config.toml").read_text(encoding="utf-8")
+                self.assertIn(str(dest_case / "logs"), cfg_text)
 
 
 if __name__ == "__main__":
