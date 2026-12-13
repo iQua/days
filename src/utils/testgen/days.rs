@@ -844,6 +844,7 @@ fn mutate_tcp_queue_capacity(config: &mut toml::Value, rng: &mut StdRng) -> Opti
 
 fn mutate_days_propagation_ns(config: &mut toml::Value, rng: &mut StdRng) -> Option<Mutation> {
     if is_rail_topology(config)
+        || has_pfc_headroom_by_rate(config)
         || config
             .get("link")
             .and_then(|l| l.get("propagation_tiers"))
@@ -2070,6 +2071,53 @@ mod tests {
             fs::write(&out_path, &rendered).expect("write calibrated toml");
             compile_config(&out_path).unwrap_or_else(|e| {
                 panic!("calibration setter broke lowering for {rel}: {e}\n{rendered}")
+            });
+        }
+    }
+
+    #[test]
+    fn fixed_pfc_headroom_skips_propagation_mutation_and_keeps_lowering() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let raw = fs::read_to_string(root.join("configs/leanguard/testgen/pfc_switch.toml"))
+            .expect("read pfc_switch.toml");
+        let fixed_raw = raw
+            .lines()
+            .map(|line| {
+                if line.starts_with("buffer_capacity = ") {
+                    "headroom_by_rate = [{rate_bps = 8000000000, bytes = 4096}]"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let base: toml::Value = toml::from_str(&fixed_raw).expect("parse fixed headroom toml");
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut probe = base.clone();
+        assert!(
+            mutate_days_propagation_ns(&mut probe, &mut rng).is_none(),
+            "propagation mutation must be skipped when link.pfc.headroom_by_rate is set"
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for iter in 0..25 {
+            let mut mutated = base.clone();
+            super::super::apply_base_overrides(
+                &mut mutated,
+                &tmp.path().join("logs"),
+                rng.next_u64(),
+                false,
+            );
+            apply_days_random_mutations(&mut mutated, &mut rng);
+            apply_days_targeted_mutations(&mut mutated, &mut rng, TargetProtocol::Pfc);
+            let rendered = format_toml_document(&mutated).expect("format mutated toml");
+            let out_path = tmp.path().join(format!("fixed_pfc_{iter}.toml"));
+            fs::write(&out_path, &rendered).expect("write mutated toml");
+            compile_config(&out_path).unwrap_or_else(|e| {
+                panic!(
+                    "fixed-headroom PFC mutation failed lowering at iter {iter}: {e}\n{rendered}"
+                )
             });
         }
     }
