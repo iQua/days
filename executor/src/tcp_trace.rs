@@ -92,7 +92,7 @@ pub fn tcp_transitions_csv(records: &[TcpTransitionRecord]) -> Result<String, Tc
     Ok(csv)
 }
 
-fn write_state(csv: &mut String, control: TcpCongestionControl, mss_bytes: u64) {
+pub(crate) fn write_state(csv: &mut String, control: TcpCongestionControl, mss_bytes: u64) {
     write!(
         csv,
         "{},{},{},{},{},{},{},{},{},{},{},{},{}",

@@ -1,8 +1,16 @@
-//! Opt-in Scalar certificate capture for TailDrop admission/drain and ECMP forwarding witnesses.
+//! Opt-in Scalar certificate capture for LeanGuard.
 //!
 //! Capture runs through [`crate::scalar::run_scalar_events`] without adding any fields,
-//! branches, or allocations to normal Scalar, CPU, Metal, or CUDA execution. Only from-zero
-//! images are accepted; resumed or checkpoint images are refused with a named error.
+//! branches, or allocations to normal Scalar, CPU, Metal, or CUDA execution. The original
+//! TailDrop and ECMP formats require from-zero images. Use [`run_scalar_with_witnesses`]
+//! to include the boundary state of a checkpoint.
+
+mod boundaries;
+mod transport;
+mod witnesses;
+
+pub use transport::TransportWitnesses;
+pub use witnesses::{ProducerWitnesses, run_scalar_with_witnesses};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;

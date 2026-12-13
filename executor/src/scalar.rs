@@ -1884,6 +1884,23 @@ impl<'image> TransitionState<'image> {
         self.host_state(node)
     }
 
+    // Read-only views for the opt-in dispatch observer. No trace fields on TransitionState.
+    pub(crate) fn capture_states(&self) -> (&[HostState], &[SwitchState]) {
+        (self.hosts.slices().0, &self.switch_states)
+    }
+
+    pub(crate) fn capture_ledger(&self) -> &crate::tcp_ledger::TcpSegmentLedger {
+        &self.tcp_sent_segments
+    }
+
+    pub(crate) fn capture_cancellations(&self) -> &[SupersededTimer] {
+        &self.superseded_timers
+    }
+
+    pub(crate) fn capture_mechanisms(&self) -> &[crate::MechanismTransitionRecord] {
+        &self.mechanism_transitions
+    }
+
     pub(crate) fn observed_packet(&self, payload: PayloadId) -> Option<PacketDescriptor> {
         self.observed_packets.get(&payload).copied()
     }
@@ -7447,7 +7464,9 @@ fn acknowledge_tcp_segments(
         .map_err(tcp_segment_conflict_error)
 }
 
-fn tcp_segment_conflict_error(conflict: crate::tcp_ledger::TcpSegmentConflict) -> ExecutionError {
+pub(crate) fn tcp_segment_conflict_error(
+    conflict: crate::tcp_ledger::TcpSegmentConflict,
+) -> ExecutionError {
     ExecutionError::InconsistentTcpSegment {
         flow: conflict.flow,
         sequence: conflict.sequence,

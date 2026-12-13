@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
 use crate::{
-    CollectiveAlgorithm, CollectivePhase, DcqcnTransitionRecord, EventKey, EventKind,
-    ExactRational, FlowId, GeneratorStatus, LinkId, NodeId, NodeKind, PacketDescriptor, PayloadId,
-    SchedulerKind, SimulationImage, SwitchQueueState, WfqSchedulerState,
+    CollectiveAlgorithm, CollectivePhase, DcqcnController, DcqcnTransitionRecord, EventKey,
+    EventKind, ExactRational, FlowId, GeneratorStatus, LinkId, NodeId, NodeKind, PacketDescriptor,
+    PayloadId, SchedulerKind, SimulationImage, SwitchQueueState, WfqSchedulerState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -675,7 +675,7 @@ enum Carrier {
 
 /// A seeded all-to-all's matrix parameters, `;`-separated:
 /// `seed;matrix;group;transpose;experts;topk;tokens;bytes_per_copy;skew`.
-fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
+pub fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     format!(
         "{};{};{};{};{};{};{};{};{}",
         matrix.seed,
@@ -693,7 +693,7 @@ fn seeded_matrix(matrix: &crate::SeededAllToAll) -> String {
     )
 }
 
-const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
+pub const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     match policy {
         crate::CollectiveChunkPolicy::EqualRemainderLast => "equal_remainder_last",
         crate::CollectiveChunkPolicy::UniformFloor => "uniform_floor",
@@ -701,7 +701,7 @@ const fn chunk_policy(policy: crate::CollectiveChunkPolicy) -> &'static str {
     }
 }
 
-const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
+pub const fn channel_policy(policy: crate::CollectiveChannelPolicy) -> &'static str {
     match policy {
         crate::CollectiveChannelPolicy::RingNext => "ring_next",
         crate::CollectiveChannelPolicy::Channels => "channels",
@@ -719,14 +719,14 @@ const fn collective_stage_kind(kind: CollectiveStageKind) -> &'static str {
     }
 }
 
-const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
+pub(crate) const fn collective_cause(cause: CollectiveActivationCause) -> &'static str {
     match cause {
         CollectiveActivationCause::LocalCompletion => "local_completion",
         CollectiveActivationCause::InboundArrival => "inbound_arrival",
     }
 }
 
-const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
+pub const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     match algorithm {
         CollectiveAlgorithm::RingAllReduce => "ring_allreduce",
         CollectiveAlgorithm::AllGather => "allgather",
@@ -736,7 +736,7 @@ const fn collective_algorithm(algorithm: CollectiveAlgorithm) -> &'static str {
     }
 }
 
-const fn collective_phase(phase: CollectivePhase) -> &'static str {
+pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
     match phase {
         CollectivePhase::ReduceScatter => "reduce_scatter",
         CollectivePhase::AllGather => "allgather",
@@ -803,11 +803,10 @@ pub fn dcqcn_transitions_csv(
         "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,bound_ns,frozen,alpha_ticks,increase_fires,decrease_cuts,initial_rate_bps,minimum_rate_bps,maximum_rate_bps,additive_rate_bps,hyper_rate_bps,g_q63,alpha_interval_ns,decrease_interval_ns,increase_interval_ns,fast_recovery_steps,clamp_target_rate,before_alpha_q63,before_current_rate_bps,before_target_rate_bps,before_next_alpha_ns,before_next_decrease_ns,before_next_increase_ns,before_stage,before_armed,before_alpha_pending,before_decrease_pending,before_increase_armed,after_alpha_q63,after_current_rate_bps,after_target_rate_bps,after_next_alpha_ns,after_next_decrease_ns,after_next_increase_ns,after_stage,after_armed,after_alpha_pending,after_decrease_pending,after_increase_armed\n",
     );
     for record in records {
-        let config = record.before.config;
-        debug_assert_eq!(config, record.after.config);
+        debug_assert_eq!(record.before.config, record.after.config);
         write!(
             csv,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{}",
             record.key.time_ns,
             record.key.phase,
             record.key.origin_node.0,
@@ -820,40 +819,53 @@ pub fn dcqcn_transitions_csv(
             record.advance.alpha_ticks,
             record.advance.increase_fires,
             record.advance.decrease_cuts,
-            config.initial_rate_bps,
-            config.minimum_rate_bps,
-            config.maximum_rate_bps,
-            config.additive_rate_bps,
-            config.hyper_rate_bps,
-            config.g_q63,
-            config.alpha_interval_ns,
-            config.decrease_interval_ns,
-            config.increase_interval_ns,
-            config.fast_recovery_steps,
-            bit(config.clamp_target_rate),
         )
         .expect("writing to String cannot fail");
-        for state in [record.before, record.after] {
-            write!(
-                csv,
-                ",{},{},{},{},{},{},{},{},{},{},{}",
-                state.alpha_q63,
-                state.current_rate_bps,
-                state.target_rate_bps,
-                state.next_alpha_ns,
-                state.next_decrease_ns,
-                state.next_increase_ns,
-                state.stage,
-                bit(state.armed),
-                bit(state.alpha_pending),
-                bit(state.decrease_pending),
-                bit(state.increase_armed),
-            )
-            .expect("writing to String cannot fail");
-        }
+        write_dcqcn_controller(&mut csv, &record.before);
+        write_dcqcn_state(&mut csv, &record.after);
         csv.push('\n');
     }
     Ok(csv)
+}
+
+pub(crate) fn write_dcqcn_controller(csv: &mut String, state: &DcqcnController) {
+    let config = &state.config;
+    write!(
+        csv,
+        ",{},{},{},{},{},{},{},{},{},{},{}",
+        config.initial_rate_bps,
+        config.minimum_rate_bps,
+        config.maximum_rate_bps,
+        config.additive_rate_bps,
+        config.hyper_rate_bps,
+        config.g_q63,
+        config.alpha_interval_ns,
+        config.decrease_interval_ns,
+        config.increase_interval_ns,
+        config.fast_recovery_steps,
+        bit(config.clamp_target_rate),
+    )
+    .expect("writing to String cannot fail");
+    write_dcqcn_state(csv, state);
+}
+
+fn write_dcqcn_state(csv: &mut String, state: &DcqcnController) {
+    write!(
+        csv,
+        ",{},{},{},{},{},{},{},{},{},{},{}",
+        state.alpha_q63,
+        state.current_rate_bps,
+        state.target_rate_bps,
+        state.next_alpha_ns,
+        state.next_decrease_ns,
+        state.next_increase_ns,
+        state.stage,
+        bit(state.armed),
+        bit(state.alpha_pending),
+        bit(state.decrease_pending),
+        bit(state.increase_armed),
+    )
+    .expect("writing to String cannot fail");
 }
 
 /// The sender transitions of RoCE queue pairs, one row per event in `EventKey` order (pinned
@@ -1020,7 +1032,7 @@ pub fn roce_receiver_transitions_csv(
     Ok(csv)
 }
 
-fn optional_u64(value: Option<u64>) -> String {
+pub(crate) fn optional_u64(value: Option<u64>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
 }
 
@@ -2105,15 +2117,15 @@ pub fn sp_transitions_csv(
 }
 
 /// An exact rational in lowest terms, `numerator/denominator`.
-fn rational(value: &ExactRational) -> String {
+pub(crate) fn rational(value: &ExactRational) -> String {
     format!("{}/{}", value.numer(), value.denom())
 }
 
-fn rationals(values: &[ExactRational]) -> String {
+pub(crate) fn rationals(values: &[ExactRational]) -> String {
     values.iter().map(rational).collect::<Vec<_>>().join(";")
 }
 
-const fn status(status: GeneratorStatus) -> &'static str {
+pub(crate) const fn status(status: GeneratorStatus) -> &'static str {
     match status {
         GeneratorStatus::Scheduled => "scheduled",
         GeneratorStatus::Blocked => "blocked",
@@ -2144,7 +2156,7 @@ fn optional_control(action: Option<PfcControlAction>) -> &'static str {
     action.map_or("", control)
 }
 
-fn naturals(values: &[u64]) -> String {
+pub(crate) fn naturals(values: &[u64]) -> String {
     values
         .iter()
         .map(u64::to_string)

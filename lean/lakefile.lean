@@ -58,3 +58,7 @@ lean_exe days_collective_diff where
 -- Test-only: the Days AQM checker's differential harness (not shipped).
 lean_exe days_aqm_diff where
   root := `LeanGuard.Days.AqmDiffMain
+
+-- Common producer schema and event inventory, independent of protocol replay.
+lean_exe days_witness_schema where
+  root := `LeanGuard.Shared.WitnessMain
