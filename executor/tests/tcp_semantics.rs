@@ -524,6 +524,7 @@ fn cubic_wide_magnitude_checkpoint_image() -> SimulationImage {
     cubic.phase = TcpPhase::CongestionAvoidance;
     cubic.w_max_scaled = 8_000_000_000;
     cubic.w_last_max_scaled = 8_000_000_000;
+    cubic.w_est_scaled = 5_600_000_000;
     cubic.epoch_start_ns = 68_140;
     cubic.srtt_ns = 15_898;
     cubic.k_ns = 1_817_120_592;
@@ -1010,37 +1011,55 @@ fn cubic_window_uses_the_documented_integer_lattice() {
 
 #[test]
 fn cubic_wide_magnitude_transition_is_byte_identical_on_all_available_backends() {
-    let image = cubic_wide_magnitude_checkpoint_image();
-    validate(&image, Backend::Scalar).expect("wide CUBIC checkpoint should validate");
-    let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
-        .expect("wide CUBIC scalar checkpoint should run");
-    let TcpCongestionControl::Cubic(after) = diagnostics(&scalar).tcp_transitions[0].after else {
-        unreachable!()
-    };
-    assert_eq!(after.cwnd_scaled, 6_094_816_939);
+    // At the original offset W_est wins. Move the same ACK and echo
+    // forward by 100 ms to also exercise the wide cubic target with the
+    // same RTT sample, K and peak (target = 5_974_933_616).
+    for (offset, expected) in [(0, 5_694_537_815), (100_000_000, 5_666_952_431)] {
+        let mut image = cubic_wide_magnitude_checkpoint_image();
+        image.stop_time_ns += offset;
+        image.initial_events[0].key.time_ns += offset;
+        let PacketKind::TcpAck(ref mut header) = image.initial_packets[1].kind else {
+            unreachable!()
+        };
+        header.echoed_sent_time_ns += offset;
+        validate(&image, Backend::Scalar).expect("wide CUBIC checkpoint should validate");
+        let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full)
+            .expect("wide CUBIC scalar checkpoint should run");
+        let TcpCongestionControl::Cubic(after) = diagnostics(&scalar).tcp_transitions[0].after
+        else {
+            unreachable!()
+        };
+        assert_eq!(after.cwnd_scaled, expected);
+        assert_eq!(after.w_est_scaled, 5_694_537_815);
 
-    let cpu = run_cpu_with_observations(&image, None, CpuConfig::default(), ObservationMode::Full)
-        .expect("wide CUBIC CPU checkpoint should run");
-    assert_eq!(cpu.result, scalar);
+        let cpu =
+            run_cpu_with_observations(&image, None, CpuConfig::default(), ObservationMode::Full)
+                .expect("wide CUBIC CPU checkpoint should run");
+        assert_eq!(cpu.result, scalar);
 
-    #[cfg(all(feature = "metal", target_vendor = "apple"))]
-    {
-        let metal = run_metal_with_observations(
-            &image,
-            None,
-            MetalConfig::default(),
-            ObservationMode::Full,
-        )
-        .expect("wide CUBIC Metal checkpoint should run");
-        assert_device_full_result_eq(&metal.result, &scalar, "wide CUBIC Metal checkpoint");
-    }
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let metal = run_metal_with_observations(
+                &image,
+                None,
+                MetalConfig::default(),
+                ObservationMode::Full,
+            )
+            .expect("wide CUBIC Metal checkpoint should run");
+            assert_device_full_result_eq(&metal.result, &scalar, "wide CUBIC Metal checkpoint");
+        }
 
-    #[cfg(feature = "cuda")]
-    {
-        let cuda =
-            run_cuda_with_observations(&image, None, CudaConfig::default(), ObservationMode::Full)
-                .expect("wide CUBIC CUDA checkpoint should run");
-        assert_device_full_result_eq(&cuda.result, &scalar, "wide CUBIC CUDA checkpoint");
+        #[cfg(feature = "cuda")]
+        {
+            let cuda = run_cuda_with_observations(
+                &image,
+                None,
+                CudaConfig::default(),
+                ObservationMode::Full,
+            )
+            .expect("wide CUBIC CUDA checkpoint should run");
+            assert_device_full_result_eq(&cuda.result, &scalar, "wide CUBIC CUDA checkpoint");
+        }
     }
 }
 
@@ -3538,7 +3557,14 @@ fn scalar_adversarial_trace_covers_tcp_leanguard_transition_classes() {
             )
         }));
         if control.label() == "CUBIC" {
-            assert!(records.iter().any(|record| record.after.cubic_k_ns() > 0));
+            // This two-segment peak is also the loss floor. RFC 9438
+            // Figure 2 yields K = 0 here. The compiled recovery and
+            // tcp_profile vectors cover a nonzero gap.
+            let exit = records.last().unwrap();
+            assert_eq!(exit.after.w_max_scaled(), 2 * CUBIC_WINDOW_SCALE);
+            assert_eq!(exit.after.cwnd_scaled(), exit.after.w_max_scaled());
+            assert_eq!(exit.after.epoch_start_ns(), Some(exit.key.time_ns));
+            assert_eq!(exit.after.cubic_k_ns(), 0);
         }
         traces.push((format!("{}-recovery", control.label()), records));
 
@@ -3680,6 +3706,79 @@ fn retransmission_preserves_cwnd_limited_segment_length() {
             cpu.result, scalar,
             "CPU byte identity with {workers} workers"
         );
+    }
+}
+
+#[test]
+fn three_duplicates_after_a_partial_ack_do_not_repeat_fast_retransmit() {
+    for mut control in [
+        TcpCongestionControl::reno(MSS),
+        TcpCongestionControl::cubic(MSS),
+    ] {
+        // Eight segments in flight. Loss at offsets 0 and MSS produces two
+        // trains of three duplicates separated by one partial ACK.
+        match &mut control {
+            TcpCongestionControl::Reno(c) => c.cwnd_bytes = 8 * MSS,
+            TcpCongestionControl::Cubic(c) => c.cwnd_scaled = 8 * CUBIC_WINDOW_SCALE,
+        }
+        let image = tcp_ack_burst_image(control, 8 * MSS, &[0, 0, 0, MSS, MSS, MSS, MSS]);
+        let scalar = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
+        let rows = &diagnostics(&scalar).tcp_transitions;
+        assert_eq!(rows.len(), 7);
+        let entry = rows[2].after;
+        assert!(entry.ssthresh_scaled() < control.ssthresh_scaled());
+        for row in &rows[..2] {
+            assert_ne!(row.after.phase(), TcpPhase::FastRecovery);
+            assert_eq!(row.after.ssthresh_scaled(), control.ssthresh_scaled());
+        }
+        for row in &rows[2..] {
+            assert_eq!(row.after.phase(), TcpPhase::FastRecovery);
+            assert_eq!(row.after.recovery_high_sequence(), 8 * MSS);
+            assert_eq!(row.after.ssthresh_scaled(), entry.ssthresh_scaled());
+        }
+        // Even duplicate number three for the new ACK only inflates the window.
+        for row in &rows[4..] {
+            assert_eq!(
+                row.after.cwnd_scaled(),
+                row.before.cwnd_scaled() + CUBIC_WINDOW_SCALE
+            );
+        }
+        let retries: Vec<_> = scalar
+            .observed_packets
+            .iter()
+            .filter_map(|p| match p.kind {
+                PacketKind::TcpData(h) if h.retransmission => Some(h.sequence),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retries, [0, MSS]);
+
+        let cpu =
+            run_cpu_with_observations(&image, None, CpuConfig::default(), ObservationMode::Full)
+                .unwrap();
+        assert_eq!(cpu.result, scalar);
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let metal = run_metal_with_observations(
+                &image,
+                None,
+                MetalConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_device_full_result_eq(&metal.result, &scalar, control.label());
+        }
+        #[cfg(feature = "cuda")]
+        {
+            let cuda = run_cuda_with_observations(
+                &image,
+                None,
+                CudaConfig::default(),
+                ObservationMode::Full,
+            )
+            .unwrap();
+            assert_device_full_result_eq(&cuda.result, &scalar, control.label());
+        }
     }
 }
 

@@ -3645,7 +3645,9 @@ fn encode_tcp_control(control: TcpCongestionControl, words: &mut [u64]) {
             words[7] = state.ca_credit;
         }
         TcpCongestionControl::Cubic(state) => {
-            words[0] = 1;
+            // Zero identifies Reno. The bounded CUBIC estimate plus one
+            // retains the 12-word controller and 43-word generator stride.
+            words[0] = state.w_est_scaled + 1;
             words[1] = state.mss_bytes;
             words[2] = state.cwnd_scaled;
             words[3] = state.ssthresh_scaled;
@@ -5513,19 +5515,22 @@ fn decode_tcp_control(words: &[u64]) -> Result<TcpCongestionControl, MetalError>
             recovery_high_sequence: words[6],
             ca_credit: words[7],
         })),
-        1 => Ok(TcpCongestionControl::Cubic(TcpCubic {
-            mss_bytes: words[1],
-            cwnd_scaled: words[2],
-            ssthresh_scaled: words[3],
-            phase: decode_tcp_phase(words[4])?,
-            duplicate_acks: words[5],
-            recovery_high_sequence: words[6],
-            w_max_scaled: words[7],
-            w_last_max_scaled: words[8],
-            epoch_start_ns: words[9],
-            srtt_ns: words[10],
-            k_ns: words[11],
-        })),
+        tag if tag - 1 <= crate::tcp::CUBIC_MAX_WINDOW_SCALED => {
+            Ok(TcpCongestionControl::Cubic(TcpCubic {
+                mss_bytes: words[1],
+                cwnd_scaled: words[2],
+                ssthresh_scaled: words[3],
+                phase: decode_tcp_phase(words[4])?,
+                duplicate_acks: words[5],
+                recovery_high_sequence: words[6],
+                w_max_scaled: words[7],
+                w_last_max_scaled: words[8],
+                w_est_scaled: tag - 1,
+                epoch_start_ns: words[9],
+                srtt_ns: words[10],
+                k_ns: words[11],
+            }))
+        }
         _ => Err(MetalError::DeviceExecution {
             code: 98,
             node: None,

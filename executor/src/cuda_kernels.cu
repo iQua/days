@@ -2478,15 +2478,13 @@ __device__ __forceinline__ ulong floor_cube_root_u128(unsigned __int128 value) {
     return low;
 }
 
-__device__ __forceinline__ ulong cubic_k_ns(ulong w_max_scaled) {
-    if (w_max_scaled == 0) {
+__device__ __forceinline__ ulong cubic_k_ns(ulong gap_scaled) {
+    if (gap_scaled == 0) {
         return 0;
     }
-    // Wmax <= 2e15 makes the exact K radicand at most 111 bits. Candidate cubes are
-    // conceptually 192 bits, but comparison divides the 128-bit bound before multiplying the
-    // third factor.
+    // (W_max - cwnd_epoch) / C in ns cubed is at most 5e33 < 2^114.
     unsigned __int128 radicand =
-        static_cast<unsigned __int128>(w_max_scaled) * 3 * 1000000000000000000ul / 4;
+        static_cast<unsigned __int128>(gap_scaled) * 2500000000000000000ul;
     return floor_cube_root_u128(radicand);
 }
 
@@ -2494,7 +2492,7 @@ __device__ __forceinline__ ulong cubic_magnitude(ulong distance) {
     constexpr ulong denominator = 5000000000000000000ul;
     // An unrestricted d^3 and 2*d^3 need 192 and 193 bits. Saturation lets us compare against a
     // 127-bit threshold before forming them: if the comparison succeeds, the exact cube and
-    // scaled numerator fit in 128 bits; otherwise the scalar BigUint quotient necessarily
+    // scaled numerator fit in 128 bits; otherwise the scalar quotient necessarily
     // saturates to u64::MAX as well.
     unsigned __int128 threshold =
         (static_cast<unsigned __int128>(NONE) * denominator + (denominator - 1)) / 2;
@@ -2520,27 +2518,6 @@ __device__ __forceinline__ ulong cubic_window_scaled(
     return min(max(saturating_add_u64(w_max_scaled, magnitude), CUBIC_SCALE), CUBIC_MAX_WINDOW);
 }
 
-__device__ __forceinline__ ulong tcp_friendly_window_scaled(
-    ulong w_max_scaled,
-    ulong elapsed_ns,
-    ulong rtt_ns
-) {
-    ulong base = mul_div_u64(w_max_scaled, 7, 10);
-    unsigned __int128 numerator =
-        static_cast<unsigned __int128>(CUBIC_SCALE) * 9 * elapsed_ns;
-    unsigned __int128 denominator = static_cast<unsigned __int128>(17) * max(rtt_ns, 1ul);
-    ulong growth = u128_to_u64(numerator / denominator);
-    return min(max(saturating_add_u64(base, growth), CUBIC_SCALE), CUBIC_MAX_WINDOW);
-}
-
-__device__ __forceinline__ ulong cubic_ack_step(ulong cwnd, ulong target) {
-    ulong distance = cwnd < target ? target - cwnd : cwnd - target;
-    ulong delta = u128_to_u64(
-        static_cast<unsigned __int128>(distance) * CUBIC_SCALE / max(cwnd, CUBIC_SCALE)
-    );
-    return target >= cwnd ? saturating_add_u64(cwnd, delta) : (cwnd > delta ? cwnd - delta : 0);
-}
-
 __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     if (control[CTL_KIND] == 0) {
         return control[CTL_CWND];
@@ -2551,23 +2528,57 @@ __device__ __forceinline__ ulong controller_cwnd_bytes(const ulong *control) {
     );
 }
 
-__device__ __forceinline__ void controller_recovery_exit(ulong *control) {
-    if (control[CTL_KIND] == 0) {
-        control[CTL_CWND] = max(control[CTL_SSTHRESH], control[CTL_MSS]);
-        control[CTL_EXTRA_0] = 0;
-    } else {
-        control[CTL_CWND] = min(max(control[CTL_SSTHRESH], CUBIC_SCALE), CUBIC_MAX_WINDOW);
+// Days TCP v1. A nonzero kind word holds W_est + 1, preserving the device stride.
+__device__ __forceinline__ void cubic_start_epoch(ulong *control, ulong now_ns) {
+    ulong cwnd = control[CTL_CWND];
+    control[CTL_EPOCH] = now_ns;
+    if (control[CTL_EXTRA_0] == 0) {
+        control[CTL_EXTRA_0] = cwnd;
     }
-    control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-    control[CTL_DUP_ACKS] = 0;
-    control[CTL_RECOVERY_HIGH] = 0;
+    if (control[CTL_W_LAST_MAX] == 0) {
+        control[CTL_W_LAST_MAX] = cwnd;
+    }
+    control[CTL_KIND] = cwnd + 1;
+    ulong peak = control[CTL_EXTRA_0];
+    control[CTL_K] = cubic_k_ns(peak > cwnd ? peak - cwnd : 0);
 }
 
-__device__ __forceinline__ void controller_fast_retransmit(
-    ulong *control,
-    ulong flight,
-    ulong now_ns
-) {
+__device__ __forceinline__ void cubic_avoidance(ulong *control, ulong acked, ulong now_ns) {
+    if (control[CTL_EPOCH] == NONE) {
+        cubic_start_epoch(control, now_ns);
+    }
+    ulong elapsed = now_ns >= control[CTL_EPOCH] ? now_ns - control[CTL_EPOCH] : 0;
+    ulong cwnd = control[CTL_CWND];
+    ulong estimate = control[CTL_KIND] - 1;
+    bool below_prior = estimate < control[CTL_W_LAST_MAX];
+    ulong growth = mul_div_u64(
+        acked, below_prior ? 9 * CUBIC_SCALE : CUBIC_SCALE, below_prior ? 17 * cwnd : cwnd
+    );
+    estimate = min(saturating_add_u64(estimate, growth), CUBIC_MAX_WINDOW);
+    control[CTL_KIND] = estimate + 1;
+    ulong peak = control[CTL_EXTRA_0];
+    if (cubic_window_scaled(peak, control[CTL_K], elapsed) < estimate) {
+        control[CTL_CWND] = max(cwnd, estimate);
+    } else {
+        ulong target = cubic_window_scaled(
+            peak, control[CTL_K], saturating_add_u64(elapsed, control[CTL_SRTT])
+        );
+        target = min(max(target, cwnd), cwnd + cwnd / 2);
+        ulong delta = mul_div_u64(target - cwnd, CUBIC_SCALE, cwnd);
+        control[CTL_CWND] = min(cwnd + delta, CUBIC_MAX_WINDOW);
+    }
+}
+
+__device__ __forceinline__ void cubic_reduce(ulong *control, ulong flight) {
+    ulong scaled = min(mul_div_u64(flight, CUBIC_SCALE, control[CTL_MSS]), CUBIC_MAX_WINDOW);
+    control[CTL_SSTHRESH] = max(mul_div_u64(scaled, 7, 10), 2 * CUBIC_SCALE);
+    control[CTL_W_LAST_MAX] = control[CTL_CWND];
+    control[CTL_EPOCH] = NONE;
+    control[CTL_K] = 0;
+    control[CTL_KIND] = 1;
+}
+
+__device__ __forceinline__ void controller_fast_retransmit(ulong *control, ulong flight) {
     if (control[CTL_KIND] == 0) {
         ulong minimum = saturating_mul_u64(control[CTL_MSS], 2);
         control[CTL_SSTHRESH] = max(flight / 2, minimum);
@@ -2576,39 +2587,25 @@ __device__ __forceinline__ void controller_fast_retransmit(
         );
         control[CTL_EXTRA_0] = 0;
     } else {
-        ulong previous_max = control[CTL_W_LAST_MAX];
+        cubic_reduce(control, flight);
         ulong current = control[CTL_CWND];
-        control[CTL_W_LAST_MAX] = current;
-        control[CTL_EXTRA_0] =
-            previous_max > 0 && current < previous_max ? mul_div_u64(current, 17, 20) : current;
-        ulong flight_scaled = min(
-            u128_to_u64(static_cast<unsigned __int128>(flight) * CUBIC_SCALE /
-                max(control[CTL_MSS], 1ul)),
-            CUBIC_MAX_WINDOW
-        );
-        ulong reduced = max(mul_div_u64(flight_scaled, 7, 10), CUBIC_SCALE);
-        control[CTL_SSTHRESH] = max(reduced, 2 * CUBIC_SCALE);
-        control[CTL_CWND] = min(reduced, CUBIC_MAX_WINDOW);
-        control[CTL_EPOCH] = now_ns;
-        control[CTL_K] = cubic_k_ns(control[CTL_EXTRA_0]);
+        control[CTL_EXTRA_0] = current < control[CTL_EXTRA_0]
+            ? mul_div_u64(current, 17, 20)
+            : current;
+        control[CTL_CWND] = min(control[CTL_SSTHRESH] + 3 * CUBIC_SCALE, CUBIC_MAX_WINDOW);
     }
     control[CTL_PHASE] = TCP_FAST_RECOVERY;
 }
 
-__device__ __forceinline__ bool controller_duplicate_ack(
-    ulong *control,
-    ulong flight,
-    ulong now_ns
-) {
+__device__ __forceinline__ bool controller_duplicate_ack(ulong *control, ulong flight) {
     control[CTL_DUP_ACKS] = saturating_add_u64(control[CTL_DUP_ACKS], 1);
-    if (control[CTL_DUP_ACKS] == 3) {
-        controller_fast_retransmit(control, flight, now_ns);
-        return true;
-    }
-    if (control[CTL_DUP_ACKS] > 3 && control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+    if (control[CTL_PHASE] == TCP_FAST_RECOVERY) {
         control[CTL_CWND] = control[CTL_KIND] == 0
             ? saturating_add_u64(control[CTL_CWND], control[CTL_MSS])
-            : min(saturating_add_u64(control[CTL_CWND], CUBIC_SCALE), CUBIC_MAX_WINDOW);
+            : min(control[CTL_CWND] + CUBIC_SCALE, CUBIC_MAX_WINDOW);
+    } else if (control[CTL_DUP_ACKS] == 3 && control[CTL_RECOVERY_HIGH] == 0) {
+        controller_fast_retransmit(control, flight);
+        return true;
     }
     return false;
 }
@@ -2621,104 +2618,72 @@ __device__ __forceinline__ void controller_new_ack(
     ulong acknowledgment
 ) {
     control[CTL_DUP_ACKS] = 0;
-    if (control[CTL_KIND] == 0) {
-        if (control[CTL_PHASE] == TCP_SLOW_START) {
-            control[CTL_CWND] = saturating_add_u64(
-                control[CTL_CWND], min(control[CTL_MSS], acknowledged_bytes)
-            );
-            if (control[CTL_CWND] >= control[CTL_SSTHRESH]) {
-                control[CTL_CWND] = control[CTL_SSTHRESH];
-                control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-                control[CTL_EXTRA_0] = 0;
-            }
-        } else if (control[CTL_PHASE] == TCP_CONGESTION_AVOIDANCE) {
-            control[CTL_EXTRA_0] = saturating_add_u64(control[CTL_EXTRA_0], acknowledged_bytes);
-            while (control[CTL_EXTRA_0] >= max(control[CTL_CWND], 1ul)) {
-                control[CTL_EXTRA_0] -= max(control[CTL_CWND], 1ul);
-                control[CTL_CWND] = saturating_add_u64(control[CTL_CWND], control[CTL_MSS]);
-            }
-        } else if (control[CTL_RECOVERY_HIGH] != 0 && acknowledgment >= control[CTL_RECOVERY_HIGH]) {
-            controller_recovery_exit(control);
-        } else {
-            control[CTL_CWND] = saturating_add_u64(control[CTL_SSTHRESH], control[CTL_MSS]);
-        }
-        return;
+    ulong high = control[CTL_RECOVERY_HIGH];
+    if (acknowledgment > high) {
+        control[CTL_RECOVERY_HIGH] = 0;
+    }
+    bool cubic = control[CTL_KIND] != 0;
+    ulong acked = acknowledged_bytes;
+    ulong segment = control[CTL_MSS];
+    if (cubic) {
+        ulong sample = max(rtt_sample, 1ul);
+        control[CTL_SRTT] = control[CTL_SRTT] == 0
+            ? sample
+            : u128_to_u64((static_cast<unsigned __int128>(control[CTL_SRTT]) * 7 + sample) / 8);
+        acked = mul_div_u64(acknowledged_bytes, CUBIC_SCALE, segment);
+        segment = CUBIC_SCALE;
     }
 
-    ulong sample = max(rtt_sample, 1ul);
-    control[CTL_SRTT] = control[CTL_SRTT] == 0
-        ? sample
-        : u128_to_u64((static_cast<unsigned __int128>(control[CTL_SRTT]) * 7 + sample) / 8);
-    if (control[CTL_PHASE] == TCP_SLOW_START) {
-        ulong segments = acknowledged_bytes / max(control[CTL_MSS], 1ul) +
-            ulong(acknowledged_bytes % max(control[CTL_MSS], 1ul) != 0);
-        control[CTL_CWND] = min(
-            saturating_add_u64(control[CTL_CWND], saturating_mul_u64(segments, CUBIC_SCALE)),
-            CUBIC_MAX_WINDOW
-        );
+    if (control[CTL_PHASE] == TCP_FAST_RECOVERY) {
+        if (high != 0 && acknowledgment >= high) {
+            control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
+            control[CTL_CWND] = max(control[CTL_SSTHRESH], segment);
+            if (cubic) {
+                cubic_start_epoch(control, now_ns);
+            } else {
+                control[CTL_EXTRA_0] = 0;
+            }
+        } else {
+            ulong debit = acked >= segment ? acked - segment : acked;
+            ulong cwnd = control[CTL_CWND];
+            control[CTL_CWND] = max(segment, cwnd > debit ? cwnd - debit : 0);
+        }
+    } else if (control[CTL_PHASE] == TCP_SLOW_START) {
+        ulong window = saturating_add_u64(control[CTL_CWND], min(segment, acked));
+        control[CTL_CWND] = cubic ? min(window, CUBIC_MAX_WINDOW) : window;
         if (control[CTL_CWND] >= control[CTL_SSTHRESH]) {
             control[CTL_PHASE] = TCP_CONGESTION_AVOIDANCE;
-            control[CTL_EPOCH] = now_ns;
-            if (control[CTL_EXTRA_0] == 0) {
-                control[CTL_EXTRA_0] = control[CTL_CWND];
-                control[CTL_K] = 0;
-            }
-        }
-    } else if (control[CTL_PHASE] == TCP_CONGESTION_AVOIDANCE) {
-        if (control[CTL_EPOCH] == NONE) {
-            control[CTL_EPOCH] = now_ns;
-            if (control[CTL_EXTRA_0] == 0) {
-                control[CTL_EXTRA_0] = control[CTL_CWND];
-                control[CTL_K] = 0;
+            if (cubic) {
+                cubic_start_epoch(control, now_ns);
             } else {
-                control[CTL_K] = cubic_k_ns(control[CTL_EXTRA_0]);
+                control[CTL_CWND] = control[CTL_SSTHRESH];
+                control[CTL_EXTRA_0] = 0;
             }
         }
-        ulong elapsed = now_ns >= control[CTL_EPOCH] ? now_ns - control[CTL_EPOCH] : 0;
-        ulong cubic_now = cubic_window_scaled(control[CTL_EXTRA_0], control[CTL_K], elapsed);
-        ulong friendly = tcp_friendly_window_scaled(
-            control[CTL_EXTRA_0], elapsed, max(control[CTL_SRTT], 1ul)
-        );
-        if (cubic_now < friendly) {
-            control[CTL_CWND] = min(friendly, CUBIC_MAX_WINDOW);
-        } else {
-            ulong target = cubic_window_scaled(
-                control[CTL_EXTRA_0], control[CTL_K],
-                saturating_add_u64(elapsed, max(control[CTL_SRTT], 1ul))
-            );
-            control[CTL_CWND] = min(
-                max(cubic_ack_step(control[CTL_CWND], target), CUBIC_SCALE),
-                CUBIC_MAX_WINDOW
-            );
+    } else if (cubic) {
+        cubic_avoidance(control, acked, now_ns);
+    } else {
+        control[CTL_EXTRA_0] = saturating_add_u64(control[CTL_EXTRA_0], acked);
+        while (control[CTL_EXTRA_0] >= max(control[CTL_CWND], 1ul)) {
+            control[CTL_EXTRA_0] -= max(control[CTL_CWND], 1ul);
+            control[CTL_CWND] = saturating_add_u64(control[CTL_CWND], segment);
         }
-    } else if (control[CTL_RECOVERY_HIGH] != 0 && acknowledgment >= control[CTL_RECOVERY_HIGH]) {
-        controller_recovery_exit(control);
     }
 }
 
-__device__ __forceinline__ void controller_timeout(ulong *control, ulong flight) {
+__device__ __forceinline__ void controller_timeout(ulong *control, ulong flight, ulong recovery_high) {
     if (control[CTL_KIND] == 0) {
         control[CTL_SSTHRESH] = max(flight / 2, saturating_mul_u64(control[CTL_MSS], 2));
         control[CTL_CWND] = control[CTL_MSS];
         control[CTL_EXTRA_0] = 0;
     } else {
-        ulong flight_scaled = min(
-            u128_to_u64(static_cast<unsigned __int128>(flight) * CUBIC_SCALE /
-                max(control[CTL_MSS], 1ul)),
-            CUBIC_MAX_WINDOW
-        );
-        control[CTL_SSTHRESH] = min(
-            max(mul_div_u64(flight_scaled, 7, 10), 2 * CUBIC_SCALE), CUBIC_MAX_WINDOW
-        );
+        cubic_reduce(control, flight);
         control[CTL_CWND] = CUBIC_SCALE;
         control[CTL_EXTRA_0] = 0;
-        control[CTL_W_LAST_MAX] = 0;
-        control[CTL_EPOCH] = NONE;
-        control[CTL_K] = 0;
     }
     control[CTL_PHASE] = TCP_SLOW_START;
     control[CTL_DUP_ACKS] = 0;
-    control[CTL_RECOVERY_HIGH] = 0;
+    control[CTL_RECOVERY_HIGH] = recovery_high;
 }
 
 __device__ __forceinline__ ulong update_rto(
@@ -3730,7 +3695,12 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
             if (allowance == 0 || sequence >= total) {
                 break;
             }
-            ulong size = min(min(generators[generator + G_TCP_MSS], total - sequence), allowance);
+            // CUBIC keeps fractional credit until the next segment or tail fits.
+            ulong segment = min(generators[generator + G_TCP_MSS], total - sequence);
+            if (segment > allowance && generators[generator + G_CONTROL + CTL_KIND] != 0) {
+                break;
+            }
+            ulong size = min(segment, allowance);
             if (size == 0 || sequence > NONE - size || flight > NONE - size) {
                 set_semantic_error(error, 48, node);
                 return false;
@@ -3743,6 +3713,10 @@ __device__ __forceinline__ bool prepare_tcp_attempts(
                 observed, tcp_state
             )) {
                 return false;
+            }
+            // A recovery duplicate or partial ACK permits one fresh segment.
+            if (generators[generator + G_CONTROL + CTL_PHASE] == TCP_FAST_RECOVERY) {
+                break;
             }
         }
     }
@@ -6546,6 +6520,7 @@ __device__ __forceinline__ bool dispatch_event(
                 flight_before > acknowledged_bytes ? flight_before - acknowledged_bytes : 0;
             generators[generator + G_TCP_HIGHEST_ACK] = acknowledgment;
             generators[generator + G_TCP_DUP_ACKS] = 0;
+            generators[generator + G_TCP_RECOVERY_HIGH] = generators[generator + G_CONTROL + CTL_RECOVERY_HIGH];
             if (generators[generator + G_TCP_TIMER_ACTIVE] != 0) {
                 if (!heap_remove_timer(
                     node,
@@ -6575,7 +6550,7 @@ __device__ __forceinline__ bool dispatch_event(
             acknowledgment < generators[generator + G_TCP_TOTAL] && flight_before != 0) {
             ulong recovery_high = generators[generator + G_TCP_NEXT];
             bool fast = controller_duplicate_ack(
-                generators + generator + G_CONTROL, flight_before, event[E_TIME]
+                generators + generator + G_CONTROL, flight_before
             );
             generators[generator + G_TCP_DUP_ACKS] =
                 generators[generator + G_CONTROL + CTL_DUP_ACKS];
@@ -6601,7 +6576,7 @@ __device__ __forceinline__ bool dispatch_event(
                 }
                 retransmit = true;
                 retransmit_sequence = acknowledgment;
-            } else if (generators[generator + G_TCP_DUP_ACKS] > 3) {
+            } else if (generators[generator + G_CONTROL + CTL_PHASE] == TCP_FAST_RECOVERY) {
                 fill = true;
             }
             handled_ack = true;
@@ -6662,7 +6637,10 @@ __device__ __forceinline__ bool dispatch_event(
         }
         generators[generator + G_TCP_TIMER_ACTIVE] = 0;
         ulong flight = generators[generator + G_TCP_FLIGHT];
-        controller_timeout(generators + generator + G_CONTROL, flight);
+        ulong recovery_high = generators[generator + G_TCP_NEXT];
+        controller_timeout(generators + generator + G_CONTROL, flight, recovery_high);
+        generators[generator + G_TCP_DUP_ACKS] = 0;
+        generators[generator + G_TCP_RECOVERY_HIGH] = recovery_high;
         generators[generator + G_TCP_RTO] = min(
             saturating_mul_u64(generators[generator + G_TCP_TIMER_RTO], 2), TCP_MAX_RTO
         );

@@ -2763,6 +2763,22 @@ fn validate_generators(
                         flow.id, tcp.next_sequence
                     )));
                 }
+                // The fixed-point profile bounds both device intermediates and
+                // the W_est + 1 controller tag in the existing generator row.
+                if let crate::TcpCongestionControl::Cubic(c) = tcp.control {
+                    use crate::tcp::{CUBIC_MAX_WINDOW_SCALED as MAX, CUBIC_WINDOW_SCALE as S};
+                    if !(S..=MAX).contains(&c.cwnd_scaled)
+                        || c.ssthresh_scaled > MAX
+                        || c.w_est_scaled > MAX
+                        || c.w_max_scaled > MAX
+                        || c.w_last_max_scaled > MAX
+                    {
+                        return Err(ValidationError::new(format!(
+                            "flow {:?} CUBIC window outside the fixed-point domain",
+                            flow.id
+                        )));
+                    }
+                }
                 match generator.next_emission.status {
                     GeneratorStatus::Scheduled if remaining == 0 => {
                         return Err(ValidationError::new(format!(
