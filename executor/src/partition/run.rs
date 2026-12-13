@@ -420,7 +420,7 @@ pub fn run_partitioned(
                     config,
                     observation_mode,
                     map,
-                    session.ranks().into_iter(),
+                    session.ranks(),
                 );
             }
         }
@@ -1014,7 +1014,7 @@ mod tests {
         for delay_send in [true, false] {
             let (mut tap, mut rx) = VizObserver::channel(vec![], 1);
             let mut session = Session::new(&image, Some(5), &mut tap, &[1, 1], 2).unwrap();
-            let mut ranks = session.ranks().into_iter();
+            let mut ranks = session.ranks();
             let publisher = ranks.next().unwrap();
             let mut idle = ranks.next().unwrap();
             assert!(matches!(rx.try_recv(), Some(Record::Start { .. })));

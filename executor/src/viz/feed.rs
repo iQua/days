@@ -1,10 +1,13 @@
 use std::fmt::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam::atomic::AtomicCell;
-use crossbeam::queue::ArrayQueue;
+
+#[cfg(test)]
+#[path = "stall.rs"]
+mod stall;
 
 use super::Directions;
 use crate::partition::{PartitionedResult, slice::FnvWriter};
@@ -94,65 +97,89 @@ pub enum Record {
     },
 }
 
-// Only the reader returns buffers. The producer can never borrow a reader-owned page.
+type Slot = AtomicCell<Option<Box<[Record; 1]>>>;
+type Page = (Vec<Sample>, Vec<Partition>);
+
+// Private to the coordinator. Only fully returned records replenish this pool.
+#[derive(Default)]
 struct Pool {
-    rounds: ArrayQueue<(Vec<Sample>, Vec<Partition>)>,
-    recovery: ArrayQueue<Vec<State>>,
+    rounds: Vec<Page>,
+    recovery: Option<Vec<State>>,
+    reclaimed: usize,
 }
 
-// The round and recovery pools cap outstanding records. The ring also fits
-// Start, an in-flight recovery, a terminal recovery and End, plus one empty
-// position so the write cursor never catches the reader. No space poll is
-// needed here. A record must own its pool buffer before publication.
+// The producer publishes complete records. The reader puts each borrowed
+// box back into its original slot before advancing its own release cursor.
+// Neither endpoint reserves a slot in the other endpoint's visible state.
 struct Ring {
-    slots: Vec<AtomicCell<Option<Box<Record>>>>,
+    capacity: usize,
+    slots: OnceLock<Vec<Slot>>,
     published: AtomicUsize,
+    returned: AtomicUsize,
     closed: AtomicBool,
 }
 
-// Each endpoint owns a spare box. Swapping it with the next slot moves
-// ownership without allocating, copying a page or borrowing across threads.
 struct Cursor {
     ring: Arc<Ring>,
     next: usize,
-    spare: Option<Box<Record>>,
 }
 
 impl Cursor {
     fn pair(capacity: usize) -> (Self, Self) {
         const {
-            assert!(AtomicCell::<Option<Box<Record>>>::is_lock_free());
+            assert!(Slot::is_lock_free());
         }
-        let spare = || Some(Box::new(Record::Start { attempt: 0 }));
         let ring = Arc::new(Ring {
-            slots: (0..capacity).map(|_| AtomicCell::new(spare())).collect(),
+            capacity,
+            slots: OnceLock::new(),
             published: AtomicUsize::new(0),
+            returned: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
         });
-        let cursor = || Self {
-            ring: ring.clone(),
-            next: 0,
-            spare: spare(),
-        };
-        (cursor(), cursor())
-    }
-
-    fn advance(&mut self) {
-        self.spare = self.ring.slots[self.next].swap(self.spare.take());
-        self.next += 1;
-        if self.next == self.ring.slots.len() {
-            self.next = 0;
-        }
+        (
+            Self {
+                ring: ring.clone(),
+                next: 0,
+            },
+            Self { ring, next: 0 },
+        )
     }
 
     fn send(&mut self, record: Record) -> bool {
         if self.ring.closed.load(Ordering::Acquire) {
             return false;
         }
-        **self.spare.as_mut().unwrap() = record;
-        self.advance();
+        let slots = self.ring.slots.get().unwrap();
+        let slot = &slots[self.next];
+        let mut page = slot.take().expect("producer owns an empty slot");
+        page[0] = record;
+        slot.store(Some(page));
+        self.next = advance(self.next, slots.len());
         self.ring.published.store(self.next, Ordering::Release);
         true
+    }
+}
+
+fn advance(index: usize, len: usize) -> usize {
+    if index + 1 == len { 0 } else { index + 1 }
+}
+
+impl Pool {
+    fn reclaim(&mut self, ring: &Ring) {
+        // Take one snapshot. Never retry a read or wait for a missing credit.
+        let until = ring.returned.load(Ordering::Acquire);
+        let slots = ring.slots.get().unwrap();
+        while self.reclaimed != until {
+            let slot = &slots[self.reclaimed];
+            let mut page = slot.take().expect("reader returned a complete slot");
+            match std::mem::replace(&mut page[0], Record::Start { attempt: 0 }) {
+                Record::Round(r) => self.rounds.push((r.rows, r.partitions)),
+                Record::Gap { snapshot, .. } => self.recovery = Some(snapshot.rows),
+                _ => {}
+            }
+            slot.store(Some(page));
+            self.reclaimed = advance(self.reclaimed, slots.len());
+        }
     }
 }
 
@@ -165,7 +192,7 @@ impl Drop for Cursor {
 /// The single writer-side consumer of a live CPU feed.
 pub struct VizReceiver {
     inbox: Cursor,
-    pool: Arc<Pool>,
+    borrowed: Option<Box<[Record; 1]>>,
     boundary: usize,
     drained: usize,
     sleep_us: u64,
@@ -175,20 +202,22 @@ pub struct VizReceiver {
 impl VizReceiver {
     /// Return the previous slot to the publisher and borrow the next record, if ready.
     pub fn try_recv(&mut self) -> Option<&Record> {
-        let slot = self.inbox.spare.as_deref_mut().unwrap();
-        match std::mem::replace(slot, Record::Start { attempt: 0 }) {
-            Record::Round(r) => {
-                let _ = self.pool.rounds.push((r.rows, r.partitions));
+        let ring = &self.inbox.ring;
+        if let Some(page) = self.borrowed.take() {
+            let slots = ring.slots.get().unwrap();
+            #[cfg(test)]
+            let returning = matches!(page[0], Record::Round(_) | Record::Gap { .. });
+            slots[self.inbox.next].store(Some(page));
+            #[cfg(test)]
+            if returning {
+                stall::before_release();
             }
-            Record::Gap { snapshot, .. } => {
-                let _ = self.pool.recovery.push(snapshot.rows);
-            }
-            _ => {}
+            self.inbox.next = advance(self.inbox.next, slots.len());
+            ring.returned.store(self.inbox.next, Ordering::Release);
         }
         // Acquire all currently published slots in one batch. A merge is
         // visible immediately, even if no further round is ever produced.
         if self.inbox.next == self.boundary {
-            let ring = &self.inbox.ring;
             let closed = ring.closed.load(Ordering::Acquire);
             self.boundary = ring.published.load(Ordering::Acquire);
             if self.inbox.next == self.boundary {
@@ -197,8 +226,8 @@ impl VizReceiver {
             }
         }
         self.drained = self.drained.saturating_add(1);
-        self.inbox.advance();
-        self.inbox.spare.as_deref()
+        self.borrowed = ring.slots.get().unwrap()[self.inbox.next].take();
+        self.borrowed.as_ref().map(|page| &page[0])
     }
 
     /// After an empty poll, pause only the reader. Drain all ready records with
@@ -216,7 +245,7 @@ impl VizReceiver {
 
     fn idle_delay(&mut self) -> Duration {
         let drained = std::mem::take(&mut self.drained);
-        let capacity = self.pool.rounds.capacity();
+        let capacity = self.inbox.ring.capacity;
         // A small batch leaves ample headroom. Shorten the next wait when a
         // drain spans at least a quarter of the ring, including burst traffic.
         if drained < capacity / 16 {
@@ -236,7 +265,8 @@ impl VizReceiver {
 /// Single producer. Construct one channel per CPU run, then call confirm on success.
 pub struct VizObserver {
     output: Option<Cursor>,
-    pool: Arc<Pool>,
+    pub(super) headroom: usize,
+    pool: Pool,
     groups: Vec<Vec<u32>>,
     group_of: Vec<usize>,
     links: usize,
@@ -276,21 +306,14 @@ impl VizObserver {
 
     /// Reserve an exact number of round slots plus separate control and recovery space.
     pub fn with_slots(groups: Vec<Vec<u32>>, slots: usize) -> (Self, VizReceiver) {
-        let valid = slots != 0
-            && u32::try_from(slots).is_ok()
-            && slots.checked_add(5).is_some_and(|n| {
-                n <= isize::MAX as usize / (size_of::<Record>() + size_of::<usize>())
-            });
-        let slots = if valid { slots } else { 1 };
-        let (output, inbox) = Cursor::pair(slots + 5);
-        let pool = Arc::new(Pool {
-            rounds: ArrayQueue::new(slots),
-            recovery: ArrayQueue::new(1),
-        });
+        // Allocate only the fixed channel header. Storage depends on the
+        // complete image, partition plan and group projection at run entry.
+        let (output, inbox) = Cursor::pair(slots);
         (
             Self {
-                output: valid.then_some(output),
-                pool: pool.clone(),
+                output: Some(output),
+                headroom: usize::MAX,
+                pool: Pool::default(),
                 groups,
                 group_of: Vec::new(),
                 links: 0,
@@ -304,13 +327,20 @@ impl VizObserver {
             },
             VizReceiver {
                 inbox,
-                pool,
+                borrowed: None,
                 boundary: 0,
                 drained: 0,
                 sleep_us: 50,
                 closed: false,
             },
         )
+    }
+
+    /// Limit this feed to the host bytes left after reserving the ordinary
+    /// run and any colocated work. A zero budget disables publication.
+    pub fn with_host_headroom(mut self, bytes: usize) -> Self {
+        self.headroom = bytes;
+        self
     }
 
     pub(crate) fn begin(
@@ -329,11 +359,44 @@ impl VizObserver {
             return false;
         }
         if self.prepare(links, lookahead, end, k).is_none() {
-            self.output = None;
+            self.invalidate(3);
             return false;
         }
         self.attempt = Some(attempt);
         self.send(Record::Start { attempt })
+    }
+
+    pub(super) fn storage(&self, links: usize, k: usize) -> Option<usize> {
+        let slots = self.output.as_ref()?.ring.capacity;
+        let rows = if self.groups.is_empty() {
+            links
+        } else {
+            self.groups.len()
+        };
+        if slots == 0 || slots > u32::MAX as usize {
+            return None;
+        }
+        u32::try_from(links).ok()?;
+        u32::try_from(88 + (rows as u128 + k as u128) * 32).ok()?;
+        u32::try_from(96 + rows as u128 * 80).ok()?;
+        let mut bytes = super::Storage::default();
+        bytes.add::<Ring>(1)?;
+        bytes.add::<VizObserver>(1)?;
+        bytes.add::<VizReceiver>(1)?;
+        bytes.add::<Vec<u32>>(self.groups.capacity())?;
+        for group in &self.groups {
+            bytes.add::<u32>(group.capacity())?;
+        }
+        bytes.add::<Slot>(slots.checked_add(5)?)?;
+        bytes.add::<Record>(slots.checked_add(5)?)?;
+        bytes.add::<Page>(slots)?;
+        bytes.add::<Sample>(rows.checked_mul(slots.checked_add(1)?)?)?;
+        bytes.add::<Partition>(k.checked_mul(slots)?)?;
+        bytes.add::<State>(rows.checked_mul(2)?)?;
+        if !self.groups.is_empty() {
+            bytes.add::<usize>(links)?;
+        }
+        Some(bytes.0)
     }
 
     fn prepare(&mut self, links: &[LinkId], lookahead: u64, end: u128, k: usize) -> Option<()> {
@@ -343,17 +406,11 @@ impl VizObserver {
         } else {
             links.len()
         };
-        // Both wire record lengths and the host-side reserve must fit before Start.
-        u32::try_from(links.len()).ok()?;
-        u32::try_from(88 + (rows as u128 + k as u128) * 32).ok()?;
-        u32::try_from(96 + rows as u128 * 80).ok()?;
-        let samples = rows.checked_mul(size_of::<Sample>())?;
-        let slot = samples.checked_add(k.checked_mul(size_of::<Partition>())?)?;
-        // In addition to the ring, one producer scratch row set and two snapshot
-        // row sets (the live prefix and one in flight) coexist at the high water.
-        slot.checked_mul(self.pool.rounds.capacity())?
-            .checked_add(samples)?
-            .checked_add(rows.checked_mul(2 * size_of::<State>())?)?;
+        let ring = &self.output.as_ref()?.ring;
+        let capacity = ring.capacity;
+        if self.storage(links.len(), k)? > self.headroom {
+            return None;
+        }
         if end > 1 << 64 || !links.windows(2).all(|pair| pair[0] < pair[1]) {
             return None;
         }
@@ -399,10 +456,22 @@ impl VizObserver {
         self.prefix.digest = hash;
         self.prefix.rows = filled(rows)?;
         self.scratch = filled(rows)?;
-        self.pool.recovery.push(filled(rows)?).ok()?;
-        for _ in 0..self.pool.rounds.capacity() {
-            self.pool.rounds.push((filled(rows)?, filled(k)?)).ok()?;
+        self.pool.recovery = Some(filled(rows)?);
+        self.pool.rounds.try_reserve_exact(capacity).ok()?;
+        for _ in 0..capacity {
+            self.pool.rounds.push((filled(rows)?, filled(k)?));
         }
+        // In addition to the round pages, reserve Start, an in-flight
+        // recovery, terminal recovery, End and the empty cursor position.
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(capacity + 5).ok()?;
+        for _ in 0..capacity + 5 {
+            slots.push(AtomicCell::new(Some(super::boxed(Record::Start {
+                attempt: 0,
+            })?)));
+        }
+        ring.slots.set(slots).ok()?;
+        self.groups = Vec::new();
         Some(())
     }
 
@@ -428,6 +497,8 @@ impl VizObserver {
         completed: Instant,
         last_drain: Instant,
     ) {
+        #[cfg(test)]
+        stall::before_publish(round);
         let Some(attempt) = self.attempt else { return };
         let horizon = if self.lookahead == 0 {
             self.end
@@ -448,11 +519,14 @@ impl VizObserver {
             return;
         }
 
+        if self.pool.rounds.is_empty() || (self.gap.is_some() && self.pool.recovery.is_none()) {
+            self.pool.reclaim(&self.output.as_ref().unwrap().ring);
+        }
         // A recovered prefix is the state *before* the first new displayed round.
         // Its page is returned independently of the round pages.
         if let Some(first) = self.gap {
             if !self.pool.rounds.is_empty() {
-                if let Some(mut rows) = self.pool.recovery.pop() {
+                if let Some(mut rows) = self.pool.recovery.take() {
                     rows.copy_from_slice(&self.prefix.rows);
                     let snapshot = Snapshot {
                         rows,
@@ -506,6 +580,11 @@ impl VizObserver {
         if let (Some(attempt), Some(mut tx)) = (self.attempt.take(), self.output.take()) {
             tx.send(Record::Invalidate { attempt, reason });
         }
+        self.pool = Pool::default();
+        self.groups = Vec::new();
+        self.group_of = Vec::new();
+        self.scratch = Vec::new();
+        self.prefix = Snapshot::default();
     }
 
     /// After the executor returns successfully, stream the Summary fingerprint once.

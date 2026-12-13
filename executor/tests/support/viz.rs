@@ -255,3 +255,111 @@ fn an_idle_sender_carries_checkpoint_service_across_a_frontier_gap() {
     }
     assert!(matches!(rx.try_recv(), Some(Record::End { rounds: 3, .. })));
 }
+
+// Refuse a late page allocation without affecting other tests or worker threads.
+mod allocation_failure {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Default)]
+    struct Watch {
+        armed: bool,
+        consecutive: usize,
+        refused: bool,
+        live_at_next_alloc: Option<usize>,
+        pages: [usize; 31],
+    }
+
+    thread_local! { static WATCH: Cell<Watch> = Cell::default(); }
+    #[global_allocator]
+    static ALLOCATOR: RefusePage = RefusePage;
+    struct RefusePage;
+
+    unsafe impl GlobalAlloc for RefusePage {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let mut watch = WATCH.get();
+            // Check release before even the first allocation of the fallback.
+            if watch.refused && watch.live_at_next_alloc.is_none() {
+                watch.live_at_next_alloc = Some(watch.pages.iter().filter(|p| **p != 0).count());
+                WATCH.set(watch);
+            }
+            if !watch.armed || watch.refused {
+                // SAFETY: Forward the unchanged global allocator request.
+                return unsafe { System.alloc(layout) };
+            }
+            if layout.size() == 64 && watch.consecutive == watch.pages.len() {
+                watch.refused = true;
+                WATCH.set(watch);
+                return std::ptr::null_mut();
+            }
+            // SAFETY: Forward the unchanged global allocator request.
+            let ptr = unsafe { System.alloc(layout) };
+            if layout.size() == 64 {
+                watch.pages[watch.consecutive] = ptr as usize;
+                watch.consecutive += 1;
+            } else {
+                watch.consecutive = 0;
+            }
+            WATCH.set(watch);
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let mut watch = WATCH.get();
+            if watch.armed && layout.size() == 64 {
+                for page in &mut watch.pages {
+                    if *page == ptr as usize {
+                        *page = 0;
+                    }
+                }
+                WATCH.set(watch);
+            }
+            // SAFETY: All non-null allocations came directly from System.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[test]
+    fn failed_setup_releases_private_pages_while_receiver_is_alive() {
+        let mut model = direct_packets(1, 100);
+        add_sink_owned_egress(&mut model);
+        let reference = days_executor::run_scalar(&model, None).unwrap();
+        let (mut tap, mut rx) = VizObserver::with_slots(vec![], 64);
+        WATCH.set(Watch {
+            armed: true,
+            ..Default::default()
+        });
+        let cpu = viz::run_cpu(
+            &model,
+            None,
+            CpuConfig {
+                workers: 1,
+                ..Default::default()
+            },
+            Some(&mut tap),
+        )
+        .unwrap();
+        let watch = WATCH.take();
+        assert!(watch.refused);
+        assert_eq!(watch.live_at_next_alloc, Some(0));
+        assert_eq!(cpu.result, reference);
+        assert_eq!(cpu.totals.rounds, 101);
+        assert!(rx.try_recv().is_none() && rx.is_closed());
+        assert_eq!(watch.pages.iter().filter(|p| **p != 0).count(), 0);
+    }
+}
+
+#[test]
+fn oversized_or_unfunded_feed_closes_and_preserves_the_ordinary_run() {
+    let mut model = direct_packets(1, 100);
+    add_sink_owned_egress(&mut model);
+    let reference = days_executor::run_scalar(&model, None).unwrap();
+    for (slots, headroom) in [(64, 0), (u32::MAX as usize, 1024 * 1024)] {
+        let (tap, mut rx) = VizObserver::with_slots(vec![], slots);
+        let mut tap = tap.with_host_headroom(headroom);
+        let run = viz::run_cpu(&model, None, CpuConfig::default(), Some(&mut tap)).unwrap();
+        assert_eq!(run.result, reference);
+        assert!(rx.try_recv().is_none() && rx.is_closed());
+    }
+}

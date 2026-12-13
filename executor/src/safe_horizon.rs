@@ -611,7 +611,7 @@ const fn remote_order_byte(event: Event, pass: usize) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::hint::black_box;
@@ -730,7 +730,7 @@ mod tests {
         assert_eq!(heap_pops, 0);
     }
 
-    fn idle_cost_image(idle_switches: usize, packet_count: u64) -> SimulationImage {
+    pub(crate) fn idle_cost_image(idle_switches: usize, packet_count: u64) -> SimulationImage {
         let node_count = 2 + idle_switches as u64;
         let link = LinkDescriptor {
             id: LinkId(0),

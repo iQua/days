@@ -6,7 +6,9 @@
 //! receiver or an invalid projection only disables the feed.
 
 mod feed;
+mod storage;
 pub use feed::*;
+use storage::{Storage, boxed};
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,7 +69,7 @@ fn observed(
         observer.invalidate(3);
         return crate::run_cpu(image, cut, config);
     };
-    let rank = session.ranks().pop().unwrap();
+    let rank = session.ranks().next().unwrap();
     let result = crate::cpu::observed(image, cut, config, rank);
     if result.is_err() {
         observer.invalidate(2)
@@ -154,7 +156,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn new(n: usize) -> Option<Box<Self>> {
+    fn new(n: usize) -> Option<Self> {
         let mut batch = Self {
             valid: true,
             ..Self::default()
@@ -163,7 +165,7 @@ impl Batch {
         batch.controlled.try_reserve_exact(n).ok()?;
         batch.commands.try_reserve_exact(n).ok()?;
         batch.commands.resize(n, (0, 0));
-        Some(Box::new(batch))
+        Some(batch)
     }
 }
 
@@ -172,18 +174,18 @@ impl Batch {
 // There is no flag to poll, extra message, or additional wait. A worker
 // may be draining the next batch while the coordinator finishes this
 // merge. Two alternating slots also allow a peer one round ahead of rank 0.
-struct Reply<T>(CachePadded<AtomicCell<Option<Box<T>>>>);
+struct Reply<T>(CachePadded<AtomicCell<Option<Box<[T; 1]>>>>);
 
 impl<T> Reply<T> {
-    fn new(value: Box<T>) -> Self {
+    fn new(value: T) -> Option<Self> {
         const {
-            assert!(AtomicCell::<Option<Box<T>>>::is_lock_free());
+            assert!(AtomicCell::<Option<Box<[T; 1]>>>::is_lock_free());
         }
-        Self(CachePadded::new(AtomicCell::new(Some(value))))
+        Some(Self(CachePadded::new(AtomicCell::new(Some(boxed(value)?)))))
     }
     fn with<R>(&self, update: impl FnOnce(&mut T) -> R) -> R {
         let mut value = self.0.take().expect("unique reply owner");
-        let result = update(&mut value);
+        let result = update(&mut value[0]);
         self.0.store(Some(value));
         result
     }
@@ -197,7 +199,9 @@ struct Layout {
 
 struct Worker {
     layout: Arc<Layout>,
-    slots: Arc<Vec<Reply<Batch>>>,
+    pools: Arc<Vec<Pool>>,
+    rank: usize,
+    worker: usize,
     batch: Batch,
     current: Delta,
     horizon: u64,
@@ -352,7 +356,7 @@ impl Drain for Worker {
     }
     fn reply(&mut self, round: u64) {
         self.batch.round = round;
-        self.slots[round as usize % self.slots.len()]
+        self.pools[self.rank].workers[self.worker][round as usize % 2]
             .with(|slot| std::mem::swap(slot, &mut self.batch));
         // A rejected merge can leave an unread page. Reuse only its storage.
         self.batch.deltas.clear();
@@ -372,7 +376,7 @@ struct Production {
     sent: Option<u64>,
 }
 struct Pool {
-    workers: Vec<Arc<Vec<Reply<Batch>>>>,
+    workers: Vec<[Reply<Batch>; 2]>,
     production: [Reply<Production>; 2],
 }
 // A direction remains active across rounds only while service is open or
@@ -436,7 +440,7 @@ struct Fold<'a> {
 }
 pub(crate) struct Session<'a> {
     layout: Arc<Layout>,
-    pools: Vec<Pool>,
+    pools: Arc<Vec<Pool>>,
     buffers: Vec<Vec<Batch>>,
     fold: Fold<'a>,
 }
@@ -444,7 +448,7 @@ pub(crate) struct Rank<'a, 'b> {
     completed: Option<Instant>,
     pending: Option<Production>,
     layout: &'a Arc<Layout>,
-    pools: &'a [Pool],
+    pools: &'a Arc<Vec<Pool>>,
     buffers: Vec<Batch>,
     rank: usize,
     fold: Option<&'a mut Fold<'b>>,
@@ -465,6 +469,7 @@ impl<'a> Session<'a> {
         workers: &[usize],
         k: usize,
     ) -> Option<Self> {
+        storage::admit(image, observer, workers, k)?;
         let mut by_node = filled(image.nodes.len(), None)?;
         let mut by_link = filled(image.links.len(), None)?;
         let mut senders = Vec::new();
@@ -562,22 +567,27 @@ impl<'a> Session<'a> {
         });
         let mut pools = Vec::new();
         let mut buffers = Vec::new();
+        pools.try_reserve_exact(workers.len()).ok()?;
+        buffers.try_reserve_exact(workers.len()).ok()?;
         for &count in workers {
             let mut slots = Vec::new();
             slots.try_reserve_exact(count).ok()?;
             let mut scratch = Vec::new();
             scratch.try_reserve_exact(count).ok()?;
             for _ in 0..count {
-                scratch.push(*Batch::new(n)?);
-                let pages = vec![Reply::new(Batch::new(n)?), Reply::new(Batch::new(n)?)];
-                slots.push(Arc::new(pages));
+                scratch.push(Batch::new(n)?);
+                slots.push([Reply::new(Batch::new(n)?)?, Reply::new(Batch::new(n)?)?]);
             }
             buffers.push(scratch);
             pools.push(Pool {
                 workers: slots,
-                production: std::array::from_fn(|_| Reply::new(Box::default())),
+                production: [
+                    Reply::new(Production::default())?,
+                    Reply::new(Production::default())?,
+                ],
             });
         }
+        let pools = Arc::new(pools);
         let directions = Directions::new(rows, carry)?;
         let partitions = filled(k, Partition::default())?;
         let l = image
@@ -603,21 +613,22 @@ impl<'a> Session<'a> {
         })
     }
 
-    pub(crate) fn ranks(&mut self) -> Vec<Rank<'_, 'a>> {
+    pub(crate) fn ranks(&mut self) -> impl Iterator<Item = Rank<'_, 'a>> {
         let mut fold = Some(&mut self.fold);
+        let layout = &self.layout;
+        let pools = &self.pools;
         self.buffers
             .drain(..)
             .enumerate()
-            .map(|(rank, buffers)| Rank {
+            .map(move |(rank, buffers)| Rank {
                 completed: None,
                 pending: None,
-                layout: &self.layout,
-                pools: &self.pools,
+                layout,
+                pools,
                 buffers,
                 rank,
                 fold: fold.take(),
             })
-            .collect()
     }
 }
 
@@ -626,7 +637,9 @@ impl Collect for Rank<'_, '_> {
     fn worker(&mut self, worker: usize) -> impl Drain + Send + 'static {
         Worker {
             layout: self.layout.clone(),
-            slots: self.pools[self.rank].workers[worker].clone(),
+            pools: self.pools.clone(),
+            rank: self.rank,
+            worker,
             batch: std::mem::take(&mut self.buffers[worker]),
             current: Delta::default(),
             horizon: 0,
