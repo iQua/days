@@ -8137,7 +8137,7 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 /// the first event in image order that repeats an earlier key, as the ordered map refused it.
 fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
-    let mut events = ScalarFutureEvents::new();
+    let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
     for event in image.initial_events.iter().copied() {
         if !keys.insert(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
