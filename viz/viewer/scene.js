@@ -222,7 +222,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     window.onVizLayout?.(plan)
     let platforms = []
     if (plan.sites) {
-      sites = installSites(layer, dict, plan, label)
+      sites = installSites(layer, dict, plan, label, maps.floor, quality.shadowSize)
       tags = callouts($('sites'), plan.sites, dict, choose)
     } else if (plan.hall) {
       platforms = installPlatforms(layer, plan, maps.floor)
@@ -400,21 +400,25 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     camera.updateMatrixWorld()
     layer.position.copy(flight.eye).negate()
     const globe = plan?.kind === 'globe'
-    studio.visible = !interior
+    const room = sites?.(flight.eye, rows, span, active, flight.target) ?? 0
+    const indoor = interior ? 1 : room
+    // Keep the sky behind the dissolving walls during the handoff.
+    studio.visible = indoor < 1
+    for (const child of studio.children) if (child.isLight) child.visible = !room
     world.background = interior ? backdrop : null
-    world.environment = interior ? maps.environment : null
-    world.environmentIntensity = interior ? 0.74 : 1
+    world.environment = null
+    world.environmentIntensity = T.MathUtils.lerp(1, 0.74, indoor)
     world.fog = interior ? mist : fog
-    renderer.shadowMap.enabled = !!interior && !!quality.shadowSize
+    renderer.shadowMap.enabled = indoor > 0 && !!quality.shadowSize
     renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled
-    renderer.toneMappingExposure = interior ? 0.96 : 1.14
+    renderer.toneMappingExposure = T.MathUtils.lerp(1.14, 0.96, indoor)
     if (interior) {
       mist.density = 0.0016 + 0.006 * (1 - smooth(flight.eye.y, 8, 38))
       interior(flight.eye)
-    } else sky(flight.eye, globe)
+    } else if (studio.visible) sky(flight.eye, globe)
+    if (indoor) world.environment = maps.environment
     planet?.update(flight.eye, camera)
     hardware?.(camera, flight.eye, height, rows, span)
-    sites?.(flight.eye, rows, span)
     signs?.(camera, flight.eye)
     graphic?.update(rows, span, active, dt, animate, tour?.running ? tour.link : undefined)
     window.onVizGpuBegin?.(renderer.getContext())
@@ -426,7 +430,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
       readPick(width / 2, height / 2, true)
     }
     // Submit before updating DOM overlays so a tooltip error cannot block a draw.
-    tags?.(flight.eye, camera, focus)
+    tags?.(flight.eye, camera, focus, room)
     tooltip()
     const dir = camera.getWorldDirection(new V())
     if (globe) {

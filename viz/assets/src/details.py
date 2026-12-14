@@ -38,7 +38,7 @@ def number(g, value, x, y, z, height, mat='Ceramic', frame=FRONT):
                                      for a, b in points], frame)
 
 
-def socket(g, x, y, z, scale=1):
+def socket(g, x, y, z, scale=1, lens='Activity'):
     """y is the mouth plane. Both optical paths point out along Blender -Y."""
     g.ports.append((x, y, z, 7 * scale))
     if g.lod == 2:
@@ -46,7 +46,7 @@ def socket(g, x, y, z, scale=1):
     if g.lod == 1:
         g.box('Titanium', (x, y + 2.5, z), (19 * scale, 5, 11 * scale))
         g.decal('Socket', (x, y - .04, z), rectangle(16 * scale, 8 * scale), FRONT)
-        g.decal('Activity', (x, y - .08, z + 3 * scale), rectangle(10 * scale, scale), FRONT)
+        g.decal(lens, (x, y - .08, z + 3 * scale), rectangle(10 * scale, scale), FRONT)
         return
 
     def profile(w, h, depth, cut):
@@ -77,14 +77,14 @@ def socket(g, x, y, z, scale=1):
                 a, b = normals[i-1], normals[i]
                 g.face(mat, [rim[i-1], rim[i], inner[i], inner[i-1]], [a, b, b, a])
             rim, radius0, depth0 = inner, radius * scale, depth
-        g.face('Activity', rim)
+        g.face(lens, rim)
     for u in row(8, 1.45, 0):
         g.box('Contact', (x + u * scale, y + 2.65, z - 3.90 * scale),
               (.69 * scale, 2.4, .48 * scale))
-    g.box('Activity', (x, y - .04, z + 4.75 * scale), (6.6 * scale, .18, .44 * scale))
+    g.box(lens, (x, y - .04, z + 4.75 * scale), (6.6 * scale, .18, .44 * scale))
 
 
-def side_grille(g, width, depth, height, color):
+def side_grille(g, width, depth, height, color, *, marked=True):
     for side in (-1, 1):
         x = (width / 2 + .35) * side
         g.box('Carbon', (x, depth * .17, 0), (1, depth * .48, height * .58), 4, frame=SIDE)
@@ -92,5 +92,5 @@ def side_grille(g, width, depth, height, color):
             g.box('Titanium', (x + .7 * side, y, 0), (1.6, depth * .008, height * .48),
                   1, frame=SIDE)
         g.box(color, (x, -depth * .36, 0), (1.2, depth * .12, height * .32), 3, frame=SIDE)
-        if side == 1:
+        if side == 1 and marked:
             mark(g, x + .7, -depth * .36, 0, height * .21, 'Indigo', SIDE)

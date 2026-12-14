@@ -43,10 +43,9 @@ export async function hallMaps(renderer) {
   return { environment: environment.texture, floor: { map, normalMap, aoMap: arm, roughnessMap: arm } }
 }
 
-export function hallLights(layer, hall, fleet, size) {
+export function roomLights(layer, span, size, normalBias) {
   const key = new T.DirectionalLight(0xf1f7ff, 1.85)
   const fill = new T.DirectionalLight(0xdceeff, 1.68)
-  const span = Math.max(hall.width, hall.depth)
   key.position.set(-0.26, 1, 0.52).multiplyScalar(span)
   fill.position.set(0.2, 0.36, -0.92)
   fill.target = key.target
@@ -56,7 +55,7 @@ export function hallLights(layer, hall, fleet, size) {
   key.castShadow = true
   shadow.mapSize.setScalar(size)
   shadow.radius = 3.5
-  shadow.normalBias = 0.045
+  shadow.normalBias = normalBias
   const extent = 0.72 * span
   Object.assign(shadow.camera, {
     left: -extent,
@@ -67,7 +66,11 @@ export function hallLights(layer, hall, fleet, size) {
     far: 2 * span,
   })
   shadow.camera.updateProjectionMatrix()
+}
 
+export function hallLights(layer, hall, fleet, size) {
+  roomLights(layer, Math.max(hall.width, hall.depth), size, 0.045)
+  if (!size) return
   // Racks outside the view frustum cast shadows too. Use the full cabinet
   // envelopes so shadows never pop with the compacted on-screen LODs.
   const racks = fleet.filter(device => device.id === 'rack')

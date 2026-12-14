@@ -115,10 +115,10 @@ export async function library() {
             material.defines.POWER_LENS = 1
             material.emissive.setRGB(0.035, 0.65, 0.022)
           } else if (material.name !== activityMaterial) material.emissive.set(0)
-          if (['rack', 'gpu', 'gpu-server', 'leaf', 'spine'].includes(id)) {
+          if (['rack', 'gpu', 'gpu-server', 'leaf', 'spine', 'wan-router', 'host'].includes(id)) {
             const color = finishes[material.name]
             if (color) material.color.setHex(color)
-            if (id === 'rack' && material.name === 'Titanium') {
+            if ((id === 'rack' || id === 'host') && material.name === 'Titanium') {
               material.color.setHex(0x41494e)
               material.roughness = 0.57
             }
@@ -132,13 +132,14 @@ export async function library() {
   return models
 }
 
-function batch(group, parts, capacity) {
+function batch(group, parts, capacity, castShadow = false) {
   const state = new T.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
   const items = []
   const meshes = parts.map(({ geometry, material }) => {
     const mesh = new T.InstancedMesh(geometry, foreground(material), capacity)
     mesh.instanceColor = state
     mesh.receiveShadow = true
+    mesh.castShadow = castShadow
     mesh.frustumCulled = false
     mesh.userData.shared = true
     mesh.userData.items = items
@@ -158,7 +159,7 @@ export function mount(group, models, fleet) {
   for (const [id, n] of counts) {
     batches.set(
       id,
-      models[id].lods.map(lod => batch(group, lod.parts, n)),
+      models[id].lods.map(lod => batch(group, lod.parts, n, !!fleet[0].site)),
     )
   }
   const clip = new T.Frustum(),
@@ -179,6 +180,9 @@ export function mount(group, models, fleet) {
     const focal = 0.5 * height * camera.projectionMatrix.elements[5]
     for (const b of levels) b.count = 0
     for (const f of fleet) {
+      // The geographic locator takes over once the cabinet dissolves.
+      const coverage = f.site?.coverage ?? 1
+      if (!coverage) continue
       sphere.center.subVectors(f.point, eye)
       sphere.radius = f.radius
       if (!clip.intersectsSphere(sphere)) continue
@@ -188,7 +192,7 @@ export function mount(group, models, fleet) {
         const b = f.levels[level]
         f.matrix.toArray(b.transform.array, b.count * 16)
         b.items[b.count] = f.item
-        b.state.setXYZ(b.count++, low, high, load)
+        b.state.setXYZ(b.count++, low * coverage, high * coverage, load)
       }
     }
     for (const b of levels) {

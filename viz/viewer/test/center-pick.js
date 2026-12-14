@@ -41,13 +41,13 @@ export async function screenPick(dict, { plan, fleet, layer }, round) {
   const span = round ? round.h - round.f : 1n
   const viewport = new Vector2(1440, 900)
   const graphic = network(layer, dict, plan, { viewport: { value: viewport } })
-  return ({ camera, eye }, item, x, y, dpr) => {
+  return ({ camera, eye, target }, item, x, y, dpr) => {
     const active = focusFor(dict, groups, item)
     graphic.highlight(active, item)
     layer.position.copy(eye).negate()
     camera.updateMatrixWorld()
+    sites?.(eye, rows, span, active, target)
     hardware(camera, eye, viewport.y, rows, span)
-    if (sites) sites(eye, rows, span)
     graphic.update(rows, span, active, 1 / 60, true)
     layer.updateMatrixWorld()
     const ndc = new Vector2((2 * x) / viewport.x - 1, 1 - (2 * y) / viewport.y)

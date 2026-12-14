@@ -5,7 +5,7 @@ import { dial, place, rowPitch, trayHeight } from './world.js'
 
 // Four world units per metre. Keep the 60 cm tile seams independent
 // of the two-metre surface scan and of the floating camera origin.
-function flooring({ rows }, network, maps) {
+export function flooring({ rows }, network, maps) {
   const material = new T.MeshStandardMaterial({
     ...maps,
     roughness: maps?.roughnessMap ? 0.62 : 0.38,
@@ -304,19 +304,26 @@ function patchCords(layer, { spines, edges }) {
         new T.Vector3(...place(s, outer, 8.58, forward)),
         new T.Vector3(...place(s, x, trayHeight - 0.3, 2.06)),
       ])
-      const tube = new T.TubeGeometry(path, 18, 0.018, 6)
-      const dye = new T.Color(port & 4 ? 0xbb8a25 : 0x208273)
-      const color = new T.BufferAttribute(new Float32Array(tube.attributes.position.count * 3), 3)
-      for (let i = 0; i < color.count; i++) color.setXYZ(i, dye.r, dye.g, dye.b)
-      tube.setAttribute('color', color)
-      strands.push(tube)
+      strands.push({ path, color: port & 4 ? 0xbb8a25 : 0x208273 })
     }
   }
   if (!strands.length) return
-  const mat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.39 })
-  const cords = new T.Mesh(mergeGeometries(strands), mat)
+  const cords = patchBundle(strands, 0.018)
   cords.name = 'Spine fibre'
   layer.add(cords)
+}
+
+export function patchBundle(strands, radius, segments = 18) {
+  const tubes = strands.map(({ path, color }) => {
+    const tube = new T.TubeGeometry(path, segments, radius, 6)
+    const dye = new T.Color(color)
+    const rgb = new T.BufferAttribute(new Float32Array(tube.attributes.position.count * 3), 3)
+    for (let i = 0; i < rgb.count; i++) rgb.setXYZ(i, dye.r, dye.g, dye.b)
+    tube.setAttribute('color', rgb)
+    return tube
+  })
+  const mat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.39 })
+  return new T.Mesh(mergeGeometries(tubes), mat)
 }
 
 // Columns, pipe supports and paired insulated supply/return mains are
@@ -378,7 +385,10 @@ function utilities(room, width, depth) {
 // luminous ceiling as an interior backdrop, fading out before crossing it.
 export function hallInterior(layer, plan) {
   patchCords(layer, plan)
-  const { width, depth, rows } = plan.hall
+  return roomShell(layer, plan.hall)
+}
+
+export function roomShell(layer, { width, depth, rows }) {
   const finish = new T.MeshStandardMaterial({
     side: T.BackSide,
     transparent: true,
@@ -447,9 +457,11 @@ export function hallInterior(layer, plan) {
   // The room encloses the camera whenever visible.
   room.frustumCulled = false
   layer.add(room)
-  return eye => {
+  return (eye, opacity) => {
     const edge = Math.min(20 - eye.y, width / 2 - Math.abs(eye.x), depth / 2 - Math.abs(eye.z))
-    pipework.opacity = finish.opacity = T.MathUtils.smoothstep(edge, 1.25, 3.2)
+    pipework.opacity = finish.opacity = (opacity ?? 1) * T.MathUtils.smoothstep(edge, 1.25, 3.2)
+    // A closed site room screens distant routes behind its walls.
+    finish.depthWrite = opacity === 1 && finish.opacity === 1
     ceiling.material.opacity = finish.opacity * (1 - T.MathUtils.smoothstep(eye.y, 11.5, 12.95))
     ceiling.visible = ceiling.material.opacity > 0
     room.visible = finish.opacity > 0

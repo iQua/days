@@ -29,6 +29,27 @@ const pose = (point, yaw = 0) => new Matrix4().makeRotationY(yaw).setPosition(..
 const local = (frame, x, y, z) =>
   new Matrix4().multiplyMatrices(frame, new Matrix4().makeTranslation(x, y, z))
 
+// The cabinet is enlarged for inspection. Limit its footprint at close
+// but distinct coordinates without shifting the geographic anchors.
+function sizeSites(sites) {
+  const ordered = sites.toSorted((a, b) => a.position[0] - b.position[0])
+  const diameter = 2.5
+  for (const site of ordered) site.scale = 1
+  for (const [i, a] of ordered.entries()) {
+    const [x, y, z] = a.position
+    for (let j = i + 1; j < ordered.length; j++) {
+      const b = ordered[j]
+      const [u, v, w] = b.position
+      if (u - x >= diameter) break
+      if (Math.abs(v - y) >= diameter || Math.abs(w - z) >= diameter) continue
+      // Longitudes at a pole or date line can differ by roundoff alone.
+      const scale = Math.max(0.04, Math.hypot(u - x, v - y, w - z) / diameter)
+      a.scale = Math.min(a.scale, scale)
+      b.scale = Math.min(b.scale, scale)
+    }
+  }
+}
+
 // Build once per dictionary/layout. Pass the very same matrices to the
 // instance buffers and socket transforms. Physical ordinals are local
 // to a chassis, independent of the order of wire group rows.
@@ -57,13 +78,37 @@ export function equipment(plan, d, models) {
     return device
   }
   if (plan.sites) {
+    sizeSites(plan.sites)
     for (const site of plan.sites) {
-      const frame = basis(site.position).setPosition(...site.position)
+      const frame = basis(site.position)
+        .setPosition(...site.position)
+        .scale(new Vector3().setScalar(site.scale))
+      // Stack 2U units on common front rails. Register the mouth planes,
+      // since the server and router have different model depths.
+      const scale = 2.95
+      site.blank = site.members.length === 1 && !!d.hardware[site.index].kind
+      const top = site.blank ? 1 : site.members.length - 1
+      site.top = 0.64 + 0.28 * top
+      // Keep the pin on the geographic normal, above a standalone
+      // router's blank or between the co-located units.
+      site.lens = local(frame, 0, site.blank ? site.top - 0.16 : 0.655, 0)
+      // Centre the router over the pin. Its front rail is at +0.71.
+      site.frame = local(frame, 0, 0, -0.25)
       let level = 0
       for (const i of site.members) {
-        const router = !!d.hardware[i].kind
-        const y = i === site.index ? 0.487 : 0.195 + level++ * 0.29
-        add(router ? 'wan-router' : 'host', i, local(frame, 0, y, router ? 0 : -0.411), 2.95)
+        const id = d.hardware[i].kind ? 'wan-router' : 'host'
+        const y = 0.48 + (i === site.index ? top : level++) * 0.28
+        const half = id === 'host' ? 0.31 : 0.46
+        const depth = half / models[id].anchors.port_00_egress[2]
+        const f = add(id, i, local(site.frame, 0, y, 0.71 - half), scale, scale, depth)
+        // Frame the mounted unit including both uprights, keeping the
+        // lowest meter visible under the router during a guided landing.
+        f.dimensions.x = 1.6
+        f.dimensions.multiplyScalar(site.scale)
+        const { port_00_egress, port_00_ingress } = models[id].anchors
+        f.socketOffset = ((port_00_egress[0] - port_00_ingress[0]) * scale) / 2
+        f.site = site
+        f.railY = y
       }
     }
   } else if (plan.pods.length) {
@@ -151,7 +196,7 @@ export function equipment(plan, d, models) {
     const points = [point, exit.toArray()]
     if (e.geo && !e.local) {
       const up = new Vector3(0, 1, 0).transformDirection(matrix)
-      points.push(exit.addScaledVector(up, 100.68 - exit.dot(up)).toArray())
+      points.push(exit.addScaledVector(up, Math.max(0, 100.95 - exit.dot(up))).toArray())
     }
     return points
   }
@@ -170,6 +215,9 @@ export function equipment(plan, d, models) {
     if (e.local || plan.hall) {
       e.points = [...head, ...tail]
     } else if (e.geo) {
+      // Join the arc above the rack instead of dipping back through its lid.
+      e.points[0] = vec(e.points[0]).setLength(100.95).toArray()
+      e.points[e.points.length - 1] = vec(e.points.at(-1)).setLength(100.95).toArray()
       e.points.unshift(...head)
       e.points.push(...tail)
     } else if (plan.kind === 'torus' && vec(a).distanceTo(vec(b)) > 46) {
@@ -194,9 +242,9 @@ export function equipment(plan, d, models) {
     }
   }
   // Port consoles exist in site space even before their near LOD is
-  // mounted. A host may face away from its router, the panel never does.
+  // mounted. Use the same orientation for all chassis and their meters.
   for (const site of plan.sites ?? []) {
-    site.frame = basis(site.position).setPosition(...site.position)
+    site.incoming = []
     site.ports.sort((a, b) => a.tx - b.tx)
     const pitch = 1.36 / Math.max(2, site.ports.length)
     const normal = new Vector3(0, 0, 1).transformDirection(site.frame)
@@ -207,6 +255,7 @@ export function equipment(plan, d, models) {
       e.bayNormal = normal
     })
   }
+  if (plan.sites) for (const e of plan.edges) plan.owners[e.target].incoming.push(e)
   plan.devices = devices
   return fleet
 }
