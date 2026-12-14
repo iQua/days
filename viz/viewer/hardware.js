@@ -218,6 +218,8 @@ export function equipment(plan, d, models) {
       // Join the arc above the rack instead of dipping back through its lid.
       e.points[0] = vec(e.points[0]).setLength(100.95).toArray()
       e.points[e.points.length - 1] = vec(e.points.at(-1)).setLength(100.95).toArray()
+      // Each end includes the segment joining its last bend to the arc.
+      e.leadSegments = head.length
       e.points.unshift(...head)
       e.points.push(...tail)
     } else if (plan.kind === 'torus' && vec(a).distanceTo(vec(b)) > 46) {

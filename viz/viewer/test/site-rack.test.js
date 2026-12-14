@@ -3,6 +3,7 @@ import test from 'node:test'
 import { Color, Group, Matrix4, Object3D, Vector3 } from 'three'
 import { Decoder } from '../decoder.js'
 import { signalColors, colors } from '../fabric.js'
+import { network } from '../geometry.js'
 import { installSites } from '../sites.js'
 import { generate } from './generate.js'
 import { landingRig } from './landing-rig.js'
@@ -92,4 +93,28 @@ test('shared socket directions keep their individual meters without conflicting 
     assert.ok(!lamps.userData.items.some(i => i.index === e.index))
     assert.ok(lamps.parent.children.some(m => m.userData.items?.some(i => i?.panel && i.index === e.index)))
   }
+})
+
+test('socket leads fade with each rack while the geographic arc and selected path stay visible', () => {
+  const { plan, dict } = setup('abilene')
+  const layer = new Group()
+  const graphic = network(layer, dict, plan, {})
+  const state = layer.children.find(m => m.userData.edges).geometry.attributes.state
+  const edge = plan.edges.find(e => !e.local)
+  const source = plan.owners[edge.source]
+  const target = plan.owners[edge.target]
+  layer.position.set(...source.position).multiplyScalar(-3)
+  const first = edge.offset
+  const last = first + edge.points.length - 2
+  source.coverage = 0
+  target.coverage = 0.5
+  graphic.update(null, 1n, null, 0, false)
+  assert.equal(state.getY(first), 0)
+  assert.equal(state.getY(first + 2), 0)
+  assert.equal(state.getY(first + 3), 1)
+  assert.equal(state.getY(last - 3), 1)
+  assert.equal(state.getY(last), 0.5)
+  graphic.update(null, 1n, { links: new Set([edge.index]) }, 0, false)
+  assert.equal(state.getY(first), 1)
+  assert.equal(state.getY(last), 1)
 })

@@ -196,7 +196,9 @@ export function installSites(layer, d, plan, label, floor, shadowSize) {
      void main(){
        #include <logdepthbuf_fragment>
        float d=length(p);
-       float l=.46*exp(-5.*d*d)+.58*(1.-smoothstep(.1,.28,d))+.65*(1.-smoothstep(.0,max(.025,fwidth(d)),abs(d-.72)));
+       // Keep the additive core below full scale so a crossing link
+       // can still change its colour and win the same pixel in the ID pass.
+       float l=.46*exp(-5.*d*d)+.29*(1.-smoothstep(.1,.28,d))+.65*(1.-smoothstep(.0,max(.025,fwidth(d)),abs(d-.72)));
        gl_FragColor=vec4(.15,.86,1.,l);
      }`,
     }),

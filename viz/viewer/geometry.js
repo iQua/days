@@ -324,7 +324,18 @@ export function network(layer, d, plan, uniforms) {
       const meter = !e.neutral && !e.part
       if (meter && animate && u) phase[j] = (phase[j] + dt * (0.24 + u * 1.24)) % 1
       const travel = meter ? phase[j] : 0
-      for (let i = e.offset; i < e.offset + e.points.length - 1; i++) state.setXYZ(i, u, alpha, travel)
+      const last = e.offset + e.points.length - 2
+      for (let i = e.offset; i <= last; i++) state.setXYZ(i, u, alpha, travel)
+      // A socket lead projects onto its own arc in orbit. Fade its bends
+      // with the rack so they don't add light twice under the locator.
+      if (e.leadSegments && e.index !== followed && !active?.links.has(e.index)) {
+        const tx = plan.owners[e.source].coverage ?? 1
+        const rx = plan.owners[e.target].coverage ?? 1
+        for (let i = 0; i < e.leadSegments; i++) {
+          state.setY(e.offset + i, alpha * tx)
+          state.setY(last - i, alpha * rx)
+        }
+      }
       if (!meter) continue
       const sites = indices[j++]
       if (!r || e.visible === false) continue
