@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { checkBudget, checkSize, inspect } from './validate.mjs';
 
 for (const [lod, limit] of [60_000, 3_000, 96].entries()) {
@@ -53,6 +55,33 @@ test('the deployed chassis fit their rack pitches at every LOD', async () => {
             const data = readFileSync(new URL(`../out/${id}-lod${lod}.glb`, import.meta.url));
             const { bounds } = await inspect(data, ports, lod);
             assert(Math.max(bounds.max[1], -bounds.min[1]) <= units * .04445 / 2, `${id} LOD${lod} exceeds ${units}U`);
+        }
+    }
+});
+
+test('rack doors clear the installed chassis and GPU vents leave the optical cage exposed', async () => {
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    for (const id of ['gpu', 'rack']) {
+        for (const lod of [0, 1]) {
+            const glb = readFileSync(new URL(`../out/${id}-lod${lod}.glb`, import.meta.url));
+            const { scene } = await loader.parseAsync(Uint8Array.from(glb).buffer, '');
+            let vents, pilot;
+            scene.traverse(mesh => {
+                if (mesh.material?.name === 'Perforated') vents = mesh.geometry;
+                if (mesh.material?.name === 'Power') pilot = mesh.material;
+            });
+            assert(pilot && !pilot.emissive.getHex(), 'power lens must be separate from traffic data');
+            assert(vents, `${id} LOD${lod} lacks grille inserts`);
+            // The door sits behind the 740 mm server, including its depth enlargement in the viewer.
+            if (id === 'rack') {
+                assert(vents.boundingBox.max.z * 4 < -.370 * 5.2);
+                continue;
+            }
+            const p = vents.attributes.position;
+            for (let i = 0; i < vents.index.count; i += 3) {
+                const xs = [0, 1, 2].map(j => p.getX(vents.index.getX(i + j)));
+                assert(Math.max(...xs) < -.0095 || Math.min(...xs) > .0095);
+            }
         }
     }
 });

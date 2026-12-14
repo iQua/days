@@ -6,7 +6,6 @@ import { activity, detailLevels } from './hardware.js'
 
 // Opaque, complementary screen-door fades avoid transparent back faces and
 // sorting artifacts. instanceColor carries two coverage bounds and load.
-// The shared materials keep the original Blender PBR factors.
 function instrument(shader) {
   shader.vertexShader = shader.vertexShader.replace(
     '#include <color_vertex>',
@@ -20,20 +19,78 @@ function instrument(shader) {
       float h=screenDoor();
       if(h<vColor.x||h>=vColor.y) discard;
     }
-    totalEmissiveRadiance *= vColor.z * 2.;
+    #ifndef POWER_LENS
+      totalEmissiveRadiance *= vColor.z * 2.;
+    #endif
   `,
     )
     .replace(
       '#include <opaque_fragment>',
       `
+    #ifndef USE_ENVMAP
     vec3 R=reflect(normalize(-vViewPosition),normal);
     float key=pow(max(0.,dot(R,normalize(vec3(-.65,.7,.45)))),6.);
     float strip=pow(max(0.,1.-abs(R.y-.18)),11.);
     outgoingLight+=material.specularColor*(vec3(.24,.52,.92)*strip+vec3(.64,.91,1.)*key);
     outgoingLight+=diffuseColor.rgb*(.22+.76*max(normal.z,0.));
+    #endif
     #include <opaque_fragment>
   `,
     )
+}
+
+// The dark backing behind the stamped steel is opaque, including in the ID pass.
+// Compensate for the nonuniform GPU enlargement so the holes stay hexagonal.
+function perforated(shader) {
+  instrument(shader)
+  const varyings = 'varying vec2 grid; varying vec3 gridX, gridY;\n'
+  shader.vertexShader =
+    varyings +
+    shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+    mat3 frame = mat3(modelViewMatrix) * mat3(instanceMatrix);
+    grid = position.xy * vec2(length(frame[0]), length(frame[1])) / .032;
+    gridX = normalize(frame[0]);
+    gridY = normalize(frame[1]);`,
+    )
+  shader.fragmentShader =
+    varyings +
+    shader.fragmentShader
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+      vec2 pitch = vec2(1., 1.73205);
+      vec2 a = mod(grid, pitch) - .5 * pitch;
+      vec2 b = mod(grid + .5 * pitch, pitch) - .5 * pitch;
+      vec2 p = dot(a,a) < dot(b,b) ? a : b;
+      float d = max(abs(p.x), dot(abs(p), vec2(.5, .866025)));
+      vec2 footprint = fwidth(grid);
+      float aa = max(.005, .5 * max(footprint.x, footprint.y));
+      float detail = 1. - smoothstep(.08, .25, aa);
+      float rim = 1. - smoothstep(.0, .08, abs(d - .38));
+      normal = normalize(normal - (gridX*p.x + gridY*p.y) * rim * detail * 1.9);
+      float land = smoothstep(.36-aa, .36+aa, d);`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `outgoingLight *= mix(.52, mix(.08, 1., land), detail);
+      #include <opaque_fragment>`,
+      )
+}
+
+// Powder coat the rack and sleds while retaining bare hardware, legends
+// and the authored emission. An idle lens has a smoked cover.
+const finishes = {
+  Indigo: 0x353b40,
+  Carbon: 0x1c2024,
+  Ceramic: 0x92999f,
+  Titanium: 0x768087,
+  Lagoon: 0x525b61,
+  Cobalt: 0x727d86,
+  Iris: 0x535c65,
+  Perforated: 0x585d62,
+  Activity: 0x0c292a,
 }
 
 export async function library() {
@@ -46,15 +103,27 @@ export async function library() {
   // No per-node requests or glTF clones. Keep the decoded primitives alive
   // across dictionary swaps, retry invalidations and worker refinements.
   await Promise.all(
-    Object.values(models).flatMap(model =>
+    Object.entries(models).flatMap(([id, model]) =>
       model.lods.map(async lod => {
         const { scene } = await loader.loadAsync('/models/' + lod.file)
         lod.parts = []
         scene.traverse(obj => {
           if (!obj.isMesh) return
           const { geometry, material } = obj
-          if (material.name !== activityMaterial) material.emissive.set(0)
-          material.onBeforeCompile = instrument
+          if (material.name === 'Power') {
+            // The green pilot marks mains power. Only cyan displays link activity.
+            material.defines.POWER_LENS = 1
+            material.emissive.setRGB(0.035, 0.65, 0.022)
+          } else if (material.name !== activityMaterial) material.emissive.set(0)
+          if (['rack', 'gpu', 'gpu-server', 'leaf', 'spine'].includes(id)) {
+            const color = finishes[material.name]
+            if (color) material.color.setHex(color)
+            if (id === 'rack' && material.name === 'Titanium') {
+              material.color.setHex(0x41494e)
+              material.roughness = 0.57
+            }
+          }
+          material.onBeforeCompile = material.name === 'Perforated' ? perforated : instrument
           lod.parts.push({ geometry, material })
         })
       }),
@@ -69,6 +138,7 @@ function batch(group, parts, capacity) {
   const meshes = parts.map(({ geometry, material }) => {
     const mesh = new T.InstancedMesh(geometry, foreground(material), capacity)
     mesh.instanceColor = state
+    mesh.receiveShadow = true
     mesh.frustumCulled = false
     mesh.userData.shared = true
     mesh.userData.items = items

@@ -11,7 +11,9 @@ import { worldPlan, dial, place } from './world.js'
 import { projection } from './store.js'
 import { earth } from './earth.js'
 import { atmosphere } from './atmosphere.js'
-import { installPlatforms } from './assets.js'
+import { pipeline, qualitySettings } from './rendering.js'
+import { hallMaps, hallLights } from './lighting.js'
+import { installPlatforms, hallInterior } from './assets.js'
 import { library, mount, prepare, locators } from './models.js'
 import { equipment } from './hardware.js'
 import { network } from './geometry.js'
@@ -134,6 +136,7 @@ function dispose(group) {
       m.dispose()
       return
     }
+    m.shadow?.dispose()
     m.geometry?.dispose()
     for (const mat of [m.material].flat()) mat?.dispose()
     if (m instanceof Text || m.isInstancedMesh) m.dispose()
@@ -142,15 +145,20 @@ function dispose(group) {
 }
 
 export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
-  const models = await library()
+  const quality = qualitySettings(new URLSearchParams(location.search).get('quality'))
   const renderer = new T.WebGLRenderer({
     powerPreference: 'high-performance',
-    antialias: true,
+    antialias: false,
     stencil: true,
     logarithmicDepthBuffer: true,
   })
+  // Rebuild once per displayed frame as the floating origin moves.
+  // All picker passes must see the displayed shadows even when they
+  // hide unowned geometry, including the shadow-only cabinet proxies.
+  renderer.shadowMap.autoUpdate = false
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.14
+  const [models, maps] = await Promise.all([library(), hallMaps(renderer)])
   const canvas = renderer.domElement
 
   const world = new T.Scene(),
@@ -165,6 +173,14 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
   canvas.addEventListener('wheel', stopTour)
   const flight = new Flight(camera, canvas, { pick, change: hit => choose(hit?.item) })
   const sky = atmosphere(world, camera)
+  const studio = new T.Group()
+  studio.add(...world.children)
+  world.add(studio)
+  const fog = world.fog
+  const mist = new T.FogExp2(0x9baeba, 0.007)
+  const backdrop = new T.Color(0x151b22)
+  let interior
+  const composer = pipeline(renderer, world, camera, quality)
   const layer = new T.Group()
   world.add(layer)
   const uniforms = { viewport: { value: new T.Vector2() }, animate: { value: 1 } }
@@ -186,6 +202,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     camera.updateProjectionMatrix()
     renderer.setPixelRatio(devicePixelRatio)
     renderer.setSize(width, height, false)
+    composer.resize(canvas.width, canvas.height)
     uniforms.viewport.value.set(width, height)
     tick()
   }
@@ -199,6 +216,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     // The inspector can regroup full measurements. Physical edges always
     // keep the wire row, including when several leaves share a tier.
     plan = worldPlan(dict, projection(dict, false), job)
+    composer.setPhysical(!!plan.hall || plan.kind === 'globe')
     const fleet = equipment(plan, dict, models)
     hardware = mount(layer, models, fleet)
     window.onVizLayout?.(plan)
@@ -206,8 +224,11 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     if (plan.sites) {
       sites = installSites(layer, dict, plan, label)
       tags = callouts($('sites'), plan.sites, dict, choose)
-    } else if (plan.pods.length) platforms = installPlatforms(layer, plan)
-    else locators(layer, plan, dict)
+    } else if (plan.hall) {
+      platforms = installPlatforms(layer, plan, maps.floor)
+      interior = hallInterior(layer, plan)
+      hallLights(layer, plan.hall, fleet, quality.shadowSize)
+    } else locators(layer, plan, dict)
     const initial = !views
     if (tour?.running) stopTour()
     views = navigation(plan, fleet, platforms, camera)
@@ -227,7 +248,17 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
         : new Descent(flight, views)
     graphic = network(layer, dict, plan, uniforms)
     signs = signage(layer, plan, dict, nameOf)
-    window.onVizPicker?.({ pick: readPick, renderer, layer, camera, world, plan, flight, render })
+    window.onVizPicker?.({
+      pick: readPick,
+      renderer,
+      layer,
+      camera,
+      world,
+      plan,
+      flight,
+      render,
+      draw: composer.draw,
+    })
     if (active) graphic.highlight(active, focus)
     ready = plan.kind !== 'globe'
     if (!ready) {
@@ -261,6 +292,7 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     ready = false
     root.dataset.settled = root.dataset.ready = 'false'
     root.dataset.effects = 'true'
+    interior = null
     hardware = focus = active = hover = pointer = rows = plan = graphic = signs = null
     $('tooltip').hidden = true
     dict = d
@@ -368,14 +400,25 @@ export async function createScene(root, { tick, choose, nameOf, busyLabel }) {
     camera.updateMatrixWorld()
     layer.position.copy(flight.eye).negate()
     const globe = plan?.kind === 'globe'
-    sky(flight.eye, globe)
+    studio.visible = !interior
+    world.background = interior ? backdrop : null
+    world.environment = interior ? maps.environment : null
+    world.environmentIntensity = interior ? 0.74 : 1
+    world.fog = interior ? mist : fog
+    renderer.shadowMap.enabled = !!interior && !!quality.shadowSize
+    renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled
+    renderer.toneMappingExposure = interior ? 0.96 : 1.14
+    if (interior) {
+      mist.density = 0.0016 + 0.006 * (1 - smooth(flight.eye.y, 8, 38))
+      interior(flight.eye)
+    } else sky(flight.eye, globe)
     planet?.update(flight.eye, camera)
     hardware?.(camera, flight.eye, height, rows, span)
     sites?.(flight.eye, rows, span)
     signs?.(camera, flight.eye)
     graphic?.update(rows, span, active, dt, animate, tour?.running ? tour.link : undefined)
     window.onVizGpuBegin?.(renderer.getContext())
-    renderer.render(world, camera)
+    composer.draw()
     window.onVizGpuEnd?.()
     if (settled && ready && root.dataset.settled !== 'true') root.dataset.settled = 'true'
     if (ready && root.dataset.ready !== 'true') {

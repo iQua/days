@@ -5,7 +5,7 @@ import math
 from mathutils import Vector
 
 from details import mark, row, screw, socket
-from geometry import FRONT, TOP, circle
+from geometry import FRONT, TOP, circle, rectangle
 
 
 def fan(g, x):
@@ -67,18 +67,18 @@ def gpu(g):
         for x in (-66, 66):
             g.decal('Lagoon', (x, 0, 20.2), circle(49, 12))
             g.decal('Indigo', (x, 0, 20.3), circle(35, 10))
-        g.box('Activity', (0, -62, 0), (193, 3, 8))
+        for side in (-1, 1):
+            g.decal('Activity', (side * 94, -63.5, 8), circle(3, 8), FRONT)
+            g.decal('Lagoon', (side * 118, -63, -1), rectangle(6, 26), FRONT)
         return
     g.box('Titanium', (0, 0, -17), (278, 119, 6), 12, 1.2)
     g.box('Board', (0, 0, -13), (274, 114, 2), 9)
     # Seat the cage 0.5 mm into the backing and step below the side fins.
     g.box('Carbon', (0, 0, -3.2), (275, 117, 18.4), 10, 1)
-    g.box('Ceramic', (0, 0, 7), (280, 124, 9), 14, 2)
+    g.box('Ceramic', (0, 1.5, 7), (280, 121, 9), 14, 2)
     g.box('Indigo', (0, 0, 11), (260, 117, 3), 15, 1)
     for x in (-65, 65):
         fan(g, x)
-        g.box('Lagoon', (x, -60, -4), (98, 4, 13), 4, .9, FRONT)
-        g.box('Activity', (x, -62, -4), (76, 1, 2.5))
         g.box('Titanium', (x, 58, -4), (115, 4, 15))
         if not g.lod:
             for dx in row(30, 3.6, x):
@@ -87,9 +87,33 @@ def gpu(g):
                 screw(g, x * 1.81, s * 44, 12.5)
             g.box('Copper', (x, 0, -19.75), (82, 91, 1.8), 9, .6)
     for side in (-1, 1):
+        # Front bezel, vent insert, recessed carrier ears and extraction bail.
+        g.box('Indigo', (side * 57, -60, -1), (93, 4.4, 35), 3, .85, FRONT)
+        g.box('Perforated', (side * 50, -62.2, -1), (72, 1.4, 29), 2, .42, FRONT)
+        g.box('Socket', (side * 94, -62, 8), (11, 1.5, 6), 2, .45, FRONT)
+        g.box('Activity', (side * 94, -62.7, 8), (7, 1, 2.8), 1, .4, FRONT)
+        g.box('Carbon', (side * 118, -57.25, -1), (28, 5, 34), 3, 1, FRONT)
+        for z in (-13, 11):
+            g.box('Titanium', (side * 118, -61, z), (10, 4, 5), 1, .6, FRONT)
+        g.box('Titanium', (side * 118, -62.5, -1), (7, 1.8, 24), 1, .65, FRONT)
+        if side == 1:
+            g.box('Socket', (94, -62.15, -12), (9, 1.1, 3), 1, .35, FRONT)
+            g.box('Power', (94, -62.7, -12), (5.4, .7, 2.1), .9, .25, FRONT)
+        else:
+            g.box('Contact', (-94, -62.15, -12), (9, 1.1, 3), 1, .35, FRONT)
+        if not g.lod:
+            screw(g, side * 94, -62.3, -3, 3, FRONT)
+            for z in row(5, 2, -1):
+                g.box('Carbon', (side * 118, -63.4, z), (6, .2, .8))
         for y in row(19, 5):
             g.box('Titanium', (side * 135, y, -4), (7, 2.8, 16))
         g.box('Lagoon', (0, side * 35, 13), (12, 36, 5), 5, 1)
+    if not g.lod:
+        # Inspection label with a printed bar pattern on the port-side insert.
+        g.box('Stencil', (-66, -62.95, 8), (29, .26, 5.2), .5, frame=FRONT)
+        for i, x in enumerate(row(21, 1.2, -66)):
+            width = (.34, .76, .35, .49, .37, .7, .55, .32)[i % 8]
+            g.decal('Socket', (x, -63.14, 8), rectangle(width, 3.65), FRONT)
 
 
 def package(g, x, y, z, w, h):

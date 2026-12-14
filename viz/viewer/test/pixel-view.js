@@ -9,7 +9,7 @@ import { stacked } from './free-fixtures.js'
 // fixed across reads. No picking calls are made until the sample is locked.
 async function compare(name) {
   const T = await import('three')
-  const { pick, renderer, layer, camera, world } = window.picker
+  const { pick, renderer, layer, camera, world, draw } = window.picker
   const gl = renderer.getContext()
   const dpr = renderer.getPixelRatio()
   const width = gl.drawingBufferWidth
@@ -105,7 +105,7 @@ async function compare(name) {
       renderer.setRenderTarget(null)
       cables.material = original
     } else {
-      renderer.render(world, camera)
+      draw()
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, output)
     }
   }

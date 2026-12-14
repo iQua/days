@@ -20,14 +20,14 @@ table are the model IDs. Counts are triangles per instance.
 | ID | Physical arrangement, seen from the front | LOD0 | LOD1 | LOD2 |
 |---|---|---:|---:|---:|
 | `gpu-server` | 4U, eight GPU sleds with one port each | 31,894 | 1,832 | 84 |
-| `gpu` | Dual-fan GPU card, one fabric port | 20,204 | 1,672 | 76 |
+| `gpu` | Dual-fan GPU sled with extraction handles, one fabric port | 22,094 | 2,124 | 80 |
 | `accelerator` | Compute module with six memory stacks, one port | 10,626 | 902 | 68 |
 | `nic` | Two front cages | 6,126 | 1,250 | 64 |
 | `leaf` | 1U top-of-rack switch, 2 rows × 16 | 29,972 | 1,090 | 64 |
 | `spine` | 3U core switch, 4 rows × 16 | 57,256 | 2,210 | 64 |
 | `wan-router` | 2U router, 2 rows × 6 | 17,610 | 1,408 | 64 |
 | `host` | 2U end host, 2 vertically stacked ports | 10,812 | 1,396 | 64 |
-| `rack` | Open 42U frame, no network ports | 13,842 | 724 | 84 |
+| `rack` | 42U cabinet with split rear doors, no network ports | 15,402 | 1,260 | 90 |
 | **Budget** | **Per file** | **60,000** | **3,000** | **96** |
 
 Use LOD0 for inspection, LOD1 for nearby equipment and LOD2 for the fleet.
@@ -75,7 +75,11 @@ material tints the whole batch. Use the anchors for separate directional
 overlays. Clear tentative emission on INVALIDATE or disconnect. Only END
 confirms the winning attempt. These files contain no traffic data, images,
 textures, animation tracks or external buffers. Port legends, contacts,
-grilles, lights and markings are geometry.
+grille inserts, lights and markings are geometry. The viewer shades the
+`Perforated` inserts on the cabinet doors and GPU bezels with a filtered
+hexagonal pattern at LOD0 and LOD1. The dark backing is opaque for picking.
+At these levels the viewer also lights the green `Power` lenses steadily.
+These pilot lamps are a chassis detail independent of traffic measurements.
 
 ## Rebuild and verify
 
