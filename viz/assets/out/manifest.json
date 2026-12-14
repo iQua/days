@@ -166,8 +166,8 @@
       "lods": [
         {
           "file": "gpu-lod0.glb",
-          "triangles": 20204,
-          "primitives": 11,
+          "triangles": 22094,
+          "primitives": 14,
           "bounds": {
             "min": [
               -0.14000001549720764,
@@ -177,16 +177,16 @@
             "max": [
               0.14000001549720764,
               0.02027500420808792,
-              0.06313000619411469
+              0.06350000202655792
             ]
           },
-          "bytes": 352720,
-          "sha256": "63ef1e0860ab6169c65b4146ff093471c74c20657b6d64d4f383ba3b6089cfef"
+          "bytes": 384596,
+          "sha256": "8465ebfd6adfb93841d4a50dd59e4c501e2802502bb91ab2c042f78657aab343"
         },
         {
           "file": "gpu-lod1.glb",
-          "triangles": 1672,
-          "primitives": 8,
+          "triangles": 2124,
+          "primitives": 11,
           "bounds": {
             "min": [
               -0.14000001549720764,
@@ -196,15 +196,15 @@
             "max": [
               0.14000001549720764,
               0.02027500420808792,
-              0.06307999789714813
+              0.06340000033378601
             ]
           },
-          "bytes": 42984,
-          "sha256": "d6fbceb164df7dee383e470c53e0973aa61cabaee4a1bdae6a64b5c48f23261d"
+          "bytes": 57076,
+          "sha256": "aec16f52024e03101bcdb48773887680351fbe69e4a72b3e46ad00178a67f1a8"
         },
         {
           "file": "gpu-lod2.glb",
-          "triangles": 76,
+          "triangles": 80,
           "primitives": 3,
           "bounds": {
             "min": [
@@ -218,8 +218,8 @@
               0.06350000202655792
             ]
           },
-          "bytes": 6308,
-          "sha256": "d6a66c33711a31d5b8ef726236ed4aa33f1f640dccb1d67e52935975a14bb7c2"
+          "bytes": 6272,
+          "sha256": "39b0a92ca7d80b408813a04c17d71970701e36f9185b19e8bec2d908cd310407"
         }
       ]
     },
@@ -1743,8 +1743,8 @@
       "lods": [
         {
           "file": "rack-lod0.glb",
-          "triangles": 13842,
-          "primitives": 7,
+          "triangles": 15402,
+          "primitives": 10,
           "bounds": {
             "min": [
               -0.30000007152557373,
@@ -1757,13 +1757,13 @@
               0.503000020980835
             ]
           },
-          "bytes": 268484,
-          "sha256": "081f3915e9e7e5e9fc2f7986dc0bf3767bbcfe2f78c564c11eed9108d050f88a"
+          "bytes": 294276,
+          "sha256": "94cbcd3db499e1f0027c33cfee0d590a22d9b63b22292e760864d0b0777689c3"
         },
         {
           "file": "rack-lod1.glb",
-          "triangles": 724,
-          "primitives": 6,
+          "triangles": 1260,
+          "primitives": 8,
           "bounds": {
             "min": [
               -0.30000007152557373,
@@ -1776,12 +1776,12 @@
               0.503000020980835
             ]
           },
-          "bytes": 22496,
-          "sha256": "38d13be416ff2078dba2868a062fefe538dac8b435382c0ec9a3710f6eb9a2b4"
+          "bytes": 36636,
+          "sha256": "caf0bac019871d9719cd8b6fb454e4cf26c0e4c31ee1cbadfea4a423eb7331ed"
         },
         {
           "file": "rack-lod2.glb",
-          "triangles": 84,
+          "triangles": 90,
           "primitives": 3,
           "bounds": {
             "min": [
@@ -1795,8 +1795,8 @@
               0.5015000104904175
             ]
           },
-          "bytes": 5892,
-          "sha256": "78d9429f6963bb3861d2e0e21a104e857db7d70803f589b7002341e63838b275"
+          "bytes": 5992,
+          "sha256": "395c82de75dd224eb1a28e2a28859ea128a8c4639f7ded57519b92cf9a4c1e6f"
         }
       ]
     }

@@ -192,16 +192,30 @@ def appliance(g, name):
 
 
 def rack(g):
-    """Open 42U frame. Mounting positions on 44.45 mm centres."""
+    """42U cabinet. Mounting positions on 44.45 mm centres."""
     for x in (-270.5, 270.5):
         for y in (-459, 459):
             g.box('Indigo', (x, y, 0), (59, 82, 1872), 0 if g.lod == 2 else 8, 3)
     for z in (-968, 968):
         g.box('Titanium', (0, 0, z), (600, 1000, 64), 0 if g.lod == 2 else 16, 6)
-    g.box('Activity', (0, -499, 968), (380, 5, 13))
     if g.lod == 2:
+        g.decal('Activity', (0, -501.5, 968), rectangle(380, 13), FRONT)
+        g.box('Indigo', (0, 490, 0), (484, 8, 1860))
+        for side in (-1, 1):
+            g.decal('Indigo', (side * 296, 0, 0), rectangle(840, 1872)[::side], SIDE)
         return
+    g.box('Activity', (0, -499, 968), (380, 5, 13))
+    for x in (207, 222):
+        g.disc('Power', (x, -500.5, 968), 4, 2, FRONT, 12)
     for side in (-1, 1):
+        # Split exhaust doors clear the enlarged sleds. Leave the cold
+        # side open for individual cartridge removal and optical breakouts.
+        g.box('Indigo', (side * 294, 0, 0), (6, 844, 1868), 7, 2, SIDE)
+        g.box('Carbon', (side * 122, 488, 0), (240, 7, 1866), 6, 2, FRONT)
+        g.box('Perforated', (side * 124, 491, 0), (206, 3, 1814), 12, 1, FRONT)
+        g.box('Titanium', (side * 12, 494, 0), (12, 9, 200), 4, 2, FRONT)
+        for z in (-810, -240, 240, 810):
+            g.box('Carbon', (side * 240, 495, z), (14, 9, 58), 2, 1, FRONT)
         x = 269 * side
         g.box('Carbon', (x, -498, 0), (48, 6, 1866), 5, 1, FRONT)
         g.box('Cobalt', (side * 287, -501, 0), (5, 4, 1850))
@@ -211,7 +225,7 @@ def rack(g):
             if g.lod:
                 continue
             if i % 3 == 0:
-                number(g, i, x - side * 4, -502, z - 13, 10)
+                number(g, i, x - side * 4, -502, z - 13, 10, 'Stencil')
                 g.box('Cobalt', (x - side * 4, -501.7, z + 12), (27, 1.6, 4))
             for dz in (-15.875, 0, 15.875):
                 g.box('Socket', (side * 231, -489, z + dz), (10, 1, 10), 1.5, frame=FRONT)
