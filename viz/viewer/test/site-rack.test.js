@@ -66,6 +66,33 @@ test('socket LEDs follow individual directions, preserve simultaneous commands a
   assert.equal(lights.count, 0)
 })
 
+test('Atlanta round 62 meter widths preserve even the 33 ns busy interval', () => {
+  const { plan, dict } = setup('abilene')
+  const site = plan.sites.find(s => dict.placement.nodes[s.index].name === 'Atlanta')
+  let panel
+  const update = installSites(new Group(), dict, plan, (group, position, name) => {
+    if (name === 'L42') panel = group
+    return new Object3D()
+  })
+  // Fixed Scalar readings keep this regression independent of the private recording.
+  const span = 1_317_537n
+  const rows = dict.links.map(() => ({ busy: 0n, wait: 0n }))
+  const busy = [35_200n, 33n, 1_930n, 8_751n]
+  busy.forEach((ns, i) => (rows[42 + i].busy = ns))
+  update(new Vector3(0, 1, 2).applyMatrix4(site.frame), rows, span)
+  const bars = panel.children.find(m => m.userData.items?.[0]?.panel)
+  const track = new Matrix4()
+  const fill = new Matrix4()
+  busy.forEach((ns, i) => {
+    const index = bars.userData.items.findIndex(item => item.index === 42 + i)
+    assert.ok(index >= 0)
+    bars.getMatrixAt(index, track)
+    bars.getMatrixAt(index + 1, fill)
+    const ratio = fill.elements[0] / track.elements[0]
+    assert.ok(Math.abs(ratio - Number(ns) / Number(span)) < 1e-8, `L${42 + i} drew ${ratio}`)
+  })
+})
+
 test('aggregate peaks never light a physical site socket', () => {
   const { plan, dict } = setup('globe')
   const layer = new Group()

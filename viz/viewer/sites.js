@@ -325,14 +325,14 @@ export function installSites(layer, d, plan, label, floor, shadowSize) {
         if (e.neutral) continue
         const r = rows[e.row]
         const u = utilization(r, width)
-        const pitch = e.pitch
+        const track = e.pitch * 0.73
         const level = queueLevel(e, r)
         const selected = active?.links.has(e.index)
-        bar(x, 0.104, pitch * 0.73, 0.004, selected ? color.set(0xb9ffef) : idle, item)
-        bar(x, 0.123, pitch * Math.max(0.02, u * 0.73), 0.013, u ? loadColor(color, u) : idle, item)
+        bar(x, 0.104, track, 0.004, selected ? color.set(0xb9ffef) : idle, item)
+        if (u) bar(x, 0.123, track * u, 0.013, loadColor(color, u), item)
         for (let j = 0; j < 10; j++) {
           const fill = T.MathUtils.clamp(level * 10 - j, 0, 1)
-          bar(x, 0.145 + j * 0.0106, pitch * 0.73, 0.0065 * (fill || 0.25), fill ? ink[0] : idle, item)
+          bar(x, 0.145 + j * 0.0106, track, 0.0065 * (fill || 0.25), fill ? ink[0] : idle, item)
         }
       }
       shelf.forEach((e, i) => {
