@@ -61,14 +61,31 @@ RESOLVE='
 def words: [splits(" +")] | map(select(. != ""));
 def libkind: IN("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro");
 
+# Features enabled by `cargo test -p <package> <flags>`: default features plus `--features`,
+# closed under intra-package feature implications.
+def enabled_features($pkg_flags):
+  .features as $fmap
+  | ((if ($pkg_flags | index("--no-default-features")) != null then []
+      elif ($fmap | has("default")) then ["default"]
+      else [] end)
+     + [range(0; ($pkg_flags | length)) as $i
+        | select($pkg_flags[$i] == "--features" or $pkg_flags[$i] == "-F")
+        | ($pkg_flags[$i + 1] // "") | splits("[, ]+") | select(length > 0)])
+  | until(
+      . as $cur
+      | ([$cur[] | ($fmap[.] // [])[] | . as $f | select($fmap | has($f))] - $cur) | length == 0;
+      . + [.[] | ($fmap[.] // [])[] | . as $f | select($fmap | has($f))] | unique
+    );
+
 # The targets `cargo test -p <package>` builds or runs, each with the arguments that select it
-# for running (empty for an example that is only built).
-def default_targets:
+# for running (empty for an example that is only built). Targets whose `required-features` are
+# not all enabled by `$pkg_flags` are skipped by Cargo, so omit them here too.
+def default_targets($pkg_flags):
   .name as $p
+  | enabled_features($pkg_flags) as $enabled
   | .targets[]
-  | if ((.["required-features"] // []) | length) > 0 then
-      {err: "\($p): target \(.name) has required-features; teach .github/test-shards.sh how cargo test treats it"}
-    elif (.kind | any(libkind)) then
+  | select((.["required-features"] // []) | all(. as $f | $enabled | index($f) != null))
+  | if (.kind | any(libkind)) then
       (if .test then {id: "lib", run: ["--lib"]} else empty end),
       (if .doctest then {id: "doc", run: []} else empty end)
     elif .kind == ["bin"] then
@@ -90,8 +107,8 @@ def default_targets:
 | ([$rows[] | select(.[0] == "untested") | .[1:][]]) as $untested
 | ([$rows[] | select(.[0] == "lean_shard") | .[1:][]]) as $lean_shards
 | ([$rows[] | select(.[0] == "shard") | {name: .[1], units: .[2:]}]) as $shards
-| ([.packages[] | default_targets | select(.err) | .err]) as $target_errors
-| ([.packages[] | {key: .name, value: [default_targets | select(.err | not)]}] | from_entries) as $targets
+| ([.packages[] | default_targets($flags[.name] // []) | select(.err) | .err]) as $target_errors
+| ([.packages[] | {key: .name, value: [default_targets($flags[.name] // []) | select(.err | not)]}] | from_entries) as $targets
 | ([.packages[].name]) as $members
 | ([$shards[].units[] | select(contains(":") and (endswith(":rest") | not)) | sub("\\+ignored$"; "")]) as $named
 | def expand($shard; $unit):

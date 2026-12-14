@@ -9,6 +9,7 @@ name = "days_executor"
 
 [features]
 default = []
+viz = []
 cuda = ["dep:cudarc"]
 cuda-planner-test = ["cuda", "planner-test-hooks"]
 planner-test-hooks = []

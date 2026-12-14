@@ -14,7 +14,13 @@ edition = "2021"
 members = ["executor", "legacy", "validation", "xtask"]
 resolver = "2"
 
+[[bin]]
+name = "days-viz"
+path = "viz/recorder/main.rs"
+required-features = ["viz"]
+
 [features]
+viz = ["days-executor/viz", "dep:tempfile", "dep:rustix"]
 test = ["days-executor/planner-test-hooks"]
 metal = ["days-executor/metal"]
 cuda = ["days-executor/cuda"]
@@ -33,7 +39,11 @@ rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2"
+tempfile = { version = "3", optional = true }
 toml = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "fs"], optional = true }
 
 [patch.crates-io]
 nexosim = { path = "crates/nexosim" }

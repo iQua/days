@@ -1,0 +1,27 @@
+{
+  "name": "days-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node test/check.js",
+    "generate": "node test/generate.js",
+    "bench": "node test/bench.js",
+    "bench:pick": "node test/pick-speed.js",
+    "record": "node test/record.js",
+    "zoom": "node test/zoom.js",
+    "real": "node test/real.js"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "three": "0.186.0",
+    "topojson-client": "3.1.0",
+    "troika-three-text": "0.54.0",
+    "world-atlas": "2.0.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0",
+    "ws": "8.23.2"
+  }
+}

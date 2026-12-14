@@ -54,7 +54,7 @@ impl Ord for Pending {
     }
 }
 
-/// The pending events of one executor queue owner (the Scalar run, or one CPU LP).
+/// The pending events of one CPU LP, popped in ascending `EventKey` order.
 ///
 /// Holds no iteration API: events leave in key order through `pop` and `into_sorted_vec`.
 #[derive(Default)]
@@ -106,9 +106,9 @@ impl FutureEvents {
         }
     }
 
-    /// Removes and returns the minimum pending event. A pending event with the same key, which
-    /// is then the minimum, is a duplicate.
-    #[inline]
+    /// Pop the minimum and reject a duplicate if it now heads the queue.
+    #[cfg_attr(not(feature = "viz"), inline)]
+    #[cfg_attr(feature = "viz", inline(always))]
     pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
         self.pop_hot()
     }
@@ -164,6 +164,439 @@ impl FutureEvents {
             .into_iter()
             .map(|pending| pending.0)
             .collect::<Vec<_>>();
+        events.extend(self.timers.into_values());
+        events.sort_unstable_by_key(|event| event.key);
+        if let Some(pair) = events.windows(2).find(|pair| pair[0].key == pair[1].key) {
+            return Err(ExecutionError::DuplicateEventKey(pair[1].key));
+        }
+        Ok(events)
+    }
+}
+
+/// Pending non-timer events kept in a single pre-sized `BinaryHeap` before promoting to the
+/// 64-bucket radix heap.
+///
+/// At 56 B per `Event`, 512 events occupy 28 KiB and stay within a 32 KiB L1 data cache, so small
+/// Scalar runs keep one reusable buffer with zero per-bucket allocation overhead. Above this
+/// threshold the queue promotes once to the radix heap so large queues avoid L2/L3 sift-down misses.
+const RADIX_PROMOTION_THRESHOLD: usize = 512;
+
+/// Maximum empty bucket capacity retained across pulls (16,384 × 56 B ≈ 917 KiB).
+///
+/// Low buckets (short timestamp deltas) are pulled frequently and stay tiny, so keeping their
+/// buffers avoids per-pull reallocations. Higher buckets fill once per power-of-two timestamp
+/// crossing and would otherwise keep tens of megabytes of empty capacity across bit positions.
+const MAX_RETAINED_BUCKET_CAPACITY: usize = 16_384;
+
+/// The global future-event list of one Scalar run, popped in ascending `EventKey` order.
+///
+/// Small queues (`<= RADIX_PROMOTION_THRESHOLD` pending non-timer events) stay in one pre-sized
+/// [`FutureEvents`] binary heap. Once pending non-timer events exceed `RADIX_PROMOTION_THRESHOLD`
+/// (or when constructed with `with_capacity` above it), the queue promotes once to a 64-bucket
+/// monotone radix heap (`RadixFutureEvents`).
+pub(crate) enum ScalarFutureEvents {
+    Small(FutureEvents),
+    Radix(Box<RadixFutureEvents>),
+}
+
+impl ScalarFutureEvents {
+    /// A Scalar queue pre-sized for `capacity` initial events: one flat buffer when `capacity <=
+    /// RADIX_PROMOTION_THRESHOLD`, or the 64-bucket radix heap directly above it.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        if capacity > RADIX_PROMOTION_THRESHOLD {
+            Self::Radix(Box::new(RadixFutureEvents::new()))
+        } else {
+            Self::Small(FutureEvents::with_capacity(capacity))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    /// Promotes a `Small` queue once into a `Radix` queue at floor `0` (so every pending event and
+    /// any remaining same-time children of the active dispatch satisfy `time_ns >= last_time_ns`),
+    /// then inserts `event`.
+    #[cold]
+    #[inline(never)]
+    fn promote_and_insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+        let Self::Small(small) = std::mem::replace(self, Self::Small(FutureEvents::new())) else {
+            unreachable!("promote_and_insert is only called on Small");
+        };
+        let mut radix = Box::new(RadixFutureEvents::new());
+        radix.timers = small.timers;
+        for pending in small.heap.into_vec() {
+            radix.insert(pending.0)?;
+        }
+        radix.insert(event)?;
+        *self = Self::Radix(radix);
+        Ok(())
+    }
+
+    /// Adds one pending event. Only a retransmission timeout's duplicate is seen here; any other
+    /// duplicate is reported when popped or drained.
+    #[inline]
+    pub(crate) fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+        match self {
+            Self::Small(small) => {
+                if event.kind != EventKind::RetransmissionTimeout
+                    && small.heap.len() >= RADIX_PROMOTION_THRESHOLD
+                {
+                    return self.promote_and_insert(event);
+                }
+                small.insert(event)
+            }
+            Self::Radix(radix) => radix.insert(event),
+        }
+    }
+
+    /// The minimum pending timestamp, in O(1) without pulling any bucket.
+    #[inline]
+    pub(crate) fn peek_min_time_ns(&self) -> Option<u64> {
+        match self {
+            Self::Small(small) => small.peek_key().map(|key| key.time_ns),
+            Self::Radix(radix) => radix.peek_min_time_ns(),
+        }
+    }
+
+    /// Removes and returns the minimum pending event. A pending event with the same key, which is
+    /// then the minimum, is a duplicate.
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        match self {
+            Self::Small(small) => small.pop(),
+            Self::Radix(radix) => radix.pop(),
+        }
+    }
+
+    /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
+    #[inline(always)]
+    pub(crate) fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
+        match self {
+            Self::Small(small) => small.pop_hot(),
+            Self::Radix(radix) => radix.pop_hot(),
+        }
+    }
+
+    /// Removes the pending event that carries a superseded timer identity.
+    pub(crate) fn remove_superseded_timer(
+        &mut self,
+        timer: SupersededTimer,
+    ) -> Result<Event, ExecutionError> {
+        match self {
+            Self::Small(small) => small.remove_superseded_timer(timer),
+            Self::Radix(radix) => radix.remove_superseded_timer(timer),
+        }
+    }
+
+    /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
+    pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
+        match self {
+            Self::Small(small) => small.into_sorted_vec(),
+            Self::Radix(radix) => (*radix).into_sorted_vec(),
+        }
+    }
+}
+
+/// The 64-bucket monotone radix heap used by large Scalar runs, popped in ascending `EventKey`
+/// order.
+///
+/// Large Scalar runs hold all pending events of the whole network in one queue (often ~1M events,
+/// tens of megabytes). A flat binary heap spills L2/L3 cache and incurs dependent,
+/// branch-unpredictable cache misses on every `pop`. Because Scalar execution is monotone in
+/// `key.time_ns` (every initial event has `time_ns >= 0`, and `TransitionState::insert_child`
+/// rejects any child with `child.key <= parent.key`), a 64-bucket monotone radix heap on
+/// `key.time_ns` partitions future events by the highest differing bit from `last_time_ns`:
+///
+/// - `insert`: O(1) `xor` + `leading_zeros` and sequential append into a contiguous bucket `Vec`
+///   that retains its high-water buffer across pulls (no per-event allocation).
+/// - `pop`: pops from `current`, a small min-heap holding only events at `last_time_ns`. When
+///   `current` empties, one linear pass pulls the lowest non-empty bucket `b` into `current` and
+///   strictly lower buckets `0..b`, so each event moves strictly downward at most 64 times.
+/// - `timers`: retransmission timeouts stay in a `BTreeMap` so `remove_superseded_timer` is
+///   unchanged; `last_time_ns` never advances past the earliest pending timer.
+pub(crate) struct RadixFutureEvents {
+    /// Current monotone timestamp floor. Every event in `current` has `key.time_ns == last_time_ns`;
+    /// every event in `buckets[b]` has `key.time_ns > last_time_ns` with highest differing bit
+    /// `b = 63 - (time_ns ^ last_time_ns).leading_zeros()`.
+    last_time_ns: u64,
+    /// Pending non-timer events at `last_time_ns`, ordered as a min-heap by `EventKey`.
+    current: BinaryHeap<Pending>,
+    /// Future non-timer events (`time_ns > last_time_ns`), indexed by highest differing bit `0..64`.
+    buckets: [Vec<Event>; 64],
+    /// Minimum `time_ns` currently in each bucket (`u64::MAX` when empty).
+    bucket_min: [u64; 64],
+    /// Bit `b` is set iff `!buckets[b].is_empty()`.
+    non_empty: u64,
+    /// Pending retransmission timeouts, removed by identity on `remove_superseded_timer`.
+    timers: BTreeMap<EventKey, Event>,
+}
+
+impl RadixFutureEvents {
+    fn new() -> Self {
+        Self {
+            last_time_ns: 0,
+            current: BinaryHeap::new(),
+            buckets: [const { Vec::new() }; 64],
+            bucket_min: [u64::MAX; 64],
+            non_empty: 0,
+            timers: BTreeMap::new(),
+        }
+    }
+
+    /// Bucket index in `0..64` for `time_ns > last_time_ns`.
+    #[inline(always)]
+    fn bucket_index(time_ns: u64, last_time_ns: u64) -> usize {
+        debug_assert!(time_ns > last_time_ns);
+        (63 - (time_ns ^ last_time_ns).leading_zeros()) as usize
+    }
+
+    #[inline(always)]
+    fn push_bucket(&mut self, b: usize, event: Event) {
+        self.buckets[b].push(event);
+        if event.key.time_ns < self.bucket_min[b] {
+            self.bucket_min[b] = event.key.time_ns;
+        }
+        self.non_empty |= 1_u64 << b;
+    }
+
+    /// Adds one pending event whose `time_ns >= last_time_ns`. Only a retransmission timeout's
+    /// duplicate is seen here; any other duplicate is reported when popped or drained.
+    #[inline]
+    fn insert(&mut self, event: Event) -> Result<(), ExecutionError> {
+        debug_assert!(
+            event.key.time_ns >= self.last_time_ns,
+            "Scalar future-event list requires monotone timestamps: {:?} < floor {} ns",
+            event.key,
+            self.last_time_ns
+        );
+        if event.key.time_ns < self.last_time_ns {
+            return Err(ExecutionError::NonMonotoneEventTime {
+                floor_ns: self.last_time_ns,
+                key: event.key,
+            });
+        }
+        if event.kind == EventKind::RetransmissionTimeout {
+            if self.timers.insert(event.key, event).is_some() {
+                return Err(ExecutionError::DuplicateEventKey(event.key));
+            }
+            return Ok(());
+        }
+        if event.key.time_ns > self.last_time_ns {
+            let b = Self::bucket_index(event.key.time_ns, self.last_time_ns);
+            self.push_bucket(b, event);
+        } else {
+            self.current.push(Pending(event));
+        }
+        Ok(())
+    }
+
+    /// The minimum pending timestamp, in O(1) without pulling any bucket.
+    #[inline]
+    fn peek_min_time_ns(&self) -> Option<u64> {
+        let non_timer = if !self.current.is_empty() {
+            Some(self.last_time_ns)
+        } else if self.non_empty != 0 {
+            Some(self.bucket_min[self.non_empty.trailing_zeros() as usize])
+        } else {
+            None
+        };
+        if self.timers.is_empty() {
+            return non_timer;
+        }
+        let timer = self.timers.first_key_value().map(|(key, _)| key.time_ns);
+        match (non_timer, timer) {
+            (Some(queued), Some(timer)) => Some(queued.min(timer)),
+            (queued, timer) => queued.or(timer),
+        }
+    }
+
+    /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
+    /// events at `new_last` into `current` (reusing its heap buffer via O(k) heapify) and
+    /// scattering the rest into strictly lower buckets `0..b`.
+    ///
+    /// Small buckets (`capacity <= MAX_RETAINED_BUCKET_CAPACITY`) keep their buffers in place.
+    /// Large buckets compact their largest destination bucket in place inside the drained buffer
+    /// (when that destination has insufficient capacity) and exact-reserve the remaining
+    /// destinations so empty high-bit capacity does not accumulate across timestamp crossings.
+    #[inline(never)]
+    fn pull_next_bucket(&mut self, b: usize, new_last: u64) {
+        debug_assert!(self.current.is_empty());
+        self.bucket_min[b] = u64::MAX;
+        self.non_empty &= !(1_u64 << b);
+        self.last_time_ns = new_last;
+
+        let mut current = std::mem::take(&mut self.current).into_vec();
+        let mut drained = std::mem::take(&mut self.buckets[b]);
+        if drained.capacity() <= MAX_RETAINED_BUCKET_CAPACITY {
+            for event in drained.drain(..) {
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current.push(Pending(event));
+                } else {
+                    let dst = Self::bucket_index(time_ns, new_last);
+                    self.push_bucket(dst, event);
+                }
+            }
+            self.buckets[b] = drained;
+        } else {
+            let mut counts = [0_usize; 64];
+            let mut current_count = 0_usize;
+            for event in &drained {
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current_count += 1;
+                } else {
+                    counts[Self::bucket_index(time_ns, new_last)] += 1;
+                }
+            }
+            let mut keep_dst = None;
+            let mut keep_count = 0_usize;
+            for (dst, &count) in counts[..b].iter().enumerate() {
+                if count > keep_count && count > self.buckets[dst].capacity() {
+                    keep_count = count;
+                    keep_dst = Some(dst);
+                }
+            }
+            if current.capacity() < current_count {
+                current.reserve_exact(current_count - current.len());
+            }
+            for (dst, &count) in counts[..b].iter().enumerate() {
+                if count > 0 && Some(dst) != keep_dst && self.buckets[dst].capacity() < count {
+                    debug_assert!(self.buckets[dst].is_empty());
+                    self.buckets[dst].reserve_exact(count);
+                }
+            }
+            let mut write = 0_usize;
+            for read in 0..drained.len() {
+                let event = drained[read];
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current.push(Pending(event));
+                } else {
+                    let dst = Self::bucket_index(time_ns, new_last);
+                    if Some(dst) == keep_dst {
+                        drained[write] = event;
+                        write += 1;
+                    } else {
+                        self.buckets[dst].push(event);
+                    }
+                    if time_ns < self.bucket_min[dst] {
+                        self.bucket_min[dst] = time_ns;
+                    }
+                    self.non_empty |= 1_u64 << dst;
+                }
+            }
+            if let Some(dst) = keep_dst {
+                drained.truncate(write);
+                if drained.capacity() > write.saturating_mul(2) {
+                    drained.shrink_to_fit();
+                }
+                self.buckets[dst] = drained;
+            }
+        }
+        self.current = BinaryHeap::from(current);
+    }
+
+    /// Removes and returns the minimum pending event. A pending event with the same key, which is
+    /// then the minimum, is a duplicate.
+    #[inline]
+    fn pop(&mut self) -> Result<Option<Event>, ExecutionError> {
+        self.pop_hot()
+    }
+
+    /// The ordinary Scalar loop calls this directly to keep the pop body inlined.
+    #[inline(always)]
+    fn pop_hot(&mut self) -> Result<Option<Event>, ExecutionError> {
+        if self.current.is_empty() && self.non_empty != 0 {
+            let b = self.non_empty.trailing_zeros() as usize;
+            let min_t = self.bucket_min[b];
+            // Never advance `last_time_ns` past an earlier pending timer.
+            let timer_strictly_earlier = !self.timers.is_empty()
+                && self
+                    .timers
+                    .first_key_value()
+                    .is_some_and(|(timer, _)| timer.time_ns < min_t);
+            if !timer_strictly_earlier {
+                self.pull_next_bucket(b, min_t);
+            }
+        }
+
+        let from_timers = !self.timers.is_empty()
+            && self.timers.first_key_value().is_some_and(|(timer, _)| {
+                self.current
+                    .peek()
+                    .is_none_or(|pending| *timer < pending.0.key)
+            });
+        let event = if from_timers {
+            self.timers.pop_first().map(|(_, event)| event)
+        } else {
+            self.current.pop().map(|pending| pending.0)
+        };
+        let Some(event) = event else {
+            return Ok(None);
+        };
+        // Any pending duplicate shares `event.key.time_ns`, so it cannot sit in `buckets[0..64]`.
+        let duplicate = self
+            .current
+            .peek()
+            .is_some_and(|next| next.0.key == event.key)
+            || (!self.timers.is_empty()
+                && self
+                    .timers
+                    .first_key_value()
+                    .is_some_and(|(next, _)| *next == event.key));
+        if duplicate {
+            return Err(ExecutionError::DuplicateEventKey(event.key));
+        }
+        Ok(Some(event))
+    }
+
+    /// Removes the pending event that carries a superseded timer identity.
+    fn remove_superseded_timer(&mut self, timer: SupersededTimer) -> Result<Event, ExecutionError> {
+        remove_superseded_timer(&mut self.timers, timer)
+    }
+
+    /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
+    ///
+    /// Reuses the largest bucket's buffer and drops each other bucket as it drains so the drain
+    /// avoids holding a full second copy of all pending events. Returns capacity zero when empty.
+    fn into_sorted_vec(mut self) -> Result<Vec<Event>, ExecutionError> {
+        let mut total = self.current.len() + self.timers.len();
+        let mut largest_bucket = None;
+        let mut largest_len = 0_usize;
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let len = self.buckets[b].len();
+            total += len;
+            if len > largest_len {
+                largest_len = len;
+                largest_bucket = Some(b);
+            }
+        }
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let mut events = match largest_bucket {
+            Some(b) => {
+                let mut buf = std::mem::take(&mut self.buckets[b]);
+                buf.reserve_exact(total - buf.len());
+                buf
+            }
+            None => Vec::with_capacity(total),
+        };
+        events.extend(self.current.into_vec().into_iter().map(|pending| pending.0));
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if Some(b) != largest_bucket {
+                events.extend(std::mem::take(&mut self.buckets[b]));
+            }
+        }
         events.extend(self.timers.into_values());
         events.sort_unstable_by_key(|event| event.key);
         if let Some(pair) = events.windows(2).find(|pair| pair[0].key == pair[1].key) {
@@ -389,5 +822,332 @@ mod tests {
         let drained = queue.into_sorted_vec().unwrap();
         assert_eq!(drained.as_ptr(), buffer);
         assert!(drained.windows(2).all(|pair| pair[0].key < pair[1].key));
+    }
+
+    /// `ScalarFutureEvents` matches `BTreeMap` across monotone churn with same-time children,
+    /// multiple phases, superseded timers, extreme timestamps, and final sorted drain.
+    #[test]
+    fn scalar_future_events_match_the_ordered_map_under_monotone_churn() {
+        let mut queue = ScalarFutureEvents::new();
+        let mut model = BTreeMap::<EventKey, Event>::new();
+        let mut stream = Stream(0x2545_f491_4f6c_dd1d);
+        let mut origin_seq = 0_u64;
+        let mut now = 0_u64;
+        let mut removals = 0_u64;
+        for step in 0..80_000_u64 {
+            let draw = stream.next();
+            if draw.is_multiple_of(3) && !model.is_empty() {
+                assert_eq!(
+                    queue.peek_min_time_ns(),
+                    model.first_key_value().map(|(key, _)| key.time_ns)
+                );
+                let popped = queue.pop().expect("no duplicate key");
+                let expected = model.pop_first().map(|(_, event)| event);
+                assert_eq!(popped, expected, "step {step}");
+                let popped = popped.expect("a pending event");
+                now = popped.key.time_ns;
+                // Emit a same-time higher-phase child on half of phase-0 pops, as Scalar does.
+                if popped.key.phase == 0 && draw & 1 == 0 {
+                    origin_seq += 1;
+                    let same_time = event(now, origin_seq, EventKind::TxReady);
+                    queue.insert(same_time).expect("a fresh same-time key");
+                    assert!(model.insert(same_time.key, same_time).is_none());
+                }
+            } else if draw % 7 == 1 {
+                let Some(timer) = model
+                    .values()
+                    .find(|event| event.kind == EventKind::RetransmissionTimeout)
+                    .copied()
+                else {
+                    continue;
+                };
+                let superseded = SupersededTimer {
+                    target: timer.target,
+                    payload: timer.payload,
+                    deadline_ns: timer.key.time_ns,
+                };
+                let removed = queue
+                    .remove_superseded_timer(superseded)
+                    .expect("the timer is pending");
+                assert_eq!(removed, timer);
+                model.remove(&timer.key);
+                removals += 1;
+            } else {
+                origin_seq += 1;
+                let kind = KINDS[(draw >> 8) as usize % KINDS.len()];
+                let delta = match (draw >> 12) % 8 {
+                    0 => 0,
+                    1 => 1,
+                    2 => (draw >> 16) % 16,
+                    3 => (draw >> 16) % 5_000,
+                    _ => (draw >> 16) % 100_000,
+                };
+                // Avoid emitting a same-time event with a smaller key than `now`'s minimum when
+                // `now` has already advanced; use `delta.max(1)` unless `kind` is `TxReady`.
+                let time_ns = if delta == 0 && kind != EventKind::TxReady {
+                    now.saturating_add(1)
+                } else {
+                    now.saturating_add(delta)
+                };
+                let child = event(time_ns, origin_seq, kind);
+                queue.insert(child).expect("a fresh key");
+                assert!(model.insert(child.key, child).is_none());
+            }
+        }
+        assert!(removals > 100, "the churn removed {removals} timers");
+        assert!(model.len() > 100, "the churn left {} pending", model.len());
+        assert!(matches!(queue, ScalarFutureEvents::Radix(_)));
+        assert_eq!(
+            queue.into_sorted_vec().expect("no duplicate key"),
+            model.into_values().collect::<Vec<_>>()
+        );
+    }
+
+    /// Timers strictly before non-timer buckets must not advance `last_time_ns` past the timer,
+    /// so children emitted by that timer before the bucket's timestamp still insert cleanly.
+    #[test]
+    fn scalar_future_events_keep_last_time_behind_earlier_timers() {
+        for mut queue in [
+            ScalarFutureEvents::new(),
+            ScalarFutureEvents::with_capacity(RADIX_PROMOTION_THRESHOLD + 1),
+        ] {
+            let late = event(1_000, 1, EventKind::RemoteArrival);
+            let early_timer = event(100, 2, EventKind::RetransmissionTimeout);
+            queue.insert(late).unwrap();
+            queue.insert(early_timer).unwrap();
+            assert_eq!(queue.peek_min_time_ns(), Some(100));
+            assert_eq!(queue.pop().unwrap(), Some(early_timer));
+            // Child emitted by the timer at 100 lands at 250 (< late's 1_000).
+            let child = event(250, 3, EventKind::TxReady);
+            queue.insert(child).unwrap();
+            assert_eq!(queue.peek_min_time_ns(), Some(250));
+            assert_eq!(queue.pop().unwrap(), Some(child));
+            assert_eq!(queue.pop().unwrap(), Some(late));
+            assert_eq!(queue.pop().unwrap(), None);
+        }
+    }
+
+    /// Same-time insertions earlier than remaining `current` events pop in exact `EventKey` order,
+    /// and extreme timestamps up to `u64::MAX` work without overflow.
+    #[test]
+    fn scalar_future_events_handle_same_time_interleaving_and_extreme_times() {
+        for mut queue in [
+            ScalarFutureEvents::new(),
+            ScalarFutureEvents::with_capacity(RADIX_PROMOTION_THRESHOLD + 1),
+        ] {
+            let p0 = event(50, 1, EventKind::PacketArrival);
+            let p2 = event(50, 2, EventKind::TxReady);
+            let max_event = event(u64::MAX, 3, EventKind::RemoteArrival);
+            queue.insert(p2).unwrap();
+            queue.insert(p0).unwrap();
+            queue.insert(max_event).unwrap();
+
+            assert_eq!(queue.pop().unwrap(), Some(p0));
+            // Insert a phase-1 event at the same `time_ns = 50`, strictly earlier than `p2`.
+            let p1 = event(50, 4, EventKind::TxComplete);
+            queue.insert(p1).unwrap();
+            assert_eq!(queue.pop().unwrap(), Some(p1));
+            assert_eq!(queue.pop().unwrap(), Some(p2));
+            assert_eq!(queue.peek_min_time_ns(), Some(u64::MAX));
+            assert_eq!(queue.pop().unwrap(), Some(max_event));
+            let is_radix = matches!(queue, ScalarFutureEvents::Radix(_));
+            let drained = queue.into_sorted_vec().unwrap();
+            assert!(drained.is_empty());
+            if is_radix {
+                assert_eq!(drained.capacity(), 0);
+            }
+        }
+    }
+
+    /// Duplicate keys across `current`, `timers`, and pending drain are all reported in radix mode.
+    #[test]
+    fn scalar_future_events_report_all_duplicate_keys() {
+        let radix = || ScalarFutureEvents::with_capacity(RADIX_PROMOTION_THRESHOLD + 1);
+        // Duplicate in same bucket -> adjacent in `current`.
+        let mut queue = radix();
+        let dup = event(10, 1, EventKind::TxReady);
+        queue.insert(event(5, 0, EventKind::TxReady)).unwrap();
+        queue.insert(dup).unwrap();
+        queue
+            .insert(Event {
+                payload: PayloadId(9),
+                ..dup
+            })
+            .unwrap();
+        assert_eq!(queue.pop().unwrap().map(|e| e.key.time_ns), Some(5));
+        assert!(matches!(
+            queue.pop(),
+            Err(ExecutionError::DuplicateEventKey(key)) if key == dup.key
+        ));
+
+        // Duplicate across `current` and `timers`.
+        let mut queue = radix();
+        let timer = event(10, 1, EventKind::RetransmissionTimeout);
+        queue.insert(timer).unwrap();
+        queue
+            .insert(Event {
+                kind: EventKind::PacingTimer,
+                ..timer
+            })
+            .unwrap();
+        assert!(matches!(
+            queue.pop(),
+            Err(ExecutionError::DuplicateEventKey(key)) if key == timer.key
+        ));
+
+        // Duplicate timer on insert.
+        let mut queue = radix();
+        queue.insert(timer).unwrap();
+        assert!(matches!(
+            queue.insert(timer),
+            Err(ExecutionError::DuplicateEventKey(key)) if key == timer.key
+        ));
+
+        // Duplicate still pending at drain.
+        let mut queue = radix();
+        let pending_dup = event(10, 1, EventKind::RemoteArrival);
+        queue.insert(event(20, 2, EventKind::TxReady)).unwrap();
+        queue.insert(pending_dup).unwrap();
+        queue
+            .insert(event(7, 3, EventKind::RetransmissionTimeout))
+            .unwrap();
+        queue.insert(pending_dup).unwrap();
+        assert!(matches!(
+            queue.into_sorted_vec(),
+            Err(ExecutionError::DuplicateEventKey(key)) if key == pending_dup.key
+        ));
+    }
+
+    /// Inserting an event before the current timestamp floor trips `debug_assert` in debug builds.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "monotone timestamps")]
+    fn scalar_future_events_debug_assert_rejects_non_monotone_insert() {
+        let mut queue = ScalarFutureEvents::with_capacity(RADIX_PROMOTION_THRESHOLD + 1);
+        queue.insert(event(100, 1, EventKind::TxReady)).unwrap();
+        assert_eq!(queue.pop().unwrap().map(|e| e.key.time_ns), Some(100));
+        let _ = queue.insert(event(99, 2, EventKind::TxReady));
+    }
+
+    /// Inserting an event before the current timestamp floor returns a clear error in release.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn scalar_future_events_release_rejects_non_monotone_insert() {
+        let mut queue = ScalarFutureEvents::with_capacity(RADIX_PROMOTION_THRESHOLD + 1);
+        queue.insert(event(100, 1, EventKind::TxReady)).unwrap();
+        assert_eq!(queue.pop().unwrap().map(|e| e.key.time_ns), Some(100));
+        let earlier = event(99, 2, EventKind::TxReady);
+        assert!(matches!(
+            queue.insert(earlier),
+            Err(ExecutionError::NonMonotoneEventTime { floor_ns: 100, key }) if key == earlier.key
+        ));
+        let earlier_timer = event(50, 3, EventKind::RetransmissionTimeout);
+        assert!(matches!(
+            queue.insert(earlier_timer),
+            Err(ExecutionError::NonMonotoneEventTime { floor_ns: 100, key })
+                if key == earlier_timer.key
+        ));
+    }
+
+    /// Crossing `RADIX_PROMOTION_THRESHOLD` promotes from `Small` to `Radix` once while preserving
+    /// pending timers, superseded-timer removal, and same-time children emitted after a later
+    /// sibling triggered promotion.
+    #[test]
+    fn scalar_future_events_promote_at_threshold_with_timers_and_same_time_children() {
+        let mut queue = ScalarFutureEvents::with_capacity(4);
+        let mut model = BTreeMap::<EventKey, Event>::new();
+        assert!(matches!(queue, ScalarFutureEvents::Small(_)));
+
+        // Fill `Small` right up to the threshold plus two pending timers.
+        let early_timer = event(50, 0, EventKind::RetransmissionTimeout);
+        let late_timer = event(5_000, 1, EventKind::RetransmissionTimeout);
+        for timer in [early_timer, late_timer] {
+            queue.insert(timer).unwrap();
+            assert!(model.insert(timer.key, timer).is_none());
+        }
+        for i in 0..RADIX_PROMOTION_THRESHOLD as u64 {
+            let ev = event(100 + i * 10, 10 + i, KINDS[(i as usize) % 4]);
+            queue.insert(ev).unwrap();
+            assert!(model.insert(ev.key, ev).is_none());
+        }
+        assert!(matches!(queue, ScalarFutureEvents::Small(_)));
+
+        // Pop the earliest timer (50) and one non-timer (100), leaving 511 non-timer events.
+        for _ in 0..2 {
+            assert_eq!(queue.pop().unwrap(), model.pop_first().map(|(_, ev)| ev));
+        }
+        assert!(matches!(queue, ScalarFutureEvents::Small(_)));
+
+        // Refill to 512, then insert a far-future child that triggers promotion, followed by a
+        // same-time child at the popped timestamp (100) from the same dispatch.
+        let filler = event(1_200, 10_000, EventKind::RemoteArrival);
+        queue.insert(filler).unwrap();
+        assert!(model.insert(filler.key, filler).is_none());
+        assert!(matches!(queue, ScalarFutureEvents::Small(_)));
+
+        let trigger = event(9_000, 10_001, EventKind::RemoteArrival);
+        queue.insert(trigger).unwrap();
+        assert!(model.insert(trigger.key, trigger).is_none());
+        assert!(matches!(queue, ScalarFutureEvents::Radix(_)));
+
+        let same_time_child = event(100, 10_002, EventKind::TxReady);
+        queue.insert(same_time_child).unwrap();
+        assert!(model.insert(same_time_child.key, same_time_child).is_none());
+
+        // Supersede the timer that was inserted before promotion.
+        let removed = queue
+            .remove_superseded_timer(SupersededTimer {
+                target: late_timer.target,
+                payload: late_timer.payload,
+                deadline_ns: late_timer.key.time_ns,
+            })
+            .unwrap();
+        assert_eq!(removed, late_timer);
+        model.remove(&late_timer.key);
+
+        // Drain half by pop and verify the rest via `into_sorted_vec`.
+        for _ in 0..256 {
+            assert_eq!(
+                queue.peek_min_time_ns(),
+                model.first_key_value().map(|(key, _)| key.time_ns)
+            );
+            assert_eq!(queue.pop().unwrap(), model.pop_first().map(|(_, ev)| ev));
+        }
+        assert_eq!(
+            queue.into_sorted_vec().unwrap(),
+            model.into_values().collect::<Vec<_>>()
+        );
+    }
+
+    /// Pulling a bucket larger than `MAX_RETAINED_BUCKET_CAPACITY` compacts the largest
+    /// destination bucket in place, leaves the drained bucket with zero capacity, and preserves
+    /// exact `EventKey` order across pops and `into_sorted_vec`.
+    #[test]
+    fn scalar_future_events_compacts_large_bucket_in_place_and_releases_empty_capacity() {
+        let mut queue = ScalarFutureEvents::new();
+        let mut model = BTreeMap::<EventKey, Event>::new();
+        let count = (MAX_RETAINED_BUCKET_CAPACITY + 2_000) as u64;
+        for i in 0..count {
+            let time_ns = (1_u64 << 16) + (i % 8_192);
+            let kind = KINDS[(i as usize) % 4]; // non-timer kinds, all landing in buckets[16]
+            let ev = event(time_ns, i, kind);
+            queue.insert(ev).unwrap();
+            assert!(model.insert(ev.key, ev).is_none());
+        }
+        let ScalarFutureEvents::Radix(radix) = &queue else {
+            panic!("queue above threshold must promote to Radix");
+        };
+        assert!(radix.buckets[16].capacity() > MAX_RETAINED_BUCKET_CAPACITY);
+        for _ in 0..256 {
+            assert_eq!(queue.pop().unwrap(), model.pop_first().map(|(_, ev)| ev));
+        }
+        let ScalarFutureEvents::Radix(radix) = &queue else {
+            panic!("promoted queue stays Radix");
+        };
+        assert_eq!(radix.buckets[16].capacity(), 0);
+        assert_eq!(
+            queue.into_sorted_vec().unwrap(),
+            model.into_values().collect::<Vec<_>>()
+        );
     }
 }
