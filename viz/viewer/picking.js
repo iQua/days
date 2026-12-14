@@ -1,6 +1,7 @@
 import {
   AdditiveBlending,
   CustomBlending,
+  HalfFloatType,
   MaxEquation,
   OneFactor,
   NoBlending,
@@ -50,7 +51,7 @@ export function pickable(material) {
       #ifdef PICKING
         flat in highp uint pickId;
         uniform sampler2D pickPeak;
-        uniform sampler2D pickBackdrop;
+        uniform sampler2D pickTotal;
       #endif
       uniform vec2 displayOrigin;
       float screenDoor() {
@@ -65,19 +66,27 @@ export function pickable(material) {
         if (gl_FragColor.a < 1./255.) discard;
         #ifdef PICKING
           #ifdef ADDITIVE_SURFACE
-            // The brightest channel that can still change wins. Additive
-            // colour already clipped by the backdrop contributes nothing.
+            // Remove this light before clipping. Other arcs and markers
+            // can already saturate a channel even over a dark background.
             ivec2 pixel = ivec2(gl_FragCoord.xy);
-            vec3 background = texelFetch(pickBackdrop, pixel, 0).rgb;
+            vec3 total = texelFetch(pickTotal, pixel, 0).rgb;
             vec3 light = clamp(gl_FragColor.rgb, 0., 1.) * min(gl_FragColor.a, 1.);
-            vec3 change = min(light, 1. - background);
+            vec3 change = min(total, 1.) - min(total - light, 1.);
             float strength = max(max(change.r, change.g), change.b);
+            // Overlapping segments of one ribbon can saturate each
+            // other. Only break a zero-contribution tie with a segment,
+            // never with a marker (one fragment per site).
+            float segment = 0.;
+            #ifdef RIBBON
+              segment = max(max(light.r, light.g), light.b);
+            #endif
             #ifdef MEASURE_LIGHT
-              gl_FragColor = vec4(strength);
+              gl_FragColor = vec4(strength, segment, 0., 1.);
               return;
             #else
-              float peak = texelFetch(pickPeak, pixel, 0).r;
-              if (peak == 0. || strength + .5/255. < peak) discard;
+              vec2 peak = texelFetch(pickPeak, pixel, 0).rg;
+              if (peak.r > 0. ? strength + .5/255. < peak.r
+                              : peak.g == 0. || segment + .5/255. < peak.g) discard;
             #endif
           #endif
           uvec4 bytes = (uvec4(pickId) >> uvec4(0, 8, 16, 24)) & 255u;
@@ -145,12 +154,14 @@ export function createPicker(renderer, layer, camera) {
   // Keep the camera and viewport dimensions. Read just the cursor pixel.
   const target = new WebGLRenderTarget(2, 2, { stencilBuffer: true })
   const peak = new WebGLRenderTarget(2, 2, { stencilBuffer: true })
-  const backdrop = new WebGLRenderTarget(2, 2, { stencilBuffer: true, colorSpace: renderer.outputColorSpace })
-  // Three r186 applies the canvas tone mapping and output transfer only
-  // to the screen and XR targets. Use that display path with raw RGBA8
-  // storage so sampling the backdrop returns the actual display bytes.
-  backdrop.isXRRenderTarget = true
-  backdrop.texture.internalFormat = 'RGBA8'
+  // Keep the display transfer but preserve light above full scale
+  // until each candidate's contribution has been subtracted.
+  const total = new WebGLRenderTarget(2, 2, {
+    stencilBuffer: true,
+    colorSpace: renderer.outputColorSpace,
+    type: HalfFloatType,
+  })
+  total.isXRRenderTarget = true
   const bytes = new Uint8Array(4)
   const materials = new WeakMap()
   function prepare(mesh) {
@@ -159,7 +170,7 @@ export function createPicker(renderer, layer, camera) {
     const uniforms = {
       pickBase: base,
       pickPeak: { value: peak.texture },
-      pickBackdrop: { value: backdrop.texture },
+      pickTotal: { value: total.texture },
     }
     const draw = { base, material: variant(source, uniforms) }
     if (draw.material.defines.ADDITIVE_SURFACE) draw.measure = variant(source, uniforms, true)
@@ -187,7 +198,7 @@ export function createPicker(renderer, layer, camera) {
       y0 = py & ~1
     target.viewport.set(-x0, -y0, width, height)
     peak.viewport.copy(target.viewport)
-    backdrop.viewport.copy(target.viewport)
+    total.viewport.copy(target.viewport)
     displayOrigin.value.set(x0, y0)
     const previous = renderer.getRenderTarget()
     const alpha = renderer.getClearAlpha()
@@ -218,15 +229,11 @@ export function createPicker(renderer, layer, camera) {
         material.opacity = source.opacity
         if (measure) measure.opacity = source.opacity
         material.colorWrite = false
-        if (measure) mesh.visible = false
       })
-      // Measure how much room the displayed background leaves for
-      // each channel, then resolve competing light without a CPU read.
-      renderer.setRenderTarget(backdrop)
+      renderer.setRenderTarget(total)
       renderer.render(layer.parent, camera)
       for (const mesh of hidden) mesh.visible = false
       for (const { mesh, measure, material } of draws) {
-        mesh.visible = true
         mesh.material = measure ?? material
       }
       renderer.setOpaqueSort(opaqueOrder)

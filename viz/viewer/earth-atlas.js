@@ -123,3 +123,33 @@ export function buildAtlas(data, detailed) {
   }
   return [...tiles.values()]
 }
+
+// Decode off the render thread. A missing day map is the usual cold install,
+// so only request the remaining layers once we know the cache is present.
+export async function imagery(quality) {
+  const width = quality === 'low' ? 2048 : quality === 'medium' ? 4096 : 8192
+  const maps = {}
+  async function read(name, size = width) {
+    const response = await fetch('./earth-cache/' + name + '.bin')
+    if (!response.ok) throw Error(name + ' unavailable')
+    maps[name] = await createImageBitmap(await response.blob(), {
+      imageOrientation: 'flipY',
+      resizeWidth: size,
+      resizeHeight: size / 2,
+      resizeQuality: 'high',
+    })
+  }
+  try {
+    await read('day')
+    const detail = Math.min(width, 4096)
+    const jobs = [read('night'), read('mask', detail), read('clouds')]
+    if (width > 2048) jobs.push(read('height', detail))
+    if (width === 8192) jobs.push(read('region'))
+    const results = await Promise.allSettled(jobs)
+    if (results.every(r => r.status === 'fulfilled')) return maps
+  } catch {
+    // Missing or undecodable day image.
+  }
+  for (const bitmap of Object.values(maps)) bitmap.close()
+  return null
+}

@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { manifest } from '../server.js'
 import { basis } from '../sites.js'
+import { siteBoxes } from './camera-probe.js'
 
 // A rack is hollow. Its GLB batches disconnected solids by material.
 // Rejoin each solid across face seams by welding equal vertex positions.
@@ -104,11 +105,9 @@ export function raycast(layer, fleet, models, sites) {
     }
     add(id, hw, matrix, boxes.get(id))
   }
-  // The detailed geographic panels are created lazily in sites.js.
-  // Enclose the shell, top trim and socket faces, stopping before the LEDs.
-  const panel = new Box3(new Vector3(-0.76, 0.0625, 0.4975), new Vector3(0.76, 0.334, 0.7205))
-  for (const { position } of sites ?? []) {
-    add('console', null, basis(position).setPosition(...position), panel)
+  for (const site of sites ?? []) {
+    const frame = site.frame ?? basis(site.position).setPosition(...site.position)
+    for (const [id, box] of siteBoxes(site)) add(id, null, frame, box)
   }
   for (const mesh of layer.children) {
     const { geometry } = mesh

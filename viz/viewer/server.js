@@ -55,7 +55,11 @@ export async function serve(port = 0) {
         data = Buffer.concat(generate({ topology, rounds: 96 }))
       } else data = await readFile(new URL(root + file, import.meta.url))
       response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(data)
-    } catch {
+    } catch (error) {
+      if (error.code === 'ENOENT' && request.url.startsWith('/hall-cache/')) {
+        response.writeHead(204).end()
+        return
+      }
       response.writeHead(404).end()
     }
   })

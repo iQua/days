@@ -16,6 +16,14 @@ Open [the Clos](http://127.0.0.1:8079/) or [Abilene](http://127.0.0.1:8079/?demo
 
 The viewer uses the reviewed [Blender package](assets/README.md). It finds `viz/assets/out` in the merged tree or the sibling `viz-orch` worktree. Set `DAYS_VIZ_ASSETS` to the absolute path of another reviewed `out` directory if needed. The Abilene shortcut reads `plans/briefs/viz/reports/real/abilene-scalar.dvz` from the adjacent `days-gpu` evidence repository. Set `DAYS_VIZ_ABILENE` to select another path before starting the server. If that file is absent the shortcut reports an error. The file picker and URL input work independently.
 
+### Lighting and quality
+
+Run `node fetch-hall.js` in `viz/viewer/` to install the optional [CC0 HDR and floor maps](viewer/hall-credits.md). The script verifies SHA-256 and writes only to the ignored `hall-cache/`. Without those files the viewer uses a generated studio environment and procedural tiles. The browser loads the maps locally.
+
+Append `&quality=high`, `&quality=medium` or `&quality=low` to a demo URL, for example [the medium Clos](http://127.0.0.1:8079/?demo=clos&quality=medium). High is the default. High and medium render the hall and globe through WebGL 2 with MSAA, screen-space ambient occlusion and bloom. Medium reduces sample counts and hall shadow resolution. Low skips those effects and real-time shadows. Schematic layouts retain their own wire glow.
+
+In the Clos, the ceiling and walls fade as the camera rises. Green lamps show power. Cyan activity lenses require an individual measurement. Yellow, aqua and copper jackets are fixed cabling. Light moving over them follows the feed.
+
 ### Worlds
 
 | Query | Network | Placement |

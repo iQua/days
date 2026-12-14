@@ -6,7 +6,7 @@ import { pulseHost } from './landing-view.js'
 // Freeze only the comparison by submitting all five draws in one task.
 // Read the entire CSS pixel from the displayed framebuffer before picking.
 function layers([x, y]) {
-  const { renderer, world, camera, layer, pick } = window.picker
+  const { renderer, draw: compose, layer, pick } = window.picker
   const gl = renderer.getContext()
   const d = renderer.getPixelRatio()
   if (gl.drawingBufferWidth !== 1440 * d || gl.drawingBufferHeight !== 900 * d)
@@ -18,7 +18,7 @@ function layers([x, y]) {
   function draw(showWires, showMarkers) {
     wires.visible = showWires
     markers.visible = showMarkers
-    renderer.render(world, camera)
+    compose()
     const bytes = new Uint8Array(4 * d * d)
     gl.readPixels(x * d, gl.drawingBufferHeight - (y + 1) * d, d, d, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
     const item = pick(x, y)

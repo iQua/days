@@ -7,7 +7,7 @@ import { recording } from '../server.js'
 // about the randomly chosen subject, using the normal layout and LOD.
 async function setup(name) {
   const T = await import('three')
-  const { pick, renderer, layer, camera, world, plan, flight, render } = window.context
+  const { pick, renderer, layer, camera, world, plan, flight, render, draw } = window.context
   const gl = renderer.getContext(),
     d = renderer.getPixelRatio()
   const side = 64 * d
@@ -106,7 +106,7 @@ async function setup(name) {
   }
 
   function color(buffer) {
-    renderer.render(world, camera)
+    draw()
     gl.readPixels(x0 * d, y0 * d, side, side, gl.RGBA, gl.UNSIGNED_BYTE, buffer)
   }
   function center(buffer) {
