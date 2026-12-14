@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { foreground, pickable } from './picking.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
-import { metal } from './atmosphere.js'
+import { sunlight } from './earth-surface.js'
 import { utilization } from './fabric.js'
 
 const V = T.Vector3
@@ -13,10 +13,49 @@ export function basis(p) {
   return new T.Matrix4().makeBasis(east, up, new V().crossVectors(east, up))
 }
 
+// Project a soft chassis footprint onto the tangent plane. Only mounted
+// panels need a shadow. Negative order keeps it in the picker's backdrop.
+function siteShadow(frame) {
+  const localSun = sunlight.clone().transformDirection(frame.clone().invert())
+  const material = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { light: { value: localSun }, fade: { value: 1 } },
+    vertexShader: `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 p;
+      void main() {
+        p = position.xy;
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(p.x,.003,p.y,1.);
+        #include <logdepthbuf_vertex>
+      }`,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+    fragmentShader: `
+      #include <logdepthbuf_pars_fragment>
+      varying vec2 p;
+      uniform vec3 light;
+      uniform float fade;
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec2 q = p+.48*light.xz/max(.35,light.y);
+        vec2 d = abs(q)-vec2(.68,.53);
+        float sun = smoothstep(.0,.3,light.y)*(1.-smoothstep(-.08,.14,max(d.x,d.y)));
+        float contact = 1.-smoothstep(1.06,1.35,length(p));
+        gl_FragColor = vec4(.003,.008,.019,fade*max(.74*contact,.55*sun));
+      }`,
+  })
+  const mesh = new T.Mesh(new T.PlaneGeometry(4.6, 4.6), material)
+  mesh.renderOrder = -4
+  return mesh
+}
+
 // A real site location is a surface normal. Both the compact locator and
 // the detailed port panel use this frame, including at the antimeridian.
 export function installSites(layer, d, plan, label) {
   const { sites } = plan
+  layer.userData.siteCount = sites.length
   const halos = new T.InstancedMesh(
     new T.PlaneGeometry(2, 2),
     new T.ShaderMaterial({
@@ -68,10 +107,10 @@ export function installSites(layer, d, plan, label) {
 
   const models = new Map()
   function detail(site) {
-    const shell = pickable(metal()),
-      surface = foreground(metal()),
+    const shell = pickable(new T.MeshStandardMaterial({ metalness: 0.64, roughness: 0.4 })),
+      surface = foreground(new T.MeshStandardMaterial({ metalness: 0.45, roughness: 0.36 })),
       lights = foreground(new T.MeshBasicMaterial({ toneMapped: false }))
-    shell.color.set(0x132e53)
+    shell.color.set(0x374251)
     const g = new T.Group()
     g.matrixAutoUpdate = false
     g.matrix.copy(site.frame)
@@ -99,7 +138,8 @@ export function installSites(layer, d, plan, label) {
     }
     const base = new T.Mesh(new T.CylinderGeometry(1.05, 1.13, 0.075, 48), shell)
     base.position.y = 0.042
-    g.add(base)
+    const shadow = siteShadow(site.frame)
+    g.add(base, shadow)
     for (let i = 0; i < 90; i++) {
       const a = (i * Math.PI) / 45
       part(0.94 * Math.cos(a), 0.081, 0.94 * Math.sin(a), 0.014, 0.007, 0.014, i % 5 === 0 ? warm : ice, true)
@@ -144,6 +184,7 @@ export function installSites(layer, d, plan, label) {
     // part of a crossfade must leave both the colour and the ID behind it.
     for (const mat of materials) mat.alphaHash = true
     function update(rows, width, opacity) {
+      shadow.material.uniforms.fade.value = opacity
       for (const mat of materials) mat.opacity = opacity
       for (const t of labels) t.fillOpacity = opacity
       bars.count = 0
@@ -196,6 +237,8 @@ export function installSites(layer, d, plan, label) {
         }
       })
       base.geometry.dispose()
+      shadow.geometry.dispose()
+      shadow.material.dispose()
       for (const mat of materials) mat.dispose()
     }
     return { g, update, release }

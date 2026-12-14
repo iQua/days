@@ -3,7 +3,7 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { project } from './layout.js'
-import { planet, geography } from './earth-surface.js'
+import { planet, geography, satellite } from './earth-surface.js'
 
 const dotColor = '#487e9e'
 const coast = '#407897'
@@ -192,30 +192,44 @@ async function loadLand() {
   return { paths, seam, lines: linesFor(paths, false), dots: landDots(paths, seam, false) }
 }
 
+// Selecting a new demo replaces the query. Keep the launch quality for
+// the life of this viewer, including when returning from another layout.
+const quality = new URLSearchParams(globalThis.location?.search).get('quality') ?? 'high'
 let overview, detail
 
 function loadAtlas() {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./earth-worker.js', import.meta.url), { type: 'module' })
-    worker.onmessage = ({ data: { tiles, scale } }) => {
-      if (scale === 110) resolve(tiles)
-      else detail = tiles
+    const url = new URL('./earth-worker.js', import.meta.url)
+    url.searchParams.set('quality', quality)
+    const worker = new Worker(url, { type: 'module' })
+    worker.onmessage = ({ data: { tiles, scale, maps } }) => {
+      // Reuse only the vector atlas. Each surface owns its decoded images.
+      if (maps) resolve({ maps })
+      else if (scale === 110) {
+        overview = { tiles }
+        resolve(overview)
+      } else detail = tiles
     }
     worker.onerror = event => reject(Error(event.message))
   })
 }
 
-export function preloadEarth() {
-  atlas ??= loadLand()
-  overview ??= typeof Worker === 'undefined' ? Promise.resolve(null) : loadAtlas()
-  return Promise.all([atlas, overview])
-}
-
 export async function earth(map = false) {
-  const [base, tiles] = await preloadEarth()
+  const eye = { value: new T.Vector3(0, 0, 302) }
+  const group = new T.Group()
+  const data = map || typeof Worker === 'undefined' ? null : overview ?? (await loadAtlas())
+  if (data?.maps) {
+    const { mesh, update } = satellite(eye, data.maps)
+    group.add(mesh)
+    group.addEventListener('added', () => {
+      mesh.material.uniforms.siteCount.value = group.parent.userData.siteCount ?? 0
+    })
+    return { group, update }
+  }
+  const tiles = data?.tiles
+  const base = await (atlas ??= loadLand())
   const lines = map ? linesFor(base.paths, true) : base.lines
   const dots = map ? landDots(base.paths, base.seam, true) : base.dots
-  const group = new T.Group()
   const points = stipple(dots, map)
   points.renderOrder = -7
   group.add(points)
@@ -231,7 +245,6 @@ export async function earth(map = false) {
     )
     return result
   }
-  const eye = { value: new T.Vector3(0, 0, 302) }
   group.add(...planet(eye))
   const low = tiles && geography(tiles, eye)
   if (low) group.add(low.group)
