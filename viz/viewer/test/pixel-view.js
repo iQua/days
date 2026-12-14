@@ -233,6 +233,7 @@ async function compare(name) {
           ? [
               [884, 235, 349, 1722],
               [506, 399, 4881, 4554],
+              [763, 189, 7664, 'node/1492'],
             ]
           : [
               [572, 108, 2623, 7664],
@@ -251,8 +252,9 @@ async function compare(name) {
       abilene: [[954, 555, 45, 49]],
     }[name] ?? []
   const traces = crossings.map(([x, y, a, b]) => {
-    const deltas = [a, b].map(link => {
-      const id = ids.get('link/' + link)
+    const deltas = [a, b].map(owner => {
+      const id = ids.get(typeof owner === 'number' ? 'link/' + owner : owner)
+      if (!id) throw Error('Missing crossing owner ' + owner)
       read(temp, code => code === id)
       return contrast(4 * ((height - 1 - y * dpr) * width + x * dpr))
     })
