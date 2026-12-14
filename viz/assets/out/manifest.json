@@ -1596,8 +1596,8 @@
       "lods": [
         {
           "file": "wan-router-lod0.glb",
-          "triangles": 17610,
-          "primitives": 9,
+          "triangles": 18535,
+          "primitives": 11,
           "bounds": {
             "min": [
               -0.24000000953674316,
@@ -1606,17 +1606,17 @@
             ],
             "max": [
               0.24000000953674316,
-              0.04392001032829285,
+              0.04350000619888306,
               0.15512999892234802
             ]
           },
-          "bytes": 299044,
-          "sha256": "54f52efafe99f7a883d50ec13f264c79841affb651f86a3b9102c0b304f8a98d"
+          "bytes": 316620,
+          "sha256": "839763aa7b3455dda30c9f5e3f16d8b096204972483def0d3f3e3ccfdc373df7"
         },
         {
           "file": "wan-router-lod1.glb",
-          "triangles": 1408,
-          "primitives": 7,
+          "triangles": 1040,
+          "primitives": 8,
           "bounds": {
             "min": [
               -0.24000000953674316,
@@ -1625,16 +1625,16 @@
             ],
             "max": [
               0.24000000953674316,
-              0.0439000129699707,
+              0.043200016021728516,
               0.15508002042770386
             ]
           },
-          "bytes": 40628,
-          "sha256": "7a632db26bbc0a8b4ff4ffe0787c86a04a1de48faa40d2969afb1749260f550d"
+          "bytes": 34448,
+          "sha256": "49b009583b14b73e2cf33aed67ef0295bd73d23c06b96a9677fb9a783d646b63"
         },
         {
           "file": "wan-router-lod2.glb",
-          "triangles": 64,
+          "triangles": 58,
           "primitives": 3,
           "bounds": {
             "min": [
@@ -1648,8 +1648,8 @@
               0.1550000011920929
             ]
           },
-          "bytes": 8432,
-          "sha256": "2e1e6642020c8fb189a5d26610a8d85a8ca6d913cc76f17b3e537b5204863d28"
+          "bytes": 8368,
+          "sha256": "8e4fd048bc89c8cc998b4fe892e1dbf21a5f7293ef5856d23b9ed256124afc9d"
         }
       ]
     },
@@ -1680,8 +1680,8 @@
       "lods": [
         {
           "file": "host-lod0.glb",
-          "triangles": 10812,
-          "primitives": 9,
+          "triangles": 14553,
+          "primitives": 11,
           "bounds": {
             "min": [
               -0.24000000953674316,
@@ -1690,17 +1690,17 @@
             ],
             "max": [
               0.24000000953674316,
-              0.04392001032829285,
+              0.04350000619888306,
               0.3051300048828125
             ]
           },
-          "bytes": 189264,
-          "sha256": "66a31c099d6219e3e12a146262cbf2eac10f7149f6b843a85f5349736dcea6ec"
+          "bytes": 240840,
+          "sha256": "18de94208d2986601efa244c2387ad7908ad58414b0a0438d41f512f87c3a58e"
         },
         {
           "file": "host-lod1.glb",
-          "triangles": 1396,
-          "primitives": 7,
+          "triangles": 1944,
+          "primitives": 8,
           "bounds": {
             "min": [
               -0.24000000953674316,
@@ -1709,16 +1709,16 @@
             ],
             "max": [
               0.24000000953674316,
-              0.0439000129699707,
+              0.043200016021728516,
               0.30507999658584595
             ]
           },
-          "bytes": 39212,
-          "sha256": "3e5c1366fb2eaa3a8249d42c68be01f8b842cd35472f673737f4f09d5c29466e"
+          "bytes": 53376,
+          "sha256": "a1ccb21dc0daee8b96719d1956e6603dd48884c0fdf13d8e5d36a9a39ca08573"
         },
         {
           "file": "host-lod2.glb",
-          "triangles": 64,
+          "triangles": 58,
           "primitives": 3,
           "bounds": {
             "min": [
@@ -1732,8 +1732,8 @@
               0.3050000071525574
             ]
           },
-          "bytes": 6272,
-          "sha256": "922863c2e52023e2bebb3074e9feea83205681ad612a51d96c1292651716cc8a"
+          "bytes": 6216,
+          "sha256": "9c6f276b3c2be48140da2b7781f5e59a117d1485718f27ab06904105c36d822e"
         }
       ]
     },

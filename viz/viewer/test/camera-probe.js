@@ -1,6 +1,23 @@
 import { Box3, Matrix4, Quaternion, Vector3 } from 'three'
 import { basis } from '../sites.js'
 
+// Independent envelopes for the lazy 2U console, blank and side frames.
+export function siteBoxes({ members = [], blank }) {
+  const top = 0.64 + 0.28 * (blank ? 1 : members.length - 1)
+  const boxes = [['console', new Box3(new Vector3(-0.71, 0.067, 0.498), new Vector3(0.71, 0.333, 0.72))]]
+  boxes.push([
+    'rear tie',
+    new Box3(new Vector3(-0.73, top - 0.073, -0.679), new Vector3(0.73, top - 0.007, -0.593)),
+  ])
+  if (blank) boxes.push(['blank', new Box3(new Vector3(-0.71, 0.352, 0.61), new Vector3(0.71, 0.608, 0.706))])
+  for (const [a, b] of [
+    [-0.845, -0.655],
+    [0.655, 0.845],
+  ])
+    boxes.push(['rail', new Box3(new Vector3(a, 0, -0.71), new Vector3(b, top, 0.71))])
+  return boxes
+}
+
 // Index by world X/Z, then test the eye in each candidate's own frame.
 export function cameraProbe(layer, fleet, models, sites, margin = 0) {
   const grid = new Map()
@@ -43,16 +60,9 @@ export function cameraProbe(layer, fleet, models, sites, margin = 0) {
     }
     add(modelBounds.get(id), matrix, id)
   }
-  // Geographic panels are lazy in the renderer. Include their shells,
-  // display faces and the circular base even when no labels are loaded.
-  for (const { position } of sites ?? []) {
-    const frame = basis(position).setPosition(...position)
-    add(new Box3(new Vector3(-0.76, 0.0625, 0.4975), new Vector3(0.76, 0.334, 0.7205)), frame, 'console')
-    add(
-      new Box3(new Vector3(-1.13, 0.0045, -1.13), new Vector3(1.13, 0.0795, 1.13)),
-      frame,
-      'CylinderGeometry',
-    )
+  for (const site of sites ?? []) {
+    const frame = site.frame ?? basis(site.position).setPosition(...site.position)
+    for (const [id, box] of siteBoxes(site)) add(box, frame, id)
   }
   const matrix = new Matrix4()
   for (const mesh of layer.children) {
@@ -71,11 +81,7 @@ export function cameraProbe(layer, fleet, models, sites, margin = 0) {
     if (!candidates) return
     for (const { bounds, inverse, id } of candidates) {
       p.copy(eye).applyMatrix4(inverse)
-      if (
-        bounds.containsPoint(p) &&
-        (id !== 'CylinderGeometry' || p.x * p.x + p.z * p.z <= bounds.max.x ** 2)
-      )
-        return id
+      if (bounds.containsPoint(p)) return id
     }
   }
   function probe({ eye, camera }, targets = []) {
@@ -90,10 +96,9 @@ export function cameraProbe(layer, fleet, models, sites, margin = 0) {
     })
     return { inside, visible }
   }
-  // Clip the segment to each local slab. For a circular base, minimize
-  // the squared distance to its axis over the remaining interval.
+  // Clip the segment to each local slab.
   const step = new Vector3()
-  function crosses({ inverse, bounds, id }, a, b) {
+  function crosses({ inverse, bounds }, a, b) {
     p.copy(a).applyMatrix4(inverse)
     step.copy(b).applyMatrix4(inverse).sub(p)
     let near = 0,
@@ -109,10 +114,7 @@ export function cameraProbe(layer, fleet, models, sites, margin = 0) {
       far = Math.min(far, Math.max(u, v))
       if (near > far) return false
     }
-    if (id !== 'CylinderGeometry') return true
-    const t = -(p.x * step.x + p.z * step.z) / (step.x ** 2 + step.z ** 2 || 1)
-    p.addScaledVector(step, Math.max(near, Math.min(far, t)))
-    return p.x ** 2 + p.z ** 2 <= bounds.max.x ** 2
+    return true
   }
   probe.segment = (a, b) => {
     if (Math.min(a.y, b.y) > roof) return

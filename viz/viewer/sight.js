@@ -30,18 +30,17 @@ function index(items) {
 export function sightlines(plan, fleet, platforms = []) {
   const solids = [...fleet, ...platforms]
   for (const site of plan.sites ?? []) {
-    const localBox = new Box3(new V(-0.76, 0.0625, 0.4975), new V(0.76, 0.334, 0.7205))
-    solids.push({ localBox, matrix: site.frame, bounds: localBox.clone().applyMatrix4(site.frame) })
-    // The site plinth supports the hardware. It obstructs movement but
-    // is the ground itself when tracing a tour's geographic focus.
-    const base = new Box3(new V(-1.13, 0.0045, -1.13), new V(1.13, 0.0795, 1.13))
-    solids.push({
-      localBox: base,
-      matrix: site.frame,
-      bounds: base.clone().applyMatrix4(site.frame),
-      cylinder: true,
-      floor: true,
-    })
+    // Keep the open space between the two side frames available for
+    // cable inspection. The console envelope stops just behind its LEDs.
+    function add(min, max) {
+      const localBox = new Box3(new V(...min), new V(...max))
+      solids.push({ localBox, matrix: site.frame, bounds: localBox.clone().applyMatrix4(site.frame) })
+    }
+    add([-0.71, 0.067, 0.498], [0.71, 0.333, 0.72])
+    if (site.blank) add([-0.71, 0.352, 0.61], [0.71, 0.608, 0.706])
+    const top = site.top
+    add([-0.73, top - 0.073, -0.679], [0.73, top - 0.007, -0.593])
+    for (const x of [-0.75, 0.75]) add([x - 0.095, 0, -0.71], [x + 0.095, top, 0.71])
   }
   const root = index(solids)
   const center = plan.devices
@@ -64,7 +63,7 @@ export function sightlines(plan, fleet, platforms = []) {
     local = new Ray()
   const point = new V(),
     span = new Box3()
-  let lengthSq, destination, leaving
+  let lengthSq, leaving
 
   function prepare(body) {
     body.inverse ??= body.matrix.clone().invert()
@@ -72,27 +71,11 @@ export function sightlines(plan, fleet, platforms = []) {
       .clone()
       .expandByVector(new V(margin, margin, margin).divide(new V().setFromMatrixScale(body.matrix)))
   }
-  // A round plinth has no corners. Clip the segment against its two
-  // caps, then find the closest point to the axis in that interval.
-  const tip = new V()
   function obstructs(body) {
     if (leaving?.has(body)) return false
     prepare(body)
     const box = body.padded
     local.copy(ray).applyMatrix4(body.inverse)
-    if (body.cylinder) {
-      const a = local.origin
-      const d = tip.copy(destination).applyMatrix4(body.inverse).sub(a)
-      if (d.y === 0 && (a.y < box.min.y || a.y > box.max.y)) return false
-      const low = d.y ? (box.min.y - a.y) / d.y : 0
-      const high = d.y ? (box.max.y - a.y) / d.y : 1
-      const t0 = Math.max(0, Math.min(low, high))
-      const t1 = Math.min(1, Math.max(low, high))
-      if (t0 > t1) return false
-      const t = -(a.x * d.x + a.z * d.z) / (d.x * d.x + d.z * d.z || 1)
-      point.copy(a).addScaledVector(d, Math.max(t0, Math.min(t1, t)))
-      return point.x * point.x + point.z * point.z <= box.max.x ** 2
-    }
     return (
       box.containsPoint(local.origin) ||
       (local.intersectBox(box, point) &&
@@ -106,7 +89,6 @@ export function sightlines(plan, fleet, platforms = []) {
     return obstructs(node)
   }
   function passage(from, to, contacts) {
-    destination = to
     leaving = contacts
     lengthSq = from.distanceToSquared(to)
     ray.origin.copy(from)
@@ -135,14 +117,6 @@ export function sightlines(plan, fleet, platforms = []) {
       prepare(node)
       const p = point.copy(eye).applyMatrix4(node.inverse)
       if (!node.padded.containsPoint(p)) return
-      if (node.cylinder) {
-        const r = Math.hypot(p.x, p.z)
-        if (r > node.padded.max.x) return
-        if (r > node.localBox.max.x) {
-          p.x *= node.localBox.max.x / r
-          p.z *= node.localBox.max.x / r
-        }
-      }
       p.clamp(node.localBox.min, node.localBox.max).applyMatrix4(node.matrix)
       contacts.set(node, eye.clone().sub(p))
     }
@@ -237,7 +211,7 @@ export function sightlines(plan, fleet, platforms = []) {
   }
   let near, far
   function trace(node) {
-    if (node.floor || !node.bounds.intersectsBox(span) || !ray.intersectsBox(node.bounds)) return
+    if (!node.bounds.intersectsBox(span) || !ray.intersectsBox(node.bounds)) return
     if (node.items) {
       for (const child of node.items) trace(child)
     } else {
@@ -295,11 +269,17 @@ export function sightlines(plan, fleet, platforms = []) {
       }
     }
     const out = new V().subVectors(target, center)
+    // The lower shelf sits directly under the router. Approach its
+    // front from just above the drive bays.
+    if (device?.site && device.id === 'host' && device.site.members.length > 1) {
+      const front = new V(0, 0, 1).transformDirection(device.matrix)
+      const shot = tryDirection(front.addScaledVector(up, 0.29))
+      if (shot) return shot
+    }
     let pose = tryDirection(normal.clone()) ?? tryDirection(out)
     if (pose) return pose
     if (device && radius) {
-      // A shallow look along the shelf sees a recessed host between
-      // the console lip and the router directly overhead.
+      // A lower shelf may only be visible through the open front.
       const front = new V(0, 0, 1).transformDirection(device.matrix)
       pose = tryDirection(front.addScaledVector(up, 0.18))
       if (pose) return pose

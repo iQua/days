@@ -85,3 +85,24 @@ test('rack doors clear the installed chassis and GPU vents leave the optical cag
         }
     }
 });
+
+test('site appliances separate the device activity lamp from individual optical ports', async () => {
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    for (const id of ['host', 'wan-router']) {
+        for (const lod of [0, 1]) {
+            const glb = readFileSync(new URL(`../out/${id}-lod${lod}.glb`, import.meta.url));
+            const { scene } = await loader.parseAsync(Uint8Array.from(glb).buffer, '');
+            const parts = new Map();
+            scene.traverse(mesh => {
+                if (mesh.isMesh) parts.set(mesh.material.name, mesh);
+            });
+            assert(parts.has('Perforated'), `${id} LOD${lod} lacks grille inserts`);
+            assert.equal(parts.get('Power')?.material.emissive.getHex(), 0);
+            const lamp = parts.get('Activity').geometry.boundingBox;
+            scene.traverse(node => {
+                if (node.name.startsWith('port_'))
+                    assert(lamp.distanceToPoint(node.position) > .010, `${id} LOD${lod} lights ${node.name}`);
+            });
+        }
+    }
+});
