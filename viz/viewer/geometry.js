@@ -103,6 +103,7 @@ function strips(layer, edges, uniforms, globe, dense) {
    }`,
     fragmentShader: `
    #include <logdepthbuf_pars_fragment>
+   #define RIBBON
    uniform float animate;
    uniform vec3 ramp[5];
    varying vec4 line;
@@ -133,7 +134,7 @@ function strips(layer, edges, uniforms, globe, dense) {
      #endif
      gl_FragColor=vec4(tint,value.y*(core*(.65+.22*u)+u*bloom));
      // Like the neutral strip and the site markers, emit display RGB.
-     gl_FragColor=sRGBTransferOETF(gl_FragColor);
+     gl_FragColor=clamp(sRGBTransferOETF(gl_FragColor),0.,1.);
    }`,
   })
   const mesh = new T.Mesh(geo, pickable(mat))

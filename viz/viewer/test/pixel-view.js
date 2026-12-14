@@ -249,6 +249,7 @@ async function compare(name) {
               [903, 132, 2228, 3086],
               [795, 113, 2228, 3086],
             ],
+      tokyo: [[1069, 346, 31, 'node/30']],
       abilene: [[954, 555, 45, 49]],
     }[name] ?? []
   const traces = crossings.map(([x, y, a, b]) => {
@@ -308,6 +309,7 @@ export async function pixelView(browser, base, out) {
     'globe2000',
     'clos',
     'wan',
+    'tokyo',
     'overlay',
     'torus',
     'fat-tree',
@@ -318,7 +320,7 @@ export async function pixelView(browser, base, out) {
   if (recording) cases.push('scalar', 'meter', 'houston')
   const bytes = await stacked()
   for (const name of cases)
-    for (const deviceScaleFactor of [1, 2]) {
+    for (const deviceScaleFactor of name === 'tokyo' ? [1] : [1, 2]) {
       const viewport = name === 'abilene' ? { width: 1728, height: 1117 } : { width: 1440, height: 900 }
       const page = await browser.newPage({ viewport, deviceScaleFactor })
       page.on('pageerror', e => errors.push(e.message))
@@ -331,6 +333,12 @@ export async function pixelView(browser, base, out) {
           window.onVizPicker = context => (window.picker = context)
         })
         let query = 'source=/examples/' + name + '.bin'
+        if (name === 'tokyo') {
+          // Same WAN rounds as the live demo, with the fallback Earth.
+          query = 'source=/examples/wan.bin'
+          await page.route('**/earth-cache/**', route => route.fulfill({ status: 404 }))
+          await page.route('**/hall-cache/**', route => route.fulfill({ status: 204 }))
+        }
         if (name === 'scalar') query = 'demo=abilene'
         if (name === 'meter')
           query =
@@ -358,6 +366,11 @@ export async function pixelView(browser, base, out) {
           )
         if (name === 'houston' || name === 'pulse23')
           assert.equal(await page.innerText('#round'), name === 'houston' ? '62' : '0')
+        if (name === 'tokyo') {
+          await page.click('#flow')
+          await page.locator('#seek').fill('40', { force: true })
+          await page.waitForFunction(() => document.querySelector('#round').textContent === '40')
+        }
         const data = await page.evaluate(compare, name)
         assert.equal(data.dpr, deviceScaleFactor)
         const { samples, ...info } = data
