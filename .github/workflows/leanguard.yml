@@ -122,30 +122,40 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - protocol: aqm
-            config: configs/ci/leanguard_aqm.toml
-            features: lean
-            checkers: legacy_aqm_check
+          - protocol: tcp-reno
+            config: configs/leanguard/tcp_reno.toml
+            checkers: days_tcp_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_tcp_check
+          - protocol: tcp-cubic
+            config: configs/leanguard/tcp_cubic.toml
+            checkers: days_tcp_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_tcp_check
           - protocol: dcqcn
-            config: configs/ci/leanguard_dcqcn.toml
-            features: dcqcn,l2_pfc,lean
-            checkers: legacy_aqm_check,legacy_dcqcn_check,legacy_aqm_dcqcn_check
+            config: configs/p14/dcqcn_t26.toml
+            checkers: days_dcqcn_check:trace,days_aqm_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_dcqcn_check:trace,days_aqm_check
+          - protocol: aqm
+            config: configs/leanguard/aqm_roce_acks_ramp.toml
+            checkers: days_aqm_check,days_dcqcn_check:trace,days_roce_check:trace,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_aqm_check,days_dcqcn_check:trace
           - protocol: pfc
-            config: configs/ci/leanguard_pfc.toml
-            features: l2_pfc,lean
-            checkers: legacy_pfc_check,legacy_aqm_check
-          - protocol: cubic
-            config: configs/ci/leanguard_cubic.toml
-            features: lean
-            checkers: legacy_aqm_check,legacy_cubic_check
+            config: configs/leanguard/pfc_switch.toml
+            checkers: days_mechanisms_check:pfc,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
           - protocol: drr
-            config: configs/ci/leanguard_drr.toml
-            features: lean
-            checkers: legacy_aqm_check,legacy_drr_check
+            config: configs/leanguard/sched_drr.toml
+            checkers: days_mechanisms_check:drr,days_mechanisms_check:taildrop
           - protocol: wfq
-            config: configs/ci/leanguard_wfq.toml
-            features: lean
-            checkers: legacy_aqm_check,legacy_wfq_check
+            config: configs/leanguard/wfq_pfc.toml
+            checkers: days_mechanisms_check:wfq,days_mechanisms_check:pfc,days_mechanisms_check:taildrop
+          - protocol: sp
+            config: configs/leanguard/sched_sp.toml
+            checkers: days_sp_check,days_mechanisms_check:taildrop
+            coverage_checkers: days_sp_check
+          - protocol: replay
+            config: configs/leanguard/tcp_reno.toml
+            witness_checker: replay
+            checkers: days_mechanisms_check:replay,days_tcp_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
+            coverage_checkers: days_tcp_check
 
     steps:
       - name: Checkout
@@ -161,9 +171,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-leanguard-${{ matrix.protocol }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-leanguard-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-leanguard-${{ matrix.protocol }}-
             ${{ runner.os }}-cargo-leanguard-
             ${{ runner.os }}-cargo-
 
@@ -179,15 +188,23 @@ jobs:
       - name: Run Days and LeanGuard checkers
         env:
           SUMMARY_PATH: leanguard-${{ matrix.protocol }}.json
+          LOG_PATH: logs/ci/leanguard-${{ matrix.protocol }}
+          WITNESS_CHECKER: ${{ matrix.witness_checker }}
         run: |
-          cargo build -p days-legacy --features "${{ matrix.features }}" --bin days-legacy
+          rm -rf "$LOG_PATH"
+          args=(
+            --engine days
+            --mode simulate-and-check
+            --config "${{ matrix.config }}"
+            --log-path "$LOG_PATH"
+            --checker-dir lean/.lake/build/bin
+            --coverage
+          )
+          if [ -n "$WITNESS_CHECKER" ]; then
+            args+=(--witness-checker "$WITNESS_CHECKER")
+          fi
           set +e
-          cargo run --bin leanguard-run -- \
-            --config "${{ matrix.config }}" \
-            --legacy-runner target/debug/days-legacy \
-            --checker-dir lean/.lake/build/bin \
-            --coverage \
-            > "$SUMMARY_PATH"
+          cargo run --bin leanguard-run -- "${args[@]}" > "$SUMMARY_PATH"
           status=$?
           set -e
           cat "$SUMMARY_PATH"
@@ -197,47 +214,120 @@ jobs:
         env:
           SUMMARY_PATH: leanguard-${{ matrix.protocol }}.json
           EXPECTED_CHECKERS: ${{ matrix.checkers }}
+          COVERAGE_CHECKERS: ${{ matrix.coverage_checkers }}
         run: |
           python3 - <<'PY'
           import json
+          import math
           import os
+          import pathlib
+          import re
           import sys
 
           summary_path = os.environ["SUMMARY_PATH"]
           expected = [name for name in os.environ["EXPECTED_CHECKERS"].split(",") if name]
+          expected_coverage = {
+              name for name in os.environ.get("COVERAGE_CHECKERS", "").split(",") if name
+          }
 
           with open(summary_path, "r", encoding="utf-8") as handle:
               summary = json.load(handle)
 
-          if not summary.get("accept") or summary.get("days") != "ok":
+          if (
+              not summary.get("accept")
+              or summary.get("days") != "ok"
+              or summary.get("determinism") != "ok"
+          ):
               print(json.dumps(summary, indent=2), file=sys.stderr)
               raise SystemExit("LeanGuard run did not accept the trace certificate")
 
-          traces = summary.get("trace_discovery", {}).get("traces") or []
-          if not traces:
+          discovery = summary.get("trace_discovery") or {}
+          traces = discovery.get("traces") or []
+          if discovery.get("mode") != "manifest" or not traces:
               print(json.dumps(summary, indent=2), file=sys.stderr)
-              raise SystemExit("LeanGuard run discovered no traces")
+              raise SystemExit("LeanGuard run did not discover traces from manifest")
 
-          results = {result["checker"]: result for result in summary.get("checker_results", [])}
+          results = {
+              result["checker"]: result for result in summary.get("checker_results", [])
+          }
           missing = [checker for checker in expected if checker not in results]
           rejected = [
               checker
               for checker in expected
-              if checker in results and results[checker].get("status") != "accept"
+              if checker in results
+              and (
+                  results[checker].get("status") != "accept"
+                  or results[checker].get("exit_code") != 0
+              )
           ]
+
+          def csv_data_rows(path):
+              csv_path = pathlib.Path(path)
+              if not csv_path.is_file():
+                  return None
+              with csv_path.open("r", encoding="utf-8") as csv_handle:
+                  non_empty = sum(1 for line in csv_handle if line.strip())
+              return max(non_empty - 1, 0)
+
+          def primary_csv_rows(argv):
+              for arg in argv[1:]:
+                  if arg.endswith(".csv"):
+                      return csv_data_rows(arg)
+              return None
+
           empty_evidence = []
+          details = []
           for checker in expected:
               result = results.get(checker)
               if not result:
                   continue
-              stats = result.get("stats") or {}
-              rows = stats.get("rows", 0)
-              processed = stats.get("processed_rows", 0)
-              cover = result.get("coverage") or []
-              if rows <= 0 or processed != rows or not cover:
-                  empty_evidence.append(
-                      f"{checker}(rows={rows}, processed_rows={processed}, cover={len(cover)})"
+              runtime_ms = result.get("runtime_ms")
+              if (
+                  isinstance(runtime_ms, bool)
+                  or not isinstance(runtime_ms, (int, float))
+                  or not math.isfinite(runtime_ms)
+                  or runtime_ms < 0
+              ):
+                  empty_evidence.append(f"{checker}(runtime_ms={runtime_ms})")
+                  continue
+              stdout = (result.get("stdout") or "").strip()
+              if checker == "days_mechanisms_check:replay":
+                  match = re.fullmatch(r"ACCEPT dispatches=(\d+)", stdout)
+                  dispatches = int(match.group(1)) if match else 0
+                  events_rows = csv_data_rows(
+                      pathlib.Path(summary.get("log_path", "")) / "witnesses" / "events.csv"
                   )
+                  if "witnesses" not in traces or dispatches <= 0 or not events_rows:
+                      empty_evidence.append(
+                          f"{checker}(stdout={stdout!r}, witnesses={'witnesses' in traces}, "
+                          f"events_rows={events_rows})"
+                      )
+                      continue
+                  details.append(f"{checker}(dispatches={dispatches}, {runtime_ms:.1f}ms)")
+                  continue
+
+              csv_rows = primary_csv_rows(result.get("argv") or [])
+              if stdout != "ACCEPT" or not csv_rows:
+                  empty_evidence.append(f"{checker}(stdout={stdout!r}, csv_rows={csv_rows})")
+                  continue
+
+              stats = result.get("stats")
+              cover = result.get("coverage")
+              if checker in expected_coverage or stats is not None or cover is not None:
+                  rows = (stats or {}).get("rows", 0)
+                  processed = (stats or {}).get("processed_rows", 0)
+                  cover_list = cover or []
+                  if rows <= 0 or processed != rows or rows != csv_rows or not cover_list:
+                      empty_evidence.append(
+                          f"{checker}(rows={rows}, processed_rows={processed}, "
+                          f"csv_rows={csv_rows}, cover={len(cover_list)})"
+                      )
+                      continue
+                  details.append(
+                      f"{checker}(rows={processed}, cover={len(cover_list)}, {runtime_ms:.1f}ms)"
+                  )
+              else:
+                  details.append(f"{checker}(rows={csv_rows}, {runtime_ms:.1f}ms)")
 
           if missing or rejected or empty_evidence:
               print(json.dumps(summary, indent=2), file=sys.stderr)
@@ -247,17 +337,12 @@ jobs:
                   print(f"Expected checkers did not accept: {rejected}", file=sys.stderr)
               if empty_evidence:
                   print(
-                      "Expected checkers lacked nonempty coverage/row evidence: "
+                      "Expected checkers lacked nonempty evidence: "
                       + ", ".join(empty_evidence),
                       file=sys.stderr,
                   )
               raise SystemExit(1)
 
-          details = [
-              f"{checker}(rows={results[checker]['stats']['processed_rows']}, "
-              f"cover={len(results[checker]['coverage'])})"
-              for checker in expected
-          ]
           print("Accepted checkers with evidence: " + ", ".join(details))
           PY
 

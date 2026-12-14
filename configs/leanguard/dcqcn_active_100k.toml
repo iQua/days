@@ -1,0 +1,63 @@
+# Long active Mellanox DCQCN configuration for Days trace-checker scaling (>=100K rows).
+# Derived from configs/p16/dcqcn_mlx_blocked.toml (itself derived from
+# configs/p14/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
+# legacy log_path, and scaled per-flow transfer `size` from 2 MB to 11 MB (duration = 0.2 s so
+# both flows run to natural completion) so two contending DCQCN flows actively drive ECN marking,
+# CNP feedback, rate cuts, alpha updates, and recovery over >100,000 DCQCN transitions.
+
+seed = 42
+edges = [[0, 1], [1, 2], [2, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.2
+
+[switch]
+port_rate = 1000000000
+capacity = 512
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 512_000
+ecn = { kmin_bytes = 103_000, kmax_bytes = 103_000, pmax = 1 }
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 11000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 5.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+rp_timer_ns = 100000
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 11000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 5.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+rp_timer_ns = 100000
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0

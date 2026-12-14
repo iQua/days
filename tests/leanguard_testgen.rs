@@ -15,6 +15,8 @@ fn script(path: &Path, commands: &str) {
 fn testgen(dir: &Path) -> assert_cmd::Command {
     let mut cmd = cargo_bin_cmd!("leanguard-testgen");
     cmd.current_dir(dir).args([
+        "--engine",
+        "legacy",
         "--corpus-root",
         "corpus",
         "--checker-dir",
@@ -94,7 +96,10 @@ fn fuzz_and_campaign_record_checker_points_unless_signatures_are_selected() {
                     .starts_with("trace_kind_hash:aqm_events.csv:")
             );
         } else {
-            assert_eq!(global["observed"], json!(["taildrop_enqueue"]));
+            assert_eq!(
+                global["observed"],
+                json!(["legacy_aqm_check::taildrop_enqueue"])
+            );
             let report = &summary["checker_results"][0];
             let path = report["coverage_path"].as_str().unwrap();
             assert!(dir.join(path).is_file(), "{summary}");
@@ -508,6 +513,7 @@ fn replay_from_inside_a_case_recognizes_older_relative_metadata() {
     fs::write(&metadata, old.to_string()).unwrap();
     let result = run(cargo_bin_cmd!("leanguard-testgen")
         .current_dir(&case)
+        .args(["--engine", "legacy"])
         .arg("--corpus-root")
         .arg(dir.join("corpus"))
         .arg("--legacy-runner")

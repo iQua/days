@@ -1,0 +1,80 @@
+# Days testgen seed (TCP CUBIC, 5-flow TailDrop bottleneck).
+# Provenance: derived from configs/leanguard/tcp_cubic.toml. Raised flow size (20000 -> 22000)
+# so a flow completes an ACK in congestion avoidance (cubic_ca_exact) in addition to slow start,
+# K computation, fast recovery, and timeout.
+
+seed = 16
+edges = [[0, 6], [1, 6], [2, 6], [3, 6], [4, 6], [5, 6]]
+hosts = [0, 1, 2, 3, 4, 5]
+duration = 2.0
+
+[switch]
+port_rate = 1000000000
+capacity = 8
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[0, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 22000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "CUBIC"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[1, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 22000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "CUBIC"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[2, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 22000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "CUBIC"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[3, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 22000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "CUBIC"
+
+[[flow]]
+flow_type = "TCP"
+graph = [[4, 5]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 22000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "CUBIC"

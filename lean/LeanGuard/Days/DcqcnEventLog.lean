@@ -1,7 +1,9 @@
 import DaysExecutor.Event
 import LeanGuard.Days.Dcqcn.Semantics
 import LeanGuard.Shared.Check
+import LeanGuard.Shared.Coverage
 import LeanGuard.Shared.Csv
+import LeanGuard.Shared.TraceSpec
 
 namespace LeanGuard.Days.DcqcnEventLog
 
@@ -171,39 +173,257 @@ structure SourceState where
   frozen : Bool
   lastTick : Option Nat
   interval : Option Nat
+  deriving Repr
+
+structure ReplayState where
+  sources : Std.HashMap Nat SourceState := ∅
+  lastKey : Option (DaysExecutor.EventKey × Nat) := none
+  deriving Repr
+
+def rowKeyLt (a b : DaysExecutor.EventKey × Nat) : Bool :=
+  decide (a.1 < b.1 || (a.1 = b.1 && a.2 < b.2))
+
+def canonicalizeRows (rows : List Row) : Except String (List Row) := do
+  require 1 (!rows.isEmpty) "empty DCQCN trace"
+  checkOrder rows
+  pure rows
 
 /-- A flow has one owner and one controller. Every unreliable tick has a row, so even the
 standalone log must fit a single grid. Witness replay additionally pins its origin and spacing. -/
-def checkRows (rows : List Row) : Except String Unit := do
-  require 1 (!rows.isEmpty) "empty DCQCN trace"
-  checkOrder rows
-  let mut sources : Std.HashMap Nat SourceState := ∅
-  for row in rows do
-    let mut lastTick := none
-    let mut interval := none
-    match sources.get? row.flowId with
+def stepRow (state : ReplayState) (row : Row) : Except String ReplayState := do
+  match state.lastKey with
+  | none => pure ()
+  | some previous =>
+      require row.srcLine (rowKeyLt previous (row.key, row.flowId))
+        "duplicate or backward (event key, flow)"
+  let (lastTick, interval) ←
+    match state.sources.get? row.flowId with
     | none =>
         require row.srcLine (row.before = Dcqcn.pristine row.config)
           s!"DCQCN first state is not pristine for source (node_id={row.nodeId}, flow_id={row.flowId})"
+        pure (none, none)
     | some prior =>
         require row.srcLine (prior.node = row.nodeId) "DCQCN flow changed sender"
-        lastTick := prior.lastTick
-        interval := prior.interval
         require row.srcLine (!prior.frozen)
           s!"DCQCN row after the freeze of source (node_id={row.nodeId}, flow_id={row.flowId})"
         require row.srcLine (prior.config = row.config)
           s!"DCQCN config discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
         require row.srcLine (prior.after = row.before)
           s!"DCQCN state discontinuity for source (node_id={row.nodeId}, flow_id={row.flowId})"
-    checkRow row
+        pure (prior.lastTick, prior.interval)
+  checkRow row
+  let (lastTick, interval) ←
     if row.kind = .tick then
-      if let some t := lastTick then
-        let gap := row.key.timeNs - t
-        require row.srcLine (gap > 0 && interval.all (· == gap)) "irregular DCQCN tick grid"
-        interval := some gap
-      lastTick := some row.key.timeNs
-    sources := sources.insert row.flowId
-      ⟨row.nodeId, row.config, row.after, row.frozen, lastTick, interval⟩
+      let interval ←
+        match lastTick with
+        | none => pure interval
+        | some t =>
+            let gap := row.key.timeNs - t
+            require row.srcLine (gap > 0 && interval.all (· == gap)) "irregular DCQCN tick grid"
+            pure (some gap)
+      pure (some row.key.timeNs, interval)
+    else
+      pure (lastTick, interval)
+  pure
+    { sources := state.sources.insert row.flowId
+        ⟨row.nodeId, row.config, row.after, row.frozen, lastTick, interval⟩
+      lastKey := some (row.key, row.flowId) }
+
+/-- Observational alpha-update coverpoints mirroring `Dcqcn.alphaThrough`. -/
+def observeAlphaThrough (cov : CoverageState) (config : Dcqcn.Config)
+    (state : Dcqcn.State) (time : Nat) : CoverageState :=
+  if time < state.nextAlphaNs || state.nextAlphaNs = Dcqcn.maxU64 ||
+      config.alphaIntervalNs = 0 then
+    cov
+  else
+    let ticks := (time - state.nextAlphaNs) / config.alphaIntervalNs + 1
+    let cov := if state.alphaPending then covHit cov "alpha_increase" else cov
+    if !state.alphaPending || ticks > 1 then covHit cov "alpha_decay" else cov
+
+/-- Observational replay mirroring `Dcqcn.materialize`, recording semantic branch coverpoints
+without altering replay state or verdicts. -/
+def observeMaterialize (config : Dcqcn.Config) (state : Dcqcn.State) (bound : Nat)
+    (cov : CoverageState) (changed : Bool := false) : Dcqcn.State × CoverageState × Bool :=
+  if _hstop : bound ≤ min (Dcqcn.increaseDue state) (Dcqcn.decreaseDue state) ∨
+      Dcqcn.maxU64 ≤ min (Dcqcn.increaseDue state) (Dcqcn.decreaseDue state) ∨
+      config.increaseIntervalNs = 0 then
+    (state, cov, changed)
+  else if _hinc : Dcqcn.increaseDue state ≤ Dcqcn.decreaseDue state then
+    let cov :=
+      if Dcqcn.increaseDue state = Dcqcn.decreaseDue state then
+        covHit cov "coincident_increase_decrease"
+      else
+        cov
+    let steps := config.fastRecoverySteps
+    let (cov, target) :=
+      if state.stage = steps then
+        let raw := state.targetRateBps + config.additiveRateBps
+        let cov := covHit cov "additive_increase"
+        let cov := if config.maximumRateBps ≤ raw then covHit cov "target_clamped_max" else cov
+        (cov, min config.maximumRateBps raw)
+      else if steps < state.stage then
+        let raw := state.targetRateBps + config.hyperRateBps
+        let cov := covHit cov "hyper_increase"
+        let cov := if config.maximumRateBps ≤ raw then covHit cov "target_clamped_max" else cov
+        (cov, min config.maximumRateBps raw)
+      else
+        (covHit cov "fast_recovery", state.targetRateBps)
+    let cov :=
+      if state.currentRateBps % 2 = 1 && target % 2 = 1 then
+        covHit cov "increase_odd_average_floor"
+      else
+        cov
+    observeMaterialize config (Dcqcn.increaseFire config state (Dcqcn.increaseDue state))
+      bound cov true
+  else
+    let decTime := Dcqcn.decreaseDue state
+    let cov := observeAlphaThrough cov config state decTime
+    let ticked := Dcqcn.alphaThrough config state decTime
+    let cov :=
+      if config.clampTargetRate || ticked.1.stage ≠ 0 then
+        covHit cov "decrease_updates_target"
+      else
+        covHit cov "decrease_keeps_target"
+    let cut := ticked.1.currentRateBps * (2 ^ 64 - ticked.1.alphaQ63) / 2 ^ 64
+    let cov :=
+      if cut ≤ config.minimumRateBps then
+        covHit cov "rate_clamped_min"
+      else
+        covHit cov "decrease_cut"
+    observeMaterialize config (Dcqcn.decreaseCheck config ticked.1 decTime) bound cov true
+termination_by
+  (if state.decreasePending then bound + 1 else 0) + (bound - Dcqcn.increaseDue state)
+decreasing_by
+  · have harmed : state.increaseArmed = true := by
+      cases h : state.increaseArmed
+      · simp [Dcqcn.increaseDue, h] at _hstop _hinc; omega
+      · rfl
+    simp only [Dcqcn.increaseDue, harmed, if_true] at _hstop _hinc ⊢
+    simp only [Dcqcn.increaseFire, harmed, if_true, Dcqcn.later]
+    split <;> omega
+  · have hpending : state.decreasePending = true := by
+      cases h : state.decreasePending
+      · simp [Dcqcn.decreaseDue, h] at _hstop _hinc
+        omega
+      · rfl
+    simp only [hpending, if_true, Dcqcn.decreaseCheck, Bool.false_eq_true, if_false]
+    omega
+
+/-- Observational semantic coverpoints for the Days Mellanox-form DCQCN controller. -/
+def recordCover (coverage : CoverageState) (row : Row) : CoverageState :=
+  let cov := covTick coverage
+  if !Dcqcn.validConfig row.config then
+    cov
+  else
+    match row.kind with
+    | .feedback =>
+        if !row.before.armed then
+          covHit cov "first_feedback_arm"
+        else
+          let (materialized, cov, _) :=
+            observeMaterialize row.config row.before row.key.timeNs cov
+          let cov :=
+            if row.key.timeNs = 0 then cov
+            else observeAlphaThrough cov row.config materialized (row.key.timeNs - 1)
+          if materialized.decreasePending then
+            covHit cov "feedback_decrease_gated"
+          else
+            covHit cov "feedback_decrease_opened"
+    | .tick | .advance =>
+        if row.frozen then
+          if !row.before.armed then
+            covHit cov "freeze_unarmed"
+          else
+            let cov := covHit cov "freeze_armed"
+            let (materialized, cov, _) :=
+              observeMaterialize row.config row.before row.boundNs cov
+            if row.boundNs = 0 then cov
+            else observeAlphaThrough cov row.config materialized (row.boundNs - 1)
+        else
+          let (_, cov, changed) :=
+            observeMaterialize row.config row.before row.boundNs cov
+          match row.kind with
+          | .tick =>
+              if changed then covHit cov "tick_rate_update" else covHit cov "tick_idle"
+          | .advance =>
+              if changed then covHit cov "advance_rate_update" else cov
+          | .feedback => cov
+
+def traceSpec : TraceSpec :=
+  { Row := Row
+    State := ReplayState
+    init := {}
+    step := stepRow }
+
+def observeCoverage (coverage : CoverageState) (_ : ReplayState) (row : Row) : CoverageState :=
+  recordCover coverage row
+
+def replayCanonicalRowsWithCoverage (rows : List Row) (coverage : CoverageState) :
+    Except (String × CoverageState) (ReplayState × CoverageState) :=
+  TraceSpec.replayWithObserverM traceSpec observeCoverage traceSpec.init rows coverage
+
+theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState}
+    {state : ReplayState} {coverage' : CoverageState} :
+    replayCanonicalRowsWithCoverage rows coverage = .ok (state, coverage') →
+      TraceSpec.Replay traceSpec traceSpec.init rows state := by
+  intro h
+  exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
+
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (coverage : CoverageState) :
+    Except.mapError Prod.fst
+        ((replayCanonicalRowsWithCoverage rows coverage).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows coverage
+
+def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
+  match canonicalizeRows rows with
+  | .error error => .error (error, {})
+  | .ok sorted =>
+      match replayCanonicalRowsWithCoverage sorted {} with
+      | .error error => .error error
+      | .ok (_, coverage) => .ok coverage
+
+def checkRows (rows : List Row) : Except String Unit :=
+  match canonicalizeRows rows with
+  | .error error => .error error
+  | .ok sorted =>
+      match TraceSpec.replayM traceSpec traceSpec.init sorted with
+      | .error error => .error error
+      | .ok _ => .ok ()
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
+    checkRowsWithCoverage rows = .ok coverage →
+      ∃ sorted state,
+        canonicalizeRows rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalizeRows rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun⟩
+
+theorem checkRowsWithCoverage_agrees (rows : List Row) :
+    Except.mapError Prod.fst ((checkRowsWithCoverage rows).map (fun _ => ())) =
+      checkRows rows := by
+  unfold checkRowsWithCoverage checkRows
+  cases hcanon : canonicalizeRows rows with
+  | error error => rfl
+  | ok sorted =>
+      have hagrees := replayCanonicalRowsWithCoverage_agrees sorted {}
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error err =>
+          simp [hrun, Except.map, Except.mapError] at hagrees ⊢
+          simp [← hagrees]
+      | ok pair =>
+          simp [hrun, Except.map, Except.mapError] at hagrees ⊢
+          simp [← hagrees]
 
 def readCompanion (csv : String) : Except String (List Row) := do
   let rows ← parseCsv csv (allowEmpty := true)
@@ -284,5 +504,52 @@ def checkCnpJoin (rows : List Row) (cnps : List CnpArrival) : Except String Unit
     if row.kind = .feedback && unreliable.contains row.flowId &&
         feedback.getD (row.key.timeNs, row.flowId) 0 > 0 then
       throw s!"dcqcn: line {row.srcLine}: DCQCN feedback row of unreliable flow {row.flowId} with no CNP arrival at its time"
+
+def checkTrace (rows : List Row) (cnps : List CnpArrival) : Except String Unit :=
+  match checkRows rows with
+  | .error error => .error error
+  | .ok _ => checkCnpJoin rows cnps
+
+def checkTraceWithCoverage (rows : List Row) (cnps : List CnpArrival) : CheckOutcome :=
+  match checkRowsWithCoverage rows with
+  | .error error => .error error
+  | .ok coverage =>
+      match checkCnpJoin rows cnps with
+      | .ok _ => .ok coverage
+      | .error error => .error (error, coverage)
+
+theorem checkTraceWithCoverage_sound {rows : List Row} {cnps : List CnpArrival}
+    {coverage : CoverageState} :
+    checkTraceWithCoverage rows cnps = .ok coverage →
+      ∃ sorted state,
+        canonicalizeRows rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state ∧
+        checkCnpJoin rows cnps = .ok () := by
+  intro h
+  unfold checkTraceWithCoverage at h
+  cases hrows : checkRowsWithCoverage rows with
+  | error error => simp [hrows] at h
+  | ok cov =>
+      simp [hrows] at h
+      cases hjoin : checkCnpJoin rows cnps with
+      | error error => simp [hjoin] at h
+      | ok u =>
+          cases u
+          rcases checkRowsWithCoverage_sound hrows with ⟨sorted, state, hcanon, hreplay⟩
+          exact ⟨sorted, state, hcanon, hreplay, rfl⟩
+
+theorem checkTraceWithCoverage_agrees (rows : List Row) (cnps : List CnpArrival) :
+    Except.mapError Prod.fst ((checkTraceWithCoverage rows cnps).map (fun _ => ())) =
+      checkTrace rows cnps := by
+  unfold checkTraceWithCoverage checkTrace
+  have hagrees := checkRowsWithCoverage_agrees rows
+  cases hrows : checkRowsWithCoverage rows with
+  | error err =>
+      simp [hrows, Except.map, Except.mapError] at hagrees ⊢
+      simp [← hagrees]
+  | ok cov =>
+      simp [hrows, Except.map, Except.mapError] at hagrees ⊢
+      rw [← hagrees]
+      cases checkCnpJoin rows cnps <;> rfl
 
 end LeanGuard.Days.DcqcnEventLog

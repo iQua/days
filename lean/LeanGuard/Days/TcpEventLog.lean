@@ -521,6 +521,11 @@ theorem replayCanonicalRowsWithCoverage_sound {rows : List Row} {cov : CoverageS
   intro h
   exact TraceSpec.replayWithObserverM_sound traceSpec observeCoverage h
 
+theorem replayCanonicalRowsWithCoverage_agrees (rows : List Row) (cov : CoverageState) :
+    Except.mapError Prod.fst ((replayCanonicalRowsWithCoverage rows cov).map Prod.fst) =
+      TraceSpec.replayM traceSpec traceSpec.init rows :=
+  TraceSpec.replayWithObserverM_agrees traceSpec observeCoverage traceSpec.init rows cov
+
 def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
   match canonicalizeTcpRows rows with
   | .error error => .error (error, {})
@@ -528,6 +533,24 @@ def checkRowsWithCoverage (rows : List Row) : CheckOutcome :=
       match replayCanonicalRowsWithCoverage sorted {} with
       | .ok (_, coverage) => .ok coverage
       | .error error => .error error
+
+theorem checkRowsWithCoverage_sound {rows : List Row} {coverage : CoverageState} :
+    checkRowsWithCoverage rows = .ok coverage →
+      ∃ sorted state,
+        canonicalizeTcpRows rows = .ok sorted ∧
+        TraceSpec.Replay traceSpec traceSpec.init sorted state := by
+  intro h
+  unfold checkRowsWithCoverage at h
+  cases hcanon : canonicalizeTcpRows rows with
+  | error error => simp [hcanon] at h
+  | ok sorted =>
+      simp [hcanon] at h
+      cases hrun : replayCanonicalRowsWithCoverage sorted {} with
+      | error error => simp [hrun] at h
+      | ok pair =>
+          rcases pair with ⟨state, coverage'⟩
+          simp [hrun] at h
+          exact ⟨sorted, state, rfl, replayCanonicalRowsWithCoverage_sound hrun⟩
 
 def checkRows (rows : List Row) : Except String Unit := do
   match checkRowsWithCoverage rows with
