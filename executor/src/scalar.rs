@@ -7,7 +7,7 @@ use std::fmt;
 use num_bigint::BigUint;
 use num_rational::Ratio;
 
-use crate::fel::FutureEvents;
+use crate::fel::ScalarFutureEvents;
 use crate::packet_store::{PacketStore, Resident};
 use crate::stage_index::{HostStageIndex, HostStageSlot, ProbedTable, StageScanProbe};
 use crate::{
@@ -280,6 +280,11 @@ pub enum ExecutionError {
     NonMonotoneChild {
         parent: EventKey,
         child: EventKey,
+    },
+    /// An event inserted into Scalar's monotone future-event list preceded its timestamp floor.
+    NonMonotoneEventTime {
+        floor_ns: u64,
+        key: EventKey,
     },
     /// A superseded retransmission timer had no scheduled event to remove.
     ///
@@ -837,6 +842,12 @@ impl fmt::Display for ExecutionError {
                     "child key {child:?} does not advance parent {parent:?}"
                 )
             }
+            Self::NonMonotoneEventTime { floor_ns, key } => {
+                write!(
+                    formatter,
+                    "event key {key:?} precedes Scalar future-event floor {floor_ns} ns"
+                )
+            }
             Self::SupersededTimerMissing {
                 node,
                 payload,
@@ -944,16 +955,16 @@ fn run_scalar_event_loop<'image, const HOT_POP: bool>(
     let mut children = Vec::new();
     let mut superseded = Vec::new();
 
-    while events.peek_key().is_some_and(|key| {
-        key.time_ns <= image.stop_time_ns
-            && exclusive_horizon_ns.is_none_or(|horizon_ns| key.time_ns < horizon_ns)
+    while events.peek_min_time_ns().is_some_and(|time_ns| {
+        time_ns <= image.stop_time_ns
+            && exclusive_horizon_ns.is_none_or(|horizon_ns| time_ns < horizon_ns)
     }) {
         let event = if HOT_POP {
             events.pop_hot()
         } else {
             events.pop()
         }?
-        .expect("peek_key established a pending event");
+        .expect("peek_min_time_ns established a pending event");
         transitions.dispatch(event, &mut children)?;
         after_dispatch(&transitions, event, &children);
         transitions.take_superseded_timers(&mut superseded);
@@ -8124,9 +8135,9 @@ fn indexed_lookup<T>(table: &[T], id: u64, matches_id: impl Fn(&T) -> bool) -> O
 
 /// The image's initial events as the run's future-event list. A duplicate key is refused here, at
 /// the first event in image order that repeats an earlier key, as the ordered map refused it.
-fn initial_event_queue(image: &SimulationImage) -> Result<FutureEvents, ExecutionError> {
+fn initial_event_queue(image: &SimulationImage) -> Result<ScalarFutureEvents, ExecutionError> {
     let mut keys = BTreeSet::new();
-    let mut events = FutureEvents::with_capacity(image.initial_events.len());
+    let mut events = ScalarFutureEvents::with_capacity(image.initial_events.len());
     for event in image.initial_events.iter().copied() {
         if !keys.insert(event.key) {
             return Err(ExecutionError::DuplicateEventKey(event.key));
