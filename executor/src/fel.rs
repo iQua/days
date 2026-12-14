@@ -168,6 +168,13 @@ impl FutureEvents {
     }
 }
 
+/// Maximum empty bucket capacity retained across pulls (16,384 × 56 B ≈ 917 KiB).
+///
+/// Low buckets (short timestamp deltas) are pulled frequently and stay tiny, so keeping their
+/// buffers avoids per-pull reallocations. Higher buckets fill once per power-of-two timestamp
+/// crossing and would otherwise keep tens of megabytes of empty capacity across bit positions.
+const MAX_RETAINED_BUCKET_CAPACITY: usize = 16_384;
+
 /// The global future-event list of one Scalar run, popped in ascending `EventKey` order.
 ///
 /// Scalar holds all pending events of the whole network in one queue (often ~1M events, tens of
@@ -289,7 +296,12 @@ impl ScalarFutureEvents {
 
     /// Pulls the lowest non-empty bucket `b`, advancing `last_time_ns` to `new_last`, moving all
     /// events at `new_last` into `current` (reusing its heap buffer via O(k) heapify) and
-    /// scattering the rest into strictly lower buckets `0..b`. Retains `buckets[b]`'s capacity.
+    /// scattering the rest into strictly lower buckets `0..b`.
+    ///
+    /// Small buckets (`capacity <= MAX_RETAINED_BUCKET_CAPACITY`) keep their buffers in place.
+    /// Large buckets compact their largest destination bucket in place inside the drained buffer
+    /// (when that destination has insufficient capacity) and exact-reserve the remaining
+    /// destinations so empty high-bit capacity does not accumulate across timestamp crossings.
     #[inline(never)]
     fn pull_next_bucket(&mut self, b: usize, new_last: u64) {
         debug_assert!(self.current.is_empty());
@@ -299,20 +311,79 @@ impl ScalarFutureEvents {
 
         let mut current = std::mem::take(&mut self.current).into_vec();
         let mut drained = std::mem::take(&mut self.buckets[b]);
-        for event in drained.drain(..) {
-            let time_ns = event.key.time_ns;
-            if time_ns == new_last {
-                current.push(Pending(event));
-            } else {
-                let dst = Self::bucket_index(time_ns, new_last);
-                self.buckets[dst].push(event);
-                if time_ns < self.bucket_min[dst] {
-                    self.bucket_min[dst] = time_ns;
+        if drained.capacity() <= MAX_RETAINED_BUCKET_CAPACITY {
+            for event in drained.drain(..) {
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current.push(Pending(event));
+                } else {
+                    let dst = Self::bucket_index(time_ns, new_last);
+                    self.buckets[dst].push(event);
+                    if time_ns < self.bucket_min[dst] {
+                        self.bucket_min[dst] = time_ns;
+                    }
+                    self.non_empty |= 1_u64 << dst;
                 }
-                self.non_empty |= 1_u64 << dst;
+            }
+            self.buckets[b] = drained;
+        } else {
+            let mut counts = [0_usize; 64];
+            let mut current_count = 0_usize;
+            for event in &drained {
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current_count += 1;
+                } else {
+                    counts[Self::bucket_index(time_ns, new_last)] += 1;
+                }
+            }
+            let mut keep_dst = None;
+            let mut keep_count = 0_usize;
+            for (dst, &count) in counts[..b].iter().enumerate() {
+                if count > keep_count && count > self.buckets[dst].capacity() {
+                    keep_count = count;
+                    keep_dst = Some(dst);
+                }
+            }
+            if current.capacity() < current_count {
+                current.reserve_exact(current_count - current.len());
+            }
+            for (dst, &count) in counts[..b].iter().enumerate() {
+                if count > 0 && Some(dst) != keep_dst && self.buckets[dst].capacity() < count {
+                    debug_assert!(self.buckets[dst].is_empty());
+                    self.buckets[dst].reserve_exact(count);
+                }
+            }
+            let mut write = 0_usize;
+            for read in 0..drained.len() {
+                let event = drained[read];
+                let time_ns = event.key.time_ns;
+                if time_ns == new_last {
+                    current.push(Pending(event));
+                } else {
+                    let dst = Self::bucket_index(time_ns, new_last);
+                    if Some(dst) == keep_dst {
+                        drained[write] = event;
+                        write += 1;
+                    } else {
+                        self.buckets[dst].push(event);
+                    }
+                    if time_ns < self.bucket_min[dst] {
+                        self.bucket_min[dst] = time_ns;
+                    }
+                    self.non_empty |= 1_u64 << dst;
+                }
+            }
+            if let Some(dst) = keep_dst {
+                drained.truncate(write);
+                if drained.capacity() > MAX_RETAINED_BUCKET_CAPACITY
+                    && drained.capacity() > write.saturating_mul(2)
+                {
+                    drained.shrink_to_fit();
+                }
+                self.buckets[dst] = drained;
             }
         }
-        self.buckets[b] = drained;
         self.current = BinaryHeap::from(current);
     }
 
@@ -380,25 +451,42 @@ impl ScalarFutureEvents {
 
     /// The pending events in ascending key order. Two adjacent equal keys are a duplicate.
     ///
-    /// Allocates exact capacity (zero when empty) so the returned `Vec` carries no spare capacity.
-    pub(crate) fn into_sorted_vec(self) -> Result<Vec<Event>, ExecutionError> {
+    /// Reuses the largest bucket's buffer and drops each other bucket as it drains so the drain
+    /// avoids holding a full second copy of all pending events. Returns capacity zero when empty.
+    pub(crate) fn into_sorted_vec(mut self) -> Result<Vec<Event>, ExecutionError> {
         let mut total = self.current.len() + self.timers.len();
+        let mut largest_bucket = None;
+        let mut largest_len = 0_usize;
         let mut mask = self.non_empty;
         while mask != 0 {
             let b = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            total += self.buckets[b].len();
+            let len = self.buckets[b].len();
+            total += len;
+            if len > largest_len {
+                largest_len = len;
+                largest_bucket = Some(b);
+            }
         }
         if total == 0 {
             return Ok(Vec::new());
         }
-        let mut events = Vec::with_capacity(total);
+        let mut events = match largest_bucket {
+            Some(b) => {
+                let mut buf = std::mem::take(&mut self.buckets[b]);
+                buf.reserve_exact(total - buf.len());
+                buf
+            }
+            None => Vec::with_capacity(total),
+        };
         events.extend(self.current.into_vec().into_iter().map(|pending| pending.0));
         let mut mask = self.non_empty;
         while mask != 0 {
             let b = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            events.extend(self.buckets[b].iter().copied());
+            if Some(b) != largest_bucket {
+                events.extend(std::mem::take(&mut self.buckets[b]));
+            }
         }
         events.extend(self.timers.into_values());
         events.sort_unstable_by_key(|event| event.key);
@@ -835,5 +923,31 @@ mod tests {
             Err(ExecutionError::NonMonotoneEventTime { floor_ns: 100, key })
                 if key == earlier_timer.key
         ));
+    }
+
+    /// Pulling a bucket larger than `MAX_RETAINED_BUCKET_CAPACITY` compacts the largest
+    /// destination bucket in place, leaves the drained bucket with zero capacity, and preserves
+    /// exact `EventKey` order across pops and `into_sorted_vec`.
+    #[test]
+    fn scalar_future_events_compacts_large_bucket_in_place_and_releases_empty_capacity() {
+        let mut queue = ScalarFutureEvents::new();
+        let mut model = BTreeMap::<EventKey, Event>::new();
+        let count = (MAX_RETAINED_BUCKET_CAPACITY + 2_000) as u64;
+        for i in 0..count {
+            let time_ns = (1_u64 << 16) + (i % 8_192);
+            let kind = KINDS[(i as usize) % 4]; // non-timer kinds, all landing in buckets[16]
+            let ev = event(time_ns, i, kind);
+            queue.insert(ev).unwrap();
+            assert!(model.insert(ev.key, ev).is_none());
+        }
+        assert!(queue.buckets[16].capacity() > MAX_RETAINED_BUCKET_CAPACITY);
+        for _ in 0..256 {
+            assert_eq!(queue.pop().unwrap(), model.pop_first().map(|(_, ev)| ev));
+        }
+        assert_eq!(queue.buckets[16].capacity(), 0);
+        assert_eq!(
+            queue.into_sorted_vec().unwrap(),
+            model.into_values().collect::<Vec<_>>()
+        );
     }
 }
