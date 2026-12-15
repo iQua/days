@@ -71,3 +71,54 @@ fn a_graft_only_lowers_the_incoming_work() {
     assert!(calls <= validation_calls + 160);
     assert!(bytes <= validation_bytes + 60_000);
 }
+
+#[test]
+fn reading_markers_only_allocates_the_returned_observations() {
+    use days::serving::*;
+    use days_executor::run_scalar;
+    let pool = |rank| Pool {
+        ranks: vec![vec![rank]],
+        max_num_seqs: 1,
+        max_num_batched_tokens: 1,
+        kv_blocks: 1,
+        times: IterationTable::constant(100).unwrap(),
+    };
+    let cfg = Config {
+        decision_ns: 5_000,
+        stop_ns: 50_000,
+        prefill: pool(0),
+        decode: pool(4),
+        routing: PrefillRouting::RoundRobin,
+        placement: Placement::RoundRobin,
+        kv_bytes_per_token: 9_000,
+        kv_transport: serving_helpers::transport(),
+        moe: None,
+    };
+    let mut fabric = PacketFabric::new(MINI, &cfg, |image, stop| {
+        let result = run_scalar(image, Some(stop)).unwrap();
+        COUNTERS.with(|c| c.set((0, 0)));
+        Ok(result)
+    })
+    .unwrap();
+    for i in 1..=8 {
+        fabric
+            .graft(&Fragment {
+                id: i,
+                instance: 0,
+                start_ns: (i as u64 - 1) * 5_000,
+                compute_ns: 100,
+                batch: vec![],
+                workload: kv(0, 4, 9000, i as u32),
+                step_marker: 0,
+                kv_markers: vec![(i as u64, 2)],
+            })
+            .unwrap();
+        let events = fabric.advance(i as u64 * 5_000).unwrap();
+        let (calls, bytes) = COUNTERS.with(Cell::get);
+        assert_eq!(events.len(), 2);
+        assert_eq!(calls, 1);
+        assert_eq!(bytes, events.capacity() * size_of::<Observation>());
+    }
+    assert!(fabric.advance(45_000).unwrap().is_empty());
+    assert_eq!(COUNTERS.with(Cell::get), (0, 0));
+}

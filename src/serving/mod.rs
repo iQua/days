@@ -7,12 +7,14 @@ mod fabric;
 mod fragment;
 pub mod graft;
 mod metrics;
+mod packet;
 mod trace;
 
 pub use config::*;
 pub use driver::{Run, run};
 pub use fabric::*;
 pub use metrics::*;
+pub use packet::PacketFabric;
 pub use trace::*;
 
 /// All observed output tokens, including a partial response at the exclusive stop.
