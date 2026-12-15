@@ -38,8 +38,7 @@ runs do not return the diagnostic planes that hold transition records, so
 every Days certificate family is produced by Scalar or CPU runs. PFC,
 DCQCN, RoCE queue pairs, and collective and compute stages also run on Metal
 and CUDA, byte-identical to Scalar, as does the ECN ramp; WFQ runs only on
-Scalar and CPU; RED and RED_ECN were removed from Days in P16 and are
-refused at lowering.
+Scalar and CPU. Lowering rejects `RED` and `RED_ECN`.
 
 ## Notes by instantiation
 

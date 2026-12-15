@@ -37,7 +37,7 @@ The two table audits are syntactic. They also read the operands and messages of 
 A gate test is useful only if breaking the property it guards makes it fail. The gate tests follow three rules:
 
 - **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/p21_l20_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks that each listed fixture outside the Days model is refused for its known reason.
-- **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The E1 load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
+- **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The open-loop load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
 - **Real reads.** A test reads the fixture or the checker invocation it claims to check. The runner discovery tests in `tests/leanguard_run.rs` compare the full list of traces selected, checker names reported and checker executables actually invoked.
 
 When you add a gate test, run it once on an inverted control, an input with the property deliberately broken, and confirm that it fails.
@@ -59,11 +59,12 @@ roce-fixtures-executor  days:p15_roce_fixtures days-executor
 roce-collectives        days:p15_roce_collectives days:p16_aicb_runs
                         days:executor_small_lookahead days:p16_roce_window
 leanguard               days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv
+                        days:leanguard_run_days days:leanguard_testgen_seeds
                         days:l16_manifest+ignored days:l16_transport+ignored
                         days:l16_witnesses+ignored days:l17_replay+ignored
                         days:l18_dcqcn+ignored days:l18_roce+ignored
                         days:l18_transport+ignored days:l19_collective+ignored
-                        days:l24_coverage+ignored
+                        days:l24_coverage+ignored days:leanguard_testgen_days
 rest                    days:rest days-legacy xtask
 ```
 
@@ -147,9 +148,9 @@ cargo test --release -p days-validation --features test \
 
 Add `metal` on Apple or `cuda` on a CUDA host to include that device, for example `--features test,metal`. The comparison removes device-omitted diagnostic planes, then requires the complete remaining `RunResult` to be byte-identical.
 
-## E5 fixture gates
+## Wide TCP fixture gates
 
-The fast check regenerates the E5 flow sets and compares them with the committed fixtures:
+The fast check regenerates the wide TCP flow sets and compares them with the committed fixtures:
 
 ```bash
 cargo test -p days --features test --test e5_wide_tcp_fixtures \

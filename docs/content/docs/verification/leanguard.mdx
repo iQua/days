@@ -28,11 +28,9 @@ The Days checkers live in `lean/LeanGuard/Days/`, their fixtures in `lean/fixtur
 their executables are named `days_*_check`. The executor records both CUBIC and Reno transitions
 in its TCP trace, which `days_tcp_check` reads.
 
-P21 change: the executor checkers gained a `days_` prefix in place of `p10c_`
-(`p10c_roce_check` is now `days_roce_check`, `p10c_aqm_diff` is `days_aqm_diff`), and
-`tcp_check` and `sp_check` are `days_tcp_check` and `days_sp_check`. The fixtures moved from
-`lean/fixtures/<set>/` to `lean/fixtures/days/<set>/` (`p10c`, `sp`, `tcp`). The old names are
-not kept; update scripts that call them.
+Use the full executable names in scripts, including `days_roce_check`, `days_aqm_diff`,
+`days_tcp_check` and `days_sp_check`. Older names have no aliases. Resolve each fixture
+relative to its set under `lean/fixtures/days/` (`p10c`, `sp` or `tcp`).
 
 ## Certificate files
 
@@ -660,7 +658,7 @@ a Rust test in CI's `test` job, which fails on any difference:
   `aqm_executor_accept`, `aqm_ramp_executor_accept` and `aqm_ramp_byte_overflow_executor_accept`
   AQM certificates (`aqm_semantics.rs`).
 - The collective certificates are the Scalar traces of the scenarios in
-  `tests/collective_certificates.rs` (the four P14 fixtures), `tests/p16_collops.rs`
+  `tests/collective_certificates.rs` (four TCP collective and compute fixtures), `tests/p16_collops.rs`
   (`collective_collops_*`), `tests/p16_collops_rail.rs` (the rail fixtures among them) and
   `tests/p16_hostafter.rs` (`collective_hostafter_*`); `tests/dcqcn_lowering.rs` regenerates
   `dcqcn_executor_trace_accept.csv`.
@@ -668,13 +666,13 @@ a Rust test in CI's `test` job, which fails on any difference:
 The remaining executor-trace accept fixtures were written by `days-gpu` tooling: the
 `roce_trace_*_executor_accept` logs (Scalar runs of `configs/p15/` and `configs/p16/` scenarios
 and, for the three `roce_trace_nocc_*` logs, of reduced forms of `configs/p17/` scenarios), the
-four `collective_roce_*_executor_accept` P15 traces, and the DCQCN queue-pair, tick-grid,
+four `collective_roce_*_executor_accept` traces, and the DCQCN queue-pair, tick-grid,
 coincident-prefix and CNP-join fixtures. `tests/p21_l21_freshness.rs` regenerates these 57 CSVs
 (and their `.stop_time_ns` and `.horizon_ns` companions) from the current producer without
 writing them. It requires 54 to equal the committed files byte for byte. Three committed files,
 `collective_roce_ring_lossy_executor_accept.csv`,
 `collective_roce_allgather_compute_lossy_executor_accept.csv` and
-`dcqcn_coincident_prefix_accept.csv`, predate a P16 change to their scenarios' ECN settings and no
+`dcqcn_coincident_prefix_accept.csv`, predate a change to their scenarios' ECN settings and no
 longer equal what the producer writes; for these the test compares the header and pins the
 producer's row count, byte length and FNV-1a64 hash. The hand-written fixtures are `wrr_wrap_after_saturated_class_accept.csv`, the
 SP fixtures without `compiled` in their names, the `roce_sender_*` and `roce_receiver_*` fixtures,
@@ -709,7 +707,7 @@ DRR queue). Each test requires the single-log checker to reject it, and all of t
 | DRR | Each selection against the per-class quanta and deficits; state continuity between rows (`days_mechanisms_check drr`; `run-p10c-mechanism-campaign.sh`). | Scalar, with the two-worker CPU run required to match: `sched_drr.toml`; Scalar: a hand-built image (`executor/tests/scalar_switch_schedulers.rs`). | |
 | WRR | Each selection against the per-class packet counts; state continuity (`days_mechanisms_check wrr`; `run-p10c-mechanism-campaign.sh`). | Scalar, with the two-worker CPU run required to match: `sched_wrr.toml`; Scalar: a hand-built image (`scalar_switch_schedulers.rs`); the hand-written `wrr_wrap_after_saturated_class_accept.csv`. | |
 | TCP Reno and CUBIC | Every congestion-control transition of the Days TCP v1 profile (see [Flows](/docs/configuration/flows#days-tcp-v1)): new and duplicate ACKs, NewReno fast recovery entry, inflation, partial ACKs that stay in the episode, full ACKs, timeouts, CUBIC's epoch, `K`, Reno-friendly estimate and `W_max`, each at its event phase (`days_tcp_check`; `bash lean/scripts/run-tcp-campaign.sh lean/fixtures/days/tcp "$(mktemp -d)"`, which builds its mutations). | Scalar, with the two-worker CPU run required to match: `tcp_reno.toml` and `tcp_cubic.toml` fan-ins; Scalar: the recovery, timeout and saturation traces of hand-built images (`executor/tests/tcp_semantics.rs`). | |
-| Collectives and stage joins (rings, `ReduceScatter`, channels, compute stages, counted joins, stage notifies) | Each stage's progress rows: local completion at the acknowledging ACK or timer, inbound progress replayed by transport, the release at the event that completes the counts, each stage's predecessor lists against the operations it follows and its collective's whole completion at its rank, chunk sizes and positions per algorithm and channel, a notify's lead timer and its whole-chunk delivery exactly its delay after release (`days_collective_check`; `run-p10c-collective-campaign.sh`, plus the differential and heartbeat-budget steps). | Scalar: the P14 fixtures of `tests/collective_certificates.rs`, the `collective_collops_*` fixtures of `tests/p16_collops.rs` and `tests/p16_collops_rail.rs`, and the `collective_hostafter_*` fixtures of `tests/p16_hostafter.rs` (all regenerated); the four P15 `collective_roce_*_executor_accept` traces (committed outputs); hand-written RoCE fixtures. | An ungated collective's absolute start and each notify's delay value are not certified (like an unlogged TCP or RoCE root), so a notify that ignored `initial_delay` would still certify. An ungated root notify's collective label is writer-trusted. NVLink delays are accepted as given. The checker does not check which groups a stage follows beyond its predecessor lists: the `after` lists are not in the certificate, so dropping a whole cross-family join is accepted. These limits are of the single CSV: `days_collective_check witnesses` takes the starts, `after` lists, notify leads and NVLink delays from `groups.csv`, `messages.csv` and `rail.csv`. |
+| Collectives and stage joins (rings, `ReduceScatter`, channels, compute stages, counted joins, stage notifies) | Each stage's progress rows: local completion at the acknowledging ACK or timer, inbound progress replayed by transport, the release at the event that completes the counts, each stage's predecessor lists against the operations it follows and its collective's whole completion at its rank, chunk sizes and positions per algorithm and channel, a notify's lead timer and its whole-chunk delivery exactly its delay after release (`days_collective_check`; `run-p10c-collective-campaign.sh`, plus the differential and heartbeat-budget steps). | Scalar: the TCP collective and compute fixtures of `tests/collective_certificates.rs`, the `collective_collops_*` fixtures of `tests/p16_collops.rs` and `tests/p16_collops_rail.rs`, and the `collective_hostafter_*` fixtures of `tests/p16_hostafter.rs` (all regenerated); the four `collective_roce_*_executor_accept` traces (committed outputs); hand-written RoCE fixtures. | An ungated collective's absolute start and each notify's delay value are not certified (like an unlogged TCP or RoCE root), so a notify that ignored `initial_delay` would still certify. An ungated root notify's collective label is writer-trusted. NVLink delays are accepted as given. The checker does not check which groups a stage follows beyond its predecessor lists: the `after` lists are not in the certificate, so dropping a whole cross-family join is accepted. These limits are of the single CSV: `days_collective_check witnesses` takes the starts, `after` lists, notify leads and NVLink delays from `groups.csv`, `messages.csv` and `rail.csv`. |
 | Send/Recv | The message's one stage, its local completion at the sender and its delivery at the receiver, both bound to the recorded delivery host: a claim at another host, a claim by another group, or a moved claim rejects (`days_collective_check`; the `sendrecv-*` and `ungated-sendrecv-*` cases of `run-p10c-collective-campaign.sh`). | Scalar: `collective_collops_sendrecv`, `collective_hostafter_sendrecv_across_stages` and `collective_hostafter_sendrecv_ungated` (regenerated). | For a message that starts a collective with no predecessor (an ungated root): its source host is not recorded, so a stage falsely claiming to have sent it is accepted; and when it has no sender-side successor, a claim-only rewrite of its receiver's rows is accepted. A consistent rewrite of every record describes a different scenario. These limits are of the single CSV: `days_collective_check witnesses` takes the starts, `after` lists, notify leads and NVLink delays from `groups.csv`, `messages.csv` and `rail.csv`. |
 | All-to-all, uniform and seeded | Each pair's stage and `floor(S / n)` bytes, or the seeded per-pair bytes re-derived from `seeded_matrix`; the completion join of a rank's sends and arrivals; a zero-send rank's release at its gate and arrivals, counted once (`days_collective_check`; the all-to-all, seeded and zero-row cases of `run-p10c-collective-campaign.sh`). | Scalar: the `collective_collops_a2a_*` fixtures (uniform TCP and RoCE, seeded, sparse, isolated rank, zero-row gate, diamond, redundant chain, slow gate) and the rail all-to-alls (regenerated). | Ungated all-to-all pairs log no rows, so they share the ungated-root limits of the row above. The `after` lists are not in the certificate, so a coherent rewrite that drops a zero-send rank's gate is accepted. These limits are of the single CSV: `days_collective_check witnesses` takes the starts, `after` lists, notify leads and NVLink delays from `groups.csv`, `messages.csv` and `rail.csv`. |
 | Rate sources | Each emission against the rate state (`days_mechanisms_check rate`; `run-p10c-mechanism-campaign.sh`). | Scalar: `rate_executor_accept.csv` from a hand-built image (`executor/tests/rate_source.rs`). | No scenario lowers a standalone rate generator (the compiler builds one only inside a DCQCN flow, whose rows the DCQCN row certifies). |
@@ -752,8 +750,8 @@ constant: DCQCN rows step through the timer instants due before their bound, and
 walk their predecessor lists, and a seeded all-to-all's matrix is re-derived token by token. The AQM and
 collective checkers sort their rows first (n log n), and `days_roce_check` checks its PFC companion
 with the Days PFC rules, whose continuity check searches earlier rows.
-Where P16 replaced such a search, the old list-scan functions stayed in a test-only module
-(`lean/LeanGuard/Days/Test/`), and three `lean-fixtures` steps keep the two in agreement:
+The AQM and collective checkers retain list scans as test-only reference implementations
+in `lean/LeanGuard/Days/Test/`. Three `lean-fixtures` steps check agreement and cost.
 
 - `run-p10c-collective-differential.sh` and `run-p10c-aqm-differential.sh` run the shipped
   checker and the reference on every campaign fixture and on generated single-row mutants

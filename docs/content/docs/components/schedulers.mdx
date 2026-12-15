@@ -47,7 +47,7 @@ unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR,
 
 A TailDrop queue drops a packet that would exceed its packet capacity; capacity zero means unlimited. An ECN queue drops a packet that would exceed its byte capacity (`ecn_capacity_bytes`) and marks ECN-capable data on the Kmin/Kmax/Pmax ramp over its byte depth after admission, with a stateless hash draw between the thresholds. The step is the ramp with `kmin = kmax` and `pmax = 1`. Packets that are not ECN-capable data (ACKs, NACKs, CNPs, PFC frames) are never marked and never draw. The rule, its exact integer form and the draw are on [Switches & Queues](/docs/configuration/switches).
 
-The policy is immutable: no queue carries marking state, so checkpoints and device readback hold none. RED and RED_ECN were removed in P16; Days refuses them, and `ECN_THRESHOLD`, at lowering.
+The policy is immutable: no queue carries marking state, so checkpoints and device readback hold none. Days rejects `RED`, `RED_ECN` and `ECN_THRESHOLD` at lowering.
 
 ## PFC queue state
 

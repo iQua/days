@@ -31,17 +31,15 @@ state machines over an immutable image.
 
 ## The proof surface
 
-Besides trace replay, the `lean/DaysExecutor*` development proves five
-theorems about the execution model itself: the horizon Rust computes bounds
-every unseen remote event (F1); a successful round, and a whole run of
-successful rounds, has the same result as the canonical serial execution,
-given seven replay conditions (F2, F3); these hold, and services start only
-at `TxReady`, under a complete service contract (F4, with counterexamples
-that refute incomplete versions of the contract; they do not show the
-contract is necessary); and, given dependency completeness and commutation
-of independent steps, events at different targets in one round can run in
-any order that keeps each packet's causal order and each target's event
-order (F5). An audit driver checks that every declaration these theorems
+Five theorems in `lean/DaysExecutor*` describe the execution model.
+
+- The horizon computed by Rust bounds the arrival time of every unseen remote event from below.
+- Under seven replay conditions, a successful round has the same result as canonical serial execution.
+- The same equality holds for a whole run of successful rounds through the stop time.
+- Under a complete service contract, service starts only at `TxReady`. Both equalities still require the seven replay conditions. Counterexamples refute weaker contracts without proving the full contract necessary.
+- If all dependencies are present and independent steps commute, events at different targets within a round may run in any order that preserves each packet's causal order and each target's event order.
+
+An audit driver checks that every declaration these theorems
 reach rests only on Lean's three standard axioms. The theorems are about the
 modelled handlers: the Lean comments cite the Rust source for each modelled
 transition, but that the Rust handlers implement the model is not proved;

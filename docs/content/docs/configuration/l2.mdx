@@ -26,7 +26,7 @@ PFC refresh/drain timers are outside the T25 executor mechanism; use edge-trigge
 `link.pfc` requires link mode Pfc
 ```
 
-P21 change: earlier releases ignored a `[link.pfc]` table without `mode = "Pfc"`. Add the mode, or remove the table.
+To fix this error, set `mode = "Pfc"` under `[link]` or remove `[link.pfc]`.
 
 For an enabled priority, validation requires `xon < xoff <= buffer_capacity`. Set `xoff = 0` to disable that priority. A zero `pause_quanta` entry also disables its priority during lowering. Days models pause/resume state, not a timed pause duration.
 

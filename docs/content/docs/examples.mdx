@@ -21,9 +21,9 @@ cargo run --release --bin days -- --engine cpu --workers 2 \
 
 `configs/benchmarks/tcp/` also holds k=16 and k=32 fat trees with one Reno or CUBIC flow per host (1,024 and 8,192 flows). `configs/benchmarks/tcp/tcp-corpus-manifest.md` lists each fixture's shape. The [byte-identity campaign](/docs/testing#tcp-corpus-byte-identity) runs all five fixtures on every available backend.
 
-## E5 wide TCP
+## Wide TCP
 
-E5 is a family of k=32 fat trees with 8,192 hosts and one byte-terminated 1 MiB TCP flow per host:
+Each wide TCP fixture sends one 1 MiB flow per host across pods in a k=32 fat tree with 8,192 hosts. Choose the congestion controller and queue depth.
 
 - `configs/benchmarks/evaluation/e5_wide_k32_q200.toml` (Reno, 200-packet queues)
 - `configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml` (CUBIC, 200-packet queues)
@@ -36,9 +36,9 @@ cargo run --release --bin days -- --engine cpu --workers 4 \
   configs/benchmarks/evaluation/e5_wide_k32_q200.toml
 ```
 
-## E6 constant-rate traffic
+## Constant-rate traffic
 
-E6 is a family of k=32 fat trees with 8,192 constant-rate `PacketDistribution` flows at increasing offered load: `configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml`, `_10`, `_30`, and `_60`.
+These fixtures run 8,192 constant-rate `PacketDistribution` flows on a k=32 fat tree. The offered load increases from 1% to 10%, 30% and 60% across `configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml`, `_10`, `_30`, and `_60`.
 
 ```bash
 cargo run --release --bin days -- --engine cpu --workers 4 \

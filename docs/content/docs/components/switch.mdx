@@ -21,7 +21,7 @@ This ownership is the unit used by Scalar, persistent CPU workers, Metal, and CU
 
 ## Capability checks
 
-The compiler rejects mechanisms outside the Days model, such as VirtualClock and the drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. The ECN ramp replaced those policies in P16.
+The compiler rejects mechanisms outside the Days model, such as VirtualClock and the drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. Use the ECN ramp to mark packets as the queue fills.
 
 Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, DCQCN, and RoCE queue pairs. Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
 

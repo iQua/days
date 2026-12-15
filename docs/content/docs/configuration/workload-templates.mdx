@@ -17,9 +17,9 @@ Set `schedule = "serial"` inside `[workload.template]` or omit the field to use 
 
 | Difference | AICB trace | Native template |
 | --- | --- | --- |
-| D9. Routing probabilities | Hidden-state dispatch and combine only | Each routed copy carries a separate BF16 probability. Forward exchanges it over expert parallelism (EP) and gathers it over expert TP. Backward reduce-scatters over expert TP and exchanges over EP with the transposed splits. |
-| D10. Successful rerun vote | No corresponding vote | One world int32 SUM after gradient synchronization and before the optimizer norm. Its logical size is 4 B. The existing ring uses a 4 KiB physical size and falls back to one channel when the normal split would elide the operation. |
-| D11. Microbatch order | All forwards, then backwards in reverse order | With two microbatches the serial order is F0, B0, F1, B1. |
+| Routing probabilities | Hidden-state dispatch and combine only | Each routed copy carries a separate BF16 probability. Forward exchanges it over expert parallelism (EP) and gathers it over expert TP. Backward reduce-scatters over expert TP and exchanges over EP with the transposed splits. |
+| Successful rerun vote | No corresponding vote | One world int32 SUM after gradient synchronization and before the optimizer norm. Its logical size is 4 B. The existing ring uses a 4 KiB physical size and falls back to one channel when the normal split would elide the operation. |
+| Microbatch order | All forwards, then backwards in reverse order | With two microbatches the serial order is F0, B0, F1, B1. |
 
 For the two datacenter examples, one probability dispatch sends 32,768 B per source across its EP group. The following expert-TP gather has a 65,536 B group payload. The backward adjoints use the same payloads. The joint expert-TP × EP token-count gather carries 64-bit counts. Under imbalanced routing, each token selects distinct experts. Each rank's expert-TP activation and probability delays use the copies it received after dispatch, including copies routed to itself. Under uniform routing, the number of copies per source (microbatch size × sequence length × top-k / TP) must divide evenly among the EP ranks. Both activation and BF16 probability exchanges carry whole copies in forward and backward. The forward activation payload must still split into whole copies after the 4 KiB clamp. The compiler reports `UnsupportedFractionalUniformEpCopy` when a peer would receive a partial copy. [Dispatcher](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/transformer/moe/token_dispatcher.py#L719-L765) · [Gather adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L356-L369) · [Exchange adjoint](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/mappings.py#L502-L515) · [PP1 schedule](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/pipeline_parallel/schedules.py#L809-L869) · [Rerun vote](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/rerun_state_machine.py#L269-L276)
 
@@ -41,9 +41,9 @@ The native profile requires every model-TP and expert-TP group to stay within on
 
 | Difference | Qwen-like, 1,024 ranks | Inkling, 1,024 ranks |
 | --- | ---: | ---: |
-| H2. Add backward TP collectives for attention, dense MLP and the final projection. Both examples have zero dense MLP visits. | +6,826,084 ns | +7,676,680 ns |
-| H3. Replace the embedding-weight reduction before loss with lookup activation reduce-scatter and its backward gather. | −3,364,184 ns | −5,041,356 ns |
-| M7. Broadcast tokens, labels, loss mask and positions within the TP group per microbatch. | +1,244 ns | +1,244 ns |
+| Add backward TP collectives for attention, dense MLP and the final projection. Both examples have zero dense MLP visits. | +6,826,084 ns | +7,676,680 ns |
+| Replace the embedding-weight reduction before loss with lookup activation reduce-scatter and its backward gather. | −3,364,184 ns | −5,041,356 ns |
+| Broadcast tokens, labels, loss mask and positions within the TP group per microbatch. | +1,244 ns | +1,244 ns |
 
 These estimates use the example topology's NVLink rate and propagation delay. [Backward TP](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L840-L883) · [Embedding lookup](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/tensor_parallel/layers.py#L495-L531) · [Batch broadcast](https://github.com/NVIDIA/Megatron-LM/blob/4753ce86/megatron/core/utils.py#L2388-L2399)
 
