@@ -4620,16 +4620,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
     }
     validate_input_bounds(&flows)?;
 
-    #[cfg(feature = "serving")]
-    let cached = serving.as_ref().and_then(|plan| plan.tables);
-    #[cfg(feature = "serving")]
-    let nodes = match cached {
-        Some(tables) => tables.nodes.clone(),
-        None => fabric.nodes()?,
-    };
-    #[cfg(not(feature = "serving"))]
-    let nodes = fabric.nodes()?;
-    let node_count = u64::try_from(nodes.len())
+    // Payload IDs need only the stride. Materialize node slots at their first use below.
+    let node_count = u64::try_from(ids.nodes().len())
         .map_err(|_| CompileError::Invalid("node count exceeds u64".to_owned()))?;
 
     // The exact size of every host's tables. A stage notify has no receiver state: its one
@@ -5281,6 +5273,8 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
     #[cfg(feature = "serving")]
+    let cached = serving.as_ref().and_then(|plan| plan.tables);
+    #[cfg(feature = "serving")]
     let (mut switch_states, links) = match cached {
         // The validation pass borrows pristine switch state from the compiler.
         Some(tables) => (Vec::new(), tables.links.clone()),
@@ -5370,6 +5364,13 @@ fn emit<const ROUTES: bool, const STAGES: bool>(
         });
     }
 
+    #[cfg(feature = "serving")]
+    let nodes = match cached {
+        Some(tables) => tables.nodes.clone(),
+        None => fabric.nodes()?,
+    };
+    #[cfg(not(feature = "serving"))]
+    let nodes = fabric.nodes()?;
     let pfc = model.pfc.as_ref();
     #[cfg(feature = "serving")]
     let (pfc, packet_channels) = if let Some(tables) = cached {
