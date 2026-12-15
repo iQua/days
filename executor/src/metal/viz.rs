@@ -164,7 +164,7 @@ fn ingresses<'a>(
     image.switch_states[node.state_slot as usize]
         .queues
         .first()
-        .and_then(|q| q.pfc.as_ref())
+        .and_then(|q| q.pfc_state())
         .map_or(&[], |p| &p.ingresses)
 }
 

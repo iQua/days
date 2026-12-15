@@ -133,8 +133,9 @@ pub use event::{
     event_phase,
 };
 pub use image::{
-    CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy, CollectivePhase,
-    CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator, DcqcnCnpHeader,
+    CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy,
+    CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator,
+    CreditEgressState, CreditIngressState, CreditQueueState, CreditReturnHeader, DcqcnCnpHeader,
     DcqcnGenerator, DcqcnReceiverState, EcnCodepoint, FlowDescriptor, FlowGeneratorKind,
     FlowGeneratorState, GeneratorFeedbackAction, GeneratorFeedbackState, GeneratorStatus,
     GeneratorTermination, HostPfcState, HostState, LinkDescriptor, NodeDescriptor,
@@ -142,8 +143,8 @@ pub use image::{
     RemoteChannel, RoceAckHeader, RoceCongestionControl, RoceDataHeader, RoceGenerator,
     RoceNackMark, RocePacer, RoceReceiverState, ScheduledEmission, SeededCollective,
     SimulationImage, StageDependencies, StageOperation, StagePredecessors, StageRole, StageStream,
-    SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator, TcpReceiveRange,
-    TcpReceiverState, TcpTimerState, default_propagation_ns,
+    SwitchLinkControl, SwitchQueueState, SwitchState, TcpAckHeader, TcpDataHeader, TcpGenerator,
+    TcpReceiveRange, TcpReceiverState, TcpTimerState, default_propagation_ns,
 };
 pub use mechanism_trace::{
     CollectiveActivationCause, CollectiveProgressRecord, CollectiveStageKind, CollectiveTraceError,

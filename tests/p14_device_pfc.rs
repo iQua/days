@@ -147,7 +147,7 @@ fn pfc_images() -> Vec<(String, SimulationImage)> {
                 .switch_states
                 .iter()
                 .flat_map(|state| &state.queues)
-                .filter_map(|queue| queue.pfc.as_ref())
+                .filter_map(|queue| queue.pfc_state())
                 .any(|pfc| pfc.paused_by_controller.iter().any(|set| !set.is_empty()));
             if paused || step % 2 == 0 {
                 images.push((

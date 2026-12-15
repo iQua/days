@@ -17,8 +17,9 @@
 use crate::device_event_record::CHANNEL_EVENT_WORDS;
 use crate::scalar::ExecutionError;
 use crate::{
-    DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId, PacketDescriptor,
-    PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader, TcpAckHeader, TcpDataHeader,
+    CreditReturnHeader, DcqcnCnpHeader, Event, EventKey, EventKind, FlowId, LinkId, NodeId,
+    PacketDescriptor, PacketKind, PayloadId, PfcHeader, RoceAckHeader, RoceDataHeader,
+    TcpAckHeader, TcpDataHeader,
 };
 
 /// Words of one channel record.
@@ -131,6 +132,7 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             u64::from(header.priority),
             u64::from(header.pause),
         ],
+        PacketKind::CreditReturn(header) => [header.controlled_link.0, header.credits, 0],
         PacketKind::DcqcnCnp(header) => [header.trigger_payload.0, 0, 0],
         PacketKind::RoceData(header) => [
             header.psn,
@@ -189,6 +191,12 @@ fn decode_packet_kind(code: u64, metadata: &[u64]) -> Result<PacketKind, Executi
         9 => roce_ack().map(PacketKind::RoceNack),
         10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
         11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        12 if metadata[1] != 0 && metadata[2] == 0 => {
+            Ok(PacketKind::CreditReturn(CreditReturnHeader {
+                controlled_link: LinkId(metadata[0]),
+                credits: metadata[1],
+            }))
+        }
         _ => Err(ExecutionError::InvalidFrame(
             "a record's packet kind or its metadata is invalid",
         )),
@@ -243,6 +251,10 @@ pub(crate) mod tests {
             }),
             PacketKind::RocePacingTimer,
             PacketKind::StageNotify,
+            PacketKind::CreditReturn(CreditReturnHeader {
+                controlled_link: LinkId(29),
+                credits: 4,
+            }),
         ];
         let mut packets = kinds
             .into_iter()
@@ -370,9 +382,23 @@ pub(crate) mod tests {
         };
         reject(&|bad| bad[1] = u64::from(u16::MAX) + 1);
         reject(&|bad| bad[7] = 6);
-        reject(&|bad| bad[7] = 12);
+        reject(&|bad| bad[7] = 13);
         reject(&|bad| bad[9] = 8);
         reject(&|bad| bad[10] = 2);
+        let credit = every_packet_kind()[11];
+        assert!(matches!(credit.kind, PacketKind::CreditReturn(_)));
+        let credit_words =
+            encode_channel_record(arrival(credit, 9, 0), credit).expect("credit encodes");
+        let reject_credit = |mutate: &dyn Fn(&mut [u64; CHANNEL_RECORD_WORDS])| {
+            let mut bad = credit_words;
+            mutate(&mut bad);
+            assert!(matches!(
+                decode_channel_record(&bad, NodeId(9)),
+                Err(ExecutionError::InvalidFrame(_))
+            ));
+        };
+        reject_credit(&|bad| bad[9] = 0);
+        reject_credit(&|bad| bad[10] = 1);
         assert!(matches!(
             decode_channel_record(&words[..10], NodeId(9)),
             Err(ExecutionError::InvalidFrame(_))

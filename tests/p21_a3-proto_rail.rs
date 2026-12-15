@@ -1,7 +1,7 @@
 //! P21 rail lowering should preserve the requested participants, timing, and paths.
 
 use days::scenario::compile_config;
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailTopology, ServerLocality};
 use days_executor::SimulationImage;
 
@@ -72,6 +72,7 @@ fn two_server_locality() -> ServerLocality {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     };
     ServerLocality::new(RailTopology::new(&config).unwrap().profile())
 }

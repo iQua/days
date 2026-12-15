@@ -2030,13 +2030,13 @@ impl MetalPlan {
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
-                    has_pfc |= state.pfc.is_some();
+                    has_pfc |= state.pfc_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
-                    has_pfc |= queue.is_some_and(|q| q.pfc.is_some());
+                    has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {
@@ -2851,8 +2851,10 @@ fn add_flow_route_capacities(
         PacketKind::Feedback | PacketKind::TcpAck(_) => {
             (flow.reverse_route.as_slice(), flow.source)
         }
-        PacketKind::Pfc(_) => {
-            unreachable!("PFC frames travel on control lanes, never on a flow route")
+        PacketKind::Pfc(_) | PacketKind::CreditReturn(_) => {
+            unreachable!(
+                "PFC and credit-return frames travel on control lanes, never on a flow route"
+            )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RoceData(_) => (flow.route.as_slice(), flow.target),
@@ -3827,6 +3829,10 @@ fn encode_packet_metadata(kind: PacketKind, words: &mut [u64]) {
             words[0] = header.controlled_link.0;
             words[1] = u64::from(header.priority);
             words[2] = u64::from(header.pause);
+        }
+        PacketKind::CreditReturn(header) => {
+            words[0] = header.controlled_link.0;
+            words[1] = header.credits;
         }
         PacketKind::DcqcnCnp(header) => words[0] = header.trigger_payload.0,
         PacketKind::RocePacingTimer | PacketKind::StageNotify => {}

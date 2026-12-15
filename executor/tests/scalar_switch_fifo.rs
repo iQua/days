@@ -8,8 +8,8 @@ use days_executor::{
     ArrivalDisposition, CpuConfig, Event, EventKey, EventKind, FlowDescriptor, FlowId, HostState,
     LinkDescriptor, LinkId, NodeDescriptor, NodeId, NodeKind, ObservationMode,
     PacketArrivalObservation, PacketDeparture, PacketDescriptor, PayloadId, PfcQueueState,
-    RemoteChannel, SchedulerKind, SimulationImage, SwitchQueueState, SwitchState, event_phase,
-    run_cpu_with_observations, run_scalar_with_observations,
+    RemoteChannel, SchedulerKind, SimulationImage, SwitchLinkControl, SwitchQueueState,
+    SwitchState, event_phase, run_cpu_with_observations, run_scalar_with_observations,
 };
 
 const SOURCE: NodeId = NodeId(0);
@@ -414,7 +414,7 @@ fn an_ingress_free_pfc_monitor_serves_exactly_what_no_monitor_serves() {
     let mut monitored = image();
     for state in &mut monitored.switch_states {
         for queue in &mut state.queues {
-            queue.pfc = Some(PfcQueueState::default());
+            queue.pfc = Some(SwitchLinkControl::Pfc(PfcQueueState::default()));
         }
     }
     let mut observed =
@@ -423,7 +423,7 @@ fn an_ingress_free_pfc_monitor_serves_exactly_what_no_monitor_serves() {
         for queue in &mut state.queues {
             assert_eq!(
                 queue.pfc.take(),
-                Some(PfcQueueState::default()),
+                Some(SwitchLinkControl::Pfc(PfcQueueState::default())),
                 "an ingress-free monitor has no state to change"
             );
         }

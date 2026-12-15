@@ -609,7 +609,7 @@ fn emit_days_outputs(
         .switch_states
         .iter()
         .flat_map(|s| &s.queues)
-        .any(|q| q.pfc.is_some());
+        .any(|q| q.pfc_state().is_some());
     if !emit_primary(log_path, &mut primary, "pfc_events.csv", &pfc_csv)?
         && (has_pfc_monitor || has_roce_sender)
     {

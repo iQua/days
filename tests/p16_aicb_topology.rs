@@ -6,7 +6,7 @@
 //! one must declare exactly those parameters, and H2's renderer must reproduce the file byte for
 //! byte.
 
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::workload::aicb::{RailShape, check_simai_topology, simai_topology};
 
 fn config(gpus: u64, gpu_type: &str, nic_gbps: u64, nvlink_gbps: u64) -> SpectrumXConfig {
@@ -21,6 +21,7 @@ fn config(gpus: u64, gpu_type: &str, nic_gbps: u64, nvlink_gbps: u64) -> Spectru
         nvlink_rate_bps: nvlink_gbps * 1_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     }
 }
 

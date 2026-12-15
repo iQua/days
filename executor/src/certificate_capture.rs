@@ -335,8 +335,19 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                 || pfc.pause_parked.iter().any(|set| !set.is_empty())
             {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
-                    reason: "host PFC state is non-zero",
+                    reason: if pfc.has_credit() {
+                        "host credit state is non-zero"
+                    } else {
+                        "host PFC state is non-zero"
+                    },
                 });
+            }
+            if let Some(credit) = pfc.credit.as_deref() {
+                if credit.available_credits != credit.initial_credits {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host credit state is not pristine",
+                    });
+                }
             }
         }
         for (generator, stage) in host.generators_with_stages() {
@@ -559,7 +570,7 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     reason: "switch scheduler state is not pristine",
                 });
             }
-            if let Some(pfc) = &queue.pfc {
+            if let Some(pfc) = queue.pfc_state() {
                 if pfc.paused_by_controller.iter().any(|set| !set.is_empty())
                     || pfc.ingresses.iter().any(|ingress| {
                         ingress.occupancy_bytes != [0; 8] || ingress.pause_asserted != [false; 8]
@@ -567,6 +578,19 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                 {
                     return Err(CertificateCaptureError::ResumedImageUnsupported {
                         reason: "switch PFC state is non-zero",
+                    });
+                }
+            }
+            if let Some(credit) = queue.credit_state() {
+                if credit
+                    .egress
+                    .is_some_and(|egress| egress.available_credits != egress.initial_credits)
+                    || credit.ingresses.iter().any(|ingress| {
+                        ingress.occupancy_units != 0 || ingress.pending_return_units != 0
+                    })
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "switch credit state is not pristine",
                     });
                 }
             }
@@ -1185,6 +1209,7 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::RoceNack(_) => "roce_nack",
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
+        PacketKind::CreditReturn(_) => "credit_return",
     }
 }
 
@@ -1240,7 +1265,7 @@ pub fn taildrop_transitions_csv(
                     ("ecn_ramp", String::new(), ecn.capacity_bytes.to_string())
                 }
             };
-            let monitor = bit(queue.pfc.is_some());
+            let monitor = bit(queue.pfc_state().is_some());
             writeln!(
                 csv,
                 ",,,,queue,{},{queue_id},{policy},{cap_packets},{cap_bytes},{monitor},,,,,,,,,,,,,,,,,",
@@ -1248,7 +1273,7 @@ pub fn taildrop_transitions_csv(
             )
             .expect("writing to String cannot fail");
 
-            if let Some(pfc) = &queue.pfc {
+            if let Some(pfc) = queue.pfc_state() {
                 let mut ingresses: Vec<_> = pfc.ingresses.iter().collect();
                 ingresses.sort_by_key(|ingress| ingress.controlled_link);
                 for ingress in ingresses {

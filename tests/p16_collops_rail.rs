@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use days::scenario::compile_config;
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailTopology, ServerLocality};
 use days_executor::{
     CpuConfig, FlowGeneratorKind, ObservationMode, RunResult, SimulationImage, StageOperation,
@@ -64,6 +64,7 @@ fn locality() -> ServerLocality {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("fixture fabric");
     ServerLocality::new(rail.profile())

@@ -102,10 +102,10 @@ impl ProducerWitnesses {
                         h.queue.iter().map(position).collect::<Vec<_>>().join(";"),
                         h.in_service.as_ref().map(position).unwrap_or_default(),
                         bit(h.tx_ready_pending),
-                        bit(h.pfc.is_some())
+                        bit(h.pfc_state().is_some())
                     )
                     .unwrap();
-                    if let Some(pfc) = &h.pfc {
+                    if let Some(pfc) = h.pfc_state() {
                         for (priority, controllers) in pfc.paused_by_controller.iter().enumerate() {
                             writeln!(
                                 self.pauses,
@@ -174,7 +174,7 @@ impl ProducerWitnesses {
                             q.queue.iter().map(position).collect::<Vec<_>>().join(";"),
                             q.in_service.as_ref().map(position).unwrap_or_default(),
                             bit(q.tx_ready_pending),
-                            bit(q.pfc.is_some()),
+                            bit(q.pfc_state().is_some()),
                             q.queue_capacity_packets
                         )
                         .unwrap();
@@ -192,7 +192,7 @@ impl ProducerWitnesses {
                             .unwrap(),
                         }
                         scheduler(&mut self.queues, &q.scheduler);
-                        if let Some(pfc) = &q.pfc {
+                        if let Some(pfc) = q.pfc_state() {
                             for (p, controllers) in pfc.paused_by_controller.iter().enumerate() {
                                 writeln!(
                                     self.pauses,

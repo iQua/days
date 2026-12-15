@@ -1400,7 +1400,7 @@ fn initial_packet(
         .initial_packets
         .iter()
         .find(|packet| packet.id == payload)?;
-    let class = if queue.pfc.is_some() {
+    let class = if queue.pfc_state().is_some() {
         image
             .flows
             .iter()
@@ -1413,7 +1413,7 @@ fn initial_packet(
 }
 
 pub(crate) fn paused_priorities(queue: &SwitchQueueState) -> Vec<u8> {
-    queue.pfc.as_ref().map_or_else(Vec::new, |pfc| {
+    queue.pfc_state().map_or_else(Vec::new, |pfc| {
         (0..8_u8)
             .filter(|priority| pfc.is_paused(usize::from(*priority)))
             .collect()
@@ -1484,7 +1484,7 @@ pub fn wfq_transitions_csv(
         let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler else {
             continue;
         };
-        monitors.insert((node, queue_id), queue.pfc.is_some());
+        monitors.insert((node, queue_id), queue.pfc_state().is_some());
         let state = WfqReplayState::of(wfq);
         let paused = paused_priorities(queue);
         let idle = state.virtual_time == ExactRational::from_integer(0_u8.into())
@@ -1544,7 +1544,7 @@ pub fn wfq_transitions_csv(
             ",,,,initial,{},{queue_id},{rate_bps},{},{},{payload},{flow},{size},{class},,{finish},{},{},{},{},{},{},{},{},{},{}",
             node.0,
             naturals(&wfq.weights),
-            u8::from(queue.pfc.is_some()),
+            u8::from(queue.pfc_state().is_some()),
             rational(&state.virtual_time),
             state.last_updated_ns,
             rationals(&state.finish_times),
@@ -1680,7 +1680,7 @@ pub fn fifo_transitions_csv(
         let invalid = SchedulerTraceError::InitialState { node, queue_id };
         let link = links.get(&egress).ok_or(invalid)?;
         let rate = link.rate_bps;
-        let monitor = bit(queue.pfc.is_some());
+        let monitor = bit(queue.pfc_state().is_some());
         let ready_time = ready_times.get(&(node, egress)).copied();
         if queue.tx_ready_pending != ready_time.is_some() {
             return Err(invalid);
@@ -1701,7 +1701,7 @@ pub fn fifo_transitions_csv(
 
         let mut initial = |kind: &str, payload, departure| -> Result<(), SchedulerTraceError> {
             let (packet, priority) = initial_packet(image, queue, payload).ok_or(invalid)?;
-            let initial_priority = if queue.pfc.is_none() {
+            let initial_priority = if queue.pfc_state().is_none() {
                 let flow = image
                     .flows
                     .get(packet.flow.0 as usize)
@@ -1768,7 +1768,7 @@ pub fn fifo_transitions_csv(
                 queue.scheduler.label(),
                 node.0,
                 link.rate_bps,
-                bit(queue.pfc.is_some()),
+                bit(queue.pfc_state().is_some()),
                 egress.0,
                 link.propagation_ns
             )
@@ -2042,7 +2042,7 @@ pub fn sp_transitions_csv(
 ) -> Result<String, SchedulerTraceError> {
     let monitored: BTreeMap<_, _> = image_switch_queues(image)
         .filter(|(_, _, q)| {
-            q.pfc.is_some() && matches!(q.scheduler, SchedulerKind::StaticPriority { .. })
+            q.pfc_state().is_some() && matches!(q.scheduler, SchedulerKind::StaticPriority { .. })
         })
         .filter_map(|(node, slot, q)| {
             let link = image.links.get(q.egress_link?.0 as usize)?;

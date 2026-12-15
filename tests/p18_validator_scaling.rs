@@ -88,7 +88,7 @@ fn pfc_controls(count: u64) -> SimulationImage {
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .filter_map(|queue| queue.pfc.as_ref())
+        .filter_map(|queue| queue.pfc_state())
         .flat_map(|pfc| &pfc.ingresses)
         .next()
         .expect("controlled ingress");
