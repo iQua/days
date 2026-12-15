@@ -139,6 +139,17 @@ pub struct DragonflyConfig {
     pub hosts_per_router: Option<usize>,
 }
 
+/// How Spectrum-X lowering prices intra-server NVLink all-to-all messages.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum NvlinkDelayModel {
+    /// Sender-port concurrency `k * b` (default; keeps existing fixtures byte-identical).
+    #[default]
+    Port,
+    /// Load-aware row/column `max(R_s, C_d)` for same-server all-to-all exchanges.
+    Load,
+}
+
 /// SimAI's rail-optimized single-ToR ("Spectrum-X") fabric, in exact integers (P16 H2).
 ///
 /// GPU `i` sits in server `i / gpus_per_server` on rail `i % gpus_per_server`. A segment is
@@ -159,6 +170,8 @@ pub struct SpectrumXConfig {
     pub nvlink_rate_bps: u64,
     pub link_delay_ns: u64,
     pub nvlink_delay_ns: u64,
+    #[serde(default)]
+    pub nvlink_delay_model: NvlinkDelayModel,
 }
 
 #[derive(Deserialize)]

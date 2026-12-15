@@ -38,7 +38,7 @@ fn strip_inert_pfc(mut image: SimulationImage) -> SimulationImage {
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .filter_map(|queue| queue.pfc.as_ref())
+        .filter_map(|queue| queue.pfc_state())
         .flat_map(|pfc| &pfc.ingresses)
         .map(|ingress| ingress.control_channel_index as usize)
         .collect::<Vec<_>>();
@@ -55,7 +55,7 @@ fn strip_inert_pfc(mut image: SimulationImage) -> SimulationImage {
         .iter_mut()
         .flat_map(|state| &mut state.queues)
     {
-        if let Some(pfc) = &queue.pfc {
+        if let Some(pfc) = queue.pfc_state() {
             assert!(
                 pfc.ingresses
                     .iter()

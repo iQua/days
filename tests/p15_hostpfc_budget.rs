@@ -120,8 +120,7 @@ fn a_host_pays_one_block_for_egress_pause_state_and_an_idle_host_none() {
             .flat_map(|state| &state.queues)
             .filter(|queue| {
                 queue
-                    .pfc
-                    .as_ref()
+                    .pfc_state()
                     .is_some_and(|pfc| !pfc.ingresses.is_empty())
             })
             .count() as u64

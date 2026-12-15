@@ -52,7 +52,7 @@ fn empty_fabric_has_all_non_uturn_monitors_and_only_control_channels() {
     for switch in &image.switch_states {
         let queue = &switch.queues[0];
         let owner = image.links[queue.egress_link.unwrap().0 as usize].source;
-        let ingresses = &queue.pfc.as_ref().unwrap().ingresses;
+        let ingresses = &queue.pfc_state().unwrap().ingresses;
         let xoff = if switch.physical_switch < 4 {
             2_928_768
         } else {
@@ -178,7 +178,7 @@ fn a_second_priority_is_ready_on_switches_without_host_pfc() {
     let image = run.image();
     assert!(image.host_states.iter().all(|h| h.pfc.is_none()));
     for switch in &image.switch_states {
-        for ingress in &switch.queues[0].pfc.as_ref().unwrap().ingresses {
+        for ingress in &switch.queues[0].pfc_state().unwrap().ingresses {
             assert_eq!(ingress.max_frame_bytes, [0, 0, 0, 9000, 9000, 0, 0, 0]);
         }
     }

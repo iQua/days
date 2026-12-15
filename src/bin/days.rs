@@ -1795,8 +1795,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
             invalid.flows[1].feedback_priority = 3;
             let queue = &mut invalid.switch_states[invalid.nodes[15].state_slot as usize].queues[0];
             let ingress = queue
-                .pfc
-                .as_mut()
+                .pfc_state_mut()
                 .unwrap()
                 .ingresses
                 .iter_mut()

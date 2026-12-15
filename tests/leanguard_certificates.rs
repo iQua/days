@@ -348,7 +348,7 @@ fn resumed_wfq_incast_certificate_starts_paused() {
             .switch_states
             .iter()
             .flat_map(|state| &state.queues)
-            .filter_map(|queue| queue.pfc.as_ref())
+            .filter_map(|queue| queue.pfc_state())
             .any(|pfc| pfc.paused_by_controller.iter().any(|set| !set.is_empty())),
         "the checkpoint pauses no switch queue"
     );

@@ -1005,7 +1005,7 @@ impl<'a> CapacityContext<'a> {
         for packet in &image.initial_packets {
             if matches!(
                 packet.kind,
-                PacketKind::RocePacingTimer | PacketKind::StageNotify
+                PacketKind::RocePacingTimer | PacketKind::StageNotify | PacketKind::CreditReturn(_)
             ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0)
             {
                 continue;
@@ -1122,7 +1122,10 @@ pub(crate) fn notify_lane_producers<'a>(
 pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool {
     !(matches!(
         packet.kind,
-        PacketKind::RocePacingTimer | PacketKind::Pfc(_) | PacketKind::StageNotify
+        PacketKind::RocePacingTimer
+            | PacketKind::Pfc(_)
+            | PacketKind::CreditReturn(_)
+            | PacketKind::StageNotify
     ) || (packet.kind == PacketKind::Data && packet.size_bytes == 0))
 }
 
@@ -1892,6 +1895,7 @@ fn add_flow_route_capacities(
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
+        | PacketKind::CreditReturn(_)
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_) => (flow.reverse_route.as_slice(), flow.source),

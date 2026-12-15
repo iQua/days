@@ -359,13 +359,13 @@ impl Drain for Worker {
                 state
                     .host_state_ref(node)
                     .ok()
-                    .and_then(|h| h.pfc.as_ref())
+                    .and_then(|h| h.pfc_state())
                     .map(|p| mask(&p.paused_by_controller))
             } else {
                 state
                     .switch_state_ref(node)
                     .ok()
-                    .and_then(|s| s.queues[0].pfc.as_ref())
+                    .and_then(|s| s.queues[0].pfc_state())
                     .map(|p| mask(&p.paused_by_controller))
             };
             self.batch.valid &= d.paused.is_some();
@@ -523,8 +523,7 @@ impl<'a> Session<'a> {
                         host.egress_link,
                         &host.queue,
                         host.in_service,
-                        host.pfc
-                            .as_ref()
+                        host.pfc_state()
                             .map_or(0, |p| mask(&p.paused_by_controller)),
                         u64::MAX,
                     )
@@ -545,8 +544,7 @@ impl<'a> Session<'a> {
                         &queue.queue,
                         queue.in_service,
                         queue
-                            .pfc
-                            .as_ref()
+                            .pfc_state()
                             .map_or(0, |p| mask(&p.paused_by_controller)),
                         limit,
                     )

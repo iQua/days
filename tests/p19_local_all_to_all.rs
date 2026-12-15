@@ -13,7 +13,7 @@ use std::path::Path;
 
 use days::scenario::workload::{OperationKind, Transport};
 use days::scenario::{compile_config, compile_config_with_workload};
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailTopology, ServerLocality};
 use days::topos::route::RouteWorkers;
 use days::workload::aicb::{
@@ -75,6 +75,7 @@ fn locality_32() -> ServerLocality {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("32-GPU rail fabric");
     ServerLocality::new(rail.profile())
@@ -909,6 +910,7 @@ fn chakra_local_chain(ranks: u32, comm_type: i64, comm_size: i64) -> u64 {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("single-server rail");
     let locality = ServerLocality::new(rail.profile());
@@ -1068,6 +1070,7 @@ fn chakra_mixed_local_all_to_all_fuses_equal_delays_and_refuses_unequal_delays()
             nvlink_rate_bps,
             link_delay_ns: 500,
             nvlink_delay_ns: 25,
+            nvlink_delay_model: NvlinkDelayModel::Port,
         })
         .expect("8-GPU single-server rail");
         let locality = ServerLocality::new(rail.profile());
@@ -1234,6 +1237,7 @@ combine\t-1\t1\tALLTOALL_DP_EP\t32768\t1\tNONE\t0\t1\tNONE\t0\t100
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("8-GPU rail");
     let workload = aicb::lower_plan(

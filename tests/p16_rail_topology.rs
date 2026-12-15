@@ -9,7 +9,7 @@
 use std::io::Write;
 
 use days::topos::build::{TopologyProfile, build_graph_with_profile};
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailTopology, ServerLocality};
 use days::utils::sha256::sha256_hex;
 
@@ -25,6 +25,7 @@ fn spectrum_x(gpus: u64, gpu_type: &str, nic_gbps: u64, nvlink_gbps: u64) -> Spe
         nvlink_rate_bps: nvlink_gbps * 1_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     }
 }
 

@@ -151,7 +151,7 @@ pkt_size_dist = { type = "Uniform", low = 1000, high = 1000 }
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .flat_map(|queue| queue.pfc.as_ref().into_iter())
+        .flat_map(|queue| queue.pfc_state().into_iter())
         .map(|pfc| pfc.ingresses.len())
         .sum::<usize>();
     assert_eq!(ingress_count, 2);
@@ -159,7 +159,7 @@ pkt_size_dist = { type = "Uniform", low = 1000, high = 1000 }
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .flat_map(|queue| queue.pfc.as_ref().into_iter())
+        .flat_map(|queue| queue.pfc_state().into_iter())
         .flat_map(|pfc| &pfc.ingresses)
         .map(|ingress| ingress.control_channel_index as usize)
         .collect::<BTreeSet<_>>();
@@ -308,7 +308,7 @@ cc_algorithm = "TCPReno"
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .flat_map(|queue| queue.pfc.as_ref().into_iter())
+        .flat_map(|queue| queue.pfc_state().into_iter())
         .flat_map(|pfc| &pfc.ingresses)
         .filter(|ingress| reverse_links.contains(&ingress.controlled_link))
         .map(|ingress| ingress.max_frame_bytes[3])

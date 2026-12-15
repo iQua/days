@@ -20,6 +20,7 @@
 use petgraph::graph::UnGraph;
 
 use crate::topos::build::{HostAttachment, HostAttachments, TopologyError, TopologyProfile};
+pub use crate::topos::config::NvlinkDelayModel;
 use crate::topos::config::SpectrumXConfig;
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -37,6 +38,7 @@ pub struct RailProfile {
     pub nvlink_rate_bps: u64,
     pub link_delay_ns: u64,
     pub nvlink_delay_ns: u64,
+    pub nvlink_delay_model: NvlinkDelayModel,
 }
 
 impl RailProfile {
@@ -235,6 +237,7 @@ impl RailTopology {
                 nvlink_rate_bps: config.nvlink_rate_bps,
                 link_delay_ns: config.link_delay_ns,
                 nvlink_delay_ns: config.nvlink_delay_ns,
+                nvlink_delay_model: config.nvlink_delay_model,
             },
             gpu_type: config.gpu_type.clone(),
         })
@@ -383,6 +386,27 @@ impl ServerLocality {
         self.port_and_switch_delay_ns(u128::from(bytes) * u128::from(concurrency), bytes.min(mtu))
     }
 
+    /// Delay of one same-server all-to-all message `s -> d` of `bytes` under the load-aware
+    /// model (`nvlink_delay_model = "load"`):
+    /// `2·p + ceil(8·max(R_s, C_d)·1e9 / r) + ceil(8·min(bytes, mtu)·1e9 / r)`,
+    /// where `R_s` (`row_bytes`) is sender `s`'s total outgoing same-server bytes in the exchange
+    /// and `C_d` (`col_bytes`) is receiver `d`'s total incoming same-server bytes in the exchange.
+    /// `None` when `bytes` or `mtu` is zero, when either load is smaller than `bytes`, or on
+    /// overflow.
+    pub fn nvlink_load_message_delay_ns(
+        &self,
+        bytes: u64,
+        row_bytes: u128,
+        col_bytes: u128,
+        mtu: u64,
+    ) -> Option<u64> {
+        let min_load = u128::from(bytes);
+        if bytes == 0 || mtu == 0 || row_bytes < min_load || col_bytes < min_load {
+            return None;
+        }
+        self.port_and_switch_delay_ns(row_bytes.max(col_bytes), bytes.min(mtu))
+    }
+
     fn port_and_switch_delay_ns(&self, port_bytes: u128, last_packet: u64) -> Option<u64> {
         let rate = u128::from(self.profile.nvlink_rate_bps);
         let serialize = |bytes: u128| {
@@ -487,6 +511,7 @@ mod tests {
             nvlink_rate_bps: 8_000_000_000,
             link_delay_ns: 500,
             nvlink_delay_ns: 25,
+            nvlink_delay_model: NvlinkDelayModel::Port,
         });
         assert_eq!(locality.max_bdp_bytes(9000), Some(0));
         // One byte/ns, two 25 ns hops and a one-byte final packet.
@@ -495,6 +520,76 @@ mod tests {
             Some(u64::MAX)
         );
         assert_eq!(locality.nvlink_message_delay_ns(u64::MAX - 50, 1, 1), None);
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(
+                u64::MAX - 51,
+                u128::from(u64::MAX - 51),
+                u128::from(u64::MAX - 51),
+                1,
+            ),
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(
+                u64::MAX - 51,
+                u128::from(u64::MAX - 50),
+                u128::from(u64::MAX - 51),
+                1,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn load_delay_formula_prices_max_of_row_and_column_and_checks_bounds() {
+        // 12 Tb/s = 1,500 B/ns; p = 25 ns -> 2p = 50 ns.
+        let locality = ServerLocality::new(RailProfile {
+            gpus: 8,
+            gpus_per_server: 8,
+            nics_per_asw: 1,
+            asws: 8,
+            psws: 1,
+            nic_rate_bps: 1_600_000_000_000,
+            uplink_rate_bps: 1_600_000_000_000,
+            nvlink_rate_bps: 12_000_000_000_000,
+            link_delay_ns: 500,
+            nvlink_delay_ns: 25,
+            nvlink_delay_model: NvlinkDelayModel::Load,
+        });
+        // Receiver-bound: b = 10,000 > MTU = 9,000 (tail 9,000 B -> 6 ns);
+        // R_s = 30,000 B (20 ns), C_d = 90,001 B (ceil(90001/1500) = 61 ns).
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(10_000, 30_000, 90_001, 9_000),
+            Some(50 + 61 + 6)
+        );
+        // Sender-bound with short tail: b = 1,501 < MTU = 9,000 (tail ceil(1501/1500) = 2 ns);
+        // R_s = 45,000 B (30 ns), C_d = 12,000 B (8 ns).
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(1_501, 45_000, 12_000, 9_000),
+            Some(50 + 30 + 2)
+        );
+        // Uniform exchange: R_s = C_d = k * b agrees identically with port formula.
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(4_608, 35 * 4_608, 35 * 4_608, 9_000),
+            locality.nvlink_message_delay_ns(4_608, 35, 9_000)
+        );
+        // Invalid inputs: zero bytes, zero MTU, or row/col below message bytes.
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(0, 100, 100, 9_000),
+            None
+        );
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(100, 100, 100, 0),
+            None
+        );
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(100, 99, 100, 9_000),
+            None
+        );
+        assert_eq!(
+            locality.nvlink_load_message_delay_ns(100, 100, 99, 9_000),
+            None
+        );
     }
 
     #[test]

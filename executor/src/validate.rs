@@ -309,7 +309,10 @@ impl FlowIndex {
             let Some(packet) = packet(image, event.payload) else {
                 continue;
             };
-            if matches!(packet.kind, PacketKind::Pfc(_)) {
+            if matches!(
+                packet.kind,
+                PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+            ) {
                 pfc_arrival_origins
                     .entry(event.payload)
                     .and_modify(|origin| *origin = None)
@@ -871,22 +874,30 @@ fn validate_passes(
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
-    let (mut out_of_band_channels, pfc_ingresses) = validate_pfc(image, &flow_index)?;
+    let (mut out_of_band_channels, pfc_ingresses, credit_ingresses) =
+        validate_pfc(image, &flow_index)?;
     let lane_channels = validate_notify_lanes(image, &flow_index, &derived_delays)?;
     out_of_band_channels.extend(lane_channels.iter().copied());
     validate_channels(image, backend, &derived_delays, &out_of_band_channels)?;
-    let actions = validate_events(image, &out_of_band_channels, &lane_channels, &pfc_ingresses)?;
+    let (actions, credit_inflight) = validate_events(
+        image,
+        &out_of_band_channels,
+        &lane_channels,
+        &pfc_ingresses,
+        &credit_ingresses,
+    )?;
     validate_pfc_causal_consistency(image, &actions)?;
+    validate_credit_conservation(&credit_ingresses, &credit_inflight)?;
     // `future_work` is a pure function of the image and was previously recomputed by
     // `validate_counters`. It is computed at its first consumer so that a rejection raised while
     // deriving it still surfaces from `validate_global_time_capacity`, exactly as before.
     let future_work = validate_global_time_capacity(image, &flow_index)?;
     validate_service_event_consistency(image)?;
     validate_counters(image, &future_work)?;
-    validate_origin_sequences(image, &flow_index, &future_work, &actions)?;
+    validate_origin_sequences(image, &flow_index, &future_work, &actions, &credit_inflight)?;
     validate_payload_sequences(image, &flow_index, &future_work)?;
     validate_preloaded_arrival_capacity(image)?;
-    validate_initial_payload_positions(image, &pfc_ingresses)?;
+    validate_initial_payload_positions(image, &pfc_ingresses, &credit_ingresses)?;
     if let Some(device) = device {
         validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
@@ -901,6 +912,11 @@ fn validate_backend_capabilities(
 ) -> Result<(), ValidationError> {
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
+    }
+    if crate::device_pfc::image_has_credit(image) {
+        return Err(ValidationError::new(format!(
+            "{backend} does not support hop-by-hop credit flow control yet"
+        )));
     }
     // P14 Lane B: both device backends run the DCQCN reaction and notification points and PFC
     // per-priority link pause, so neither needs a refusal here. P16 G1: both run collective and
@@ -1451,13 +1467,37 @@ fn derived_pfc_max_frame_bytes(
 
 /// Each validated monitor maps its controller, upstream LP and controlled link to one lane.
 type PfcIngresses<'image> = HashMap<(NodeId, NodeId, LinkId), &'image crate::PfcIngressState>;
+/// Validated credit-flow-control tables produced once for event, conservation and position checks.
+#[derive(Default)]
+struct CreditValidation<'image> {
+    ingresses: HashMap<(NodeId, NodeId, LinkId), &'image crate::CreditIngressState>,
+    egresses: BTreeMap<LinkId, crate::CreditEgressState>,
+}
+/// In-flight credit-unit and control-frame totals collected during `validate_events`.
+#[derive(Default)]
+struct CreditInFlight {
+    data_units_by_link: BTreeMap<LinkId, u128>,
+    return_units_by_link: BTreeMap<LinkId, u128>,
+    imported_returns_by_channel: HashMap<u32, u64>,
+}
 /// In-flight assignments per control lane and priority, in ascending event-key order.
 type PfcActions = HashMap<(u32, u8), Vec<bool>>;
 
 fn validate_pfc<'image>(
     image: &'image SimulationImage,
     flow_index: &FlowIndex,
-) -> Result<(BTreeSet<usize>, PfcIngresses<'image>), ValidationError> {
+) -> Result<
+    (
+        BTreeSet<usize>,
+        PfcIngresses<'image>,
+        CreditValidation<'image>,
+    ),
+    ValidationError,
+> {
+    if crate::device_pfc::image_has_credit(image) {
+        let (lanes, credit) = validate_credit(image, flow_index)?;
+        return Ok((lanes, PfcIngresses::new(), credit));
+    }
     // Each controlled link's frame bound, computed for every link at the first monitor.
     let mut frame_bounds: Option<BTreeMap<LinkId, [u64; 8]>> = None;
     let mut control_lanes = BTreeSet::new();
@@ -1472,7 +1512,7 @@ fn validate_pfc<'image>(
     {
         let state = &image.switch_states[owner.state_slot as usize];
         for (queue_index, queue) in state.queues.iter().enumerate() {
-            let Some(pfc) = &queue.pfc else {
+            let Some(pfc) = queue.pfc_state() else {
                 continue;
             };
             for ingress in &pfc.ingresses {
@@ -1504,7 +1544,7 @@ fn validate_pfc<'image>(
                             .queues
                             .iter()
                             .find(|queue| queue.egress_link == Some(controlled.id));
-                        if controlled_queue.is_none_or(|queue| queue.pfc.is_none()) {
+                        if controlled_queue.is_none_or(|queue| queue.pfc_state().is_none()) {
                             return Err(ValidationError::new(format!(
                                 "PFC controlled upstream queue at switch {:?} for link {:?} must own controller-scoped PFC state",
                                 controlled.source, controlled.id
@@ -1514,7 +1554,7 @@ fn validate_pfc<'image>(
                     // Host-link PFC: the switch pauses the host's NIC.
                     NodeKind::Host => {
                         let host = &image.host_states[controlled_owner.state_slot as usize];
-                        if host.egress_link != controlled.id || host.pfc.is_none() {
+                        if host.egress_link != controlled.id || host.pfc_state().is_none() {
                             return Err(ValidationError::new(format!(
                                 "PFC controlled upstream host {:?} for link {:?} must own host egress PFC state for that egress link",
                                 controlled.source, controlled.id
@@ -1579,7 +1619,7 @@ fn validate_pfc<'image>(
                         .switch_states
                         .iter()
                         .flat_map(|state| &state.queues)
-                        .filter_map(|queue| queue.pfc.as_ref())
+                        .filter_map(|queue| queue.pfc_state())
                         .flat_map(|pfc| &pfc.ingresses)
                         .map(|ingress| ingress.controlled_link)
                         .collect::<BTreeSet<_>>();
@@ -1712,7 +1752,7 @@ fn validate_pfc<'image>(
             .iter()
             .enumerate()
         {
-            let (Some(egress_link), Some(pfc)) = (queue.egress_link, queue.pfc.as_ref()) else {
+            let (Some(egress_link), Some(pfc)) = (queue.egress_link, queue.pfc_state()) else {
                 continue;
             };
             if let SchedulerKind::WeightedFairQueue(wfq) = &queue.scheduler {
@@ -1778,14 +1818,17 @@ fn validate_pfc<'image>(
     }
 
     // Host-link PFC: one scan of the host table when no host owns pause state.
-    let host_pause_state = image.host_states.iter().any(|state| state.pfc.is_some());
+    let host_pause_state = image
+        .host_states
+        .iter()
+        .any(|state| state.pfc_state().is_some());
     for owner in image
         .nodes
         .iter()
         .filter(|node| host_pause_state && node.kind == NodeKind::Host)
     {
         let state = &image.host_states[owner.state_slot as usize];
-        let Some(pfc) = state.pfc.as_deref() else {
+        let Some(pfc) = state.pfc_state() else {
             continue;
         };
         if !frame_bounds
@@ -1837,11 +1880,573 @@ fn validate_pfc<'image>(
             )));
         }
     }
-    Ok((control_lanes, ingresses))
+    Ok((control_lanes, ingresses, CreditValidation::default()))
 }
 
-/// Whether `priority` is paused at host `owner`'s egress (host-link PFC).
-fn host_class_paused(image: &SimulationImage, owner: NodeId, priority: u8) -> bool {
+fn validate_credit<'image>(
+    image: &'image SimulationImage,
+    flow_index: &FlowIndex,
+) -> Result<(BTreeSet<usize>, CreditValidation<'image>), ValidationError> {
+    // Credit flow control and PFC are mutually exclusive mechanisms on an image.
+    if image
+        .initial_packets
+        .iter()
+        .any(|packet| matches!(packet.kind, PacketKind::Pfc(_)))
+    {
+        return Err(ValidationError::new(
+            "image cannot mix PFC packets with hop-by-hop credit flow control",
+        ));
+    }
+    for owner in &image.nodes {
+        match owner.kind {
+            NodeKind::Host => {
+                if let Some(pfc) = image.host_states[owner.state_slot as usize].pfc.as_deref() {
+                    if !pfc.has_credit()
+                        || pfc
+                            .paused_by_controller
+                            .iter()
+                            .any(|controllers| !controllers.is_empty())
+                    {
+                        return Err(ValidationError::new(format!(
+                            "host node {:?} cannot mix PFC pause state with hop-by-hop credit flow control",
+                            owner.id
+                        )));
+                    }
+                }
+            }
+            NodeKind::Switch => {
+                for (queue_index, queue) in image.switch_states[owner.state_slot as usize]
+                    .queues
+                    .iter()
+                    .enumerate()
+                {
+                    if queue.pfc_state().is_some() {
+                        return Err(ValidationError::new(format!(
+                            "switch node {:?} queue {queue_index} cannot mix PFC state with hop-by-hop credit flow control",
+                            owner.id
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut control_lanes = BTreeSet::new();
+    let mut ingresses = HashMap::new();
+    let mut egresses = BTreeMap::<LinkId, crate::CreditEgressState>::new();
+    let mut controller_monitors = BTreeSet::<(LinkId, NodeId)>::new();
+
+    for owner in image
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Switch)
+    {
+        let state = &image.switch_states[owner.state_slot as usize];
+        for (queue_index, queue) in state.queues.iter().enumerate() {
+            let Some(credit) = queue.credit_state() else {
+                continue;
+            };
+            let mut total_credit_packets: u128 = 0;
+            let mut total_credit_bytes: u128 = 0;
+            for ingress in &credit.ingresses {
+                let controlled = link(image, ingress.controlled_link).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit ingress references unknown controlled link {:?}",
+                        owner.id, ingress.controlled_link
+                    ))
+                })?;
+                if physical_location(image, controlled.target) != physical_location(image, owner.id)
+                {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit ingress controls link {:?}, which terminates at a different physical switch",
+                        owner.id, controlled.id
+                    )));
+                }
+                if !controller_monitors.insert((controlled.id, owner.id)) {
+                    return Err(ValidationError::new(format!(
+                        "duplicate credit ingress tracker at {:?} for controlled link {:?}",
+                        owner.id, controlled.id
+                    )));
+                }
+                if ingress.unit_bytes == 0 || ingress.coalesce_units == 0 {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit ingress for link {:?} requires positive unit_bytes and coalesce_units",
+                        owner.id, controlled.id
+                    )));
+                }
+                let controlled_owner = node(image, controlled.source)
+                    .expect("link validation established the controlled-link source");
+                let upstream_egress = match controlled_owner.kind {
+                    NodeKind::Switch => image.switch_states[controlled_owner.state_slot as usize]
+                        .queues
+                        .iter()
+                        .find(|queue| queue.egress_link == Some(controlled.id))
+                        .and_then(|queue| queue.credit_state())
+                        .and_then(|credit| credit.egress),
+                    NodeKind::Host => {
+                        let host = &image.host_states[controlled_owner.state_slot as usize];
+                        (host.egress_link == controlled.id)
+                            .then(|| {
+                                host.pfc
+                                    .as_deref()
+                                    .and_then(|pfc| pfc.credit.as_deref().copied())
+                            })
+                            .flatten()
+                    }
+                }
+                .ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "credited link {:?} upstream LP {:?} must own egress credit state for that link",
+                        controlled.id, controlled.source
+                    ))
+                })?;
+                if upstream_egress.initial_credits == 0
+                    || upstream_egress.unit_bytes != ingress.unit_bytes
+                    || upstream_egress.available_credits > upstream_egress.initial_credits
+                {
+                    return Err(ValidationError::new(format!(
+                        "credited link {:?} upstream credit state {:?} is inconsistent with downstream ingress unit_bytes {}",
+                        controlled.id, upstream_egress, ingress.unit_bytes
+                    )));
+                }
+                if ingress.coalesce_units > upstream_egress.initial_credits {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit coalesce_units {} exceeds initial_credits {} for link {:?}",
+                        owner.id,
+                        ingress.coalesce_units,
+                        upstream_egress.initial_credits,
+                        controlled.id
+                    )));
+                }
+                egresses.insert(controlled.id, upstream_egress);
+
+                let channel_index = ingress.control_channel_index as usize;
+                let channel = image.channels.get(channel_index).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit ingress references unknown control channel {channel_index}",
+                        owner.id
+                    ))
+                })?;
+                if !control_lanes.insert(channel_index) {
+                    return Err(ValidationError::new(format!(
+                        "credit control channel {channel_index} is referenced by more than one ingress tracker"
+                    )));
+                }
+                let reverse = link(image, channel.link).ok_or_else(|| {
+                    ValidationError::new(format!(
+                        "credit control channel {channel_index} references unknown reverse link {:?}",
+                        channel.link
+                    ))
+                })?;
+                if channel.event_kind != EventKind::RemoteArrival
+                    || channel.source != owner.id
+                    || channel.target != controlled.source
+                {
+                    return Err(ValidationError::new(format!(
+                        "credit control channel {channel_index} must be RemoteArrival from downstream LP {:?} to controlled-link owner {:?}",
+                        owner.id, controlled.source
+                    )));
+                }
+                if physical_location(image, reverse.source) != physical_location(image, owner.id)
+                    || physical_location(image, reverse.target)
+                        != physical_location(image, controlled.source)
+                {
+                    return Err(ValidationError::new(format!(
+                        "credit control channel {channel_index} reverse link {:?} does not connect downstream and upstream physical endpoints",
+                        reverse.id
+                    )));
+                }
+                let reverse_delay = reverse
+                    .delay_ns(crate::CREDIT_RETURN_FRAME_BYTES)
+                    .map_err(|error| {
+                        ValidationError::new(format!(
+                            "credit control channel {channel_index} {}-byte delay overflows: {error}",
+                            crate::CREDIT_RETURN_FRAME_BYTES
+                        ))
+                    })?;
+                if channel.min_delay_ns != reverse_delay {
+                    return Err(ValidationError::new(format!(
+                        "credit control channel {channel_index} min_delay_ns {} must equal exact {}-byte reverse-link delay {reverse_delay}",
+                        channel.min_delay_ns,
+                        crate::CREDIT_RETURN_FRAME_BYTES
+                    )));
+                }
+                ingresses.insert((owner.id, controlled.source, controlled.id), ingress);
+
+                let mut derived_occupancy = 0_u64;
+                for payload in &queue.queue {
+                    let packet = packet(image, *payload)
+                        .expect("owned-state validation established queue payloads");
+                    if packet_incoming_link_at(image, packet, owner.id)
+                        == Some(ingress.controlled_link)
+                    {
+                        derived_occupancy = derived_occupancy
+                            .checked_add(ingress.packet_units(packet.size_bytes))
+                            .ok_or_else(|| {
+                                ValidationError::new(format!(
+                                    "switch node {:?} queue {queue_index} credit occupancy overflows",
+                                    owner.id
+                                ))
+                            })?;
+                    }
+                }
+                if ingress.occupancy_units != derived_occupancy {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit occupancy {} does not equal derived waiting units {derived_occupancy} for link {:?}",
+                        owner.id, ingress.occupancy_units, controlled.id
+                    )));
+                }
+                if ingress.pending_return_units >= ingress.coalesce_units {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} credit pending_return_units {} must be below coalesce_units {} for link {:?}",
+                        owner.id,
+                        ingress.pending_return_units,
+                        ingress.coalesce_units,
+                        controlled.id
+                    )));
+                }
+                if ingress.occupancy_units == 0 && ingress.pending_return_units != 0 {
+                    return Err(ValidationError::new(format!(
+                        "switch node {:?} queue {queue_index} holds {} unreturned credit units for empty link {:?}",
+                        owner.id, ingress.pending_return_units, controlled.id
+                    )));
+                }
+
+                total_credit_packets = total_credit_packets
+                    .saturating_add(u128::from(upstream_egress.initial_credits));
+                total_credit_bytes = total_credit_bytes.saturating_add(
+                    u128::from(upstream_egress.initial_credits)
+                        .saturating_mul(u128::from(upstream_egress.unit_bytes)),
+                );
+            }
+            if !credit.ingresses.is_empty() {
+                match queue.drop_mark {
+                    crate::DropMarkPolicy::TailDrop => {
+                        if queue.queue_capacity_packets != 0
+                            && u128::from(queue.queue_capacity_packets) < total_credit_packets
+                        {
+                            return Err(ValidationError::new(format!(
+                                "switch node {:?} queue {queue_index} capacity {} packets is below sum of credited input pools ({total_credit_packets} units); credited switch queues must be lossless",
+                                owner.id, queue.queue_capacity_packets
+                            )));
+                        }
+                    }
+                    crate::DropMarkPolicy::EcnRamp(policy) => {
+                        if u128::from(policy.capacity_bytes) < total_credit_bytes {
+                            return Err(ValidationError::new(format!(
+                                "switch node {:?} queue {queue_index} ECN byte capacity {} is below sum of credited input pools ({total_credit_bytes} bytes); credited switch queues must be lossless",
+                                owner.id, policy.capacity_bytes
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify every host and switch egress owning credit state is monitored by at least one
+    // downstream ingress tracker, and pin every host's credit-parked RoCE queue-pair set.
+    for owner in &image.nodes {
+        match owner.kind {
+            NodeKind::Host => {
+                let state = &image.host_states[owner.state_slot as usize];
+                let Some(pfc) = state.pfc.as_deref() else {
+                    continue;
+                };
+                let Some(credit) = pfc.credit.as_deref().copied() else {
+                    continue;
+                };
+                if !egresses.contains_key(&state.egress_link) {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} owns credit state for egress link {:?}, which has no downstream credit ingress tracker",
+                        owner.id, state.egress_link
+                    )));
+                }
+                if credit.initial_credits == 0
+                    || credit.unit_bytes == 0
+                    || credit.available_credits > credit.initial_credits
+                {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} owns invalid egress credit state {credit:?}",
+                        owner.id
+                    )));
+                }
+                let parked = expected_pause_parked(image, state, pfc);
+                if pfc.pause_parked != parked {
+                    return Err(ValidationError::new(format!(
+                        "host node {:?} credit parked list {:?} differs from its credit-blocked, parked, restartable queue pairs {:?}",
+                        owner.id, pfc.pause_parked, parked
+                    )));
+                }
+            }
+            NodeKind::Switch => {
+                for (queue_index, queue) in image.switch_states[owner.state_slot as usize]
+                    .queues
+                    .iter()
+                    .enumerate()
+                {
+                    let Some(credit) = queue.credit_state() else {
+                        continue;
+                    };
+                    if let Some(egress) = credit.egress {
+                        let Some(egress_link) = queue.egress_link else {
+                            return Err(ValidationError::new(format!(
+                                "switch node {:?} queue {queue_index} owns egress credit state without an egress link",
+                                owner.id
+                            )));
+                        };
+                        if !egresses.contains_key(&egress_link) {
+                            return Err(ValidationError::new(format!(
+                                "switch node {:?} queue {queue_index} owns credit state for egress link {egress_link:?}, which has no downstream credit ingress tracker",
+                                owner.id
+                            )));
+                        }
+                        if egress.initial_credits == 0
+                            || egress.unit_bytes == 0
+                            || egress.available_credits > egress.initial_credits
+                        {
+                            return Err(ValidationError::new(format!(
+                                "switch node {:?} queue {queue_index} owns invalid egress credit state {egress:?}",
+                                owner.id
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify route coverage: every reachable packet traversing a credited link into a downstream
+    // switch LP (or entering a credited switch LP from any link) must hit a credit ingress tracker
+    // on that LP so no credit can leak and no uncredited arrival can overflow a credited queue.
+    let credited_downstream_nodes: BTreeSet<NodeId> = controller_monitors
+        .iter()
+        .map(|&(_, downstream)| downstream)
+        .collect();
+    let mut reverse_route_flows = BTreeSet::<crate::FlowId>::new();
+    for packet in &image.initial_packets {
+        if matches!(
+            packet.kind,
+            PacketKind::Feedback
+                | PacketKind::TcpAck(_)
+                | PacketKind::DcqcnCnp(_)
+                | PacketKind::RoceAck(_)
+                | PacketKind::RoceNack(_)
+        ) {
+            reverse_route_flows.insert(packet.flow);
+        }
+    }
+    for host in &image.host_states {
+        for generator in staged_generators(host) {
+            if matches!(
+                generator.kind,
+                FlowGeneratorKind::Tcp(_)
+                    | FlowGeneratorKind::Dcqcn(_)
+                    | FlowGeneratorKind::Roce(_)
+            ) {
+                reverse_route_flows.insert(generator.flow);
+            }
+        }
+        for receiver in &host.tcp_receivers {
+            reverse_route_flows.insert(receiver.flow);
+        }
+        for receiver in &host.dcqcn_receivers {
+            reverse_route_flows.insert(receiver.flow);
+        }
+        for receiver in host.roce_receivers.iter().flat_map(|rows| rows.iter()) {
+            reverse_route_flows.insert(receiver.flow);
+        }
+    }
+    for flow in &image.flows {
+        let check_route = |route: &[LinkId]| -> Result<(), ValidationError> {
+            for pair in route.windows(2) {
+                let downstream = link(image, pair[1])
+                    .expect("flow validation established route links")
+                    .source;
+                if (egresses.contains_key(&pair[0])
+                    || credited_downstream_nodes.contains(&downstream))
+                    && !controller_monitors.contains(&(pair[0], downstream))
+                {
+                    return Err(ValidationError::new(format!(
+                        "flow {:?} crosses link {:?} into switch LP {downstream:?} without a matching credit ingress tracker",
+                        flow.id, pair[0]
+                    )));
+                }
+            }
+            Ok(())
+        };
+        check_route(&flow.route)?;
+        if reverse_route_flows.contains(&flow.id) {
+            check_route(&flow.reverse_route)?;
+        }
+    }
+
+    // Admission refusal 1: initial credits must be at least the largest reachable packet's units.
+    let credited_links: BTreeSet<LinkId> = egresses.keys().copied().collect();
+    let frame_bounds = derived_pfc_max_frame_bytes(image, flow_index, &credited_links)?;
+    for (&controlled_link, &egress) in &egresses {
+        let max_frame_bytes = frame_bounds
+            .get(&controlled_link)
+            .into_iter()
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let max_units = egress.packet_units(max_frame_bytes);
+        if egress.initial_credits < max_units {
+            return Err(ValidationError::new(format!(
+                "credited link {controlled_link:?} initial_credits {} is below largest reachable packet requirement {max_units} units ({max_frame_bytes} bytes at {} bytes/unit)",
+                egress.initial_credits, egress.unit_bytes
+            )));
+        }
+    }
+
+    // Admission refusal 2: multi-tier credit domains must have acyclic credit dependencies
+    // (up/down deadlock-free routing).
+    validate_credit_deadlock_scope(image, &credited_links)?;
+
+    for packet in image
+        .initial_packets
+        .iter()
+        .filter(|packet| matches!(packet.kind, PacketKind::CreditReturn(_)))
+    {
+        if !matches!(
+            flow_index.pfc_arrival_origins.get(&packet.id),
+            Some(Some(_))
+        ) {
+            return Err(ValidationError::new(format!(
+                "initial credit-return packet {:?} must own exactly one RemoteArrival event",
+                packet.id
+            )));
+        }
+    }
+
+    Ok((
+        control_lanes,
+        CreditValidation {
+            ingresses,
+            egresses,
+        },
+    ))
+}
+
+fn validate_credit_deadlock_scope(
+    image: &SimulationImage,
+    credited: &BTreeSet<LinkId>,
+) -> Result<(), ValidationError> {
+    let mut edges = BTreeMap::<LinkId, BTreeSet<LinkId>>::new();
+    let mut indegree = BTreeMap::<LinkId, usize>::new();
+    for &vertex in credited {
+        edges.entry(vertex).or_default();
+        indegree.entry(vertex).or_default();
+    }
+    for flow in &image.flows {
+        for route in [&flow.route, &flow.reverse_route] {
+            for pair in route.windows(2) {
+                let from = pair[0];
+                let to = pair[1];
+                if credited.contains(&from)
+                    && credited.contains(&to)
+                    && edges.entry(from).or_default().insert(to)
+                {
+                    *indegree.entry(to).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut ready = indegree
+        .iter()
+        .filter_map(|(vertex, degree)| (*degree == 0).then_some(*vertex))
+        .collect::<BTreeSet<_>>();
+    let mut visited = 0_usize;
+    while let Some(vertex) = ready.pop_first() {
+        visited += 1;
+        for target in edges.get(&vertex).into_iter().flatten() {
+            let degree = indegree
+                .get_mut(target)
+                .expect("credit CDG contains every edge target");
+            *degree -= 1;
+            if *degree == 0 {
+                ready.insert(*target);
+            }
+        }
+    }
+    if visited != indegree.len() {
+        let cycle = indegree
+            .iter()
+            .filter_map(|(vertex, degree)| (*degree != 0).then_some(*vertex))
+            .collect::<Vec<_>>();
+        return Err(ValidationError::new(format!(
+            "multi-tier credit domain has cyclic credit dependency (routing is not up/down): {cycle:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_credit_conservation(
+    credit: &CreditValidation<'_>,
+    inflight: &CreditInFlight,
+) -> Result<(), ValidationError> {
+    if credit.egresses.is_empty() {
+        return Ok(());
+    }
+    let mut downstream_by_link = BTreeMap::<LinkId, u128>::new();
+    for ingress in credit.ingresses.values() {
+        let entry = downstream_by_link
+            .entry(ingress.controlled_link)
+            .or_default();
+        *entry = entry
+            .checked_add(u128::from(ingress.occupancy_units))
+            .and_then(|v| v.checked_add(u128::from(ingress.pending_return_units)))
+            .ok_or_else(|| {
+                ValidationError::new(format!(
+                    "credit conservation sum overflows u128 for link {:?}",
+                    ingress.controlled_link
+                ))
+            })?;
+    }
+    for (&controlled_link, &egress) in &credit.egresses {
+        let avail = u128::from(egress.available_credits);
+        let data_in_flight = inflight
+            .data_units_by_link
+            .get(&controlled_link)
+            .copied()
+            .unwrap_or(0);
+        let downstream = downstream_by_link
+            .get(&controlled_link)
+            .copied()
+            .unwrap_or(0);
+        let returns_in_flight = inflight
+            .return_units_by_link
+            .get(&controlled_link)
+            .copied()
+            .unwrap_or(0);
+        let total = avail
+            .checked_add(data_in_flight)
+            .and_then(|v| v.checked_add(downstream))
+            .and_then(|v| v.checked_add(returns_in_flight))
+            .ok_or_else(|| {
+                ValidationError::new(format!(
+                    "credit conservation sum overflows u128 for link {controlled_link:?}"
+                ))
+            })?;
+        if total != u128::from(egress.initial_credits) {
+            return Err(ValidationError::new(format!(
+                "credited link {controlled_link:?} violates credit conservation: available ({avail}) + in_flight_data ({data_in_flight}) + downstream_occupied_and_pending ({downstream}) + in_flight_returns ({returns_in_flight}) = {total} != initial_credits ({})",
+                egress.initial_credits
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `priority` (or next packet under credit flow control) is blocked at host `owner`'s egress.
+fn host_roce_pacer_blocked(
+    image: &SimulationImage,
+    owner: NodeId,
+    priority: u8,
+    roce: crate::RoceGenerator,
+) -> bool {
     node(image, owner)
         .filter(|descriptor| descriptor.kind == NodeKind::Host)
         .and_then(|descriptor| {
@@ -1849,7 +2454,14 @@ fn host_class_paused(image: &SimulationImage, owner: NodeId, priority: u8) -> bo
                 .pfc
                 .as_deref()
         })
-        .is_some_and(|pfc| pfc.is_paused(usize::from(priority)))
+        .is_some_and(|pfc| {
+            if let Some(credit) = pfc.credit.as_deref().copied() {
+                credit.available_credits
+                    < credit.packet_units(crate::roce::packet_size(&roce, roce.next_psn))
+            } else {
+                pfc.is_paused(usize::from(priority))
+            }
+        })
 }
 
 /// The bytes a link can put on the wire during a PFC reaction window: one controlled-link
@@ -1910,7 +2522,14 @@ pub(crate) fn expected_pause_parked(
             continue;
         };
         let class = usize::from(flow.priority);
-        if pfc.is_paused(class)
+        let blocked = if let Some(credit) = pfc.credit.as_deref().copied() {
+            roce.next_psn < roce.pacer.total_bytes
+                && credit.available_credits
+                    < credit.packet_units(crate::roce::packet_size(&roce, roce.next_psn))
+        } else {
+            pfc.is_paused(class)
+        };
+        if blocked
             && !roce.pacer_armed
             && !roce.window_parked
             && generator.next_emission.status != GeneratorStatus::Stopped
@@ -2155,7 +2774,7 @@ fn validate_roce_generator(
             && roce.next_psn < pacer.total_bytes
             && !unreleased
             && !roce.window_parked
-            && !host_class_paused(image, owner, flow.priority)
+            && !host_roce_pacer_blocked(image, owner, flow.priority, roce)
         {
             return Err(invalid("parked pacer has packets left to send"));
         }
@@ -2344,7 +2963,7 @@ fn validate_pfc_causal_consistency(
     {
         let controller_state = &image.switch_states[controller.state_slot as usize];
         for (controller_queue_index, queue) in controller_state.queues.iter().enumerate() {
-            let Some(pfc) = &queue.pfc else {
+            let Some(pfc) = queue.pfc_state() else {
                 continue;
             };
             for ingress in &pfc.ingresses {
@@ -2359,15 +2978,14 @@ fn validate_pfc_causal_consistency(
                         .enumerate()
                         .find_map(|(queue_index, queue)| {
                             (queue.egress_link == Some(controlled.id))
-                                .then_some((queue_index, queue.pfc.as_ref()))
+                                .then_some((queue_index, queue.pfc_state()))
                         })
                         .and_then(|(queue_index, pfc)| {
                             pfc.map(|pfc| (queue_index, &pfc.paused_by_controller))
                         }),
                     // A host's egress is its queue 0.
                     NodeKind::Host => image.host_states[upstream.state_slot as usize]
-                        .pfc
-                        .as_deref()
+                        .pfc_state()
                         .map(|pfc| (0, &pfc.paused_by_controller)),
                 }
                 .expect("PFC structural validation established upstream controller state");
@@ -5156,6 +5774,23 @@ fn validate_packets_and_derive_delays(
             }
             continue;
         }
+        if let PacketKind::CreditReturn(header) = packet.kind {
+            if packet.size_bytes != crate::CREDIT_RETURN_FRAME_BYTES {
+                return Err(ValidationError::new(format!(
+                    "credit-return packet {:?} has size {}, expected exactly {} bytes",
+                    packet.id,
+                    packet.size_bytes,
+                    crate::CREDIT_RETURN_FRAME_BYTES
+                )));
+            }
+            if header.credits == 0 {
+                return Err(ValidationError::new(format!(
+                    "credit-return packet {:?} must return at least one credit unit",
+                    packet.id
+                )));
+            }
+            continue;
+        }
         if packet.kind.is_feedback() {
             let source =
                 node(image, flow.source).expect("flow validation established the source node");
@@ -5400,6 +6035,19 @@ fn validate_owned_service_state(
         // Without host-link PFC this is today's emptiness test: no per-packet work.
         let has_eligible_packet = match state.pfc.as_deref() {
             None => !state.queue.is_empty(),
+            Some(pfc) if pfc.has_credit() => {
+                let credit = pfc
+                    .credit
+                    .as_deref()
+                    .copied()
+                    .expect("credit host has credit state");
+                state.queue.front().is_some_and(|payload| {
+                    packet(image, *payload).is_none_or(|packet| {
+                        credit.unit_bytes == 0
+                            || credit.available_credits >= credit.packet_units(packet.size_bytes)
+                    })
+                })
+            }
             Some(pfc) => state.queue.iter().any(|payload| {
                 packet(image, *payload)
                     .and_then(|packet| {
@@ -5518,19 +6166,66 @@ fn validate_owned_service_state(
                     owner.id
                 )));
             }
-            let has_eligible_packet = queue.queue.iter().any(|payload| {
-                let packet = packet(image, *payload)
-                    .expect("owned-state validation established queue payloads");
-                let priority = usize::from(
-                    flow(image, packet.flow)
-                        .expect("packet validation established flow")
-                        .packet_priority(packet.kind),
-                );
-                !queue
-                    .pfc
-                    .as_ref()
-                    .is_some_and(|pfc| pfc.is_paused(priority))
-            });
+            let has_eligible_packet = if let Some(credit) = queue.credit_state() {
+                if let Some(egress) = credit.egress {
+                    if queue.queue.is_empty() || egress.available_credits == 0 {
+                        false
+                    } else if egress.unit_bytes == 0 {
+                        true
+                    } else {
+                        match queue.scheduler {
+                            SchedulerKind::Fifo
+                            | SchedulerKind::StaticPriority { .. }
+                            | SchedulerKind::WeightedFairQueue(_) => {
+                                queue.queue.front().is_some_and(|payload| {
+                                    let packet = packet(image, *payload).expect(
+                                        "owned-state validation established queue payloads",
+                                    );
+                                    egress.available_credits
+                                        >= egress.packet_units(packet.size_bytes)
+                                })
+                            }
+                            SchedulerKind::DeficitRoundRobin(_)
+                            | SchedulerKind::WeightedRoundRobin(_) => {
+                                let packets = queue
+                                    .queue
+                                    .iter()
+                                    .map(|payload| {
+                                        *packet(image, *payload).expect(
+                                            "owned-state validation established queue payloads",
+                                        )
+                                    })
+                                    .collect::<Vec<_>>();
+                                let mut candidate = queue.scheduler.clone();
+                                crate::scalar::scheduler_select_position(
+                                    &mut candidate,
+                                    &packets,
+                                    owner.id,
+                                )
+                                .ok()
+                                .flatten()
+                                .is_some_and(|(position, _)| {
+                                    egress.available_credits
+                                        >= egress.packet_units(packets[position].size_bytes)
+                                })
+                            }
+                        }
+                    }
+                } else {
+                    !queue.queue.is_empty()
+                }
+            } else {
+                queue.queue.iter().any(|payload| {
+                    let packet = packet(image, *payload)
+                        .expect("owned-state validation established queue payloads");
+                    let priority = usize::from(
+                        flow(image, packet.flow)
+                            .expect("packet validation established flow")
+                            .packet_priority(packet.kind),
+                    );
+                    !queue.pfc_state().is_some_and(|pfc| pfc.is_paused(priority))
+                })
+            };
             if has_eligible_packet && queue.in_service.is_none() && !queue.tx_ready_pending {
                 return Err(ValidationError::new(format!(
                     "switch node {:?} queue {queue_index} has eligible packets but neither active service nor TxReady pending",
@@ -5587,7 +6282,10 @@ fn packet_can_still_reach_egress(
     packet: &crate::PacketDescriptor,
     egress: LinkId,
 ) -> bool {
-    if matches!(packet.kind, PacketKind::Pfc(_)) {
+    if matches!(
+        packet.kind,
+        PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+    ) {
         return false;
     }
     let Some(flow) = flow(image, packet.flow) else {
@@ -5628,7 +6326,10 @@ fn executable_resident_packets<'a>(
         .initial_packets
         .iter()
         .filter(|packet| {
-            !matches!(packet.kind, PacketKind::Pfc(_)) && !packet.kind.is_timer_token()
+            !matches!(
+                packet.kind,
+                PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+            ) && !packet.kind.is_timer_token()
         })
         .filter(|packet| !scheduled_payloads.contains(&packet.id))
         .filter(|packet| {
@@ -5717,7 +6418,10 @@ fn packet_positions(image: &SimulationImage) -> HashMap<PayloadId, PacketPositio
         let Some(packet) = packet(image, id) else {
             return;
         };
-        if matches!(packet.kind, PacketKind::Pfc(_)) {
+        if matches!(
+            packet.kind,
+            PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+        ) {
             return;
         }
         let Some(flow) = flow(image, packet.flow) else {
@@ -5928,7 +6632,10 @@ fn index_drr_residents(image: &SimulationImage, bounds: &mut DrrFrameBounds) {
         let Some(packet) = packet(image, id) else {
             return;
         };
-        if matches!(packet.kind, PacketKind::Pfc(_)) {
+        if matches!(
+            packet.kind,
+            PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+        ) {
             return;
         }
         let flow = flow(image, packet.flow).expect("validated packet flow");
@@ -6168,8 +6875,10 @@ fn validate_scheduler_state(
             let mut check_order = service;
             let mut previous = None;
             // PFC queues close their history against the enabled priorities in validate_pfc.
-            let mut maximum_waiting_finish =
-                queue.pfc.is_none().then(|| vec![None; state.weights.len()]);
+            let mut maximum_waiting_finish = queue
+                .pfc_state()
+                .is_none()
+                .then(|| vec![None; state.weights.len()]);
             for payload in &queue.queue {
                 let finish = &state.packet_finish_times[payload];
                 let class = scheduler_class(image, *payload, state.weights.len())
@@ -6193,10 +6902,11 @@ fn validate_scheduler_state(
                 // Within one class and eligibility group, the first waiter must
                 // still follow the packet in service. The rest are ordered above.
                 if let Some((serving, _, tag)) = check_order.filter(|&(id, c, _)| {
-                    c == class && (queue.pfc.is_none() || priority(id) == priority(*payload))
+                    c == class
+                        && (queue.pfc_state().is_none() || priority(id) == priority(*payload))
                 }) {
                     if tag >= finish {
-                        let reason = if queue.pfc.is_some() {
+                        let reason = if queue.pfc_state().is_some() {
                             "cannot bypass its own PFC priority"
                         } else {
                             "must precede its first waiting packet"
@@ -6642,8 +7352,10 @@ fn validate_events(
     out_of_band_channels: &BTreeSet<usize>,
     lane_channels: &BTreeSet<usize>,
     pfc_ingresses: &PfcIngresses<'_>,
-) -> Result<PfcActions, ValidationError> {
+    credit: &CreditValidation<'_>,
+) -> Result<(PfcActions, CreditInFlight), ValidationError> {
     let mut actions = PfcActions::new();
+    let mut credit_inflight = CreditInFlight::default();
     let declared_route_channels = image
         .channels
         .iter()
@@ -6802,6 +7514,25 @@ fn validate_events(
                         .entry((channel_index, header.priority))
                         .or_default()
                         .push(header.pause);
+                } else if let PacketKind::CreditReturn(header) = packet.kind {
+                    let Some(ingress) =
+                        credit
+                            .ingresses
+                            .get(&(origin.id, event.target, header.controlled_link))
+                    else {
+                        return Err(ValidationError::new(format!(
+                            "credit-return RemoteArrival event {index} from {:?} to {:?} has no declared control lane for link {:?}",
+                            origin.id, event.target, header.controlled_link
+                        )));
+                    };
+                    *credit_inflight
+                        .return_units_by_link
+                        .entry(header.controlled_link)
+                        .or_default() += u128::from(header.credits);
+                    *credit_inflight
+                        .imported_returns_by_channel
+                        .entry(ingress.control_channel_index)
+                        .or_default() += 1;
                 } else {
                     if !packet_route(flow, packet.kind).iter().any(|link_id| {
                         declared_route_channels.contains(&(
@@ -6815,6 +7546,17 @@ fn validate_events(
                             "RemoteArrival event {index} from {:?} to {:?} has no declared route channel for payload {:?}",
                             origin.id, event.target, event.payload
                         )));
+                    }
+                    if !credit.egresses.is_empty() && target.kind == NodeKind::Switch {
+                        if let Some(incoming) = routed_arrival_link(image, *event, packet) {
+                            if let Some(&egress) = credit.egresses.get(&incoming) {
+                                *credit_inflight
+                                    .data_units_by_link
+                                    .entry(incoming)
+                                    .or_default() +=
+                                    u128::from(egress.packet_units(packet.size_bytes));
+                            }
+                        }
                     }
                     validate_remaining_route_time(
                         image,
@@ -6846,7 +7588,7 @@ fn validate_events(
             EventKind::RetransmissionTimeout => unreachable!("handled before packet lookup"),
         }
     }
-    Ok(actions)
+    Ok((actions, credit_inflight))
 }
 
 fn validate_remaining_route_time(
@@ -7565,6 +8307,7 @@ fn validate_unique_mutable_payloads(image: &SimulationImage) -> Result<(), Valid
 fn validate_initial_payload_positions(
     image: &SimulationImage,
     pfc_ingresses: &PfcIngresses<'_>,
+    credit: &CreditValidation<'_>,
 ) -> Result<(), ValidationError> {
     let mut events_by_payload = BTreeMap::<PayloadId, Vec<(usize, crate::Event)>>::new();
     for (index, event) in image.initial_events.iter().copied().enumerate() {
@@ -7594,6 +8337,7 @@ fn validate_initial_payload_positions(
                 return incompatible_initial_positions(
                     image,
                     pfc_ingresses,
+                    credit,
                     payload,
                     *packet_arrival,
                     *other,
@@ -7627,6 +8371,7 @@ fn validate_initial_payload_positions(
             return incompatible_initial_positions(
                 image,
                 pfc_ingresses,
+                credit,
                 payload,
                 *completions[0],
                 *completions[1],
@@ -7641,6 +8386,7 @@ fn validate_initial_payload_positions(
             return incompatible_initial_positions(
                 image,
                 pfc_ingresses,
+                credit,
                 payload,
                 *remote_arrivals[0],
                 *remote_arrivals[1],
@@ -7667,6 +8413,7 @@ fn validate_initial_payload_positions(
                 return incompatible_initial_positions(
                     image,
                     pfc_ingresses,
+                    credit,
                     payload,
                     completion,
                     remote_arrival,
@@ -7700,20 +8447,22 @@ fn same_transmission_siblings(
 fn incompatible_initial_positions(
     image: &SimulationImage,
     pfc_ingresses: &PfcIngresses<'_>,
+    credit: &CreditValidation<'_>,
     payload: PayloadId,
     first: (usize, crate::Event),
     second: (usize, crate::Event),
 ) -> Result<(), ValidationError> {
     Err(ValidationError::new(format!(
         "payload {payload:?} has causally incompatible initial positions: {} and {}",
-        describe_initial_position(image, pfc_ingresses, first.0, first.1),
-        describe_initial_position(image, pfc_ingresses, second.0, second.1)
+        describe_initial_position(image, pfc_ingresses, credit, first.0, first.1),
+        describe_initial_position(image, pfc_ingresses, credit, second.0, second.1)
     )))
 }
 
 fn describe_initial_position(
     image: &SimulationImage,
     pfc_ingresses: &PfcIngresses<'_>,
+    credit: &CreditValidation<'_>,
     index: usize,
     event: crate::Event,
 ) -> String {
@@ -7731,6 +8480,10 @@ fn describe_initial_position(
             let link = if let PacketKind::Pfc(header) = packet.kind {
                 let ingress =
                     pfc_ingresses[&(event.key.origin_node, event.target, header.controlled_link)];
+                image.channels[ingress.control_channel_index as usize].link
+            } else if let PacketKind::CreditReturn(header) = packet.kind {
+                let ingress = credit.ingresses
+                    [&(event.key.origin_node, event.target, header.controlled_link)];
                 image.channels[ingress.control_channel_index as usize].link
             } else {
                 routed_arrival_link(image, event, packet)
@@ -7824,19 +8577,32 @@ struct FutureWork {
 fn pfc_entering_flows(
     image: &SimulationImage,
 ) -> BTreeMap<(LinkId, NodeId), (Vec<usize>, Vec<usize>)> {
-    let mut entering = image
+    let mut entering = BTreeMap::<(LinkId, NodeId), (Vec<usize>, Vec<usize>)>::new();
+    for owner in image
         .nodes
         .iter()
         .filter(|node| node.kind == NodeKind::Switch)
-        .flat_map(|owner| {
-            image.switch_states[owner.state_slot as usize]
-                .queues
-                .iter()
-                .filter_map(|queue| queue.pfc.as_ref())
-                .flat_map(|pfc| &pfc.ingresses)
-                .map(move |ingress| ((ingress.controlled_link, owner.id), Default::default()))
-        })
-        .collect::<BTreeMap<_, (Vec<usize>, Vec<usize>)>>();
+    {
+        for queue in &image.switch_states[owner.state_slot as usize].queues {
+            match &queue.pfc {
+                None => continue,
+                Some(crate::SwitchLinkControl::Pfc(pfc)) => {
+                    for ingress in &pfc.ingresses {
+                        entering
+                            .entry((ingress.controlled_link, owner.id))
+                            .or_default();
+                    }
+                }
+                Some(crate::SwitchLinkControl::Credit(credit)) => {
+                    for ingress in &credit.ingresses {
+                        entering
+                            .entry((ingress.controlled_link, owner.id))
+                            .or_default();
+                    }
+                }
+            }
+        }
+    }
     for (index, flow) in image.flows.iter().enumerate() {
         for (route, data) in [(&flow.route, true), (&flow.reverse_route, false)] {
             for pair in route.windows(2) {
@@ -7918,13 +8684,7 @@ fn future_work(
         for ingress in image.switch_states[owner.state_slot as usize]
             .queues
             .iter()
-            .flat_map(|queue| {
-                queue
-                    .pfc
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|pfc| &pfc.ingresses)
-            })
+            .flat_map(|queue| queue.pfc_state().into_iter().flat_map(|pfc| &pfc.ingresses))
         {
             let mut controller_frames = 0_u64;
             let (data_flows, feedback_flows) = entering
@@ -8002,6 +8762,80 @@ fn future_work(
                 if ingress.xoff_threshold_bytes[priority] != 0 && ingress.pause_asserted[priority] {
                     add_packet_count(&mut controller_frames, 1)?;
                 }
+            }
+            add_packet_count(&mut pfc_by_node[owner.id.0 as usize], controller_frames)?;
+            add_packet_count(
+                &mut pfc_by_channel[ingress.control_channel_index as usize],
+                controller_frames,
+            )?;
+        }
+        for ingress in image.switch_states[owner.state_slot as usize]
+            .queues
+            .iter()
+            .flat_map(|queue| {
+                queue
+                    .credit_state()
+                    .into_iter()
+                    .flat_map(|credit| &credit.ingresses)
+            })
+        {
+            let mut controller_frames = 0_u64;
+            let (data_flows, feedback_flows) = entering
+                .get_or_insert_with(|| pfc_entering_flows(image))
+                .get(&(ingress.controlled_link, owner.id))
+                .map_or((&[][..], &[][..]), |(data, feedback)| {
+                    (data.as_slice(), feedback.as_slice())
+                });
+            let reachable = |flow: &FlowDescriptor, data: bool| -> Result<u64, ValidationError> {
+                let route = if data {
+                    &flow.route
+                } else {
+                    &flow.reverse_route
+                };
+                let past_resident = u64::try_from(
+                    resident_groups
+                        .group(image, &resident_packets, flow.id)
+                        .filter(|packet| {
+                            if data {
+                                packet.kind.is_data()
+                            } else {
+                                packet.kind.is_feedback()
+                            }
+                        })
+                        .filter(|packet| {
+                            route
+                                .iter()
+                                .position(|link| *link == ingress.controlled_link)
+                                .is_none_or(|index| {
+                                    !flow_index.position(image, packet.id).can_cross(index)
+                                })
+                        })
+                        .count(),
+                )
+                .map_err(|_| ValidationError::new("credit resident packet count exceeds u64"))?;
+                let total = if data {
+                    data_by_flow[flow.id.0 as usize]
+                } else {
+                    feedback_by_flow[flow.id.0 as usize]
+                };
+                Ok(total.checked_sub(past_resident).expect(
+                    "resident data and feedback counts are included in the per-flow totals",
+                ))
+            };
+            for &index in data_flows {
+                add_packet_count(
+                    &mut controller_frames,
+                    reachable(&image.flows[index], true)?,
+                )?;
+            }
+            for &index in feedback_flows {
+                add_packet_count(
+                    &mut controller_frames,
+                    reachable(&image.flows[index], false)?,
+                )?;
+            }
+            if ingress.pending_return_units != 0 {
+                add_packet_count(&mut controller_frames, 1)?;
             }
             add_packet_count(&mut pfc_by_node[owner.id.0 as usize], controller_frames)?;
             add_packet_count(
@@ -8464,6 +9298,7 @@ fn validate_origin_sequences(
     flow_index: &FlowIndex,
     work: &FutureWork,
     actions: &PfcActions,
+    credit_inflight: &CreditInFlight,
 ) -> Result<(), ValidationError> {
     let mut maximum = BTreeMap::<NodeId, u64>::new();
     for event in &image.initial_events {
@@ -8575,7 +9410,27 @@ fn validate_origin_sequences(
         // entire host queue conservatively when other traffic shares it.
         let slot = owner.id.0 as usize;
         let queued = state.queue.len() as u128;
-        if state.pfc.is_some() {
+        if state.credit_state().is_some() {
+            // On a credit-controlled host, an enqueue while credit-parked can schedule a
+            // same-instant `TxReady` that parks without transmitting, and each imported
+            // `CreditReturn` on a reverse channel can wake a parked queue.
+            let imported_wakeups: u128 = image
+                .channels
+                .iter()
+                .enumerate()
+                .filter(|(_, channel)| channel.target == owner.id)
+                .map(|(lane, _)| {
+                    u128::from(
+                        credit_inflight
+                            .imported_returns_by_channel
+                            .get(&(lane as u32))
+                            .copied()
+                            .unwrap_or(0),
+                    )
+                })
+                .sum();
+            emissions_by_node[slot] += transmissions_by_node[slot] + imported_wakeups;
+        } else if state.pfc_state().is_some() {
             // One potential reply per remaining data arrival, plus replies
             // already issued. Both kinds of started transmission have spent
             // TxReady, TxComplete and RemoteArrival at this host.
@@ -8694,15 +9549,23 @@ fn validate_payload_sequences(
             let owner = packet.id.0 % node_count;
             let sequence = packet.id.0 / node_count;
             let flow = flow(image, packet.flow).expect("packet validation established the flow");
-            if let PacketKind::Pfc(_) = packet.kind {
+            if matches!(
+                packet.kind,
+                PacketKind::Pfc(_) | PacketKind::CreditReturn(_)
+            ) {
                 let control_origin = flow_index
                     .pfc_arrival_origins
                     .get(&packet.id)
                     .copied()
                     .flatten();
                 if control_origin != Some(NodeId(owner)) {
+                    let label = match packet.kind {
+                        PacketKind::Pfc(_) => "PFC",
+                        PacketKind::CreditReturn(_) => "credit-return",
+                        _ => unreachable!(),
+                    };
                     return Err(ValidationError::new(format!(
-                        "PFC packet {:?} is not allocated by its control-lane origin {:?}",
+                        "{label} packet {:?} is not allocated by its control-lane origin {:?}",
                         packet.id, control_origin
                     )));
                 }
@@ -8917,7 +9780,7 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
     let mut links = image
         .initial_packets
         .iter()
-        .filter(|packet| !matches!(packet.kind, PacketKind::Pfc(_)))
+        .filter(|packet| !packet.kind.is_control_frame())
         .flat_map(|packet| {
             flow(image, packet.flow)
                 .into_iter()
@@ -9016,6 +9879,7 @@ pub(crate) fn packet_route(flow: &FlowDescriptor, packet_kind: PacketKind) -> &[
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
+        | PacketKind::CreditReturn(_)
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_) => &flow.reverse_route,
@@ -9032,6 +9896,7 @@ fn packet_terminal(flow: &FlowDescriptor, packet_kind: PacketKind) -> NodeId {
         PacketKind::Feedback
         | PacketKind::TcpAck(_)
         | PacketKind::Pfc(_)
+        | PacketKind::CreditReturn(_)
         | PacketKind::DcqcnCnp(_)
         | PacketKind::RoceAck(_)
         | PacketKind::RoceNack(_)
@@ -9697,6 +10562,59 @@ mod tests {
             size <= TWO_POINTERS,
             "StagedGenerator is {size} B, above {TWO_POINTERS} B: borrow the stage record from \
              the host's stage table instead of copying it"
+        );
+    }
+
+    #[test]
+    fn possible_emission_links_excludes_control_frames() {
+        let image = crate::SimulationImage {
+            stop_time_ns: 1_000,
+            nodes: Vec::new(),
+            host_states: Vec::new(),
+            switch_states: Vec::new(),
+            flows: vec![crate::FlowDescriptor {
+                id: crate::FlowId(0),
+                source: crate::NodeId(0),
+                target: crate::NodeId(1),
+                priority: 0,
+                feedback_priority: 0,
+                route: vec![crate::LinkId(0)],
+                reverse_route: vec![crate::LinkId(1)],
+            }],
+            initial_packets: vec![
+                crate::PacketDescriptor {
+                    id: crate::PayloadId(0),
+                    flow: crate::FlowId(0),
+                    size_bytes: 64,
+                    ecn_marked: false,
+                    kind: crate::PacketKind::Pfc(crate::PfcHeader {
+                        controlled_link: crate::LinkId(0),
+                        priority: 0,
+                        pause: true,
+                    }),
+                },
+                crate::PacketDescriptor {
+                    id: crate::PayloadId(1),
+                    flow: crate::FlowId(0),
+                    size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+                    ecn_marked: false,
+                    kind: crate::PacketKind::CreditReturn(crate::CreditReturnHeader {
+                        controlled_link: crate::LinkId(0),
+                        credits: 1,
+                    }),
+                },
+            ],
+            links: Vec::new(),
+            channels: Vec::new(),
+            initial_events: Vec::new(),
+            seed: 0,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        };
+        assert!(
+            super::possible_emission_links(&image).is_empty(),
+            "neither PFC nor CreditReturn control frames may appear in possible_emission_links"
         );
     }
 }

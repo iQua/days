@@ -5,7 +5,7 @@
 //! SimAI file must declare exactly its parameters, and the rendering of what it declares must
 //! hash to the pinned file's sha256, so the SimAI run and the Days run share one fabric.
 
-use crate::topos::config::SpectrumXConfig;
+use crate::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use crate::topos::rail::RailTopology;
 use crate::utils::sha256::sha256_hex;
 
@@ -70,6 +70,7 @@ pub fn simai_topology(name: &str) -> Option<(SpectrumXConfig, &'static str)> {
                     nvlink_rate_bps: nvlink * GBPS,
                     link_delay_ns: 500,
                     nvlink_delay_ns: 25,
+                    nvlink_delay_model: NvlinkDelayModel::Port,
                 },
                 sha256,
             )
