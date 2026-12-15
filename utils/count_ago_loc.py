@@ -1,11 +1,11 @@
-"""Count Days AGO lines of code, Rust and C++ separately, excluding tests.
+"""Count lines of code in Days, Rust and C++ separately, excluding tests.
 
 Methodology mirrors utils/count_loc.py (the counter used for the legacy Days
 paper): a line counts when it is non-empty and does not start with a line
 comment; in Rust files, counting stops at the first `#[cfg(test)]` marker;
 `tests/` and `target/` directories are skipped entirely.
 
-Scope (Days AGO, not legacy):
+Scope (Days, excluding the legacy engine):
   Rust : src/ (shared scenario/topology front end), executor/, validation/
   C++  : CUDA (.cu/.cuh) and Metal (.metal) kernels plus any .cpp/.cc/.h
          under the same roots

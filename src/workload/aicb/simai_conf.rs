@@ -533,7 +533,7 @@ pub fn derive_fabric(
 
     // SimAI.conf's ECN ramp per egress link rate (KMIN/KMAX in KB, times 1,000 as `ConfigEcn`
     // does; PMAX as its exact decimal text); SimAI asserts an entry for every port rate
-    // (`common.h:850-855`). Days AGO decides at enqueue on the depth after admission, where SimAI
+    // (`common.h:850-855`). Days decides at enqueue on the depth after admission, where SimAI
     // marks at dequeue on the depth after departure (recorded divergence `ecn-enqueue`).
     let (kmin_line, kmin) = conf.rate_map("KMIN_MAP")?;
     let (kmax_line, kmax) = conf.rate_map("KMAX_MAP")?;

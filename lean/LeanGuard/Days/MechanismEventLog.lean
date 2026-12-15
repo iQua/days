@@ -985,7 +985,7 @@ def parseCsv (content : String) : Except String (List Row) :=
 end WrrLog
 
 /-!
-The Days AGO WFQ certificate (`wfq_transitions_csv`): one row per enqueue (phase 0), service start
+The Days WFQ certificate (`wfq_transitions_csv`): one row per enqueue (phase 0), service start
 (`select`, phase 2) and service completion (`complete`, phase 1) at a WFQ egress queue, and an
 `initial` row (event-key columns empty) for a queue that does not start empty and idle.
 

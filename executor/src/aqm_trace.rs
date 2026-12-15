@@ -36,7 +36,7 @@ impl std::error::Error for AqmTraceError {}
 /// Serializes full-observation Scalar/CPU ECN-ramp transitions in canonical event-key order.
 ///
 /// `packets` are the run's observed packets (`RunResult::observed_packets`), which name each
-/// transition's `packet_kind`: Days AGO marks only data packets (`PacketKind::is_data`), so an ACK,
+/// transition's `packet_kind`: Days marks only data packets (`PacketKind::is_data`), so an ACK,
 /// NACK or CNP admitted where a data packet could be marked is enqueued unmarked, and the checker
 /// needs the kind to tell the two apart. `seed` is the image seed (`SimulationImage::seed`), the
 /// root of every draw.

@@ -1,7 +1,7 @@
 //! P18 stage 2a: CPU+CPU partitions are byte-identical to the Scalar oracle
 //! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
 //!
-//! Every fixture lowers through the Days AGO compiler. Each runs on Scalar and on k = 1, 2 and 3
+//! Every fixture lowers through the Days compiler. Each runs on Scalar and on k = 1, 2 and 3
 //! CPU partitions under the LPT map, a seeded random map (the adversarial cut) and the rail-aligned
 //! map (whole leaf switches), with one and
 //! two workers per partition, under full observation: the concatenated slices equal the Scalar

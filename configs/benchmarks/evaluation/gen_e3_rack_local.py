@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the P12 E3 legacy-comparability fixture pair.
 
-E3 is the fixture the four in-house arms share: legacy Days ST and MT (Nexosim) against Days AGO
+E3 is the fixture the four in-house arms share: legacy ST and MT (Nexosim) against Days
 scalar / CPU / Metal / CUDA. It is re-frozen here, in the repository, from the generator retained
 beside the P11 slide preview (`days-gpu/evidence/P11/slide-preview/gen_slide.py`, fixture measured
 at `60d13ad`). The slide preview's own header scopes its NUMBERS out of the paper; what it hands
@@ -27,9 +27,9 @@ as structural findings:
    rack-local-dominant matrix is what produces width on this topology family.
 
 3. E3 KEEPS THE DEFAULT SHORTEST-PATH ROUTING. T21 added `[routing] policy = "FatTreeEcmp"`, which
-   removes exactly the concentration finding 2 describes, and E1/E2 use it. E3 must NOT: legacy
-   Days has no equal-cost multipath and is frozen against new features (PLAN:605), so an ECMP Days
-   AGO row would no longer be running legacy's fabric. The concentration is why the matrix is
+   removes exactly the concentration finding 2 describes, and E1/E2 use it. E3 must NOT: the legacy
+   engine has no equal-cost multipath and is frozen against new features (PLAN:605), so a Days
+   run with ECMP would no longer use the legacy fabric. The concentration is why the matrix is
    rack-local, and both halves of that pairing have to stay.
 
 The matrix has three permutation components on the k = 32, 16-hosts-per-edge fat tree
@@ -43,7 +43,7 @@ The matrix has three permutation components on the k = 32, 16-hosts-per-edge fat
 
 16,896 flows, 1,000-byte packets, ~93.8% of packets rack-local, 5.9% cross-rack intra-pod, 0.4%
 cross-pod. Two arms are written: `st` (legacy single-threaded) and `mt` (legacy multi-threaded,
-accelerated, hot_workers = 2). Days AGO ignores the threading keys and lowers both to the same
+accelerated, hot_workers = 2). Days ignores the threading keys and lowers both to the same
 image, which is itself part of the comparison.
 
 Usage (from the repository root, output is byte-identical for identical arguments):

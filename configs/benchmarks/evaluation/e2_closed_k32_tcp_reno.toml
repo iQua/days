@@ -1,6 +1,6 @@
 # P12 E2: closed-loop k=32 TCP Reno, E1's twin fabric and traffic matrix.
 #
-# CROSS-ARM CONTRACT (arms 5-8 plus every Days AGO lane). E2 differs from E1 in exactly one axis --
+# CROSS-ARM CONTRACT (arms 5-8 plus every Days lane). E2 differs from E1 in exactly one axis --
 # the traffic model -- so a reader can attribute any difference between the two rows to the closed
 # loop and to nothing else:
 #   * identical fabric: k = 32, 16 hosts per edge switch, 8,192 hosts, 100 Gbit/s ports,

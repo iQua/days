@@ -74,12 +74,11 @@ impl From<IdError> for CompileError {
 /// the legacy-engine keys the root accepts are written once.
 macro_rules! scenario_root {
     ($($legacy:ident),* $(,)?) => {
-        /// The legacy engine's root keys (`legacy/src/config.rs`, `LegacyConfig`) that Days AGO
+        /// The legacy engine's root keys (`legacy/src/config.rs`, `LegacyConfig`) that Days
         /// does not read: the root accepts each by its exact name and ignores it, because the
         /// two engines read one scenario file (user ruling, Oct 8, option 1). Any other unknown
         /// key is refused. `legacy`'s `the_days_ago_root_names_exactly_the_legacy_only_keys`
-        /// test keeps the list equal to `LegacyConfig`'s keys that the Days AGO root does not
-        /// read itself.
+        /// test keeps the list equal to the keys in `LegacyConfig` that Days does not read.
         pub const LEGACY_ENGINE_ROOT_KEYS: &[&str] = &[$(stringify!($legacy)),*];
 
         /// The scenario root. Unknown keys are refused (`deny_unknown_fields`); `topology`,
@@ -133,7 +132,7 @@ scenario_root!(
     app_source,
 );
 
-/// The keys the scenario root accepts: those Days AGO reads, `topology`, `edges` and `hosts`
+/// The keys the scenario root accepts: those Days reads, `topology`, `edges` and `hosts`
 /// (read by the topology builder), and [`LEGACY_ENGINE_ROOT_KEYS`].
 pub fn scenario_root_keys() -> &'static [&'static str] {
     crate::utils::serde_fields::struct_fields::<SourceConfig>()
@@ -1625,13 +1624,13 @@ impl SupportedModel {
 
         let drop = source.switch.drop.as_deref().ok_or_else(|| {
             CompileError::Unsupported(
-                "unsupported drop policy: `switch.drop` is missing; Days AGO's only drop rule is TailDrop"
+                "unsupported drop policy: `switch.drop` is missing; Days's only drop rule is TailDrop"
                     .to_owned(),
             )
         })?;
         if drop != "TailDrop" {
             return Err(CompileError::Unsupported(format!(
-                "unsupported drop policy `{drop}`; Days AGO's only drop rule is TailDrop (RED, \
+                "unsupported drop policy `{drop}`; Days's only drop rule is TailDrop (RED, \
                  RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or \
                  `switch.ecn_by_rate`, with `switch.ecn_capacity_bytes`"
             )));
