@@ -3,7 +3,7 @@ title: Topology & Routing
 description: Custom, FatTree, Torus, Dragonfly, and Spectrum-X graphs with propagation and routing.
 ---
 
-**Scope: Days and the legacy engine.** `src/topos/build.rs` builds an undirected switch graph plus explicit host-to-switch attachments. Days accepts one of five topology forms; the legacy runtime refuses the fifth, Spectrum-X.
+`src/topos/build.rs` builds an undirected switch graph plus explicit host-to-switch attachments. Days accepts one of five topology forms.
 
 ## Custom graph
 
@@ -14,15 +14,13 @@ edges = [[0, 1], [0, 2]]
 hosts = [0, 1, 2]
 ```
 
-Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Days refuses a custom graph that contains two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0"). The legacy runtime accepts both.
+Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Days refuses a custom graph that contains two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0").
 
 `edges` and `hosts` cannot be combined with `[topology]`, even as empty arrays. Days refuses the combination with:
 
 ```text
 Invalid topology configuration: `edges` and `hosts` cannot be combined with `[topology]`
 ```
-
-The legacy runtime refuses it too ("custom graph keys cannot accompany `[topology]`").
 
 P21 change: earlier releases of Days ignored `edges` and `hosts` beside a `[topology]` table. Remove them.
 
@@ -134,7 +132,7 @@ Routers form an all-to-all graph inside each group, and each group pair receives
 
 ## Spectrum-X
 
-**Scope: Days.** `SpectrumX` is SimAI's rail-optimized single-ToR fabric, the structure its `gen_Topo_Template.py` writes, built natively from its parameters in exact integers (`src/topos/rail.rs`). The legacy runtime refuses it ("the legacy runtime does not support the SpectrumX topology").
+`SpectrumX` is SimAI's rail-optimized single-ToR fabric, the structure its `gen_Topo_Template.py` writes, built natively from its parameters in exact integers (`src/topos/rail.rs`).
 
 ```toml
 [topology]
@@ -307,16 +305,14 @@ For each one-rack fixture, the parity test uses sequence length 16 and drains th
 
 ## Propagation
 
-Uniform propagation works in legacy and exact execution:
+`link.propagation_ns` sets a uniform propagation delay:
 
 ```toml
 [link]
 propagation_ns = 1000
 ```
 
-In legacy, setting `link.propagation_ns` activates explicit finite-rate host injection/delivery stages and inserts propagation wires on host and fabric links. `model_host_attachment = true` activates the host stages even when propagation is zero. An explicit `model_host_attachment = false` conflicts with `link.propagation_ns`.
-
-Exact lowering also supports per-tier FatTree delays:
+`link.propagation_tiers` sets per-tier FatTree delays:
 
 ```toml
 [link.propagation_tiers]
@@ -325,7 +321,7 @@ edge_to_aggregation_ns = 2000
 aggregation_to_core_ns = 4000
 ```
 
-`propagation_ns` and `propagation_tiers` are mutually exclusive. Tiered propagation applies only to FatTree exact lowering; legacy rejects it. Legacy PFC also rejects `propagation_ns` because its PFC link pipeline has no propagation stage. On Spectrum-X, both keys are refused: its delays are `link_delay_ns` and `nvlink_delay_ns`.
+`propagation_ns` and `propagation_tiers` are mutually exclusive. Tiered propagation applies only to FatTree. On Spectrum-X, both keys are refused: its delays are `link_delay_ns` and `nvlink_delay_ns`.
 
 ## Scenario-wide routing
 
@@ -336,7 +332,7 @@ policy = "ShortestPath" # or "FatTreeEcmp", "SimAiEcmp"
 
 `ShortestPath` is the default. `FatTreeEcmp` selects a deterministic equal-cost FatTree route from semantic flow identity. It requires a FatTree and the deterministic traffic forms accepted by its lowering path. `SimAiEcmp` requires Spectrum-X; see [SimAI ECMP](#simai-ecmp).
 
-Do not combine root `[routing]` with per-flow `routing` or `path`, or with `flow_set.routing`. Legacy also rejects root routing when the scenario contains collectives. Exact collective lowering derives its own deterministic routes.
+Do not combine root `[routing]` with per-flow `routing` or `path`, or with `flow_set.routing`. Collective lowering derives its own deterministic routes.
 
 ## Flow-set pairing
 

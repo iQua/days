@@ -1,43 +1,16 @@
 ---
 title: Link Layer (L2 / PFC)
-description: Days and legacy PFC configuration with backend limits.
+description: PFC configuration with backend limits.
 ---
 
-**Scope: Days and the legacy engine.** `link.mode` accepts `None` and `Pfc`:
+`link.mode` accepts `None` and `Pfc`:
 
 ```toml
 [link]
 mode = "Pfc"
 ```
 
-`None` is the default. Legacy `Pfc` requires `cargo build -p days-legacy --features l2_pfc`. Days supports lowered PFC on Scalar, CPU, Metal, and CUDA without that legacy feature.
-
-## Legacy PFC
-
-Legacy inserts an egress gate, frame serializer, and ingress port on each directed fabric edge. `[link.pfc]` is optional in this mode because the actor runtime supplies defaults.
-
-```toml
-[link.pfc]
-xoff = [65536, 65536, 65536, 65536, 65536, 65536, 65536, 65536]
-xon = [49152, 49152, 49152, 49152, 49152, 49152, 49152, 49152]
-pause_quanta = [65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535]
-buffer_capacity = [0, 0, 0, 0, 0, 0, 0, 0]
-refresh_interval = 0.0002
-drain_interval = 0.000001
-```
-
-Every vector must contain eight entries, one for each 802.1Q priority.
-
-| Field | Unit | Legacy default | Meaning |
-| --- | --- | --- | --- |
-| `xoff` | bytes | `65536` per priority | Assert pause at or above this occupancy. |
-| `xon` | bytes | `49152` per priority | Send resume at or below this occupancy. |
-| `pause_quanta` | 512-bit times | `65535` per priority | Requested pause duration. |
-| `buffer_capacity` | bytes | `0` per priority | Ingress capacity; zero means unlimited. |
-| `refresh_interval` | seconds | none | Repeat pause frames while a priority remains paused. |
-| `drain_interval` | seconds | `0.000001` at use | Retry a blocked downstream drain. |
-
-The gate converts pause quanta to seconds as `pause_quanta * 512 / link_rate_bps`.
+`None` is the default. Days supports PFC on Scalar, CPU, Metal, and CUDA.
 
 ## Days PFC
 
@@ -55,7 +28,7 @@ PFC refresh/drain timers are outside the T25 executor mechanism; use edge-trigge
 
 P21 change: earlier releases ignored a `[link.pfc]` table without `mode = "Pfc"`. Add the mode, or remove the table.
 
-For an enabled priority, validation requires `xon < xoff <= buffer_capacity`. Set `xoff = 0` to disable that priority. A zero `pause_quanta` entry also disables its priority during lowering. Exact execution models pause/resume state, not a timed pause duration.
+For an enabled priority, validation requires `xon < xoff <= buffer_capacity`. Set `xoff = 0` to disable that priority. A zero `pause_quanta` entry also disables its priority during lowering. Days models pause/resume state, not a timed pause duration.
 
 Validation also requires headroom above XOFF on every monitored link and enabled priority, so that the bytes in flight when a PAUSE is sent still fit:
 
@@ -108,4 +81,4 @@ headroom_by_rate = [
 
 ## Propagation interaction
 
-`link.propagation_ns` works with `mode = "None"`. Legacy rejects propagation on PFC links. Exact lowering treats PFC and propagation as separate mechanisms and can place the configured link delay in the lowered image. See [Topology and routing](/docs/configuration/topology) for uniform and tiered propagation.
+`link.propagation_ns` works with both modes. Lowering treats PFC and propagation as separate mechanisms and can place the configured link delay in the lowered image. See [Topology and routing](/docs/configuration/topology) for uniform and tiered propagation.
