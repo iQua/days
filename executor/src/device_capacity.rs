@@ -591,8 +591,9 @@ impl TcpCapacityFloors {
 
     #[allow(dead_code)]
     pub(crate) fn planned_ledger(&self, flow: FlowId) -> usize {
-        let base = Self::recorded_base(&self.ledger_base_by_flow, flow).expect("planned ledger");
-        base.max(self.ledger_floor(flow))
+        // Non-TCP flows keep their metadata row but have no ledger, even on a warm start.
+        Self::recorded_base(&self.ledger_base_by_flow, flow)
+            .map_or(0, |base| base.max(self.ledger_floor(flow)))
     }
 
     pub(crate) fn raise_receiver(&mut self, flow: FlowId, capacity: usize, grown: usize) -> bool {
