@@ -7,7 +7,8 @@ use days_executor::{GeneratorStatus, RunResult, RunSummary, SimulationImage, Sta
 
 use super::graft::{Graft, Instance};
 use super::{Config, Fabric, Fragment, Marker, Observation};
-use crate::scenario::{workload::OperationKind, workload_transport_mtu};
+use crate::scenario::workload::{OperationKind, Transport};
+use crate::scenario::workload_transport_mtu;
 
 /// A fixed-grid packet fabric for [`super::run`]. The caller supplies the
 /// backend's run-to-exclusive-stop function. Backend errors propagate directly.
@@ -42,22 +43,25 @@ impl<R: FnMut(&SimulationImage, u64) -> Result<RunResult, String>> PacketFabric<
     /// Use the same configuration for construction and scheduling. The scenario
     /// duration must equal the serving window, including any partial final cell.
     pub fn new(path: impl AsRef<Path>, cfg: &Config, execute: R) -> Result<Self, String> {
-        if cfg.moe.is_some() {
-            return Err("packet fabric requires dense instances".into());
+        let mtu = |t: &Transport| {
+            workload_transport_mtu(&t.flow_type, t.priority, &t.traffic).map_err(|e| e.to_string())
+        };
+        let mut max_frame = mtu(&cfg.kv_transport)?;
+        let mut decode_min = 1;
+        if let Some(moe) = &cfg.moe {
+            let ep_mtu = mtu(&moe.transport)?;
+            max_frame = max_frame.max(ep_mtu);
+            // A nonzero pair carries at least one copy. Cap the declaration at
+            // one EP frame so a larger KV MTU cannot overstate its lane delay.
+            decode_min = moe.bytes_per_copy.min(ep_mtu);
         }
-        let t = &cfg.kv_transport;
-        let mtu = workload_transport_mtu(&t.flow_type, t.priority, &t.traffic)
-            .map_err(|e| e.to_string())?;
-        let mut instances: Vec<_> = cfg
-            .prefill
-            .ranks
-            .iter()
-            .chain(&cfg.decode.ranks)
-            .map(|ranks| Instance {
+        let mut instances = Vec::new();
+        for (pool, min_ep_message_bytes) in [(&cfg.prefill, 1), (&cfg.decode, decode_min)] {
+            instances.extend(pool.ranks.iter().map(|ranks| Instance {
                 ranks: ranks.clone(),
-                min_ep_message_bytes: 1,
-            })
-            .collect();
+                min_ep_message_bytes,
+            }));
+        }
         // Only replica leaders can exchange KV. A colocated pair needs its
         // notify lane declared before the base link IDs are assigned.
         let leaders = instances
@@ -68,8 +72,8 @@ impl<R: FnMut(&SimulationImage, u64) -> Result<RunResult, String>> PacketFabric<
             ranks: leaders,
             min_ep_message_bytes: 1,
         });
-        let checkpoint =
-            Graft::new(path, None, &instances, mtu, cfg.decision_ns).map_err(|e| e.to_string())?;
+        let checkpoint = Graft::new(path, None, &instances, max_frame, cfg.decision_ns)
+            .map_err(|e| e.to_string())?;
         if checkpoint.image().stop_time_ns != cfg.stop_ns {
             return Err("scenario duration and serving window disagree".into());
         }

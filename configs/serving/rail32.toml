@@ -28,10 +28,11 @@ drop = "TailDrop"
 [link]
 mode = "Pfc"
 
+# EP and KV can use separate lossless priorities (3 and 4).
 [link.pfc]
 host_links = true
 by_tier = [
-    { tier = "asw", xoff = [0, 0, 0, 2928768, 0, 0, 0, 0], xon = [0, 0, 0, 2925696, 0, 0, 0, 0] },
-    { tier = "psw", xoff = [0, 0, 0, 4036112, 0, 0, 0, 0], xon = [0, 0, 0, 4033040, 0, 0, 0, 0] },
+    { tier = "asw", xoff = [0, 0, 0, 2928768, 2928768, 0, 0, 0], xon = [0, 0, 0, 2925696, 2925696, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4036112, 4036112, 0, 0, 0], xon = [0, 0, 0, 4033040, 4033040, 0, 0, 0] },
 ]
 headroom_by_rate = [{ rate_bps = 400000000000, bytes = 75000 }]
