@@ -3,7 +3,7 @@ title: Wire Formats v1 and v2
 description: Byte-level reference for DVIZ records, the optional placement block, the display digest and the reader's validation rules.
 ---
 
-**Scope: Days AGO.** Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
+**Scope: Days.** Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
 
 ## Framing
 
@@ -145,7 +145,7 @@ A reader keeps a recovery state: the number of rounds `n`, the previous `H`, cum
 
 ## Checks
 
-Days AGO uses FNV-1a-64: for each byte `b`, `h = (h XOR b) × 0x100000001b3 mod 2^64`, starting from `0xcbf29ce484222325`, with no final mixing.
+Days uses FNV-1a-64: for each byte `b`, `h = (h XOR b) × 0x100000001b3 mod 2^64`, starting from `0xcbf29ce484222325`, with no final mixing.
 
 1. **Starting image.** `image_bytes` and `image_fnv` are the byte count and FNV-1a-64 of the UTF-8 text of `format!("{image:#?}")` for the validated starting `SimulationImage`, without a trailing newline.
 2. **Display digest.** The seed `D0` and each round hash a canonical projection, with the widths shown and no padding:
