@@ -1,0 +1,43 @@
+# Ply dense P/D window. Eight prefill and eight decode servers, TP8.
+seed = 7
+duration = 2.0
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 128
+gpus_per_server = 8
+nics_per_asw = 4
+psws = 4
+gpu_type = "H100"
+nic_rate_bps = 400000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2880000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 33_554_432
+ecn_by_rate = [
+    { rate_bps = 400000000000, kmin_bytes = 800_000, kmax_bytes = 3_200_000, pmax = 0.2 },
+]
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 2928768, 0, 0, 0, 0], xon = [0, 0, 0, 2925696, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4036112, 0, 0, 0, 0], xon = [0, 0, 0, 4033040, 0, 0, 0, 0] },
+]
+headroom_by_rate = [
+    { rate_bps = 400000000000, bytes = 75000 },
+]

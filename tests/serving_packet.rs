@@ -517,3 +517,59 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
     assert_eq!(kv, 1);
     assert!(remote_ep > 0);
 }
+
+/// Run with --release --features serving --test serving_packet -- --ignored --nocapture.
+#[test]
+#[ignore = "two simulated seconds of full-size KV traffic on 128 GPUs"]
+fn h1_scalar_window_on_128_gpus() {
+    let servers = |first: u64| {
+        (first..first + 8)
+            .map(|i| (8 * i..8 * i + 8).collect())
+            .collect()
+    };
+    let mut cfg = Config {
+        decision_ns: DEFAULT_DECISION_NS,
+        stop_ns: 2_000_000_000,
+        prefill: pool(servers(0), 25_000_000),
+        decode: pool(servers(8), 25_000_000),
+        kv_bytes_per_token: 327_680,
+        ..dense()
+    };
+    cfg.prefill.max_num_batched_tokens = 2_048;
+    // Ten two-request bursts. All 16 TP8 replicas see work.
+    let requests: Vec<_> = (0..20)
+        .map(|i| request(i, 17 + (i / 2) * 200_000_000, 2_048, 4))
+        .collect();
+    let mut stops = 0;
+    let start = std::time::Instant::now();
+    let mut fabric = PacketFabric::new("configs/serving/h1-128.toml", &cfg, |image, stop| {
+        stops += 1;
+        assert_eq!(stop, stops * 1_000_000);
+        days_executor::run_scalar(image, Some(stop)).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    let log = run(&cfg, &requests, &mut fabric).unwrap();
+    let elapsed = start.elapsed();
+    let image = fabric.image();
+    validate(image, Backend::Scalar).unwrap();
+    assert_eq!(image.host_states.len(), 128);
+    assert!(image.initial_events.is_empty());
+    let kv_bytes: u64 = image
+        .host_states
+        .iter()
+        .flat_map(|host| host.roce_receivers.as_deref().unwrap_or_default())
+        .map(|rx| rx.expected_psn)
+        .sum();
+    assert_eq!(kv_bytes, 20 * 2_048 * cfg.kv_bytes_per_token);
+    assert_eq!(log.outcomes.len(), 20);
+    assert!(log.outcomes.iter().all(|o| o.token_times_ns.len() == 4));
+    assert_eq!(log.fragments.len(), 100);
+    let summary = fabric.summary();
+    assert_eq!(summary.received_bytes, u128::from(kv_bytes));
+    assert_eq!(summary.dropped_packets, 0);
+    assert_eq!(stops, 2_000);
+    println!(
+        "record=ply_h1 gpus=128 stops={stops} requests=20 fragments=100 kv_bytes={kv_bytes} wall_ns={} {summary:?}",
+        elapsed.as_nanos()
+    );
+}
