@@ -1,23 +1,20 @@
 ---
 title: Code Tour
-description: Map shared, exact-executor, and legacy subsystems to the Rust source tree.
+description: Map the scenario layer and the Days executor to the Rust source tree.
 ---
-
-**Scope: Days and the legacy engine.** The repository contains shared scenario code plus two engine implementations. Start by deciding whether a file belongs to Days or the legacy Nexosim actor path.
 
 ## Workspace and entrypoints
 
-- `src/lib.rs`: shared/current library root.
+- `src/lib.rs`: library root.
 - `src/bin/days.rs`: the `days` CLI, which selects the Scalar, CPU, Metal, or CUDA engine.
 - `src/scenario/`: exact scenario parsing, semantic IDs, and image lowering.
-- `src/topos/`: shared topology construction and routing.
+- `src/topos/`: topology construction and routing.
 - `executor/`: exact scalar, CPU, Metal, and CUDA engine crate.
-- `legacy/src/lib.rs`: legacy IDs, seed state, configuration, and simulation entrypoints.
-- `legacy/src/main.rs`: the `days-legacy` CLI.
-- `validation/`: cross-engine and cross-backend validation tests.
+- `validation/`: cross-backend validation tests.
 - `lean/`: offline protocol conformance models and proofs.
+- `legacy/` and `crates/nexosim/`: the retired engine and its vendored runtime, kept to reproduce earlier published results; unsupported and undocumented.
 
-## Shared topology and exact lowering
+## Topology and lowering
 
 - `src/topos/config.rs`: topology, switch, link, host-attachment, and routing configuration types.
 - `src/topos/build.rs`: FatTree, Torus, Dragonfly, and custom graph builders; returns `HostAttachments` and `TopologyProfile` with the graph.
@@ -59,27 +56,8 @@ Mechanism-specific exact state and traces live in `executor/src/tcp.rs`, `tcp_le
 
 The largest committed fixture, the closed 262,144-flow `configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml`, runs through the same `days` CLI as every other scenario.
 
-## Legacy Nexosim engine
+## Tests
 
-Assembly and runtime boundary:
-
-- `legacy/src/config.rs`: strict validation of the legacy configuration surface.
-- `legacy/src/topos/topo.rs`: actor construction, port wiring, routing/FIB installation, execution, and result collection.
-- `legacy/src/utils/exact_time.rs`: integer-nanosecond event-clock conversions.
-
-Network actors:
-
-- `legacy/src/switches/switch.rs`: `PacketSwitch` forwarding.
-- `legacy/src/schedulers/`: FIFO, strict priority, WFQ, DRR, WRR, VirtualClock, and admission policies.
-- `legacy/src/flows/`: packet-distribution, TCP, DCQCN, collective, source/sink, application-source, and wire models.
-- `legacy/src/l2/`: feature-gated link frames and PFC actors.
-- `crates/nexosim/`: vendored actor runtime, ports, mailboxes, scheduler, clock, and executors.
-
-## Logging and verification
-
-- `CsvLogger`: the legacy CSV logger, which owns `csv_logging`, periodic reports, CSV files, and trace manifest generation. Days does not use it.
-- `legacy/src/utils/ui.rs`: legacy progress UI.
-- `tests/`: shared lowering and exact integration tests.
+- `tests/`: lowering and integration tests.
 - `executor/tests/`: executor unit and backend contract tests.
-- `legacy/tests/`: legacy configuration and behavior tests.
-- `validation/tests/`: normalized cross-engine/backend comparisons.
+- `validation/tests/`: normalized cross-backend comparisons.
