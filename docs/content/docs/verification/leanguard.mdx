@@ -1,9 +1,9 @@
 ---
 title: LeanGuard (Use Guide)
-description: Emit legacy traces and run legacy or exact-executor Lean checkers.
+description: Build the Lean checkers, emit Days certificates, and run the checkers on them.
 ---
 
-**Scope: Days and the legacy engine.** This guide builds the Lean checkers, emits legacy traces, and runs the checkers for both engines.
+This guide builds the Lean checkers, emits Days certificates, and runs the checkers on them.
 
 ## Prerequisites
 
@@ -18,28 +18,21 @@ checker from the repository root:
 bash lean/scripts/build-all-executables.sh
 ```
 
-A bare `lake build` builds only the default targets (`DaysExecutor` and `legacy_dcqcn_check`).
-`build-all-executables.sh` reads every `lean_exe` declaration in `lean/lakefile.lean` and builds
-all 17 executables into `lean/.lake/build/bin/`: the seven `legacy_*_check` programs, the seven
-`days_*_check` programs, the two differential tools `days_aqm_diff` and `days_collective_diff`,
-and `days_witness_schema`. CI runs the same script.
+A bare `lake build` builds only the default targets, which include the `DaysExecutor` proof
+library but none of the Days checkers. `build-all-executables.sh` reads every `lean_exe`
+declaration in `lean/lakefile.lean` and builds each one into `lean/.lake/build/bin/`, among them
+the seven `days_*_check` programs, the two differential tools `days_aqm_diff` and
+`days_collective_diff`, and `days_witness_schema`. CI runs the same script.
 
-Choose the checker by the trace producer. For example, `legacy_cubic_check` reads
-`cubic_events.csv` from `days-legacy`. The executor records both CUBIC and Reno transitions
+The Days checkers live in `lean/LeanGuard/Days/`, their fixtures in `lean/fixtures/days/`, and
+their executables are named `days_*_check`. The executor records both CUBIC and Reno transitions
 in its TCP trace, which `days_tcp_check` reads.
 
-| Producer | Lean modules | Fixtures | Executables |
-|---|---|---|---|
-| Legacy Days | `lean/LeanGuard/Legacy/` | `lean/fixtures/legacy/` | `legacy_*_check` |
-| Days | `lean/LeanGuard/Days/` | `lean/fixtures/days/` | `days_*_check` |
-
-P21 change: the checkers were renamed by producer. The legacy checkers gained a `legacy_` prefix
-(`dcqcn_check` is now `legacy_dcqcn_check`), the executor checkers a `days_` prefix in place of
-`p10c_` (`p10c_roce_check` is now `days_roce_check`, `p10c_aqm_diff` is `days_aqm_diff`), and
+P21 change: the executor checkers gained a `days_` prefix in place of `p10c_`
+(`p10c_roce_check` is now `days_roce_check`, `p10c_aqm_diff` is `days_aqm_diff`), and
 `tcp_check` and `sp_check` are `days_tcp_check` and `days_sp_check`. The fixtures moved from
-`lean/fixtures/<set>/` to `lean/fixtures/legacy/<set>/` (`aqm`, `cubic`, `drr`, `wfq`) and
-`lean/fixtures/days/<set>/` (`p10c`, `sp`, `tcp`). The old names are not kept; update scripts
-that call them.
+`lean/fixtures/<set>/` to `lean/fixtures/days/<set>/` (`p10c`, `sp`, `tcp`). The old names are
+not kept; update scripts that call them.
 
 ## Certificate files
 
@@ -64,102 +57,30 @@ which it applies before it reads any row:
 Every single-log checker reports these errors with exit code 2 and no `REJECT:` prefix; see
 [Exit codes and diagnostics](#exit-codes-and-diagnostics) for the directory modes.
 
-## Emit legacy traces
+## Simulate and check Days certificates
 
-The legacy engine emits protocol traces with Cargo feature `lean`. It writes them beneath
-`log_path` and records the non-empty files in `log_path/traces.json`.
-
-CSV output must be enabled. `csv_logging` defaults to `true`; if a config sets
-`csv_logging = false`, the engine creates neither the log directory nor the trace manifest.
-
-The committed CI fixtures provide small deterministic runs:
+`leanguard-run` compiles a scenario, runs the Scalar oracle with full observation, writes the
+Days certificate CSVs beneath the log directory, and invokes the matching `days_*_check`
+executables:
 
 ```bash
-# DCQCN and AQM (with the PFC-capable link path enabled)
-RUST_LOG=info cargo run -p days-legacy --features dcqcn,lean,l2_pfc --bin days-legacy -- \
-  configs/ci/leanguard_dcqcn.toml
-
-# PFC
-RUST_LOG=info cargo run -p days-legacy --features lean,l2_pfc --bin days-legacy -- \
-  configs/ci/leanguard_pfc.toml
-
-# TCP CUBIC
-RUST_LOG=info cargo run -p days-legacy --features lean --bin days-legacy -- \
-  configs/ci/leanguard_cubic.toml
-
-# DRR
-RUST_LOG=info cargo run -p days-legacy --features lean --bin days-legacy -- \
-  configs/ci/leanguard_drr.toml
-
-# WFQ
-RUST_LOG=info cargo run -p days-legacy --features lean --bin days-legacy -- \
-  configs/ci/leanguard_wfq.toml
-
-# AQM
-RUST_LOG=info cargo run -p days-legacy --features lean --bin days-legacy -- \
-  configs/ci/leanguard_aqm.toml
-```
-
-The fixture's `log_path` names the output directory. A trace is useful only when its configured
-mechanism executes; the examples above select the matching flow or scheduler.
-
-These commands leave files in `log_path`. Before `leanguard-run` simulates the same scenario
-(below), remove the directory, for example `rm -rf logs/ci/leanguard_dcqcn`; otherwise the runner
-refuses the run.
-
-## Simulate and check legacy traces
-
-`leanguard-run` defaults to `--engine days`; pass `--engine legacy` to run the separately built
-`days-legacy` binary, discover traces from `traces.json` (or a known-filename fallback), and
-invoke the matching legacy checkers:
-
-```bash
-cargo build -p days-legacy --features dcqcn,lean,l2_pfc --bin days-legacy
-rm -rf logs/ci/leanguard_dcqcn
+rm -rf logs/sched_drr
 cargo run --bin leanguard-run -- \
-  --engine legacy \
-  --config configs/ci/leanguard_dcqcn.toml \
-  --legacy-runner target/debug/days-legacy \
+  --config configs/leanguard/sched_drr.toml \
+  --log-path logs/sched_drr \
   --checker-dir lean/.lake/build/bin
 ```
-
-Re-check the existing `log_path` without rerunning the simulator:
-
-```bash
-cargo run --bin leanguard-run -- \
-  --engine legacy \
-  --config configs/ci/leanguard_dcqcn.toml \
-  --mode check-only \
-  --checker-dir lean/.lake/build/bin
-```
-
-By default, simulate-and-check refuses `threading = "multiple"`; use
-`--allow-nondeterministic` only when unordered legacy emission is intentional.
 
 The runner accepts a run only when at least one checker ran and every checker accepted. It
 refuses, with exit code 2, a run that selects no trace or selects a trace with no data rows.
 Simulate-and-check also refuses a `log_path` that exists and is not empty (`log_path must be
 empty for simulate-and-check`, exit code 2), so files from an earlier run can neither be checked
-in place of this run's nor be overwritten; see [`leanguard-run`](/docs/reference/cli/leanguard-run).
+in place of this run's nor be overwritten. `--mode check-only` re-checks an existing log
+directory without rerunning the simulator; see [`leanguard-run`](/docs/reference/cli/leanguard-run).
 
 ## Run checkers directly
 
-After the build above, run these commands from `lean/`.
-
-Legacy certificate checkers:
-
-```bash
-./.lake/build/bin/legacy_dcqcn_check <path/to/dcqcn_events.csv>
-./.lake/build/bin/legacy_pfc_check [--time-quantum-ns <ns>] [--refresh-interval-bits <u64>] \
-  [--pause-clock-ns <frame_id>=<ns>[,<frame_bits>]]... <path/to/pfc_events.csv>
-./.lake/build/bin/legacy_cubic_check <path/to/cubic_events.csv>
-./.lake/build/bin/legacy_drr_check <path/to/drr_events.csv>
-./.lake/build/bin/legacy_wfq_check [--time-quantum-ns <ns>] <path/to/wfq_events.csv>
-./.lake/build/bin/legacy_aqm_check <path/to/aqm_events.csv>
-./.lake/build/bin/legacy_aqm_dcqcn_check <path/to/aqm_events.csv> <path/to/dcqcn_events.csv>
-```
-
-Days checkers:
+After the build above, run these commands from `lean/`:
 
 ```bash
 ./.lake/build/bin/days_tcp_check <path/to/tcp_events.csv>
@@ -332,53 +253,10 @@ Committed Days certificate fixtures can be checked directly, for example:
 ./.lake/build/bin/days_tcp_check fixtures/days/tcp/reno-compiled-tcp-events.csv
 ```
 
-The legacy checkers, `days_tcp_check`, `days_sp_check`, `days_aqm_check`, and
-`days_dcqcn_check` also accept `--coverage-out <path>`. `leanguard-run --coverage` uses
-that option and aggregates returned coverpoints. The other Days checkers do not expose the
-coverage flag.
-
-## Legacy certificate semantics
-
-The legacy checkers replay the frozen legacy simulator (`legacy/`). Each one recomputes the
-decision a row records from the row's inputs and the queue's fixed settings, rather than accepting
-the recorded decision:
-
-- **DRR** (`legacy_drr_check`): if the current class's deficit already pays for its head, it is
-  served with no scan. Otherwise each wrap of the scan credits every nonempty class one quantum, and the scan
-  stops at the earliest visit at which a nonempty class's deficit pays for its head; the logged
-  number of scan steps must equal that count. On a wrap, empty classes have their deficit reset
-  to zero.
-- **WFQ** (`legacy_wfq_check`): a departure time follows from the logged frame size and the
-  queue's fixed link rate, with the legacy simulator's rounding of start and finish times. A
-  departure the rate cannot reach, such as 1,000 bytes in 0 ns at 8 Mb/s, is rejected.
-- **AQM** (`legacy_aqm_check`): a queue's capacity (0 for unlimited), its unit and its drop
-  policy with its thresholds stay fixed for the run; the average queue length and the random draws
-  are observations.
-- **PFC** (`legacy_pfc_check`): the checker replays the refresh timers. A new timed PAUSE starts
-  a refresh timer, a repeated threshold PAUSE does not postpone one, and a RESUME leaves already
-  queued callbacks. A PAUSE below XOFF must be a refresh whose timer is due; a due refresh can
-  also occur at or above XOFF. A refresh timer that is overdue strictly before the last logged
-  event is rejected. When `--pause-clock-ns` supplies a launch clock for a new timed PAUSE, the
-  replay uses that simulator time, which can change the order of events logged at one time,
-  including a RESUME at the same instant.
-- **DCQCN** (`legacy_dcqcn_check`, `legacy_aqm_dcqcn_check`): rates and `alpha` are checked
-  against their declared integer bounds before the floating-point comparison, so a rate one above
-  the declared maximum is rejected even where binary64 cannot tell the two apart (above `2^53`).
-
-The legacy simulator can place WFQ and PFC events on a `time_quantum_ns` grid, and it keeps the PFC
-refresh interval and frame times in binary64 seconds. The CSVs record none of these. By default
-the checkers assume no quantum, a refresh interval of a whole number of nanoseconds, and frame
-times equal to the logged nanoseconds. For a trace that breaks these assumptions, give the values
-from the scenario:
-
-- `--time-quantum-ns <ns>` (WFQ and PFC): the scenario's `time_quantum_ns`.
-- `--refresh-interval-bits <u64>` (PFC): the refresh interval, as the decimal value of the bits of
-  its binary64 seconds.
-- `--pause-clock-ns <frame_id>=<ns>[,<frame_bits>]` (PFC, repeatable): the simulator time at which
-  a timed PAUSE frame was launched, and optionally the bits of its binary64 frame time.
-
-`leanguard-run` passes none of these options, so check such a trace by calling the checker
-directly. The six `configs/ci/leanguard_*.toml` scenarios need none of them.
+`days_tcp_check`, `days_sp_check`, `days_aqm_check`, `days_dcqcn_check`, and
+`days_mechanisms_check` in its `pfc`, `drr`, `wrr` and `wfq` modes also accept
+`--coverage-out <path>`. `leanguard-run --coverage` uses that option and aggregates returned
+coverpoints. The other checkers and modes do not expose the coverage flag.
 
 ## Days AQM rows
 
@@ -449,8 +327,7 @@ reference update. The executor records each transition's `after` state from its 
 after the event; `wfq_transitions_csv` writes `before` as the queue's state after its previous row
 (its starting state before the first) and a completion's finish tag as its packet's at selection,
 or in the starting state. A change to the scheduler between two rows would therefore show in the
-second row's `after`, which the checker recomputes. `legacy_wfq_check` certifies `days-legacy`'s
-WFQ under its own rules.
+second row's `after`, which the checker recomputes.
 
 PFC classes and pauses:
 
@@ -720,24 +597,19 @@ Limits of witness replay:
 `lean-fixtures` builds every executable with `lean/scripts/build-all-executables.sh`, audits the
 `DaysExecutor` axioms (`lean/scripts/audit-days-executor-axioms.sh`), and runs these scripts under
 `lean/scripts/`, each on committed fixtures: accept fixtures, plus mutations each checker must
-reject with a named message.
+reject with a named message. The Days certificate scripts are:
 
-- Days certificates:
-  - the Days collective, DCQCN and RoCE campaigns (`run-p10c-collective-campaign.sh`,
-    `run-p10c-dcqcn-campaign.sh`, `run-p10c-roce-campaign.sh`);
-  - the Days switch-mechanism campaign (`run-p10c-mechanism-campaign.sh`): rate, switch-link PFC,
-    DRR, WRR, WFQ and FIFO;
-  - the Days TailDrop admission and drop campaign (`run-p10c-taildrop-campaign.sh`) and ECMP path
-    selection campaign (`run-p10c-ecmp-campaign.sh`, covering `FatTreeEcmp` and `SimAiEcmp`);
-  - Static Priority (`run-sp-campaign.sh`, with coverage);
-  - TCP Reno and CUBIC (`bash lean/scripts/run-tcp-campaign.sh lean/fixtures/days/tcp "$(mktemp -d)"`, which builds its mutations);
-  - the collective differential and budget and the AQM differential (below). The Days AQM
-    campaign (`run-p10c-aqm-campaign.sh`) runs in CI only inside the AQM differential, through the
-    differential checker.
-- Legacy certificates: the AQM, CUBIC, DRR and WFQ fixture and coverage scripts
-  (`run-aqm-fixtures.sh`, `run-aqm-coverage-fixtures.sh`, `run-cubic-fixtures.sh`,
-  `run-drr-fixtures.sh`, `run-drr-coverage-fixtures.sh`, `run-wfq-fixtures.sh`,
-  `run-wfq-coverage-fixtures.sh`), on hand-written legacy-schema fixtures.
+- the Days collective, DCQCN and RoCE campaigns (`run-p10c-collective-campaign.sh`,
+  `run-p10c-dcqcn-campaign.sh`, `run-p10c-roce-campaign.sh`);
+- the Days switch-mechanism campaign (`run-p10c-mechanism-campaign.sh`): rate, switch-link PFC,
+  DRR, WRR, WFQ and FIFO;
+- the Days TailDrop admission and drop campaign (`run-p10c-taildrop-campaign.sh`) and ECMP path
+  selection campaign (`run-p10c-ecmp-campaign.sh`, covering `FatTreeEcmp` and `SimAiEcmp`);
+- Static Priority (`run-sp-campaign.sh`, with coverage);
+- TCP Reno and CUBIC (`bash lean/scripts/run-tcp-campaign.sh lean/fixtures/days/tcp "$(mktemp -d)"`, which builds its mutations);
+- the collective differential and budget and the AQM differential (below). The Days AQM
+  campaign (`run-p10c-aqm-campaign.sh`) runs in CI only inside the AQM differential, through the
+  differential checker.
 
 `protocol-traces` runs `leanguard-run --engine days --mode simulate-and-check --coverage` on
 Days scenarios covering TCP Reno and CUBIC (`days_tcp_check`), DCQCN (`days_dcqcn_check:trace`),
@@ -844,7 +716,7 @@ DRR queue). Each test requires the single-log checker to reject it, and all of t
 | FIFO scheduling | On each switch egress, the first admitted packet whose priority is unpaused starts service. PFC controls must name the egress link. PFC admissions and drains must match the FIFO event, byte count, priority and routed ingress link. Each departure must meet its serialization deadline. Each admitted arrival consumes one upstream transmission on its directed link, at departure plus propagation. The payload retains its flow, size and observed PFC class across hops. An idle egress with eligible work must start service at the instant an enqueue, completion or effective RESUME makes service possible, or at a `TxReady` reservation imported with a checkpoint (the checker reads one, but admission now refuses any checkpoint that holds a pending `TxReady`, so produced checkpoints carry none). | `days_mechanisms_check fifo` in the mechanism campaign. Scalar, CPU and partitioned CPU write identical certificates for `sched_fifo.toml` (fresh and resumed) and `fifo_pfc.toml` (with its PFC log). | The checker trusts declared link rates, propagation delays and route successors. It uses Full departure observations for senders outside FIFO. At a checkpoint it trusts the starting queue, in-service deadline and any arrival already in flight. Host FIFO scheduling is outside this mode; witness replay certifies it. Switch TailDrop admission and drops are certified by the TailDrop row below. |
 | TailDrop admission and drops | From-zero replay of every switch queue arrival and drain without trusting executor-reported queue lengths: plain packet-count limit `C` (`C = 0` unlimited), `u64` byte-sum overflow guard, PFC ingress byte capacity, and lowered ECN byte cap; companion `--pfc` and `--fifo` cross-checks, and reconciliation of the `queue_final` and `switch_final` rows with the replay (`days_mechanisms_check taildrop`; `run-p10c-taildrop-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `tcp_reno.toml` (packet-limit drops), `taildrop_roce.toml`, `taildrop_ecn_bytecap.toml`, `fifo_pfc.toml` (with PFC and FIFO companions), plus hand-built from-zero images for `C = 0` unlimited, `u64` byte-sum overflow, and PFC ingress byte-capacity overflow (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Trusts per-queue declared capacity/policy parameters and packet sizes/kinds from the trace. |
 | ECMP path selection (`FatTreeEcmp`, `SimAiEcmp`) | Physical fabric verification (`FatTree(k)` and `SpectrumX`), directed link LP ownership, SplitMix64 (`FatTreeEcmp`) and Murmur3 x86-32 (`SimAiEcmp`, compile-time pinned against SimAI's four golden vectors) recomputation from INPUT-only manifests, reverse-BFS shortest-path candidate sets and policy ordering (ascending FatTree, descending SimAI), strict shortest-path hop distance decrease, exact hash-selected hop equality, inter-hop causality, and joins to `tx_complete`, `remote_arrival`, `pending_event`, and the `summary` row's departures (`days_mechanisms_check ecmp`; `run-p10c-ecmp-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `e5_legacy_k4_loss.toml` (cross-pod FatTree), `ecmp_fattree_short.toml` (same-edge, same-pod, cross-pod), `rail_mini_roce.toml` (full and finite-horizon prefix), `ecmp_rail_multi.toml` (same-ASW + multi-PSW spread), plus independent hand-authored manifests for `e5_legacy_k4_loss` and `rail_mini_roce` (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Manifest inputs (topology parameters, seed, host attachments, directed link LP ownership, semantic flow keys/traffic) are trusted except for the two scenarios pinned against independent hand-authored manifests. |
-| Constant (packet-distribution) traffic | No single-log checker. Witness replay (`days_mechanisms_check replay`) checks each source's first packet, recurrence, whole-packet overshoot and duration. | The `l17_replay` test in the `leanguard` test shard. | Days only; the legacy engine has no checker. |
+| Constant (packet-distribution) traffic | No single-log checker. Witness replay (`days_mechanisms_check replay`) checks each source's first packet, recurrence, whole-packet overshoot and duration. | The `l17_replay` test in the `leanguard` test shard. | Witness replay only. |
 
 Remaining gaps:
 
@@ -897,7 +769,7 @@ Where P16 replaced such a search, the old list-scan functions stayed in a test-o
 - `1`: `REJECT: ...`, a certificate that parses but breaks the checker's rules
 - `2`: invalid command-line usage, or a file that cannot be parsed
 
-Every single-log mode of the 17 executables reports an unparsable file with exit code 2 and the
+Every single-log mode of the checkers reports an unparsable file with exit code 2 and the
 bare message, without `REJECT:`. This covers a file that breaks the
 [header contract](#certificate-files) (a duplicate or missing column, or a main log without data
 rows) or holds a malformed field, such as `line 2: invalid Nat: 'x'`. When a `days_roce_check` or
@@ -917,8 +789,7 @@ directory). The message does not name the table. A missing table ends the progra
 a parse error with exit code 2. A script that must tell an unreadable witness directory from a
 rejected one has to read the message as well as the exit code.
 
-Legacy checkers report failures in their canonical replay order, which may differ from physical CSV
-order. Days diagnostics use the complete `EventKey`. `days_dcqcn_check` additionally requires
+Days diagnostics use the complete `EventKey`. `days_dcqcn_check` additionally requires
 the input rows to arrive in strictly increasing `(EventKey, flow_id)` order, and `days_roce_check`
 requires its sender rows in strictly increasing `EventKey` order, except that the `resume` rows of
 one RESUME share its key, for one node in strictly increasing `flow_id`. A
