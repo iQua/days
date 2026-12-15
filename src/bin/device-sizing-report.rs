@@ -112,7 +112,7 @@ mod cuda_plan_tests {
             image
                 .switch_states
                 .iter()
-                .any(|s| s.queues.iter().any(|q| q.pfc.is_some()))
+                .any(|s| s.queues.iter().any(|q| q.pfc_state().is_some()))
         );
         let scans = days_executor::pfc_state_scans_cuda_plan_for_testing(
             &image,

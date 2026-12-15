@@ -291,8 +291,7 @@ fn gauges(dict: &Dict, state: &RunResult, rows: &mut [Sample]) -> Result<(), Str
         sample(
             host.egress_link,
             &host.queue,
-            host.pfc
-                .as_ref()
+            host.pfc_state()
                 .map_or(0, |x| mask(&x.paused_by_controller)),
         )?;
     }

@@ -196,10 +196,7 @@ pub(super) fn hop(
     packet: &PacketDescriptor,
     sender: NodeId,
 ) -> Option<usize> {
-    if matches!(
-        packet.kind,
-        PacketKind::Pfc(_) | PacketKind::CreditReturn(_) | PacketKind::StageNotify
-    ) {
+    if packet.kind.is_control_frame() || matches!(packet.kind, PacketKind::StageNotify) {
         return None;
     }
     let flow = &image.flows[packet.flow.0 as usize];
@@ -326,7 +323,7 @@ impl<'a> Capture<'a> {
             let host = state.host_state_ref(node)?;
             let mut affected = BTreeSet::new();
             if let Some(packet) = self.packets.get(&event.payload) {
-                if !matches!(packet.kind, PacketKind::Pfc(_)) {
+                if !packet.kind.is_control_frame() {
                     affected.insert(packet.flow);
                 }
             }

@@ -807,7 +807,7 @@ pub(crate) fn scheduler_words(
         match node.kind {
             NodeKind::Host => {
                 let host = &image.host_states[slot];
-                if host.pfc.is_some() {
+                if host.pfc_state().is_some() {
                     let pairs = host
                         .generators
                         .iter()

@@ -118,6 +118,25 @@ impl HostState {
             || (self.stages.len() == self.generators.len()
                 && self.stages.iter().any(Option::is_some))
     }
+
+    /// Host-link PFC egress state, or `None` when the host has no PFC state or uses hop-by-hop
+    /// credit flow control instead.
+    #[inline(always)]
+    pub fn pfc_state(&self) -> Option<&HostPfcState> {
+        self.pfc.as_deref().filter(|pfc| pfc.is_pfc())
+    }
+
+    /// Mutable host-link PFC egress state, or `None` when absent or credit-controlled.
+    #[inline(always)]
+    pub fn pfc_state_mut(&mut self) -> Option<&mut HostPfcState> {
+        self.pfc.as_deref_mut().filter(|pfc| pfc.is_pfc())
+    }
+
+    /// Host-link hop-by-hop credit egress state, or `None` when absent or PFC-controlled.
+    #[inline(always)]
+    pub fn credit_state(&self) -> Option<&CreditEgressState> {
+        self.pfc.as_deref().and_then(|pfc| pfc.credit.as_deref())
+    }
 }
 
 /// A host's generator table as `Debug` renders it: each generator with its stage record inline.
@@ -446,6 +465,12 @@ impl HostPfcState {
         !self.paused_by_controller[priority].is_empty()
     }
 
+    #[inline(always)]
+    pub const fn is_pfc(&self) -> bool {
+        self.credit.is_none()
+    }
+
+    #[inline(always)]
     pub const fn has_credit(&self) -> bool {
         self.credit.is_some()
     }
@@ -1287,6 +1312,13 @@ impl PacketKind {
     #[inline(always)]
     pub const fn is_data(self) -> bool {
         matches!(self, Self::Data | Self::TcpData(_) | Self::RoceData(_))
+    }
+
+    /// Out-of-band link flow-control frame (`Pfc` or `CreditReturn`) travelling on a reverse
+    /// control channel rather than a flow's data/feedback route.
+    #[inline(always)]
+    pub const fn is_control_frame(self) -> bool {
+        matches!(self, Self::Pfc(_) | Self::CreditReturn(_))
     }
 
     #[inline(always)]

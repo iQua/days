@@ -2030,13 +2030,13 @@ impl MetalPlan {
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
-                    has_pfc |= state.pfc.is_some();
+                    has_pfc |= state.pfc_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
-                    has_pfc |= queue.is_some_and(|q| q.pfc.is_some());
+                    has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {

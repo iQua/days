@@ -335,8 +335,19 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                 || pfc.pause_parked.iter().any(|set| !set.is_empty())
             {
                 return Err(CertificateCaptureError::ResumedImageUnsupported {
-                    reason: "host PFC state is non-zero",
+                    reason: if pfc.has_credit() {
+                        "host credit state is non-zero"
+                    } else {
+                        "host PFC state is non-zero"
+                    },
                 });
+            }
+            if let Some(credit) = pfc.credit.as_deref() {
+                if credit.available_credits != credit.initial_credits {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "host credit state is not pristine",
+                    });
+                }
             }
         }
         for (generator, stage) in host.generators_with_stages() {
@@ -567,6 +578,19 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                 {
                     return Err(CertificateCaptureError::ResumedImageUnsupported {
                         reason: "switch PFC state is non-zero",
+                    });
+                }
+            }
+            if let Some(credit) = queue.credit_state() {
+                if credit
+                    .egress
+                    .is_some_and(|egress| egress.available_credits != egress.initial_credits)
+                    || credit.ingresses.iter().any(|ingress| {
+                        ingress.occupancy_units != 0 || ingress.pending_return_units != 0
+                    })
+                {
+                    return Err(CertificateCaptureError::ResumedImageUnsupported {
+                        reason: "switch credit state is not pristine",
                     });
                 }
             }
@@ -1241,7 +1265,7 @@ pub fn taildrop_transitions_csv(
                     ("ecn_ramp", String::new(), ecn.capacity_bytes.to_string())
                 }
             };
-            let monitor = bit(queue.pfc.is_some());
+            let monitor = bit(queue.pfc_state().is_some());
             writeln!(
                 csv,
                 ",,,,queue,{},{queue_id},{policy},{cap_packets},{cap_bytes},{monitor},,,,,,,,,,,,,,,,,",

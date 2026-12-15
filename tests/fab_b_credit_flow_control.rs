@@ -21,9 +21,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use days::scenario::{CompileError, compile_config};
 use days_executor::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
 use days_executor::{
-    Backend, CREDIT_RETURN_FRAME_BYTES, CpuConfig, DropMarkPolicy, FlowGeneratorKind,
-    ObservationMode, PfcIngressState, PfcQueueState, RunResult, SimulationImage, SwitchLinkControl,
-    run_cpu, run_scalar, run_scalar_with_observations, validate,
+    Backend, CREDIT_RETURN_FRAME_BYTES, CaptureRequest, CertificateCaptureError, CpuConfig,
+    DropMarkPolicy, ExactRational, FlowGeneratorKind, ObservationMode, PfcIngressState,
+    PfcQueueState, RunResult, SchedulerKind, SimulationImage, SwitchLinkControl,
+    fifo_transitions_csv, pfc_transitions_csv, run_cpu, run_scalar,
+    run_scalar_with_certificate_capture, run_scalar_with_observations, run_scalar_with_witnesses,
+    sp_transitions_csv, taildrop_transitions_csv, validate, wfq_transitions_csv,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1564,4 +1567,498 @@ coalesce_units = 4
     )
     .expect("Rubin credit CPU w=4 runs");
     assert_eq!(cpu4.result, scalar);
+}
+
+fn fnv1a_bytes(bytes: &[u8]) -> (u64, usize) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash, bytes.len())
+}
+
+fn two_flow_credit_scheduler_config(
+    discipline: &str,
+    extra: &str,
+    p0: u8,
+    p1: u8,
+    size0: u64,
+    size1: u64,
+) -> String {
+    format!(
+        r#"
+seed = 11
+duration = 0.005
+edges = [[0, 3], [1, 3], [2, 3]]
+hosts = [0, 1, 2]
+
+[switch]
+port_rate = 10000000000
+capacity = 64
+discipline = "{discipline}"
+{extra}
+drop = "TailDrop"
+
+[link]
+mode = "Credit"
+propagation_ns = 100
+
+[link.credit]
+initial_credits = 4
+unit_bytes = 1000
+coalesce_units = 1
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = {p0}
+graph = [[0, 2]]
+[flow.traffic]
+initial_delay = 0.0
+size = {size0}
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = {p1}
+graph = [[1, 2]]
+[flow.traffic]
+initial_delay = 0.0000002
+size = {size1}
+arr_dist = {{ type = "Uniform", low = 0.000001, high = 0.000001 }}
+pkt_size_dist = {{ type = "DiscreteUniform", low = 1000, high = 1000 }}
+"#
+    )
+}
+
+#[test]
+fn credit_wfq_validation_enforces_finish_tag_ordering_and_class_history() {
+    let cfg = two_flow_credit_scheduler_config("WFQ", "weights = [1]", 0, 1, 3000, 3000);
+    let image = compile_str("credit_wfq_val", &cfg).expect("credited WFQ lowers");
+    validate(&image, Backend::Scalar).expect("initial credited WFQ validates");
+
+    // Pick a checkpoint where the bottleneck switch egress queue has both an in-service packet
+    // and at least one waiting packet from the other priority in the same WFQ class.
+    let mut cp = None;
+    for horizon_ns in (1200..=3000).step_by(100) {
+        let candidate = checkpoint(&image, horizon_ns);
+        let has_service_and_wait = candidate.switch_states.iter().any(|sw| {
+            sw.queues.iter().any(|q| {
+                q.credit_state().is_some()
+                    && q.in_service.is_some()
+                    && !q.queue.is_empty()
+                    && matches!(q.scheduler, SchedulerKind::WeightedFairQueue(_))
+            })
+        });
+        if has_service_and_wait {
+            cp = Some(candidate);
+            break;
+        }
+    }
+    let cp = cp.expect("must capture a credited WFQ checkpoint with both in_service and waiting");
+    validate(&cp, Backend::Scalar).expect("valid credited WFQ checkpoint must pass");
+
+    // (a) Cross-priority in-service finish-tag ordering must be enforced on credited WFQ queues.
+    let mut bad_order = cp.clone();
+    let q = bad_order
+        .switch_states
+        .iter_mut()
+        .flat_map(|s| s.queues.iter_mut())
+        .find(|q| q.credit_state().is_some() && q.in_service.is_some() && !q.queue.is_empty())
+        .expect("bottleneck WFQ queue");
+    let serving = q.in_service.expect("in_service");
+    let waiter = *q.queue.front().expect("waiting packet");
+    let SchedulerKind::WeightedFairQueue(wfq) = &mut q.scheduler else {
+        panic!("expected WFQ scheduler");
+    };
+    let waiter_tag = wfq.packet_finish_times[&waiter].clone();
+    wfq.packet_finish_times.insert(serving, waiter_tag);
+    assert!(
+        validate(&bad_order, Backend::Scalar).is_err(),
+        "credited WFQ validator must reject in_service finish tag >= waiting packet finish tag across priorities"
+    );
+
+    // (b) Class finish-time history (`maximum_waiting_finish`) must be enforced on credited WFQ queues.
+    let mut bad_history = cp.clone();
+    let q = bad_history
+        .switch_states
+        .iter_mut()
+        .flat_map(|s| s.queues.iter_mut())
+        .find(|q| q.credit_state().is_some() && q.in_service.is_some() && !q.queue.is_empty())
+        .expect("bottleneck WFQ queue");
+    let SchedulerKind::WeightedFairQueue(wfq) = &mut q.scheduler else {
+        panic!("expected WFQ scheduler");
+    };
+    wfq.finish_times[0] = &wfq.finish_times[0] + ExactRational::from_integer(1_u8.into());
+    assert!(
+        validate(&bad_history, Backend::Scalar).is_err(),
+        "credited WFQ validator must reject class finish_time exceeding maximum waiting tag"
+    );
+}
+
+#[test]
+fn credit_full_observation_certificates_and_witnesses_never_claim_pfc() {
+    // 1. FIFO: fresh and checkpointed full-observation CSV must keep pfc_monitor = 0,
+    //    pfc_priority = 0, and consistent initial_packet_priority on credited queues.
+    let fifo_cfg = two_flow_credit_scheduler_config("FIFO", "", 3, 5, 3000, 3000);
+    let fifo_image = compile_str("credit_cert_fifo", &fifo_cfg).expect("credited FIFO lowers");
+    let fifo_cp = (1200..=3000)
+        .step_by(100)
+        .map(|h| checkpoint(&fifo_image, h))
+        .find(|c| {
+            c.switch_states.iter().any(|s| {
+                s.queues.iter().any(|q| {
+                    q.credit_state().is_some() && q.in_service.is_some() && !q.queue.is_empty()
+                })
+            })
+        })
+        .expect("FIFO checkpoint with in_service and queued packets");
+    let fifo_res = run_scalar_with_observations(&fifo_cp, None, ObservationMode::Full)
+        .expect("FIFO resumed full run");
+    let fifo_csv = fifo_transitions_csv(&fifo_res, &fifo_cp).expect("FIFO CSV");
+    let mut saw_initial_queued = false;
+    let mut saw_enqueue = false;
+    for line in fifo_csv.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        let kind = cols[4];
+        if matches!(
+            kind,
+            "initial" | "initial_in_service" | "initial_queued" | "enqueue" | "schedule" | "depart"
+        ) {
+            assert_eq!(
+                cols[8], "0",
+                "credited FIFO `{kind}` row `{line}` must emit pfc_monitor = 0"
+            );
+        }
+        if matches!(kind, "initial_in_service" | "initial_queued" | "enqueue") {
+            assert_eq!(
+                cols[12], "0",
+                "credited FIFO `{kind}` row `{line}` must emit pfc_priority = 0"
+            );
+        }
+        if kind == "initial_queued" {
+            saw_initial_queued = true;
+            assert!(
+                cols[20] == "3" || cols[20] == "5",
+                "credited FIFO initial_queued row `{line}` must populate initial_packet_priority"
+            );
+        }
+        if kind == "enqueue" {
+            saw_enqueue = true;
+        }
+    }
+    assert!(
+        saw_initial_queued && saw_enqueue,
+        "must exercise both initial_queued and enqueue"
+    );
+
+    // 2. WFQ: resumed full-observation CSV must keep pfc_monitor = 0 and pfc_priority = 0.
+    let wfq_cfg = two_flow_credit_scheduler_config("WFQ", "weights = [1, 2]", 3, 5, 3000, 3000);
+    let wfq_image = compile_str("credit_cert_wfq", &wfq_cfg).expect("credited WFQ lowers");
+    let wfq_cp = (1200..=3000)
+        .step_by(100)
+        .map(|h| checkpoint(&wfq_image, h))
+        .find(|c| {
+            c.switch_states.iter().any(|s| {
+                s.queues.iter().any(|q| {
+                    q.credit_state().is_some() && q.in_service.is_some() && !q.queue.is_empty()
+                })
+            })
+        })
+        .expect("WFQ checkpoint with in_service and queued packets");
+    let wfq_res = run_scalar_with_observations(&wfq_cp, None, ObservationMode::Full)
+        .expect("WFQ resumed full run");
+    let wfq_csv = wfq_transitions_csv(
+        &wfq_res.diagnostics.as_ref().unwrap().mechanism_transitions,
+        &wfq_cp,
+    )
+    .expect("WFQ CSV");
+    let mut saw_wfq_initial = false;
+    for line in wfq_csv.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        let kind = cols[4];
+        assert_eq!(
+            cols[9], "0",
+            "credited WFQ row `{line}` must emit pfc_monitor = 0"
+        );
+        if matches!(kind, "initial" | "enqueue") && !cols[13].is_empty() {
+            assert_eq!(
+                cols[13], "0",
+                "credited WFQ `{kind}` row `{line}` must emit pfc_priority = 0"
+            );
+        }
+        if kind == "initial" {
+            saw_wfq_initial = true;
+            for entry in cols[20].split(';').filter(|s| !s.is_empty()) {
+                let parts: Vec<&str> = entry.split(':').collect();
+                assert_eq!(
+                    parts[3], "0",
+                    "credited WFQ initial queued entry `{entry}` must emit pfc_priority = 0"
+                );
+            }
+        }
+    }
+    assert!(saw_wfq_initial, "must exercise WFQ initial row");
+
+    // 2b. Service-only FIFO projection on a non-FIFO credited image (`mechanism_trace.rs`
+    //     `service_only` branch) must also emit pfc_monitor = 0.
+    let wfq_fresh = run_scalar_with_observations(&wfq_image, None, ObservationMode::Full)
+        .expect("WFQ fresh full run");
+    let wfq_service_fifo_csv =
+        fifo_transitions_csv(&wfq_fresh, &wfq_image).expect("service-only FIFO CSV");
+    let mut saw_wfq_service_row = false;
+    for line in wfq_service_fifo_csv.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        if cols[4] == "WFQ" {
+            saw_wfq_service_row = true;
+            assert_eq!(
+                cols[8], "0",
+                "credited service-only FIFO row `{line}` must emit pfc_monitor = 0"
+            );
+        }
+    }
+    assert!(
+        saw_wfq_service_row,
+        "must exercise service-only FIFO projection on non-FIFO credited queue"
+    );
+
+    // 3. SP: credited SP queue must not be treated as a PFC-monitored SP queue.
+    let sp_cfg = two_flow_credit_scheduler_config("SP", "priorities = [0, 1]", 3, 5, 3000, 3000);
+    let sp_image = compile_str("credit_cert_sp", &sp_cfg).expect("credited SP lowers");
+    let sp_res =
+        run_scalar_with_observations(&sp_image, None, ObservationMode::Full).expect("SP full run");
+    let sp_csv = sp_transitions_csv(
+        &sp_res.diagnostics.as_ref().unwrap().mechanism_transitions,
+        &sp_image,
+    )
+    .expect("SP CSV");
+    let sp_header = sp_csv.lines().next().expect("SP header");
+    assert!(
+        !sp_header.contains("pfc_priority"),
+        "credited SP CSV must not emit PFC-monitored header columns: `{sp_header}`"
+    );
+
+    // 4. TailDrop capture: fresh credited image must emit pfc_monitor = 0; non-pristine credit
+    //    state must be refused by `ensure_from_zero_image`.
+    let (td_res, td_cap) = run_scalar_with_certificate_capture(
+        &fifo_image,
+        None,
+        CaptureRequest {
+            taildrop: true,
+            ecmp: false,
+        },
+    )
+    .expect("fresh credited TailDrop capture");
+    let td_csv = taildrop_transitions_csv(&td_cap, &td_res, &fifo_image).expect("TailDrop CSV");
+    let mut saw_queue_row = false;
+    for line in td_csv.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        if cols[4] == "queue" {
+            saw_queue_row = true;
+            assert_eq!(
+                cols[10], "0",
+                "credited TailDrop queue row `{line}` must emit pfc_monitor = 0"
+            );
+        }
+        assert_ne!(
+            cols[4], "pfc_ingress",
+            "credited TailDrop must emit no pfc_ingress rows"
+        );
+    }
+    assert!(saw_queue_row, "must emit TailDrop queue rows");
+
+    // Non-pristine host available_credits with otherwise pristine image must be refused.
+    let mut non_pristine_host = fifo_image.clone();
+    non_pristine_host
+        .host_states
+        .iter_mut()
+        .find_map(|h| h.pfc.as_deref_mut().and_then(|p| p.credit.as_deref_mut()))
+        .expect("credited host")
+        .available_credits -= 1;
+    assert!(
+        matches!(
+            run_scalar_with_certificate_capture(
+                &non_pristine_host,
+                None,
+                CaptureRequest {
+                    taildrop: true,
+                    ecmp: false
+                }
+            ),
+            Err(CertificateCaptureError::ResumedImageUnsupported { .. })
+        ),
+        "ensure_from_zero_image must refuse non-pristine host credit state"
+    );
+
+    // Non-pristine switch occupancy_units / pending_return_units must be refused.
+    for (label, mutate) in [
+        (
+            "pending_return_units",
+            (|i: &mut days_executor::CreditIngressState| i.pending_return_units = 1)
+                as fn(&mut days_executor::CreditIngressState),
+        ),
+        (
+            "occupancy_units",
+            (|i: &mut days_executor::CreditIngressState| i.occupancy_units = 1)
+                as fn(&mut days_executor::CreditIngressState),
+        ),
+    ] {
+        let mut non_pristine_switch = fifo_image.clone();
+        let ingress = non_pristine_switch
+            .switch_states
+            .iter_mut()
+            .flat_map(|s| s.queues.iter_mut())
+            .find_map(|q| q.credit_state_mut().and_then(|c| c.ingresses.first_mut()))
+            .expect("credit ingress");
+        mutate(ingress);
+        assert!(
+            matches!(
+                run_scalar_with_certificate_capture(
+                    &non_pristine_switch,
+                    None,
+                    CaptureRequest {
+                        taildrop: true,
+                        ecmp: false
+                    }
+                ),
+                Err(CertificateCaptureError::ResumedImageUnsupported { .. })
+            ),
+            "ensure_from_zero_image must refuse non-pristine switch credit `{label}`"
+        );
+    }
+
+    // 5. Producer witnesses: `queues.csv` must emit `pfc = 0`, `pauses.csv` must have zero data
+    //    rows, and `CreditReturn` RemoteArrival at a host must not fabricate a transport witness
+    //    row for `packet.flow`.
+    let one_pkt_cfg = two_flow_credit_scheduler_config("FIFO", "", 3, 5, 1000, 1000);
+    let one_pkt_img = compile_str("credit_witnesses", &one_pkt_cfg).expect("lowers");
+    let (_wres, witnesses) = run_scalar_with_witnesses(&one_pkt_img, None).expect("witnesses");
+    for line in witnesses.queues.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        assert_eq!(
+            cols[7], "0",
+            "credited witness queues.csv row `{line}` must emit pfc = 0"
+        );
+    }
+    assert_eq!(
+        witnesses.pauses.lines().count(),
+        1,
+        "credited witness pauses.csv must contain only the header row, got:\n{}",
+        witnesses.pauses
+    );
+    let credit_return_payloads: std::collections::BTreeSet<&str> = witnesses
+        .packets
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split(',').collect();
+            (cols[3] == "credit_return").then_some(cols[1])
+        })
+        .collect();
+    assert!(
+        !credit_return_payloads.is_empty(),
+        "must observe at least one credit_return packet in witness packets.csv"
+    );
+    let credit_return_dispatch_steps: std::collections::BTreeSet<&str> = witnesses
+        .events
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split(',').collect();
+            (cols[1] == "dispatch"
+                && cols[6] == "remote_arrival"
+                && credit_return_payloads.contains(cols[8]))
+            .then_some(cols[0])
+        })
+        .collect();
+    assert!(
+        !credit_return_dispatch_steps.is_empty(),
+        "must observe dispatched credit_return RemoteArrival events"
+    );
+    for (table_name, table_csv) in [
+        ("sources", &witnesses.transport.sources),
+        ("senders", &witnesses.transport.senders),
+    ] {
+        for line in table_csv.lines().skip(1) {
+            let step = line.split(',').next().unwrap_or("");
+            assert!(
+                !credit_return_dispatch_steps.contains(step),
+                "CreditReturn RemoteArrival step {step} must not emit spurious `{table_name}` transport row: `{line}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
+    // Pinned directly against unmodified `main` (`910d4f40`).
+    let pinned = [
+        (
+            "configs/p15/hostpfc_incast_lossless.toml",
+            (0xe9fc_37f2_5008_90dc_u64, 3_997_761_usize),
+            (0x38b3_9969_a504_8914_u64, 4_145_139_usize),
+            (0xb1cd_edcd_721e_bf26_u64, 1_546_787_usize),
+            (0xaa8a_0198_0e34_7aff_u64, 14_776_252_usize),
+        ),
+        (
+            "configs/p15/roce_lossless_pfc.toml",
+            (0xc191_c825_83f6_1ece_u64, 602_118_usize),
+            (0xc0ae_867e_418e_f1c7_u64, 612_160_usize),
+            (0x8bcc_66fb_2834_7203_u64, 313_538_usize),
+            (0x6a25_66f8_7af7_1ff2_u64, 2_038_821_usize),
+        ),
+        (
+            "configs/p16/rail_mini_roce.toml",
+            (0x0073_1c47_c257_cd56_u64, 669_214_usize),
+            (0xf7f8_e4b0_9fa7_fa62_u64, 690_051_usize),
+            (0x4207_569d_18a6_ef78_u64, 499_167_usize),
+            (0xfd8a_a67a_ee64_34b3_u64, 1_748_251_usize),
+        ),
+    ];
+    for (fixture, want_td, want_fifo, want_pfc, want_witnesses) in pinned {
+        let image = compile_config(fixture).unwrap_or_else(|e| panic!("{fixture}: {e}"));
+        let (res, cap) = run_scalar_with_certificate_capture(
+            &image,
+            None,
+            CaptureRequest {
+                taildrop: true,
+                ecmp: false,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{fixture}: capture failed: {e}"));
+        let td = taildrop_transitions_csv(&cap, &res, &image).expect("taildrop csv");
+        let fifo = fifo_transitions_csv(&res, &image).expect("fifo csv");
+        let pfc = pfc_transitions_csv(&res.diagnostics.as_ref().unwrap().mechanism_transitions)
+            .expect("pfc csv");
+        assert_eq!(
+            fnv1a_bytes(td.as_bytes()),
+            want_td,
+            "{fixture}: taildrop_transitions_csv must match main 910d4f40 byte-for-byte"
+        );
+        assert_eq!(
+            fnv1a_bytes(fifo.as_bytes()),
+            want_fifo,
+            "{fixture}: fifo_transitions_csv must match main 910d4f40 byte-for-byte"
+        );
+        assert_eq!(
+            fnv1a_bytes(pfc.as_bytes()),
+            want_pfc,
+            "{fixture}: pfc_transitions_csv must match main 910d4f40 byte-for-byte"
+        );
+
+        let (_wres, witnesses) =
+            run_scalar_with_witnesses(&image, None).expect("producer witnesses");
+        let mut all_w = Vec::new();
+        for (name, csv) in witnesses.tables() {
+            all_w.extend_from_slice(name.as_bytes());
+            all_w.push(0);
+            all_w.extend_from_slice(csv.as_bytes());
+            all_w.push(0xff);
+        }
+        assert_eq!(
+            fnv1a_bytes(&all_w),
+            want_witnesses,
+            "{fixture}: run_scalar_with_witnesses (all 21 tables) must match main 910d4f40 byte-for-byte"
+        );
+    }
 }

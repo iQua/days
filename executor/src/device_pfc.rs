@@ -201,13 +201,7 @@ impl PfcRow<'_> {
     fn paused(&self) -> &[BTreeSet<NodeId>; 8] {
         match self {
             Self::Switch(queue) => &queue.pfc_state().expect("a PFC row").paused_by_controller,
-            Self::Host(state) => {
-                &state
-                    .pfc
-                    .as_deref()
-                    .expect("a PFC row")
-                    .paused_by_controller
-            }
+            Self::Host(state) => &state.pfc_state().expect("a PFC row").paused_by_controller,
         }
     }
 
@@ -262,7 +256,7 @@ fn pfc_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, PfcRow<'_>)
             NodeKind::Host => image
                 .host_states
                 .get(node.state_slot as usize)
-                .filter(|state| state.pfc.as_deref().is_some_and(|pfc| !pfc.has_credit()))
+                .filter(|state| state.pfc_state().is_some())
                 .map(|state| (lp, PfcRow::Host(state))),
         }
     })
@@ -273,7 +267,7 @@ pub(crate) fn image_has_credit(image: &SimulationImage) -> bool {
     image
         .host_states
         .iter()
-        .any(|state| state.pfc.as_deref().is_some_and(|pfc| pfc.has_credit()))
+        .any(|state| state.credit_state().is_some())
         || image.switch_states.iter().any(|state| {
             state
                 .queues
@@ -454,7 +448,7 @@ pub(crate) fn append_pfc_region(
                 }
             }
             PfcRow::Host(state) => {
-                let pfc = state.pfc.as_deref().expect("a PFC row");
+                let pfc = state.pfc_state().expect("a PFC row");
                 let pairs = host_queue_pairs(state).count();
                 let bitsets = tail + 1 + pairs;
                 let bitset_words = parked_bitset_words(pairs);
@@ -511,7 +505,7 @@ pub(crate) fn restore_host_pfc(
     state: &mut HostState,
 ) -> Result<(), String> {
     let row_word = words[region + lp];
-    let Some(pfc) = state.pfc.as_deref_mut() else {
+    if state.pfc_state().is_none() {
         return if row_word == NONE {
             Ok(())
         } else {
@@ -519,7 +513,7 @@ pub(crate) fn restore_host_pfc(
                 "PFC row published for host LP {lp} without pause state"
             ))
         };
-    };
+    }
     let row = usize::try_from(row_word).map_err(|_| "PFC row offset overflows usize")?;
     let controllers = usize::try_from(words[row]).map_err(|_| "PFC controller count")?;
     let bitset_words = usize::try_from(words[row + 2]).map_err(|_| "PFC bitset width")?;
@@ -537,6 +531,7 @@ pub(crate) fn restore_host_pfc(
     {
         return Err(format!("PFC row for host LP {lp} changed immutable state"));
     }
+    let pfc = state.pfc_state_mut().expect("checked host PFC state above");
     pfc.paused_by_controller = std::array::from_fn(|priority| {
         (0..controllers)
             .filter(|bit| {

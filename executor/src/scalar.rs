@@ -6194,7 +6194,7 @@ impl<'image> TransitionState<'image> {
             } else if queue.credit_state().is_some() {
                 return self.switch_credit_tx_ready(node, event, children);
             } else {
-                if queue.pfc.is_some() {
+                if queue.pfc_state().is_some() {
                     probed_entries = Some((queue.queue.len(), None));
                 }
                 let mut positions = Vec::new();

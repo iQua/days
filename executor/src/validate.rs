@@ -1554,7 +1554,7 @@ fn validate_pfc<'image>(
                     // Host-link PFC: the switch pauses the host's NIC.
                     NodeKind::Host => {
                         let host = &image.host_states[controlled_owner.state_slot as usize];
-                        if host.egress_link != controlled.id || host.pfc.is_none() {
+                        if host.egress_link != controlled.id || host.pfc_state().is_none() {
                             return Err(ValidationError::new(format!(
                                 "PFC controlled upstream host {:?} for link {:?} must own host egress PFC state for that egress link",
                                 controlled.source, controlled.id
@@ -1818,14 +1818,17 @@ fn validate_pfc<'image>(
     }
 
     // Host-link PFC: one scan of the host table when no host owns pause state.
-    let host_pause_state = image.host_states.iter().any(|state| state.pfc.is_some());
+    let host_pause_state = image
+        .host_states
+        .iter()
+        .any(|state| state.pfc_state().is_some());
     for owner in image
         .nodes
         .iter()
         .filter(|node| host_pause_state && node.kind == NodeKind::Host)
     {
         let state = &image.host_states[owner.state_slot as usize];
-        let Some(pfc) = state.pfc.as_deref() else {
+        let Some(pfc) = state.pfc_state() else {
             continue;
         };
         if !frame_bounds
@@ -2982,8 +2985,7 @@ fn validate_pfc_causal_consistency(
                         }),
                     // A host's egress is its queue 0.
                     NodeKind::Host => image.host_states[upstream.state_slot as usize]
-                        .pfc
-                        .as_deref()
+                        .pfc_state()
                         .map(|pfc| (0, &pfc.paused_by_controller)),
                 }
                 .expect("PFC structural validation established upstream controller state");
@@ -6873,8 +6875,10 @@ fn validate_scheduler_state(
             let mut check_order = service;
             let mut previous = None;
             // PFC queues close their history against the enabled priorities in validate_pfc.
-            let mut maximum_waiting_finish =
-                queue.pfc.is_none().then(|| vec![None; state.weights.len()]);
+            let mut maximum_waiting_finish = queue
+                .pfc_state()
+                .is_none()
+                .then(|| vec![None; state.weights.len()]);
             for payload in &queue.queue {
                 let finish = &state.packet_finish_times[payload];
                 let class = scheduler_class(image, *payload, state.weights.len())
@@ -6898,10 +6902,11 @@ fn validate_scheduler_state(
                 // Within one class and eligibility group, the first waiter must
                 // still follow the packet in service. The rest are ordered above.
                 if let Some((serving, _, tag)) = check_order.filter(|&(id, c, _)| {
-                    c == class && (queue.pfc.is_none() || priority(id) == priority(*payload))
+                    c == class
+                        && (queue.pfc_state().is_none() || priority(id) == priority(*payload))
                 }) {
                     if tag >= finish {
-                        let reason = if queue.pfc.is_some() {
+                        let reason = if queue.pfc_state().is_some() {
                             "cannot bypass its own PFC priority"
                         } else {
                             "must precede its first waiting packet"
@@ -9405,7 +9410,7 @@ fn validate_origin_sequences(
         // entire host queue conservatively when other traffic shares it.
         let slot = owner.id.0 as usize;
         let queued = state.queue.len() as u128;
-        if state.pfc.as_deref().is_some_and(|pfc| pfc.has_credit()) {
+        if state.credit_state().is_some() {
             // On a credit-controlled host, an enqueue while credit-parked can schedule a
             // same-instant `TxReady` that parks without transmitting, and each imported
             // `CreditReturn` on a reverse channel can wake a parked queue.
@@ -9425,7 +9430,7 @@ fn validate_origin_sequences(
                 })
                 .sum();
             emissions_by_node[slot] += transmissions_by_node[slot] + imported_wakeups;
-        } else if state.pfc.is_some() {
+        } else if state.pfc_state().is_some() {
             // One potential reply per remaining data arrival, plus replies
             // already issued. Both kinds of started transmission have spent
             // TxReady, TxComplete and RemoteArrival at this host.
@@ -9775,7 +9780,7 @@ fn possible_emission_links(image: &SimulationImage) -> BTreeSet<LinkId> {
     let mut links = image
         .initial_packets
         .iter()
-        .filter(|packet| !matches!(packet.kind, PacketKind::Pfc(_)))
+        .filter(|packet| !packet.kind.is_control_frame())
         .flat_map(|packet| {
             flow(image, packet.flow)
                 .into_iter()
@@ -10557,6 +10562,59 @@ mod tests {
             size <= TWO_POINTERS,
             "StagedGenerator is {size} B, above {TWO_POINTERS} B: borrow the stage record from \
              the host's stage table instead of copying it"
+        );
+    }
+
+    #[test]
+    fn possible_emission_links_excludes_control_frames() {
+        let image = crate::SimulationImage {
+            stop_time_ns: 1_000,
+            nodes: Vec::new(),
+            host_states: Vec::new(),
+            switch_states: Vec::new(),
+            flows: vec![crate::FlowDescriptor {
+                id: crate::FlowId(0),
+                source: crate::NodeId(0),
+                target: crate::NodeId(1),
+                priority: 0,
+                feedback_priority: 0,
+                route: vec![crate::LinkId(0)],
+                reverse_route: vec![crate::LinkId(1)],
+            }],
+            initial_packets: vec![
+                crate::PacketDescriptor {
+                    id: crate::PayloadId(0),
+                    flow: crate::FlowId(0),
+                    size_bytes: 64,
+                    ecn_marked: false,
+                    kind: crate::PacketKind::Pfc(crate::PfcHeader {
+                        controlled_link: crate::LinkId(0),
+                        priority: 0,
+                        pause: true,
+                    }),
+                },
+                crate::PacketDescriptor {
+                    id: crate::PayloadId(1),
+                    flow: crate::FlowId(0),
+                    size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+                    ecn_marked: false,
+                    kind: crate::PacketKind::CreditReturn(crate::CreditReturnHeader {
+                        controlled_link: crate::LinkId(0),
+                        credits: 1,
+                    }),
+                },
+            ],
+            links: Vec::new(),
+            channels: Vec::new(),
+            initial_events: Vec::new(),
+            seed: 0,
+            stage_joins: Vec::new(),
+            seeded_all_to_alls: Vec::new(),
+            stage_streams: Vec::new(),
+        };
+        assert!(
+            super::possible_emission_links(&image).is_empty(),
+            "neither PFC nor CreditReturn control frames may appear in possible_emission_links"
         );
     }
 }

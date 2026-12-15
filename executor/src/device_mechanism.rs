@@ -103,7 +103,8 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     for packet in &image.initial_packets {
         match packet.kind {
             PacketKind::DcqcnCnp(_) => flags |= MECHANISM_DCQCN,
-            PacketKind::Pfc(_) | PacketKind::CreditReturn(_) => flags |= MECHANISM_PFC,
+            PacketKind::Pfc(_) => flags |= MECHANISM_PFC,
+            PacketKind::CreditReturn(_) => {}
             PacketKind::RoceData(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
@@ -947,9 +948,9 @@ pub(crate) fn queue_pair_tokens(
 /// Recomputes each host's pause-parked queue pairs from the restored pause sets and queue-pair
 /// states with the validator's own characterization (ruling D3): the device stores no parked set.
 pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate::HostState) {
-    if let Some(pfc) = state.pfc.as_deref() {
+    if let Some(pfc) = state.pfc_state() {
         let parked = crate::validate::expected_pause_parked(image, state, pfc);
-        if let Some(pfc) = state.pfc.as_deref_mut() {
+        if let Some(pfc) = state.pfc_state_mut() {
             pfc.pause_parked = parked;
         }
     }
@@ -1269,6 +1270,36 @@ mod tests {
             })],
         );
         assert_eq!(mechanism_flags(&frame), MECHANISM_PFC);
+
+        // Credit frames, credit switch queues, and credit hosts must not set MECHANISM_PFC.
+        let credit_frame = image(
+            vec![host(Vec::new())],
+            vec![PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: crate::LinkId(0),
+                credits: 1,
+            })],
+        );
+        assert_eq!(mechanism_flags(&credit_frame), 0);
+        assert!(!crate::device_pfc::image_has_pfc(&credit_frame));
+
+        let mut credit_queue = pfc_queue();
+        credit_queue.pfc = Some(crate::SwitchLinkControl::Credit(Box::default()));
+        let credit_sw = switch_image(credit_queue);
+        assert_eq!(mechanism_flags(&credit_sw), 0);
+        assert!(!crate::device_pfc::image_has_pfc(&credit_sw));
+
+        let mut credit_host = host(Vec::new());
+        credit_host.pfc = Some(Box::new(crate::HostPfcState {
+            credit: Some(Box::new(crate::CreditEgressState {
+                initial_credits: 4,
+                available_credits: 4,
+                unit_bytes: 1000,
+            })),
+            ..Default::default()
+        }));
+        let credit_host_img = image(vec![credit_host], Vec::new());
+        assert_eq!(mechanism_flags(&credit_host_img), 0);
+        assert!(!crate::device_pfc::image_has_pfc(&credit_host_img));
     }
 
     /// ECN (step or ramp) is a mechanism: a TailDrop queue keeps the plain build.
