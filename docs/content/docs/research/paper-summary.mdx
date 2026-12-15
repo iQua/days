@@ -52,12 +52,11 @@ unified-memory hosts.
 
 ## Runnable benchmarks
 
-The committed E5 fixture family is the recommended runnable benchmark set:
-8,192 byte-terminated TCP flows on a k=32 fat tree, with a Reno primary
-(`q200`), a CUBIC variant, and a `q256` backup. See
-[Examples](/docs/examples#e5-wide-tcp). Measured run times are
-machine-qualified and live in the project's evidence archive, not in these
-pages.
+Start with the [wide TCP fixtures](/docs/examples#wide-tcp). Each runs
+8,192 byte-terminated TCP flows on a k=32 fat tree. The main case uses Reno
+with 200-packet queues. The variants use CUBIC or raise the Reno queue
+depth to 256 packets. The project's evidence archive records run times
+alongside the hardware used for each measurement.
 
 ## Measured negatives, kept on the record
 
@@ -67,14 +66,13 @@ and **not merged**. They are recorded here because the method is the point:
 - **Pinned host staging for CUDA uploads**: exactness passed; process wall
   time regressed materially on the discrete-GPU host. Verdict: hold.
 - **Structure-of-arrays drain layout**: all seven identity anchors byte-exact;
-  slower on the E5 and every E6 device clock in the paired A/B (one process
-  wall at parity). Verdict: the shipped layout stands.
+  device time increased for wide TCP and every constant-rate workload
+  in the paired runs. One comparison tied on process wall time.
 
 ## External campaign evidence
 
-The E6 UDP/CBR fixture family is committed in this tree and runnable. Its
-multi-engine comparison campaigns (against sequential and MPI ns-3, Unison,
-and GeDES) remain external campaign evidence, recorded in
-the project's evidence archive with machine-qualified results. Results
+The [constant-rate traffic fixtures](/docs/examples#constant-rate-traffic)
+run from this checkout. The project's evidence archive records comparisons
+with sequential and MPI ns-3, Unison and GeDES on the machines tested. Results
 quoted from those campaigns carry their machine and clock definitions at the
 citation site.

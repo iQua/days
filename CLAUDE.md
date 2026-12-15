@@ -17,7 +17,7 @@ trial count, no-progress count), the host and timing rules, and "no push".
 
 - Give each lane a complete, self-contained brief: the task, the exact files,
   the acceptance criteria, the gates to run, where to write its report, and
-  the line that ends the report (for example `A1-CORE AUDIT DONE`). It does
+  the line that ends the report (for example `EXECUTOR CORE AUDIT DONE`). It does
   not see the orchestrator's conversation. Write the brief to a file with a
   quoted heredoc; never paste a brief inline (backticks in a raw string get
   shell-executed). Briefs and reports live in

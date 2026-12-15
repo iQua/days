@@ -68,9 +68,9 @@ and re-derives each seeded all-to-all's routing matrix, which draws `topk` exper
 of every source. The whole
 checkers are not all linear: the AQM and collective checkers first sort their rows into canonical
 order (n log n), and `days_roce_check` checks its PFC companion with the Days PFC rules, whose
-continuity check searches the earlier rows of the PFC log. Where P16 replaced a scan, the old functions
-stayed in a test-only module and a differential harness runs both on every fixture and on
-generated mutants in CI; see [Continuous integration](/docs/verification/leanguard#continuous-integration).
+continuity check searches the earlier rows of the PFC log. For AQM and collectives,
+CI compares the optimized checkers with test-only list scans on every fixture and on
+generated mutants. See [Continuous integration](/docs/verification/leanguard#continuous-integration).
 
 ## Executor proof surface
 
@@ -85,11 +85,11 @@ reordering. Five exported theorems state its results. Their statements are in
 
 | Theorem | What it states |
 |---|---|
-| F1 | The horizon Rust computes is a valid bound. The image stores an inclusive stop, so the horizon is `min(stop_time_ns + 1, G + L)`, where `G` is the least pending event time over all LPs (the frontier) and `L` the least channel delay. Under the accepted model and for a sequential drain of a round from a post-exchange start, no *remote* event not yet seen at the start can arrive at an LP below that LP's bound, and no envelope in the outboxes after the drain lies below it. Local children, such as a same-time `TxReady`, can lie below the bound; the round drains them in place. |
-| F2 | Under the seven replay conditions below, a successful round, its drain and its exchange, has the same result as one canonical serial execution of the same events. With one global horizon `H`, the round's events are exactly the events before `H`, less the timers that the round's own feedback cancelled. |
-| F3 | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
-| F4 | Under a complete service contract, F2 and F3 hold, and every service selection is made at a `TxReady` event as that event's single decision, with matching service children. The contract has five parts: service starts only at `TxReady`; the decisions in a transition's result are exactly the packets it newly selects; the selection does not depend on private handler state; the completion and service arrival children carry the decided packets in order (a PFC RESUME may precede them, and out-of-band children are checked separately); and a committed service is not preempted. F2 and F3's replay conditions still apply. Four further results are counterexamples: one separates an eager selection policy, and three refute incomplete service contracts. |
-| F5 | Under the accepted model, and given that the round's events are dependency-complete and that independent well-formed steps tied to the round's actual emissions commute, any order of the round's events that keeps each packet's causal order and the order of events in one queue-conflict class at a target has the same result. All queueing handlers share one conflict class, so the order of events at the same target is kept; only events at different targets are reordered. |
+| Remote arrival bound | The horizon Rust computes is a valid bound. The image stores an inclusive stop, so the horizon is `min(stop_time_ns + 1, G + L)`, where `G` is the least pending event time over all LPs (the frontier) and `L` the least channel delay. Under the accepted model and for a sequential drain of a round from a post-exchange start, no *remote* event not yet seen at the start can arrive at an LP below that LP's bound, and no envelope in the outboxes after the drain lies below it. Local children, such as a same-time `TxReady`, can lie below the bound; the round drains them in place. |
+| Round serializability | Under the seven replay conditions below, a successful round (including its drain and exchange) has the same result as canonical serial execution of the same events. With one global horizon `H`, the round's events are exactly the events before `H`, less the timers that the round's own feedback cancelled. |
+| Run composition | Under the same conditions, successful rounds from an initial machine through the inclusive stop time have the same result as the canonical serial run to that stop. |
+| Service decisions | Under the seven replay conditions and a complete service contract, rounds and runs agree with serial execution. Each service selection occurs at a `TxReady` event as its only decision, with matching service children. The contract requires service to start only at `TxReady`. Decisions must match the newly selected packets exactly. Selection must be independent of private handler state. Completion and service arrival children must carry the selected packets in order (a PFC RESUME may precede them, and out-of-band children are checked separately). A committed service cannot be preempted. One counterexample distinguishes eager selection and three refute incomplete service contracts. |
+| Intra-round reordering | Under the accepted model, and given that the round's events are dependency-complete and that independent well-formed steps tied to the round's actual emissions commute, any order of the round's events that keeps each packet's causal order and the order of events in one queue-conflict class at a target has the same result. All queueing handlers share one conflict class, so the order of events at the same target is kept; only events at different targets are reordered. |
 
 The model includes the transitions the Rust executor takes that change pending events and packet
 state outside ordinary service:
@@ -106,7 +106,7 @@ state outside ordinary service:
 
 What the proof establishes, and what it does not:
 
-- **It is conditional on the modelled handlers.** F2 and F3 assume seven replay conditions, which
+- **It is conditional on the modelled handlers.** The round and run proofs assume seven replay conditions, which
   the accepted-model package implies: unique LP identifiers, a well-formed descriptor oracle,
   deterministic transitions, children with valid roles and targets, children whose keys follow
   their parent's, coherent descriptor effects, and observations keyed by their event. The theorems
@@ -122,9 +122,8 @@ What the proof establishes, and what it does not:
 - **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
   Scalar is the oracle. The proof does not show that the CPU or Metal backend exports the same
   resident packets, or that a saved state can be loaded again.
-- **F4's premise can be met.** `f4_fifo_service_witness` gives an accepted FIFO model that
-  satisfies the service contract and runs a real service commitment, so F4 does not hold only
-  vacuously.
+- **A FIFO model satisfies the service contract.** The witness `f4_fifo_service_witness` gives an
+  accepted FIFO model that satisfies the contract and makes a service commitment.
 
 `lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
 `native_decide` and project axioms, requires every module under `lean/DaysExecutor/` to be

@@ -36,7 +36,7 @@ The window is clipped to the exclusive run end, `stop_time_ns + 1` or the reques
 
 After round `r`, every partition runner sends one round message to every other runner. The message carries the runner's status, its least pending or sent time, and the frame addressed to that runner. Every runner then holds the same `k` messages, so each computes the same next frontier with no coordinator. Exchange 0 carries the initial minima, and exchange `r + 1` follows round `r`.
 
-That the least of the runners' minima is the frontier after a complete exchange is ruling R11(a), proved as `minimumLPFrontier_after_completeCanonicalExchange` in `lean/DaysExecutor/PartitionFrontier.lean`.
+After a complete exchange, the least of the runners' minima is the global frontier. The theorem `minimumLPFrontier_after_completeCanonicalExchange` in `lean/DaysExecutor/PartitionFrontier.lean` proves this equality.
 
 Runners are actors. A partition's state belongs to its runner, and only round messages cross between runners: there are no locks and no shared mutable state.
 
@@ -89,7 +89,7 @@ A run may mix kinds: CPU and CUDA partitions together, several partitions on one
 
 ## Capacity faults and retries
 
-Device plans use bounded arenas. A partition whose round exceeds an arena reports a capacity fault in that round's message, so every runner sees the same set of faults at the same exchange and aborts the attempt there. The run then restarts every partition from the window start with the faulted floors raised (ruling R4(a)).
+Device plans use bounded arenas. A partition whose round exceeds an arena reports a capacity fault in that round's message, so every runner sees the same set of faults at the same exchange and aborts the attempt there. The executor raises the capacity floors for the faults selected on this attempt and restarts every partition at the beginning of the window.
 
 An imported frame can also exceed a CUDA plan. Before staging an import, the runner compares each valid segment with the capacity of the stream it targets. An oversize segment, including one at the final import before readback, is a retryable `ChannelInbox` capacity fault that joins the same retry; a malformed frame is an error and ends the run.
 
@@ -104,7 +104,7 @@ At `k > 1`, the result is sliced. Each partition returns a `RunResultSlice` of i
 - `PartitionedResult::into_run_result` builds that concatenation.
 - `PartitionedResult::fingerprint` streams the pretty `Debug` text of the concatenation into FNV-1a-64 without assembling it. The text is byte-equal to `format!("{result:#?}")` of the whole result, so a sliced fingerprint compares directly with a Scalar, CPU, Metal, or CUDA fingerprint of a run with the same observation mode and the same diagnostic planes. A run with any CUDA partition returns no diagnostic planes in any slice, because devices produce none; in Full mode, clear Scalar's `diagnostics` before comparing with such a run, as the partition tests do.
 
-A checkpoint taken from a partitioned run's concatenated result resumes at any `k`. The partition tests resume a `k = 2` checkpoint at `k = 1` and `k = 3`, and resume windows of b4, M2s and the htsim twins from CPU checkpoints at `k = 1`, 2 and 3 under every map. Each result equals Scalar's, and the round and event counts equal the `k = 1` run's.
+A checkpoint taken from a partitioned run's concatenated result resumes at any `k`. The partition tests resume a `k = 2` checkpoint at `k = 1` and `k = 3`. The larger tests resume windows of dense GPT-13B and 128-GPU mixture-of-experts workloads from CPU checkpoints. They also run the htsim comparison scenarios. For each workload, they use LPT at `k = 1` and every map at `k = 2` and `k = 3`. Every result must match Scalar, and the round and event counts must match the single-partition run.
 
 ## Using the interface
 
