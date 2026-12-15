@@ -35,7 +35,7 @@ use crate::topos::build::{
     HostAttachments, PairingPolicy, TopologyError, TopologyProfile,
     build_graph_with_profile_from_str,
 };
-use crate::topos::rail::{RailProfile, ServerLocality};
+use crate::topos::rail::{NvlinkDelayModel, RailProfile, ServerLocality};
 use crate::topos::route::{
     EcmpFlow, RouteTableError, RouteWorkers, compute_fat_tree_ecmp_route_table,
     compute_shortest_path_route_table_with,
@@ -5993,6 +5993,13 @@ impl NotifyLowering {
             });
         };
         let locality = ServerLocality::new(rail);
+        match rail.nvlink_delay_model {
+            NvlinkDelayModel::Port => Self::plan_port(flows, locality),
+            NvlinkDelayModel::Load => Self::plan_load(flows, locality),
+        }
+    }
+
+    fn plan_port(flows: &mut [FlowInput], locality: ServerLocality) -> Result<Self, CompileError> {
         // An all-to-all releases all of a rank's sends at once, so its same-server sends share the
         // sender's NVLink port: their concurrency is how many there are (orchestrator ruling,
         // from the N1 SimAI comparison).
@@ -6039,6 +6046,81 @@ impl NotifyLowering {
                         stage.chunk_bytes
                     ))
                 })?;
+            stage.notify_delay_ns = Some(delay);
+            let lane = delay - 1;
+            lanes
+                .entry((source, target))
+                .and_modify(|current| *current = (*current).min(lane))
+                .or_insert(lane);
+        }
+        Ok(Self { lanes })
+    }
+
+    fn plan_load(flows: &mut [FlowInput], locality: ServerLocality) -> Result<Self, CompileError> {
+        // Load-aware NVLink delay (`nvlink_delay_model = "load"`): for each all-to-all exchange,
+        // accumulate each host's outgoing same-server bytes R_s (row) and incoming same-server
+        // bytes C_d (column), then price each same-server message s -> d by max(R_s, C_d).
+        // Rings and send/recv keep today's port formula.
+        let mut all_to_all_load = BTreeMap::<(u64, u64), (u128, u128)>::new();
+        for flow in flows.iter() {
+            if let Some(stage) = flow.collective.as_deref() {
+                if stage.algorithm == CollectiveAlgorithm::AllToAll
+                    && locality.same_server(flow.source, flow.target)
+                {
+                    let bytes = u128::from(stage.chunk_bytes);
+                    let row = &mut all_to_all_load
+                        .entry((stage.collective_id, flow.source))
+                        .or_default()
+                        .0;
+                    *row = row.checked_add(bytes).ok_or_else(|| {
+                        CompileError::Invalid(format!(
+                            "NVLink outgoing load of host {} in collective {} overflows",
+                            flow.source, stage.collective_id
+                        ))
+                    })?;
+                    let col = &mut all_to_all_load
+                        .entry((stage.collective_id, flow.target))
+                        .or_default()
+                        .1;
+                    *col = col.checked_add(bytes).ok_or_else(|| {
+                        CompileError::Invalid(format!(
+                            "NVLink incoming load of host {} in collective {} overflows",
+                            flow.target, stage.collective_id
+                        ))
+                    })?;
+                }
+            }
+        }
+        let mut lanes = BTreeMap::<(u64, u64), u64>::new();
+        for flow in flows.iter_mut() {
+            let (source, target, packet_size) =
+                (flow.source, flow.target, flow.traffic.packet_size_bytes);
+            let Some(stage) = flow.collective.as_deref_mut() else {
+                continue;
+            };
+            if !locality.same_server(source, target) {
+                continue;
+            }
+            let delay = match stage.algorithm {
+                CollectiveAlgorithm::AllToAll => {
+                    let row_bytes = all_to_all_load[&(stage.collective_id, source)].0;
+                    let col_bytes = all_to_all_load[&(stage.collective_id, target)].1;
+                    locality.nvlink_load_message_delay_ns(
+                        stage.chunk_bytes,
+                        row_bytes,
+                        col_bytes,
+                        packet_size,
+                    )
+                }
+                _ => locality.nvlink_message_delay_ns(stage.chunk_bytes, 1, packet_size),
+            }
+            .ok_or_else(|| {
+                CompileError::Invalid(format!(
+                    "NVLink delay of a {}-byte message from host {source} to host {target} \
+                     overflows",
+                    stage.chunk_bytes
+                ))
+            })?;
             stage.notify_delay_ns = Some(delay);
             let lane = delay - 1;
             lanes

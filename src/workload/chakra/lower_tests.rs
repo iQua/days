@@ -1,5 +1,5 @@
 use super::*;
-use crate::topos::rail::RailProfile;
+use crate::topos::rail::{NvlinkDelayModel, RailProfile};
 use crate::workload::chakra::{Attribute, Metadata, decode_et};
 
 fn collective(pg: u32, kind: i64, bytes: i64) -> Node {
@@ -58,6 +58,7 @@ fn compile(chain: impl Fn(u32) -> Vec<Node>) -> Result<Workload, ChakraError> {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     });
     lower(
         &traces,

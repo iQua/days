@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use days::scenario::workload::{
     Algorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
-use days::topos::rail::{RailProfile, ServerLocality};
+use days::topos::rail::{NvlinkDelayModel, RailProfile, ServerLocality};
 use days::workload::chakra::{Attribute, AttributeValue, Metadata, Node, Trace, lower};
 
 const MTU: u64 = 9_000;
@@ -20,6 +20,7 @@ fn locality(gpus: u32, gpus_per_server: u32) -> ServerLocality {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
 }
 
@@ -496,6 +497,7 @@ fn slow_single_server_locality() -> ServerLocality {
         nvlink_rate_bps: 8_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
 }
 
