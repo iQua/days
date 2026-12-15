@@ -718,18 +718,7 @@ fn payload_sequences_by_owner(image: &SimulationImage) -> Vec<Vec<u64>> {
 
 /// Validates all scenario-dependent assumptions required by the selected backend.
 pub fn validate(image: &SimulationImage, backend: Backend) -> Result<(), ValidationError> {
-    validate_passes(image, backend, None, false)
-}
-
-#[cfg(any(
-    feature = "cuda-test-hooks",
-    all(feature = "metal-test-hooks", target_vendor = "apple")
-))]
-pub(crate) fn validate_allowing_device_credit_for_testing(
-    image: &SimulationImage,
-    backend: Backend,
-) -> Result<(), ValidationError> {
-    validate_passes(image, backend, None, true)
+    validate_passes(image, backend, None)
 }
 
 /// Capture needs the same node IDs and state ownership as execution, including on
@@ -763,7 +752,7 @@ impl ValidatedImage {
     pub fn new(image: SimulationImage, backend: Backend) -> Result<Self, ValidationError> {
         match backend {
             Backend::Metal | Backend::Cuda => {
-                validate_passes(&image, Backend::Scalar, Some(backend), false)
+                validate_passes(&image, Backend::Scalar, Some(backend))
             }
             Backend::Scalar | Backend::Cpu { .. } => validate(&image, backend),
         }?;
@@ -856,7 +845,6 @@ fn validate_passes(
     image: &SimulationImage,
     backend: Backend,
     device: Option<Backend>,
-    allow_device_credit: bool,
 ) -> Result<(), ValidationError> {
     // Counted by tests through the phase hook (P18 c4); empty in production builds.
     crate::phase_marks::mark("validation_pipeline", 0);
@@ -882,7 +870,7 @@ fn validate_passes(
         validate_timeout_owners(image, &flow_index)?;
     }
     validate_generators(image, &flow_index)?;
-    validate_backend_capabilities(image, backend, allow_device_credit)?;
+    validate_backend_capabilities(image, backend)?;
     let derived_delays = validate_packets_and_derive_delays(image, &flow_index)?;
     validate_tcp_segment_ledger(image)?;
     validate_owned_service_state(image, &flow_index, backend)?;
@@ -911,7 +899,7 @@ fn validate_passes(
     validate_preloaded_arrival_capacity(image)?;
     validate_initial_payload_positions(image, &pfc_ingresses, &credit_ingresses)?;
     if let Some(device) = device {
-        validate_backend_capabilities(image, device, allow_device_credit)?;
+        validate_backend_capabilities(image, device)?;
         validate_owned_service_state(image, &flow_index, device)?;
         validate_channels(image, device, &derived_delays, &out_of_band_channels)?;
     }
@@ -921,15 +909,9 @@ fn validate_passes(
 fn validate_backend_capabilities(
     image: &SimulationImage,
     backend: Backend,
-    allow_device_credit: bool,
 ) -> Result<(), ValidationError> {
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
-    }
-    if !allow_device_credit && crate::device_pfc::image_has_credit(image) {
-        return Err(ValidationError::new(format!(
-            "{backend} does not support hop-by-hop credit flow control yet"
-        )));
     }
     // P14 Lane B: both device backends run the DCQCN reaction and notification points and PFC
     // per-priority link pause, so neither needs a refusal here. P16 G1: both run collective and

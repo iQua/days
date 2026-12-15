@@ -8,7 +8,7 @@
 //! - multi-tier up/down credit domains (SpectrumX, FatTree, tree/line);
 //! - admission refusals (initial credits below largest packet, non-up/down multi-tier domains,
 //!   undersized switch queue capacity, bad config values);
-//! - Metal and CUDA validation refusal for the Scalar-first milestone;
+//! - device admission and the partitioned CUDA restriction;
 //! - mid-stall checkpoints revalidating and resuming byte-identically;
 //! - Scalar == CPU == partitioned CPU (k=2) byte identity (exercising the partition codec);
 //! - feature-off byte identity against `main` fingerprints.
@@ -635,18 +635,50 @@ unit_bytes = 1000
     );
 }
 
-#[test]
-fn metal_and_cuda_reject_credited_images_at_validation() {
+fn device_credit_image() -> SimulationImage {
     let mut cfg = single_switch_spectrum_x_header(4, 25, 128, 4, 9000, 1);
     cfg.push_str(&roce_nocc_flow(1, 0, 90_000, 9000, "0.0"));
-    let image = compile_str("backend_refusal", &cfg).expect("lowers for Scalar");
-    validate(&image, Backend::Scalar).expect("Scalar accepts credit");
-    for backend in [Backend::Metal, Backend::Cuda] {
-        let err = validate(&image, backend)
-            .expect_err("Metal and CUDA must reject credit images in the Scalar-first milestone");
+    compile_str("device_credit", &cfg).expect("lowers for Scalar")
+}
+
+#[test]
+fn metal_and_cuda_validate_credited_images() {
+    let image = device_credit_image();
+    for backend in [Backend::Scalar, Backend::Metal, Backend::Cuda] {
+        validate(&image, backend).unwrap_or_else(|err| panic!("{backend}: {err}"));
+    }
+}
+
+#[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
+#[test]
+fn cuda_credit_requires_the_direct_module() {
+    use days_executor::partition::{PartitionError, PartitionKind};
+    use days_executor::{CudaConfig, CudaError};
+
+    let image = device_credit_image();
+    let cuda = PartitionKind::Cuda {
+        config: CudaConfig::default(),
+    };
+    let mut config = PartitionedConfig::cpu(1, PartitionPolicy::Lpt, CpuConfig::default());
+    let cpu = config.kinds[0];
+    #[cfg(feature = "cuda")]
+    {
+        config.kinds[0] = cuda;
+        let run = run_partitioned(&image, None, &config, ObservationMode::Summary).unwrap();
+        assert_eq!(
+            run.result.into_run_result(&image).unwrap(),
+            run_scalar(&image, None).unwrap()
+        );
+    }
+    // Recording even one CUDA partition requires the partitioned module.
+    for kinds in [vec![cuda], vec![cuda, cuda], vec![cpu, cuda]] {
+        config.round_records = kinds.len() == 1;
+        config.kinds = kinds;
+        let err = run_partitioned(&image, None, &config, ObservationMode::Summary).unwrap_err();
         assert!(
-            err.to_string().to_lowercase().contains("credit"),
-            "{backend}: unexpected error {err}"
+            matches!(&err, PartitionError::Cuda(CudaError::Validation(message))
+            if message.contains("partitioned CUDA") && message.contains("credit")),
+            "{err}"
         );
     }
 }
