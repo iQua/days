@@ -1,11 +1,11 @@
 ---
 title: Switches and logical processes
-description: Days AGO switch-egress ownership and backend capability checks.
+description: Days switch-egress ownership and backend capability checks.
 ---
 
-**Scope: Days AGO.** The legacy `PacketSwitch` demultiplexer actor is described in [Legacy switch](/docs/legacy/components/switch).
+**Scope: Days.** The legacy `PacketSwitch` demultiplexer actor is described in [Legacy switch](/docs/legacy/components/switch).
 
-Days AGO makes each directed switch egress port a logical process (LP).
+Days makes each directed switch egress port a logical process (LP).
 
 ## LP model
 
@@ -23,7 +23,7 @@ This ownership is the unit used by Scalar, persistent CPU workers, Metal, and CU
 
 ## Capability checks
 
-The compiler rejects mechanisms outside the Days AGO model, such as VirtualClock and the legacy drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. The ECN ramp replaced those policies in P16.
+The compiler rejects mechanisms outside the Days model, such as VirtualClock and the legacy drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`. The ECN ramp replaced those policies in P16.
 
 Metal and CUDA support the ECN ramp, collective and compute stages, counted joins, stage notifies, PFC on switch and host links, DCQCN, and RoCE queue pairs. Before launch, both backends reject images with a zero-lookahead channel, a WFQ queue, or a queue capacity beyond 32 bits.
 
