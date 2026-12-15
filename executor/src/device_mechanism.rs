@@ -47,24 +47,29 @@ pub(crate) const MECHANISM_STAGES: u64 = 16;
 /// admits by TailDrop alone; the ECN path, step and ramp, compiles only into the mechanisms build.
 /// A queue's policy never changes during a run, so the bit holds for the whole run.
 pub(crate) const MECHANISM_ECN: u64 = 32;
+/// Mechanism bit (FAB-B): the image carries hop-by-hop credit flow-control state or a resident
+/// `CreditReturn` frame, so the plan holds a credit region tagged on `P_PFC_OFFSET` and selects
+/// the mechanisms build. Distinct from [`MECHANISM_PFC`].
+pub(crate) const MECHANISM_CREDIT: u64 = 64;
 
-/// The two builds of the device round kernel (`days_round`), selected per run from the image.
-///
-/// Both builds come from one source: a CUDA template parameter and a Metal function constant.
-/// A selection error can only ever cost time, never bytes: the mechanisms build runs every image,
-/// and the plain build stops with a semantic error on any DCQCN or PFC state it meets.
+/// The round kernel reported by both device backends. The mechanisms kernel has
+/// separate builds for PFC and credit, which cannot occur in the same image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RoundKernel {
     /// DCQCN and PFC compiled out.
     Plain,
-    /// DCQCN and PFC compiled in.
+    /// DCQCN and the image's link control compiled in.
     Mechanisms,
 }
 
 impl RoundKernel {
     /// The mechanisms build if and only if the image holds any mechanism state (`mechanism_flags`).
     pub fn for_image(image: &SimulationImage) -> Self {
-        if mechanism_flags(image) == 0 {
+        Self::from_flags(mechanism_flags(image))
+    }
+
+    pub(crate) fn from_flags(flags: u64) -> Self {
+        if flags == 0 {
             Self::Plain
         } else {
             Self::Mechanisms
@@ -75,10 +80,17 @@ impl RoundKernel {
 /// The P14 mechanisms a device run can exercise, derived from the image alone. Host-side only:
 /// it selects the round kernel and is never planned into a device plane.
 pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
-    // One pass over the hosts, one over the resident packets, and the PFC region's own node pass
-    // (P15: the per-mechanism walks of P14 are folded, so a TCP image walks no more than before).
+    // Classify link control during the existing host, packet and queue walks.
+    // Separate presence checks would scan the whole image again on plain runs.
     let mut flags = 0;
     for state in &image.host_states {
+        if let Some(control) = state.pfc.as_deref() {
+            flags |= if control.has_credit() {
+                MECHANISM_CREDIT
+            } else {
+                MECHANISM_PFC
+            };
+        }
         // P16 G1: the stage table is empty on a stageless host (`HostState::stages`), so this is
         // one length test per host inside the existing walk.
         if !state.stages.is_empty() {
@@ -101,33 +113,31 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         }
     }
     for packet in &image.initial_packets {
-        match packet.kind {
-            PacketKind::DcqcnCnp(_) => flags |= MECHANISM_DCQCN,
-            PacketKind::Pfc(_) => flags |= MECHANISM_PFC,
-            PacketKind::CreditReturn(_) => {}
+        flags |= match packet.kind {
+            PacketKind::DcqcnCnp(_) => MECHANISM_DCQCN,
+            PacketKind::Pfc(_) => MECHANISM_PFC,
+            PacketKind::CreditReturn(_) => MECHANISM_CREDIT,
             PacketKind::RoceData(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
-            | PacketKind::RocePacingTimer => flags |= MECHANISM_ROCE,
+            | PacketKind::RocePacingTimer => MECHANISM_ROCE,
             // A stage notify belongs to a stage, whose generator sets `MECHANISM_STAGES`.
-            PacketKind::StageNotify => {}
+            PacketKind::StageNotify => 0,
             PacketKind::Data
             | PacketKind::Feedback
             | PacketKind::TcpData(_)
-            | PacketKind::TcpAck(_) => {}
+            | PacketKind::TcpAck(_) => 0,
+        };
+    }
+    for queue in image.switch_states.iter().flat_map(|state| &state.queues) {
+        flags |= match &queue.pfc {
+            Some(crate::SwitchLinkControl::Pfc(_)) => MECHANISM_PFC,
+            Some(crate::SwitchLinkControl::Credit(_)) => MECHANISM_CREDIT,
+            None => 0,
+        };
+        if matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)) {
+            flags |= MECHANISM_ECN;
         }
-    }
-    if crate::device_pfc::image_has_pfc(image) {
-        flags |= MECHANISM_PFC;
-    }
-    // One pass over the switch queues, stopping at the first ECN queue.
-    if image
-        .switch_states
-        .iter()
-        .flat_map(|state| &state.queues)
-        .any(|queue| matches!(queue.drop_mark, crate::DropMarkPolicy::EcnRamp(_)))
-    {
-        flags |= MECHANISM_ECN;
     }
     flags
 }
@@ -159,6 +169,8 @@ const ROCE_NACK_PACKET: u64 = 9;
 const ROCE_PACING_TIMER_PACKET: u64 = 10;
 /// P16 H2: a stage notify (`PacketKind::StageNotify`).
 const STAGE_NOTIFY_PACKET: u64 = 11;
+/// FAB-B: a hop-by-hop credit return (`PacketKind::CreditReturn`).
+const CREDIT_RETURN_PACKET: u64 = 12;
 
 /// The planes of one uploaded device plan that the plain-kernel check reads, in the word layout
 /// both device backends share (`cuda_kernels.cu` and `metal_kernels.metal`). Each backend fills it
@@ -357,6 +369,7 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 | ROCE_NACK_PACKET
                 | ROCE_PACING_TIMER_PACKET
                 | STAGE_NOTIFY_PACKET
+                | CREDIT_RETURN_PACKET
         )
         .then_some(PlainKernelRefusal::MechanismPacket { arena, lp, kind })
     };
@@ -945,12 +958,13 @@ pub(crate) fn queue_pair_tokens(
         .collect()
 }
 
-/// Recomputes each host's pause-parked queue pairs from the restored pause sets and queue-pair
-/// states with the validator's own characterization (ruling D3): the device stores no parked set.
+/// Recomputes each host's pause-parked queue pairs from the restored pause/credit sets and
+/// queue-pair states with the validator's own characterization (ruling D3): the device stores only
+/// a superset bitset.
 pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate::HostState) {
-    if let Some(pfc) = state.pfc_state() {
+    if let Some(pfc) = state.pfc.as_deref() {
         let parked = crate::validate::expected_pause_parked(image, state, pfc);
-        if let Some(pfc) = state.pfc_state_mut() {
+        if let Some(pfc) = state.pfc.as_deref_mut() {
             pfc.pause_parked = parked;
         }
     }
@@ -1271,7 +1285,8 @@ mod tests {
         );
         assert_eq!(mechanism_flags(&frame), MECHANISM_PFC);
 
-        // Credit frames, credit switch queues, and credit hosts must not set MECHANISM_PFC.
+        // Credit frames, credit switch queues, and credit hosts set MECHANISM_CREDIT (not
+        // MECHANISM_PFC) and select the mechanisms round kernel.
         let credit_frame = image(
             vec![host(Vec::new())],
             vec![PacketKind::CreditReturn(crate::CreditReturnHeader {
@@ -1279,13 +1294,20 @@ mod tests {
                 credits: 1,
             })],
         );
-        assert_eq!(mechanism_flags(&credit_frame), 0);
+        assert_eq!(mechanism_flags(&credit_frame), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_frame) & MECHANISM_PFC, 0);
+        assert_eq!(
+            RoundKernel::for_image(&credit_frame),
+            RoundKernel::Mechanisms
+        );
         assert!(!crate::device_pfc::image_has_pfc(&credit_frame));
 
         let mut credit_queue = pfc_queue();
         credit_queue.pfc = Some(crate::SwitchLinkControl::Credit(Box::default()));
         let credit_sw = switch_image(credit_queue);
-        assert_eq!(mechanism_flags(&credit_sw), 0);
+        assert_eq!(mechanism_flags(&credit_sw), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_sw) & MECHANISM_PFC, 0);
+        assert_eq!(RoundKernel::for_image(&credit_sw), RoundKernel::Mechanisms);
         assert!(!crate::device_pfc::image_has_pfc(&credit_sw));
 
         let mut credit_host = host(Vec::new());
@@ -1298,7 +1320,12 @@ mod tests {
             ..Default::default()
         }));
         let credit_host_img = image(vec![credit_host], Vec::new());
-        assert_eq!(mechanism_flags(&credit_host_img), 0);
+        assert_eq!(mechanism_flags(&credit_host_img), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_host_img) & MECHANISM_PFC, 0);
+        assert_eq!(
+            RoundKernel::for_image(&credit_host_img),
+            RoundKernel::Mechanisms
+        );
         assert!(!crate::device_pfc::image_has_pfc(&credit_host_img));
     }
 
@@ -1794,9 +1821,9 @@ mod tests {
     fn a_live_mechanism_packet_in_any_arena_refuses_the_plain_kernel() {
         use crate::EventKind::{PacketArrival, RemoteArrival};
         use crate::device_event_record::StoredEventClass::{Channel, Generator};
-        // Code 6 (the paper-form control tick) is gone in P16; the queue-pair kinds 7..=10 are
-        // mechanism packets too.
-        for kind in [4_u64, 5, 7, 8, 9, 10] {
+        // Code 6 (the paper-form control tick) is gone in P16; the queue-pair kinds 7..=10 and
+        // credit-return kind 12 are mechanism packets too.
+        for kind in [4_u64, 5, 7, 8, 9, 10, 12] {
             for flag in [0, T_ECN] {
                 let packet_kind = kind | flag;
                 let expect =
@@ -1963,6 +1990,46 @@ mod tests {
                     ROCE_PACING_TIMER_PACKET as usize,
                 ),
                 ("ulong STAGE_NOTIFY_PACKET", STAGE_NOTIFY_PACKET as usize),
+                ("ulong CREDIT_RETURN_PACKET", CREDIT_RETURN_PACKET as usize),
+                (
+                    "ulong CREDIT_RETURN_FRAME_BYTES",
+                    crate::CREDIT_RETURN_FRAME_BYTES as usize,
+                ),
+                (
+                    "uint CREDIT_ROW_HEADER_WORDS",
+                    crate::device_credit::CREDIT_ROW_HEADER_WORDS,
+                ),
+                ("uint CR_HAS_EGRESS", crate::device_credit::CR_HAS_EGRESS),
+                (
+                    "uint CR_INITIAL_CREDITS",
+                    crate::device_credit::CR_INITIAL_CREDITS,
+                ),
+                (
+                    "uint CR_AVAILABLE_CREDITS",
+                    crate::device_credit::CR_AVAILABLE_CREDITS,
+                ),
+                ("uint CR_UNIT_BYTES", crate::device_credit::CR_UNIT_BYTES),
+                ("uint CR_TAIL_COUNT", crate::device_credit::CR_TAIL_COUNT),
+                (
+                    "uint CREDIT_INGRESS_WORDS",
+                    crate::device_credit::CREDIT_INGRESS_WORDS,
+                ),
+                ("uint CI_LINK", crate::device_credit::CI_LINK),
+                ("uint CI_TARGET", crate::device_credit::CI_TARGET),
+                ("uint CI_DELAY", crate::device_credit::CI_DELAY),
+                ("uint CI_UNIT_BYTES", crate::device_credit::CI_UNIT_BYTES),
+                (
+                    "uint CI_COALESCE_UNITS",
+                    crate::device_credit::CI_COALESCE_UNITS,
+                ),
+                (
+                    "uint CI_OCCUPANCY_UNITS",
+                    crate::device_credit::CI_OCCUPANCY_UNITS,
+                ),
+                (
+                    "uint CI_PENDING_RETURN_UNITS",
+                    crate::device_credit::CI_PENDING_RETURN_UNITS,
+                ),
                 ("uint G_NOTIFY_LANE", G_RATE_FIRST),
                 ("uint G_NOTIFY_BYTES", G_RATE_PACKET_SIZE),
                 ("ulong GENERATOR_KIND_ROCE", GENERATOR_KIND_ROCE as usize),

@@ -16,6 +16,7 @@ mod device_capacity;
     all(feature = "metal", target_vendor = "apple")
 ))]
 mod device_compaction;
+mod device_credit;
 mod device_event_record;
 #[cfg(any(
     test,

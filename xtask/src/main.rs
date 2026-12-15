@@ -100,8 +100,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "cuda.rs",
         predicate: r#"feature = "cuda-test-hooks""#,
-        count: 51,
-        purpose: "CUDA-only actual graph capture handle recording, fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of the P18 device frame-packing and import-order probes",
+        count: 54,
+        purpose: "CUDA-only actual graph capture handle recording, fault injection, capacity, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` build (the config field, its default, and its one read), the FAB-B test-only credit validation hook (the config field, its default, and its one read while the public device refusal remains active), the P14 round-3 one-module-per-run probes (the launched-kernel record on the timing and the run and its two fills, the three handle-identity helpers that build it, the module-contents probe, and the mixed-array record probe), the P14 round-4 live-round-module count: its atomic import, the per-device counter and its initialisation, each loaded module's entry (the field, its registration, the entry type and its two impls), and the count at graph capture on the timing and the run with its read and two fills, the P14 cuda-host per-thread run-step probe (its record body and its take), the P16 H4 RESUME-scan counters (their params word, the reset at run start, the counter rows appended at upload, and their read at readback), and the P17 merge audit (its params word and its rows' read at readback; its reset and upload share the RESUME-scan blocks), and the re-export of the P18 device frame-packing and import-order probes",
+    },
+    AllowedFeatureGate {
+        path: "cuda.rs",
+        predicate: r#"not(feature = "cuda-test-hooks")"#,
+        count: 1,
+        purpose: "the production CUDA path always runs public validation including the FAB-B credit refusal",
     },
     AllowedFeatureGate {
         path: "metal.rs",
@@ -130,14 +136,14 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"feature = "metal-test-hooks""#,
-        count: 22,
-        purpose: "Metal-only panic, fault-injection, T21 occupancy, and worklist-compaction hooks, and the P14 round-kernel override that forces either `days_round` pipeline (the config field, its default, and its one read)",
+        count: 25,
+        purpose: "Metal-only panic, fault-injection, T21 occupancy, and worklist-compaction hooks, the P14 round-kernel override that forces either `days_round` pipeline (the config field, its default, and its one read), and the FAB-B test-only credit validation hook (the config field, its default, and its one read while the public device refusal remains active)",
     },
     AllowedFeatureGate {
         path: "metal.rs",
         predicate: r#"not(feature = "metal-test-hooks")"#,
-        count: 1,
-        purpose: "the production Metal source omits T21's test-only dominant-arena occupancy writes and physical metadata tails",
+        count: 2,
+        purpose: "the production Metal source omits T21's test-only dominant-arena occupancy writes and physical metadata tails, and always runs public validation including the FAB-B credit refusal",
     },
     AllowedFeatureGate {
         path: "cuda.rs",
@@ -242,6 +248,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "suppress dead-code warnings when neither device toolchain backend is built",
     },
     AllowedFeatureGate {
+        path: "device_credit.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "FAB-B credit region codec packs and restores device planes; without a device backend only its sizing helpers are used, so suppress dead-code warnings",
+    },
+    AllowedFeatureGate {
         path: "device_pfc.rs",
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,
@@ -300,6 +312,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         predicate: r#"any(debug_assertions, test, feature = "planner-test-hooks")"#,
         count: 1,
         purpose: "legacy minimum scan supports sampled debug checks and equality tests",
+    },
+    AllowedFeatureGate {
+        path: "validate.rs",
+        predicate: r#"any(feature = "cuda-test-hooks", all(feature = "metal-test-hooks", target_vendor = "apple"))"#,
+        count: 1,
+        purpose: "FAB-B test-only device credit validation helper while the public Metal and CUDA credit refusal remains active",
     },
     AllowedFeatureGate {
         path: "validate.rs",

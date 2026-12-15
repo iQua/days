@@ -833,7 +833,7 @@ pub fn size_default_device_plan(
     )
     .ok_or_else(|| sizing_error("stream record words overflow usize"))?;
     let stream_state_words = stream_state_words(image)?.max(1);
-    let (inbound, _) = inbound_producers(image, notify.as_ref(), true);
+    let (inbound, _) = inbound_producers(image, notify.as_ref(), true, true);
     let inbound_producer_words = inbound.iter().map(BTreeSet::len).sum();
     drop(inbound);
 
@@ -2270,6 +2270,7 @@ pub(crate) fn inbound_producers(
     image: &SimulationImage,
     notify: Option<&NotifyCapacities>,
     include_pfc: bool,
+    include_credit: bool,
 ) -> (Vec<BTreeSet<u64>>, Option<usize>) {
     let mut inbound = vec![BTreeSet::new(); image.nodes.len()];
     // Index control lanes before adding data and notify lanes. Each validated
@@ -2282,6 +2283,11 @@ pub(crate) fn inbound_producers(
         }
         max
     });
+    if include_credit {
+        for (producer, target) in crate::device_credit::credit_control_lane_producers(image) {
+            inbound[target].insert(producer);
+        }
+    }
     for flow in &image.flows {
         for (route, terminal) in [
             (flow.route.as_slice(), flow.target),
