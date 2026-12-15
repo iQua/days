@@ -2,13 +2,13 @@
 
 The orchestrating session plans, orchestrates, verifies, and merges. Work
 goes to lanes, each in its own Rex tab. Route by the kind of work (user rule,
-Dec 13, 2026):
+Dec 15, 2026):
 
 | Work | Agent | Effort |
 |---|---|---|
-| Coding: implementation, fixes, tests, refactors, mechanical migrations | agy `gemini-4-neon-xhigh` (`KIND=agy`) | `xhigh` |
-| Measurement, exploration and fact-gathering | agy `gemini-4-neon-xhigh` (`KIND=agy`) | `xhigh` |
-| Reviews, audits and design reviews (and only these) | codex `gpt-6.3-astra` (`KIND=codex`) | `max` |
+| Coding: implementation, fixes, tests, refactors, mechanical migrations | codex `gpt-6.3-astra` (`KIND=codex`) | `high`, `xhigh`, `max` or `persistent`, chosen per task |
+| Measurement, exploration and fact-gathering | codex `gpt-6.3-astra` (`KIND=codex`) | `high` or `xhigh` |
+| Reviews, audits and design reviews (and only these) | agy `gemini-4-neon-xhigh` (`KIND=agy`) | `xhigh` |
 | Writing: docs, READMEs, PR bodies, paper prose | Opus or Fable subagents | high |
 
 Long autonomous loops (autoresearch, babysitting a campaign) are coding lanes.
@@ -44,8 +44,8 @@ a first-run trust prompt, and waits for the working indicator:
 
 ```bash
 cd ~/Playground/days
-export ORCH_MUX=rex ORCH_REX_SESSION=<session id> MODEL=gemini-4-neon-xhigh KIND=agy
-# reviews: MODEL=gpt-6.3-astra KIND=codex, effort max
+export ORCH_MUX=rex ORCH_REX_SESSION=<session id> MODEL=gpt-6.3-astra KIND=codex
+# reviews: MODEL=gemini-4-neon-xhigh KIND=agy, effort xhigh
 ~/.claude/skills/orchestrate/scripts/launch.sh <lane> <worktree> <effort> \
   "Read and follow <brief path> exactly."
 ```
@@ -118,7 +118,7 @@ orchestrator with a task notification, and review starts immediately.
 
 ## Reviews: guard against hair-splitting (user rule, repeated many times)
 
-Astra reviewers love splitting hairs. Never let "fixes" for never-to-happen edge cases add complexity.
+Reviewers (Astra and Neon alike) love splitting hairs. Never let "fixes" for never-to-happen edge cases add complexity.
 
 - **Reachability decides severity.** Every review finding must state whether it is reachable from a fresh config or an unedited producer run. Only reachable findings can be HIGH or MEDIUM. Hand-built inputs, near-`u64::MAX` times and configurations no user would write are LOW: record them, never fix them.
 - **No complex fixes for unreachable cases.** If such a class must be closed, use ONE simple admission refusal or a documented limitation, never special-case arithmetic or bookkeeping.
