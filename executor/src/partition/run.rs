@@ -494,6 +494,15 @@ fn run_with_exchange(
                 None => {
                     crate::validate(image, crate::Backend::Cuda)
                         .map_err(|error| crate::cuda::CudaError::Validation(error.to_string()))?;
+                    // Round recording also uses the partitioned module at k = 1.
+                    // Only the direct CUDA module has a credit specialization.
+                    if crate::device_pfc::image_has_credit(image) {
+                        return Err(crate::cuda::CudaError::Validation(
+                            "partitioned CUDA does not support hop-by-hop credit flow control"
+                                .into(),
+                        )
+                        .into());
+                    }
                     device_retry = Some(DeviceRetry::new(*cuda)?);
                 }
             },

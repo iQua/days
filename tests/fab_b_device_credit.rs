@@ -1,8 +1,7 @@
 //! FAB-B hop-by-hop credit flow control on the Metal and CUDA device backends.
 //!
-//! Runs through the test-only `allow_credit_for_testing` hook while the public device refusal in
-//! `validate` remains active pending four-backend identity verification, and verifies:
-//! - public validation, default device configs, and `RoundKernel::Plain` overrides still fail closed;
+//! Verifies:
+//! - default execution of validated images and rejection of forced plain kernels under test hooks;
 //! - byte-for-byte identity with the Scalar oracle (and CPU) across `ObservationMode::Summary` and
 //!   `ObservationMode::Full`, `streams_enabled = true/false`, and threadgroup/block widths `32/256`;
 //! - single-switch incast, coalescing `m > 1`, Rule Y adversarial fanout, exact first-blocked-
@@ -14,10 +13,7 @@
 //!   credit parking);
 //! - Rubin NVL72-shaped 16-GPU 12 Tb/s 25 ns collective (`StageNotify` + credit NIC links).
 
-#![cfg(any(
-    feature = "cuda-test-hooks",
-    all(feature = "metal-test-hooks", target_vendor = "apple")
-))]
+#![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use days::scenario::compile_config;
 use days_executor::{
     Backend, CpuConfig, FlowGeneratorKind, ObservationMode, RoundKernel, RunResult,
-    SimulationImage, run_cpu, run_scalar, run_scalar_with_observations, validate,
+    SimulationImage, ValidatedImage, run_cpu, run_scalar, run_scalar_with_observations, validate,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -198,7 +194,7 @@ fn assert_device_matches_scalar(
         assert_eq!(cpu.result, expected, "{label}: CPU w=4 must match Scalar");
     }
 
-    #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
         use days_executor::{MetalConfig, run_metal_with_observations};
         for &(streams_enabled, round_threads_per_threadgroup) in configs {
@@ -208,7 +204,6 @@ fn assert_device_matches_scalar(
                 MetalConfig {
                     streams_enabled,
                     round_threads_per_threadgroup,
-                    allow_credit_for_testing: true,
                     ..MetalConfig::default()
                 },
                 mode,
@@ -227,7 +222,7 @@ fn assert_device_matches_scalar(
         }
     }
 
-    #[cfg(feature = "cuda-test-hooks")]
+    #[cfg(feature = "cuda")]
     {
         use days_executor::{CudaConfig, run_cuda_with_observations};
         for &(streams_enabled, round_threads_per_block) in configs {
@@ -237,7 +232,6 @@ fn assert_device_matches_scalar(
                 CudaConfig {
                     streams_enabled,
                     round_threads_per_block,
-                    allow_credit_for_testing: true,
                     ..CudaConfig::default()
                 },
                 mode,
@@ -258,66 +252,54 @@ fn assert_device_matches_scalar(
 }
 
 #[test]
-fn default_validation_and_plain_kernel_still_refuse_credited_images() {
+fn validated_credit_images_run_with_default_device_configs() {
     let mut cfg = single_switch_spectrum_x_header(4, 25, 128, 4, 9000, 1);
     cfg.push_str(&roce_nocc_flow(1, 0, 90_000, 9000, "0.0"));
-    let image = compile_str("refusal_check", &cfg);
-    validate(&image, Backend::Scalar).expect("Scalar accepts credit");
+    let image = compile_str("device_defaults", &cfg);
+    let expected = scalar_expected(&image, None, ObservationMode::Summary);
 
-    #[cfg(all(feature = "metal-test-hooks", target_vendor = "apple"))]
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
         use days_executor::{MetalConfig, run_metal};
-        let err = validate(&image, Backend::Metal)
-            .expect_err("public Metal validation must still refuse credited images");
-        assert!(err.to_string().to_lowercase().contains("credit"), "{err}");
 
-        let err = run_metal(&image, None, MetalConfig::default())
-            .expect_err("default MetalConfig must still refuse credited images");
-        assert!(err.to_string().to_lowercase().contains("credit"), "{err}");
+        let validated = ValidatedImage::new(image.clone(), Backend::Metal).unwrap();
+        let run = run_metal(validated, None, MetalConfig::default()).unwrap();
+        assert_eq!(run.round_kernel, RoundKernel::Mechanisms);
+        assert_eq!(run.result, expected);
 
-        let err = run_metal(
-            &image,
-            None,
-            MetalConfig {
-                allow_credit_for_testing: true,
+        #[cfg(feature = "metal-test-hooks")]
+        {
+            let config = MetalConfig {
                 round_kernel_override: Some(RoundKernel::Plain),
                 ..MetalConfig::default()
-            },
-        )
-        .expect_err("forced RoundKernel::Plain must fail closed on credited images");
-        assert!(
-            err.to_string().to_lowercase().contains("credit")
-                || err.to_string().to_lowercase().contains("plain"),
-            "{err}"
-        );
+            };
+            assert!(matches!(
+                run_metal(&image, None, config),
+                Err(days_executor::MetalError::MechanismsKernelRequired { .. })
+            ));
+        }
     }
 
-    #[cfg(feature = "cuda-test-hooks")]
+    #[cfg(feature = "cuda")]
     {
         use days_executor::{CudaConfig, run_cuda};
-        let err = validate(&image, Backend::Cuda)
-            .expect_err("public CUDA validation must still refuse credited images");
-        assert!(err.to_string().to_lowercase().contains("credit"), "{err}");
 
-        let err = run_cuda(&image, None, CudaConfig::default())
-            .expect_err("default CudaConfig must still refuse credited images");
-        assert!(err.to_string().to_lowercase().contains("credit"), "{err}");
+        let validated = ValidatedImage::new(image.clone(), Backend::Cuda).unwrap();
+        let run = run_cuda(validated, None, CudaConfig::default()).unwrap();
+        assert_eq!(run.round_kernel, RoundKernel::Mechanisms);
+        assert_eq!(run.result, expected);
 
-        let err = run_cuda(
-            &image,
-            None,
-            CudaConfig {
-                allow_credit_for_testing: true,
+        #[cfg(feature = "cuda-test-hooks")]
+        {
+            let config = CudaConfig {
                 round_kernel_override: Some(RoundKernel::Plain),
                 ..CudaConfig::default()
-            },
-        )
-        .expect_err("forced RoundKernel::Plain must fail closed on credited images");
-        assert!(
-            err.to_string().to_lowercase().contains("credit")
-                || err.to_string().to_lowercase().contains("plain"),
-            "{err}"
-        );
+            };
+            assert!(matches!(
+                run_cuda(&image, None, config),
+                Err(days_executor::CudaError::MechanismsKernelRequired { .. })
+            ));
+        }
     }
 }
 
@@ -1009,7 +991,7 @@ ack_size_bytes = 60
     );
 }
 
-#[cfg(all(feature = "metal-test-hooks", feature = "viz", target_vendor = "apple"))]
+#[cfg(all(feature = "metal", feature = "viz", target_vendor = "apple"))]
 fn viz_credit_image() -> SimulationImage {
     // Reviewer's 2-host credited reproducer: params[PARAM_PFC_OFFSET] carries
     // CREDIT_REGION_FLAG (1 << 63), which coarse Metal viz must decode via
@@ -1031,7 +1013,7 @@ pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
     compile_str("viz_credit", &cfg)
 }
 
-#[cfg(all(feature = "metal-test-hooks", feature = "viz", target_vendor = "apple"))]
+#[cfg(all(feature = "metal", feature = "viz", target_vendor = "apple"))]
 #[test]
 fn exact_metal_viz_does_not_count_credit_returns_as_pfc_commands() {
     use days_executor::MetalConfig;
@@ -1040,11 +1022,7 @@ fn exact_metal_viz_does_not_count_credit_returns_as_pfc_commands() {
     let image = viz_credit_image();
     let (tap, mut rx) = VizObserver::channel(vec![], 1);
     let mut tap = tap.with_host_headroom(1 << 20);
-    let config = MetalConfig {
-        allow_credit_for_testing: true,
-        ..Default::default()
-    };
-    let run = viz::run_metal(&image, None, config, Some(&mut tap)).unwrap();
+    let run = viz::run_metal(&image, None, MetalConfig::default(), Some(&mut tap)).unwrap();
     assert_eq!(
         run.result,
         scalar_expected(&image, None, ObservationMode::Summary)
@@ -1062,7 +1040,7 @@ fn exact_metal_viz_does_not_count_credit_returns_as_pfc_commands() {
     assert!(saw_round);
 }
 
-#[cfg(all(feature = "metal-test-hooks", feature = "viz", target_vendor = "apple"))]
+#[cfg(all(feature = "metal", feature = "viz", target_vendor = "apple"))]
 #[test]
 fn coarse_window_metal_viz_runs_credited_image_without_pfc_tag_oob() {
     use days_executor::MetalConfig;
@@ -1080,7 +1058,6 @@ fn coarse_window_metal_viz_runs_credited_image_without_pfc_tag_oob() {
             MetalConfig {
                 streams_enabled,
                 rounds_per_command_buffer: 1,
-                allow_credit_for_testing: true,
                 ..MetalConfig::default()
             },
             Some(&mut tap),

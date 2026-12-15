@@ -762,15 +762,10 @@ pub struct MetalConfig {
     /// [`MetalError::DeviceMemoryExceeded`] before any buffer is allocated.
     pub max_device_bytes: Option<usize>,
     /// Test-only: dispatch this round kernel build instead of the one the image selects. Forcing
-    /// [`RoundKernel::Plain`] onto an image with DCQCN or PFC state must fail closed.
+    /// [`RoundKernel::Plain`] onto an image with DCQCN, PFC or credit state must fail closed.
     #[doc(hidden)]
     #[cfg(feature = "metal-test-hooks")]
     pub round_kernel_override: Option<RoundKernel>,
-    /// Test-only: exercise the Metal hop-by-hop credit kernel while the public device refusal in
-    /// `validate` stays active pending four-backend identity verification.
-    #[doc(hidden)]
-    #[cfg(feature = "metal-test-hooks")]
-    pub allow_credit_for_testing: bool,
 }
 
 impl Default for MetalConfig {
@@ -792,8 +787,6 @@ impl Default for MetalConfig {
             max_device_bytes: None,
             #[cfg(feature = "metal-test-hooks")]
             round_kernel_override: None,
-            #[cfg(feature = "metal-test-hooks")]
-            allow_credit_for_testing: false,
         }
     }
 }
@@ -1266,18 +1259,9 @@ impl MetalExecutor {
         }
         // P18 c4: an image validated for this backend at compile is not validated again.
         let mut run_image = image.into();
-        #[cfg(feature = "metal-test-hooks")]
-        let validation = if config.allow_credit_for_testing {
-            crate::validate::validate_allowing_device_credit_for_testing(
-                run_image.image(),
-                Backend::Metal,
-            )
-        } else {
-            run_image.validate_for(Backend::Metal)
-        };
-        #[cfg(not(feature = "metal-test-hooks"))]
-        let validation = run_image.validate_for(Backend::Metal);
-        validation.map_err(|error| MetalError::Validation(error.to_string()))?;
+        run_image
+            .validate_for(Backend::Metal)
+            .map_err(|error| MetalError::Validation(error.to_string()))?;
         crate::phase_marks::mark("validated", 0);
         let image = run_image.image();
         validate_config(config)?;
