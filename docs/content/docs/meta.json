@@ -13,7 +13,8 @@
     "reference",
     "internals",
     "verification",
-    "research"
+    "research",
+    "legacy"
   ],
   "index": "Home",
   "install": "Install",
@@ -27,5 +28,6 @@
   "components": "Components",
   "reference": "Reference",
   "internals": "Internals",
-  "research": "Verification and Research"
+  "research": "Verification and Research",
+  "legacy": "Legacy Days"
 }
