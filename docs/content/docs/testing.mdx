@@ -3,7 +3,7 @@ title: Testing
 description: The default test matrix, planner equality, and the byte-identity and fixture gates.
 ---
 
-**Scope: Days**, plus the legacy and cross-engine packages in the default matrix. Tests live under `executor/tests/`, `tests/`, `legacy/tests/`, and `validation/tests/`.
+Tests live under `executor/tests/`, `tests/`, `legacy/tests/`, and `validation/tests/`.
 
 ## Default workspace matrix
 
@@ -25,7 +25,7 @@ scalar.rs table-access audit (stage-path view, host-table scans): PASS
 host-table scan audit (cpu.rs, stage_index.rs): PASS
 ```
 
-- **Legacy boundary:** only `days-validation` may depend on `days-legacy`, as a test-only dev-dependency.
+- **Legacy boundary:** only `days-validation` may depend on `days-legacy`, the retired engine in `legacy/`, as a test-only dev-dependency.
 - **Semantic feature gates:** every backend feature gate in `executor/src` must match a registered predicate and occurrence count.
 - **`scalar.rs` table access:** the stage-path functions reach host tables only through the counted stage view, and no other function scans a host's generator or TCP-receiver table except three allowed scanners outside the stage path, each listed with its reason in `xtask/src/main.rs`: `host_remote_arrival`, `host_retransmission_timeout` and `host_dcqcn_pacing_timer`.
 - **Host-table scans** in `cpu.rs` and `stage_index.rs`.
@@ -36,7 +36,7 @@ The two table audits are syntactic. They also read the operands and messages of 
 
 A gate test is useful only if breaking the property it guards makes it fail. The gate tests follow three rules:
 
-- **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/p21_l20_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks each listed legacy-only fixture's refusal by its reason.
+- **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/p21_l20_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks that each listed fixture outside the Days model is refused for its known reason.
 - **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The E1 load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
 - **Real reads.** A test reads the fixture or the checker invocation it claims to check. The runner discovery tests in `tests/leanguard_run.rs` compare the full list of traces selected, checker names reported and checker executables actually invoked.
 
@@ -92,7 +92,7 @@ Running a shard also checks that tests ran, in two ways. Every cargo command tha
 `--test` target must report at least one passing test: each `<package>:<test>` unit, and the
 command with which `rest` runs the package's remaining library, binary and test targets. The
 `--no-run` build, the doctest command (`--doc`, which may pass zero tests) and whole-package
-commands such as `cargo test -p days-legacy` are not checked one by one. Then the shard as a
+commands such as `cargo test -p days-executor` are not checked one by one. Then the shard as a
 whole must pass at least one test. Each shard ends with a
 `record=test_shard_counts shard=... passed=... failed=... ignored=...` line.
 
@@ -165,7 +165,3 @@ cargo test -p days --features test --test e5_wide_tcp_fixtures -- --list
 ## Metal on Apple7-family GPUs
 
 The Metal backend refuses Apple M1-family GPUs (Apple7); see [Installation](/docs/install#metal). To investigate the incorrect code generation, `DAYS_METAL_ALLOW_APPLE7=1` skips the refusal and prints a warning on standard error. Results on such a GPU are known to be wrong, and a cold build of the `days_round` pipeline takes about ten minutes.
-
-## Legacy Days
-
-The legacy crate's feature-gated tests are listed on the [Legacy Days](/docs/legacy#examples-and-tests) page.
