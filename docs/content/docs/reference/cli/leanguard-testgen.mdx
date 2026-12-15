@@ -5,22 +5,18 @@ description: Coverage-guided test generation on top of leanguard-run (fuzz, mini
 
 `leanguard-testgen` drives the coverage-guided test generation pipeline on top of `leanguard-run`.
 
-Supported Days campaign protocols (`--engine days`, default) are `dcqcn`, `aqm`, `pfc`, `drr`,
-`wfq`, `wrr`, `tcp`, `cubic`, and `sp`. Legacy mode (`--engine legacy`) supports `dcqcn`, `aqm`,
-`pfc`, `wfq`, `drr`, `cubic`, and `tcp`.
+Supported campaign protocols are `dcqcn`, `aqm`, `pfc`, `drr`, `wfq`, `wrr`, `tcp`, `cubic`,
+and `sp`.
 
 Source: `src/bin/leanguard-testgen.rs`
 
 ## Top-level options
 
-- `--engine <legacy|days>` (default: `days`), forwarded to `leanguard-run`
+- `--engine days` (the default), forwarded to `leanguard-run`
 - `--corpus-root <dir>` (default: `leanguard_corpus`)
 - `--checker-dir <dir>` (default: `lean/.lake/build/bin`)
 - `--leanguard-run <path>` (optional)
   - If omitted, `leanguard-testgen` will try to execute `leanguard-run` (either as a sibling binary or via `$PATH`).
-- `--legacy-runner <path>` (optional, `--engine legacy` only)
-  - Forwarded to `leanguard-run`; point it at the separately built `days-legacy` binary for legacy simulate-and-check campaigns.
-- `--allow-nondeterministic` (default: false, `--engine legacy` only)
 
 ## Subcommands
 
@@ -94,7 +90,7 @@ cargo run --bin leanguard-testgen -- campaign \
   [--use-trace-signature]
 ```
 
-Run a full generation campaign for a protocol. Under `--engine days`, passing `--goal <coverpoint>`
+Run a full generation campaign for a protocol. Passing `--goal <coverpoint>`
 and `--max-calibration-iters <N>` enables goal-directed calibration for `dcqcn` (45-column
 `dcqcn_events.csv`) and `aqm` (19-column `aqm_events.csv`): when an accepted case misses a target
 coverpoint, the generator derives steering features from the emitted trace and applies up to `N`
@@ -104,12 +100,12 @@ The command prints JSON summaries to stdout (or errors to stderr with a non-zero
 
 ## Coverage and verdicts
 
-`fuzz`, `campaign`, `replay` and `minimize` call `leanguard-run` with `--engine <legacy|days>` and
+`fuzz`, `campaign`, `replay` and `minimize` call `leanguard-run` with `--engine days` and
 `--coverage`, unless a campaign is run with `--use-trace-signature`. A case counts as accepted only
 when the simulator succeeded, at least one trace was checked, every checker accepted, and, with
 coverage, every coverage-supporting checker reported at least one coverpoint. An accepted campaign
 case must also include its protocol's expected checker among those that ran (`Missing campaign
-checker: ...` otherwise), with or without `--use-trace-signature`. Under `--engine days`, each
+checker: ...` otherwise), with or without `--use-trace-signature`. Each
 protocol maps via the Days protocol registry (`DAYS_PROTOCOL_REGISTRY`) to its checker executable,
 subcommand, trace file, seed tags, and coverpoint catalog; `fuzz` and `campaign` summaries report
 `lowering_failures` and `coverage_union` (plus `protocol_coverpoints_hit` /

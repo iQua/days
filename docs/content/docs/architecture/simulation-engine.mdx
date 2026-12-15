@@ -1,9 +1,9 @@
 ---
 title: Simulation Engines
-description: Execution and lifecycle boundaries for the exact and legacy engines.
+description: Execution paths and the safe-horizon lifecycle of the Days executor.
 ---
 
-**Scope: Days and the legacy engine.** The two engines do not share one interchangeable runtime API. Days consumes a compiled `SimulationImage`; the legacy engine builds and runs Nexosim models.
+Days consumes a compiled `SimulationImage`.
 
 ## Exact transition engine
 
@@ -31,17 +31,4 @@ For the round paths, `executor/src/safe_horizon.rs` and the parallel backends re
 
 The minimum delay on every cross-LP channel makes the drain safe: work emitted in the round cannot arrive below the horizon. Global scalar does not need this rule and can run a zero-delay image; all round and parallel paths reject nonpositive lookahead.
 
-## Legacy Nexosim lifecycle
-
-The legacy simulator uses actor-like models with async handlers:
-
-- `Mailbox<M>` is a bounded inbound queue.
-- `Output<T>` connects one model to typed handlers on other models.
-- `Context` exposes the scheduler and authoritative `MonotonicTime` clock.
-- `SimInit` registers models and selects the single-threaded or multithreaded executor.
-
-`legacy/src/topos/topo.rs` creates and connects switches, per-edge schedulers, endpoints, optional wires and L2/PFC models, and the UI. It then initializes a Nexosim `Simulation`, injects source start events, advances through the configured integer-nanosecond stop time, collects sink statistics, and flushes enabled logs.
-
-With `threading = "single"`, `Topology::new` selects one Nexosim worker. With `threading = "multiple"`, it uses `num_threads` or the detected CPU count. `hot_workers` and `concurrency_level` tune the vendored executor; they do not configure exact CPU ownership.
-
-See [Nexosim](/docs/legacy/nexosim) for the legacy runtime API and [/docs/internals](/docs/internals) for exact executor internals.
+See [/docs/internals](/docs/internals) for executor internals.

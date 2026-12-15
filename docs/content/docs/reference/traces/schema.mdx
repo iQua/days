@@ -1,23 +1,10 @@
 ---
 title: Trace schema conventions
-description: Canonical keys and integer encodings for legacy and exact certificates.
+description: Canonical keys and integer encodings for Days certificates.
 ---
 
-**Scope: Days and the legacy engine.** There is no single global CSV schema. Each certificate family defines its own
+There is no single global CSV schema. Each certificate family defines its own
 row type, required fields, event vocabulary, and replay rule.
-
-## Legacy LeanGuard CSVs
-
-Legacy simulator traces such as `dcqcn_events.csv`, `pfc_events.csv`,
-`aqm_events.csv`, `wfq_events.csv`, `drr_events.csv`, and
-`cubic_events.csv` use a per-family schema. Their Lean checkers generally sort
-by `(time_ns, event_id)` and reject duplicate keys. Legacy `time_ns` values are
-exact integer encodings derived at the logging boundary from legacy model time.
-
-Rows use stable component/flow/packet IDs, finite `kind` tags, integer unit
-suffixes (`*_ns`, `*_bps`, `*_bytes`), and fixed-point values such as
-`*_ppb`. Inapplicable kind-specific columns are empty; the checker enforces the
-required subset for each kind.
 
 ## Days certificates
 

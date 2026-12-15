@@ -1,10 +1,11 @@
 ---
 title: Trace Manifest (traces.json)
-description: Legacy trace discovery manifest and csv_logging behavior.
+description: The certificate discovery manifest that leanguard-run writes and reads.
 ---
 
-**Scope: Legacy Days.** At the end of a legacy run with `csv_logging=true`, the legacy logger records the nonempty
-protocol certificate files under `log_path`:
+When `leanguard-run` simulates a scenario, it writes each certificate that has
+at least one data row under `log_path` and records those files in
+`log_path/traces.json`:
 
 ```json
 {
@@ -14,12 +15,10 @@ protocol certificate files under `log_path`:
 ```
 
 `version` is currently `1`; every `traces` entry is a filename relative to
-`log_path`. Candidate families include PFC, AQM, DCQCN, WFQ, DRR, CUBIC, and
-TCP discovery surfaces.
+`log_path`.
 
-With `csv_logging=false`, the logger does not create `log_path`, CSVs, or the
-manifest. `leanguard-run` prefers a valid manifest and otherwise scans its
-known filenames for nonempty files.
+To select the files to check, including in `--mode check-only`,
+`leanguard-run` reads a valid manifest and checks only the files it lists.
+Without a manifest, it scans its known filenames for nonempty files.
 
-The schema is implemented in `src/utils/trace_manifest.rs`; the legacy logger in
-`legacy/src/utils/shared_logger.rs` writes it.
+The schema is implemented in `src/utils/trace_manifest.rs`.

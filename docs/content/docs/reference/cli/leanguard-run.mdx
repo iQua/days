@@ -1,33 +1,26 @@
 ---
 title: leanguard-run
-description: Run Days or legacy Days to emit LeanGuard certificates and invoke the matching Lean checkers.
+description: Run Days to emit LeanGuard certificates and invoke the matching Lean checkers.
 ---
 
 `leanguard-run` generates or discovers LeanGuard certificate CSVs (and, when requested,
 the Days witness directory), invokes the matching Lean checker executables, and prints
 one `RunSummaryV1` JSON document.
 
-Select the engine with `--engine <legacy|days>`:
-
-- `--engine days` (default): compiles the scenario in-process (`compile_config` or
-  `compile_config_with_witnesses`), runs the Scalar oracle in `ObservationMode::Full`
-  with an optional `--exclusive-horizon-ns`, writes the Days single-log certificate CSVs
-  and companions (plus `<log_path>/witnesses/` when `--witness-checker` is given), and
-  dispatches to the `days_*_check` executables with their subcommands and companion files.
-- `--engine legacy`: launches the separately built `days-legacy` binary,
-  discovers the seven legacy trace files, and invokes the `legacy_*_check` executables
-  (plus `days_tcp_check` for `tcp_events.csv`).
+In `simulate-and-check` mode it compiles the scenario in-process (`compile_config` or
+`compile_config_with_witnesses`), runs the Scalar oracle in `ObservationMode::Full` with an optional `--exclusive-horizon-ns`,
+writes the Days single-log certificate CSVs and companions (plus `<log_path>/witnesses/` when
+`--witness-checker` is given), and dispatches to the `days_*_check` executables with their
+subcommands and companion files.
 
 ## Build and run
 
-A bare `lake build` builds only the default targets (`DaysExecutor` and `legacy_dcqcn_check`), so
-build every checker the runner may select with the script CI uses:
+A bare `lake build` builds none of the Days checkers, so build every checker the runner may
+select with the script CI uses:
 
 ```bash
 bash lean/scripts/build-all-executables.sh
 ```
-
-### Days (`--engine days`, default)
 
 Compile and run a scenario in-process and check every emitted Days certificate:
 
@@ -61,70 +54,33 @@ cargo run --bin leanguard-run -- \
   --checker-dir lean/.lake/build/bin
 ```
 
-### Legacy (`--engine legacy`)
-
-```bash
-cargo build -p days-legacy --features dcqcn,l2_pfc,lean --bin days-legacy
-rm -rf logs/dcqcn_simple
-cargo run --bin leanguard-run -- \
-  --engine legacy \
-  --config configs/dcqcn_simple.toml \
-  --legacy-runner target/debug/days-legacy \
-  --checker-dir lean/.lake/build/bin
-```
-
-Legacy scenarios must leave `csv_logging` enabled. With `csv_logging=false`, the
-legacy run creates no CSVs or `traces.json`, so there are no certificates to
-discover.
-
-Check an existing legacy log directory without rerunning the simulator:
-
-```bash
-cargo run --bin leanguard-run -- \
-  --engine legacy \
-  --config configs/dcqcn_simple.toml \
-  --mode check-only \
-  --checker-dir lean/.lake/build/bin
-```
-
 ## Flags
 
 - `--config <path>`: required TOML path; `log_path` is read from it unless overridden
-  with `--log-path` under `--engine days` (defaults to `./output` if absent).
-- `--engine <legacy|days>`: engine and checker family; default `days`.
+  with `--log-path` (defaults to `./output` if absent).
+- `--engine days`: the engine and checker family; `days` is the default.
 - `--mode <simulate-and-check|check-only>`: default `simulate-and-check`.
 - `--checker-dir <path>`: default `lean/.lake/build/bin`.
-- `--log-path <path>`: (`--engine days` only) override `log_path` from the config.
-  Refused with exit code 2 under `--engine legacy`.
-- `--exclusive-horizon-ns <u64>`: (`--engine days` only) stop the Scalar run at this
+- `--log-path <path>`: override `log_path` from the config.
+- `--exclusive-horizon-ns <u64>`: stop the Scalar run at this
   exclusive time instead of the scenario end. Forwarded to `days_roce_check` as
   `--horizon-ns` and recorded in `witnesses/run.csv`. Note that standalone complete-run
   checkers (`days_mechanisms_check pfc` if a PFC frame is in flight at the cut, or
   standalone `days_collective_check` before all stages activate) require a complete run;
-  witness checkers accept partial horizons. Refused with exit code 2 under `--engine legacy`.
-- `--witness-checker <replay|roce|collective|schema|all>`: (`--engine days` only;
-  repeatable or comma-separated) write the 30-table witness bundle under
+  witness checkers accept partial horizons.
+- `--witness-checker <replay|roce|collective|schema|all>`: (repeatable or comma-separated)
+  write the 30-table witness bundle under
   `<log_path>/witnesses/` in `simulate-and-check` and invoke the requested witness
   checker(s). `all` expands to `replay,roce,collective,schema`. Mixed TCP+RoCE inbound
   collective joins cannot be written to the single-log `collective_events.csv` and
-  require `--witness-checker collective` (or `all`). Refused with exit code 2 under
-  `--engine legacy`.
-- `--legacy-runner <path>`: (`--engine legacy` only) explicit legacy trace generator.
-  If omitted, the runner checks `DAYS_LEGACY_RUNNER`, then a `days-legacy` executable
-  next to `leanguard-run`. Refused with exit code 2 under `--engine days`.
-- `--allow-nondeterministic`: (`--engine legacy` only) permit `threading="multiple"`;
-  otherwise that legacy simulation mode is refused. Under `--engine days`, Scalar is
-  deterministic regardless of `threading`, so `determinism` is always `ok`.
+  require `--witness-checker collective` (or `all`).
 - `--coverage` and `--coverage-dir <path>`: request checker coverpoints and
-  include their union/per-checker sets in the JSON summary. Under `--engine days`,
-  `--coverage-out` is passed only to checkers that emit coverpoint reports
+  include their union/per-checker sets in the JSON summary. `--coverage-out` is passed only to checkers that emit coverpoint reports
   (`days_tcp_check`, `days_aqm_check`, `days_dcqcn_check`, `days_sp_check`, and
   `days_mechanisms_check` `pfc`/`drr`/`wrr`/`wfq`), using one report file per
   checker ID.
 
 ## Discovery and checker selection
-
-### Days (`--engine days`)
 
 In `simulate-and-check`, the runner writes every non-empty primary certificate CSV,
 writes any required companion CSVs, writes `<log_path>/traces.json` listing the emitted
@@ -160,16 +116,7 @@ without DCQCN), the header-only companion is written as `pfc_companion.csv` or
 empty primary log. Likewise, on non-FIFO fabrics (DRR, WRR, WFQ, SP), TailDrop's
 service-only FIFO companion is written as `taildrop_fifo.csv`.
 
-### Legacy (`--engine legacy`)
-
-The legacy engine recognizes seven trace files and selects one checker for each: `pfc_events.csv`
-(`legacy_pfc_check`), `aqm_events.csv` (`legacy_aqm_check`), `dcqcn_events.csv`
-(`legacy_dcqcn_check`), `wfq_events.csv` (`legacy_wfq_check`), `drr_events.csv`
-(`legacy_drr_check`), `cubic_events.csv` (`legacy_cubic_check`) and `tcp_events.csv`
-(`days_tcp_check`). When both AQM and DCQCN traces are selected it also runs
-`legacy_aqm_dcqcn_check`.
-
-### Manifest and scan rules (both engines)
+### Manifest and scan rules
 
 - If `<log_path>/traces.json` exists, it decides the primary CSV selection. It must be a
   valid version 1 manifest, and every recognized trace it lists must exist. Unlisted
@@ -188,8 +135,7 @@ header-only primary trace, and an empty selection all end the run with exit code
 
 ## Output directory
 
-In both `--engine legacy` and `--engine days`, `simulate-and-check` requires an empty
-output directory. If `log_path` exists and holds any file, the runner refuses the run
+`simulate-and-check` requires an empty output directory. If `log_path` exists and holds any file, the runner refuses the run
 before compilation or simulation starts, with exit code 2 and `days_error` set to
 `Cannot prepare <log_path>: log_path must be empty for simulate-and-check`. A trace left
 by an earlier run therefore cannot stand in for one this run did not write, and earlier
@@ -212,8 +158,8 @@ report from another run is never read.
 
 ## Output and exit codes
 
-`RunSummaryV1` includes version, mode, config and log paths, determinism status,
-simulator status/error, trace-discovery mode/list, checker results, optional coverage,
+`RunSummaryV1` includes version, mode, config and log paths, determinism status (always
+`ok`, because the Scalar run is deterministic), simulator status/error, trace-discovery mode/list, checker results, optional coverage,
 and final `accept`. Each entry in `checker_results` records:
 
 - `checker`: checker identifier (`<exe>` or `<exe>:<subcommand>`).
@@ -243,12 +189,6 @@ without `stats` is accepted without the row check, and a checker whose binary is
 - `1`: the workflow completed but did not accept: compilation or simulation failed, or a
   checker rejected or could not run. A rejecting checker's own diagnostic is kept in its
   result.
-- `2`: input/refusal/discovery failure, such as invalid config, engine-mismatched flags,
-  refused legacy multithreading, a non-empty `log_path` in `simulate-and-check`, a locked
+- `2`: input/refusal/discovery failure, such as invalid config, a non-empty `log_path` in `simulate-and-check`, a locked
   log directory, an invalid manifest, a missing companion or witness directory, a
   header-only primary trace, or no checkable trace.
-
-Under `--engine legacy`, the runner passes no extra clock options to the checkers. A
-legacy WFQ or PFC trace from a scenario with a nonzero `time_quantum_ns`, or with PFC
-timing that needs the checker's clock options, must be checked by calling the checker
-directly; see [LeanGuard](/docs/verification/leanguard#legacy-certificate-semantics).

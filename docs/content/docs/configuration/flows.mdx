@@ -3,7 +3,7 @@ title: Flows
 description: Point-to-point traffic, routing, transport, and exact-lowering limits.
 ---
 
-**Scope: Days and the legacy engine.** Both engines accept explicit `[[flow]]` entries and generated `[[flow_set]]` entries. Legacy Days supports the full schema below, except the `[flow.traffic.dcqcn]` table: since P16 the two engines read different DCQCN keys, and the legacy keys are on the [Legacy flows](/docs/legacy/components/flows#dcqcn-configuration) page. Days accepts a deterministic subset and returns a specific error for unsupported fields or mechanisms.
+Days accepts explicit `[[flow]]` entries and generated `[[flow_set]]` entries. It returns a specific error for unsupported fields or mechanisms; see [Days field limits](#days-field-limits).
 
 ## Explicit flow
 
@@ -22,22 +22,17 @@ pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `flow_id` | no | Explicit legacy flow ID. Omission allocates the next ID. |
-| `starts_before`, `starts_after` | no | Legacy flow dependency IDs. |
-| `flow_type` | yes | `PacketDistribution`, `TCP`, `DCQCN`, or `RoCE` (exact lowering only). |
+| `flow_type` | yes | `PacketDistribution`, `TCP`, `DCQCN`, or `RoCE`. |
 | `priority` | no | 802.1Q priority in `0..=7`; default `0`. |
 | `graph` | yes | Exactly one `[source_host, sink_host]` edge. |
-| `routing` | no | Legacy `ShortestPath`, `ECMP`, or `PathFromConfig`. |
-| `path` | no | Explicit list of topology switch IDs. |
 | `traffic` | yes | Traffic table described below. |
 
-For an explicit path, its first and last IDs must match the source and sink attachment switches. A configured `path` cannot accompany `routing = "ShortestPath"` or `"ECMP"`. If you set `routing = "PathFromConfig"`, you must also provide `path`.
+Days derives each flow's identity and route itself, so it refuses `flow_id`, non-empty `starts_before` or `starts_after`, a per-flow `routing`, and `path`.
 
 ## Flow set
 
 ```toml
 [[flow_set]]
-first_flow_id = 100
 flow_type = "PacketDistribution"
 flow_count = 10
 priority = 0
@@ -50,7 +45,7 @@ arr_dist = { type = "Uniform", low = 0.001, high = 0.001 }
 pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 ```
 
-`flow_count` is required. `first_flow_id`, dependencies, priority, and routing have the same legacy meaning as their explicit-flow counterparts. `pairing` accepts:
+`flow_count` is required. `priority` has the same meaning as for an explicit flow, and Days refuses `first_flow_id`, non-empty dependencies, and a per-set `routing`. `pairing` accepts:
 
 - `Random` (default), seeded from `seed`
 - `SwitchOffsetHalf`
@@ -65,7 +60,7 @@ Each `[*.traffic]` table requires `arr_dist`, `pkt_size_dist`, and exactly one t
 - `size`: byte bound
 - `duration`: simulated seconds after the flow starts
 
-`initial_delay` defaults to `0.0`. Legacy validates finite, non-negative times and valid distribution bounds. Exact lowering refuses a table that sets both termination fields, or neither, in every flow, flow set and collective table, including a `[[collective_set]]` with no members:
+`initial_delay` defaults to `0.0`. Lowering refuses a table that sets both termination fields, or neither, in every flow, flow set and collective table, including a `[[collective_set]]` with no members:
 
 ```text
 traffic must specify exactly one of `size` or `duration`
@@ -79,9 +74,9 @@ arr_dist = { type = "Uniform", low = 0.001, high = 0.002 }
 pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1500 }
 ```
 
-Legacy samples those distributions. Exact lowering requires a positive constant packet size. `PacketDistribution` also needs a positive constant arrival interval; it rejects exponential and nonconstant inputs because the image stores deterministic precomputed traffic.
+Days requires a positive constant packet size. `PacketDistribution` also needs a positive constant arrival interval; it rejects exponential and nonconstant inputs because the image stores deterministic precomputed traffic.
 
-Exact lowering reads each distribution as a one-line inline table without comments or a trailing comma. A quoted key (`"type" = "Uniform"`) means the same as the bare key. The schema is checked even where lowering does not use the distribution, such as the `arr_dist` of a TCP or RoCE flow, so a misspelled field fails:
+Lowering reads each distribution as a one-line inline table without comments or a trailing comma. A quoted key (`"type" = "Uniform"`) means the same as the bare key. The schema is checked even where lowering does not use the distribution, such as the `arr_dist` of a TCP or RoCE flow, so a misspelled field fails:
 
 ```text
 unknown field `lowx`, expected `low` or `high` in `arr_dist` (in `[flow.traffic]`)
@@ -91,13 +86,10 @@ unknown field `lowx`, expected `low` or `high` in `arr_dist` (in `[flow.traffic]
 
 ```toml
 [flow.traffic.tcp]
-cc_algorithm = "TCPReno" # or "TCPCubic", "TCPBBR"
-ecn = false
+cc_algorithm = "TCPReno" # or "TCPCubic"
 ```
 
-Legacy requires this table for TCP. TCP packet size must be a positive fixed integral MSS. Byte-bounded legacy TCP retains `arr_dist` only as a compatibility token and does not sample it.
-
-Legacy supports Reno, CUBIC, and BBR. CUBIC accepts:
+TCP requires this table. TCP packet size must be a positive fixed integral MSS. TCP does not use `arr_dist`. A CUBIC flow may restate its parameters, but only at these values:
 
 ```toml
 [flow.traffic.tcp.cubic]
@@ -106,7 +98,7 @@ c = 0.4
 fast_convergence = true
 ```
 
-Exact lowering supports byte-bounded Reno and CUBIC. It rejects BBR, duration-bounded TCP, TCP ECN, and non-default CUBIC parameters. Metal and CUDA execute the supported exact TCP state and warm-start checkpoints.
+Days supports byte-bounded Reno and CUBIC. It rejects BBR, duration-bounded TCP, TCP ECN (`ecn = true`), and non-default CUBIC parameters. Metal and CUDA execute the supported exact TCP state and warm-start checkpoints.
 
 ### Days TCP v1
 
@@ -121,8 +113,6 @@ Days implements one TCP profile, named Days TCP v1 in its source (`executor/src/
 The flow always has data to send until its last byte is sent; the profile models no application pauses.
 
 ## DCQCN
-
-**Scope: Days.** The legacy engine's DCQCN keys are on the [Legacy flows](/docs/legacy/components/flows#dcqcn-configuration) page; the two tables differ.
 
 Days runs the Mellanox form of DCQCN: the reaction point of HPCC's ns-3 model (`CC_MODE 1`) and of SimAI, in exact integer arithmetic. `[flow.traffic.dcqcn]` configures it on an unreliable `flow_type = "DCQCN"` flow and on a [RoCE queue pair](#roce-queue-pairs) under the pair's default congestion control. Only `max_rate_gbps` is required; the other controller keys default to the values SimAI and HPCC ship.
 
@@ -201,7 +191,7 @@ DCQCN sources emit ECN-capable data. Use the ECN ramp (`switch.ecn` or `switch.e
 
 ## RoCE queue pairs
 
-A RoCE queue pair is a reliable flow with Go-back-N: a PSN on every data packet, cumulative ACKs, NACKs, and a retransmission timeout. By default (`congestion_control = "dcqcn"`) it is paced by the DCQCN controller above, and its congestion feedback is the ECN echo its ACKs and NACKs carry; a queue pair sends no CNP. With `congestion_control = "none"` it has no controller and sends at its host's link rate; see [Without congestion control](#without-congestion-control). A queue pair completes when its last byte is acknowledged. Queue pairs are an exact-lowering feature; the legacy simulator does not run them.
+A RoCE queue pair is a reliable flow with Go-back-N: a PSN on every data packet, cumulative ACKs, NACKs, and a retransmission timeout. By default (`congestion_control = "dcqcn"`) it is paced by the DCQCN controller above, and its congestion feedback is the ECN echo its ACKs and NACKs carry; a queue pair sends no CNP. With `congestion_control = "none"` it has no controller and sends at its host's link rate; see [Without congestion control](#without-congestion-control). A queue pair completes when its last byte is acknowledged.
 
 ```toml
 [[flow]]
@@ -362,7 +352,7 @@ What does the option model? A RoCE NIC whose rate control is off. With PFC and n
 
 The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in column 46 of its 48, `congestion_control`; see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism).
 
-Exact lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`. A queue pair with `cnp_interval_ns` fails with:
+Lowering refuses `[flow.traffic.roce]` on other flow types, `[flow.traffic.tcp]` on a queue pair, `cnp_priority` on a queue pair (use `feedback_priority`), `cnp_interval_ns` on a queue pair, `variable_window = true` without `window_bytes`, a `traffic.dcqcn` table or `variable_window = true` with `congestion_control = "none"`, duration-bounded queue pairs, an MTU above `4294967295` bytes, and a timeout-free pair whose window cannot reach its next ACK ([above](#roce-queue-pairs)). A scenario whose stop time is so close to the largest representable time, `2^64 - 1` ns, that its remaining work might not fit is refused at validation by the resource and time bounds of [Internals](/docs/internals#checkpoints-and-admission). The message names the bound; the two-pair example above with `duration = 18446744000.0` fails with `conservative service-time bound overflows for flow FlowId(0) generator on link LinkId(10)`. A queue pair with `cnp_interval_ns` fails with:
 
 ```text
 unsupported `cnp_interval_ns` on RoCE traffic: a queue pair's receiver echoes ECN on its ACKs and NACKs and sends no CNP (P16)
@@ -372,6 +362,6 @@ Queue pairs also carry collective stages (see [Collectives](/docs/configuration/
 
 ## Days field limits
 
-Exact lowering rejects non-empty dependencies, explicit flow IDs, per-flow routing, and explicit paths. It derives scenario-local IDs and deterministic routes. Root `[routing]` remains available for `ShortestPath` and `FatTreeEcmp`.
+Lowering rejects non-empty dependencies, explicit flow IDs, per-flow routing, and explicit paths. It derives scenario-local IDs and deterministic routes. Root `[routing]` remains available for `ShortestPath` and `FatTreeEcmp`.
 
 An unsupported combination fails during lowering. The compiler does not silently drop the field.

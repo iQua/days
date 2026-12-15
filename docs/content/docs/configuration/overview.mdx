@@ -1,20 +1,15 @@
 ---
 title: Overview
-description: TOML schema, units, runtime scope, and backend boundaries.
+description: TOML schema, units, root keys, and backend boundaries.
 ---
 
-**Scope: Days and the legacy engine.** One TOML scenario format has two consumers:
-
-- **Days** lowers the supported subset in `src/scenario/compile.rs` into a `SimulationImage`, then runs it on Scalar, CPU, Metal, or CUDA. Its entry point is the [`days` CLI](/docs/reference/cli/days).
-- **Legacy Days** validates the complete legacy vocabulary in `legacy/src/config.rs` and runs the scenario with Nexosim, through the [`days-legacy` CLI](/docs/reference/cli/days-legacy).
-
-The pages in this section mark which engine accepts each key.
+A scenario is one TOML file. Days lowers it in `src/scenario/compile.rs` into a `SimulationImage`, then runs the image on Scalar, CPU, Metal, or CUDA. Its entry point is the [`days` CLI](/docs/reference/cli/days).
 
 ## Units
 
 | Value | Unit |
 | --- | --- |
-| Times such as `duration`, `initial_delay`, and `report_interval` | seconds unless the key ends in `_ns` or the page says otherwise |
+| Times such as `duration` and `initial_delay` | seconds unless the key ends in `_ns` or the page says otherwise |
 | `switch.port_rate` | bits per second |
 | DCQCN `*_rate_gbps` values | gigabits per second |
 | Traffic sizes, packet sizes, and most buffers | bytes |
@@ -24,39 +19,33 @@ Days represents time in integer nanoseconds. It rejects values that cannot be re
 
 ## Root keys
 
-The strict legacy loader accepts the following root keys. Unknown root keys fail validation in both engines: Days refuses an unknown key in every table, naming the key and the table it sits in (`TOML parse error ... unknown field ... (in [table])`), and accepts without reading exactly the twelve root keys that only the legacy engine uses: `ui_interval`, `threading`, `num_threads`, `hot_workers`, `concurrency_level`, `log_path`, `csv_logging`, `report_interval`, `mailbox_capacity`, `legacy_e5_metrics`, `model_host_attachment`, and `app_source` (`LEGACY_ENGINE_ROOT_KEYS` in `src/scenario/compile.rs`; a test keeps the list equal to the legacy loader's). Days also requires every `arr_dist` and `pkt_size_dist` to be a one-line inline table with no comment and no trailing comma.
+Days reads the following root keys.
 
-| Keys | Purpose | Scope |
-| --- | --- | --- |
-| `seed`, `duration` | Determinism and stop time | Both |
-| `ui_interval` | Progress refresh interval | Legacy |
-| `threading`, `num_threads`, `hot_workers`, `concurrency_level` | Nexosim runtime selection | Legacy |
-| `time_quantum_ns` | Nexosim time quantization | Legacy; Days requires zero or omission |
-| `mailbox_capacity` | Actor mailbox capacity | Legacy |
-| `log_path`, `csv_logging`, `report_interval` | CSV reports and protocol traces | Legacy logger |
-| `legacy_e5_metrics` | Opt-in E5 TCP correctness rows | Legacy |
-| `edges`, `hosts`, `topology` | Network graph and host attachments | Both; the `SpectrumX` category is Days only |
-| `switch` | Port rate, queue, scheduler, and AQM policy | Both, with capability differences |
-| `link` | PFC and propagation | Both, with capability differences |
-| `model_host_attachment` | Explicit host injection/delivery stages | Legacy |
-| `routing` | Scenario-wide `ShortestPath`, `FatTreeEcmp`, or `SimAiEcmp` | Both; `SimAiEcmp` is Days only |
-| `flow`, `flow_set` | Point-to-point traffic | Both, with a smaller exact subset |
-| `collective`, `collective_set` | Collective traffic | Both, with different algorithm sets |
-| `compute` | Delay-only compute stages that collectives can wait for | Days; the legacy loader rejects the key |
-| `workload` | An AICB/SimAI training trace as the scenario's traffic | Days; the legacy loader rejects the key |
-| `app_source` | Actor-managed byte buffers for TCP Broadcast/RingAllReduce | Legacy |
+| Keys | Purpose |
+| --- | --- |
+| `seed`, `duration` | Determinism and stop time |
+| `time_quantum_ns` | Must be zero or omitted; Days time is exact |
+| `edges`, `hosts`, `topology` | Network graph and host attachments |
+| `switch` | Port rate, queue, scheduler, and AQM policy |
+| `link` | PFC and propagation |
+| `routing` | Scenario-wide `ShortestPath`, `FatTreeEcmp`, or `SimAiEcmp` |
+| `flow`, `flow_set` | Point-to-point traffic |
+| `collective`, `collective_set` | Collective traffic |
+| `compute` | Delay-only compute stages that collectives can wait for |
+| `workload` | An AICB/SimAI training trace as the scenario's traffic |
+| `nodes` | Display names and positions, outside the simulation image; see [WAN overlays](/docs/visualization/wan-overlays) |
 
-See the pages in this section for field-level constraints. A key can belong to the vocabulary and still fail when its value or combination is inactive. The strict loader rejects examples such as `switch.ecn_capacity_bytes` without `switch.ecn` or `switch.ecn_by_rate`, `[link.pfc]` without `link.mode = "Pfc"`, and `[app_source]` without a supported TCP collective.
+Days refuses an unknown key in every table, naming the key and the table it sits in (`TOML parse error ... unknown field ... (in [table])`). The root also accepts twelve keys that Days does not read, so that scenario files written for the retired engine still parse: `ui_interval`, `threading`, `num_threads`, `hot_workers`, `concurrency_level`, `log_path`, `csv_logging`, `report_interval`, `mailbox_capacity`, `legacy_e5_metrics`, `model_host_attachment`, and `app_source` (`LEGACY_ENGINE_ROOT_KEYS` in `src/scenario/compile.rs`). Days also requires every `arr_dist` and `pkt_size_dist` to be a one-line inline table with no comment and no trailing comma.
+
+See the pages in this section for field-level constraints. A known key can still fail when its value or combination is inactive. Days rejects examples such as `switch.ecn_capacity_bytes` without `switch.ecn` or `switch.ecn_by_rate`, and `[link.pfc]` without `link.mode = "Pfc"`.
 
 ## Minimal scenario
 
-This custom topology runs in the legacy engine and lowers into Days:
+This custom topology lowers into Days:
 
 ```toml
 seed = 1
 duration = 2.0
-threading = "single"
-csv_logging = false
 
 edges = [[0, 1]]
 hosts = [0, 1]
@@ -78,21 +67,14 @@ arr_dist = { type = "Uniform", low = 0.001, high = 0.001 }
 pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 ```
 
-`threading` and `csv_logging` affect only the legacy run. Days ignores those runtime fields; the caller selects a backend, for example with `days --engine`.
+The scenario does not choose a backend; the caller does, for example with `days --engine`.
 
-## Cargo features and backend capabilities
+## Backend capabilities
 
-Legacy protocol models use Cargo features:
-
-- `flow_type = "DCQCN"` requires `-p days-legacy --features dcqcn`.
-- `link.mode = "Pfc"` requires `-p days-legacy --features l2_pfc`.
-- LeanGuard event CSVs require `lean` plus the protocol feature where applicable.
-
-In Days, Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC, DCQCN, RoCE queue pairs, PFC, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU.
+Scalar and CPU execute the full lowered mechanism set. Metal and CUDA accept deterministic packet traffic, exact TCP Reno/CUBIC, DCQCN, RoCE queue pairs, PFC, collective and compute stages, FIFO/SP/DRR/WRR, TailDrop, and the ECN ramp, subject to device capacity checks. Both GPU backends reject WFQ at validation and direct you to Scalar or CPU.
 
 ## Reference pages
 
-- [Legacy runtime and CSV configuration](/docs/legacy/runtime)
 - [Topology and routing](/docs/configuration/topology)
 - [Switches and queues](/docs/configuration/switches)
 - [Flows](/docs/configuration/flows)

@@ -1,15 +1,13 @@
 ---
 title: Traces
-description: Legacy on-disk traces and exact-executor certificate projections.
+description: Days certificate projections and the trace manifest.
 ---
 
-**Scope: Days and the legacy engine.** Each engine has its own trace surface:
-
-1. The legacy logger writes periodic report CSVs and feature-gated
-   `*_events.csv` certificates under `log_path` when `csv_logging=true`.
-2. Days exposes canonical TCP, AQM, and mechanism certificate
-   serializers from `days-executor`. These projections use exact `EventKey`
-   fields and are not automatically written by the legacy logger.
+Days exposes canonical TCP, AQM, and mechanism certificate serializers from
+`days-executor`. These projections use exact `EventKey` fields. The `days` CLI
+does not write them; [`leanguard-run`](/docs/reference/cli/leanguard-run)
+writes each nonempty certificate as a CSV file under `log_path` and lists the
+files in a `traces.json` manifest.
 
 <Cards>
   <Card title="Trace schema conventions" href="/docs/reference/traces/schema" />

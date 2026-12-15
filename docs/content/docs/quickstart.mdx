@@ -3,7 +3,7 @@ title: Quickstart
 description: Run one scenario on the Days Scalar, CPU, Metal, and CUDA engines.
 ---
 
-**Scope: Days.** Run commands from the repository root. Every run below uses the small TCP smoke fixture `configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml`.
+Run commands from the repository root. Every run below uses the small TCP smoke fixture `configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml`.
 
 ## Scalar
 
@@ -44,14 +44,10 @@ A device run prints `record=days_protocol` (the run configuration), `record=days
 
 Run WFQ with `--engine scalar` or `--engine cpu`. Metal and CUDA reject it at validation.
 
-Days rejects mechanisms outside its model at lowering, before backend selection. For example, the legacy RED drop policy produces this error.
+Days rejects mechanisms outside its model at lowering, before backend selection. For example, the RED drop policy produces this error.
 
 ```text
 unsupported drop policy `RED`; Days's only drop rule is TailDrop (RED, RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or `switch.ecn_by_rate`, with `switch.ecn_capacity_bytes`
 ```
 
 A backend that cannot run an image (for example a zero-lookahead channel on the parallel backends) rejects it at validation with a message naming the backend. Neither case is a silent fallback. See the [`days` CLI reference](/docs/reference/cli/days) for every option and record field.
-
-## Legacy Days
-
-To run the frozen actor-model simulator instead, see [Legacy Days](/docs/legacy).

@@ -66,12 +66,11 @@ bun dev
 
 ## Tests
 
-The four-package default matrix:
+The default test matrix for the Days packages:
 
 ```bash
 cargo test -p days-executor -- --show-output
 cargo test -p days --features test -- --show-output
-cargo test -p days-legacy --features test -- --show-output
 cargo test -p days-validation --features test -- --show-output
 ```
 
@@ -88,26 +87,13 @@ long-running gates.
 - `cuda-planner-test`: host-only CUDA plan-equality tests; builds without `nvcc` (no kernels)
 - `metal-test-hooks`, `cuda-test-hooks`: device conformance hooks
 
-The legacy crate has its own `l2`, `l2_pfc`, `dcqcn`, and `lean` features.
-
-## Legacy Days
-
-The original actor-model simulator (Nexosim coroutines, versions up to 0.4.3)
-is frozen in `legacy/` as the `days-legacy` crate and still runs:
-
-```bash
-cargo run --release -p days-legacy --bin days-legacy -- configs/simple.toml
-```
-
-Its last commit on `main` before Days replaced it is tagged `legacy-main-final`.
-
 ## Repository layout
 
 - `src/`: scenario compiler, topologies, and runners
 - `executor/`: the Days executor and its four backends
 - `lean/`: executor theorems and LeanGuard protocol checkers
-- `legacy/`: the frozen actor-model simulator
-- `validation/`: cross-engine tests against legacy Days
+- `legacy/`: the retired engine, unsupported; it is documented in the Legacy Days section of the docs
+- `validation/`: cross-backend validation tests
 - `configs/`: scenarios, benchmarks, and fixtures
 - `docs/`: the documentation site
 

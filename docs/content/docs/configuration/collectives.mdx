@@ -1,14 +1,9 @@
 ---
 title: Collectives
-description: Days ring, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies, and the legacy collective expansion.
+description: Days ring, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies.
 ---
 
-**Scope: Days and the legacy engine.** Both engines model collective traffic, not application payload arithmetic, and they accept different algorithms.
-
-| Engine | Algorithms | Transport | Backends |
-| --- | --- | --- | --- |
-| Days | `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, `SendRecv`, plus `[[compute]]` stages | `TCP` or `RoCE` | Scalar, CPU, Metal, and CUDA, byte-identical |
-| Legacy Days | `Broadcast`, `Gather`, `AllReduce`, `RingAllReduce` | `PacketDistribution`, `TCP`, or feature-gated `DCQCN` | Nexosim |
+Days models collective traffic, not application payload arithmetic. It accepts five algorithms (`RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll` and `SendRecv`) and delay-only `[[compute]]` stages. Collectives run over `TCP` or `RoCE` on Scalar, CPU, Metal, and CUDA, byte-identically.
 
 ## Days collectives
 
@@ -91,7 +86,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are the legacy engine's twelve root keys (listed on [Overview](/docs/configuration/overview#root-keys)). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are twelve root keys, listed on [Overview](/docs/configuration/overview#root-keys). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### `[[compute]]` fields
 
@@ -391,74 +386,3 @@ collective `...` names stage group `...`, which runs on none of the hosts it sta
 unsupported collective `...` dependency on collective `...` alone; a collective follows at least one compute group
 compute `...` host 7 must be a configured host attachment
 ```
-
-## Legacy `[[collective]]`
-
-Legacy Days expands collectives into ordinary flow actors before routing.
-
-```toml
-[[collective]]
-collective_type = "Broadcast"
-flow_type = "PacketDistribution"
-flow_count = 2
-sources = [0, 0]
-sinks = [1, 2]
-
-[collective.traffic]
-initial_delay = 1.0
-duration = 10.0
-arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
-pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1500 }
-```
-
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `collective_type` | yes | One of the four legacy algorithms above. |
-| `first_flow_id` | no | Base legacy flow ID. |
-| `flow_type` | yes | `PacketDistribution`, `TCP`, or feature-gated `DCQCN`. |
-| `flow_count` | yes | Configured member/edge count. For RingAllReduce, this is the rank count. |
-| `graph` | no | Endpoint edges. Legacy derives sources and sinks from it when explicit endpoints are absent. |
-| `paths` | no | One explicit topology path per configured flow. |
-| `sources`, `sinks` | no | Paired endpoint lists. Supply both or neither. |
-| `routing` | no | Legacy routing selection. |
-| `traffic` | yes | The same traffic schema as flows. |
-
-If you provide more than one endpoint representation, graph edges, path endpoints, and explicit sources/sinks must agree.
-
-Legacy endpoint rules are algorithm-specific:
-
-- Broadcast requires one repeated source.
-- Gather requires one repeated sink.
-- AllReduce is a fan-in: it uses Gather's endpoint pattern, many sources and one sink.
-- RingAllReduce requires `sources[i] == sinks[i - 1]` around the ring.
-- With no explicit endpoints, Broadcast and Gather/AllReduce sample endpoints from `hosts`. RingAllReduce uses every configured host and requires `flow_count == hosts.len()`.
-
-Legacy RingAllReduce accepts byte termination only and requires `size >= flow_count`. It expands reduce-scatter and all-gather phases into `2 * flow_count * (flow_count - 1)` concrete flows.
-
-## Legacy `[[collective_set]]`
-
-```toml
-[[collective_set]]
-collective_type = "Gather"
-collective_count = 2
-flow_type = "PacketDistribution"
-flow_count = 2
-sources = [[0, 1], [1, 2]]
-sinks = [[2, 2], [3, 3]]
-
-[collective_set.traffic]
-initial_delay = 1.0
-duration = 10.0
-arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
-pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
-```
-
-`collective_count` gives the number of members in the set. Each nested source/sink list must contain `flow_count` endpoints. Legacy reserves a contiguous concrete-flow range for each member; RingAllReduce uses its expanded flow count for that reservation. Days also accepts `[[collective_set]]` for all five of its algorithms, with the per-member rules of `[[collective]]` and without its stage-group keys (see [`[[collective]]` fields](#collective-fields)).
-
-## Legacy TCP application buffers
-
-Legacy TCP Broadcast shares one collective-wide byte buffer across receivers. TCP RingAllReduce creates one buffer per directed ring link and gives each hop a byte-range handle. The actors bound and pace traffic; they do not mutate or reduce payload data.
-
-Two consequences of this design affect TCP RingAllReduce timing. A stage does not send when it is released: its sender pulls bytes from the buffer actor, which answers only on polling ticks, so each stage start is delayed to the next tick. A stage whose chunk exceeds the initial congestion window of two segments must pull again mid-flow, and that run stops with a Nexosim simulation deadlock; only chunks of at most two segments run.
-
-Configure polling under `[app_source]` as described in [Legacy runtime and CSV configuration](/docs/legacy/runtime).

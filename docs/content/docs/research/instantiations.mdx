@@ -1,14 +1,13 @@
 ---
 title: Protocol instantiations
-description: The checker inventory across both engines, with trace families, replay state, and core obligations.
+description: The Days checker inventory, with trace families, replay state, and core obligations.
 ---
 
 All protocol instantiations share the same acceptance semantics
 (canonicalize-and-replay) and reuse the same obligation families
 (ParamFreeze, MonotoneTime, PendingMatch, Gate, Accounting, SnapshotEq).
-What differs is the **event vocabulary**, the **checker replay state**, the
-**canonical key**, and which obligations matter most. Legacy families use
-`(time_ns, event_id)`; Days families use the full `EventKey`
+What differs is the **event vocabulary**, the **checker replay state**, and
+which obligations matter most. Every family keys on the full `EventKey`
 `(time_ns, phase, origin_node, origin_sequence)`, and some `days_*_check`
 checkers require already-strict canonical order.
 
@@ -19,10 +18,8 @@ See also:
 
 ## The checker inventory
 
-The Lean build (`lean/lakefile.lean`) currently carries:
+The Lean build (`lean/lakefile.lean`) carries these Days checkers and tools:
 
-- **Legacy-engine families** (float protocols, `(time_ns, event_id)` key):
-  DCQCN, PFC, CUBIC, DRR, WFQ, AQM/ECN.
 - **Days families** (full `EventKey`): TCP (`days_tcp_check`), Static
   Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms (rate,
   PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
@@ -35,8 +32,6 @@ The Lean build (`lean/lakefile.lean`) currently carries:
   continuations ([LeanGuard](/docs/verification/leanguard#replay-from-producer-witnesses)).
 - **Tools**: the differential checkers `days_aqm_diff` and `days_collective_diff`, and
   `days_witness_schema`, a structural check of a witness directory.
-- **Cross-check**: `legacy_aqm_dcqcn_check` ties the legacy AQM and DCQCN
-  vocabularies together.
 
 Backend capability boundaries apply to generation, not checking. Device
 runs do not return the diagnostic planes that hold transition records, so
@@ -46,41 +41,36 @@ and CUDA, byte-identical to Scalar, as does the ECN ramp; WFQ runs only on
 Scalar and CPU; RED and RED_ECN were removed from Days in P16 and are
 refused at lowering.
 
-## Summary table (legacy families)
-
-| Protocol family | Trace file / event kinds (representative) | Checker replay state (high level) | Core obligations enforced |
-|---|---|---|---|
-| AQM / ECN marking | `aqm_events.csv`: `decision` | per-queue frozen params; per-queue accounting | ParamFreeze, SnapshotEq (decision legality), Accounting |
-| PFC | `pfc_events.csv`: `pfc_sent`, `pfc_recv`, refresh | per-port/per-priority pause state + pending-map | PendingMatch, Gate (refresh/cooldown), ParamFreeze, hysteresis |
-| WFQ scheduler | `wfq_events.csv`: `enqueue`, `schedule`, `depart` | queued packets + virtual time + pending scheduled packet | Accounting, PendingMatch, SnapshotEq (tags/time), choice rule (min finish tag) |
-| DRR scheduler | `drr_events.csv`: `enqueue`, `schedule` | per-class FIFO queues + deficit counters + RR pointer | Accounting, SnapshotEq (deficit/pointer), choice rule (deficit eligibility), ParamFreeze |
-| CUBIC microbench | `cubic_events.csv`: CC micro-events | per-endpoint CC state + frozen parameters | SnapshotEq, ParamFreeze, MonotoneTime |
-| DCQCN | `dcqcn_events.csv`: `cnp_sent`, `cnp_recv`, `timer_tick` | per-endpoint gate/rate state + pending CNP map | PendingMatch, Gate, ParamFreeze, bounds; see [the DCQCN page](/docs/research/dcqcn-certificates) |
-
 ## Notes by instantiation
 
 ### AQM / ECN marking (`aqm_events.csv`)
 
-One row per marking/drop decision at a queue: queue identity, packet
-identity, occupancy context, policy parameters, chosen action. Checks:
-parameters stable per queue (freeze-on-first-use); the logged action legal
-under the policy and context; any probabilistic witness validated. The
-In Days, ECN-threshold marking has its own certificate schema
-(`days_aqm_check`) under the full `EventKey`.
+One row per admission decision at a switch queue with an ECN ramp: the
+queue, the packet's kind, its byte depth before admission and its size, the
+run's seed, and the queue's ramp. `days_aqm_check` checks that each queue's
+ramp and the run's seed stay constant (freeze-on-first-use), and recomputes
+every decision from the queue's byte depth, the packet's kind and the
+stateless draw. See [LeanGuard](/docs/verification/leanguard#days-aqm-rows).
 
 ### PFC (`pfc_events.csv`)
 
-PFC frames at emission and reception, with refresh/cooldown rows. Checks:
-each `pfc_recv` matches a distinct earlier `pfc_sent`; refresh/cooldown
-gates respected; per-port parameters constant. Legacy engine only as a
-generator.
+`days_mechanisms_check pfc` checks each switch-link PAUSE and RESUME
+against the per-link thresholds and the controller sets of its queue.
+Host-link PFC is checked inside the RoCE sender certificate, and the paused
+priorities of WFQ and FIFO switch queues inside their scheduling rows.
+
+### DCQCN (`dcqcn_events.csv`)
+
+`days_dcqcn_check` replays the Mellanox-form controller in exact integer
+arithmetic, with a 63-bit fixed-point `alpha` and integer rates, one floor
+per update. Its rows are the controller's `feedback`, `tick` and `advance`
+transitions. DCQCN runs on all four backends, but device runs do not return
+the transition records, so DCQCN certificates come from Scalar and CPU runs.
+See [LeanGuard](/docs/verification/leanguard#days-dcqcn-rows).
 
 ### WFQ scheduler (`wfq_events.csv`)
 
-Correctness hinges on small local state and a choice rule. Checks:
-`schedule` chooses a packet with minimal finish tag; tags and virtual-time
-witnesses match the deterministic reference; scheduled packets depart
-exactly once. Days computes WFQ in exact rational arithmetic, and its
+Days computes WFQ in exact rational arithmetic, and its
 certificate family is the `wfq` mode of `days_mechanisms_check`: one row
 per enqueue, service start and completion, with virtual time and finish
 tags as exact rationals normalized by the link rate. The checker replays
@@ -95,20 +85,14 @@ set is joined to the run's PFC certificate.
 
 ### DRR scheduler (`drr_events.csv`)
 
-Deficit counters plus a round-robin pointer. Checks: scheduled packets
-satisfy deficit eligibility at service time; deficit/pointer updates match
-the reference rule; queue contents conserved under enqueue/schedule.
+`days_mechanisms_check drr` checks each selection against the per-class
+quanta and deficits, and state continuity between rows. The round-robin
+pointer visits classes in fixed index order; the order in which classes
+become active does not change that sequence.
 
-In Days, the round-robin pointer visits classes in fixed index order.
-The order in which classes become active does not change that sequence.
+### TCP Reno and CUBIC (`tcp_events.csv`)
 
-### CUBIC microbench (`cubic_events.csv`)
-
-Demonstrates the design generalizes to end-host congestion-control update
-rules: per-endpoint parameters frozen and consistent; the logged post-state
-snapshot matches the replayed update rule; time monotone per endpoint under
-canonical order. The exact engine's TCP is covered by the exact TCP
-certificate family under the full `EventKey`: `days_tcp_check` replays the
+The design also covers end-host congestion control. `days_tcp_check` replays the
 Days TCP v1 profile (Reno with NewReno recovery per RFC 6582, and CUBIC per
 RFC 9438, in fixed-point integer arithmetic; see
 [Flows](/docs/configuration/flows#days-tcp-v1)), and witness replay checks

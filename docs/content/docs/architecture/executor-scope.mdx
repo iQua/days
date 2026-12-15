@@ -3,7 +3,7 @@ title: Days Executor
 description: Implemented model coverage, safe-horizon execution, and backend capabilities.
 ---
 
-**Scope: Days.** `src/scenario/compile.rs` lowers supported TOML scenarios into `SimulationImage`; callers then select Scalar, CPU, Metal, or CUDA explicitly, for example with `days --engine`.
+`src/scenario/compile.rs` lowers supported TOML scenarios into `SimulationImage`; callers then select Scalar, CPU, Metal, or CUDA explicitly, for example with `days --engine`.
 
 ## Compiled model
 
@@ -70,12 +70,12 @@ Each layer reports errors once it has enough information:
 
 | Boundary | Examples |
 | --- | --- |
-| Scenario compilation | An unknown key in any table (named with its table); nonzero `time_quantum_ns`; VirtualClock; the legacy drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`; BBR; unsupported flow dependencies or explicit per-flow routes; unsupported pairing/collective form; an `after` list that leaves a host uncovered; a traffic table with both or neither of `size` and `duration`; `[link.pfc]` without `mode = "Pfc"`; `edges` or `hosts` beside `[topology]`; a topology whose counts overflow; an AICB scenario whose trace, `SimAI.conf` or topology fails a check |
+| Scenario compilation | An unknown key in any table (named with its table); nonzero `time_quantum_ns`; VirtualClock; the drop policies `RED`, `RED_ECN` and `ECN_THRESHOLD`; BBR; unsupported flow dependencies or explicit per-flow routes; unsupported pairing/collective form; an `after` list that leaves a host uncovered; a traffic table with both or neither of `size` and `duration`; `[link.pfc]` without `mode = "Pfc"`; `edges` or `hosts` beside `[topology]`; a topology whose counts overflow; an AICB scenario whose trace, `SimAI.conf` or topology fails a check |
 | Image validation (`validate`, run by lowering and by the Metal and CUDA entry points; call it yourself before Scalar or CPU) | State tables that break a named invariant (see [Internals](/docs/internals#checkpoints-and-admission)), including a pending `TxReady`; a stop or pending event time too close to `u64::MAX` for the conservative service and timer horizon; a timeout-free RoCE pair whose window cannot reach its next ACK; PFC headroom below the largest reachable frame's requirement |
 | Backend validation | Zero-lookahead parallel channel, WFQ on Metal or CUDA, device queue capacity beyond 32 bits |
 | Device planning | Arithmetic/memory-size overflow, an invalid arena layout, or a plan over the device's memory limit (`DeviceMemoryExceeded`; a single-device plan before its capacity-sized host planes are built, a partitioned CUDA plan before upload) |
 | Device attempt and retry | Capacity demand beyond the current plan or configured cap, invalid readback metadata, or checked arithmetic overflow |
 
-Compilation and validation errors name the rejected field, mechanism, or backend and, for device-only gaps, direct callers to scalar or CPU. Unsupported configuration is never silently ignored: every Days table refuses an unknown key, naming the key and the table, and the only keys accepted without being read are the legacy engine's twelve root keys (`LEGACY_ENGINE_ROOT_KEYS`; see [Overview](/docs/configuration/overview#root-keys)).
+Compilation and validation errors name the rejected field, mechanism, or backend and, for device-only gaps, direct callers to scalar or CPU. Unsupported configuration is never silently ignored: every Days table refuses an unknown key, naming the key and the table, and the only keys accepted without being read are twelve root keys (`LEGACY_ENGINE_ROOT_KEYS`; see [Overview](/docs/configuration/overview#root-keys)).
 
 See [/docs/internals](/docs/internals) for the code-level round, capacity, warm-start, and compaction paths.

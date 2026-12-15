@@ -1,32 +1,13 @@
 ---
 title: LeanGuard (Design)
-description: Legacy and exact-executor trace certificates, canonicalization, and replay.
+description: Days trace certificates, canonicalization, and replay.
 ---
 
-**Scope: Days and the legacy engine.** LeanGuard checks an untrusted CSV certificate against executable Lean semantics. A checker parses
+LeanGuard checks an untrusted CSV certificate against executable Lean semantics. A checker parses
 typed rows, establishes a deterministic order, replays a partial transition function, and prints
 `ACCEPT` or the first `REJECT` diagnostic.
 
-## Two certificate lineages
-
-The repository deliberately keeps two schemas separate.
-
-### Legacy protocol traces
-
-The legacy engine writes protocol-specific traces when built with Cargo feature `lean`. Its DCQCN,
-PFC, CUBIC, AQM, DRR, and WFQ rows use the canonical key `(time_ns, event_id)`. Their checkers sort
-by that key and reject duplicates before replay. The legacy PFC checker given launch data
-(`--pause-clock-ns`) differs: it rejects duplicate `(time_ns, event_id)` keys, pairs frames in
-`(event_id, time_ns)` order, and then replays the rows ordered by resolved simulator time and
-`event_id`, so a timed PAUSE and the events logged at its time can move relative to the logged
-order. Rows use explicit integer units such as `time_ns`,
-`*_bps`, and `*_ppb`, even though the legacy simulator contains floating-point time and protocol
-state internally.
-
-These files are produced only when CSV logging is enabled. `csv_logging` defaults to `true`; setting
-it to `false` suppresses the CSV files and `traces.json`.
-
-### Days certificates
+## Days certificates
 
 Days represents time and protocol state with exact integers. Its certificates use
 the complete canonical `EventKey`:
@@ -43,7 +24,7 @@ shared key only for the `resume` rows of one RESUME. Any other duplicate key is 
 
 The Rust projections live in `executor/src/tcp_trace.rs`, `executor/src/aqm_trace.rs`, and
 `executor/src/mechanism_trace.rs`. They serialize the full-observation diagnostic records that
-Scalar and CPU return; they are separate from the legacy logger's automatic `*_events.csv` output.
+Scalar and CPU return.
 
 ## Replay contract
 
@@ -60,17 +41,10 @@ reference transition.
 
 ## Lean targets
 
-`lean/lakefile.lean` defines the complete executable surface:
+`lean/lakefile.lean` defines the Days executables:
 
 | Target | Certificate |
 |---|---|
-| `legacy_dcqcn_check` | legacy DCQCN |
-| `legacy_pfc_check` | legacy PFC |
-| `legacy_cubic_check` | legacy CUBIC micro-events |
-| `legacy_drr_check` | legacy DRR |
-| `legacy_wfq_check` | legacy WFQ (Days WFQ: `days_mechanisms_check wfq`) |
-| `legacy_aqm_check` | legacy AQM |
-| `legacy_aqm_dcqcn_check` | legacy cross-layer AQM to DCQCN causality |
 | `days_tcp_check` | Days TCP v1 (Reno with NewReno recovery, and CUBIC) |
 | `days_sp_check` | Days Static Priority |
 | `days_mechanisms_check` | Days rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
