@@ -3,7 +3,7 @@ title: days
 description: Compile one scenario and run it on the Scalar, CPU, Metal, or CUDA engine.
 ---
 
-`days` compiles one TOML scenario into a `SimulationImage`, runs it on the engine you name, and prints `key=value` records on standard output. Every engine ends with a `record=days_result` line that carries a fingerprint of the complete result, so results from different engines compare directly: equal `result_bytes` and `result_fnv1a64` mean byte-identical complete state.
+The `days` command compiles one TOML scenario and runs it on the engine you name. Standard output contains machine-readable `key=value` records. Every engine ends with a `record=days_result` line that gives the byte length and fingerprint of the complete result; equal values from two engines mean byte-identical complete states. Use `--output` to save the state and compare the bytes directly.
 
 ## Usage
 
@@ -11,7 +11,7 @@ description: Compile one scenario and run it on the Scalar, CPU, Metal, or CUDA 
 days --engine <scalar|cpu|metal|cuda> [OPTIONS] <CONFIG>
 ```
 
-Through Cargo, from the repository root:
+Run this command from the repository root.
 
 ```bash
 cargo run --release --bin days -- --engine scalar \
@@ -49,6 +49,9 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 - `<CONFIG>` (required): the scenario TOML.
 - `--engine <scalar|cpu|metal|cuda>` (required).
 - `--exclusive-horizon-ns <u64>`: stop at this exclusive time instead of the scenario end, for a shorter partial run.
+- `-q`, `--quiet` suppress the human display. Errors still appear on standard error.
+- `--output DIR` creates the directory if needed and saves the state and summary.
+- `--force` allows Days to replace its result files in a non-empty output directory. Other files remain in place. Requires `--output`.
 
 ### CPU engine
 
@@ -85,6 +88,21 @@ Any other engine refuses the option:
 ```text
 error: --cuda-device is a CUDA-engine option and does not apply to --engine metal
 ```
+
+## Terminal display
+
+Standard error shows the input path, lowered network and transports, certified lookahead, engine configuration and simulated endpoint. A terminal also shows a progress bar. Its percentage and ETA use simulated time up to the earlier of the scenario stop and the requested horizon. The rates show simulated seconds per wall second and events per wall second. Very short runs may jump straight to 100%.
+
+The summary gives events processed and pending, packet and byte counts, lowering and execution times, simulation speed and the state fingerprint. The final line identifies the output directory or explains how to save results. Pipes and log files receive plain text without the bar or terminal control codes.
+
+## Saved results
+
+By default, Days prints records without saving files. With `--output DIR`, it refuses a non-empty directory unless you supply `--force`.
+
+- `state.txt` contains the pretty Rust `Debug` rendering of `RunResult`. Days streams those bytes to the file and the FNV-1a hash in one pass, then verifies the file length against `result_bytes`. Size is unknown in advance and can reach about 115 GB for a 2,048-GPU scenario.
+- `summary.json` stores each stdout record as an object in the `records` array in emission order. Values are strings so that hexadecimal hashes, decimal precision and structured debug values survive unchanged. It also stores `scenario`, `scenario_sha256` (the original TOML bytes), `engine`, `options` (the argument list), `git_revision` at build time or `null`, and `started_unix_ns` and `finished_unix_ns` in nanoseconds since the Unix epoch.
+
+With `--repetitions N`, the first repetition supplies the state. The JSON includes all repetitions and timings. The [quickstart](/docs/quickstart#compare-scalar-and-cpu-byte-for-byte) demonstrates a direct comparison with `cmp`.
 
 ## Output records
 
