@@ -5,17 +5,25 @@ use super::*;
 use crate::viz::{VizObserver, WindowRecord, WindowSample};
 use objc2_metal::MTLResource;
 
-static OBSERVED: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
-static WINDOW_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
+static OBSERVED: PipelineCache = [const { Mutex::new(None) }; 2];
+static WINDOW_DIRECT: PipelineCache = [const { Mutex::new(None) }; 2];
 
 pub(super) fn compile(
     device: &ProtocolObject<dyn MTLDevice>,
     observed: bool,
+    credit: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     if !observed {
-        return compile_library(device, false);
+        return compile_library(device, false, credit);
     }
     let source = include_str!(concat!(env!("OUT_DIR"), "/observed_metal_kernels.metal"));
+    let active_source;
+    let source = if credit {
+        active_source = format!("#define DAYS_CREDIT 1\n{source}");
+        &active_source
+    } else {
+        source
+    };
     device
         .newLibraryWithSource_options_error(&NSString::from_str(source), None)
         .map_err(|error| {
@@ -23,14 +31,14 @@ pub(super) fn compile(
         })
 }
 
-fn observed() -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = OBSERVED
+fn observed(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = OBSERVED[usize::from(credit)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let direct = match cached.as_ref() {
         Some(direct) => direct.clone(),
         None => {
-            let direct = Arc::new(DirectMetal::new(true)?);
+            let direct = Arc::new(DirectMetal::new(credit, true)?);
             *cached = Some(direct.clone());
             direct
         }
@@ -38,14 +46,14 @@ fn observed() -> Result<Arc<DirectMetal>, MetalError> {
     Ok(direct)
 }
 
-fn window_direct() -> Result<Arc<DirectMetal>, MetalError> {
-    let mut cached = WINDOW_DIRECT
+fn window_direct(credit: bool) -> Result<Arc<DirectMetal>, MetalError> {
+    let mut cached = WINDOW_DIRECT[usize::from(credit)]
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(direct) = cached.as_ref() {
         return Ok(direct.clone());
     }
-    let ordinary = MetalExecutor::new()?.direct;
+    let ordinary = MetalExecutor::cached(credit)?.direct;
     let library = ordinary
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(include_str!("window.metal")), None)
@@ -430,13 +438,15 @@ impl Driver<'_, '_> {
         kernel: RoundKernel,
         high_water: &mut Option<MetalPipeline>,
     ) -> Result<(MetalBuffers, MetalTiming, &DirectMetal), MetalError> {
+        let tag = buffers.planes[1].word(PARAM_PFC_OFFSET);
+        let credit = crate::device_credit::credit_region_offset(tag).is_some();
         let prepared = self.session.as_mut().and_then(|session| {
             let allocation = session.prepare(self.device, &buffers, image, config, planned)?;
             if self.pipelines.is_none() {
                 let direct = if session.tap.windows {
-                    window_direct()
+                    window_direct(credit)
                 } else {
-                    observed()
+                    observed(credit)
                 };
                 self.pipelines = Some(
                     direct
@@ -454,7 +464,10 @@ impl Driver<'_, '_> {
         let Some((session, (shape, mut plane))) = prepared else {
             if let Some(session) = self.session.take() {
                 session.tap.invalidate(3);
-                self.pipelines = Some(MetalExecutor::new()?.direct);
+                self.pipelines = None;
+            }
+            if credit || self.pipelines.is_none() {
+                self.pipelines = Some(MetalExecutor::cached(credit)?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
             let timing = direct.run(&buffers, config, kernel, high_water, ())?;
@@ -525,11 +538,11 @@ fn host_wait(queue_meta: &[u64], base: usize, queue_records: &[u64]) -> u128 {
     bytes
 }
 
-fn paused_mask(lp: usize, pfc_offset: u64, scheduler: &[u64]) -> u8 {
-    if pfc_offset == NONE {
+fn paused_mask(lp: usize, pfc_offset: Option<usize>, scheduler: &[u64]) -> u8 {
+    let Some(pfc_offset) = pfc_offset else {
         return 0;
-    }
-    let row = scheduler[pfc_offset as usize + lp];
+    };
+    let row = scheduler[pfc_offset + lp];
     if row == NONE {
         return 0;
     }
@@ -601,7 +614,8 @@ impl Wave for WindowReader<'_> {
         let queue_records = buffers.planes[10].as_slice();
         let summary = buffers.planes[14].as_slice();
         let scheduler = buffers.planes[27].as_slice();
-        let pfc_offset = buffers.planes[1].word(PARAM_PFC_OFFSET);
+        let pfc_offset =
+            crate::device_credit::pfc_region_offset(buffers.planes[1].word(PARAM_PFC_OFFSET));
         rows.fill(WindowSample::default());
         for (i, &lp) in self.senders.iter().enumerate() {
             let lp = lp as usize;

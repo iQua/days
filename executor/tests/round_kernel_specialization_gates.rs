@@ -33,9 +33,15 @@ fn cuda_source() -> String {
 
 /// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
 /// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
-/// (the parked bitsets) and P18 f2park (out-of-line CUDA floor-rule helpers) added to the kernels.
-const LANE_B_FUNCTIONS: [&str; 52] = [
+/// (the parked bitsets), P18 f2park (out-of-line CUDA floor-rule helpers) and FAB-B (hop-by-hop
+/// credit flow control) added to the kernels.
+const LANE_B_FUNCTIONS: [&str; 57] = [
     "compute_timer",
+    "credit_ingress_for_link",
+    "credit_mark_parked",
+    "credit_next_eligible_position",
+    "credit_packet_units",
+    "credit_queue_row",
     "dcqcn_alpha_through",
     "dcqcn_cnp_arrival",
     "dcqcn_data_arrival",
@@ -98,10 +104,34 @@ const LANE_B_READS: [&str; 3] = [
     "params[P_STAGE_OFFSET]",
 ];
 
-fn kernels() -> [(&'static str, String, &'static str); 2] {
+/// Elide the unselected arms of the flat DAYS_CREDIT guards. A branch
+/// header and its body can be on opposite sides of an #endif. Keep line
+/// numbers intact so the guard checks below report the original source.
+fn link_control(source: &str, credit: bool) -> String {
+    let mut active = None;
+    let mut result = String::new();
+    for line in source.lines() {
+        match line.trim() {
+            "#if DAYS_CREDIT" => active = Some(credit),
+            "#if !DAYS_CREDIT" => active = Some(!credit),
+            "#else" if active.is_some() => active = active.map(|arm| !arm),
+            "#endif" if active.is_some() => active = None,
+            _ if active != Some(false) => result.push_str(line),
+            _ => {}
+        }
+        result.push('\n');
+    }
+    assert!(active.is_none(), "unterminated DAYS_CREDIT guard");
+    result
+}
+
+fn kernels() -> [(&'static str, String, &'static str); 4] {
+    let cuda = cuda_source();
     [
-        ("CUDA", cuda_source(), "MECHANISMS"),
-        ("Metal", METAL.to_owned(), "DAYS_MECHANISMS"),
+        ("CUDA", link_control(&cuda, false), "MECHANISMS"),
+        ("Metal", link_control(METAL, false), "DAYS_MECHANISMS"),
+        ("CUDA credit", link_control(&cuda, true), "MECHANISMS"),
+        ("Metal credit", link_control(METAL, true), "DAYS_MECHANISMS"),
     ]
 }
 
@@ -262,14 +292,41 @@ fn both_kernels_guard_the_same_entry_points() {
             .map(|(_, token)| token)
             .collect::<Vec<_>>()
     };
-    let mut cuda = tokens(&cuda_source());
-    let mut metal = tokens(METAL);
-    cuda.sort_unstable();
-    metal.sort_unstable();
-    assert_eq!(
-        cuda, metal,
-        "the Metal port must guard exactly the CUDA entry points"
-    );
+    for credit in [false, true] {
+        let mut cuda = tokens(&link_control(&cuda_source(), credit));
+        let mut metal = tokens(&link_control(METAL, credit));
+        cuda.sort_unstable();
+        metal.sort_unstable();
+        assert_eq!(
+            cuda, metal,
+            "the Metal port must guard exactly the CUDA entry points (credit={credit})"
+        );
+    }
+}
+
+/// Even a dead credit branch can change register allocation in the plain round.
+/// The preprocessor must remove credit state and helpers before either compiler
+/// sees a non-credit build. The pacer's 128-bit rate credit predates link credits.
+#[test]
+fn non_credit_builds_exclude_link_credit_code() {
+    for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
+        let ordinary = link_control(&source, false);
+        for (index, line) in ordinary.lines().enumerate() {
+            for token in code(line).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if matches!(token, "credit_low" | "credit_high") {
+                    continue;
+                }
+                assert!(
+                    !["credit_", "CREDIT_", "CR_", "CI_"]
+                        .iter()
+                        .any(|prefix| token.starts_with(prefix))
+                        && token != "is_credit",
+                    "{backend}:{}: {token} visible without DAYS_CREDIT",
+                    index + 1
+                );
+            }
+        }
+    }
 }
 
 /// One round body, included verbatim by both CUDA round kernels, each preceded by its own
@@ -316,11 +373,12 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
 /// (`evidence/P14/modprobe-ab.md`: a module holding both moved the code placed after them).
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
-    // P18 stage 2b: module 2, the partitioned module, takes the mechanisms branch below.
+    // Both the partitioned and credit modules use the mechanisms entry point.
     assert!(CUDA.contains(
-        "#if !defined(DAYS_ROUND_MODULE) || \\\n    \
-         (DAYS_ROUND_MODULE != 0 && DAYS_ROUND_MODULE != 1 && DAYS_ROUND_MODULE != 2)\n#error"
+        "#if !defined(DAYS_ROUND_MODULE) || DAYS_ROUND_MODULE < 0 || DAYS_ROUND_MODULE > 3\n#error"
     ));
+    assert!(CUDA.contains("#define DAYS_CREDIT (DAYS_ROUND_MODULE == 3)"));
+    assert!(METAL.contains("#ifndef DAYS_CREDIT\n#define DAYS_CREDIT 0\n#endif"));
     let plain = CUDA
         .find("#if DAYS_ROUND_MODULE == 0\n")
         .expect("the plain module's branch");
@@ -348,6 +406,7 @@ fn each_round_kernel_is_built_into_its_own_module() {
         ("0", "days_cuda_kernels.fatbin"),
         ("1", "days_cuda_kernels_mechanisms.fatbin"),
         ("2", "days_cuda_kernels_partitioned.fatbin"),
+        ("3", "days_cuda_kernels_credit.fatbin"),
     ] {
         assert!(build.contains(&format!("(\"{module}\", out_dir.join(\"{fatbin}\"))")));
     }
@@ -356,6 +415,7 @@ fn each_round_kernel_is_built_into_its_own_module() {
     for fatbin in [
         "\"/days_cuda_kernels.fatbin\"",
         "\"/days_cuda_kernels_mechanisms.fatbin\"",
+        "\"/days_cuda_kernels_credit.fatbin\"",
     ] {
         assert_eq!(
             cuda_host.matches(fatbin).count(),

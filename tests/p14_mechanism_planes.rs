@@ -168,12 +168,12 @@ fn p15_fixtures_plan_their_queue_pair_and_host_pfc_state() {
 /// lanes, about 0.25 ms each (`evidence/P14/cuda-host.md` in days-gpu).
 #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
 #[test]
-fn a_plan_without_pfc_state_scans_the_fabric_for_it_once() {
+fn plain_cuda_selection_and_planning_scan_for_pfc_once() {
     let image = lower("configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml");
     let scans = days_executor::pfc_state_scans_cuda_plan_for_testing(
         &image,
         days_executor::CudaConfig::default(),
     )
     .expect("CUDA plan must size");
-    assert_eq!(scans, 1, "PFC-state scans in one plain CUDA plan");
+    assert_eq!(scans, 1, "PFC scans across kernel selection and planning");
 }

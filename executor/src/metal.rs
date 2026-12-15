@@ -105,7 +105,9 @@ const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_B
 const MAX_COMMAND_BUFFERS: usize = 64;
 
 static METAL_DEVICE_EXECUTION: Mutex<()> = Mutex::new(());
-static METAL_DIRECT: Mutex<Option<Arc<DirectMetal>>> = Mutex::new(None);
+// Index by the plan's credit tag. Ordinary runs never compile the credit library.
+type PipelineCache = [Mutex<Option<Arc<DirectMetal>>>; 2];
+static METAL_DIRECT: PipelineCache = [const { Mutex::new(None) }; 2];
 
 #[cfg(feature = "metal-test-hooks")]
 std::thread_local! {
@@ -764,6 +766,11 @@ pub struct MetalConfig {
     #[doc(hidden)]
     #[cfg(feature = "metal-test-hooks")]
     pub round_kernel_override: Option<RoundKernel>,
+    /// Test-only: exercise the Metal hop-by-hop credit kernel while the public device refusal in
+    /// `validate` stays active pending four-backend identity verification.
+    #[doc(hidden)]
+    #[cfg(feature = "metal-test-hooks")]
+    pub allow_credit_for_testing: bool,
 }
 
 impl Default for MetalConfig {
@@ -785,6 +792,8 @@ impl Default for MetalConfig {
             max_device_bytes: None,
             #[cfg(feature = "metal-test-hooks")]
             round_kernel_override: None,
+            #[cfg(feature = "metal-test-hooks")]
+            allow_credit_for_testing: false,
         }
     }
 }
@@ -1002,7 +1011,11 @@ impl MetalExecutor {
     /// Only the first successful call pays for initialization.
     /// Cache hits report zero initialization times.
     pub fn new() -> Result<Self, MetalError> {
-        let mut cached = METAL_DIRECT
+        Self::cached(false)
+    }
+
+    fn cached(credit: bool) -> Result<Self, MetalError> {
+        let mut cached = METAL_DIRECT[usize::from(credit)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(direct) = cached.as_ref() {
@@ -1016,6 +1029,7 @@ impl MetalExecutor {
             });
         }
         let direct = Arc::new(DirectMetal::new(
+            credit,
             #[cfg(feature = "viz")]
             false,
         )?);
@@ -1252,9 +1266,18 @@ impl MetalExecutor {
         }
         // P18 c4: an image validated for this backend at compile is not validated again.
         let mut run_image = image.into();
-        run_image
-            .validate_for(Backend::Metal)
-            .map_err(|error| MetalError::Validation(error.to_string()))?;
+        #[cfg(feature = "metal-test-hooks")]
+        let validation = if config.allow_credit_for_testing {
+            crate::validate::validate_allowing_device_credit_for_testing(
+                run_image.image(),
+                Backend::Metal,
+            )
+        } else {
+            run_image.validate_for(Backend::Metal)
+        };
+        #[cfg(not(feature = "metal-test-hooks"))]
+        let validation = run_image.validate_for(Backend::Metal);
+        validation.map_err(|error| MetalError::Validation(error.to_string()))?;
         crate::phase_marks::mark("validated", 0);
         let image = run_image.image();
         validate_config(config)?;
@@ -1303,7 +1326,15 @@ impl MetalExecutor {
                 }
                 let planned_bytes = plan.device_bytes();
                 #[cfg(not(feature = "viz"))]
-                let buffers = MetalBuffers::new(&self.direct.device, plan)?;
+                let (buffers, active) = {
+                    let tag = plan.params[PARAM_PFC_OFFSET];
+                    let active = if crate::device_credit::credit_region_offset(tag).is_some() {
+                        Self::cached(true)?.direct
+                    } else {
+                        Arc::clone(&self.direct)
+                    };
+                    (MetalBuffers::new(&active.device, plan)?, active)
+                };
                 #[cfg(feature = "viz")]
                 let buffers = MetalBuffers::new(direct.device, plan)?;
                 crate::phase_marks::mark("uploaded", planned_bytes);
@@ -1318,7 +1349,7 @@ impl MetalExecutor {
                     &mut high_water_pipeline,
                 )?;
                 #[cfg(not(feature = "viz"))]
-                let timing = self.direct.run(
+                let timing = active.run(
                     &buffers,
                     attempt_config,
                     round_kernel,
@@ -1329,7 +1360,7 @@ impl MetalExecutor {
                 panic_after_execution_if_requested();
                 let run = buffers.finish(
                     #[cfg(not(feature = "viz"))]
-                    &self.direct,
+                    &active,
                     #[cfg(feature = "viz")]
                     direct,
                     &mut run_image,
@@ -1545,7 +1576,7 @@ pub fn mechanism_plane_words_metal_for_testing(
         .map_err(|error| MetalError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = MetalPlan::new(image, None, config, ObservationMode::Summary)?;
-    let pfc_offset = plan.params[PARAM_PFC_OFFSET];
+    let pfc_offset = crate::device_credit::pfc_region_offset(plan.params[PARAM_PFC_OFFSET]);
     let receiver_offset = plan.params[PARAM_RECEIVER_OFFSET] as usize;
     let receiver_markers = |marker: fn(u64) -> bool| {
         (0..image.flows.len())
@@ -1553,11 +1584,7 @@ pub fn mechanism_plane_words_metal_for_testing(
             .count()
     };
     Ok(crate::MechanismPlaneWords {
-        pfc_region_words: if pfc_offset == NONE {
-            0
-        } else {
-            plan.scheduler_state.len() - pfc_offset as usize
-        },
+        pfc_region_words: pfc_offset.map_or(0, |offset| plan.scheduler_state.len() - offset),
         dcqcn_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::DCQCN_RECEIVER_NO_CNP
                 || marker == crate::device_mechanism::DCQCN_RECEIVER_LAST_CNP
@@ -1571,12 +1598,10 @@ pub fn mechanism_plane_words_metal_for_testing(
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
         }),
-        pfc_class_words: if pfc_offset == NONE {
-            Vec::new()
-        } else {
-            let start = pfc_offset as usize + image.nodes.len();
+        pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
+            let start = offset + image.nodes.len();
             plan.scheduler_state[start..start + image.flows.len()].to_vec()
-        },
+        }),
     })
 }
 
@@ -2025,18 +2050,21 @@ impl MetalPlan {
         }
 
         let mut has_pfc = false;
+        let mut has_credit = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
                     has_pfc |= state.pfc_state().is_some();
+                    has_credit |= state.credit_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
                     has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
+                    has_credit |= queue.is_some_and(|q| q.credit_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {
@@ -2231,6 +2259,7 @@ impl MetalPlan {
             &flow_packet_counts,
             exclusive_horizon_ns,
             has_pfc,
+            has_credit,
             first_event_ns,
         )?;
         let observation_capacity = if observation_mode == ObservationMode::Full {
@@ -2271,7 +2300,7 @@ impl MetalPlan {
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -2467,14 +2496,24 @@ impl MetalPlan {
 
         let mut scheduler_state =
             prepare_device_schedulers(image).map_err(MetalError::Validation)?;
-        let pfc_offset = if has_pfc {
+        let pfc_param = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
                 .map_err(MetalError::Validation)?;
             debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(MetalError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(MetalError::Validation)?,
+                None => NONE,
+            }
         } else {
-            None
+            NONE
         };
 
         for event in &image.initial_events {
@@ -2618,7 +2657,7 @@ impl MetalPlan {
             tcp_state.layout.ledger_meta_offset as u64,
             config.round_threads_per_threadgroup as u64,
             streams.layout.round_scratch_offset as u64,
-            pfc_offset.map_or(NONE, |offset| offset as u64),
+            pfc_param,
             tcp_state
                 .layout
                 .roce_offset
@@ -3449,10 +3488,13 @@ fn derived_transition_bound(
     counts: &[usize],
     exclusive_horizon_ns: Option<u64>,
     has_pfc: bool,
+    has_credit: bool,
     first_event_ns: Option<u64>,
 ) -> Result<(usize, usize), MetalError> {
     let pfc_frames = if has_pfc {
         crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else if has_credit {
+        crate::device_credit::credit_frame_transition_bound(image, counts)
     } else {
         0
     };
@@ -3502,7 +3544,7 @@ fn derived_transition_bound(
                         counts[generator.flow.0 as usize],
                         first_event_ns,
                         exclusive_horizon_ns,
-                        has_pfc,
+                        has_pfc || has_credit,
                     ),
                 );
                 Ok(bound)
@@ -4876,10 +4918,23 @@ impl MetalBuffers {
                             node: Some(node.id),
                         })?;
                     }
-                    if params[PARAM_PFC_OFFSET] != NONE {
+                    if let Some(pfc_offset) =
+                        crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                    {
                         crate::device_pfc::restore_host_pfc(
                             &scheduler_state,
-                            params[PARAM_PFC_OFFSET] as usize,
+                            pfc_offset,
+                            lp,
+                            state,
+                        )
+                        .map_err(MetalError::Validation)?;
+                        crate::device_mechanism::recompute_pause_parked(image, state);
+                    } else if let Some(credit_offset) =
+                        crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                    {
+                        crate::device_credit::restore_host_credit(
+                            &scheduler_state,
+                            credit_offset,
                             lp,
                             state,
                         )
@@ -4895,10 +4950,22 @@ impl MetalBuffers {
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
                         restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
                             .map_err(MetalError::Validation)?;
-                        if params[PARAM_PFC_OFFSET] != NONE {
+                        if let Some(pfc_offset) =
+                            crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                        {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,
-                                params[PARAM_PFC_OFFSET] as usize,
+                                pfc_offset,
+                                lp,
+                                switch_queue,
+                            )
+                            .map_err(MetalError::Validation)?;
+                        } else if let Some(credit_offset) =
+                            crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                        {
+                            crate::device_credit::restore_credit_queue(
+                                &scheduler_state,
+                                credit_offset,
                                 lp,
                                 switch_queue,
                             )
@@ -5443,6 +5510,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
             }),
         10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
         11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        12 if metadata[1] != 0 && metadata[2] == 0 => {
+            Ok(PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: crate::LinkId(metadata[0]),
+                credits: metadata[1],
+            }))
+        }
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -5600,7 +5673,7 @@ impl DirectMetal {
         configured.map_or(working_set, |configured| configured.min(working_set))
     }
 
-    fn new(#[cfg(feature = "viz")] observed: bool) -> Result<Self, MetalError> {
+    fn new(credit: bool, #[cfg(feature = "viz")] observed: bool) -> Result<Self, MetalError> {
         let initialization_started = Instant::now();
         let device = MTLCreateSystemDefaultDevice().ok_or_else(|| {
             MetalError::Unavailable("system default device is unavailable".into())
@@ -5612,9 +5685,9 @@ impl DirectMetal {
             .ok_or_else(|| MetalError::Unavailable("command queue creation failed".into()))?;
         let pipeline_started = Instant::now();
         #[cfg(feature = "viz")]
-        let library = viz::compile(&device, observed)?;
+        let library = viz::compile(&device, observed, credit)?;
         #[cfg(not(feature = "viz"))]
-        let library = compile_library(&device, false)?;
+        let library = compile_library(&device, false, credit)?;
         // Compile in parallel and collect results in MetalKernel::ALL order.
         let pipelines = std::thread::scope(|scope| {
             let compiling = MetalKernel::ALL.map(|kernel| {
@@ -5784,7 +5857,7 @@ impl DirectMetal {
             let active = match high_water_pipeline {
                 Some(pipeline) => pipeline,
                 None => {
-                    let library = compile_library(&self.device, true)?;
+                    let library = compile_library(&self.device, true, false)?;
                     high_water_pipeline.insert(create_pipeline(
                         &self.device,
                         &library,
@@ -6063,6 +6136,7 @@ fn gpu_family_outcome(verdict: GpuFamilyVerdict, device_name: &str) -> Result<()
 fn compile_library(
     device: &ProtocolObject<dyn MTLDevice>,
     channel_high_water: bool,
+    credit: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, MetalError> {
     #[cfg(feature = "metal-test-hooks")]
     let instrumented_source = format!(
@@ -6077,6 +6151,9 @@ fn compile_library(
     let active_source;
     let source = if channel_high_water {
         active_source = format!("#define DAYS_CHANNEL_HIGH_WATER 1\n{source}");
+        &active_source
+    } else if credit {
+        active_source = format!("#define DAYS_CREDIT 1\n{source}");
         &active_source
     } else {
         source
@@ -6933,6 +7010,89 @@ mod tests {
         assert_eq!(waves, 2);
         assert_eq!(mid_round_syncs, 1);
         assert!(attempts <= 128);
+    }
+
+    #[test]
+    fn decode_packet_kind_round_trips_credit_return() {
+        let header = crate::CreditReturnHeader {
+            controlled_link: crate::LinkId(17),
+            credits: 4,
+        };
+        let kind = crate::PacketKind::CreditReturn(header);
+        let packet = crate::PacketDescriptor {
+            id: crate::PayloadId(0),
+            flow: crate::FlowId(0),
+            size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+            ecn_marked: false,
+            kind,
+        };
+        let word = super::encode_packet_kind_word(packet);
+        let mut meta = [0_u64; 3];
+        super::encode_packet_metadata(kind, &mut meta);
+        assert_eq!(meta, [17, 4, 0]);
+        assert_eq!(super::decode_packet_kind(word, &meta).unwrap(), kind);
+        assert!(super::decode_packet_kind(word, &[17, 0, 0]).is_err());
+        assert!(super::decode_packet_kind(word, &[17, 4, 1]).is_err());
+    }
+
+    #[test]
+    fn metal_plan_packs_credit_region_and_refuses_plain_kernel() {
+        let image = crate::device_credit::tests::sample_credit_image();
+        let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+        let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+        let plan = super::MetalPlan::new_with_entity_capacity_floors(
+            &image,
+            None,
+            MetalConfig::default(),
+            crate::ObservationMode::Summary,
+            &mut channel_floors,
+            &mut tcp_floors,
+        )
+        .expect("MetalPlan builds for credited image");
+        let raw_param = plan.params[super::PARAM_PFC_OFFSET];
+        assert_eq!(crate::device_credit::pfc_region_offset(raw_param), None);
+        let region = crate::device_credit::credit_region_offset(raw_param)
+            .expect("credit region tagged on PARAM_PFC_OFFSET");
+        assert!(matches!(
+            plan.refuse_plain_round_kernel(),
+            Err(MetalError::MechanismsKernelRequired { .. })
+        ));
+        assert_eq!(
+            crate::device_mechanism::RoundKernel::for_image(&image),
+            crate::device_mechanism::RoundKernel::Mechanisms
+        );
+
+        let mut restored_host = image.host_states[0].clone();
+        restored_host
+            .pfc
+            .as_deref_mut()
+            .unwrap()
+            .credit
+            .as_deref_mut()
+            .unwrap()
+            .available_credits = 0;
+        crate::device_credit::restore_host_credit(
+            &plan.scheduler_state,
+            region,
+            0,
+            &mut restored_host,
+        )
+        .expect("restore host credit from plan");
+        assert_eq!(restored_host.credit_state().unwrap().available_credits, 5);
+
+        let mut restored_sw = image.switch_states[0].queues[0].clone();
+        restored_sw.credit_state_mut().unwrap().ingresses[0].occupancy_units = 0;
+        crate::device_credit::restore_credit_queue(
+            &plan.scheduler_state,
+            region,
+            1,
+            &mut restored_sw,
+        )
+        .expect("restore switch credit from plan");
+        assert_eq!(
+            restored_sw.credit_state().unwrap().ingresses[0].occupancy_units,
+            2
+        );
     }
 }
 
