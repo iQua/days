@@ -3,7 +3,7 @@ title: Wire Formats v1 and v2
 description: Byte-level reference for DVIZ records, the optional placement block, the display digest and the reader's validation rules.
 ---
 
-**Scope: Days.** Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
+Both recordings and WebSocket feeds use DVIZ. The [sampled v2 format](#sampled-windows-in-v2) changes the update records of the exact v1 format described first. The Rust implementation is `src/viz/wire.rs` with `src/viz/wire/`, and the browser implementation is `viz/viewer/wire.js` and `viz/viewer/decoder.js`. Both pass the golden streams in `viz/golden/`.
 
 ## Framing
 

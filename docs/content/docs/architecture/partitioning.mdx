@@ -3,7 +3,7 @@ title: Partitioned Execution
 description: How Days splits one simulation across CPU pools and CUDA devices and exchanges cross-partition events as frames, with byte-identical results.
 ---
 
-**Scope: Days.** A partitioned run splits one simulation image into `k` partitions. Each partition owns whole LPs and runs on its own CPU worker pool or CUDA plan. The partitions run the same safe-horizon rounds as a single backend, and between rounds they exchange the events that cross from one partition to another. The complete state of a partitioned run is byte-identical to the Scalar oracle's for every `k`, map, and mix of partition kinds, compared under the same observation mode and with diagnostic planes treated alike (see [Results and fingerprints](#results-and-fingerprints)).
+A partitioned run splits one simulation image into `k` partitions. Each partition owns whole LPs and runs on its own CPU worker pool or CUDA plan. The partitions run the same safe-horizon rounds as a single backend, and between rounds they exchange the events that cross from one partition to another. The complete state of a partitioned run is byte-identical to the Scalar oracle's for every `k`, map, and mix of partition kinds, compared under the same observation mode and with diagnostic planes treated alike (see [Results and fingerprints](#results-and-fingerprints)).
 
 Partitioned execution is a library interface: `days_executor::partition::run_partitioned`. The `days` CLI and scenario files have no partition option yet. The CLI's `--static-partition` flag is a different setting: it chooses how one CPU backend assigns LPs to its own workers.
 
