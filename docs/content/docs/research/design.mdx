@@ -6,8 +6,8 @@ description: The exact execution model, its proof surface, and the canonicalize-
 If you are looking for a practical guide, start with
 [/docs/verification/design](/docs/verification/design). This page covers
 three designs that are related but distinct: the exact engine's execution
-model and its Lean proof surface, and the trace-certificate machinery that
-checks protocols on both engines.
+model, its Lean proof surface, and the trace-certificate machinery that
+checks its protocols.
 
 ## The exact execution model, mechanically
 
@@ -25,10 +25,9 @@ are exchanged at a barrier, and the exchange merges them canonically. The
 implementation lives in `executor/src/event.rs` and
 `executor/src/safe_horizon.rs`.
 
-Terminology is deliberate throughout these docs: **actor / model / mailbox**
-describe the legacy Nexosim engine; **LP / image / event / transition**
-describe the exact executor. The exact engine is not an actor runtime: its
-protocols are compiled state machines over an immutable image.
+These docs use **LP / image / event / transition** for the executor's
+concepts. The executor is not an actor runtime: its protocols are compiled
+state machines over an immutable image.
 
 ## The proof surface
 
@@ -51,7 +50,7 @@ see [Executor proof surface](/docs/verification/design#executor-proof-surface).
 ## Trace certificates: workflow and trust boundary
 
 LeanGuard follows an **untrusted producer / trusted checker** model: Days
-(either engine) is an untrusted trace producer; the checker (Lean
+is an untrusted trace producer; the checker (Lean
 executable + Lean kernel) is the trusted consumer. This shrinks the trusted
 computing base: you do not need to verify the simulator runtime, only that
 the emitted certificate matches the reference semantics.
@@ -60,17 +59,12 @@ the emitted certificate matches the reference semantics.
 
 Trace rows can be emitted in nondeterministic file order due to
 concurrency and buffering, so acceptance is defined over a canonicalized
-trace. The canonical key differs by lineage:
-
-- **Legacy protocol families** sort rows by `(time_ns, event_id)` and
-  reject duplicate keys. Canonicalization costs `O(n log n)` before the
-  replay. Given launch data (`--pause-clock-ns`), the legacy PFC checker
-  instead rejects duplicate keys, pairs frames in `(event_id, time_ns)`
-  order, and replays by resolved simulator time and `event_id`.
-- **Days families** (`days_*_check`) key on the full `EventKey`
-  `(time_ns, phase, origin_node, origin_sequence)`; several strict-order
-  checkers require the trace to arrive already in canonical order and
-  reject otherwise, so the sort-based cost model does not apply to them.
+trace. The Days families (`days_*_check`) key on the full `EventKey`
+`(time_ns, phase, origin_node, origin_sequence)`. Checkers that sort reject
+duplicate keys, and canonicalization costs `O(n log n)` before the replay.
+Several strict-order checkers instead require the trace to arrive already in
+canonical order and reject otherwise, so the sort-based cost model does not
+apply to them.
 
 See also: [/docs/reference/traces/schema](/docs/reference/traces/schema).
 

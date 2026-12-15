@@ -6,7 +6,7 @@ description: The proof surfaces, trace certificates, and evaluation narrative be
 This section is the research-oriented documentation. If you want to *use*
 the verification tooling, start with [/docs/verification](/docs/verification).
 
-Three distinct verification surfaces coexist in this repository, and it
+Two distinct verification surfaces coexist in this repository, and it
 helps to know which one a page is about:
 
 1. **Execution-model proofs** (`lean/DaysExecutor*`): five Lean theorems
@@ -15,15 +15,11 @@ helps to know which one a page is about:
    reordering license. These govern the executor itself.
 2. **Days certificates**: trace-level conformance for the Days
    protocols (`days_*_check`), keyed by the full `EventKey` order.
-3. **Legacy LeanGuard CSV replay**: the original certificate machinery for
-   the legacy engine's floating-point protocols, keyed by
-   `(time_ns, event_id)`.
 
 <Cards>
   <Card title="Paper summary" href="/docs/research/paper-summary" />
   <Card title="Design (trace certificates)" href="/docs/research/design" />
   <Card title="Protocol instantiations" href="/docs/research/instantiations" />
-  <Card title="What ACCEPT certifies (DCQCN)" href="/docs/research/dcqcn-certificates" />
   <Card title="Test generation (semantic coverage)" href="/docs/research/test-generation" />
   <Card title="LeanGuard overview (use)" href="/docs/verification" />
 </Cards>

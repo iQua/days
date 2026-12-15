@@ -4,7 +4,7 @@ description: The research narrative behind LeanGuard trace certificates and the 
 ---
 
 Two research lines share this repository: **LeanGuard**, the trace-certificate
-methodology built on the legacy engine, and **Days**, the exact executor,
+methodology, and **Days**, the exact executor,
 whose execution model is itself proved in Lean and whose backends are held to
 byte-identity. This page summarizes both, and is careful to separate shipped
 code, committed fixtures, and external campaign evidence.
@@ -17,10 +17,8 @@ LeanGuard follows an "untrusted producer / trusted checker" workflow:
 
 1. **The simulator** emits a *per-transition* trace (one row per protocol transition),
    including a deterministic snapshot of post-state.
-2. A **Lean 4 checker** canonicalizes the trace. Legacy protocol families
-   sort by `(time_ns, event_id)` and reject duplicates; Days checkers
-   key on the full `EventKey`, and some require already-strict canonical
-   order.
+2. A **Lean 4 checker** canonicalizes the trace. Days checkers key on the
+   full `EventKey`, and some require already-strict canonical order.
 3. The checker **replays** an executable reference model and returns
    `ACCEPT` or `REJECT` with the first counterexample row.
 
@@ -49,9 +47,8 @@ warm start that affects sizing only. The largest committed fixture runs
 (`configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml`).
 
 The tree also ships the TCP corpus byte-identity gate
-(`validation/tests/tcp_corpora.rs`), CUDA upload provisioning for
-unified-memory hosts, strict legacy configuration validation, and the
-TOML `csv_logging` switch for legacy runs.
+(`validation/tests/tcp_corpora.rs`) and CUDA upload provisioning for
+unified-memory hosts.
 
 ## Runnable benchmarks
 
@@ -77,7 +74,7 @@ and **not merged**. They are recorded here because the method is the point:
 
 The E6 UDP/CBR fixture family is committed in this tree and runnable. Its
 multi-engine comparison campaigns (against sequential and MPI ns-3, Unison,
-GeDES, and the legacy engine) remain external campaign evidence, recorded in
+and GeDES) remain external campaign evidence, recorded in
 the project's evidence archive with machine-qualified results. Results
 quoted from those campaigns carry their machine and clock definitions at the
 citation site.
