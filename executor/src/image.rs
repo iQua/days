@@ -214,13 +214,50 @@ pub struct SwitchQueueState {
     pub queue_capacity_packets: u64,
     /// Deterministic admission/marking policy. TailDrop preserves the original capacity field.
     pub drop_mark: DropMarkPolicy,
-    /// Optional IEEE 802.1Qbb-style per-priority pause state and ingress monitor.
-    pub pfc: Option<PfcQueueState>,
+    /// Optional switch-queue link flow control: IEEE 802.1Qbb PFC pause/ingress state (stored
+    /// inline with zero extra allocation) or hop-by-hop credit flow control (FAB-B). Stored in an
+    /// `Option<SwitchLinkControl>` whose size stays 216 bytes via `Vec`'s capacity niche, keeping
+    /// `SwitchQueueState` at its exact 496-byte budget.
+    pub pfc: Option<SwitchLinkControl>,
     pub queue: VecDeque<PayloadId>,
     /// Packet committed to the non-preemptive transmission currently in progress.
     pub in_service: Option<PayloadId>,
     /// Whether this queue already owns a future `TxReady` decision point.
     pub tx_ready_pending: bool,
+}
+
+impl SwitchQueueState {
+    #[inline(always)]
+    pub fn pfc_state(&self) -> Option<&PfcQueueState> {
+        match self.pfc.as_ref() {
+            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn pfc_state_mut(&mut self) -> Option<&mut PfcQueueState> {
+        match self.pfc.as_mut() {
+            Some(SwitchLinkControl::Pfc(pfc)) => Some(pfc),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn credit_state(&self) -> Option<&CreditQueueState> {
+        match self.pfc.as_ref() {
+            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn credit_state_mut(&mut self) -> Option<&mut CreditQueueState> {
+        match self.pfc.as_mut() {
+            Some(SwitchLinkControl::Credit(credit)) => Some(credit),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Debug for SwitchQueueState {
@@ -233,8 +270,14 @@ impl fmt::Debug for SwitchQueueState {
         if self.drop_mark != DropMarkPolicy::TailDrop {
             debug.field("drop_mark", &self.drop_mark);
         }
-        if self.pfc.is_some() {
-            debug.field("pfc", &self.pfc);
+        match &self.pfc {
+            None => {}
+            Some(SwitchLinkControl::Pfc(pfc)) => {
+                debug.field("pfc", &Some(pfc));
+            }
+            Some(SwitchLinkControl::Credit(credit)) => {
+                debug.field("credit", credit);
+            }
         }
         debug
             .field("queue", &self.queue)
@@ -244,26 +287,167 @@ impl fmt::Debug for SwitchQueueState {
     }
 }
 
-/// Egress pause state of one host whose egress link is PFC-controlled (P15 host-link PFC).
+/// Queue-level link flow control owned by a switch egress queue: mutually exclusive PFC state
+/// (216 B inline, zero extra allocation on PFC runs) or boxed hop-by-hop credit state (8 B).
+/// `Option<SwitchLinkControl>` stays 216 B via `PfcQueueState::ingresses`'s `Vec` capacity niche.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SwitchLinkControl {
+    Pfc(PfcQueueState),
+    Credit(Box<CreditQueueState>),
+}
+
+impl SwitchLinkControl {
+    #[inline(always)]
+    pub fn as_pfc(&self) -> Option<&PfcQueueState> {
+        match self {
+            Self::Pfc(pfc) => Some(pfc),
+            Self::Credit(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_pfc_mut(&mut self) -> Option<&mut PfcQueueState> {
+        match self {
+            Self::Pfc(pfc) => Some(pfc),
+            Self::Credit(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_credit(&self) -> Option<&CreditQueueState> {
+        match self {
+            Self::Credit(credit) => Some(credit),
+            Self::Pfc(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub fn as_credit_mut(&mut self) -> Option<&mut CreditQueueState> {
+        match self {
+            Self::Credit(credit) => Some(credit),
+            Self::Pfc(_) => None,
+        }
+    }
+}
+
+impl From<PfcQueueState> for SwitchLinkControl {
+    fn from(pfc: PfcQueueState) -> Self {
+        Self::Pfc(pfc)
+    }
+}
+
+/// Wire size of a credit-return control frame, matching the 64-byte PFC frame shape so the
+/// reverse control channel keeps the same positive lookahead bound.
+pub const CREDIT_RETURN_FRAME_BYTES: u64 = 64;
+
+/// Upstream egress credit counter owned by one host or switch egress LP whose egress link is
+/// credit-controlled (FAB-B hop-by-hop credit flow control).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CreditEgressState {
+    /// Free buffer units currently available at the downstream ingress of the controlled link.
+    pub available_credits: u64,
+    /// Initial credit grant (one buffer pool per input link, in MTU credit units).
+    pub initial_credits: u64,
+    /// Size of one credit unit in bytes (MTU units).
+    pub unit_bytes: u64,
+}
+
+impl CreditEgressState {
+    /// Credit units required by a packet of `size_bytes`.
+    #[inline(always)]
+    pub const fn packet_units(self, size_bytes: u64) -> u64 {
+        if size_bytes == 0 {
+            0
+        } else {
+            size_bytes.div_ceil(self.unit_bytes)
+        }
+    }
+}
+
+/// Downstream per-input-link credit-return state owned by one switch egress LP.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CreditIngressState {
+    pub controlled_link: LinkId,
+    /// Index of the reverse control lane in `SimulationImage::channels`.
+    pub control_channel_index: u32,
+    /// Size of one credit unit in bytes (matches the upstream link's `unit_bytes`).
+    pub unit_bytes: u64,
+    /// Fixed coalescing threshold `m` in credit units (`>= 1`).
+    pub coalesce_units: u64,
+    /// Credit units of packets from `controlled_link` currently queued in this egress queue.
+    pub occupancy_units: u64,
+    /// Dequeued credit units from `controlled_link` waiting for coalesced return.
+    pub pending_return_units: u64,
+}
+
+impl CreditIngressState {
+    /// Credit units accounted to a packet of `size_bytes`.
+    #[inline(always)]
+    pub const fn packet_units(self, size_bytes: u64) -> u64 {
+        if size_bytes == 0 {
+            0
+        } else {
+            size_bytes.div_ceil(self.unit_bytes)
+        }
+    }
+}
+
+/// Hop-by-hop credit state owned by one switch egress queue (reusing the PFC paused-queue path).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CreditQueueState {
+    /// Upstream credit counter when this queue's egress link is credited (`Switch -> Switch`), or
+    /// `None` when the egress link terminates at a host.
+    pub egress: Option<CreditEgressState>,
+    /// Downstream return trackers for each credited incoming link feeding this queue.
+    pub ingresses: Vec<CreditIngressState>,
+}
+
+/// Egress pause state of one host whose egress link is PFC-controlled (P15 host-link PFC) or
+/// credit-controlled (FAB-B hop-by-hop credit flow control).
 ///
 /// The switch egress LPs that monitor the host's link assert pause per priority, as they do for a
 /// switch queue (`PfcQueueState::paused_by_controller`). A queue pair whose data class is paused
-/// parks its pacer at its next tick (ruling H1 (b)); `pause_parked` holds those queue pairs so
-/// that the RESUME that ends the pause restarts exactly them, without a scan of the host's
-/// generators.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// (or lacks credit on a credited egress) parks its pacer at its next tick (ruling H1 (b));
+/// `pause_parked` holds those queue pairs so that the RESUME or credit return restarts exactly
+/// them, without a scan of the host's generators.
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct HostPfcState {
     /// Downstream controller LPs currently asserting pause for each priority. A priority remains
     /// paused until every asserting controller has resumed.
     pub paused_by_controller: [BTreeSet<NodeId>; 8],
-    /// Generator positions (canonical `FlowId` order) of the queue pairs a paused tick parked, by
-    /// data class.
+    /// Generator positions (canonical `FlowId` order) of the queue pairs a paused or
+    /// credit-blocked tick parked, by data class.
     pub pause_parked: [BTreeSet<usize>; 8],
+    /// Upstream egress credit counter when this host's egress link is credit-controlled, or `None`
+    /// on a PFC-controlled host. Boxed so `HostPfcState` grows by only 8 B (keeping
+    /// `rail_mini_roce` within its byte cap) and `HostState` stays 224 B.
+    pub credit: Option<Box<CreditEgressState>>,
+}
+
+impl fmt::Debug for HostPfcState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("HostPfcState");
+        debug
+            .field("paused_by_controller", &self.paused_by_controller)
+            .field("pause_parked", &self.pause_parked);
+        // Omitting the absent credit field preserves every frozen PFC image and result byte.
+        if let Some(credit) = &self.credit {
+            debug.field("credit", credit);
+        }
+        debug.finish()
+    }
 }
 
 impl HostPfcState {
     pub fn is_paused(&self, priority: usize) -> bool {
         !self.paused_by_controller[priority].is_empty()
+    }
+
+    pub const fn has_credit(&self) -> bool {
+        self.credit.is_some()
     }
 }
 
@@ -985,6 +1169,14 @@ pub struct PfcHeader {
     pub pause: bool,
 }
 
+/// Credit-return control payload carried by an ordinary reverse-channel `RemoteArrival`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CreditReturnHeader {
+    pub controlled_link: LinkId,
+    pub credits: u64,
+}
+
 /// Typed CNP feedback metadata carried by an ordinary reverse-channel `RemoteArrival`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1045,7 +1237,7 @@ pub struct RoceAckHeader {
 
 /// Closed packet direction used to route ordinary data and feedback packets.
 #[repr(C, u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub enum PacketKind {
     Data = 0,
     Feedback = 1,
@@ -1066,19 +1258,45 @@ pub enum PacketKind {
     /// pair's lane to the target host, where its `size_bytes` (the whole chunk) arrive at once. It
     /// is never enqueued, transmitted on a link or acknowledged.
     StageNotify = 11,
+    /// A hop-by-hop credit return (FAB-B): emitted by a downstream switch egress LP on dequeue
+    /// back to the upstream owner of the controlled link, over the reverse control channel.
+    CreditReturn(CreditReturnHeader) = 12,
+}
+
+impl PartialEq for PacketKind {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Data, Self::Data)
+            | (Self::Feedback, Self::Feedback)
+            | (Self::RocePacingTimer, Self::RocePacingTimer)
+            | (Self::StageNotify, Self::StageNotify) => true,
+            (Self::TcpData(a), Self::TcpData(b)) => a == b,
+            (Self::TcpAck(a), Self::TcpAck(b)) => a == b,
+            (Self::Pfc(a), Self::Pfc(b)) => a == b,
+            (Self::DcqcnCnp(a), Self::DcqcnCnp(b)) => a == b,
+            (Self::RoceData(a), Self::RoceData(b)) => a == b,
+            (Self::RoceAck(a), Self::RoceAck(b)) | (Self::RoceNack(a), Self::RoceNack(b)) => a == b,
+            (Self::CreditReturn(a), Self::CreditReturn(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl PacketKind {
+    #[inline(always)]
     pub const fn is_data(self) -> bool {
         matches!(self, Self::Data | Self::TcpData(_) | Self::RoceData(_))
     }
 
+    #[inline(always)]
     pub const fn is_feedback(self) -> bool {
         matches!(
             self,
             Self::Feedback
                 | Self::TcpAck(_)
                 | Self::Pfc(_)
+                | Self::CreditReturn(_)
                 | Self::DcqcnCnp(_)
                 | Self::RoceAck(_)
                 | Self::RoceNack(_)
@@ -1116,6 +1334,7 @@ impl PacketKind {
             Self::RoceNack(_) => 9,
             Self::RocePacingTimer => 10,
             Self::StageNotify => 11,
+            Self::CreditReturn(_) => 12,
         }
     }
 }
@@ -1552,5 +1771,23 @@ mod tests {
             "FlowGeneratorState grew to {size} B, above {FLOW_GENERATOR_STATE_MAX_BYTES} B: keep \
              per-generator stage data in the host's `stages` table"
         );
+    }
+
+    /// FAB-B layout and Debug preservation budget: credit state adds zero bytes to `HostState`
+    /// (224 B), `SwitchState` (64 B), `SwitchQueueState` (496 B), `PfcQueueState` (216 B), and
+    /// `PacketKind` (32 B), and `HostPfcState` / `SwitchQueueState` with PFC keep exact `main`
+    /// `Debug` output.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn credit_state_preserves_host_and_packet_kind_budgets_and_pfc_debug() {
+        assert_eq!(std::mem::size_of::<HostState>(), 224);
+        assert_eq!(std::mem::size_of::<super::SwitchState>(), 64);
+        assert_eq!(std::mem::size_of::<super::SwitchQueueState>(), 496);
+        assert_eq!(std::mem::size_of::<super::PfcQueueState>(), 216);
+        assert_eq!(std::mem::size_of::<Option<super::SwitchLinkControl>>(), 216);
+        assert_eq!(std::mem::size_of::<PacketKind>(), 32);
+        assert_eq!(std::mem::size_of::<super::CreditReturnHeader>(), 16);
+        let pfc_host = HostPfcState::default();
+        assert!(!format!("{pfc_host:#?}").contains("credit"));
     }
 }

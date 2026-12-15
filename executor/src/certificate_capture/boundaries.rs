@@ -192,7 +192,7 @@ impl ProducerWitnesses {
                             .unwrap(),
                         }
                         scheduler(&mut self.queues, &q.scheduler);
-                        if let Some(pfc) = &q.pfc {
+                        if let Some(pfc) = q.pfc_state() {
                             for (p, controllers) in pfc.paused_by_controller.iter().enumerate() {
                                 writeln!(
                                     self.pauses,

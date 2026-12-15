@@ -111,6 +111,7 @@ impl ProducerWitnesses {
                 h.priority,
                 bit(h.pause)
             ),
+            CreditReturn(h) => writeln!(csv, ",,,,,,,,{},{},", h.controlled_link.0, h.credits),
             Data | Feedback | RocePacingTimer | StageNotify => writeln!(csv, ",,,,,,,,,,"),
         }
         .unwrap();
@@ -195,7 +196,10 @@ pub(super) fn hop(
     packet: &PacketDescriptor,
     sender: NodeId,
 ) -> Option<usize> {
-    if matches!(packet.kind, PacketKind::Pfc(_) | PacketKind::StageNotify) {
+    if matches!(
+        packet.kind,
+        PacketKind::Pfc(_) | PacketKind::CreditReturn(_) | PacketKind::StageNotify
+    ) {
         return None;
     }
     let flow = &image.flows[packet.flow.0 as usize];

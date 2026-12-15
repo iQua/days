@@ -132,7 +132,7 @@ fn sample(node: NodeDescriptor, state: &TransitionState<'_>) -> Option<(LinkId, 
                 u128::from(state.viz_wait()),
                 q.queue.len(),
                 q.in_service,
-                q.pfc.as_ref().map_or(0, |p| mask(&p.paused_by_controller)),
+                q.pfc_state().map_or(0, |p| mask(&p.paused_by_controller)),
             )
         }
     };

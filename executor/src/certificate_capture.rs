@@ -559,7 +559,7 @@ pub fn ensure_from_zero_image(image: &SimulationImage) -> Result<(), Certificate
                     reason: "switch scheduler state is not pristine",
                 });
             }
-            if let Some(pfc) = &queue.pfc {
+            if let Some(pfc) = queue.pfc_state() {
                 if pfc.paused_by_controller.iter().any(|set| !set.is_empty())
                     || pfc.ingresses.iter().any(|ingress| {
                         ingress.occupancy_bytes != [0; 8] || ingress.pause_asserted != [false; 8]
@@ -1185,6 +1185,7 @@ const fn packet_kind_name(kind: PacketKind) -> &'static str {
         PacketKind::RoceNack(_) => "roce_nack",
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
+        PacketKind::CreditReturn(_) => "credit_return",
     }
 }
 
@@ -1248,7 +1249,7 @@ pub fn taildrop_transitions_csv(
             )
             .expect("writing to String cannot fail");
 
-            if let Some(pfc) = &queue.pfc {
+            if let Some(pfc) = queue.pfc_state() {
                 let mut ingresses: Vec<_> = pfc.ingresses.iter().collect();
                 ingresses.sort_by_key(|ingress| ingress.controlled_link);
                 for ingress in ingresses {

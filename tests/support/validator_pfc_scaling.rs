@@ -40,7 +40,7 @@ fn independent_paths(count: usize) -> SimulationImage {
         for ingress in state
             .queues
             .iter()
-            .filter_map(|queue| queue.pfc.as_ref())
+            .filter_map(|queue| queue.pfc_state())
             .flat_map(|pfc| &pfc.ingresses)
         {
             let lane = image.channels[ingress.control_channel_index as usize];

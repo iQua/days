@@ -249,7 +249,7 @@ impl Scenario {
             .switch_states
             .iter()
             .flat_map(|state| &state.queues)
-            .filter_map(|queue| queue.pfc.as_ref())
+            .filter_map(|queue| queue.pfc_state())
             .map(|pfc| pfc.ingresses.len())
             .sum();
         assert_eq!(pfc_monitors, monitors, "{fixture}: PFC ingress monitors");

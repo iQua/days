@@ -467,7 +467,7 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
                 scheduler: SchedulerKind::Fifo,
                 queue_capacity_packets: 16,
                 drop_mark: DropMarkPolicy::TailDrop,
-                pfc: Some(pfc),
+                pfc: Some(pfc.into()),
                 queue: VecDeque::new(),
                 in_service: None,
                 tx_ready_pending: false,

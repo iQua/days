@@ -3896,8 +3896,10 @@ fn add_flow_route_capacities(
         PacketKind::Feedback | PacketKind::TcpAck(_) => {
             (flow.reverse_route.as_slice(), flow.source)
         }
-        PacketKind::Pfc(_) => {
-            unreachable!("PFC frames travel on control lanes, never on a flow route")
+        PacketKind::Pfc(_) | PacketKind::CreditReturn(_) => {
+            unreachable!(
+                "PFC and credit-return frames travel on control lanes, never on a flow route"
+            )
         }
         PacketKind::DcqcnCnp(_) => (flow.reverse_route.as_slice(), flow.source),
         PacketKind::RoceData(_) => (flow.route.as_slice(), flow.target),
@@ -4795,6 +4797,7 @@ fn packet_metadata(kind: PacketKind) -> [u64; 3] {
             u64::from(header.priority),
             u64::from(header.pause),
         ],
+        PacketKind::CreditReturn(header) => [header.controlled_link.0, header.credits, 0],
         PacketKind::DcqcnCnp(header) => [header.trigger_payload.0, 0, 0],
         PacketKind::RoceData(header) => [
             header.psn,

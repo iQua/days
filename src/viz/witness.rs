@@ -93,7 +93,7 @@ pub(super) fn full_event_limit(image: &SimulationImage) -> Result<u128, String> 
     let mut width = 8; // FIFO paused priorities
     for q in image.switch_states.iter().flat_map(|s| &s.queues) {
         // Both the old and new PFC sets can contain every downstream controller.
-        if let Some(pfc) = &q.pfc {
+        if let Some(pfc) = q.pfc_state() {
             for ingress in &pfc.ingresses {
                 let count = controllers.entry(ingress.controlled_link).or_insert(0u128);
                 *count += 1;
@@ -302,8 +302,7 @@ fn gauges(dict: &Dict, state: &RunResult, rows: &mut [Sample]) -> Result<(), Str
                 id,
                 &queue.queue,
                 queue
-                    .pfc
-                    .as_ref()
+                    .pfc_state()
                     .map_or(0, |x| mask(&x.paused_by_controller)),
             )?;
         }
@@ -375,10 +374,10 @@ mod tests {
             .switch_states
             .iter()
             .flat_map(|s| &s.queues)
-            .find(|q| q.pfc.as_ref().is_some_and(|p| !p.ingresses.is_empty()))
+            .find(|q| q.pfc_state().is_some_and(|p| !p.ingresses.is_empty()))
             .unwrap()
             .clone();
-        controller.pfc.as_mut().unwrap().ingresses.truncate(1);
+        controller.pfc_state_mut().unwrap().ingresses.truncate(1);
         image.switch_states.truncate(1);
         image.switch_states[0].queues = vec![controller; 3];
         assert_eq!(

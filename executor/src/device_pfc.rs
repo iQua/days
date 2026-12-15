@@ -174,7 +174,7 @@ fn link_controllers(
             let monitors = image.switch_states[node.state_slot as usize]
                 .queues
                 .iter()
-                .filter_map(|queue| queue.pfc.as_ref())
+                .filter_map(|queue| queue.pfc_state())
                 .flat_map(|pfc| &pfc.ingresses);
             if monitors
                 .into_iter()
@@ -200,7 +200,7 @@ enum PfcRow<'a> {
 impl PfcRow<'_> {
     fn paused(&self) -> &[BTreeSet<NodeId>; 8] {
         match self {
-            Self::Switch(queue) => &queue.pfc.as_ref().expect("a PFC row").paused_by_controller,
+            Self::Switch(queue) => &queue.pfc_state().expect("a PFC row").paused_by_controller,
             Self::Host(state) => {
                 &state
                     .pfc
@@ -221,7 +221,7 @@ impl PfcRow<'_> {
 
     fn ingress_count(&self) -> usize {
         match self {
-            Self::Switch(queue) => queue.pfc.as_ref().map_or(0, |pfc| pfc.ingresses.len()),
+            Self::Switch(queue) => queue.pfc_state().map_or(0, |pfc| pfc.ingresses.len()),
             Self::Host(_) => 0,
         }
     }
@@ -257,15 +257,33 @@ fn pfc_rows(image: &SimulationImage) -> impl Iterator<Item = (usize, PfcRow<'_>)
             NodeKind::Switch => image.switch_states[node.state_slot as usize]
                 .queues
                 .first()
-                .filter(|queue| queue.pfc.is_some())
+                .filter(|queue| queue.pfc_state().is_some())
                 .map(|queue| (lp, PfcRow::Switch(queue))),
             NodeKind::Host => image
                 .host_states
                 .get(node.state_slot as usize)
-                .filter(|state| state.pfc.is_some())
+                .filter(|state| state.pfc.as_deref().is_some_and(|pfc| !pfc.has_credit()))
                 .map(|state| (lp, PfcRow::Host(state))),
         }
     })
+}
+
+/// Whether the image carries any hop-by-hop credit flow-control state or in-flight credit returns.
+pub(crate) fn image_has_credit(image: &SimulationImage) -> bool {
+    image
+        .host_states
+        .iter()
+        .any(|state| state.pfc.as_deref().is_some_and(|pfc| pfc.has_credit()))
+        || image.switch_states.iter().any(|state| {
+            state
+                .queues
+                .iter()
+                .any(|queue| queue.credit_state().is_some())
+        })
+        || image
+            .initial_packets
+            .iter()
+            .any(|packet| matches!(packet.kind, crate::PacketKind::CreditReturn(_)))
 }
 
 /// Whether the image carries any PFC state (switch queues or host egress), which is exactly when
@@ -285,7 +303,7 @@ pub(crate) fn pfc_control_lane_producers(image: &SimulationImage) -> Vec<(u64, u
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .filter_map(|queue| queue.pfc.as_ref())
+        .filter_map(|queue| queue.pfc_state())
         .flat_map(|pfc| &pfc.ingresses)
         .filter_map(|ingress| image.channels.get(ingress.control_channel_index as usize))
         .map(|channel| (channel.source.0, channel.target.0 as usize))
@@ -411,7 +429,7 @@ pub(crate) fn append_pfc_region(
         }
         match row {
             PfcRow::Switch(queue) => {
-                let pfc = queue.pfc.as_ref().expect("a PFC row");
+                let pfc = queue.pfc_state().expect("a PFC row");
                 for (index, ingress) in pfc.ingresses.iter().enumerate() {
                     let base = tail + index * PFC_INGRESS_WORDS;
                     let channel = image
@@ -541,7 +559,7 @@ pub(crate) fn restore_pfc_queue(
     queue: &mut SwitchQueueState,
 ) -> Result<(), String> {
     let row_word = words[region + lp];
-    let Some(pfc) = queue.pfc.as_mut() else {
+    let Some(pfc) = queue.pfc_state_mut() else {
         return if row_word == NONE {
             Ok(())
         } else {

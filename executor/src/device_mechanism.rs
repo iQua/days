@@ -103,7 +103,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     for packet in &image.initial_packets {
         match packet.kind {
             PacketKind::DcqcnCnp(_) => flags |= MECHANISM_DCQCN,
-            PacketKind::Pfc(_) => flags |= MECHANISM_PFC,
+            PacketKind::Pfc(_) | PacketKind::CreditReturn(_) => flags |= MECHANISM_PFC,
             PacketKind::RoceData(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
@@ -1219,10 +1219,10 @@ mod tests {
             scheduler: crate::SchedulerKind::Fifo,
             queue_capacity_packets: 0,
             drop_mark: crate::DropMarkPolicy::TailDrop,
-            pfc: Some(crate::PfcQueueState {
+            pfc: Some(crate::SwitchLinkControl::Pfc(crate::PfcQueueState {
                 paused_by_controller: Default::default(),
                 ingresses: Vec::new(),
-            }),
+            })),
             queue: std::collections::VecDeque::new(),
             in_service: None,
             tx_ready_pending: false,

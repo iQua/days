@@ -191,7 +191,7 @@ fn switch_queue_paused(result: &RunResult) -> bool {
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .filter_map(|queue| queue.pfc.as_ref())
+        .filter_map(|queue| queue.pfc_state())
         .any(|pfc| pfc.paused_by_controller.iter().any(|set| !set.is_empty()))
 }
 

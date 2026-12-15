@@ -788,7 +788,7 @@ fn pfc_frame_bound_includes_only_executable_reverse_dcqcn_cnp_work() {
         .switch_states
         .iter()
         .flat_map(|state| &state.queues)
-        .flat_map(|queue| queue.pfc.as_ref().into_iter())
+        .flat_map(|queue| queue.pfc_state().into_iter())
         .flat_map(|pfc| &pfc.ingresses)
         .filter(|ingress| reverse_links.contains(&ingress.controlled_link))
         .map(|ingress| ingress.max_frame_bytes[0])
@@ -802,7 +802,7 @@ fn pfc_frame_bound_includes_only_executable_reverse_dcqcn_cnp_work() {
         .switch_states
         .iter_mut()
         .flat_map(|state| &mut state.queues)
-        .flat_map(|queue| queue.pfc.as_mut().into_iter())
+        .flat_map(|queue| queue.pfc_state_mut().into_iter())
         .flat_map(|pfc| &mut pfc.ingresses)
         .filter(|ingress| reverse_links.contains(&ingress.controlled_link))
     {
@@ -824,7 +824,7 @@ fn pfc_frame_bound_includes_only_executable_reverse_dcqcn_cnp_work() {
         .switch_states
         .iter_mut()
         .flat_map(|state| &mut state.queues)
-        .flat_map(|queue| queue.pfc.as_mut().into_iter())
+        .flat_map(|queue| queue.pfc_state_mut().into_iter())
         .flat_map(|pfc| &mut pfc.ingresses)
         .filter(|ingress| reverse_links.contains(&ingress.controlled_link))
     {
@@ -843,7 +843,7 @@ fn pfc_frame_bound_includes_only_executable_reverse_dcqcn_cnp_work() {
         .switch_states
         .iter_mut()
         .flat_map(|state| &mut state.queues)
-        .flat_map(|queue| queue.pfc.as_mut().into_iter())
+        .flat_map(|queue| queue.pfc_state_mut().into_iter())
         .flat_map(|pfc| &mut pfc.ingresses)
         .filter(|ingress| reverse_links.contains(&ingress.controlled_link))
     {

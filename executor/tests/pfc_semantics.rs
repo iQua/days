@@ -85,7 +85,7 @@ fn switch_state(
             scheduler: SchedulerKind::Fifo,
             queue_capacity_packets: 0,
             drop_mark: Default::default(),
-            pfc,
+            pfc: pfc.map(Into::into),
             queue: VecDeque::new(),
             in_service: None,
             tx_ready_pending: false,
@@ -454,8 +454,7 @@ fn devices_accept_pfc_state() {
 
 fn upstream_pfc(result: &RunResult) -> &PfcQueueState {
     result.switch_states[0].queues[0]
-        .pfc
-        .as_ref()
+        .pfc_state()
         .expect("upstream queue must retain PFC state")
 }
 
@@ -466,8 +465,7 @@ fn validator_rejects_orphaned_controller_pause_checkpoint() {
     let queue = &mut image.switch_states[0].queues[0];
     queue.queue.push_back(DATA_0);
     queue
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture has upstream PFC state")
         .paused_by_controller[usize::from(PRIORITY)]
     .insert(DOWNSTREAM);
@@ -489,8 +487,7 @@ fn validator_rejects_orphaned_downstream_assertion_checkpoint() {
     queue.queue.push_back(DATA_0);
     queue.tx_ready_pending = true;
     let ingress = queue
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture has downstream PFC state")
         .ingresses
         .first_mut()
@@ -641,8 +638,7 @@ fn pfc_maximum_frame_ignores_packet_past_controller() {
     let mut image = packet_already_past_controller(true);
     image.initial_packets[0] = data_packet(DATA_0, 1_001);
     image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has a controller monitor")
         .max_frame_bytes[usize::from(PRIORITY)] = 1_000;
@@ -835,8 +831,7 @@ fn live_pfc_checkpoints_revalidate_across_pause_and_resume_delivery() {
             .expect("live PFC prefix must execute");
         assert_eq!(
             result.switch_states[0].queues[0]
-                .pfc
-                .as_ref()
+                .pfc_state()
                 .expect("upstream PFC state")
                 .paused_by_controller[usize::from(PRIORITY)]
             .contains(&DOWNSTREAM),
@@ -845,8 +840,7 @@ fn live_pfc_checkpoints_revalidate_across_pause_and_resume_delivery() {
         );
         assert_eq!(
             result.switch_states[1].queues[0]
-                .pfc
-                .as_ref()
+                .pfc_state()
                 .and_then(|pfc| pfc.ingresses.first())
                 .expect("controller monitor")
                 .pause_asserted[usize::from(PRIORITY)],
@@ -871,8 +865,7 @@ fn asserted_monitor_reserves_its_future_resume_frame() {
     let mut image = path_image();
     image.initial_packets[0] = data_packet(DATA_0, 600);
     image.switch_states[0].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture has upstream PFC state")
         .paused_by_controller[usize::from(PRIORITY)]
     .insert(DOWNSTREAM);
@@ -880,8 +873,7 @@ fn asserted_monitor_reserves_its_future_resume_frame() {
     queue.queue.push_back(DATA_0);
     queue.tx_ready_pending = true;
     let ingress = queue
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture has downstream PFC state")
         .ingresses
         .first_mut()
@@ -1014,8 +1006,7 @@ fn resume_emits_one_same_time_ready_and_enables_service() {
     let queue = &mut image.switch_states[0].queues[0];
     queue.queue.push_back(DATA_0);
     queue
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture has PFC")
         .paused_by_controller[usize::from(PRIORITY)]
     .insert(DOWNSTREAM);
@@ -1065,8 +1056,7 @@ fn xoff_boundary_emits_a_64_byte_pause_on_the_referenced_control_channel() {
     });
     image.switch_states[0].next_origin_seq = 1;
     let control_channel_index = image.switch_states[1].queues[0]
-        .pfc
-        .as_ref()
+        .pfc_state()
         .and_then(|pfc| pfc.ingresses.first())
         .expect("fixture has an ingress monitor")
         .control_channel_index as usize;
@@ -1186,8 +1176,7 @@ fn validator_reserves_pfc_reverse_lane_time() {
         .delay_ns(64)
         .expect("slow PFC control delay must fit");
     image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has an ingress monitor")
         .buffer_capacity_bytes[usize::from(PRIORITY)] = 1_000_000;
@@ -1266,8 +1255,7 @@ fn validator_rejects_duplicate_controller_identity_for_one_link() {
     let duplicate_channel_index = image.channels.len() as u32;
     image.channels.push(image.channels[3]);
     let pfc = image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .expect("fixture must contain PFC state");
     let mut duplicate = pfc.ingresses[0].clone();
     duplicate.control_channel_index = duplicate_channel_index;
@@ -1288,8 +1276,7 @@ fn validator_rejects_duplicate_controller_identity_for_one_link() {
 fn validator_rejects_equal_xon_xoff_thresholds() {
     let mut image = path_image();
     let ingress = image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture must contain an ingress monitor");
     ingress.xon_threshold_bytes[usize::from(PRIORITY)] =
@@ -1440,8 +1427,7 @@ fn validator_uses_configured_tcp_ack_size_for_pfc_frame_bounds() {
         .push(TcpReceiverState::new(tcp_flow, 128));
     image.host_states[0].next_payload_seq = 1;
     image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture must contain an ingress monitor")
         .max_frame_bytes[usize::from(PRIORITY)] = 100;
@@ -1578,8 +1564,7 @@ fn validator_rejects_one_byte_less_than_required_pfc_headroom() {
     });
     image.switch_states[0].next_origin_seq = 1;
     let ingress = image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has an ingress monitor");
     // M=1,000, reverse control delay=6 ns, and R_fwd=8 Gb/s derive 2,005 bytes.
@@ -1600,8 +1585,7 @@ fn validator_rejects_one_byte_less_than_required_pfc_headroom() {
 fn validator_rejects_a_configured_frame_bound_below_reachable_traffic() {
     let mut image = path_image();
     image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has an ingress monitor")
         .max_frame_bytes[usize::from(PRIORITY)] = 999;
@@ -1620,8 +1604,7 @@ fn final_partial_rate_pfc_image(max_frame_bytes: u64) -> SimulationImage {
     let mut image = path_image();
     image.stop_time_ns = 0;
     image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has a PFC monitor")
         .max_frame_bytes[usize::from(PRIORITY)] = max_frame_bytes;
@@ -1686,8 +1669,7 @@ fn validator_rejects_unasserted_pfc_state_at_or_above_xoff() {
     image.switch_states[1].queues[0].queue.push_back(DATA_0);
     image.switch_states[1].queues[0].tx_ready_pending = true;
     let ingress = image.switch_states[1].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .and_then(|pfc| pfc.ingresses.first_mut())
         .expect("fixture has an ingress monitor");
     ingress.occupancy_bytes[usize::from(PRIORITY)] = 1_000;
@@ -2215,20 +2197,17 @@ fn reverse_route_cycle_image() -> SimulationImage {
         });
     }
     image.switch_states[0].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .unwrap()
         .ingresses[0]
         .control_channel_index = control_base + 2;
     image.switch_states[2].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .unwrap()
         .ingresses[0]
         .control_channel_index = control_base;
     image.switch_states[4].queues[0]
-        .pfc
-        .as_mut()
+        .pfc_state_mut()
         .unwrap()
         .ingresses[0]
         .control_channel_index = control_base + 1;

@@ -108,6 +108,7 @@ const fn packet_kind(kind: PacketKind) -> &'static str {
         PacketKind::RoceNack(_) => "roce_nack",
         PacketKind::RocePacingTimer => "roce_pacing_timer",
         PacketKind::StageNotify => "stage_notify",
+        PacketKind::CreditReturn(_) => "credit_return",
     }
 }
 
@@ -177,6 +178,10 @@ mod tests {
             PacketKind::RoceNack(roce_ack),
             PacketKind::RocePacingTimer,
             PacketKind::StageNotify,
+            PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: LinkId(0),
+                credits: 1,
+            }),
         ];
         for kind in kinds {
             let name = packet_kind(kind);

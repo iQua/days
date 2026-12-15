@@ -1413,7 +1413,7 @@ fn initial_packet(
 }
 
 pub(crate) fn paused_priorities(queue: &SwitchQueueState) -> Vec<u8> {
-    queue.pfc.as_ref().map_or_else(Vec::new, |pfc| {
+    queue.pfc_state().map_or_else(Vec::new, |pfc| {
         (0..8_u8)
             .filter(|priority| pfc.is_paused(usize::from(*priority)))
             .collect()

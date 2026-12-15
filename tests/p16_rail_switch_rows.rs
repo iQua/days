@@ -64,7 +64,7 @@ fn pfc_thresholds_follow_the_tier_and_the_controlled_rate() {
     let asws = 4;
     let mut checked = 0;
     for state in &image.switch_states {
-        let Some(pfc) = &state.queues[0].pfc else {
+        let Some(pfc) = state.queues[0].pfc_state() else {
             continue;
         };
         let asw = state.physical_switch < asws;
