@@ -19,7 +19,7 @@ covers DCQCN in Days: the Mellanox-form controller in exact integer
 arithmetic, with a 63-bit fixed-point `alpha` and integer rates, one floor
 per update. Its rows are the controller's `feedback`, `tick` and `advance`
 transitions, replayed as described in
-[LeanGuard](/docs/verification/leanguard#days-ago-dcqcn-rows). It
+[LeanGuard](/docs/verification/leanguard#days-dcqcn-rows). It
 keys on the full `EventKey` order and is **not interchangeable** with the
 legacy `(time_ns, event_id)` CSV family documented here. Exact DCQCN runs
 on all four backends, but device runs do not return the transition records,

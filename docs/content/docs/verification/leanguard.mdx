@@ -3,7 +3,7 @@ title: LeanGuard (Use Guide)
 description: Emit legacy traces and run legacy or exact-executor Lean checkers.
 ---
 
-**Scope: Days AGO and Legacy Days.** This guide builds the Lean checkers, emits Legacy Days traces, and runs the checkers for both engines.
+**Scope: Days and the legacy engine.** This guide builds the Lean checkers, emits legacy traces, and runs the checkers for both engines.
 
 ## Prerequisites
 
@@ -31,7 +31,7 @@ in its TCP trace, which `days_tcp_check` reads.
 | Producer | Lean modules | Fixtures | Executables |
 |---|---|---|---|
 | Legacy Days | `lean/LeanGuard/Legacy/` | `lean/fixtures/legacy/` | `legacy_*_check` |
-| Days AGO | `lean/LeanGuard/Days/` | `lean/fixtures/days/` | `days_*_check` |
+| Days | `lean/LeanGuard/Days/` | `lean/fixtures/days/` | `days_*_check` |
 
 P21 change: the checkers were renamed by producer. The legacy checkers gained a `legacy_` prefix
 (`dcqcn_check` is now `legacy_dcqcn_check`), the executor checkers a `days_` prefix in place of
@@ -159,7 +159,7 @@ Legacy certificate checkers:
 ./.lake/build/bin/legacy_aqm_dcqcn_check <path/to/aqm_events.csv> <path/to/dcqcn_events.csv>
 ```
 
-Days AGO checkers:
+Days checkers:
 
 ```bash
 ./.lake/build/bin/days_tcp_check <path/to/tcp_events.csv>
@@ -288,7 +288,7 @@ in-order frontier, which absorbs buffered out-of-order segments, or a RoCE queue
 frontier, which advances only on the packet at the frontier and requires each packet to be the
 pair's packet at its PSN. A RoCE stage's rows carry its MTU; a compute stage after a RoCE
 collective carries the predecessor's MTU and pacing interval, which must equal a logged
-predecessor's. The checker knows the five Days AGO algorithms (`lean/LeanGuard/Days/Collective/`):
+predecessor's. The checker knows the five Days algorithms (`lean/LeanGuard/Days/Collective/`):
 each ring's stage positions and owner recurrence per channel, with every channel required to be one
 ring over the collective's ranks; `UniformFloor` message sizes; an all-to-all's `n (n - 1)` pairs
 of `floor(S / n)` bytes, or, for a seeded one, the per-pair bytes re-derived from the certificate's
@@ -308,7 +308,7 @@ buffering fill a Go-back-N hole. On a ring with explicit channels, the chunk own
 step and channel follows the channel's rotation. A seeded all-to-all's declared total must equal
 `tokens * topk * bytes_per_copy`.
 
-Committed Days AGO certificate fixtures can be checked directly, for example:
+Committed Days certificate fixtures can be checked directly, for example:
 
 ```bash
 ./.lake/build/bin/days_aqm_check fixtures/days/p10c/aqm_executor_accept.csv
@@ -380,7 +380,7 @@ from the scenario:
 `leanguard-run` passes none of these options, so check such a trace by calling the checker
 directly. The six `configs/ci/leanguard_*.toml` scenarios need none of them.
 
-## Days AGO AQM rows
+## Days AQM rows
 
 `days_aqm_check` replays `aqm_transitions_csv`: one row per admission decision at a switch queue
 with an ECN ramp (Lean rules: the `Aqm` namespace of `lean/LeanGuard/Days/Semantics.lean` and
@@ -395,7 +395,7 @@ byte depth before admission and its size, the run's `seed`, and the queue's ramp
   ([the switch configuration](/docs/configuration/switches#days-ago-the-ecn-ramp)), and applies the
   ramp in integer arithmetic. It also checks that the policy is well formed, that each queue's
   policy and the run's seed stay constant, and that the ECN bit changes exactly on a mark.
-- Days AGO marks only data packets (`data`, `tcp_data`, `roce_data`). Any other packet is admitted
+- Days marks only data packets (`data`, `tcp_data`, `roce_data`). Any other packet is admitted
   unmarked at any depth below the byte capacity, so an ACK inside or above the ramp must show
   `enqueue` and an unchanged ECN bit.
 - A packet's kind is the same on every row of its payload (one row per queue it crosses); a kind
@@ -414,7 +414,7 @@ changed seed, and a kind changed on one row of a packet. The AQM differential's 
 independently: it writes SplitMix64 out and applies the ramp in its rational form, with no high
 multiply.
 
-## Days AGO WFQ and SP rows
+## Days WFQ and SP rows
 
 `days_mechanisms_check wfq` replays `wfq_transitions_csv`: one row per transition of a WFQ switch
 egress queue, at the event key of the event that performs it (Lean rules: the `Wfq` namespace of
@@ -475,7 +475,7 @@ link rate and the waiting packets; see [Replay from producer witnesses](#replay-
 
 `days_sp_check` reads `sp_transitions_csv`, the same schema as its hand-written fixtures: `enqueue`
 (phase 0), `schedule` (phase 2, with the transmission's completion time) and `depart` (phase 1).
-It keys a scheduler by one number, so a Days AGO SP queue writes `scheduler_id = node_id * 2^32 +
+It keys a scheduler by one number, so a Days SP queue writes `scheduler_id = node_id * 2^32 +
 queue_id` and repeats `node_id` and `queue_id`. A queue that starts non-empty opens with an
 `initial_in_service` row for the packet it is transmitting (with the time of its pending
 `TxComplete`) and an `initial_queued` row per waiting packet in queue order; their event-key
@@ -490,7 +490,7 @@ change) at the event keys where the queue's pause state changes, and an `initial
 class that a resumed queue starts paused. A `schedule` must pick the best packet among the
 waiting packets whose class is not paused.
 
-## Days AGO DCQCN rows
+## Days DCQCN rows
 
 `days_dcqcn_check` replays `dcqcn_transitions_csv`: one row per controller transition of an
 unreliable DCQCN flow or a RoCE queue pair (schema: `days-gpu/plans/briefs/p16/dcqcn-schema.md`;
@@ -531,7 +531,7 @@ and a CNP addressed to a flow without `tick` rows is rejected, because a queue
 pair receives no CNP. A queue pair's ticks have no `tick` row: `days_roce_check` ties each tick's
 `rate_bps` to the controller instead, as described above.
 
-## Days AGO TailDrop and ECMP certificates
+## Days TailDrop and ECMP certificates
 
 Both TailDrop and ECMP certificates are produced from **from-zero** Scalar runs via the opt-in
 capture entry point `run_scalar_with_certificate_capture`; resumed or checkpoint images are
@@ -722,7 +722,7 @@ Limits of witness replay:
 `lean/scripts/`, each on committed fixtures: accept fixtures, plus mutations each checker must
 reject with a named message.
 
-- Days AGO certificates:
+- Days certificates:
   - the Days collective, DCQCN and RoCE campaigns (`run-p10c-collective-campaign.sh`,
     `run-p10c-dcqcn-campaign.sh`, `run-p10c-roce-campaign.sh`);
   - the Days switch-mechanism campaign (`run-p10c-mechanism-campaign.sh`): rate, switch-link PFC,
@@ -752,9 +752,9 @@ The main CI workflow's `leanguard` test shard builds every Lean executable, then
 tests that call the checkers, including the witness replay tests `l16_*` through `l19_*` and
 `l24_coverage` with their ignored cases; see [Testing](/docs/testing#ci-test-shards).
 
-### Where the Days AGO certificates come from
+### Where the Days certificates come from
 
-Every Days AGO certificate is the full-observation output of a Scalar run; device runs return no
+Every Days certificate is the full-observation output of a Scalar run; device runs return no
 diagnostic planes, so no certificate comes from Metal or CUDA, and device identity rests on the
 byte-identity tests, not on certificates. Many of the committed accept fixtures are regenerated by
 a Rust test in CI's `test` job, which fails on any difference:
@@ -814,7 +814,7 @@ and the `*_hand_*` collective fixtures.
 
 ### Coverage by mechanism
 
-The matrix lists what each Days AGO single-log checker certifies, which certificates CI checks
+The matrix lists what each Days single-log checker certifies, which certificates CI checks
 and where they come from, and the recorded limits. One limit is common to every single-log row: the
 checker reads a certificate without the scenario, so a certificate that consistently rewrites
 every record of a run describes a different scenario and is accepted. Witness replay closes much
@@ -844,7 +844,7 @@ DRR queue). Each test requires the single-log checker to reject it, and all of t
 | FIFO scheduling | On each switch egress, the first admitted packet whose priority is unpaused starts service. PFC controls must name the egress link. PFC admissions and drains must match the FIFO event, byte count, priority and routed ingress link. Each departure must meet its serialization deadline. Each admitted arrival consumes one upstream transmission on its directed link, at departure plus propagation. The payload retains its flow, size and observed PFC class across hops. An idle egress with eligible work must start service at the instant an enqueue, completion or effective RESUME makes service possible, or at a `TxReady` reservation imported with a checkpoint (the checker reads one, but admission now refuses any checkpoint that holds a pending `TxReady`, so produced checkpoints carry none). | `days_mechanisms_check fifo` in the mechanism campaign. Scalar, CPU and partitioned CPU write identical certificates for `sched_fifo.toml` (fresh and resumed) and `fifo_pfc.toml` (with its PFC log). | The checker trusts declared link rates, propagation delays and route successors. It uses Full departure observations for senders outside FIFO. At a checkpoint it trusts the starting queue, in-service deadline and any arrival already in flight. Host FIFO scheduling is outside this mode; witness replay certifies it. Switch TailDrop admission and drops are certified by the TailDrop row below. |
 | TailDrop admission and drops | From-zero replay of every switch queue arrival and drain without trusting executor-reported queue lengths: plain packet-count limit `C` (`C = 0` unlimited), `u64` byte-sum overflow guard, PFC ingress byte capacity, and lowered ECN byte cap; companion `--pfc` and `--fifo` cross-checks, and reconciliation of the `queue_final` and `switch_final` rows with the replay (`days_mechanisms_check taildrop`; `run-p10c-taildrop-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `tcp_reno.toml` (packet-limit drops), `taildrop_roce.toml`, `taildrop_ecn_bytecap.toml`, `fifo_pfc.toml` (with PFC and FIFO companions), plus hand-built from-zero images for `C = 0` unlimited, `u64` byte-sum overflow, and PFC ingress byte-capacity overflow (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Trusts per-queue declared capacity/policy parameters and packet sizes/kinds from the trace. |
 | ECMP path selection (`FatTreeEcmp`, `SimAiEcmp`) | Physical fabric verification (`FatTree(k)` and `SpectrumX`), directed link LP ownership, SplitMix64 (`FatTreeEcmp`) and Murmur3 x86-32 (`SimAiEcmp`, compile-time pinned against SimAI's four golden vectors) recomputation from INPUT-only manifests, reverse-BFS shortest-path candidate sets and policy ordering (ascending FatTree, descending SimAI), strict shortest-path hop distance decrease, exact hash-selected hop equality, inter-hop causality, and joins to `tx_complete`, `remote_arrival`, `pending_event`, and the `summary` row's departures (`days_mechanisms_check ecmp`; `run-p10c-ecmp-campaign.sh`). | Scalar, with ordinary Scalar, two-worker CPU, and partitioned CPU required to match (`tests/p19_lgchecks_certificates.rs`): `e5_legacy_k4_loss.toml` (cross-pod FatTree), `ecmp_fattree_short.toml` (same-edge, same-pod, cross-pod), `rail_mini_roce.toml` (full and finite-horizon prefix), `ecmp_rail_multi.toml` (same-ASW + multi-PSW spread), plus independent hand-authored manifests for `e5_legacy_k4_loss` and `rail_mini_roce` (plus 9 red mutations). | From-zero runs only (resumed/checkpoint images are refused with `ResumedImageUnsupported`). Manifest inputs (topology parameters, seed, host attachments, directed link LP ownership, semantic flow keys/traffic) are trusted except for the two scenarios pinned against independent hand-authored manifests. |
-| Constant (packet-distribution) traffic | No single-log checker. Witness replay (`days_mechanisms_check replay`) checks each source's first packet, recurrence, whole-packet overshoot and duration. | The `l17_replay` test in the `leanguard` test shard. | Days AGO only; the legacy engine has no checker. |
+| Constant (packet-distribution) traffic | No single-log checker. Witness replay (`days_mechanisms_check replay`) checks each source's first packet, recurrence, whole-packet overshoot and duration. | The `l17_replay` test in the `leanguard` test shard. | Days only; the legacy engine has no checker. |
 
 Remaining gaps:
 
@@ -853,7 +853,7 @@ Remaining gaps:
 - Single-log TailDrop and ECMP certificates cover from-zero runs only (resumed or checkpoint runs
   are refused at capture); witness replay covers checkpoints.
 - AQM packet kind: `days_aqm_check` trusts each packet's kind; only a kind that changes between a
-  packet's rows is rejected (see [Days AGO AQM rows](#days-ago-aqm-rows)).
+  packet's rows is rejected (see [Days AQM rows](#days-aqm-rows)).
 - WFQ service starts in the `wfq` mode are not checked for work conservation; the certificate
   holds for the start times the run recorded. Witness replay checks them.
 - Two inputs the single-log PFC rules and the WFQ and FIFO joins do not check: a made-up PFC
@@ -918,7 +918,7 @@ a parse error with exit code 2. A script that must tell an unreadable witness di
 rejected one has to read the message as well as the exit code.
 
 Legacy checkers report failures in their canonical replay order, which may differ from physical CSV
-order. Days AGO diagnostics use the complete `EventKey`. `days_dcqcn_check` additionally requires
+order. Days diagnostics use the complete `EventKey`. `days_dcqcn_check` additionally requires
 the input rows to arrive in strictly increasing `(EventKey, flow_id)` order, and `days_roce_check`
 requires its sender rows in strictly increasing `EventKey` order, except that the `resume` rows of
 one RESUME share its key, for one node in strictly increasing `flow_id`. A
