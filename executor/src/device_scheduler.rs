@@ -81,6 +81,9 @@ pub(crate) fn device_scheduler_word_count(image: &SimulationImage) -> Result<usi
     words = words
         .checked_add(crate::device_pfc::pfc_region_words(image))
         .ok_or_else(|| "device PFC region size overflows usize".to_owned())?;
+    words = words
+        .checked_add(crate::device_credit::credit_region_words(image))
+        .ok_or_else(|| "device credit region size overflows usize".to_owned())?;
     Ok(words.max(1))
 }
 

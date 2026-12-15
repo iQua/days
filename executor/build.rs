@@ -25,10 +25,12 @@ fn main() {
     // (plain) or the P14 control's (mechanisms).
     // P18 stage 2b: a third module, the partitioned one, which only a run of more than one
     // partition loads.
+    // The credit module uses the mechanisms entry point with credit in place of PFC.
     let modules = [
         ("0", out_dir.join("days_cuda_kernels.fatbin")),
         ("1", out_dir.join("days_cuda_kernels_mechanisms.fatbin")),
         ("2", out_dir.join("days_cuda_kernels_partitioned.fatbin")),
+        ("3", out_dir.join("days_cuda_kernels_credit.fatbin")),
     ];
     if env::var_os("CARGO_FEATURE_CUDA_PLANNER_TEST").is_some()
         && env::var_os("CARGO_FEATURE_CUDA_TEST_HOOKS").is_none()

@@ -673,6 +673,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
             }),
         10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
         11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        12 if metadata[1] != 0 && metadata[2] == 0 => {
+            Ok(PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: crate::LinkId(metadata[0]),
+                credits: metadata[1],
+            }))
+        }
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -1000,6 +1006,11 @@ pub struct CudaConfig {
     #[doc(hidden)]
     #[cfg(feature = "cuda-test-hooks")]
     pub round_kernel_override: Option<RoundKernel>,
+    /// Test-only: exercise the CUDA hop-by-hop credit kernel while the public device refusal in
+    /// `validate` stays active pending four-backend identity verification.
+    #[doc(hidden)]
+    #[cfg(feature = "cuda-test-hooks")]
+    pub allow_credit_for_testing: bool,
 }
 
 impl Default for CudaConfig {
@@ -1024,6 +1035,8 @@ impl Default for CudaConfig {
             fault_injection: None,
             #[cfg(feature = "cuda-test-hooks")]
             round_kernel_override: None,
+            #[cfg(feature = "cuda-test-hooks")]
+            allow_credit_for_testing: false,
         }
     }
 }
@@ -1334,7 +1347,7 @@ impl CudaExecutor {
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
         let held = self
             .direct
-            .hold_round_module(build)
+            .hold_round_module(build, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let module = &held.module.handle;
         KERNEL_NAMES
@@ -1369,11 +1382,11 @@ impl CudaExecutor {
         };
         let held = self
             .direct
-            .hold_round_module(build)
+            .hold_round_module(build, false)
             .unwrap_or_else(|error| panic!("{build:?} round module: {error}"));
         let own = &held.module;
         // Declared after `held`, so it is dropped (unloaded) first, while the guard is held.
-        let other = RoundModule::load(&self.direct, other_build)
+        let other = RoundModule::load(&self.direct, other_build, false)
             .unwrap_or_else(|error| panic!("{other_build:?} round module: {error}"));
         let functions: [&CudaFunction; KERNEL_NAMES.len()] = std::array::from_fn(|index| {
             if borrowed.contains(&index) {
@@ -1404,7 +1417,7 @@ impl CudaExecutor {
         }
         // The plain round module, held with the execution guard for the whole hook, as a run holds
         // its module.
-        let held = self.direct.hold_round_module(RoundKernel::Plain)?;
+        let held = self.direct.hold_round_module(RoundKernel::Plain, false)?;
         let supported = [2_usize, 3]
             .into_iter()
             .map(|index| {
@@ -1575,14 +1588,23 @@ impl CudaExecutor {
         }
         // P18 c4: an image validated for this backend at compile is not validated again.
         let mut run_image = image.into();
-        run_image
-            .validate_for(Backend::Cuda)
-            .map_err(|error| CudaError::Validation(error.to_string()))?;
+        #[cfg(feature = "cuda-test-hooks")]
+        let validation = if config.allow_credit_for_testing {
+            crate::validate::validate_allowing_device_credit_for_testing(
+                run_image.image(),
+                Backend::Cuda,
+            )
+        } else {
+            run_image.validate_for(Backend::Cuda)
+        };
+        #[cfg(not(feature = "cuda-test-hooks"))]
+        let validation = run_image.validate_for(Backend::Cuda);
+        validation.map_err(|error| CudaError::Validation(error.to_string()))?;
         crate::phase_marks::mark("validated", 0);
         let image = run_image.image();
         validate_config(config)?;
         let direct = self.direct_for(config.device_index)?;
-        let round_kernel = selected_round_kernel(image, config);
+        let (round_kernel, credit) = selected_round_kernel(image, config);
 
         let retry_budget = config.max_capacity_retries;
         let mut attempt_config = config;
@@ -1608,7 +1630,7 @@ impl CudaExecutor {
         // days-gpu). The first plan now runs under the guard, as every retry already did, and a
         // plan that fails or is refused below loads and unloads the module before its error
         // returns; nothing is allocated or launched for it.
-        let held = direct.hold_round_module(round_kernel)?;
+        let held = direct.hold_round_module(round_kernel, credit)?;
         loop {
             let attempt = (|| {
                 let image = run_image.image();
@@ -1634,6 +1656,14 @@ impl CudaExecutor {
                 // buffer, capture or launch.
                 if round_kernel == RoundKernel::Plain {
                     plan.refuse_plain_round_kernel()?;
+                } else if crate::device_credit::credit_region_offset(plan.params[PARAM_PFC_OFFSET])
+                    .is_some()
+                    != credit
+                {
+                    return Err(CudaError::Validation(
+                        "CUDA round module and planned credit region disagree".into(),
+                    )
+                    .into());
                 }
                 let planned_bytes = plan.device_bytes();
                 // The module was loaded under the guard before this run planned, so it is loaded
@@ -1881,7 +1911,7 @@ pub fn mechanism_plane_words_cuda_for_testing(
         .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = CudaPlan::new(image, None, config, ObservationMode::Summary)?;
-    let pfc_offset = plan.params[PARAM_PFC_OFFSET];
+    let pfc_offset = crate::device_credit::pfc_region_offset(plan.params[PARAM_PFC_OFFSET]);
     let receiver_offset = plan.params[PARAM_RECEIVER_OFFSET] as usize;
     let receiver_markers = |marker: fn(u64) -> bool| {
         (0..image.flows.len())
@@ -1889,11 +1919,7 @@ pub fn mechanism_plane_words_cuda_for_testing(
             .count()
     };
     Ok(crate::MechanismPlaneWords {
-        pfc_region_words: if pfc_offset == NONE {
-            0
-        } else {
-            plan.scheduler_state.len() - pfc_offset as usize
-        },
+        pfc_region_words: pfc_offset.map_or(0, |offset| plan.scheduler_state.len() - offset),
         dcqcn_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::DCQCN_RECEIVER_NO_CNP
                 || marker == crate::device_mechanism::DCQCN_RECEIVER_LAST_CNP
@@ -1907,18 +1933,15 @@ pub fn mechanism_plane_words_cuda_for_testing(
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
         }),
-        pfc_class_words: if pfc_offset == NONE {
-            Vec::new()
-        } else {
-            let start = pfc_offset as usize + image.nodes.len();
+        pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
+            let start = offset + image.nodes.len();
             plan.scheduler_state[start..start + image.flows.len()].to_vec()
-        },
+        }),
     })
 }
 
-/// P14 cuda-host: the whole-fabric PFC-state scans one production CUDA plan makes, counted on this
-/// thread (`image_has_pfc` and `pfc_control_lane_producers` each walk every switch LP). On an image
-/// without PFC state one scan decides that every PFC step is empty.
+/// Whole-fabric PFC scans from kernel selection through planning. Only planning
+/// needs a dedicated pass on an image without PFC state.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub fn pfc_state_scans_cuda_plan_for_testing(
@@ -1929,6 +1952,7 @@ pub fn pfc_state_scans_cuda_plan_for_testing(
         .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     crate::device_pfc::take_pfc_state_scans_for_testing();
+    let _ = selected_round_kernel(image, config);
     CudaPlan::new(image, None, config, ObservationMode::Summary)?;
     Ok(crate::device_pfc::take_pfc_state_scans_for_testing())
 }
@@ -2176,14 +2200,17 @@ fn validate_config(config: CudaConfig) -> Result<(), CudaError> {
     Ok(())
 }
 
-/// The round kernel build for this run: from the image, unless a test forces one.
-fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> RoundKernel {
+/// Select the kernel and its credit specialization in a single pass, before planning.
+fn selected_round_kernel(image: &SimulationImage, config: CudaConfig) -> (RoundKernel, bool) {
+    let flags = crate::device_mechanism::mechanism_flags(image);
+    let kernel = RoundKernel::from_flags(flags);
     #[cfg(feature = "cuda-test-hooks")]
-    if let Some(forced) = config.round_kernel_override {
-        return forced;
-    }
+    let kernel = config.round_kernel_override.unwrap_or(kernel);
     let _ = config;
-    RoundKernel::for_image(image)
+    (
+        kernel,
+        flags & crate::device_mechanism::MECHANISM_CREDIT != 0,
+    )
 }
 
 fn injected_capacity(config: CudaConfig, arena: CudaArena, default: usize) -> usize {
@@ -3009,18 +3036,21 @@ impl CudaPlan {
         }
 
         let mut has_pfc = false;
+        let mut has_credit = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
                     has_pfc |= state.pfc_state().is_some();
+                    has_credit |= state.credit_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
                     has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
+                    has_credit |= queue.is_some_and(|q| q.credit_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {
@@ -3235,6 +3265,7 @@ impl CudaPlan {
             image,
             &flow_packet_counts,
             has_pfc,
+            has_credit,
             exclusive_horizon_ns,
             first_event_ns,
         )?;
@@ -3286,7 +3317,7 @@ impl CudaPlan {
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -3527,14 +3558,24 @@ impl CudaPlan {
 
         let mut scheduler_state =
             prepare_device_schedulers(image).map_err(CudaError::Validation)?;
-        let pfc_offset = if has_pfc {
+        let pfc_param = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
                 .map_err(CudaError::Validation)?;
             debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(CudaError::Validation)?,
+                None => NONE,
+            }
         } else {
-            None
+            NONE
         };
 
         for event in image
@@ -3675,7 +3716,7 @@ impl CudaPlan {
             tcp_layout.receiver_offset as u64,
             tcp_layout.ledger_meta_offset as u64,
             streams.layout.round_scratch_offset as u64,
-            pfc_offset.map_or(NONE, |offset| offset as u64),
+            pfc_param,
             tcp_layout.roce_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.stage_offset.map_or(NONE, |offset| offset as u64),
         ];
@@ -4526,11 +4567,14 @@ fn derived_transition_bound(
     image: &SimulationImage,
     counts: &[usize],
     has_pfc: bool,
+    has_credit: bool,
     exclusive_horizon_ns: Option<u64>,
     first_event_ns: Option<u64>,
 ) -> Result<(usize, usize), CudaError> {
     let pfc_frames = if has_pfc {
         crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else if has_credit {
+        crate::device_credit::credit_frame_transition_bound(image, counts)
     } else {
         0
     };
@@ -4580,7 +4624,7 @@ fn derived_transition_bound(
                         counts[generator.flow.0 as usize],
                         first_event_ns,
                         exclusive_horizon_ns,
-                        has_pfc,
+                        has_pfc || has_credit,
                     ),
                 );
                 Ok(bound)
@@ -5969,10 +6013,23 @@ impl CudaBuffers {
                             node: Some(node.id),
                         })?;
                     }
-                    if params[PARAM_PFC_OFFSET] != NONE {
+                    if let Some(pfc_offset) =
+                        crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                    {
                         crate::device_pfc::restore_host_pfc(
                             &scheduler_state,
-                            params[PARAM_PFC_OFFSET] as usize,
+                            pfc_offset,
+                            lp,
+                            state,
+                        )
+                        .map_err(CudaError::Validation)?;
+                        crate::device_mechanism::recompute_pause_parked(image, state);
+                    } else if let Some(credit_offset) =
+                        crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                    {
+                        crate::device_credit::restore_host_credit(
+                            &scheduler_state,
+                            credit_offset,
                             lp,
                             state,
                         )
@@ -5988,10 +6045,22 @@ impl CudaBuffers {
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
                         restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
                             .map_err(CudaError::Validation)?;
-                        if params[PARAM_PFC_OFFSET] != NONE {
+                        if let Some(pfc_offset) =
+                            crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                        {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,
-                                params[PARAM_PFC_OFFSET] as usize,
+                                pfc_offset,
+                                lp,
+                                switch_queue,
+                            )
+                            .map_err(CudaError::Validation)?;
+                        } else if let Some(credit_offset) =
+                            crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                        {
+                            crate::device_credit::restore_credit_queue(
+                                &scheduler_state,
+                                credit_offset,
                                 lp,
                                 switch_queue,
                             )
@@ -6423,10 +6492,13 @@ struct HeldRoundModule<'device> {
 
 impl RoundModule {
     /// The embedded fatbin of `build`'s module, for sm_121, sm_89 and sm_86.
-    fn fatbin(build: RoundKernel) -> &'static [u8] {
+    fn fatbin(build: RoundKernel, credit: bool) -> &'static [u8] {
         match build {
             RoundKernel::Plain => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels.fatbin"))
+            }
+            RoundKernel::Mechanisms if credit => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/days_cuda_kernels_credit.fatbin"))
             }
             RoundKernel::Mechanisms => include_bytes!(concat!(
                 env!("OUT_DIR"),
@@ -6440,8 +6512,8 @@ impl RoundModule {
     /// kernel can be launched from the module.
     ///
     /// The caller holds the device's execution guard.
-    fn load(direct: &DirectCuda, build: RoundKernel) -> Result<Self, CudaError> {
-        Self::load_from(direct, build, Self::fatbin(build))
+    fn load(direct: &DirectCuda, build: RoundKernel, credit: bool) -> Result<Self, CudaError> {
+        Self::load_from(direct, build, Self::fatbin(build, credit))
     }
 
     /// [`Self::load`] from `fatbin`, a module whose round kernel is `build`'s (P18 stage 2b: the
@@ -6578,10 +6650,14 @@ impl DirectCuda {
     /// could have the other build's module in the context while this run allocates its buffers
     /// and captures its graph, which is the state P14 round 4 removes. On a load or check failure
     /// the module (if loaded) is unloaded and the guard released before the error returns.
-    fn hold_round_module(&self, build: RoundKernel) -> Result<HeldRoundModule<'_>, CudaError> {
+    fn hold_round_module(
+        &self,
+        build: RoundKernel,
+        credit: bool,
+    ) -> Result<HeldRoundModule<'_>, CudaError> {
         let execution_guard = self.execution_guard();
         let load_started = Instant::now();
-        let module = RoundModule::load(self, build)?;
+        let module = RoundModule::load(self, build, credit)?;
         Ok(HeldRoundModule {
             module,
             load_ns: duration_ns(load_started.elapsed()),
@@ -7665,8 +7741,8 @@ mod tests {
 
     #[test]
     fn direct_cuda_stops_submitting_waves_at_explicit_round_limit() {
-        if super::RoundModule::fatbin(super::RoundKernel::Plain).is_empty()
-            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms).is_empty()
+        if super::RoundModule::fatbin(super::RoundKernel::Plain, false).is_empty()
+            || super::RoundModule::fatbin(super::RoundKernel::Mechanisms, false).is_empty()
         {
             // Host-only `cuda-planner-test` builds embed empty fatbin placeholders so planner
             // tests can compile and run without nvcc or a CUDA device.
@@ -7682,9 +7758,9 @@ mod tests {
                 max_transitions_per_lp_per_round: lp_budget,
                 ..super::CudaConfig::default()
             };
-            let round_kernel = super::selected_round_kernel(image, config);
+            let (round_kernel, credit) = super::selected_round_kernel(image, config);
             let direct = executor.direct_for(config.device_index).unwrap();
-            let held = direct.hold_round_module(round_kernel).unwrap();
+            let held = direct.hold_round_module(round_kernel, credit).unwrap();
             let mut channel_floors = Default::default();
             let mut tcp_floors = Default::default();
             let plan = super::CudaPlan::new_with_entity_capacity_floors(
@@ -7755,5 +7831,109 @@ mod tests {
         assert_eq!(waves, 2);
         assert_eq!(mid_round_syncs, 1);
         assert!(attempts <= 128);
+    }
+
+    #[test]
+    fn decode_packet_kind_round_trips_credit_return() {
+        let header = crate::CreditReturnHeader {
+            controlled_link: crate::LinkId(17),
+            credits: 4,
+        };
+        let kind = crate::PacketKind::CreditReturn(header);
+        let packet = crate::PacketDescriptor {
+            id: crate::PayloadId(0),
+            flow: crate::FlowId(0),
+            size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+            ecn_marked: false,
+            kind,
+        };
+        let word = super::encode_packet_kind_word(packet);
+        let meta = super::packet_metadata(kind);
+        assert_eq!(meta, [17, 4, 0]);
+        assert_eq!(super::decode_packet_kind(word, &meta).unwrap(), kind);
+        assert!(super::decode_packet_kind(word, &[17, 0, 0]).is_err());
+        assert!(super::decode_packet_kind(word, &[17, 4, 1]).is_err());
+    }
+
+    #[test]
+    fn only_credit_images_select_the_credit_module() {
+        let config = super::CudaConfig::default();
+        let mut image = crate::device_credit::tests::sample_credit_image();
+        assert_eq!(
+            super::selected_round_kernel(&image, config),
+            (super::RoundKernel::Mechanisms, true)
+        );
+        image.host_states[0].pfc = Some(Box::default());
+        image.switch_states[0].queues[0].pfc = None;
+        assert_eq!(
+            super::selected_round_kernel(&image, config),
+            (super::RoundKernel::Mechanisms, false)
+        );
+        let plain = crate::stage_sizing::tests::routed_tcp_image();
+        assert_eq!(
+            super::selected_round_kernel(&plain, config),
+            (super::RoundKernel::Plain, false)
+        );
+    }
+
+    #[test]
+    fn cuda_plan_packs_credit_region_and_refuses_plain_kernel() {
+        let image = crate::device_credit::tests::sample_credit_image();
+        let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+        let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+        let plan = super::CudaPlan::new_with_entity_capacity_floors(
+            &image,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+            &mut channel_floors,
+            &mut tcp_floors,
+            None,
+        )
+        .expect("CudaPlan builds for credited image");
+        let raw_param = plan.params[super::PARAM_PFC_OFFSET];
+        assert_eq!(crate::device_credit::pfc_region_offset(raw_param), None);
+        let region = crate::device_credit::credit_region_offset(raw_param)
+            .expect("credit region tagged on PARAM_PFC_OFFSET");
+        assert!(matches!(
+            plan.refuse_plain_round_kernel(),
+            Err(CudaError::MechanismsKernelRequired { .. })
+        ));
+        assert_eq!(
+            crate::device_mechanism::RoundKernel::for_image(&image),
+            crate::device_mechanism::RoundKernel::Mechanisms
+        );
+
+        let mut restored_host = image.host_states[0].clone();
+        restored_host
+            .pfc
+            .as_deref_mut()
+            .unwrap()
+            .credit
+            .as_deref_mut()
+            .unwrap()
+            .available_credits = 0;
+        crate::device_credit::restore_host_credit(
+            &plan.scheduler_state,
+            region,
+            0,
+            &mut restored_host,
+        )
+        .expect("restore host credit from plan");
+        assert_eq!(restored_host.credit_state().unwrap().available_credits, 5);
+
+        let mut restored_sw = image.switch_states[0].queues[0].clone();
+        restored_sw.credit_state_mut().unwrap().ingresses[0].occupancy_units = 0;
+        crate::device_credit::restore_credit_queue(
+            &plan.scheduler_state,
+            region,
+            1,
+            &mut restored_sw,
+        )
+        .expect("restore switch credit from plan");
+        assert_eq!(
+            restored_sw.credit_state().unwrap().ingresses[0].occupancy_units,
+            2
+        );
     }
 }
