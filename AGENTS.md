@@ -1,7 +1,7 @@
 # Description
 
-Days is an exact, parallel discrete-event network simulator. Its executor,
-Days AGO, compiles a TOML scenario into a simulation image, splits the network
+Days is an exact, parallel discrete-event network simulator. Its executor
+compiles a TOML scenario into a simulation image, splits the network
 into logical processes, and advances them concurrently in rounds bounded by a
 safe horizon; Lean proofs (`lean/DaysExecutor/`) show round execution reaches
 the serial result. Four backends (Scalar, CPU,

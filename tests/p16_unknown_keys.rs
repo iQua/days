@@ -1,4 +1,4 @@
-//! P16 a2aset part 2 (user ruling, Oct 8): Days AGO refuses unknown configuration keys at every
+//! P16 a2aset part 2 (user ruling, Oct 8): Days refuses unknown configuration keys at every
 //! level, naming the key and its table. The root accepts its sibling parsers' keys (`topology`,
 //! `edges`, `hosts`) and the legacy engine's root keys by exact name
 //! (`days::scenario::LEGACY_ENGINE_ROOT_KEYS`), which it ignores.
@@ -465,7 +465,7 @@ fn every_distribution_refuses_sub_tables_and_dotted_keys() {
                     sub_table,
                 ),
             ] {
-                // Valid TOML: only Days AGO's executor-distribution rule refuses it.
+                // Valid TOML: only the executor-distribution rule in Days refuses it.
                 text.parse::<toml::Table>()
                     .unwrap_or_else(|error| panic!("{path} {form}: {error}\n{text}"));
                 let expected = format!(
@@ -570,7 +570,7 @@ fn every_distribution_refuses_comments_newlines_and_trailing_commas() {
                 ),
             ];
             for (form, text) in forms {
-                // Valid TOML 1.1: only Days AGO's executor-distribution rule refuses it.
+                // Valid TOML 1.1: only the executor-distribution rule in Days refuses it.
                 text.parse::<toml::Table>()
                     .unwrap_or_else(|error| panic!("{path} {form}: {error}\n{text}"));
                 let expected = format!(

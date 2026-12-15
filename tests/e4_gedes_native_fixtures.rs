@@ -715,7 +715,7 @@ fn e4_lowers_to_gedes_byte_demand() {
 
 /// `arr_dist` has NO effect on E4's lowered image — which is exactly why legacy cannot run E4.
 ///
-/// Days AGO states this in `src/scenario/compile.rs`: "Closed-loop TCP owns all post-start send
+/// The Days compiler (`src/scenario/compile.rs`) states: "Closed-loop TCP owns all post-start send
 /// timing. The legacy `arr_dist` field is accepted for source-file compatibility but has no
 /// executor semantic effect." Frozen legacy does NOT share that semantic: its TCP source draws its
 /// application data from the same distribution-driven generator the open-loop source uses, so
@@ -728,7 +728,7 @@ fn e4_lowers_to_gedes_byte_demand() {
 /// scheduler (`legacy/src/schedulers/port.rs:425`, `InvalidScheduledTime`) and reports 0 packets
 /// while still exiting 0.
 ///
-/// This test is the Days-AGO half of that finding, and it is what makes it a SEMANTIC divergence
+/// This test is the Days half of that finding, and it is what makes it a SEMANTIC divergence
 /// rather than a fixture typo: the same edit that moves legacy's packet count by two orders of
 /// magnitude, or crashes it outright, moves nothing at all in the image E4's own arms execute.
 #[test]
@@ -754,7 +754,7 @@ fn arr_dist_does_not_reach_e4s_lowered_image() {
     assert_eq!(
         lower(FIXTURE),
         respelled_image,
-        "arr_dist reached E4's lowered image; the legacy-vs-AGO divergence recorded in \
+        "arr_dist reached E4's lowered image; the legacy-vs-Days divergence recorded in \
          evidence/P12/e4-authoring.md would have to be restated"
     );
 }

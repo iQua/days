@@ -1143,10 +1143,9 @@ mod tests {
 
     use super::LegacyConfig;
 
-    /// The Days AGO root accepts, by name and ignoring them, exactly the legacy root keys it does
-    /// not read itself (`days::scenario::LEGACY_ENGINE_ROOT_KEYS`; P16 a2aset part 2, user ruling
-    /// Oct 8, option 1). A key added to or removed from `LegacyConfig` must be added to or removed
-    /// from that list.
+    /// Days accepts legacy-only root keys by exact name and ignores them. The list
+    /// (`days::scenario::LEGACY_ENGINE_ROOT_KEYS`, P16 a2aset part 2, user ruling Oct 8, option 1)
+    /// must track every legacy-only key added to or removed from `LegacyConfig`.
     #[test]
     fn the_days_ago_root_names_exactly_the_legacy_only_keys() {
         let legacy = days::utils::serde_fields::struct_fields::<LegacyConfig>()
@@ -1165,7 +1164,7 @@ mod tests {
         assert_eq!(listed.len(), days::scenario::LEGACY_ENGINE_ROOT_KEYS.len());
         assert!(
             listed.is_subset(&root),
-            "the Days AGO root accepts every listed key"
+            "the Days root accepts every listed key"
         );
         let days_ago = root.difference(&listed).copied().collect::<BTreeSet<_>>();
         let legacy_only = legacy

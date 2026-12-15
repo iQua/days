@@ -1,4 +1,4 @@
-//! Custom edge attributes and physical-node placement in Days AGO.
+//! Custom edge attributes and physical-node placement in Days.
 #[path = "support/image_fnv.rs"]
 mod image_fnv;
 

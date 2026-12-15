@@ -1,10 +1,10 @@
-//! P16 L2: Days AGO LeanGuard certificates from scenarios that lower through the Days AGO compiler.
+//! P16 L2: LeanGuard certificates from scenarios lowered by the Days compiler.
 //!
 //! Each `configs/leanguard/<name>.toml` lowers through `compile_config`; the certificate its Scalar
 //! full-observation run writes is committed under `lean/fixtures/days/`, byte for byte, and a CPU run
 //! must write the same bytes. CI's LeanGuard job checks the committed certificates (expected
 //! ACCEPT) and mutations of them (expected REJECT): `run-tcp-campaign.sh` and
-//! `run-p10c-mechanism-campaign.sh` (its `wfq` mode certifies Days AGO's exact-rational WFQ), and
+//! `run-p10c-mechanism-campaign.sh` (its `wfq` mode certifies exact-rational WFQ in Days), and
 //! `run-sp-campaign.sh` for Static Priority. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to regenerate.
 
 use std::fs;
@@ -368,7 +368,7 @@ fn resumed_wfq_incast_certificate_starts_paused() {
     assert_fixture(&pfc, "p10c/wfq_incast_resumed_executor_accept.pfc.csv");
 }
 
-/// RoCE ACKs share an ECN-step queue with data: Days AGO marks only data packets, so the
+/// RoCE ACKs share an ECN-step queue with data: Days marks only data packets, so the
 /// certificate names each packet's kind and some ACKs are admitted unmarked at or above the
 /// step, where a data packet would be marked.
 #[test]

@@ -1,4 +1,4 @@
-# LeanGuard CI fixture (Days AGO TCP CUBIC): five TCP CUBIC flows from hosts 0-4 share switch 6's
+# LeanGuard CI fixture (Days TCP CUBIC): five TCP CUBIC flows from hosts 0-4 share switch 6's
 # egress to host 5. An 8-packet TailDrop queue forces losses, so the trace covers every days_tcp_check
 # CUBIC coverpoint: exact new ACK and congestion avoidance, K, duplicate ACK, fast-recovery
 # entry, inflation, partial and full ACK, and timeout. tests/leanguard_certificates.rs lowers it

@@ -13,7 +13,7 @@ pub mod build {
     }
 
     /// The legacy runtime has one link rate and no rail model, so it refuses the Spectrum-X
-    /// fabric (Days AGO lowers it).
+    /// fabric (Days lowers it).
     pub fn build_graph_with_profile(
         file_path: &str,
     ) -> Result<(UnGraph<usize, ()>, HostAttachments, TopologyProfile)> {

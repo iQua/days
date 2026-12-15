@@ -639,9 +639,9 @@ fn e3_anchor_is_identical_across_local_backends() {
     );
 }
 
-/// Both E3 arms differ only in legacy threading keys, which Days AGO ignores, so the two files
+/// The two E3 arms differ only in legacy threading keys, which Days ignores, so the two files
 /// must lower to the same image. That equality is itself part of the comparison: it is what lets
-/// the legacy ST and MT rows be read against one Days AGO row.
+/// the legacy ST and MT rows be read against one Days row.
 #[test]
 #[ignore = "explicit P12 E3 gate: lowers two 3.8 MB fixtures"]
 fn e3_arms_lower_to_the_same_image() {

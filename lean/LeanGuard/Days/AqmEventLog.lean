@@ -46,7 +46,7 @@ def parseBit (value : String) : Except String Bool :=
   | other => throw s!"invalid bit: '{other}'"
 
 /-- The executor's packet kinds (`aqm_trace.rs`), and whether each is a data packet, the only
-kind Days AGO marks. -/
+kind Days marks. -/
 def dataKind : String → Except String Bool
   | "data" | "tcp_data" | "roce_data" => pure true
   | "feedback" | "tcp_ack" | "pfc" | "dcqcn_cnp" | "roce_ack" | "roce_nack"
@@ -120,7 +120,7 @@ reference (`Days/Test/AqmReference.lean`) can supply its own, independently writ
 abbrev Decision := Row → Aqm.Action
 
 /-- The shipped decision: the executor's rule (`Aqm.rampDecision`) on the row's config, its
-packet's kind (Days AGO marks only data packets) and the draw it recomputes from the seed, the
+packet's kind (Days marks only data packets) and the draw it recomputes from the seed, the
 queue and the payload. -/
 def decision : Decision := fun row =>
   Aqm.rampDecision row.config row.isData row.queuedBytesBefore row.packetSizeBytes

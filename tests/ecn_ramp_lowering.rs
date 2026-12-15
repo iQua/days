@@ -299,22 +299,28 @@ fn the_removed_drop_rules_and_malformed_marking_are_refused() {
     };
     let cases: Vec<(&str, &str, String, &str)> = vec![
         (
+            "missing_drop",
+            lossy,
+            String::new(),
+            "`switch.drop` is missing; Days's only drop rule is TailDrop",
+        ),
+        (
             "red",
             lossy,
             "drop = \"RED\"".to_owned(),
-            "only drop rule is TailDrop",
+            "Days's only drop rule is TailDrop",
         ),
         (
             "red_ecn",
             lossy,
             "drop = \"RED_ECN\"".to_owned(),
-            "only drop rule is TailDrop",
+            "Days's only drop rule is TailDrop",
         ),
         (
             "ecn_threshold",
             lossy,
             "drop = \"ECN_THRESHOLD\"".to_owned(),
-            "only drop rule is TailDrop",
+            "Days's only drop rule is TailDrop",
         ),
         (
             "threshold_key",

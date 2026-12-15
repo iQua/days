@@ -88,7 +88,7 @@ outside the anchor under the exact-time erratum in [§6.9](#69-exact-time-erratu
 
 ## 2. Why it is frozen
 
-1. **It is the paper's ST/MT baseline.** The Days AGO paper's supersession claim is measured
+1. **It is the paper's ST/MT baseline.** The Days paper's supersession claim is measured
    against this engine, its own ancestor. A baseline that drifts is not a baseline. The P12
    arm-1 numbers must be reproducible from this tree alone.
 2. **It is the differential oracle.** Executor semantics are cross-checked against legacy
@@ -249,8 +249,8 @@ Three design constraints are load-bearing and must be restated in any table buil
 runs:
 
 1. **Byte-terminated flows are mandatory.** Legacy emits one extra packet per
-   *duration*-terminated flow; a duration-terminated fixture would show a spurious legacy/AGO
-   count divergence.
+   *duration*-terminated flow. A duration-terminated fixture would show a spurious difference
+   in counts between legacy and Days.
 2. **The traffic matrix is explicitly rack-local-dominant.** The shared canonical fat-tree
    route table funnels cross-pod traffic through a small minority of aggregation and core
    switches, capping active width at ~hops × k without such a matrix.
@@ -420,7 +420,7 @@ Two facts are on record:
   Nexosim MT interleaving **at the simulation stop boundary**. ST counts agreed exactly.
 - **P11 slide preview** (`days-gpu/evidence/P11/slide-preview/slide-fourarm-preview.md`): the
   count nondeterminism did not manifest on the drop-free E3-class workload; the drop-heavy
-  negative control is where legacy and Days AGO diverged (9.4%, from TailDrop packet-vs-byte
+  negative control is where legacy and Days diverged (9.4%, from TailDrop packet-vs-byte
   admission semantics). **Refined here:** that observation is true of *counts* and false of
   *delays* — see [§6.6.2](#662-delays-mt-is-nondeterministic-and-no-mt-delay-is-citable). Drops are
   not required to observe legacy MT nondeterminism; they are only required to observe it *in the
@@ -479,8 +479,8 @@ The protocol:
 3. If any verification sample disagrees, publish the full per-sample spread, publish
    `max_source_end_time` for each, and label the arm's counts as
    **legacy-MT-nondeterministic**. Do not median them away, and do not attribute the divergence
-   to Days AGO — the ST arm and the Days AGO scalar anchor are the references.
-4. The cross-arm count target is the frozen Days AGO anchor for this fixture:
+   to Days — the legacy ST arm and the Days Scalar anchor are the references.
+4. The cross-arm count target is the frozen Days anchor for this fixture:
    **41,932,800 packets / 41,932,800,000 bytes, 0 drops** (`days-gpu/evidence/P12/t21-fixture-authoring.md`
    §4.8). Any legacy deviation from it is reported as a legacy-side finding with its mechanism
    named, never as a silent footnote.
@@ -553,14 +553,14 @@ so the nondeterminism is *observable* in the record rather than merely warned ab
 column observe-only wherever it appears. If a future fixture needs legacy MT delays, that is a new
 scoping decision with its own evidence, not something this contract permits.
 
-### 6.7 Comparability statement to carry into every legacy/AGO table
+### 6.7 Comparability statement to carry into every table comparing legacy and Days
 
 - TCP scenarios are comparable **modulo the documented `f64` divergences**; legacy timing uses
   `f64`, the executor uses exact integer arithmetic.
 - **Legacy MT delay quantities are not comparable to anything** — not to legacy ST, not to the
-  Days AGO anchor, not to another legacy MT sample
-  ([§6.6.2](#662-delays-mt-is-nondeterministic-and-no-mt-delay-is-citable)). Legacy/AGO agreement on
-  this fixture is an **integer-count** statement. Any table with a delay column sourced from legacy
+  Days anchor, not to another legacy MT sample
+  ([§6.6.2](#662-delays-mt-is-nondeterministic-and-no-mt-delay-is-citable)). Legacy and Days agree
+  on **integer counts** for this fixture. Any table with a delay column sourced from legacy
   must take it from the ST arm and say so.
 - Legacy emits **one extra packet per duration-terminated flow**. E3 avoids this by construction;
   any other fixture must state how it does.
@@ -579,7 +579,7 @@ The legacy side of E3 was smoke-run once per arm on the freeze machine to prove 
 | ST | completed; 16,896 sink rows; 41,932,800 packets / 41,932,800,000 bytes; sent = received; max source `end_time` 16.0000000000015 < 18 | completed in ~46 s — **not a measurement** |
 | MT | completed; identical counts and identical max source `end_time`; 18 effective threads | completed in ~11 s — **not a measurement** |
 
-Both arms reproduced the frozen Days AGO anchor's **integer counts** exactly. They did **not** agree
+Both arms reproduced the frozen Days anchor's **integer counts** exactly. They did **not** agree
 on the delay columns — 8,704 of 16,896 sinks differ, and MT differs run to run
 ([§6.6.2](#662-delays-mt-is-nondeterministic-and-no-mt-delay-is-citable)). No number in this table
 may be cited, compared, or plotted.

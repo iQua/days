@@ -1,7 +1,7 @@
 //! P18 stage 2b: device partitions are byte-identical to the Scalar oracle
 //! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
 //!
-//! Each fixture lowers through the Days AGO compiler and runs as CPU+CPU partitions (stage 2a's
+//! Each fixture lowers through the Days compiler and runs as CPU+CPU partitions (stage 2a's
 //! kind, the per-round oracle) and with device partitions: GPU+CPU (frames staged through the
 //! host), GPU+GPU on one device (two plans launched alternately by its one runner) and, on a host
 //! with more than one device, GPU+GPU across devices. Every run must have the CPU+CPU run's rounds,

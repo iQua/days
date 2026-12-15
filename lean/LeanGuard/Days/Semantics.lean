@@ -244,7 +244,7 @@ def Wrr.schedule (line : Nat) (weights counts : List Nat) (cursor : Nat)
   throw s!"line {line}: WRR schedule with no eligible packet"
 
 /-!
-Days AGO's exact Weighted Fair Queueing (P16 L2), after Demers, Keshav and Shenker. Virtual time
+Exact Weighted Fair Queueing in Days (P16 L2), after Demers, Keshav and Shenker. Virtual time
 and finish tags are rationals normalized by the egress link's rate (bits rather than seconds), as
 in the executor's `WfqSchedulerState`: a packet's service is `size_bytes * 8 / weight`, and virtual
 time advances by `elapsed_ns * rate_bps / (10^9 * W)` over the active classes' weight sum `W`.

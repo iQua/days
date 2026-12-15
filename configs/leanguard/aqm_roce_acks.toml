@@ -1,6 +1,6 @@
 # LeanGuard CI fixture: RoCE ACKs share an ECN-marking queue with data. Hosts 1 and 2 send RoCE
 # data to host 0 through switch 3, so switch 3's egress to host 0 crosses its ECN threshold; host
-# 0's queue pair to host 2 has its ACKs on that same egress. Days AGO marks only data packets, so
+# 0's queue pair to host 2 has its ACKs on that same egress. Days marks only data packets, so
 # an ACK admitted at or above the threshold stays unmarked (docs: configuration/switches).
 # tests/leanguard_certificates.rs lowers it and writes the Scalar AQM certificate
 # lean/fixtures/days/p10c/aqm_roce_acks_compiled_executor_accept.csv.
