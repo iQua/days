@@ -33,6 +33,7 @@ Days reads the following root keys.
 | `collective`, `collective_set` | Collective traffic |
 | `compute` | Delay-only compute stages that collectives can wait for |
 | `workload` | An AICB/SimAI training trace as the scenario's traffic |
+| `nodes` | Display names and positions, outside the simulation image; see [WAN overlays](/docs/visualization/wan-overlays) |
 
 Days refuses an unknown key in every table, naming the key and the table it sits in (`TOML parse error ... unknown field ... (in [table])`). The root also accepts twelve keys that Days does not read, so that scenario files written for the retired engine still parse: `ui_interval`, `threading`, `num_threads`, `hot_workers`, `concurrency_level`, `log_path`, `csv_logging`, `report_interval`, `mailbox_capacity`, `legacy_e5_metrics`, `model_host_attachment`, and `app_source` (`LEGACY_ENGINE_ROOT_KEYS` in `src/scenario/compile.rs`). Days also requires every `arr_dist` and `pkt_size_dist` to be a one-line inline table with no comment and no trailing comma.
 
