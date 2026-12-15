@@ -1,5 +1,4 @@
-//! Frames: the per-round, per-destination batches of cross-partition channel records (P17
-//! partition design §2.3.2).
+//! Each frame batches one round's cross-partition channel records for one destination.
 //!
 //! A frame is a flat run of `u64` words, the same on every transport and for every partition
 //! kind:
@@ -14,8 +13,8 @@
 //! id); a segment holds at least one record; a segment's records are its channel's emissions of
 //! the round in emission order, which is strictly increasing key order because a channel has one
 //! producer LP and keys are monotone per producer. `min time` is the least record time, which
-//! feeds the next horizon. The frame's bytes are its words in little-endian order; its FNV-1a-64
-//! over those bytes is the frame identity the stage-2 gates compare across kinds and transports.
+//! feeds the next horizon. Partition tests compare frames across backends and transports
+//! using FNV-1a-64 over the frame's words in little-endian order.
 
 use crate::partition::codec::CHANNEL_RECORD_WORDS;
 use crate::scalar::ExecutionError;
@@ -232,8 +231,8 @@ pub(crate) mod tests {
     }
 
     /// The golden frame: round 7, partition 1 to partition 2, channel 3 with two records and
-    /// channel 12 with one. The device lane (stage 2b) builds this frame from the same records
-    /// and must produce these words and this FNV.
+    /// channel 12 with one. Building this frame on the device from the same records must
+    /// produce the same words and fingerprint.
     fn golden() -> Frame {
         let mut builder = FrameBuilder::new(7, 1, 2, Vec::new());
         builder.push(3, &record(0)).expect("push");

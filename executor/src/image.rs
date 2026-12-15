@@ -34,12 +34,11 @@ pub struct HostState {
     pub generators: Vec<FlowGeneratorState>,
     /// Collective or compute stage records of the generators, by generator position.
     ///
-    /// Empty on a host without a stage generator, so unused collectives cost a host nothing. On a
-    /// host that carries a stage it holds exactly one entry per generator, `Some` at each stage
-    /// generator; a plain flow sharing that host pays one `Option<CollectiveStage>` entry (136 B),
-    /// the size P14 first gave every generator inline. `validate` accepts only these two shapes
-    /// (`HostState::stages_are_canonical`), so the per-generator view that `Debug` prints
-    /// determines the table.
+    /// A host without stage generators keeps this table empty. Otherwise it holds one entry
+    /// per generator, `Some` for each stage and `None` for each plain flow. A plain flow on a
+    /// stage host therefore costs one 136-byte `Option<CollectiveStage>` entry. Validation
+    /// enforces these two shapes (`HostState::stages_are_canonical`) so the per-generator
+    /// `Debug` output determines the table.
     pub stages: Vec<Option<CollectiveStage>>,
     /// Target-owned TCP cumulative-ACK state in canonical `FlowId` order.
     pub tcp_receivers: Vec<TcpReceiverState>,
@@ -52,8 +51,8 @@ pub struct HostState {
     /// 16-B pointer and no allocation, and a host with any pays one allocation. `validate` refuses
     /// `Some` of an empty slice, so `None` is the only empty shape.
     pub roce_receivers: Option<Box<[RoceReceiverState]>>,
-    /// Egress pause state of a host whose egress link is PFC-controlled (`[link.pfc] host_links`),
-    /// or `None`: a host without one pays the 8-B pointer and no allocation.
+    /// Host egress flow control for PFC (`[link.pfc] host_links`) or hop-by-hop credits.
+    /// A host with neither pays for the 8-byte pointer and makes no allocation.
     pub pfc: Option<Box<HostPfcState>>,
     pub next_origin_seq: u64,
     /// Per-node packet identity cursor. Every generated packet consumes one sequence value.
@@ -182,7 +181,7 @@ impl fmt::Debug for GeneratorWithStage<'_> {
             .field("rng_state", &generator.rng_state)
             .field("feedback", &generator.feedback)
             .field("kind", &generator.kind);
-        // Omitting the absent additive field preserves every frozen pre-P14 image byte.
+        // Omit absent stages to preserve the frozen image bytes for ordinary flows.
         if self.stage.is_some() {
             debug.field("stage", &self.stage);
         }
@@ -201,11 +200,11 @@ impl fmt::Debug for HostState {
             // Each generator with its stage record inline; the stage table is not printed.
             .field("generators", &GeneratorsWithStages(self))
             .field("tcp_receivers", &self.tcp_receivers);
-        // Omitting the empty additive field preserves every frozen pre-T26 image byte.
+        // Omit empty DCQCN receiver lists to preserve the frozen image bytes.
         if !self.dcqcn_receivers.is_empty() {
             debug.field("dcqcn_receivers", &self.dcqcn_receivers);
         }
-        // Omitting the absent additive field preserves every frozen pre-P15 image byte.
+        // Omit absent RoCE receivers to preserve the frozen image bytes.
         if let Some(receivers) = &self.roce_receivers {
             debug.field("roce_receivers", receivers);
         }
@@ -233,10 +232,9 @@ pub struct SwitchQueueState {
     pub queue_capacity_packets: u64,
     /// Deterministic admission/marking policy. TailDrop preserves the original capacity field.
     pub drop_mark: DropMarkPolicy,
-    /// Optional switch-queue link flow control: IEEE 802.1Qbb PFC pause/ingress state (stored
-    /// inline with zero extra allocation) or hop-by-hop credit flow control (FAB-B). Stored in an
-    /// `Option<SwitchLinkControl>` whose size stays 216 bytes via `Vec`'s capacity niche, keeping
-    /// `SwitchQueueState` at its exact 496-byte budget.
+    /// Optional IEEE 802.1Qbb PFC pause and ingress state, stored inline, or hop-by-hop
+    /// credit flow control. The capacity niche in `Vec` keeps `Option<SwitchLinkControl>`
+    /// at 216 bytes and `SwitchQueueState` at 496 bytes.
     pub pfc: Option<SwitchLinkControl>,
     pub queue: VecDeque<PayloadId>,
     /// Packet committed to the non-preemptive transmission currently in progress.
@@ -360,8 +358,7 @@ impl From<PfcQueueState> for SwitchLinkControl {
 /// reverse control channel keeps the same positive lookahead bound.
 pub const CREDIT_RETURN_FRAME_BYTES: u64 = 64;
 
-/// Upstream egress credit counter owned by one host or switch egress LP whose egress link is
-/// credit-controlled (FAB-B hop-by-hop credit flow control).
+/// The upstream host or switch egress LP owns the credit counter for its outgoing link.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CreditEgressState {
@@ -424,14 +421,12 @@ pub struct CreditQueueState {
     pub ingresses: Vec<CreditIngressState>,
 }
 
-/// Egress pause state of one host whose egress link is PFC-controlled (P15 host-link PFC) or
-/// credit-controlled (FAB-B hop-by-hop credit flow control).
+/// PFC or hop-by-hop credit state for one host's outgoing link.
 ///
-/// The switch egress LPs that monitor the host's link assert pause per priority, as they do for a
-/// switch queue (`PfcQueueState::paused_by_controller`). A queue pair whose data class is paused
-/// (or lacks credit on a credited egress) parks its pacer at its next tick (ruling H1 (b));
-/// `pause_parked` holds those queue pairs so that the RESUME or credit return restarts exactly
-/// them, without a scan of the host's generators.
+/// Downstream switch egress LPs assert pause per priority, as for a switch queue
+/// (`PfcQueueState::paused_by_controller`). A pacing tick parks the queue pair if its data
+/// class is paused or its link lacks credits for the next packet. The `pause_parked` sets
+/// let a RESUME or credit return find those pairs without scanning the host's generators.
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct HostPfcState {
     /// Downstream controller LPs currently asserting pause for each priority. A priority remains
@@ -553,7 +548,7 @@ impl fmt::Debug for FlowDescriptor {
         if self.priority != 0 {
             debug.field("priority", &self.priority);
         }
-        // Omitting the default preserves every frozen pre-P15 image byte.
+        // Omit the default feedback priority to preserve the frozen image bytes.
         if self.feedback_priority != self.priority {
             debug.field("feedback_priority", &self.feedback_priority);
         }
@@ -570,7 +565,7 @@ impl FlowDescriptor {
     /// Receiver feedback (a DCQCN CNP, a RoCE ACK or NACK) rides `feedback_priority`; every other
     /// packet rides `priority`. Derived from the flow and the packet kind, so no packet carries a
     /// priority field. Called on every PFC-monitored switch arrival and service decision, so it
-    /// must inline (`scalar::tests` pins the attribute).
+    /// must inline (`packet_priority_is_force_inlined` checks the attribute).
     #[inline(always)]
     pub const fn packet_priority(&self, kind: PacketKind) -> u8 {
         match kind {
@@ -623,12 +618,11 @@ pub enum GeneratorTermination {
 
 /// Fixed-width parameters for the v1 constant generator.
 ///
-/// Two stage kinds reuse it as a timer that sends nothing over the fabric. A compute stage (P14):
-/// zero bytes, no departure, `interval_ns` the compute duration. A stage notify (P16 H2), a
-/// collective stage whose ranks share a server: `packet_size_bytes` and the byte termination are
-/// its chunk, `interval_ns` is the sender's lead, and `first_departure_ns` is the latency of its
-/// host pair's lane, which the notify crosses after the lead. The message's NVLink delay is their
-/// sum.
+/// Two stage kinds use this generator as a timer without sending packets over the fabric.
+/// A compute stage has zero bytes, no departure and a compute duration of `interval_ns`.
+/// For a same-server collective notification, `packet_size_bytes` and the byte termination
+/// both equal the chunk size. The NVLink delay is the sender's lead (`interval_ns`) plus
+/// the host pair's lane latency (`first_departure_ns`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConstantGenerator {
@@ -863,7 +857,7 @@ pub enum FlowGeneratorKind {
     Roce(RoceGenerator),
 }
 
-/// Exact rational rate source paced by the M3 fallback-heap timer.
+/// Exact rational rate source paced by a timer in the fallback heap.
 ///
 /// Credit uses `rate_denominator * 1_000_000_000` quanta per bit. Each pacing tick adds
 /// `rate_numerator_bits_per_second * pacing_interval_ns` quanta and one packet is emitted when the
@@ -880,9 +874,9 @@ pub struct RateGenerator {
     pub credit_quanta: u128,
 }
 
-/// Exact Mellanox-form DCQCN reaction point over the T25 rate generator: an unreliable DCQCN
-/// flow, whose receiver answers CE-marked data with CNP packets. The controller has no timer
-/// event (P16 ruling D2); its one live event is the pacing tick.
+/// An unreliable flow with a Mellanox-form DCQCN controller and a rate generator. The receiver
+/// answers CE-marked data with CNP packets. The pacing tick is the only timer event because
+/// the controller applies its own timers lazily.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DcqcnGenerator {
@@ -908,11 +902,11 @@ pub struct RocePacer {
     pub credit_quanta: u128,
 }
 
-/// The congestion control of a RoCE queue pair (P17 lane nocc, user ruling Oct 9).
+/// Congestion control for a RoCE queue pair.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RoceCongestionControl {
-    /// The Mellanox-form DCQCN reaction point (P16), fed by the ECN echo of ACKs and NACKs.
+    /// The Mellanox-form DCQCN controller takes ECN feedback from ACKs and NACKs.
     #[default]
     Dcqcn = 0,
     /// No congestion control: the pair paces at a fixed rate (its host's line rate, as lowered).
@@ -930,10 +924,9 @@ pub enum RoceCongestionControl {
 /// PSN and no segment ledger exists. The high-water mark is `FlowGeneratorState::bytes_emitted`,
 /// which counts first transmissions only, as TCP's does.
 ///
-/// A pair without congestion control (`congestion_control == None`, P17) holds the inert
-/// fixed-rate controller, whose rate never changes. The mode byte sits in the struct's tail
-/// padding, so the pair stays 240 B, and its `Debug` rendering names it only for such a pair, so
-/// every DCQCN pair renders exactly as before P17.
+/// A pair without congestion control (`congestion_control == None`) uses an inert fixed-rate
+/// controller. The mode byte fits in tail padding, keeping the pair at 240 B. Only fixed-rate
+/// pairs print the mode in `Debug`, preserving the complete-state bytes of DCQCN pairs.
 #[repr(C)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct RoceGenerator {
@@ -952,24 +945,24 @@ pub struct RoceGenerator {
     /// Fixed retransmission timeout (no backoff); zero turns the timeout off, so only a NACK
     /// recovers a loss and a lost last packet stalls the queue pair for the rest of the run.
     pub rto_ns: u64,
-    /// P16 ruling D7: the window in bytes (SimAI `m_win`); zero turns it off.
+    /// The window in bytes (SimAI `m_win`). Zero disables it.
     pub window_bytes: u64,
     /// Whether exactly one pacing tick is pending. A parked pacer has none.
     pub pacer_armed: bool,
-    /// P16 ruling D7: the window scales with the controller's rate (SimAI `m_var_win`).
+    /// Whether the window scales with the controller's rate (SimAI `m_var_win`).
     pub variable_window: bool,
-    /// The pacer is parked because a tick found the window closed, and no restart has run since.
-    /// Only an ACK or NACK that moves `snd_una`, or a timeout, restarts such a pacer; a host
-    /// RESUME does not (it restarts pause-parked pacers), so the bit keeps the two apart. The
-    /// ACK or NACK restarts it at its own instant and re-anchors the pacing grid there (P18
-    /// window-throttle design F2); a timeout restarts it on the old grid (ruling D3).
+    /// The pacer parked when a send closed the window or a tick found it closed. A host
+    /// RESUME only restarts pacers parked by link flow control. During a window park, a fresh
+    /// ACK or a NACK at or above `snd_una` can rearm the tick at the pacing floor. A restart
+    /// from feedback after the floor anchors a new grid at the feedback time. A timeout
+    /// restarts on the next point of the existing grid.
     pub window_parked: bool,
-    /// P17: DCQCN, or no congestion control.
+    /// DCQCN or fixed-rate pacing without congestion control.
     pub congestion_control: RoceCongestionControl,
 }
 
-/// The derived rendering, field for field, with `congestion_control` appended only for a pair
-/// without congestion control: a DCQCN pair's complete-state bytes are those of `main` before P17.
+/// Keep the derived field order and append `congestion_control` only for fixed-rate pairs.
+/// The DCQCN representation must match the derived output of a struct without that field.
 impl fmt::Debug for RoceGenerator {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("RoceGenerator");
@@ -1132,9 +1125,8 @@ pub struct RoceNackMark {
     pub time_ns: u64,
 }
 
-/// Target-owned state of one RoCE queue pair: the Go-back-N receiver. Its ACKs and NACKs echo the
-/// ECN mark of the data packet that triggered them, so it holds no notification point (P16 ruling
-/// D4).
+/// Target-owned Go-back-N receiver for one RoCE queue pair. Its ACKs and NACKs echo the
+/// triggering packet's ECN mark, so the receiver needs no separate notification point.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RoceReceiverState {
@@ -1246,11 +1238,10 @@ pub struct RoceDataHeader {
     pub retransmission: bool,
 }
 
-/// RoCE cumulative ACK or NACK metadata: the receiver's in-order frontier, the send time and size
-/// of the data packet that triggered it, and that packet's ECN echo (P16 ruling D4: the queue
-/// pair's congestion feedback, as HPCC's and SimAI's ACK `FLAG_CNP`). The size is a packet size,
-/// at most the queue pair's MTU, which lowering bounds by `u32::MAX`, so the header keeps the 24 B
-/// every packet descriptor reserves.
+/// A cumulative ACK or NACK carries the in-order frontier and the triggering packet's send
+/// time, size and ECN echo. The echo supplies congestion feedback as in HPCC and SimAI's
+/// ACK `FLAG_CNP`. Lowering bounds the MTU by `u32::MAX`, so the packet size fits in 32 bits
+/// and the header fits in the 24 B reserved by each packet descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RoceAckHeader {
@@ -1270,21 +1261,20 @@ pub enum PacketKind {
     TcpAck(TcpAckHeader) = 3,
     Pfc(PfcHeader) = 4,
     DcqcnCnp(DcqcnCnpHeader) = 5,
-    // Code 6 was the paper-form DCQCN control tick, removed in P16 (the Mellanox-form controller
-    // has no timer events); the remaining codes keep their values.
+    // Leave code 6 reserved for the retired DCQCN control tick to keep later codes stable.
+    // The Mellanox-form controller schedules no timer events.
     RoceData(RoceDataHeader) = 7,
     RoceAck(RoceAckHeader) = 8,
     /// A cumulative NACK: `acknowledgment` is the expected PSN the sender rewinds to.
     RoceNack(RoceAckHeader) = 9,
     /// A source-local zero-byte token of a RoCE pacer. It is never enqueued or transmitted.
     RocePacingTimer = 10,
-    /// A stage notify (P16 H2): one same-server collective message, which Days models delay-only.
-    /// It names the sender's timer and then crosses out of band, as a PFC frame does, on its host
-    /// pair's lane to the target host, where its `size_bytes` (the whole chunk) arrive at once. It
-    /// is never enqueued, transmitted on a link or acknowledged.
+    /// A same-server collective notification names the sender's timer and then travels out
+    /// of band on the host pair's lane. The whole chunk (`size_bytes`) arrives at once.
+    /// The notification requires no queueing, link transmission or acknowledgment.
     StageNotify = 11,
-    /// A hop-by-hop credit return (FAB-B): emitted by a downstream switch egress LP on dequeue
-    /// back to the upstream owner of the controlled link, over the reverse control channel.
+    /// On dequeue, the downstream switch egress LP returns credits to the upstream link
+    /// owner over the reverse control channel.
     CreditReturn(CreditReturnHeader) = 12,
 }
 
@@ -1335,10 +1325,10 @@ impl PacketKind {
         )
     }
 
-    /// A RoCE ACK, a RoCE NACK or a DCQCN CNP: the control packets a host NIC serves ahead of
-    /// every other queued packet (P18 decision D16b), and exactly the kinds
-    /// [`FlowDescriptor::packet_priority`] sends on `feedback_priority`. Not `is_feedback`, which
-    /// also holds TCP ACKs, PFC frames and constant-generator feedback.
+    /// A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of other queued packets.
+    /// [`FlowDescriptor::packet_priority`] assigns only these kinds to `feedback_priority`.
+    /// The broader `is_feedback` also includes TCP ACKs, PFC frames, credit returns and
+    /// constant-generator feedback.
     #[inline(always)]
     pub const fn is_roce_control(self) -> bool {
         matches!(
@@ -1475,13 +1465,13 @@ pub struct SimulationImage {
     /// The predecessor runs of join stages ([`StagePredecessors::Join`]), fixed at lowering and
     /// read-only; empty, with no allocation, in an image without a join.
     pub stage_joins: Vec<FlowId>,
-    /// The parameters of every seeded all-to-all, ascending by collective id (P16 H1, ruling R7):
-    /// its pairs' stages carry the matrix's bytes, and the progress certificate names the
-    /// parameters so LeanGuard can re-derive them. Empty, with no allocation, without one.
+    /// Seeded all-to-all parameters in ascending collective ID order. The stages carry the
+    /// matrix byte counts, and LeanGuard recomputes each pair's count from the parameters in
+    /// the progress certificate. Empty without allocation if there is no seeded all-to-all.
     pub seeded_all_to_alls: Vec<SeededCollective>,
-    /// The issue stream of every stage group not on stream 0, ascending by operation (P16 H1,
-    /// ruling R11 (a)): the stage-aware sizing counts each stream's widest operation once at a
-    /// host. Empty, with no allocation, when every group is on stream 0.
+    /// Nonzero issue streams by stage group, in ascending operation order. At each host,
+    /// sizing counts the widest operation on each stream once. The table stays empty without
+    /// allocation when every group uses stream 0.
     pub stage_streams: Vec<StageStream>,
 }
 
@@ -1542,10 +1532,8 @@ mod tests {
     };
     use std::collections::VecDeque;
 
-    /// P15: `FlowDescriptor::packet_priority` runs on every PFC-monitored switch arrival and
-    /// service decision (five Scalar sites), so it stays force-inlined, as the CUDA readback
-    /// decoders are after P14 lost 25 ms at E6 60% to an out-of-line decode
-    /// (`days-gpu/evidence/P14/cuda-host.md`).
+    /// Force inline `FlowDescriptor::packet_priority` to avoid a function call at every
+    /// PFC-monitored switch arrival and service decision.
     #[test]
     fn packet_priority_is_force_inlined() {
         let source = include_str!("image.rs");
@@ -1555,17 +1543,10 @@ mod tests {
         );
     }
 
-    /// P15 queue-pair layout budgets. A RoCE queue pair is a variant of `FlowGeneratorKind`, whose
-    /// union is 256 B (`TcpGenerator`, 248 B, rounded to the 16-byte alignment of the `u128`
-    /// pacing credit): the queue pair must fit it, or every flow's generator grows by 16 B. Its
-    /// receiver lives in the host's boxed `roce_receivers` slice, which costs a host without one
-    /// the 16-B pointer (200 B at `main` 4174d8a, 216 B now) and no allocation. The flow's
-    /// feedback priority uses padding after `priority`, and every new packet header fits the
-    /// 24 B the TCP headers already reserve. Layout is the compiler's choice, so these are upper
-    /// bounds on 64-bit targets.
-    /// P17 lane nocc: the congestion-control mode lives in the queue pair's tail padding, so a
-    /// queue pair stays 240 B, the tagged generator kind 272 B and a generator 352 B, exactly as
-    /// on `main` (3ebb462).
+    /// The RoCE congestion-control mode fits in the queue pair's tail padding. The 240-byte
+    /// pair fits in the 256-byte generator union, whose 248-byte `TcpGenerator` rounds up for
+    /// the 16-byte alignment of `u128` pacing credit. Exceeding that budget would grow every
+    /// generator by at least 16 bytes.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_queue_pair_mode_costs_no_byte() {
@@ -1575,9 +1556,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<super::RoceCongestionControl>(), 1);
     }
 
-    /// P17 lane nocc: a DCQCN queue pair renders exactly as the derived `Debug` of the pre-P17
-    /// struct, so its complete-state bytes do not move; a pair without congestion control appends
-    /// its mode.
+    /// DCQCN pairs keep the derived `Debug` bytes of the struct without the mode field.
+    /// A fixed-rate pair appends its mode.
     #[test]
     fn a_dcqcn_queue_pair_renders_as_the_pre_p17_derive() {
         mod pre_p17 {
@@ -1668,14 +1648,11 @@ mod tests {
         }
     }
 
-    /// P16 D1 layout budgets (`days-gpu/evidence/P16/dcqcn-design.md` §5.4). The Mellanox-form
-    /// controller is 136 B (152 B for the paper form at `main` 9ff20ea): 80 B of configuration and
-    /// 56 B of state, four `bool`s packed after the `u32` stage (a stored freeze flag would pad it to
-    /// 144 B, so the freeze is derived from the generator). With no control token, an unreliable
-    /// DCQCN generator is 208 B (240 B at `main`) and a queue pair 240 B (256 B, the union's full
-    /// budget, at `main`), which leaves the window its 16 B. A queue pair's receiver loses its
-    /// 40 B notification point (88 B; 120 B at `main`), and the ACK header keeps the 24 B every
-    /// packet descriptor reserves although it now carries the ECN echo.
+    /// The Mellanox-form controller fits 80 B of configuration and 56 B of state into 136 B.
+    /// Four flags follow the `u32` stage. Deriving the frozen state from the generator avoids
+    /// a fifth flag that would round the controller up to 144 B. Without a control token, the
+    /// unreliable generator fits in 208 B and the queue pair in 240 B. Echoing ECN in ACKs
+    /// keeps the header within 24 B and the receiver within 88 B without a notification point.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn mellanox_dcqcn_state_fits_its_budgets() {
@@ -1711,10 +1688,8 @@ mod tests {
         }
     }
 
-    /// P15 host-link PFC layout budget. A host's egress pause state lives behind one optional
-    /// box, `HostState::pfc`, so a host without a PFC-controlled egress link pays the 8-B
-    /// pointer (216 B to 224 B, pinned above) and no allocation, and the switch-side
-    /// `PfcQueueState` keeps its layout and its `Debug` bytes.
+    /// A host without link flow control uses only the 8-byte `HostState::pfc` pointer and
+    /// makes no allocation for it. Its `Debug` output omits the absent field.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn host_pfc_state_is_one_optional_box() {
@@ -1742,14 +1717,10 @@ mod tests {
         );
     }
 
-    /// P15 lane R3 layout budget: collective stages over RoCE queue pairs reuse the stage record
-    /// as it is. A RoCE stage's gated state lives in fields the queue pair already has (its anchors
-    /// at zero, its pacer parked) and its release flag is `CollectiveStage::activated`, so neither
-    /// the stage record (136 B at `ade83b4`, one per generator on a stage host) nor its
-    /// dependencies (56 B) nor the progress record (280 B; RoCE rows add a `stage_kind` value, not
-    /// a field) grows. P16 H1's join counts took the progress record's two single-predecessor
-    /// fields (the certificate writer lists predecessors from the image), so it shrank to 256 B.
-    /// Layout is the compiler's choice, so these are upper bounds on 64-bit targets.
+    /// A gated RoCE stage keeps the queue pair's anchors at zero and its pacer parked.
+    /// `CollectiveStage::activated` records release. RoCE adds a `stage_kind` value without
+    /// adding fields. Storing join counts in the progress record and reading predecessor
+    /// lists from the image keeps that record within 256 B.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn roce_collective_stages_grow_no_stage_record() {
@@ -1783,16 +1754,11 @@ mod tests {
         }
     }
 
-    /// `FlowGeneratorState` is held once per flow in the image and in every Scalar and CPU host
-    /// state, so each byte is a per-flow cost at lowering and at run time: at the 262,144-flow
-    /// frontier every 16 B is 4.2 MB. Before P14 (`main` at 948a0e9) it was 352 B. P14 carried the
-    /// collective or compute stage record inline as `stage: Option<CollectiveStage>` (136 B, padded
-    /// to 144 B by the type's 16-byte alignment), 496 B for every generator though most are not
-    /// stages. The record now lives in the host's parallel `HostState::stages` table, so the
-    /// generator is back to `main`'s layout. `repr(C)` with the 16-byte alignment `u128` credit
-    /// forces gives no spare bytes, so any field added here rounds up to 368 B.
-    ///
-    /// Layout is the compiler's choice, so the bound is an upper bound on 64-bit targets.
+    /// The image and every Scalar and CPU host state hold one `FlowGeneratorState` per flow.
+    /// At 262,144 flows, each additional 16 B costs 4.2 MB per copy. Keeping stage records
+    /// in `HostState::stages` avoids an inline 136-byte option padded to 144 B, which would
+    /// grow every generator from 352 B to 496 B. The `repr(C)` layout and 16-byte alignment
+    /// of `u128` pacing credit leave no spare bytes. Even one extra byte rounds up to 368 B.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn flow_generator_state_keeps_main_size() {
@@ -1805,10 +1771,8 @@ mod tests {
         );
     }
 
-    /// FAB-B layout and Debug preservation budget: credit state adds zero bytes to `HostState`
-    /// (224 B), `SwitchState` (64 B), `SwitchQueueState` (496 B), `PfcQueueState` (216 B), and
-    /// `PacketKind` (32 B), and `HostPfcState` / `SwitchQueueState` with PFC keep exact `main`
-    /// `Debug` output.
+    /// Hop-by-hop credit state must fit the existing host, switch, queue and packet budgets.
+    /// A host using PFC must omit the absent credit field from its `Debug` output.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn credit_state_preserves_host_and_packet_kind_budgets_and_pfc_debug() {

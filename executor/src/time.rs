@@ -35,9 +35,8 @@ impl Error for TimeError {}
 
 /// Computes `ceil(8 * bytes * 10^9 / rate_bps)` exactly in nanoseconds.
 ///
-/// Legacy Nexosim rounds a cumulative floating-point absolute deadline. The executor instead
-/// rounds each exact integer service interval up and then adds it to the start time. This
-/// intentional semantic difference is the FIFO deadline-rounding finding from P02.
+/// The executor rounds each service interval up before adding it to the start time.
+/// FIFO deadlines can therefore differ from legacy Nexosim's cumulative floating-point deadlines.
 pub fn serialization_time_ns(bytes: u64, rate_bps: u64) -> Result<u64, TimeError> {
     if rate_bps == 0 {
         return Err(TimeError::ZeroRate);

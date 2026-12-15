@@ -78,9 +78,9 @@ impl WrrSchedulerState {
     }
 }
 
-/// ECN marking on a Kmin/Kmax/Pmax ramp over the instantaneous byte depth, decided at enqueue
-/// (P16 ecnramp). The rule, its exact integer form and the stateless draw are in
-/// [`crate::ecn_ramp`]; the step is the special case `kmin_bytes == kmax_bytes`, `pmax = 1`.
+/// At enqueue, the Kmin/Kmax/Pmax ramp uses the instantaneous byte depth to decide whether to
+/// mark a packet. See [`crate::ecn_ramp`] for the integer arithmetic and stateless draw. Setting
+/// `kmin_bytes == kmax_bytes` and `pmax = 1` gives a step function.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EcnRampPolicy {
@@ -188,7 +188,7 @@ pub enum TransitionHandler {
 /// Resolves a role/event pair to its supported v1 transition handler.
 ///
 /// A precomputed `PacketArrival` is host injection and is therefore rejected for switches.
-/// Validation of image events against this table belongs to T8.
+/// Image validation checks event targets against this table.
 pub const fn resolve_transition(
     node_kind: NodeKind,
     event_kind: EventKind,

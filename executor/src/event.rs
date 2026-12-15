@@ -75,8 +75,8 @@ pub enum EventKind {
     RemoteArrival = 3,
     /// A source-owned TCP retransmission timer fires.
     ///
-    /// This kind is deliberately not assigned to a monotone producer stream. It is the first
-    /// runtime client of the exact stream-FEL fallback heap retained by T15f.
+    /// Timeout keys need not increase in insertion order, so the stream-based future event
+    /// list stores them in its fallback heap.
     RetransmissionTimeout = 4,
     /// A source-owned exact rate pacing timer fires.
     PacingTimer = 5,

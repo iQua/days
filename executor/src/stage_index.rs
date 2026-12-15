@@ -588,7 +588,7 @@ impl StageScanProbe {
     }
 }
 
-/// Pre-index stage-path scans, retained as the oracle of the P14 scan equality gate.
+/// Reference scans for checking the indexed stage lookups.
 ///
 /// Every function below is the exact expression the keyed path replaced in
 /// `executor/src/scalar.rs` as of `e39d3fa`. They are compiled only for the test-hook surface so

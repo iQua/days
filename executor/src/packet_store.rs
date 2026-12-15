@@ -13,14 +13,12 @@
 //! The index hashes with a fixed multiply-shift (`bucket_of`), so even the layout is a pure
 //! function of the operations.
 //!
-//! **Load.** The index doubles before it is more than half full (P18 ackfix). A Scalar run's
-//! sources keep sliding windows of consecutive sequences resident, which multiply-shift hashing
-//! lays out as shifted copies of one lattice, and linear probing turns a nearly full index of
-//! them into long runs: at the earlier 7/8 bound the dp1 corpus slice took 8.1 probes per lookup
-//! and +15% instructions once fewer packets stayed resident. At half full lookups take about one
-//! probe. The cost is index memory: the 16-B buckets come to 32 to 64 B per resident packet
-//! rather than 18 to 37 B, and a store takes its growth steps (one allocation each) at lower
-//! high-water counts.
+//! **Load.** The index doubles before it exceeds half capacity. Scalar sources keep sliding
+//! windows of consecutive sequence numbers resident. Multiply-shift hashing maps those windows
+//! to shifted copies of one lattice, so linear probing can produce long runs even as the packet
+//! count falls. At a 7/8 load limit one such workload averaged 8.1 probes per lookup. A 1/2
+//! limit kept the average near one probe. The trade-off is earlier growth allocations and
+//! 32 to 64 bytes of index space per resident packet instead of 18 to 37.
 //!
 //! **Exactness.** The store answers point lookups only and has no iteration API; the one way out
 //! is `into_sorted`, which consumes it and returns the packets in ascending payload order, the
@@ -537,15 +535,14 @@ mod tests {
         probes
     }
 
-    /// P18 ackfix: a store's lookups stay short when its sources' packets turn over in sliding
-    /// windows, as a Scalar run's do. Sixteen sources of a 1,280-node image (nodes 0, 8, ..., 120,
-    /// as on the dp1 corpus slice) keep 219 consecutive sequences each resident (3,504 packets);
-    /// each round every source retires its oldest packet, sources its next and looks up four of
-    /// its resident ones. Had the index grown only past 7/8 full, 3,504 packets would sit at 0.86
-    /// of 4,096 buckets and linear probing would walk long runs: 12.1 probes per lookup (9.7 with
-    /// a splitmix64 hash instead of Fibonacci hashing), which made the dp1 slice's Scalar run +15%
-    /// instructions once F1 left fewer packets resident. Grown at half full, they sit in 8,192
-    /// buckets. The store must also drain in payload order whatever its layout.
+    /// Sliding windows of source packets should keep lookups short. Sixteen sources in a
+    /// 1,280-node image (nodes 0, 8, ..., 120) each keep 219 consecutive sequences resident,
+    /// for 3,504 packets in total. Each round every source retires its oldest packet, inserts
+    /// the next and looks up four resident packets. Prioritizing control packets at host egress
+    /// can leave fewer packets resident and delay index growth. A 7/8 load limit would fit
+    /// these packets into 4,096 buckets, where linear probing averaged 12.1 probes per lookup
+    /// (9.7 with splitmix64). Growing at half capacity gives 8,192 buckets. The store must
+    /// drain in payload order regardless of layout.
     #[test]
     fn sliding_source_windows_keep_lookups_short() {
         const NODES: u64 = 1_280;

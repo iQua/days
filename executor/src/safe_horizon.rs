@@ -1,8 +1,7 @@
 //! Single-owner safe-horizon rounds and canonical remote-event exchange.
 //!
-//! The owner-local frontier index is deliberately separate from transition state. T9 uses one
-//! owner on one thread; later backends can partition the same index without changing round
-//! semantics or the shared transition handlers.
+//! A single thread owns the frontier index here. Keeping it separate from transition state
+//! lets parallel backends partition the index while sharing the same handlers and round semantics.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -31,8 +30,8 @@ pub struct LpRoundWork {
 
 /// Cheap, deterministic instrumentation retained for one safe-horizon round.
 ///
-/// Work is measured in transitions rather than wall time. This keeps the normal round mode
-/// deterministic and avoids per-event timers; T10 can add separately gated worker timings.
+/// Counting transitions keeps round metrics deterministic and avoids per-event timers.
+/// The CPU backend records worker timings separately.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundMetrics {
     pub frontier_ns: u64,
@@ -451,9 +450,9 @@ impl<'image> RoundExecutor<'image> {
             debug_assert!(removed, "executing event must own a pending key");
 
             self.transitions.dispatch(event, children)?;
-            // Live-state contract (T20g item 2): a source-owned retransmission timeout targets its
-            // own host, so eager removal stays inside this LP's future map and its pending-key
-            // index. `update_frontier` after the drain republishes the LP minimum.
+            // Before selecting the next event, remove each superseded timeout from the source
+            // LP's future map and the pending-key index. The timeout targets its own host.
+            // After the drain, `update_frontier` republishes the LP minimum.
             self.transitions.take_superseded_timers(&mut superseded);
             for timer in superseded.drain(..) {
                 debug_assert_eq!(timer.target, node);

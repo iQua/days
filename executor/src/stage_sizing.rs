@@ -1,61 +1,51 @@
-//! Stage-aware and window-aware arena sizing, shared by the host projection and both device
-//! planners (P16 G2; design note `evidence/P16/colldev-design.md` §4.2, rulings G7 and G8).
+//! Stage and window bounds shared by the host projection and both device planners.
 //!
-//! # Stages (ruling G7)
+//! # Stages
 //!
-//! The planners size the remote-staging, legacy event-heap and host-queue arenas by summing a
-//! per-flow bound over every flow. A host that sources `k` stages of one collective is then charged
-//! as if all `k` ran at once, although a stage is released only once its local predecessors (stages
-//! on the same host) are complete. G7 bounded a host's active stages by the leaves of its stage
-//! forest; a join (the stage after an all-to-all or a multi-channel ring, P16 H1) makes the graph a
-//! DAG whose one leaf hides the many stages before it, so the bound is now the host's *width*
-//! (ruling R11 (a), [`WidthScratch::width`]): the stages of one operation (a collective, or a
-//! compute group) at the host form chains below its roots, an operation that follows another
-//! there starts only once that one completed, so a greedy chain cover of the operations sums each
-//! chain's widest operation. An image without a join is a forest (every P14 and P15 image) and
-//! keeps G7's leaf count, computed as G2 did, so its plan and its planning cost are unchanged; on
-//! a forest of single-root operations the two counts agree. Finished and stopped stages send nothing
-//! more and are left out. Each active stage can leave at most one completed generation of stale
-//! resends behind it (the next stage's completion needs its own last packet acknowledged, and that
-//! packet left the same FIFO class queue after the stale ones). So the stages of one host occupy
-//! an arena slot for at most `2 × width` stages at once, each within its own per-flow bound:
+//! Summing the per-flow bounds charges a host for all its stages at once. A stage can run only
+//! after its local predecessors finish. Without joins the local graph is a forest, so the leaf
+//! count bounds the number of active stages. After an all-to-all or a multi-channel ring, a single
+//! leaf can hide many concurrent predecessors.
+//!
+//! For graphs with joins, [`WidthScratch::width`] groups operations into chains. Operations in
+//! the same chain cannot run concurrently. Summing the widest operation in each chain bounds
+//! concurrency on the host. For a forest of single-root operations this equals the leaf count.
+//!
+//! Finished and stopped stages send nothing more. Each active stage can leave at most one
+//! completed generation of stale resends behind it. The next stage cannot finish until its last
+//! packet has left the same FIFO class queue behind those resends and been acknowledged. Charge
+//! at most `2 × width` stages at a time, each within its own per-flow bound.
 //!
 //! ```text
 //! charge(host, slot, class) = min(sum of the bounds, 2 × width × max of the bounds)
 //! ```
 //!
-//! The `min` keeps every charge at or below today's sum. Non-stage flows are charged as before, and
-//! an image without stages builds nothing here, so its plan is unchanged byte for byte.
+//! The per-flow sum caps the grouped charge. Non-stage flows keep their individual bounds.
+//! An image without stages needs no grouping.
 //!
-//! A compute stage's timer is one fallback-heap event at its source while the stage runs; at most
-//! `min(width, unfinished compute stages)` of a host's timers are pending at once.
+//! Each running compute stage needs one timer in its source's fallback heap. At most
+//! `min(width, unfinished compute stages)` of a host's timers can be pending at once.
 //!
-//! The host queue is the exception (fix rounds 1 to 3, review F1, R1-F1 and R2-F1). The per-flow
-//! host-queue bound of a windowless queue pair or a TCP stage is a lookahead horizon bound, which
-//! fails whenever its host queue backs up (behind a PFC pause or a busier pacer, with Go-back-N
-//! copies or a congestion window that the backlog does not limit). The summed bounds of a host's
-//! stages absorbed that; one chain's charge did not, and the retries grew with chain length. So
-//! only a queue pair whose window bound survives a backlog (a window and no retransmission
-//! timeout, below) has its host-queue charge grouped; every other stage keeps its summed
-//! host-queue charge. Remote staging, the event heap and the outbox stay grouped for every stage.
+//! A host queue can back up behind a PFC pause or a busier pacer. A lookahead bound alone
+//! cannot limit that backlog. Group host-queue charges only for windowed queue pairs with
+//! retransmission timeouts disabled. Summing individual charges for other stages avoids retries
+//! that grow with chain length. Remote staging, event heap and outbox charges stay grouped.
 //!
-//! # Windows (ruling G8)
+//! # Windows
 //!
-//! A queue pair with a window keeps `next_psn − snd_una < w ≤ window_bytes`, so at most
-//! `ceil(window_bytes / mtu) + 1` of its data packets are unacknowledged at once. Its receiver
-//! sends at most one ACK or NACK per data packet, and the sender has heard of none that still wait
-//! in the receiver's host queue. Those counts bound the pair's host queues only while it never
-//! rewinds: a retransmission timeout that fires while its packets wait behind a backlog sends again
-//! from `snd_una` and leaves the old copies queued (fix round 3, re-review R2-F1). So the window
-//! bound applies only to a windowed pair whose retransmission timeout is off. For such a pair it
-//! replaces the horizon bound in the source host's queue, its feedback joins the receiver's host
-//! queue, and a windowed stage's bounds are charged with its host's chains. Every other queue pair
-//! and TCP keep today's bound. A pair on a lossy class can still rewind on a NACK with the timeout
-//! off; typed capacity retries remain the recovery path for that.
+//! A windowed pair can send when `next_psn − snd_una < w ≤ window_bytes`. The last packet can
+//! fill or overshoot the window. For a sender that never rewinds, charge up to
+//! `ceil(window_bytes / mtu) + 1` outstanding data packets. The receiver sends at most one ACK
+//! or NACK per packet, and queued feedback has yet to reach the sender. A retransmission
+//! timeout can start another copy at `snd_una` while the old copies are still queued.
 //!
-//! The same window bounds such a pair's remote staging on every link of its routes (ruling R11
-//! (b)): at most `ceil(window_bytes / mtu) + 1` of its data packets, and as many feedback packets,
-//! are in the network at once, so each per-link charge is the smaller of that and the round bound.
+//! Use the window bound only when the retransmission timeout is off. Charge data packets to the
+//! source queue and feedback to the receiver queue. Other pairs and TCP keep the horizon bound.
+//! Even with the timeout off, a NACK on a lossy class can rewind the sender. Capacity faults
+//! trigger retries in that case.
+//!
+//! For remote staging, charge each link along the routes the smaller of its round bound and
+//! the window estimate for data packets and their feedback.
 //!
 //! Everything here is decided once per plan, with sorted vectors and no map iteration order.
 
@@ -134,9 +124,8 @@ impl SizingConcurrency {
 
     fn group_stages(&mut self, image: &SimulationImage) {
         let flow_count = image.flows.len();
-        // Without a join every stage has at most one local predecessor, so a host's stages form
-        // a forest whose leaves are its width (G7's count, kept so such plans cost what G2's
-        // did); with joins, the width rule ([`WidthScratch::width`]).
+        // Count leaves when every stage has at most one local predecessor. With joins, compute the
+        // width from the operation chains instead.
         let joins = !image.stage_joins.is_empty();
         let mut has_successor = Vec::new();
         if !joins {
@@ -239,10 +228,8 @@ impl SizingConcurrency {
             .filter(|group| *group != NO_GROUP)
     }
 
-    /// The concurrency group in which `flow`'s host-queue source bound is charged: its stage group
-    /// for a windowed queue pair with its retransmission timeout off, whose window bound survives a
-    /// backlog; otherwise none, so the bound is charged alone (fix rounds 1 to 3, review F1, R1-F1
-    /// and R2-F1).
+    /// Group a stage's host-queue charge only when its window bound survives a backlog. This
+    /// requires a windowed queue pair with its retransmission timeout disabled.
     pub(crate) fn host_queue_group(&self, flow: usize) -> Option<u32> {
         self.window_packets(flow).and_then(|_| self.group(flow))
     }
@@ -286,7 +273,7 @@ fn operation(stage: crate::CollectiveStage) -> u64 {
     }
 }
 
-/// Reused buffers of the per-host width computation (ruling R11 (a)).
+/// Reused buffers of the per-host width computation.
 #[derive(Default)]
 struct WidthScratch {
     /// The host's unfinished stages in ascending flow order, with their operations.
@@ -319,13 +306,11 @@ impl WidthScratch {
     /// by chains whose operations never run at once; a greedy cover in topological order gives
     /// each operation the chain of a predecessor on its own issue stream whose chain still ends
     /// there. At most one operation per chain runs at a time, with at most its roots active, so
-    /// the width is the sum over chains of their widest operation. With the image's streams (one
-    /// chain per stream, ruling R11 (a)) this is the sum of each stream's widest operation: an
-    /// operation never takes another stream's chain, which would leave its own stream's rest on a
-    /// second chain and count that stream's widest operation twice (review F9). The cover follows
-    /// only real ordering edges, so it stays sound whatever the streams say. On a forest of single-root operations (every P14 and
-    /// P15 collective) this is G7's leaf count; a join (the stage after an all-to-all or a
-    /// multi-channel ring) does not hide its predecessors' concurrency.
+    /// the width is the sum of the widest operation in each chain. Keeping each chain on one stream
+    /// avoids splitting a stream across two chains and counting its widest operation twice. Real
+    /// ordering edges justify the bound even if stream labels are misleading. For a forest of
+    /// single-root operations the result is the leaf count. With joins it still accounts for
+    /// concurrent predecessors.
     fn width(&mut self, joins: &[crate::FlowId], streams: &[crate::StageStream]) -> usize {
         let operation_of = |unfinished: &[(crate::FlowId, u64, crate::CollectiveStage)],
                             flow: crate::FlowId| {

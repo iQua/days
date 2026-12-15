@@ -25,8 +25,8 @@ const TIME_AFTER_U64_MAX: u128 = 1_u128 << 64;
 
 const WALL_CLOCK_SAMPLE_ROUNDS: u64 = 64;
 
-/// Test hook (P18 W2): batch buffers the static path allocated because no buffer had come back
-/// from the owner, and returned buffers it dropped, process-wide.
+/// Process-wide counts of batch buffers the static pool allocates when none have been
+/// returned for reuse, and of returned buffers it drops.
 #[cfg(feature = "planner-test-hooks")]
 static BATCH_BUFFER_COUNTS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
@@ -183,7 +183,7 @@ pub struct WorkerRoundTiming {
     pub idle_ns: u64,
 }
 
-/// T9 semantic round metrics plus CPU placement and wall-time instrumentation.
+/// Round metrics with CPU placement and wall-clock timings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CpuRoundMetrics {
     pub semantic: RoundMetrics,
@@ -222,9 +222,9 @@ pub struct CpuRoundMetrics {
     pub coordinator_partition_ns: u64,
     /// Time from the first worker assignment until every worker completion arrives.
     pub worker_wait_ns: u64,
-    /// Coordinator fused-outbox routing and next-minimum reduction after the last reply. Always 0
-    /// since P18: the static coordinator folds both into each reply as it arrives (that time is in
-    /// `worker_wait_ns`), and the dynamic path never timed them separately.
+    /// Always zero. The static coordinator routes outboxes and reduces the next minimum as
+    /// replies arrive, charging that work to `worker_wait_ns`. The dynamic path also has
+    /// no separate exchange timer.
     pub coordinator_exchange_ns: u64,
     pub round_wall_time_ns: u64,
 }
@@ -1158,7 +1158,7 @@ impl CpuLp<'_> {
             if let Some(packet) = preserved_packet {
                 self.transitions.install_packet(packet)?;
             }
-            // T20g: all superseded timers target their own host, so cancellation is local.
+            // Superseded timers target this host. Remove them before checking the next event key.
             self.transitions.take_superseded_timers(superseded);
             for timer in superseded.drain(..) {
                 debug_assert_eq!(timer.target, self.node.id);
@@ -2282,7 +2282,7 @@ fn owned_worker_loop<'image>(
                 sample,
                 ..
             } => {
-                // P18 stage 2a: read the post-import minimum without changing frontier counters.
+                // Read the post-import minimum without changing frontier counters.
                 #[cfg(feature = "planner-test-hooks")]
                 if partitioned {
                     post_merge_minima.push(shard.frontier.heap.first().map(|entry| entry.time_ns));
@@ -3779,9 +3779,9 @@ fn build_lps<'image>(
     build_owned_lps(image, observation_mode, |_| true).map(|(lps, _)| lps)
 }
 
-/// The LPs `owned` selects, with the number of image events seeded into them (P18 stage 2a: a
-/// partition builds only its own LPs). Which LP keeps an orphan packet is decided over every LP
-/// of the image, as without a filter, so each packet is still kept by exactly one partition.
+/// Builds only the LPs selected by `owned` and counts the image events seeded into them.
+/// Orphan packet ownership is decided across the whole image before filtering so exactly
+/// one partition retains each packet.
 fn build_owned_lps<'image>(
     image: &'image SimulationImage,
     observation_mode: ObservationMode,
@@ -3910,9 +3910,8 @@ fn build_owned_lps<'image>(
     // Built once, and only for an image that holds a timer token.
     let mut queue_pair_token_owners = None;
     for descriptor in image.initial_packets.iter().copied() {
-        // P15: a RoCE queue pair's two timer tokens are part of the pair's state for the whole
-        // run (a parked pacer restarts on a later NACK), so they stay resident and pinned on the
-        // source LP whether or not a pending event names them, as Scalar keeps them.
+        // A parked RoCE pacer can restart on a later NACK. As in Scalar, pin both timer
+        // tokens on the queue pair's source LP even when no pending event names them.
         if descriptor.kind.is_timer_token() {
             let owners = queue_pair_token_owners.get_or_insert_with(|| queue_pair_tokens(image));
             if let Some(&lp_slot) = owners.get(&descriptor.id) {
@@ -4024,9 +4023,8 @@ fn partition_static_ownership<'image>(
     place_static_ownership(lps, image, config, false)
 }
 
-/// Assigns `lps` to the workers. With `foreign_owner`, `lps` are one partition's LPs (P18 stage
-/// 2a) and every other LP of the image is placed on owner `config.workers`, the partition's
-/// runner, which exports the envelopes bound for it.
+/// Assigns `lps` to the workers. With `foreign_owner`, the list contains one partition's LPs.
+/// All other LPs map to owner `config.workers`, the runner that exports their envelopes.
 fn place_static_ownership<'image>(
     lps: Vec<CpuLp<'image>>,
     image: &SimulationImage,
@@ -4272,10 +4270,9 @@ fn assemble_result(
     })
 }
 
-/// The final state of a set of LPs, each plane in canonical order: what `assemble_result` builds
-/// the run's `RunResult` from, and a partition its slice (P18 stage 2a). The departures and
-/// arrivals keep their event keys, and the TCP segment-ledger seeds stay apart from the resident
-/// packets.
+/// Final LP state in canonical order, used to assemble a full `RunResult` or a partition's
+/// slice. Departures and arrivals retain their event keys. TCP segment-ledger seeds stay
+/// separate from resident packets.
 struct GatheredLps {
     host_states: Vec<Option<crate::HostState>>,
     switch_states: Vec<Option<crate::SwitchState>>,
@@ -5151,9 +5148,8 @@ fn merge_test_shuffle(batch: &mut [RemoteEnvelope], mut state: u64) {
     }
 }
 
-/// P18 W1: an owner merges a batch in arrival order. The same batch, shuffled, leaves every LP
-/// with the same queue (drained in key order), the same resident packets, the same frontier and
-/// the same frontier counts as the batch in target-then-key order.
+/// Owners merge batches in arrival order. Shuffling a batch must preserve the queue drained
+/// in key order, resident packets, frontier minimum and frontier counts of a target-then-key merge.
 #[cfg(test)]
 #[test]
 fn a_shuffled_batch_merges_to_the_same_queues_stores_and_frontier() {
@@ -5193,9 +5189,8 @@ fn a_shuffled_batch_merges_to_the_same_queues_stores_and_frontier() {
     assert!(sorted.2.iter().map(Vec::len).sum::<usize>() >= 600);
 }
 
-/// P18 W1: a merge does no work beside the inserts. Once an LP's queue and store hold their
-/// capacity and packets, merging a shuffled 1,000-envelope batch allocates nothing: a sort of the
-/// batch (std's stable sort takes a scratch buffer) would fail this.
+/// Once the queue and store have enough capacity, merging 1,000 shuffled envelopes allocates
+/// nothing. A stable sort would allocate a scratch buffer.
 #[cfg(test)]
 #[test]
 fn a_warm_merge_allocates_nothing() {
@@ -5218,9 +5213,8 @@ fn a_warm_merge_allocates_nothing() {
     assert_eq!(allocations, 0, "a warm merge of 1,000 envelopes allocated");
 }
 
-/// P18 W2: an owner keeps a merged batch's buffer for reuse, sized by the batch it carried: a
-/// buffer at most four times the batch (or 64 envelopes) keeps its capacity; a larger one is cut
-/// to twice the batch.
+/// The owner reuses a batch buffer at its current capacity up to four times the batch length
+/// (counting at least 64 envelopes). Above that threshold it requests twice that length.
 #[cfg(test)]
 #[test]
 fn a_returned_batch_buffer_keeps_its_capacity_unless_far_larger_than_its_batch() {
@@ -5328,8 +5322,7 @@ fn one_lp_outbox_is_event_key_ordered_not_target_major() {
         (outbox[0].event.target, outbox[0].event.key)
             > (outbox[1].event.target, outbox[1].event.key)
     );
-    // A P11 sorted-run optimization may expose sorted sub-runs per (source, target);
-    // a whole-LP outbox is key-monotone, not target-major.
+    // Per-target runs retain key order, but one LP's outbox can interleave targets.
 }
 
 #[test]
@@ -5372,7 +5365,7 @@ fn route_load_estimator_uses_only_declared_routes_and_generator_rates() {
     assert_eq!(loads[NodeId(4).0 as usize], 0);
 }
 
-/// P18 cpu-levers: the coordinator copies a reply on every worker wake.
+/// The coordinator copies a reply on every worker wake, so its size matters on every round.
 #[test]
 fn a_round_reply_fits_its_budget() {
     assert!(

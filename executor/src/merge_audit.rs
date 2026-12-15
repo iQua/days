@@ -1,10 +1,10 @@
-//! P17 merge (test hooks only): the device exchange merge's counters and active-set audit.
+//! Test-only counters and active-set checks for the device exchange merge.
 //!
 //! The instrumented kernels (`DAYS_MERGE_AUDIT`, compiled only with `cuda-test-hooks` or
 //! `metal-test-hooks`) read and write a region appended to `stream_state` after planning: one row
 //! of [`MERGE_AUDIT_WORDS`] words per LP, then one word per flow holding the flow's source LP (the
 //! audit's generator-ownership table), then one row of [`VISIBILITY_WORDS`] words per channel for
-//! the P18 ring-write visibility audit. Each merge thread writes only its own LP's row, and each
+//! the ring-write visibility audit. Each merge thread writes only its own LP's row, and each
 //! channel row has one writer per kernel, so the counters need no atomics. Production plans carry
 //! no such region.
 //!
@@ -15,7 +15,7 @@
 
 /// Words per LP row: `{merge invocations, streams the merge read, entries it appended, audit
 /// mismatches, non-empty streams counted by this thread, stream entries in this LP's list,
-/// inbound channels whose round the P18 visibility audit checked, visibility mismatches}`.
+/// inbound channel rounds checked for visibility, visibility mismatches}`.
 pub(crate) const MERGE_AUDIT_WORDS: usize = 8;
 
 /// Test-only: one LP's merge counters over the run's successful attempt.
@@ -28,16 +28,15 @@ pub struct MergeAuditRow {
     pub streams_read: u64,
     /// Active entries the merge appended.
     pub appended: u64,
-    /// Audit mismatches against invariant E.
+    /// Violations of the active-list checks for stream ownership, uniqueness, keys and capacity.
     pub mismatches: u64,
     /// Non-empty streams this thread counted in its share of the global sweep.
     pub nonempty_streams: u64,
     /// Non-heap entries in this LP's list after the merge, summed over invocations.
     pub stream_entries: u64,
-    /// P18 ring writes: inbound channel rounds the publish step audited (one per inbound channel
-    /// per merge).
+    /// Ring-write visibility checks at publication, one per inbound channel per merge.
     pub visibility_checks: u64,
-    /// P18 ring writes: audited channel rounds that broke the visibility rule.
+    /// Audited channel rounds that broke the ring-write visibility rule.
     pub visibility_mismatches: u64,
 }
 
@@ -47,7 +46,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Words per channel row of the P18 visibility audit: `{FNV-1a over the words the channel's
+/// Words per channel row of the visibility audit: `{FNV-1a over the words the channel's
 /// producer wrote this round, the consumer's pops this round}`. The device restarts both at every
 /// round's reset, so the plan only reserves them.
 pub(crate) const VISIBILITY_WORDS: usize = 2;

@@ -1,4 +1,4 @@
-//! The partition map: which partition owns each LP (P17 partition design §2.1, ruling R2).
+//! The partition map records which partition owns each LP.
 //!
 //! A map is a deterministic function of the image, the partition count, the policy and an
 //! optional hint, decided once per run. It assigns whole LPs only, and every partition owns at
@@ -12,22 +12,20 @@ use crate::{NodeId, NodeKind, SimulationImage};
 /// How a map assigns the LPs a hint does not name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PartitionPolicy {
-    /// Whole leaf switches (ruling R2(a), decision 130): hosts are grouped by the switch their
-    /// egress link feeds, and whole groups go to partitions in contiguous runs balanced by host
-    /// count. A switch port goes with the switch it feeds when that switch is on a lower tier,
-    /// otherwise with its own switch.
+    /// Group hosts by the leaf switch their egress link feeds. Assign contiguous runs of
+    /// whole groups to partitions, balancing host counts. A switch port follows its target
+    /// on a lower tier and its own switch otherwise.
     RailAligned,
-    /// Longest-processing-time assignment by image-only offered load along flow routes: the CPU
-    /// backend's `RouteLoad` worker policy (ruling R2(b)) applied to partitions.
+    /// Apply the CPU backend's `RouteLoad` worker policy to partitions. Longest-processing-time
+    /// assignment uses the offered load along flow routes computed from the image alone.
     Lpt,
-    /// A seeded random map: the adversarial test cut of the stage-2 identity matrix. Not a
-    /// production policy.
+    /// Seeded random placement for adversarial partition identity tests only.
     #[doc(hidden)]
     SeededRandom(u64),
 }
 
-/// LPs pinned to one partition, for instance the deep-LP set a profile run names for a CPU
-/// partition (ruling R2(a)). It holds only ids, never simulated state.
+/// IDs of LPs pinned to one partition, such as a profiled set of deep LPs assigned to
+/// a CPU partition. The hint carries no simulated state.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PartitionHint {
     pub partition: usize,
@@ -254,7 +252,7 @@ fn physical(image: &SimulationImage, slot: usize) -> Result<Physical, ExecutionE
     })
 }
 
-/// The rail-aligned owner of every LP slot, over `partitions` partitions (decision 130).
+/// The rail-aligned owner of every LP slot across `partitions` partitions.
 ///
 /// - A host's leaf group is the physical switch its egress link feeds. Groups, ordered by their
 ///   least host slot, go to partitions by [`group_partitions`]; a host follows its group.
