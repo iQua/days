@@ -822,4 +822,85 @@ after = ["a2a_left", "a2a_right"]
 "#
     );
     accept(capture_toml(&diamond, None).path());
+
+    // Load-aware NVLink delay model (`nvlink_delay_model = "load"`): witness replay independently
+    // derives row and column sums R_s, C_d and rejects switching rail.csv back to `port`.
+    let load_a2a = r#"
+seed = 19
+duration = 0.05
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 4
+gpus_per_server = 4
+nics_per_asw = 1
+psws = 1
+gpu_type = "Rubin"
+nic_rate_bps = 1600000000000
+uplink_rate_bps = 1600000000000
+nvlink_rate_bps = 12000000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+nvlink_delay_model = "load"
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 400
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[compute]]
+name = "pre"
+hosts = [0, 1, 2, 3]
+duration_ns = 1000
+
+[[collective]]
+name = "dispatch"
+collective_type = "AllToAll"
+flow_type = "RoCE"
+flow_count = 4
+sources = [0, 1, 2, 3]
+after = "pre"
+
+[collective.alltoall]
+seed = 19
+matrix = 0
+group = 0
+experts = 8
+topk = 2
+tokens = 32
+bytes_per_copy = 4608
+skew = "Zipf1"
+
+[collective.traffic]
+initial_delay = 0.0
+size = 294912
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[collective.traffic.dcqcn]
+max_rate_gbps = 1600.0
+pacing_interval_ns = 45
+
+[collective.traffic.roce]
+retransmit_timeout_ns = 1000000
+
+[[compute]]
+name = "post"
+hosts = [0, 1, 2, 3]
+duration_ns = 500
+after = "dispatch"
+"#;
+    let load_dir = capture_toml(load_a2a, None);
+    accept(load_dir.path());
+    mutate_and_reject(load_dir.path(), "rail", |s| {
+        s.replacen(",25,load", ",25,port", 1)
+    });
+    mutate_and_reject(load_dir.path(), "rail", |s| {
+        s.replacen(",25,load", ",25,bogus", 1)
+    });
 }
