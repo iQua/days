@@ -505,6 +505,7 @@ const CONTROL_DONE: usize = 4;
 const CONTROL_RUN_END_LO: usize = 7;
 const CONTROL_RUN_END_HI: usize = 8;
 const CONTROL_ROUNDS: usize = 9;
+const CONTROL_FRONTIER: usize = 16;
 const CONTROL_CONTINUATION: usize = 17;
 const CONTROL_RELAUNCHES: usize = 18;
 const CONTROL_WORDS: usize = 20;
@@ -1205,6 +1206,7 @@ impl MetalExecutor {
             config,
             observation_mode,
             &CapacityWarmStart::default(),
+            None,
         )
     }
 
@@ -1218,6 +1220,27 @@ impl MetalExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<MetalRun, MetalError> {
+        self.run_with_progress(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            warm_start,
+            None,
+        )
+    }
+
+    /// Sample the simulated frontier and event count on the driver at completed wave boundaries.
+    /// A capacity retry restarts the simulation and its counters from the input image.
+    pub fn run_with_progress<'image>(
+        &self,
+        image: impl Into<RunImage<'image>>,
+        exclusive_horizon_ns: Option<u64>,
+        config: MetalConfig,
+        observation_mode: ObservationMode,
+        warm_start: &CapacityWarmStart,
+        progress: Option<&mut dyn crate::Progress>,
+    ) -> Result<MetalRun, MetalError> {
         Self::run_with_observations_mode(
             #[cfg(not(feature = "viz"))]
             self,
@@ -1228,6 +1251,7 @@ impl MetalExecutor {
             config,
             observation_mode,
             warm_start,
+            progress,
         )
     }
 
@@ -1239,6 +1263,7 @@ impl MetalExecutor {
         config: MetalConfig,
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
+        mut progress: Option<&mut dyn crate::Progress>,
     ) -> Result<MetalRun, MetalError> {
         #[cfg(feature = "metal-test-hooks")]
         {
@@ -1320,6 +1345,7 @@ impl MetalExecutor {
                     planned_bytes,
                     round_kernel,
                     &mut high_water_pipeline,
+                    &mut progress,
                 )?;
                 #[cfg(not(feature = "viz"))]
                 let timing = active.run(
@@ -1327,6 +1353,7 @@ impl MetalExecutor {
                     attempt_config,
                     round_kernel,
                     &mut high_water_pipeline,
+                    &mut progress,
                 )?;
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "metal-test-hooks")]
@@ -5761,6 +5788,7 @@ impl DirectMetal {
         config: MetalConfig,
         round_kernel: RoundKernel,
         high_water_pipeline: &mut Option<MetalPipeline>,
+        progress: &mut Option<&mut dyn crate::Progress>,
         #[cfg(feature = "viz")] mut wave: impl viz::Wave,
     ) -> Result<MetalTiming, MetalError> {
         let round_threads = config.round_threads_per_threadgroup;
@@ -5911,6 +5939,21 @@ impl DirectMetal {
             let done = control.word(CONTROL_DONE) != 0;
             let error = control.word(CONTROL_ERROR) != 0;
             let continuation = control.word(CONTROL_CONTINUATION) != 0;
+            // The existing command-buffer wait makes the shared LP counters safe to sample.
+            if let Some(sink) = progress
+                .as_deref_mut()
+                .filter(|sink| !error && sink.ready())
+            {
+                let events = buffers.planes[18]
+                    .as_slice()
+                    .as_chunks::<LP_STATE_WORDS>()
+                    .0
+                    .iter()
+                    .take(buffers.node_count)
+                    .map(|lp| u128::from(lp[1]))
+                    .sum();
+                sink.update(control.word(CONTROL_FRONTIER), events);
+            }
             #[cfg(feature = "viz")]
             wave.completed(buffers, wave_started);
             // At capacity days_horizon no longer sets DONE. Finish continuations first.
@@ -6873,6 +6916,7 @@ mod tests {
                     &buffers,
                     config,
                     round_kernel,
+                    &mut None,
                     &mut None,
                     #[cfg(feature = "viz")]
                     (),

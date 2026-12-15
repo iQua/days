@@ -922,6 +922,31 @@ pub fn run_scalar_with_event_count(
     Ok((transitions.finish(pending_events), count))
 }
 
+/// Like [`run_scalar_with_event_count`], sampling at most once per 65,536 dispatches.
+/// Select the original counting loop before execution when there is no observer.
+pub fn run_scalar_with_progress(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    progress: Option<&mut dyn crate::Progress>,
+) -> Result<(RunResult, u128), ExecutionError> {
+    let Some(progress) = progress else {
+        return run_scalar_with_event_count(image, exclusive_horizon_ns);
+    };
+    let mut count = 0_u128;
+    let (transitions, pending_events) = run_scalar_event_loop::<true>(
+        image,
+        exclusive_horizon_ns,
+        ObservationMode::Summary,
+        |_, event, _| {
+            count += 1;
+            if count.is_multiple_of(65_536) && progress.ready() {
+                progress.update(event.key.time_ns, count);
+            }
+        },
+    )?;
+    Ok((transitions.finish(pending_events), count))
+}
+
 /// Runs the Scalar event loop with a callback after each dispatch.
 pub(crate) fn run_scalar_events<'image>(
     image: &'image SimulationImage,
@@ -9358,7 +9383,10 @@ mod tests {
             .split("#[cfg(test)]\nmod tests")
             .next()
             .unwrap();
-        assert_eq!(source.matches("run_scalar_event_loop::<true>(").count(), 2);
+        // Plain, counted and progress-enabled dispatch all use the inlined pop.
+        assert_eq!(source.matches("run_scalar_event_loop::<true>(").count(), 3);
+        // The unobserved counting loop must have no progress poll per event.
+        assert!(source.contains("|_, _, _| count += 1,"));
         assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
     }
 

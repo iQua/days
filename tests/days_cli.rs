@@ -561,3 +561,225 @@ fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
     assert!(stderr.lines().last().unwrap().contains(path), "{stderr}");
     assert!(!stderr.contains("add --output"));
 }
+
+#[test]
+fn cpu_progress_tracks_completed_rounds_on_the_driver() {
+    use days_executor::{
+        ChunkGranularity, CpuConfig, CpuRoundRecords, Progress, cpu::run_cpu_with_progress,
+        run_cpu, run_scalar,
+    };
+    use std::cell::Cell;
+    use std::thread;
+
+    struct Recorder {
+        driver: thread::ThreadId,
+        polls: Cell<u64>,
+        updates: Vec<(u64, u128)>,
+    }
+    impl Progress for Recorder {
+        fn ready(&self) -> bool {
+            assert_eq!(self.driver, thread::current().id());
+            self.polls.set(self.polls.get() + 1);
+            self.polls.get().is_multiple_of(2)
+        }
+
+        fn update(&mut self, simulated_ns: u64, events: u128) {
+            assert_eq!(self.driver, thread::current().id());
+            self.updates.push((simulated_ns, events));
+        }
+    }
+
+    let image = days::scenario::compile_config(SMOKE).unwrap();
+    let oracle = run_scalar(&image, None).unwrap();
+    for (granularity, threshold) in [
+        (ChunkGranularity::Static, None),
+        (ChunkGranularity::Static, Some(1)),
+        (ChunkGranularity::Fixed(2), None),
+    ] {
+        let config = CpuConfig {
+            workers: 2,
+            granularity,
+            straggler_threshold_events: threshold,
+            ..CpuConfig::default()
+        };
+        let reference = run_cpu(
+            &image,
+            None,
+            CpuConfig {
+                round_records: CpuRoundRecords::PerRound,
+                ..config
+            },
+        )
+        .unwrap();
+        let mut progress = Recorder {
+            driver: thread::current().id(),
+            polls: Cell::new(0),
+            updates: Vec::new(),
+        };
+        let run = run_cpu_with_progress(&image, None, config, Some(&mut progress)).unwrap();
+        assert_eq!(run.result, oracle);
+        assert_eq!(progress.polls.get(), run.totals.rounds);
+        assert_eq!(progress.updates.len() as u64, run.totals.rounds / 2);
+        let mut events = 0_u128;
+        for (index, round) in reference.rounds().iter().enumerate() {
+            events += u128::from(round.semantic.events_processed);
+            if index % 2 == 1 {
+                let horizon = round
+                    .semantic
+                    .exclusive_horizon_ns
+                    .min(u128::from(image.stop_time_ns));
+                assert_eq!(progress.updates[index / 2], (horizon as u64, events));
+            }
+        }
+        assert_eq!(events, run.totals.events);
+        assert!(progress.updates.windows(2).all(|w| w[0].0 <= w[1].0));
+    }
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn device_progress_samples_only_ready_waves_without_changing_the_result() {
+    use days_executor::{ObservationMode, Progress};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Samples {
+        polls: Cell<u64>,
+        values: Vec<(u64, u128)>,
+    }
+
+    impl Progress for Samples {
+        fn ready(&self) -> bool {
+            let poll = self.polls.get();
+            self.polls.set(poll + 1);
+            poll > 0
+        }
+
+        fn update(&mut self, simulated_ns: u64, events: u128) {
+            self.values.push((simulated_ns, events));
+        }
+    }
+
+    let image = days::scenario::compile_config(SMOKE).unwrap();
+    let expected = days_executor::run_scalar(&image, None).unwrap();
+    let check = |samples: Samples, waves: u64, events: u64| {
+        assert_eq!(samples.polls.get(), waves);
+        assert_eq!(samples.values.len() as u64, waves - 1);
+        assert!(
+            samples
+                .values
+                .windows(2)
+                .all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1)
+        );
+        let &(time, count) = samples.values.last().unwrap();
+        assert!(time > 0 && time <= image.stop_time_ns);
+        assert_eq!(count, u128::from(events));
+    };
+
+    #[cfg(all(feature = "metal", target_vendor = "apple"))]
+    {
+        let mut samples = Samples::default();
+        let run = days_executor::MetalExecutor::new()
+            .unwrap()
+            .run_with_progress(
+                &image,
+                None,
+                days_executor::MetalConfig {
+                    max_transitions_per_lp_per_round: 1,
+                    ..Default::default()
+                },
+                ObservationMode::Summary,
+                &Default::default(),
+                Some(&mut samples),
+            )
+            .unwrap();
+        assert_eq!(run.result, expected);
+        check(samples, run.wave_boundary_syncs, run.transitions);
+    }
+
+    #[cfg(feature = "cuda")]
+    {
+        let mut samples = Samples::default();
+        let run = days_executor::CudaExecutor::new()
+            .unwrap()
+            .run_with_progress(
+                &image,
+                None,
+                days_executor::CudaConfig {
+                    max_transitions_per_lp_per_round: 1,
+                    ..Default::default()
+                },
+                ObservationMode::Summary,
+                &Default::default(),
+                Some(&mut samples),
+            )
+            .unwrap();
+        assert_eq!(run.result, expected);
+        check(samples, run.wave_boundary_syncs, run.transitions);
+    }
+}
+
+#[test]
+fn scalar_progress_is_bounded_by_dispatch_batches() {
+    use days_executor::scalar::{run_scalar_with_event_count, run_scalar_with_progress};
+    #[derive(Default)]
+    struct Samples(Vec<(u64, u128)>);
+    impl days_executor::Progress for Samples {
+        fn update(&mut self, time_ns: u64, events: u128) {
+            self.0.push((time_ns, events));
+        }
+    }
+
+    let image =
+        days::scenario::compile_config("configs/benchmarks/tcp/fattree_k16_tcp_cubic_f1024.toml")
+            .unwrap();
+    let mut samples = Samples::default();
+    let expected = run_scalar_with_event_count(&image, None).unwrap();
+    let actual = run_scalar_with_progress(&image, None, Some(&mut samples)).unwrap();
+    assert_eq!(actual, expected);
+    assert!(samples.0.len() > 1);
+    assert_eq!(samples.0.len() as u128, actual.1 / 65536);
+    for (index, &(time, events)) in samples.0.iter().enumerate() {
+        assert_eq!(events, (index as u128 + 1) * 65536);
+        assert!(time > 0 && time <= image.stop_time_ns);
+    }
+    assert!(samples.0.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn terminal_progress_leaves_stdout_and_saved_state_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdout = dir.path().join("stdout");
+    let saved = dir.path().join("saved");
+    let result = std::process::Command::new("/usr/bin/script")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("TERM", "xterm-256color")
+        .env("RECORDS", &stdout)
+        .args([
+            "-q",
+            "/dev/null",
+            "/bin/sh",
+            "-c",
+            r#"stty rows 24 cols 120; exec "$@" >"$RECORDS""#,
+            "sh",
+            env!("CARGO_BIN_EXE_days"),
+            SMOKE,
+            "--engine",
+            "scalar",
+            "--output",
+        ])
+        .arg(&saved)
+        .output()
+        .unwrap();
+    let terminal = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{terminal}");
+    for field in ["100%", "sim", "events/s", "ETA"] {
+        assert!(terminal.contains(field), "missing {field} in {terminal}");
+    }
+    assert_smoke_stdout(&std::fs::read_to_string(stdout).unwrap(), SCALAR_STDOUT);
+    assert_eq!(
+        std::fs::metadata(saved.join("state.txt")).unwrap().len(),
+        102538
+    );
+}

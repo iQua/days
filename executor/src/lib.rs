@@ -75,6 +75,17 @@ pub mod tcp_trace;
 pub mod time;
 pub mod validate;
 
+/// Optional driver-thread observer. Workers and kernels never access the sink.
+pub trait Progress {
+    /// Called at batch boundaries before doing any work to collect a sample.
+    fn ready(&self) -> bool {
+        true
+    }
+
+    /// Simulated time and cumulative events in the current execution attempt.
+    fn update(&mut self, simulated_ns: u64, events: u128);
+}
+
 pub use aqm_trace::{AqmTraceError, aqm_transitions_csv};
 pub use certificate_capture::{
     CaptureRequest, CertificateCaptureError, EcmpPendingEventRecord, EcmpPendingKind,

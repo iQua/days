@@ -108,6 +108,7 @@ pub(crate) fn run(
         config,
         ObservationMode::Summary,
         &CapacityWarmStart::default(),
+        None,
     );
     session.success = result.is_ok();
     result
@@ -429,6 +430,7 @@ impl Driver<'_, '_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute(
         &mut self,
         mut buffers: MetalBuffers,
@@ -437,6 +439,7 @@ impl Driver<'_, '_> {
         planned: usize,
         kernel: RoundKernel,
         high_water: &mut Option<MetalPipeline>,
+        progress: &mut Option<&mut dyn crate::Progress>,
     ) -> Result<(MetalBuffers, MetalTiming, &DirectMetal), MetalError> {
         let tag = buffers.planes[1].word(PARAM_PFC_OFFSET);
         let credit = crate::device_credit::credit_region_offset(tag).is_some();
@@ -470,7 +473,7 @@ impl Driver<'_, '_> {
                 self.pipelines = Some(MetalExecutor::cached(credit)?.direct);
             }
             let direct = self.pipelines.as_deref().unwrap();
-            let timing = direct.run(&buffers, config, kernel, high_water, ())?;
+            let timing = direct.run(&buffers, config, kernel, high_water, progress, ())?;
             return Ok((buffers, timing, direct));
         };
         let direct = self.pipelines.as_deref().unwrap();
@@ -488,7 +491,7 @@ impl Driver<'_, '_> {
                 missed_at: None,
                 skipped: 0,
             };
-            direct.run(&buffers, config, kernel, high_water, reader)?
+            direct.run(&buffers, config, kernel, high_water, progress, reader)?
         } else {
             let reader = Reader {
                 tap: session.tap,
@@ -498,7 +501,7 @@ impl Driver<'_, '_> {
                 completed: 0,
                 last: None,
             };
-            direct.run(&buffers, config, kernel, high_water, reader)?
+            direct.run(&buffers, config, kernel, high_water, progress, reader)?
         };
         std::mem::swap(&mut plane, &mut buffers.planes[target]);
         // SAFETY: all commands retired at the normal last wait. Copy just the

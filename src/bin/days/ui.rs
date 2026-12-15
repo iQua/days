@@ -1,6 +1,10 @@
 //! Human-readable diagnostics. Machine records always go to stdout.
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::io::IsTerminal;
+use std::time::{Duration, Instant};
+
+use days_executor::Progress;
+use indicatif::{ProgressBar, ProgressStyle};
 
 use days_executor::{
     FlowGeneratorKind, RoceCongestionControl, RunResult, SimulationImage, TcpCongestionControl,
@@ -64,7 +68,12 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
     }
 }
 
-pub(super) fn running(cli: &Cli, image: &SimulationImage, repetition: usize) -> u64 {
+pub(super) struct Running {
+    stop_ns: u64,
+    bar: Option<Bar>,
+}
+
+pub(super) fn running(cli: &Cli, image: &SimulationImage, repetition: usize) -> Running {
     let stop = cli
         .exclusive_horizon_ns
         .unwrap_or(u64::MAX)
@@ -76,7 +85,73 @@ pub(super) fn running(cli: &Cli, image: &SimulationImage, repetition: usize) -> 
             _ => eprintln!("Running to {end:?}"),
         }
     }
-    stop
+    Running {
+        stop_ns: stop,
+        bar: (!cli.quiet && std::io::stderr().is_terminal()).then(|| Bar::new(stop)),
+    }
+}
+
+impl Running {
+    pub fn sink(&mut self) -> Option<&mut dyn Progress> {
+        self.bar.as_mut().map(|bar| bar as &mut dyn Progress)
+    }
+
+    pub fn finish(self, events: u128) -> u64 {
+        if let Some(bar) = self.bar {
+            bar.display
+                .finish_with_message(bar.message(self.stop_ns, events));
+            eprintln!();
+        }
+        self.stop_ns
+    }
+}
+
+struct Bar {
+    display: ProgressBar,
+    last_draw: Instant,
+}
+
+impl Bar {
+    fn new(stop_ns: u64) -> Self {
+        let style =
+            ProgressStyle::with_template("{wide_bar:.magenta/blue} {percent:>3}% {msg} ETA {eta}")
+                .expect("valid progress template");
+        let display = ProgressBar::new(stop_ns).with_style(style);
+        display.set_message("sim 0ns  — s/s  — events/s");
+        Self {
+            display,
+            last_draw: Instant::now(),
+        }
+    }
+
+    fn message(&self, simulated_ns: u64, events: u128) -> String {
+        let wall_s = self.display.elapsed().as_secs_f64().max(1e-9);
+        let sim = Duration::from_nanos(simulated_ns);
+        format!(
+            "sim {sim:.3?}  {:.6} s/s  {:.0} events/s",
+            sim.as_secs_f64() / wall_s,
+            events as f64 / wall_s
+        )
+    }
+}
+
+impl Progress for Bar {
+    fn ready(&self) -> bool {
+        self.last_draw.elapsed() >= Duration::from_millis(150)
+    }
+
+    fn update(&mut self, simulated_ns: u64, events: u128) {
+        // A device capacity retry starts a fresh attempt.
+        if simulated_ns < self.display.position() {
+            self.display.reset_eta();
+        }
+        // Set the position without drawing, then refresh both values together.
+        self.display
+            .clone()
+            .with_position(simulated_ns)
+            .set_message(self.message(simulated_ns, events));
+        self.last_draw = Instant::now();
+    }
 }
 
 pub(super) fn summary(

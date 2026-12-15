@@ -32,8 +32,8 @@ use days::topos::route::RouteWorkers;
 use days_executor::CapacityRetryRecord;
 use days_executor::{
     Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, RunResult,
-    SimulationImage, StaticPartitionPolicy, ValidatedImage, run_cpu,
-    scalar::run_scalar_with_event_count,
+    SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
+    scalar::run_scalar_with_progress,
 };
 
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
@@ -719,11 +719,13 @@ fn run_scalar_engine(
     lowering_ns: u128,
     lookahead: Option<u64>,
 ) -> Result<(), String> {
-    let stop = ui::running(cli, image, 0);
+    let mut running = ui::running(cli, image, 0);
     let timer = Instant::now();
-    let (result, events) = run_scalar_with_event_count(image, cli.exclusive_horizon_ns)
-        .map_err(|error| format!("scalar run failed: {error:?}"))?;
+    let (result, events) =
+        run_scalar_with_progress(image, cli.exclusive_horizon_ns, running.sink())
+            .map_err(|error| format!("scalar run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
+    let stop = running.finish(events);
 
     let summary = result.summary;
     output.record(format_args!(
@@ -784,11 +786,12 @@ fn run_cpu_engine(
         }
     }
     for repetition in 0..cli.repetitions.unwrap_or(1) {
-        let stop = ui::running(cli, image, repetition);
+        let mut running = ui::running(cli, image, repetition);
         let timer = Instant::now();
-        let run = run_cpu(image, cli.exclusive_horizon_ns, config)
+        let run = run_cpu_with_progress(image, cli.exclusive_horizon_ns, config, running.sink())
             .map_err(|error| format!("CPU run failed: {error:?}"))?;
         let wall_ns = timer.elapsed().as_nanos();
+        let stop = running.finish(run.totals.events);
         print_cpu_record(
             output,
             &cli.config,
@@ -1054,26 +1057,20 @@ fn run_metal(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
-    let stop = ui::running(cli, &image, 0);
+    let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
-    // With no `--capacity-warm-start` this is the stock entry point, unchanged.
-    let run = match &warm_start {
-        Some(warm_start) => executor.run_with_observations_warm_started(
+    let run = executor
+        .run_with_progress(
             image,
             cli.exclusive_horizon_ns,
             config,
             ObservationMode::Summary,
-            warm_start,
-        ),
-        None => executor.run_with_observations(
-            image,
-            cli.exclusive_horizon_ns,
-            config,
-            ObservationMode::Summary,
-        ),
-    }
-    .map_err(|error| format!("Metal run failed: {error:?}"))?;
+            &warm_start.unwrap_or_default(),
+            running.sink(),
+        )
+        .map_err(|error| format!("Metal run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
+    let stop = running.finish(u128::from(run.transitions));
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;
     }
@@ -1142,26 +1139,20 @@ fn run_cuda(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
-    let stop = ui::running(cli, &image, 0);
+    let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
-    // With no `--capacity-warm-start` this is the stock entry point, unchanged.
-    let run = match &warm_start {
-        Some(warm_start) => executor.run_with_observations_warm_started(
+    let run = executor
+        .run_with_progress(
             image,
             cli.exclusive_horizon_ns,
             config,
             ObservationMode::Summary,
-            warm_start,
-        ),
-        None => executor.run_with_observations(
-            image,
-            cli.exclusive_horizon_ns,
-            config,
-            ObservationMode::Summary,
-        ),
-    }
-    .map_err(|error| format!("CUDA run failed: {error:?}"))?;
+            &warm_start.unwrap_or_default(),
+            running.sink(),
+        )
+        .map_err(|error| format!("CUDA run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
+    let stop = running.finish(u128::from(run.transitions));
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;
     }
@@ -1206,6 +1197,7 @@ fn run_cuda(
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use days_executor::scalar::run_scalar_with_event_count;
     use days_executor::{
         CapacityRetryRecord, CapacityWarmStart, ChunkGranularity, DeviceCapacityFloors,
         StaticPartitionPolicy,
@@ -1213,7 +1205,7 @@ mod tests {
 
     use super::{
         CAPACITY_CAPS, Cli, capacity_retry_counts, effective_caps, effective_round_threads,
-        fingerprint, protocol_record, run_scalar_with_event_count, warm_start,
+        fingerprint, protocol_record, warm_start,
     };
 
     fn parse(arguments: &[&str]) -> Cli {
