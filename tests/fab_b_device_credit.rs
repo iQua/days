@@ -1008,3 +1008,99 @@ ack_size_bytes = 60
         &[(true, 256), (false, 32)],
     );
 }
+
+#[cfg(all(feature = "metal-test-hooks", feature = "viz", target_vendor = "apple"))]
+#[test]
+fn coarse_window_metal_viz_runs_credited_image_without_pfc_tag_oob() {
+    use days_executor::MetalConfig;
+    use days_executor::viz::{self, Record, VizObserver};
+
+    // Reviewer's 2-host credited reproducer: params[PARAM_PFC_OFFSET] carries
+    // CREDIT_REGION_FLAG (1 << 63), which coarse Metal viz must decode via
+    // `device_credit::pfc_region_offset` rather than comparing directly to NONE.
+    let mut cfg = single_switch_spectrum_x_header(2, 25, 64, 4, 9000, 1);
+    cfg.push_str(
+        r#"
+[[flow]]
+flow_type = "PacketDistribution"
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 36000
+arr_dist = { type = "Uniform", low = 0.000000006, high = 0.000000006 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+"#,
+    );
+    let image = compile_str("coarse_viz_credit", &cfg);
+    let expected = scalar_expected(&image, None, ObservationMode::Summary);
+
+    for streams_enabled in [true, false] {
+        let (tap, mut rx) = VizObserver::channel(vec![], 1);
+        let mut tap = tap.with_host_headroom(1 << 20).with_windows();
+        let on = viz::run_metal(
+            &image,
+            None,
+            MetalConfig {
+                streams_enabled,
+                rounds_per_command_buffer: 1,
+                allow_credit_for_testing: true,
+                ..MetalConfig::default()
+            },
+            Some(&mut tap),
+        )
+        .unwrap_or_else(|error| {
+            panic!("coarse Metal viz credit run streams={streams_enabled} failed: {error}")
+        });
+        assert_eq!(
+            on.result, expected,
+            "coarse Metal viz credit result must match Scalar (streams={streams_enabled})"
+        );
+        tap.confirm(&on.result);
+        let mut attempt = 0_u32;
+        let mut saw_start = false;
+        let mut saw_window = false;
+        let mut saw_end = false;
+        let mut completed_bytes = 0_u128;
+        while let Some(record) = rx.try_recv() {
+            match record {
+                Record::Start { attempt: a } => {
+                    attempt = *a;
+                    saw_start = true;
+                    saw_window = false;
+                    saw_end = false;
+                    completed_bytes = 0;
+                }
+                Record::Invalidate {
+                    attempt: a,
+                    reason: 1,
+                } => {
+                    assert_eq!(*a, attempt);
+                }
+                Record::Window(window) => {
+                    assert_eq!(window.attempt, attempt);
+                    saw_window = true;
+                    for row in &window.rows {
+                        assert_eq!(
+                            row.paused, 0,
+                            "credited image carries no PFC pause mask (streams={streams_enabled})"
+                        );
+                        completed_bytes += row.completed_bytes;
+                    }
+                }
+                Record::End { attempt: a, .. } => {
+                    assert_eq!(*a, attempt);
+                    saw_end = true;
+                }
+                other => panic!("unexpected coarse-window viz record: {other:?}"),
+            }
+        }
+        assert!(saw_start, "must emit viz Start record");
+        assert!(saw_window, "must emit at least one coarse viz window");
+        assert!(saw_end, "must emit terminal viz End record");
+        assert_eq!(
+            completed_bytes, expected.summary.departed_bytes,
+            "coarse viz window completed bytes must match Scalar departed_bytes (streams={streams_enabled})"
+        );
+    }
+}

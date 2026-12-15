@@ -525,11 +525,11 @@ fn host_wait(queue_meta: &[u64], base: usize, queue_records: &[u64]) -> u128 {
     bytes
 }
 
-fn paused_mask(lp: usize, pfc_offset: u64, scheduler: &[u64]) -> u8 {
-    if pfc_offset == NONE {
+fn paused_mask(lp: usize, pfc_offset: Option<usize>, scheduler: &[u64]) -> u8 {
+    let Some(pfc_offset) = pfc_offset else {
         return 0;
-    }
-    let row = scheduler[pfc_offset as usize + lp];
+    };
+    let row = scheduler[pfc_offset + lp];
     if row == NONE {
         return 0;
     }
@@ -601,7 +601,8 @@ impl Wave for WindowReader<'_> {
         let queue_records = buffers.planes[10].as_slice();
         let summary = buffers.planes[14].as_slice();
         let scheduler = buffers.planes[27].as_slice();
-        let pfc_offset = buffers.planes[1].word(PARAM_PFC_OFFSET);
+        let pfc_offset =
+            crate::device_credit::pfc_region_offset(buffers.planes[1].word(PARAM_PFC_OFFSET));
         rows.fill(WindowSample::default());
         for (i, &lp) in self.senders.iter().enumerate() {
             let lp = lp as usize;
