@@ -94,8 +94,11 @@ verified increment (a lane milestone, a fix round, a docs change) becomes its
 own PR to `main`, squash-merged on green (user rule, Dec 15, 2026). Keep the
 lane branch after the merge, and cite branch commits in days-gpu evidence: they
 stay reachable through the kept branch and GitHub's `refs/pull/<n>/head`. A
-lane that continues after a squash merge first merges `origin/main` into its
-branch (identical content merges cleanly), so its next PR shows only new work. Phase branches are integration scratch
+lane that continues after a squash merge puts its NEW commits on a fresh branch
+from `origin/main` (`git cherry-pick` of only the commits after the merged PR):
+`main` already holds the earlier content, so each pick applies exactly. Merging
+`origin/main` into the old branch instead raises add/add conflicts whenever a
+later commit changes a file an earlier squashed commit added. Phase branches are integration scratch
 only; never hold finished work on them. Reviews still gate code PRs: the volume
 comes from smaller units, not from skipped reviews. Never merge on a real
 failure; re-run an infrastructure flake once.
