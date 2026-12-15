@@ -3,7 +3,7 @@ title: Code Tour
 description: Map shared, exact-executor, and legacy subsystems to the Rust source tree.
 ---
 
-**Scope: Days AGO and Legacy Days.** The repository contains shared scenario code plus two engine implementations. Start by deciding whether a file belongs to Days AGO or the legacy Nexosim actor path.
+**Scope: Days and the legacy engine.** The repository contains shared scenario code plus two engine implementations. Start by deciding whether a file belongs to Days or the legacy Nexosim actor path.
 
 ## Workspace and entrypoints
 
@@ -29,7 +29,7 @@ description: Map shared, exact-executor, and legacy subsystems to the Rust sourc
 - `src/scenario/collective_shapes.rs`: SimAI's ring channels and per-message byte rules, shared by lowering and the adapter.
 - `src/workload/aicb/`: the AICB/SimAI workload adapter: trace parser, `MockNcclGroup` group formation, schedule planner, `SimAI.conf` reader, and the `[workload.aicb]` scenario table.
 
-## Days AGO executor
+## Days executor
 
 Core representation and semantics:
 
@@ -77,7 +77,7 @@ Network actors:
 
 ## Logging and verification
 
-- `CsvLogger`: the legacy CSV logger, which owns `csv_logging`, periodic reports, CSV files, and trace manifest generation. Days AGO does not use it.
+- `CsvLogger`: the legacy CSV logger, which owns `csv_logging`, periodic reports, CSV files, and trace manifest generation. Days does not use it.
 - `legacy/src/utils/ui.rs`: legacy progress UI.
 - `tests/`: shared lowering and exact integration tests.
 - `executor/tests/`: executor unit and backend contract tests.
