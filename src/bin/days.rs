@@ -11,6 +11,8 @@
 
 #[path = "days/output.rs"]
 mod output;
+#[path = "days/ui.rs"]
+mod ui;
 use output::Output;
 #[cfg(test)]
 use output::fingerprint;
@@ -105,6 +107,9 @@ struct Cli {
     /// Engine to run: the Scalar oracle, the CPU executor, or a device executor.
     #[arg(long, value_enum)]
     engine: Engine,
+    /// Suppress phases, progress and the human summary on stderr.
+    #[arg(short, long)]
+    quiet: bool,
     /// Save state.txt and summary.json. Complete states can be very large.
     #[arg(long, value_name = "DIR")]
     output: Option<PathBuf>,
@@ -582,11 +587,13 @@ struct Fingerprint {
 
 fn print_result(
     output: &mut Output,
-    engine: &str,
     result: &RunResult,
+    events: u128,
+    simulated_ns: u64,
     lowering_ns: u128,
     run_ns: u128,
 ) -> Result<(), String> {
+    let engine = output.cli.engine_name();
     let fingerprint = output.fingerprint(result)?;
     output.record(format_args!(
         "record=days_result engine={engine} lowering_ns={lowering_ns} \
@@ -602,6 +609,16 @@ fn print_result(
         result.summary.received_packets,
         result.summary.dropped_packets,
     ));
+    if !output.cli.quiet {
+        ui::summary(
+            result,
+            events,
+            simulated_ns,
+            lowering_ns,
+            run_ns,
+            fingerprint,
+        );
+    }
     Ok(())
 }
 
@@ -638,6 +655,9 @@ fn engine_available(engine: Engine) -> Result<(), String> {
 
 fn run(cli: &Cli) -> Result<(), String> {
     let mut output = Output::new(cli)?;
+    if !cli.quiet {
+        eprintln!("Reading {}", cli.config.display());
+    }
     let lowering_started = Instant::now();
     // P18 c4: a device engine's image is validated once, here, for that device; the Scalar and
     // CPU engines run what the Scalar validation accepts, as before.
@@ -657,12 +677,20 @@ fn run(cli: &Cli) -> Result<(), String> {
     drop(source);
     let (image, manifest) = (scenario.image, scenario.manifest);
     drop(scenario.nodes);
+    let lookahead = if !cli.quiet || cli.engine == Engine::Scalar {
+        image.channels.iter().map(|c| c.min_delay_ns).min()
+    } else {
+        None
+    };
+    if !cli.quiet {
+        ui::describe(cli, &image, lookahead);
+    }
     // An AICB scenario's run manifest (P16 H3): what the run was made from, before its result.
     if let Some(manifest) = manifest {
         output.record(format_args!("{manifest}"));
     }
     match cli.engine {
-        Engine::Scalar => run_scalar_engine(&mut output, cli, &image, lowering_ns),
+        Engine::Scalar => run_scalar_engine(&mut output, cli, &image, lowering_ns, lookahead),
         Engine::Cpu => run_cpu_engine(&mut output, cli, &image, lowering_ns),
         Engine::Metal | Engine::Cuda => {
             output.record(format_args!("{}", protocol_record(cli)));
@@ -674,7 +702,14 @@ fn run(cli: &Cli) -> Result<(), String> {
     }?;
     output
         .finish(sha256)
-        .map_err(|e| format!("failed to save results: {e}"))
+        .map_err(|e| format!("failed to save results: {e}"))?;
+    if !cli.quiet {
+        match &cli.output {
+            Some(dir) => eprintln!("Saved state.txt and summary.json in {}", dir.display()),
+            None => eprintln!("add --output DIR to save the complete state and a summary"),
+        }
+    }
+    Ok(())
 }
 
 fn run_scalar_engine(
@@ -682,7 +717,9 @@ fn run_scalar_engine(
     cli: &Cli,
     image: &SimulationImage,
     lowering_ns: u128,
+    lookahead: Option<u64>,
 ) -> Result<(), String> {
+    let stop = ui::running(cli, image, 0);
     let timer = Instant::now();
     let (result, events) = run_scalar_with_event_count(image, cli.exclusive_horizon_ns)
         .map_err(|error| format!("scalar run failed: {error:?}"))?;
@@ -699,11 +736,7 @@ fn run_scalar_engine(
         image.stop_time_ns,
         result.pending_events.first().map(|event| event.key.time_ns),
         result.pending_events.len(),
-        image
-            .channels
-            .iter()
-            .map(|channel| channel.min_delay_ns)
-            .min(),
+        lookahead,
         events,
         summary.sourced_packets,
         summary.sourced_bytes,
@@ -713,7 +746,14 @@ fn run_scalar_engine(
         summary.dropped_bytes,
         elapsed.as_nanos(),
     ));
-    print_result(output, "scalar", &result, lowering_ns, elapsed.as_nanos())
+    print_result(
+        output,
+        &result,
+        events,
+        stop,
+        lowering_ns,
+        elapsed.as_nanos(),
+    )
 }
 
 fn run_cpu_engine(
@@ -731,7 +771,20 @@ fn run_cpu_engine(
         StaticPartitionPolicy::Modulo => "modulo",
         StaticPartitionPolicy::RouteLoad => "route-load",
     };
+    if !cli.quiet {
+        let workers = config.workers;
+        let unit = if workers == 1 { "worker" } else { "workers" };
+        match config.granularity {
+            ChunkGranularity::Static => {
+                eprintln!("CPU · {workers} {unit} · static {static_partition} partition")
+            }
+            ChunkGranularity::Fixed(size) => {
+                eprintln!("CPU · {workers} {unit} · dynamic chunks of {size}")
+            }
+        }
+    }
     for repetition in 0..cli.repetitions.unwrap_or(1) {
+        let stop = ui::running(cli, image, repetition);
         let timer = Instant::now();
         let run = run_cpu(image, cli.exclusive_horizon_ns, config)
             .map_err(|error| format!("CPU run failed: {error:?}"))?;
@@ -749,7 +802,14 @@ fn run_cpu_engine(
             &run.totals,
             run.result.summary,
         );
-        print_result(output, "cpu", &run.result, lowering_ns, wall_ns)?;
+        print_result(
+            output,
+            &run.result,
+            run.totals.events,
+            stop,
+            lowering_ns,
+            wall_ns,
+        )?;
     }
     Ok(())
 }
@@ -994,6 +1054,7 @@ fn run_metal(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
+    let stop = ui::running(cli, &image, 0);
     let started = Instant::now();
     // With no `--capacity-warm-start` this is the stock entry point, unchanged.
     let run = match &warm_start {
@@ -1034,7 +1095,14 @@ fn run_metal(
         run.same_time_continuations,
         round_kernel_name(run.round_kernel),
     ));
-    print_result(output, "metal", &run.result, lowering_ns, run_ns)
+    print_result(
+        output,
+        &run.result,
+        u128::from(run.transitions),
+        stop,
+        lowering_ns,
+        run_ns,
+    )
 }
 
 #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
@@ -1074,6 +1142,7 @@ fn run_cuda(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
+    let stop = ui::running(cli, &image, 0);
     let started = Instant::now();
     // With no `--capacity-warm-start` this is the stock entry point, unchanged.
     let run = match &warm_start {
@@ -1114,7 +1183,14 @@ fn run_cuda(
         run.same_time_continuations,
         round_kernel_name(run.round_kernel),
     ));
-    print_result(output, "cuda", &run.result, lowering_ns, run_ns)
+    print_result(
+        output,
+        &run.result,
+        u128::from(run.transitions),
+        stop,
+        lowering_ns,
+        run_ns,
+    )
 }
 
 #[cfg(not(feature = "cuda"))]
