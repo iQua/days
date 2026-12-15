@@ -1887,7 +1887,7 @@ pub fn mechanism_plane_words_cuda_for_testing(
         .map_err(|error| CudaError::Validation(error.to_string()))?;
     validate_config(config)?;
     let plan = CudaPlan::new(image, None, config, ObservationMode::Summary)?;
-    let pfc_offset = plan.params[PARAM_PFC_OFFSET];
+    let pfc_offset = crate::device_credit::pfc_region_offset(plan.params[PARAM_PFC_OFFSET]);
     let receiver_offset = plan.params[PARAM_RECEIVER_OFFSET] as usize;
     let receiver_markers = |marker: fn(u64) -> bool| {
         (0..image.flows.len())
@@ -1895,11 +1895,7 @@ pub fn mechanism_plane_words_cuda_for_testing(
             .count()
     };
     Ok(crate::MechanismPlaneWords {
-        pfc_region_words: if pfc_offset == NONE {
-            0
-        } else {
-            plan.scheduler_state.len() - pfc_offset as usize
-        },
+        pfc_region_words: pfc_offset.map_or(0, |offset| plan.scheduler_state.len() - offset),
         dcqcn_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::DCQCN_RECEIVER_NO_CNP
                 || marker == crate::device_mechanism::DCQCN_RECEIVER_LAST_CNP
@@ -1913,12 +1909,10 @@ pub fn mechanism_plane_words_cuda_for_testing(
         roce_receiver_rows: receiver_markers(|marker| {
             marker == crate::device_mechanism::ROCE_RECEIVER_MARKER
         }),
-        pfc_class_words: if pfc_offset == NONE {
-            Vec::new()
-        } else {
-            let start = pfc_offset as usize + image.nodes.len();
+        pfc_class_words: pfc_offset.map_or_else(Vec::new, |offset| {
+            let start = offset + image.nodes.len();
             plan.scheduler_state[start..start + image.flows.len()].to_vec()
-        },
+        }),
     })
 }
 
@@ -3015,18 +3009,21 @@ impl CudaPlan {
         }
 
         let mut has_pfc = false;
+        let mut has_credit = false;
         for node in &image.nodes {
             let slot = node.id.0 as usize;
             match node.kind {
                 NodeKind::Host => {
                     let state = &image.host_states[node.state_slot as usize];
                     has_pfc |= state.pfc_state().is_some();
+                    has_credit |= state.credit_state().is_some();
                     queue_caps[slot] = queue_caps[slot].max(state.queue.len());
                 }
                 NodeKind::Switch => {
                     let state = &image.switch_states[node.state_slot as usize];
                     let queue = state.queues.first();
                     has_pfc |= queue.is_some_and(|q| q.pfc_state().is_some());
+                    has_credit |= queue.is_some_and(|q| q.credit_state().is_some());
                     let initial = queue.map_or(0, |queue| queue.queue.len());
                     aggregate_queue_packets[slot] = aggregate_queue_packets[slot].max(initial);
                     if let Some(queue) = queue {
@@ -3241,6 +3238,7 @@ impl CudaPlan {
             image,
             &flow_packet_counts,
             has_pfc,
+            has_credit,
             exclusive_horizon_ns,
             first_event_ns,
         )?;
@@ -3292,7 +3290,7 @@ impl CudaPlan {
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, false);
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, has_credit);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -3533,14 +3531,24 @@ impl CudaPlan {
 
         let mut scheduler_state =
             prepare_device_schedulers(image).map_err(CudaError::Validation)?;
-        let pfc_offset = if has_pfc {
+        let pfc_param = if has_pfc {
             scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
             let offset = crate::device_pfc::append_pfc_region(image, &mut scheduler_state)
                 .map_err(CudaError::Validation)?;
             debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
-            offset
+            offset.map_or(NONE, |offset| offset as u64)
+        } else if has_credit {
+            scheduler_state.reserve_exact(dimensions.scheduler - scheduler_state.len());
+            let offset = crate::device_credit::append_credit_region(image, &mut scheduler_state)
+                .map_err(CudaError::Validation)?;
+            debug_assert_eq!(scheduler_state.len(), dimensions.scheduler);
+            match offset {
+                Some(offset) => crate::device_credit::encode_credit_region_offset(offset)
+                    .map_err(CudaError::Validation)?,
+                None => NONE,
+            }
         } else {
-            None
+            NONE
         };
 
         for event in image
@@ -3681,7 +3689,7 @@ impl CudaPlan {
             tcp_layout.receiver_offset as u64,
             tcp_layout.ledger_meta_offset as u64,
             streams.layout.round_scratch_offset as u64,
-            pfc_offset.map_or(NONE, |offset| offset as u64),
+            pfc_param,
             tcp_layout.roce_offset.map_or(NONE, |offset| offset as u64),
             tcp_layout.stage_offset.map_or(NONE, |offset| offset as u64),
         ];
@@ -4544,11 +4552,14 @@ fn derived_transition_bound(
     image: &SimulationImage,
     counts: &[usize],
     has_pfc: bool,
+    has_credit: bool,
     exclusive_horizon_ns: Option<u64>,
     first_event_ns: Option<u64>,
 ) -> Result<(usize, usize), CudaError> {
     let pfc_frames = if has_pfc {
         crate::device_pfc::pfc_frame_transition_bound(image, counts)
+    } else if has_credit {
+        crate::device_credit::credit_frame_transition_bound(image, counts)
     } else {
         0
     };
@@ -4598,7 +4609,7 @@ fn derived_transition_bound(
                         counts[generator.flow.0 as usize],
                         first_event_ns,
                         exclusive_horizon_ns,
-                        has_pfc,
+                        has_pfc || has_credit,
                     ),
                 );
                 Ok(bound)
@@ -5987,10 +5998,23 @@ impl CudaBuffers {
                             node: Some(node.id),
                         })?;
                     }
-                    if params[PARAM_PFC_OFFSET] != NONE {
+                    if let Some(pfc_offset) =
+                        crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                    {
                         crate::device_pfc::restore_host_pfc(
                             &scheduler_state,
-                            params[PARAM_PFC_OFFSET] as usize,
+                            pfc_offset,
+                            lp,
+                            state,
+                        )
+                        .map_err(CudaError::Validation)?;
+                        crate::device_mechanism::recompute_pause_parked(image, state);
+                    } else if let Some(credit_offset) =
+                        crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                    {
+                        crate::device_credit::restore_host_credit(
+                            &scheduler_state,
+                            credit_offset,
                             lp,
                             state,
                         )
@@ -6006,10 +6030,22 @@ impl CudaBuffers {
                         switch_queue.tx_ready_pending = node_state[base + 3] != 0;
                         restore_device_scheduler(lp, image.seed, &scheduler_state, switch_queue)
                             .map_err(CudaError::Validation)?;
-                        if params[PARAM_PFC_OFFSET] != NONE {
+                        if let Some(pfc_offset) =
+                            crate::device_credit::pfc_region_offset(params[PARAM_PFC_OFFSET])
+                        {
                             crate::device_pfc::restore_pfc_queue(
                                 &scheduler_state,
-                                params[PARAM_PFC_OFFSET] as usize,
+                                pfc_offset,
+                                lp,
+                                switch_queue,
+                            )
+                            .map_err(CudaError::Validation)?;
+                        } else if let Some(credit_offset) =
+                            crate::device_credit::credit_region_offset(params[PARAM_PFC_OFFSET])
+                        {
+                            crate::device_credit::restore_credit_queue(
+                                &scheduler_state,
+                                credit_offset,
                                 lp,
                                 switch_queue,
                             )
@@ -7773,5 +7809,88 @@ mod tests {
         assert_eq!(waves, 2);
         assert_eq!(mid_round_syncs, 1);
         assert!(attempts <= 128);
+    }
+
+    #[test]
+    fn decode_packet_kind_round_trips_credit_return() {
+        let header = crate::CreditReturnHeader {
+            controlled_link: crate::LinkId(17),
+            credits: 4,
+        };
+        let kind = crate::PacketKind::CreditReturn(header);
+        let packet = crate::PacketDescriptor {
+            id: crate::PayloadId(0),
+            flow: crate::FlowId(0),
+            size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+            ecn_marked: false,
+            kind,
+        };
+        let word = super::encode_packet_kind_word(packet);
+        let meta = super::packet_metadata(kind);
+        assert_eq!(meta, [17, 4, 0]);
+        assert_eq!(super::decode_packet_kind(word, &meta).unwrap(), kind);
+        assert!(super::decode_packet_kind(word, &[17, 0, 0]).is_err());
+        assert!(super::decode_packet_kind(word, &[17, 4, 1]).is_err());
+    }
+
+    #[test]
+    fn cuda_plan_packs_credit_region_and_refuses_plain_kernel() {
+        let image = crate::device_credit::tests::sample_credit_image();
+        let mut channel_floors = crate::device_capacity::ChannelCapacityFloors::default();
+        let mut tcp_floors = crate::device_capacity::TcpCapacityFloors::default();
+        let plan = super::CudaPlan::new_with_entity_capacity_floors(
+            &image,
+            None,
+            super::CudaConfig::default(),
+            crate::ObservationMode::Summary,
+            &mut channel_floors,
+            &mut tcp_floors,
+            None,
+        )
+        .expect("CudaPlan builds for credited image");
+        let raw_param = plan.params[super::PARAM_PFC_OFFSET];
+        assert_eq!(crate::device_credit::pfc_region_offset(raw_param), None);
+        let region = crate::device_credit::credit_region_offset(raw_param)
+            .expect("credit region tagged on PARAM_PFC_OFFSET");
+        assert!(matches!(
+            plan.refuse_plain_round_kernel(),
+            Err(CudaError::MechanismsKernelRequired { .. })
+        ));
+        assert_eq!(
+            crate::device_mechanism::RoundKernel::for_image(&image),
+            crate::device_mechanism::RoundKernel::Mechanisms
+        );
+
+        let mut restored_host = image.host_states[0].clone();
+        restored_host
+            .pfc
+            .as_deref_mut()
+            .unwrap()
+            .credit
+            .as_deref_mut()
+            .unwrap()
+            .available_credits = 0;
+        crate::device_credit::restore_host_credit(
+            &plan.scheduler_state,
+            region,
+            0,
+            &mut restored_host,
+        )
+        .expect("restore host credit from plan");
+        assert_eq!(restored_host.credit_state().unwrap().available_credits, 5);
+
+        let mut restored_sw = image.switch_states[0].queues[0].clone();
+        restored_sw.credit_state_mut().unwrap().ingresses[0].occupancy_units = 0;
+        crate::device_credit::restore_credit_queue(
+            &plan.scheduler_state,
+            region,
+            1,
+            &mut restored_sw,
+        )
+        .expect("restore switch credit from plan");
+        assert_eq!(
+            restored_sw.credit_state().unwrap().ingresses[0].occupancy_units,
+            2
+        );
     }
 }

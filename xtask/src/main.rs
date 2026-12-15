@@ -242,6 +242,12 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         purpose: "suppress dead-code warnings when neither device toolchain backend is built",
     },
     AllowedFeatureGate {
+        path: "device_credit.rs",
+        predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
+        count: 1,
+        purpose: "FAB-B credit region codec packs and restores device planes; without a device backend only its sizing helpers are used, so suppress dead-code warnings",
+    },
+    AllowedFeatureGate {
         path: "device_pfc.rs",
         predicate: r#"not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))"#,
         count: 1,

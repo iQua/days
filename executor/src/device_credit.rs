@@ -25,8 +25,10 @@
 //!       from the union of `HostPfcState::pause_parked[0..8]`; derived device state, recomputed on
 //!       readback via `device_mechanism::recompute_pause_parked`).
 
-// Narrowed to non-device builds once Metal/CUDA planners wire upload/readback.
-#![allow(dead_code)]
+#![cfg_attr(
+    not(any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))),
+    allow(dead_code)
+)]
 
 use crate::device_pfc::parked_bitset_words;
 use crate::{FlowGeneratorKind, HostState, NodeKind, SimulationImage, SwitchQueueState};
@@ -230,15 +232,15 @@ pub(crate) fn append_credit_region(
                                 ingress.control_channel_index
                             )
                         })?;
-                    words.extend_from_slice(&[
-                        ingress.controlled_link.0,
-                        channel.target.0,
-                        channel.min_delay_ns,
-                        ingress.unit_bytes,
-                        ingress.coalesce_units,
-                        ingress.occupancy_units,
-                        ingress.pending_return_units,
-                    ]);
+                    let base = words.len();
+                    words.resize(base + CREDIT_INGRESS_WORDS, 0);
+                    words[base + CI_LINK] = ingress.controlled_link.0;
+                    words[base + CI_TARGET] = channel.target.0;
+                    words[base + CI_DELAY] = channel.min_delay_ns;
+                    words[base + CI_UNIT_BYTES] = ingress.unit_bytes;
+                    words[base + CI_COALESCE_UNITS] = ingress.coalesce_units;
+                    words[base + CI_OCCUPANCY_UNITS] = ingress.occupancy_units;
+                    words[base + CI_PENDING_RETURN_UNITS] = ingress.pending_return_units;
                 }
             }
             CreditRow::Host(state) => {
@@ -431,7 +433,7 @@ pub(crate) fn restore_credit_queue(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeSet, VecDeque};
 
     use super::*;
@@ -495,7 +497,7 @@ mod tests {
         }
     }
 
-    fn sample_credit_image() -> SimulationImage {
+    pub(crate) fn sample_credit_image() -> SimulationImage {
         let h0 = crate::NodeId(0);
         let sw = crate::NodeId(1);
         let h1 = crate::NodeId(2);
@@ -564,7 +566,7 @@ mod tests {
                     }),
                     ingresses: vec![CreditIngressState {
                         controlled_link: l0,
-                        control_channel_index: 0,
+                        control_channel_index: 2,
                         unit_bytes: 9000,
                         coalesce_units: 4,
                         occupancy_units: 2,
@@ -645,13 +647,29 @@ mod tests {
                     propagation_ns: 25,
                 },
             ],
-            channels: vec![RemoteChannel {
-                source: sw,
-                target: h0,
-                link: l_rev,
-                event_kind: EventKind::RemoteArrival,
-                min_delay_ns: 31,
-            }],
+            channels: vec![
+                RemoteChannel {
+                    source: h0,
+                    target: sw,
+                    link: l0,
+                    event_kind: EventKind::RemoteArrival,
+                    min_delay_ns: 31,
+                },
+                RemoteChannel {
+                    source: sw,
+                    target: h1,
+                    link: l1,
+                    event_kind: EventKind::RemoteArrival,
+                    min_delay_ns: 31,
+                },
+                RemoteChannel {
+                    source: sw,
+                    target: h0,
+                    link: l_rev,
+                    event_kind: EventKind::RemoteArrival,
+                    min_delay_ns: 31,
+                },
+            ],
             initial_events: Vec::new(),
             seed: 7,
             stage_joins: Vec::new(),
