@@ -1,10 +1,10 @@
 ---
 title: Days
-description: Days AGO, an exact safe-horizon network simulator whose Scalar, CPU, Metal, and CUDA backends produce byte-identical complete state.
+description: Days, an exact safe-horizon network simulator whose Scalar, CPU, Metal, and CUDA backends produce byte-identical complete state.
 icon: Network
 ---
 
-Days simulates packet networks exactly and in parallel. Its executor, **Days AGO** (Adaptive Guaranteed Ordering), compiles a TOML scenario into a `SimulationImage`, splits the network into logical processes (LPs), and advances them concurrently in rounds bounded by a safe horizon. Lean proofs in `lean/DaysExecutor/` show that round execution reaches the same result as serial execution in canonical event order.
+Days simulates packet networks exactly and in parallel. It compiles a TOML scenario into a `SimulationImage`, splits the network into logical processes (LPs), and advances them concurrently in rounds bounded by a safe horizon. Lean proofs in `lean/DaysExecutor/` show that round execution reaches the same result as serial execution in canonical event order.
 
 Four backends run the same image:
 
@@ -26,7 +26,7 @@ Every backend that accepts a scenario produces byte-identical complete state. A 
   <Card title="days CLI" href="/docs/reference/cli/days" />
 </Cards>
 
-## What Days AGO models
+## What Days models
 
 - **Topologies:** fat-tree, torus, dragonfly, custom graphs, and the Spectrum-X rail fabric of SimAI, with delay-only NVLink inside a server and SimAI's Murmur3 ECMP.
 - **Transport:** deterministic packet-distribution sources, closed-loop TCP Reno and CUBIC, Mellanox-form DCQCN (the controller of HPCC's ns-3 model and SimAI) on unreliable flows, and RoCE queue pairs with Go-back-N reliability and ECN echo.
