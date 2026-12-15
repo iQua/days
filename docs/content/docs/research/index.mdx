@@ -10,10 +10,10 @@ Three distinct verification surfaces coexist in this repository, and it
 helps to know which one a page is about:
 
 1. **Execution-model proofs** (`lean/DaysExecutor*`): five Lean theorems
-   about the Days AGO machinery: the safe-horizon bound family, round and
+   about the Days machinery: the safe-horizon bound family, round and
    run serializability, the service-start discipline, and the intra-round
    reordering license. These govern the executor itself.
-2. **Days AGO certificates**: trace-level conformance for the Days AGO
+2. **Days certificates**: trace-level conformance for the Days
    protocols (`days_*_check`), keyed by the full `EventKey` order.
 3. **Legacy LeanGuard CSV replay**: the original certificate machinery for
    the legacy engine's floating-point protocols, keyed by

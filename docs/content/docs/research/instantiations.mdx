@@ -8,7 +8,7 @@ All protocol instantiations share the same acceptance semantics
 (ParamFreeze, MonotoneTime, PendingMatch, Gate, Accounting, SnapshotEq).
 What differs is the **event vocabulary**, the **checker replay state**, the
 **canonical key**, and which obligations matter most. Legacy families use
-`(time_ns, event_id)`; Days AGO families use the full `EventKey`
+`(time_ns, event_id)`; Days families use the full `EventKey`
 `(time_ns, phase, origin_node, origin_sequence)`, and some `days_*_check`
 checkers require already-strict canonical order.
 
@@ -23,10 +23,10 @@ The Lean build (`lean/lakefile.lean`) currently carries:
 
 - **Legacy-engine families** (float protocols, `(time_ns, event_id)` key):
   DCQCN, PFC, CUBIC, DRR, WFQ, AQM/ECN.
-- **Days AGO families** (full `EventKey`): TCP (`days_tcp_check`), Static
+- **Days families** (full `EventKey`): TCP (`days_tcp_check`), Static
   Priority (`days_sp_check`), and the other `days_*_check` executables for mechanisms (rate,
   PFC, DRR, WRR, WFQ, FIFO, TailDrop and ECMP), AQM, DCQCN, collectives, and RoCE queue pairs.
-- **Days AGO witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
+- **Days witness replay**: `days_mechanisms_check replay`, `days_roce_check witnesses` and
   `days_collective_check witnesses` read every table of one Scalar run together with the
   compiler's input-only lowering tables, re-derive routes, sources, transports and collectives
   from those inputs, and accept runs that stop at a checkpoint or continue from one when the
@@ -40,10 +40,10 @@ The Lean build (`lean/lakefile.lean`) currently carries:
 
 Backend capability boundaries apply to generation, not checking. Device
 runs do not return the diagnostic planes that hold transition records, so
-every Days AGO certificate family is produced by Scalar or CPU runs. PFC,
+every Days certificate family is produced by Scalar or CPU runs. PFC,
 DCQCN, RoCE queue pairs, and collective and compute stages also run on Metal
 and CUDA, byte-identical to Scalar, as does the ECN ramp; WFQ runs only on
-Scalar and CPU; RED and RED_ECN were removed from Days AGO in P16 and are
+Scalar and CPU; RED and RED_ECN were removed from Days in P16 and are
 refused at lowering.
 
 ## Summary table (legacy families)
@@ -65,7 +65,7 @@ One row per marking/drop decision at a queue: queue identity, packet
 identity, occupancy context, policy parameters, chosen action. Checks:
 parameters stable per queue (freeze-on-first-use); the logged action legal
 under the policy and context; any probabilistic witness validated. The
-Days AGO ECN-threshold marking has its own certificate schema
+In Days, ECN-threshold marking has its own certificate schema
 (`days_aqm_check`) under the full `EventKey`.
 
 ### PFC (`pfc_events.csv`)
@@ -80,7 +80,7 @@ generator.
 Correctness hinges on small local state and a choice rule. Checks:
 `schedule` chooses a packet with minimal finish tag; tags and virtual-time
 witnesses match the deterministic reference; scheduled packets depart
-exactly once. Days AGO computes WFQ in exact rational arithmetic, and its
+exactly once. Days computes WFQ in exact rational arithmetic, and its
 certificate family is the `wfq` mode of `days_mechanisms_check`: one row
 per enqueue, service start and completion, with virtual time and finish
 tags as exact rationals normalized by the link rate. The checker replays
@@ -99,7 +99,7 @@ Deficit counters plus a round-robin pointer. Checks: scheduled packets
 satisfy deficit eligibility at service time; deficit/pointer updates match
 the reference rule; queue contents conserved under enqueue/schedule.
 
-In Days AGO, the round-robin pointer visits classes in fixed index order.
+In Days, the round-robin pointer visits classes in fixed index order.
 The order in which classes become active does not change that sequence.
 
 ### CUBIC microbench (`cubic_events.csv`)

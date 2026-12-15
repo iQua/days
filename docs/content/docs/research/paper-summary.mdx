@@ -1,10 +1,10 @@
 ---
 title: Paper summary
-description: The research narrative behind LeanGuard trace certificates and the Days AGO multi-backend executor.
+description: The research narrative behind LeanGuard trace certificates and the Days multi-backend executor.
 ---
 
 Two research lines share this repository: **LeanGuard**, the trace-certificate
-methodology built on the legacy engine, and the **exact executor** (Days AGO),
+methodology built on the legacy engine, and **Days**, the exact executor,
 whose execution model is itself proved in Lean and whose backends are held to
 byte-identity. This page summarizes both, and is careful to separate shipped
 code, committed fixtures, and external campaign evidence.
@@ -15,10 +15,10 @@ code, committed fixtures, and external campaign evidence.
 
 LeanGuard follows an "untrusted producer / trusted checker" workflow:
 
-1. **Days** emits a *per-transition* trace (one row per protocol transition),
+1. **The simulator** emits a *per-transition* trace (one row per protocol transition),
    including a deterministic snapshot of post-state.
 2. A **Lean 4 checker** canonicalizes the trace. Legacy protocol families
-   sort by `(time_ns, event_id)` and reject duplicates; Days AGO checkers
+   sort by `(time_ns, event_id)` and reject duplicates; Days checkers
    key on the full `EventKey`, and some require already-strict canonical
    order.
 3. The checker **replays** an executable reference model and returns
@@ -31,9 +31,9 @@ conventions. The coverage-guided test-generation loop that builds on these
 checkers is summarized in
 [/docs/research/test-generation](/docs/research/test-generation).
 
-## Days AGO: proofs and byte identity
+## Days: proofs and byte identity
 
-The Days AGO claim is structural. Five Lean theorems about the execution
+The claim for Days is structural. Five Lean theorems about the execution
 machinery (`lean/DaysExecutor*`) license safe-horizon rounds and
 intra-round reordering. The corpus gate then checks every backend against
 them: the CPU pool and each compiled device backend must reproduce the

@@ -67,7 +67,7 @@ trace. The canonical key differs by lineage:
   replay. Given launch data (`--pause-clock-ns`), the legacy PFC checker
   instead rejects duplicate keys, pairs frames in `(event_id, time_ns)`
   order, and replays by resolved simulator time and `event_id`.
-- **Days AGO families** (`days_*_check`) key on the full `EventKey`
+- **Days families** (`days_*_check`) key on the full `EventKey`
   `(time_ns, phase, origin_node, origin_sequence)`; several strict-order
   checkers require the trace to arrive already in canonical order and
   reject otherwise, so the sort-based cost model does not apply to them.
