@@ -760,7 +760,7 @@ byte-identity tests, not on certificates. Many of the committed accept fixtures 
 a Rust test in CI's `test` job, which fails on any difference:
 
 - `tests/leanguard_certificates.rs` lowers the scenarios in `configs/leanguard/` through the Days
-  AGO compiler (`compile_config`), writes the Scalar certificate, and requires a two-worker CPU run
+  compiler (`compile_config`), writes the Scalar certificate, and requires a two-worker CPU run
   to write the same bytes: TCP Reno and CUBIC (`tcp_reno.toml`, `tcp_cubic.toml`: fan-in losses,
   fast recovery and timeouts), switch-link PFC (`pfc_switch.toml`), DRR, WRR, WFQ and SP
   (`sched_*.toml`), and WFQ under switch-link PFC (`wfq_pfc.toml`). It also resumes
