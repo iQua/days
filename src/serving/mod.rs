@@ -1,0 +1,24 @@
+//! Ply's fixed-grid serving scheduler.
+
+mod batch;
+mod config;
+mod driver;
+mod fabric;
+mod fragment;
+mod metrics;
+mod trace;
+
+pub use config::*;
+pub use driver::{Run, run};
+pub use fabric::*;
+pub use metrics::*;
+pub use trace::*;
+
+/// All observed output tokens, including a partial response at the exclusive stop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Outcome {
+    pub request: Request,
+    pub prefill: usize,
+    pub decode: usize,
+    pub token_times_ns: Vec<u64>,
+}

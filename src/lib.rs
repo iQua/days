@@ -2,6 +2,8 @@
 
 use std::fs;
 pub mod scenario;
+#[cfg(feature = "serving")]
+pub mod serving;
 pub mod topos;
 pub mod utils;
 pub mod workload;

@@ -20,6 +20,7 @@ path = "viz/recorder/main.rs"
 required-features = ["viz"]
 
 [features]
+serving = []
 viz = ["days-executor/viz", "dep:tempfile", "dep:rustix"]
 test = ["days-executor/planner-test-hooks"]
 metal = ["days-executor/metal"]
