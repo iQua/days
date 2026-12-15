@@ -2,6 +2,8 @@
 
 pub mod collective_shapes;
 mod compile;
+#[cfg(feature = "serving")]
+pub(crate) use compile::serving as fragment;
 mod display;
 pub mod ecmp_manifest;
 mod ids;

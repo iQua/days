@@ -2084,23 +2084,27 @@ fn flow_link_fel_bound(
     )
 }
 
+/// A reverse PFC lane can share a packet channel's link and target in either order.
+/// Only the packet channel originates at the link's source port.
+pub(crate) fn packet_channel_indices(
+    image: &SimulationImage,
+) -> BTreeMap<(LinkId, crate::NodeId), usize> {
+    // Reserve before filtering so the map's bulk build keeps one allocation for its input.
+    let mut entries = Vec::with_capacity(image.channels.len());
+    for (index, channel) in image.channels.iter().enumerate() {
+        let link = image.links[channel.link.0 as usize];
+        if channel.source == link.source {
+            entries.push(((channel.link, channel.target), index));
+        }
+    }
+    entries.into_iter().collect()
+}
+
 fn derived_channel_stream_capacities(
     image: &SimulationImage,
     context: &CapacityContext,
 ) -> Result<Vec<usize>, DeviceSizingError> {
-    // A flow's channel for a (link, target) is the first: lowering appends the PFC control lanes
-    // after every flow channel, and a control lane can share its flow channel's link and target
-    // (a host-link lane always does). With the last entry winning, a flow channel's packets were
-    // counted on the control lane and the flow channel started at the bare slack (P15). The
-    // channels are collected in reverse, so the collect's last-wins dedup keeps the first; the
-    // bulk build allocates as before (per-entry inserts cost 390 more allocations on k16).
-    let channels = image
-        .channels
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(index, channel)| ((channel.link, channel.target), index))
-        .collect::<BTreeMap<_, _>>();
+    let channels = packet_channel_indices(image);
     let mut packet_counts = vec![0_usize; image.channels.len()];
     let mut minimum_serialization = vec![None::<u64>; image.channels.len()];
     for (flow_index, flow) in image.flows.iter().enumerate() {
@@ -2801,6 +2805,24 @@ mod tests {
             seeded_all_to_alls: Vec::new(),
             stage_streams: Vec::new(),
         }
+    }
+
+    #[test]
+    fn host_delivery_capacity_stays_with_the_packet_source_in_either_channel_order() {
+        let mut image = periodic_generator_image();
+        // Model the shared (link, target) key of a reverse PFC lane from another port.
+        let control = crate::RemoteChannel {
+            source: crate::NodeId(2),
+            ..image.channels[0]
+        };
+        image.channels.insert(0, control);
+        let capacities = |image: &crate::SimulationImage| {
+            let context = super::CapacityContext::new(image, &[32], &[0], None).unwrap();
+            super::derived_channel_stream_capacities(image, &context).unwrap()
+        };
+        assert_eq!(capacities(&image), [2, 34]);
+        image.channels.reverse();
+        assert_eq!(capacities(&image), [34, 2]);
     }
 
     #[test]

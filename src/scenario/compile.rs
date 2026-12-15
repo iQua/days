@@ -1,3 +1,5 @@
+#[cfg(feature = "serving")]
+pub(crate) mod serving;
 mod witnesses;
 
 pub use witnesses::LoweringWitnesses;
@@ -1312,13 +1314,10 @@ fn compile_text(
     compile_text_impl::<false, false>(content, route_workers, workload, backend, &mut unused)
 }
 
-fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
+fn parse_model(
     content: &str,
-    route_workers: RouteWorkers,
     workload: Option<&super::workload::Workload>,
-    backend: Backend,
-    inputs: &mut Option<LoweringWitnesses>,
-) -> Result<CompiledScenario, CompileError> {
+) -> Result<SupportedModel, CompileError> {
     crate::validate_config_text(content).map_err(CompileError::Unsupported)?;
 
     let source: SourceConfig =
@@ -1353,7 +1352,17 @@ fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
     } else {
         workload
     };
-    let model = SupportedModel::from_source(source, content, workload)?;
+    SupportedModel::from_source(source, content, workload)
+}
+
+fn compile_text_impl<const ROUTES: bool, const STAGES: bool>(
+    content: &str,
+    route_workers: RouteWorkers,
+    workload: Option<&super::workload::Workload>,
+    backend: Backend,
+    inputs: &mut Option<LoweringWitnesses>,
+) -> Result<CompiledScenario, CompileError> {
+    let model = parse_model(content, workload)?;
     let (graph, hosts, profile) = build_graph_with_profile_from_str(content)?;
 
     let (image, nodes) =
@@ -4137,6 +4146,54 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     route_workers: RouteWorkers,
     inputs: &mut Option<LoweringWitnesses>,
 ) -> Result<(SimulationImage, BTreeMap<PhysicalNodeKey, NodeDisplay>), CompileError> {
+    let mut model = model;
+    let (fabric, workload) = prepare::<STAGES>(
+        &mut model,
+        graph,
+        &hosts,
+        profile,
+        #[cfg(feature = "serving")]
+        None,
+    )?;
+    let image = emit::<ROUTES, STAGES>(
+        &model,
+        graph,
+        &fabric,
+        workload,
+        route_workers,
+        inputs,
+        #[cfg(feature = "serving")]
+        None,
+    )?;
+    Ok((image, fabric.display))
+}
+
+/// Stable physical identities are shared by every workload on a serving fabric.
+struct Fabric {
+    profile: TopologyProfile,
+    host_topology_ids: BTreeSet<u64>,
+    host_attachment_switches: BTreeMap<u64, u64>,
+    switch_port_keys: BTreeSet<LpKey>,
+    ids: StableIds,
+    link_delay: LinkDelay,
+    link_rate: LinkRate,
+    display: BTreeMap<PhysicalNodeKey, NodeDisplay>,
+}
+
+struct PreparedWorkload {
+    canonical: CanonicalFlows,
+    notify: NotifyLowering,
+    roce_keys: Vec<RoceTrafficKey>,
+    groups_csv: String,
+}
+
+fn prepare<const STAGES: bool>(
+    model: &mut SupportedModel,
+    graph: &petgraph::graph::UnGraph<usize, ()>,
+    hosts: &HostAttachments,
+    profile: TopologyProfile,
+    #[cfg(feature = "serving")] declarations: Option<&serving::Declarations>,
+) -> Result<(Fabric, PreparedWorkload), CompileError> {
     if model.pfc.as_ref().is_some_and(|pfc| pfc.tiers.is_some())
         && !matches!(profile, TopologyProfile::Rail(_))
     {
@@ -4158,7 +4215,6 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
     }
     let link_delay = link_delay_model(model.propagation, profile)?;
     let link_rate = LinkRate::resolve(model.rate_bps, profile)?;
-    let roce_keys = model.roce_keys.clone();
     let switch_topology_ids = graph
         .node_indices()
         .map(|node| u64::try_from(node.index()))
@@ -4265,24 +4321,27 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         .chain(switch_port_keys.iter().copied())
         .collect::<Vec<_>>();
     let mut groups_csv = String::new();
-    let CanonicalFlows {
-        mut flows,
-        collectives: collective_table,
-        computes: compute_table,
-        seeded: seeded_all_to_alls,
-        streams: stage_streams,
-    } = canonical_flows::<STAGES>(
-        model.explicit_flows,
-        model.flow_sets,
-        (model.collectives, model.computes, &model.streams),
+    let mut canonical = canonical_flows::<STAGES>(
+        std::mem::take(&mut model.explicit_flows),
+        std::mem::take(&mut model.flow_sets),
+        (
+            std::mem::take(&mut model.collectives),
+            std::mem::take(&mut model.computes),
+            &model.streams,
+        ),
         profile,
-        (&host_topology_ids, &hosts),
+        (&host_topology_ids, hosts),
         model.seed,
         &mut groups_csv,
     )?;
-    // Same-server collective messages on the rail fabric cross NVLink, which Days models
-    // delay-only: each lowers to a stage notify on a host-to-host lane (P16 H2, ruling H2-1).
-    let notify = NotifyLowering::plan(&mut flows, profile)?;
+    let notify = NotifyLowering::plan(&mut canonical.flows, profile)?;
+    #[cfg(feature = "serving")]
+    let notify = if let Some(declarations) = declarations {
+        declarations.add_links(&mut link_keys);
+        declarations.apply(notify, true)?
+    } else {
+        notify
+    };
     for &(source, target) in notify.lanes.keys() {
         link_keys.insert(LinkKey {
             source: PhysicalNodeKey::Host(source),
@@ -4290,7 +4349,177 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         });
     }
     let ids = StableIds::new(node_keys, link_keys.iter().copied())?;
-    let display = display::resolve(model.nodes, profile, &ids)?;
+    let display = display::resolve(std::mem::take(&mut model.nodes), profile, &ids)?;
+    let fabric = Fabric {
+        profile,
+        host_topology_ids,
+        host_attachment_switches,
+        switch_port_keys,
+        ids,
+        link_delay,
+        link_rate,
+        display,
+    };
+    Ok((
+        fabric,
+        PreparedWorkload {
+            canonical,
+            notify,
+            roce_keys: std::mem::take(&mut model.roce_keys),
+            groups_csv,
+        },
+    ))
+}
+
+impl Fabric {
+    fn nodes(&self) -> Result<Vec<NodeDescriptor>, CompileError> {
+        let Self {
+            host_topology_ids,
+            switch_port_keys,
+            ids,
+            ..
+        } = self;
+        let host_slots = dense_ids(host_topology_ids.iter().copied().map(LpKey::Host))?;
+        let switch_slots = dense_ids(switch_port_keys.iter().copied())?;
+        let nodes = ids
+            .nodes()
+            .map(|(key, id)| {
+                let (kind, slot) = match key {
+                    LpKey::Host(_) => (NodeKind::Host, host_slots[&key]),
+                    LpKey::SwitchPort { .. } => (NodeKind::Switch, switch_slots[&key]),
+                };
+                let state_slot = u32::try_from(slot).map_err(|_| {
+                    CompileError::Invalid(format!("{kind:?} state slot exceeds u32"))
+                })?;
+                Ok(NodeDescriptor {
+                    id,
+                    kind,
+                    state_slot,
+                })
+            })
+            .collect::<Result<Vec<_>, CompileError>>()?;
+        Ok(nodes)
+    }
+
+    fn ports(
+        &self,
+        model: &SupportedModel,
+        graph: &petgraph::graph::UnGraph<usize, ()>,
+    ) -> Result<(Vec<SwitchState>, Vec<LinkDescriptor>), CompileError> {
+        let Self {
+            switch_port_keys,
+            ids,
+            link_rate,
+            link_delay,
+            ..
+        } = self;
+        let mut switch_states: Vec<SwitchState> = switch_port_keys
+            .iter()
+            .map(|port| {
+                let LpKey::SwitchPort { switch, egress } = *port else {
+                    unreachable!("switch-port key set contains only switch ports")
+                };
+                SwitchState {
+                    // Discard the port tag on parallel torus links.
+                    physical_switch: switch & u64::from(u32::MAX),
+                    queues: vec![SwitchQueueState {
+                        egress_link: Some(ids.link(egress)),
+                        scheduler: model.scheduler.clone(),
+                        queue_capacity_packets: model.queue_capacity_packets,
+                        drop_mark: model.drop_mark,
+                        pfc: None,
+                        queue: VecDeque::new(),
+                        in_service: None,
+                        tx_ready_pending: false,
+                    }],
+                    next_origin_seq: 0,
+                    arrived_packets: 0,
+                    dropped_packets: 0,
+                    departed_packets: 0,
+                }
+            })
+            .collect();
+        let mut links = ids
+            .links()
+            .map(|(key, id)| LinkDescriptor {
+                id,
+                source: ids.node(LpKey::for_link_source(key)),
+                target: ids.node(LpKey::for_link_target(key)),
+                rate_bps: link_rate.of(key),
+                propagation_ns: link_delay.of(key),
+            })
+            .collect::<Vec<_>>();
+        if let Some(rows) = &model.edge_attributes {
+            // The custom builder inserts edges in TOML order. Stable link IDs instead sort
+            // by endpoint, so resolve both directions before deriving policies and channels.
+            for edge in graph.edge_references() {
+                let row = &rows[edge.id().index()];
+                let a = PhysicalNodeKey::Switch(edge.source().index() as u64);
+                let b = PhysicalNodeKey::Switch(edge.target().index() as u64);
+                for (source, target) in [(a, b), (b, a)] {
+                    let id = ids.link(LinkKey { source, target });
+                    let link = &mut links[id.0 as usize];
+                    link.propagation_ns = row.propagation_ns.get();
+                    if let Some(rate) = row.rate_bps {
+                        link.rate_bps = rate.get();
+                    }
+                }
+            }
+        }
+        // P16 H2: an ECN row per egress link rate, as SimAI keys its ECN rows by port rate, set in one
+        // pass over the ports only when the scenario has rows (review F2: deciding it inside the map
+        // made the map fallible, and a `Result` collect has no size hint, so the vector grew by doubling
+        // on every image).
+        if let Some(rows) = &model.ecn_by_rate {
+            for state in &mut switch_states {
+                let egress = state.queues[0]
+                    .egress_link
+                    .expect("each port owns an egress");
+                let rate_bps = links[egress.0 as usize].rate_bps;
+                let policy = *rows.get(&rate_bps).ok_or_else(|| {
+                    CompileError::Invalid(format!(
+                        "`switch.ecn_by_rate` has no row for a {rate_bps} b/s egress link"
+                    ))
+                })?;
+                state.queues[0].drop_mark = DropMarkPolicy::EcnRamp(policy);
+            }
+        }
+        Ok((switch_states, links))
+    }
+}
+
+/// Both the ordinary compiler and Ply emit their normalized operations here.
+fn emit<const ROUTES: bool, const STAGES: bool>(
+    model: &SupportedModel,
+    graph: &petgraph::graph::UnGraph<usize, ()>,
+    fabric: &Fabric,
+    workload: PreparedWorkload,
+    route_workers: RouteWorkers,
+    inputs: &mut Option<LoweringWitnesses>,
+    #[cfg(feature = "serving")] mut serving: Option<&mut serving::Emission<'_>>,
+) -> Result<SimulationImage, CompileError> {
+    let Fabric {
+        profile,
+        host_topology_ids,
+        host_attachment_switches,
+        ids,
+        link_rate,
+        ..
+    } = fabric;
+    let profile = *profile;
+    let PreparedWorkload {
+        canonical,
+        notify,
+        roce_keys,
+        groups_csv,
+    } = workload;
+    let CanonicalFlows {
+        flows,
+        collectives: collective_table,
+        computes: compute_table,
+        seeded: seeded_all_to_alls,
+        streams: stage_streams,
+    } = canonical;
     if ROUTES {
         if !STAGES && model.routing == RoutingPolicy::ShortestPath {
             return Err(CompileError::Unsupported(
@@ -4303,8 +4532,8 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
             model.seed,
             profile,
             graph.node_count() as u64,
-            &host_attachment_switches,
-            &ids,
+            host_attachment_switches,
+            ids,
             &flows,
             &collective_table,
             &roce_keys,
@@ -4358,6 +4587,10 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                 ));
             };
             simai_router = Some(SimAiEcmpRouter::new(rail));
+            #[cfg(feature = "serving")]
+            if let (Some(plan), Some(router)) = (serving.as_deref_mut(), &mut simai_router) {
+                router.ordinals = std::mem::take(&mut plan.ordinals);
+            }
             Ok(BTreeMap::new())
         }
         RoutingPolicy::FatTreeEcmp => compute_fat_tree_ecmp_route_table(
@@ -4415,8 +4648,8 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                 Some(router) => {
                     let (forward, reverse) = router.route(flow.source, flow.target);
                     (
-                        image_route(flow.source, flow.target, forward.as_slice(), &ids),
-                        image_route(flow.target, flow.source, reverse.as_slice(), &ids),
+                        image_route(flow.source, flow.target, forward.as_slice(), ids),
+                        image_route(flow.target, flow.source, reverse.as_slice(), ids),
                     )
                 }
                 None => {
@@ -4426,8 +4659,8 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                     debug_assert_eq!(routed, index, "route tables are keyed in flow order");
                     let reverse_switch_path = switch_path.iter().rev().copied().collect::<Vec<_>>();
                     (
-                        image_route(flow.source, flow.target, &switch_path, &ids),
-                        image_route(flow.target, flow.source, &reverse_switch_path, &ids),
+                        image_route(flow.source, flow.target, &switch_path, ids),
+                        image_route(flow.target, flow.source, &reverse_switch_path, ids),
                     )
                 }
             };
@@ -4442,27 +4675,14 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
             }
         })
         .collect::<Vec<_>>();
+    #[cfg(feature = "serving")]
+    if let (Some(plan), Some(router)) = (serving.as_deref_mut(), simai_router) {
+        plan.ordinals = router.ordinals;
+    }
     validate_input_bounds(&flows)?;
 
-    let host_slots = dense_ids(host_topology_ids.iter().copied().map(LpKey::Host))?;
-    let switch_slots = dense_ids(switch_port_keys.iter().copied())?;
-    let nodes = ids
-        .nodes()
-        .map(|(key, id)| {
-            let (kind, slot) = match key {
-                LpKey::Host(_) => (NodeKind::Host, host_slots[&key]),
-                LpKey::SwitchPort { .. } => (NodeKind::Switch, switch_slots[&key]),
-            };
-            let state_slot = u32::try_from(slot)
-                .map_err(|_| CompileError::Invalid(format!("{kind:?} state slot exceeds u32")))?;
-            Ok(NodeDescriptor {
-                id,
-                kind,
-                state_slot,
-            })
-        })
-        .collect::<Result<Vec<_>, CompileError>>()?;
-    let node_count = u64::try_from(nodes.len())
+    // Payload IDs need only the stride. Materialize node slots at their first use below.
+    let node_count = u64::try_from(ids.nodes().len())
         .map_err(|_| CompileError::Invalid("node count exceeds u64".to_owned()))?;
 
     // The exact size of every host's tables. A stage notify has no receiver state: its one
@@ -5113,77 +5333,16 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
             })
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
-    let mut switch_states: Vec<SwitchState> = switch_port_keys
-        .iter()
-        .map(|port| {
-            let LpKey::SwitchPort { switch, egress } = *port else {
-                unreachable!("switch-port key set contains only switch ports")
-            };
-            SwitchState {
-                // Discard the port tag on parallel torus links.
-                physical_switch: switch & u64::from(u32::MAX),
-                queues: vec![SwitchQueueState {
-                    egress_link: Some(ids.link(egress)),
-                    scheduler: model.scheduler.clone(),
-                    queue_capacity_packets: model.queue_capacity_packets,
-                    drop_mark: model.drop_mark,
-                    pfc: None,
-                    queue: VecDeque::new(),
-                    in_service: None,
-                    tx_ready_pending: false,
-                }],
-                next_origin_seq: 0,
-                arrived_packets: 0,
-                dropped_packets: 0,
-                departed_packets: 0,
-            }
-        })
-        .collect();
-    let mut links = ids
-        .links()
-        .map(|(key, id)| LinkDescriptor {
-            id,
-            source: ids.node(LpKey::for_link_source(key)),
-            target: ids.node(LpKey::for_link_target(key)),
-            rate_bps: link_rate.of(key),
-            propagation_ns: link_delay.of(key),
-        })
-        .collect::<Vec<_>>();
-    if let Some(rows) = model.edge_attributes {
-        // The custom builder inserts edges in TOML order. Stable link IDs instead sort
-        // by endpoint, so resolve both directions before deriving policies and channels.
-        for edge in graph.edge_references() {
-            let row = &rows[edge.id().index()];
-            let a = PhysicalNodeKey::Switch(edge.source().index() as u64);
-            let b = PhysicalNodeKey::Switch(edge.target().index() as u64);
-            for (source, target) in [(a, b), (b, a)] {
-                let id = ids.link(LinkKey { source, target });
-                let link = &mut links[id.0 as usize];
-                link.propagation_ns = row.propagation_ns.get();
-                if let Some(rate) = row.rate_bps {
-                    link.rate_bps = rate.get();
-                }
-            }
-        }
-    }
-    // P16 H2: an ECN row per egress link rate, as SimAI keys its ECN rows by port rate, set in one
-    // pass over the ports only when the scenario has rows (review F2: deciding it inside the map
-    // made the map fallible, and a `Result` collect has no size hint, so the vector grew by doubling
-    // on every image).
-    if let Some(rows) = &model.ecn_by_rate {
-        for state in &mut switch_states {
-            let egress = state.queues[0]
-                .egress_link
-                .expect("each port owns an egress");
-            let rate_bps = links[egress.0 as usize].rate_bps;
-            let policy = *rows.get(&rate_bps).ok_or_else(|| {
-                CompileError::Invalid(format!(
-                    "`switch.ecn_by_rate` has no row for a {rate_bps} b/s egress link"
-                ))
-            })?;
-            state.queues[0].drop_mark = DropMarkPolicy::EcnRamp(policy);
-        }
-    }
+    #[cfg(feature = "serving")]
+    let cached = serving.as_ref().and_then(|plan| plan.tables);
+    #[cfg(feature = "serving")]
+    let (mut switch_states, links) = match cached {
+        // The validation pass borrows pristine switch state from the compiler.
+        Some(tables) => (Vec::new(), tables.links.clone()),
+        None => fabric.ports(model, graph)?,
+    };
+    #[cfg(not(feature = "serving"))]
+    let (mut switch_states, links) = fabric.ports(model, graph)?;
     let mut channel_keys = BTreeSet::<(LinkId, NodeId)>::new();
     let mut min_packet_size_by_link = BTreeMap::<LinkId, u64>::new();
     for (flow, input) in flow_descriptors.iter().zip(&flows) {
@@ -5240,12 +5399,15 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         .into_iter()
         .map(|(link_id, target)| {
             let link = links[link_id.0 as usize];
-            RemoteChannel::for_packet_link_to(link, target, min_packet_size_by_link[&link_id])
-                .map_err(|error| {
-                    CompileError::Invalid(format!(
-                        "failed to derive channel for link {link_id:?} to node {target:?}: {error}"
-                    ))
-                })
+            let minimum = min_packet_size_by_link[&link_id];
+            // Decision 812. Even a full-sized RoCE message can end in a one-byte packet.
+            #[cfg(feature = "serving")]
+            let minimum = if serving.is_some() { 1 } else { minimum };
+            RemoteChannel::for_packet_link_to(link, target, minimum).map_err(|error| {
+                CompileError::Invalid(format!(
+                    "failed to derive channel for link {link_id:?} to node {target:?}: {error}"
+                ))
+            })
         })
         .collect::<Result<Vec<_>, CompileError>>()?;
     // One lane per ordered host pair with same-server messages (P16 H2): the notify crosses it in
@@ -5263,7 +5425,29 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         });
     }
 
-    if let Some(pfc) = &model.pfc {
+    #[cfg(feature = "serving")]
+    let nodes = match cached {
+        Some(tables) => tables.nodes.clone(),
+        None => fabric.nodes()?,
+    };
+    #[cfg(not(feature = "serving"))]
+    let nodes = fabric.nodes()?;
+    let pfc = model.pfc.as_ref();
+    #[cfg(feature = "serving")]
+    let (pfc, packet_channels) = if let Some(tables) = cached {
+        for &slot in &tables.pfc_hosts {
+            host_states[slot].pfc = Some(Box::default());
+        }
+        let packets = std::mem::take(&mut channels);
+        channels.reserve_exact(tables.controls.len() + packets.len());
+        channels.extend_from_slice(&tables.controls);
+        (None, packets)
+    } else if serving.is_some() {
+        (pfc, std::mem::take(&mut channels))
+    } else {
+        (pfc, Vec::new())
+    };
+    if let Some(pfc) = pfc {
         let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
         let mut max_frame_by_link_priority = BTreeMap::<(LinkId, usize), u64>::new();
         for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
@@ -5320,6 +5504,17 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                     }
                 }
             }
+        }
+        #[cfg(feature = "serving")]
+        if let Some(plan) = &serving {
+            plan.declarations.monitors(
+                pfc,
+                &links,
+                &nodes,
+                &switch_states,
+                &mut monitored_paths,
+                &mut max_frame_by_link_priority,
+            );
         }
         for (controlled_id, downstream) in monitored_paths {
             let max_frame_bytes = std::array::from_fn(|priority| {
@@ -5522,6 +5717,17 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         }
     }
 
+    #[cfg(feature = "serving")]
+    if let Some(plan) = serving {
+        // Credit controls cannot join cached serving control tables; no serving fabric uses them.
+        if model.credit.is_some() {
+            return Err(CompileError::Unsupported(
+                "serving grafts do not support credit flow control".to_owned(),
+            ));
+        }
+        plan.controls = channels.len();
+        channels.extend(packet_channels);
+    }
     let image = SimulationImage {
         stop_time_ns: model.stop_time_ns,
         nodes,
@@ -5537,7 +5743,7 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         seeded_all_to_alls,
         stage_streams,
     };
-    Ok((image, display))
+    Ok(image)
 }
 
 fn validate_credit_topology_scope(

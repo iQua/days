@@ -81,6 +81,7 @@ long-running gates.
 
 ## Feature flags
 
+- `serving`: Ply’s library API for grafting typed workloads onto fixed-grid packet checkpoints (`days::serving::graft`)
 - `cuda`: the CUDA backend (requires a CUDA 13 `nvcc`)
 - `metal`: the Metal backend
 - `test`: extra assertions and test helpers

@@ -109,7 +109,7 @@ impl StableIds {
         LinkId(self.links[&key])
     }
 
-    pub(crate) fn nodes(&self) -> impl Iterator<Item = (LpKey, NodeId)> + '_ {
+    pub(crate) fn nodes(&self) -> impl ExactSizeIterator<Item = (LpKey, NodeId)> + '_ {
         self.nodes.iter().map(|(&key, &id)| (key, NodeId(id)))
     }
 

@@ -5,6 +5,7 @@ mod config;
 mod driver;
 mod fabric;
 mod fragment;
+pub mod graft;
 mod metrics;
 mod trace;
 
