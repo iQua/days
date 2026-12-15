@@ -1987,6 +1987,46 @@ mod tests {
                     ROCE_PACING_TIMER_PACKET as usize,
                 ),
                 ("ulong STAGE_NOTIFY_PACKET", STAGE_NOTIFY_PACKET as usize),
+                ("ulong CREDIT_RETURN_PACKET", CREDIT_RETURN_PACKET as usize),
+                (
+                    "ulong CREDIT_RETURN_FRAME_BYTES",
+                    crate::CREDIT_RETURN_FRAME_BYTES as usize,
+                ),
+                (
+                    "uint CREDIT_ROW_HEADER_WORDS",
+                    crate::device_credit::CREDIT_ROW_HEADER_WORDS,
+                ),
+                ("uint CR_HAS_EGRESS", crate::device_credit::CR_HAS_EGRESS),
+                (
+                    "uint CR_INITIAL_CREDITS",
+                    crate::device_credit::CR_INITIAL_CREDITS,
+                ),
+                (
+                    "uint CR_AVAILABLE_CREDITS",
+                    crate::device_credit::CR_AVAILABLE_CREDITS,
+                ),
+                ("uint CR_UNIT_BYTES", crate::device_credit::CR_UNIT_BYTES),
+                ("uint CR_TAIL_COUNT", crate::device_credit::CR_TAIL_COUNT),
+                (
+                    "uint CREDIT_INGRESS_WORDS",
+                    crate::device_credit::CREDIT_INGRESS_WORDS,
+                ),
+                ("uint CI_LINK", crate::device_credit::CI_LINK),
+                ("uint CI_TARGET", crate::device_credit::CI_TARGET),
+                ("uint CI_DELAY", crate::device_credit::CI_DELAY),
+                ("uint CI_UNIT_BYTES", crate::device_credit::CI_UNIT_BYTES),
+                (
+                    "uint CI_COALESCE_UNITS",
+                    crate::device_credit::CI_COALESCE_UNITS,
+                ),
+                (
+                    "uint CI_OCCUPANCY_UNITS",
+                    crate::device_credit::CI_OCCUPANCY_UNITS,
+                ),
+                (
+                    "uint CI_PENDING_RETURN_UNITS",
+                    crate::device_credit::CI_PENDING_RETURN_UNITS,
+                ),
                 ("uint G_NOTIFY_LANE", G_RATE_FIRST),
                 ("uint G_NOTIFY_BYTES", G_RATE_PACKET_SIZE),
                 ("ulong GENERATOR_KIND_ROCE", GENERATOR_KIND_ROCE as usize),

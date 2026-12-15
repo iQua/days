@@ -255,6 +255,25 @@ constexpr uint PI_XON = 19;
 constexpr uint PI_OCCUPANCY = 27;
 constexpr uint PI_ASSERTED = 35;
 constexpr ulong PFC_FRAME_BYTES = 64;
+// FAB-B hop-by-hop credit flow control (`executor/src/device_credit.rs`): tagged onto
+// `params[P_PFC_OFFSET]` with `CREDIT_REGION_FLAG` (disjoint from `NONE` and untagged PFC).
+constexpr ulong CREDIT_REGION_FLAG = 1ul << 63;
+constexpr ulong CREDIT_REGION_OFFSET_MASK = ~CREDIT_REGION_FLAG;
+constexpr uint CREDIT_ROW_HEADER_WORDS = 5;
+constexpr uint CR_HAS_EGRESS = 0;
+constexpr uint CR_INITIAL_CREDITS = 1;
+constexpr uint CR_AVAILABLE_CREDITS = 2;
+constexpr uint CR_UNIT_BYTES = 3;
+constexpr uint CR_TAIL_COUNT = 4;
+constexpr uint CREDIT_INGRESS_WORDS = 7;
+constexpr uint CI_LINK = 0;
+constexpr uint CI_TARGET = 1;
+constexpr uint CI_DELAY = 2;
+constexpr uint CI_UNIT_BYTES = 3;
+constexpr uint CI_COALESCE_UNITS = 4;
+constexpr uint CI_OCCUPANCY_UNITS = 5;
+constexpr uint CI_PENDING_RETURN_UNITS = 6;
+constexpr ulong CREDIT_RETURN_FRAME_BYTES = 64;
 constexpr uint ROUND_SCRATCH_CACHE_WORDS = 2;
 
 // T21 fix 1 — the re-gridded control sweeps. `evidence/P12/aterm-fixes.md` §3.4.
@@ -337,6 +356,8 @@ constexpr ulong ROCE_PACING_TIMER_PACKET = 10;
 // P16 H2: a stage notify, a same-server message (delay-only NVLink): the sender's timer token, then
 // an out-of-band frame on its host pair's lane carrying the whole chunk.
 constexpr ulong STAGE_NOTIFY_PACKET = 11;
+// FAB-B: hop-by-hop credit return control frame (`PacketKind::CreditReturn`).
+constexpr ulong CREDIT_RETURN_PACKET = 12;
 constexpr ulong SCHED_FIFO = 0;
 constexpr ulong SCHED_SP = 1;
 constexpr ulong SCHED_DRR = 3;
@@ -2794,6 +2815,15 @@ __device__ __forceinline__ void pfc_mark_parked(
     scheduler_state[bitset + slot / 64] |= 1ul << (slot % 64);
 }
 
+// Scalar `CreditEgressState::packet_units` / `CreditIngressState::packet_units`:
+// `size_bytes.div_ceil(unit_bytes)`, or 0 when `size_bytes == 0`.
+__device__ __forceinline__ ulong credit_packet_units(ulong size_bytes, ulong unit_bytes) {
+    if (size_bytes == 0 || unit_bytes == 0) {
+        return 0;
+    }
+    return (size_bytes - 1) / unit_bytes + 1;
+}
+
 template <bool MECHANISMS>
 __device__ __forceinline__ bool scheduler_first_packet_for_class(
     ulong node,
@@ -2838,6 +2868,8 @@ __device__ __forceinline__ bool drr_select_position(
     ulong *scheduler_state,
     const ulong *params,
     ulong paused_mask,
+    ulong credit_available,
+    ulong credit_unit_bytes,
     ulong &position
 ) {
     ulong node_base = node * SCHEDULER_NODE_WORDS;
@@ -2872,6 +2904,11 @@ __device__ __forceinline__ bool drr_select_position(
             deficit > 0 &&
             size <= deficit
         ) {
+            if (MECHANISMS && credit_unit_bytes != 0 &&
+                credit_available < credit_packet_units(size, credit_unit_bytes)) {
+                position = NONE;
+                return true;
+            }
             scheduler_state[class_base + SC_ACTIVE] = deficit - size;
             scheduler_state[node_base + S_CURRENT_CLASS] = class_index;
             position = candidate;
@@ -2928,6 +2965,11 @@ __device__ __forceinline__ bool drr_select_position(
         set_semantic_error(error, 33, node);
         return false;
     }
+    if (MECHANISMS && credit_unit_bytes != 0 &&
+        credit_available < credit_packet_units(selected_size, credit_unit_bytes)) {
+        position = NONE;
+        return true;
+    }
 
     for (ulong class_index = 0; class_index < class_count; ++class_index) {
         ulong ignored_position = 0;
@@ -2980,6 +3022,8 @@ __device__ __forceinline__ bool wrr_select_position(
     ulong *scheduler_state,
     const ulong *params,
     ulong paused_mask,
+    ulong credit_available,
+    ulong credit_unit_bytes,
     ulong &position
 ) {
     ulong node_base = node * SCHEDULER_NODE_WORDS;
@@ -2990,45 +3034,64 @@ __device__ __forceinline__ bool wrr_select_position(
         set_semantic_error(error, 34, node);
         return false;
     }
-    // One scan may reset exhausted nonempty classes; a second scan must then select one.
-    for (uint pass = 0; pass < 2; ++pass) {
-        for (ulong scanned = 0; scanned < class_count; ++scanned) {
-            ulong class_base = class_offset + current * SCHEDULER_CLASS_WORDS;
-            ulong weight = scheduler_state[class_base + SC_VALUE];
-            ulong sent = scheduler_state[class_base + SC_ACTIVE];
-            if (weight == 0 || sent > weight) {
-                set_semantic_error(error, 34, node);
-                return false;
-            }
-            ulong candidate = 0;
-            ulong ignored_size = 0;
-            if (
-                sent < weight &&
-                scheduler_first_packet_for_class<MECHANISMS>(
-                    node,
-                    class_count,
-                    current,
-                    queue_meta,
-                    queue_records,
-                    params,
-                    scheduler_state,
-                    paused_mask,
-                    candidate,
-                    ignored_size
-                )
-            ) {
+    // Single-pass scan matching the two-pass reset rule without mutating scheduler state until the
+    // selected packet passes any active FAB-B credit gate.
+    ulong pass1_step = NONE;
+    ulong pass1_pos = 0;
+    ulong pass1_size = 0;
+    for (ulong step = 0; step < class_count; ++step) {
+        ulong c = (current + step) % class_count;
+        ulong class_base = class_offset + c * SCHEDULER_CLASS_WORDS;
+        ulong weight = scheduler_state[class_base + SC_VALUE];
+        ulong sent = scheduler_state[class_base + SC_ACTIVE];
+        if (weight == 0 || sent > weight) {
+            set_semantic_error(error, 34, node);
+            return false;
+        }
+        ulong candidate = 0;
+        ulong size = 0;
+        if (scheduler_first_packet_for_class<MECHANISMS>(
+                node, class_count, c, queue_meta, queue_records, params,
+                scheduler_state, paused_mask, candidate, size)) {
+            if (sent < weight) {
+                if (MECHANISMS && credit_unit_bytes != 0 &&
+                    credit_available < credit_packet_units(size, credit_unit_bytes)) {
+                    position = NONE;
+                    return true;
+                }
+                for (ulong prev = 0; prev < step; ++prev) {
+                    ulong pc = (current + prev) % class_count;
+                    scheduler_state[class_offset + pc * SCHEDULER_CLASS_WORDS + SC_ACTIVE] = 0;
+                }
                 scheduler_state[class_base + SC_ACTIVE] = sent + 1;
-                scheduler_state[node_base + S_CURRENT_CLASS] = current;
+                scheduler_state[node_base + S_CURRENT_CLASS] = c;
                 position = candidate;
                 return true;
             }
-            scheduler_state[class_base + SC_ACTIVE] = 0;
-            current = (current + 1) % class_count;
-            scheduler_state[node_base + S_CURRENT_CLASS] = current;
+            if (pass1_step == NONE) {
+                pass1_step = step;
+                pass1_pos = candidate;
+                pass1_size = size;
+            }
         }
     }
-    set_semantic_error(error, 34, node);
-    return false;
+    if (pass1_step == NONE) {
+        set_semantic_error(error, 34, node);
+        return false;
+    }
+    if (MECHANISMS && credit_unit_bytes != 0 &&
+        credit_available < credit_packet_units(pass1_size, credit_unit_bytes)) {
+        position = NONE;
+        return true;
+    }
+    for (ulong c = 0; c < class_count; ++c) {
+        scheduler_state[class_offset + c * SCHEDULER_CLASS_WORDS + SC_ACTIVE] = 0;
+    }
+    ulong win = (current + pass1_step) % class_count;
+    scheduler_state[class_offset + win * SCHEDULER_CLASS_WORDS + SC_ACTIVE] = 1;
+    scheduler_state[node_base + S_CURRENT_CLASS] = win;
+    position = pass1_pos;
+    return true;
 }
 
 // `splitmix::mix`: SplitMix64's output function (the ECN ramp's draw, `ecn_ramp.rs`).
@@ -4220,7 +4283,196 @@ __device__ __forceinline__ ulong pfc_queue_row(
     const ulong *scheduler_state
 ) {
     ulong region = params[P_PFC_OFFSET];
-    return region == NONE ? NONE : scheduler_state[region + node];
+    return region == NONE || (region & CREDIT_REGION_FLAG) != 0
+        ? NONE : scheduler_state[region + node];
+}
+
+// FAB-B: the LP's credit row, or NONE when the image or this LP carries no credit state.
+__device__ __forceinline__ ulong credit_queue_row(
+    ulong node,
+    const ulong *params,
+    const ulong *scheduler_state
+) {
+    ulong region = params[P_PFC_OFFSET];
+    return region == NONE || (region & CREDIT_REGION_FLAG) == 0
+        ? NONE : scheduler_state[(region & CREDIT_REGION_OFFSET_MASK) + node];
+}
+
+// FAB-B: validates a switch `CreditReturn` frame, adds returned credits up to `initial_credits`,
+// and sets `schedule_row` to the switch credit row so the shared epilogue schedules `TX_READY`.
+__device__ __forceinline__ bool credit_switch_return_apply(
+    ulong node,
+    const ulong *event,
+    ulong *error,
+    const ulong *params,
+    const ulong *node_state,
+    ulong *scheduler_state,
+    ulong &schedule_row
+) {
+    ulong node_base = node * NODE_WORDS;
+    ulong row = credit_queue_row(node, params, scheduler_state);
+    ulong credits = event[PK_META_1];
+    if (row == NONE || scheduler_state[row + CR_HAS_EGRESS] == 0 ||
+        node_state[node_base + N_EGRESS] != event[PK_META_0] || credits == 0) {
+        set_semantic_error(error, 77, node);
+        return false;
+    }
+    ulong initial = scheduler_state[row + CR_INITIAL_CREDITS];
+    ulong available = scheduler_state[row + CR_AVAILABLE_CREDITS];
+    if (credits > initial || available > initial - credits) {
+        set_semantic_error(error, 78, node);
+        return false;
+    }
+    scheduler_state[row + CR_AVAILABLE_CREDITS] = available + credits;
+    schedule_row = row;
+    return true;
+}
+
+// FAB-B: sets the parked bit of a RoCE queue pair a credit-blocked tick parked, in its host's
+// single link-wide parked bitset (`executor/src/device_credit.rs`).
+__device__ __forceinline__ void credit_mark_parked(
+    ulong credit_row,
+    ulong flow,
+    const ulong *params,
+    ulong *scheduler_state
+) {
+    ulong region = params[P_PFC_OFFSET] & CREDIT_REGION_OFFSET_MASK;
+    ulong slot = scheduler_state[region + params[P_NODE_COUNT] + flow];
+    ulong pairs = scheduler_state[credit_row + CR_TAIL_COUNT];
+    ulong bitset = credit_row + CREDIT_ROW_HEADER_WORDS + pairs;
+    scheduler_state[bitset + slot / 64] |= 1ul << (slot % 64);
+}
+
+// FAB-B: the switch credit row's ingress tracker for `link`, or NONE.
+__device__ __noinline__ ulong credit_ingress_for_link(
+    ulong credit_row,
+    ulong link,
+    const ulong *scheduler_state
+) {
+    ulong count = scheduler_state[credit_row + CR_TAIL_COUNT];
+    ulong base = credit_row + CREDIT_ROW_HEADER_WORDS;
+    for (ulong index = 0; index < count; ++index) {
+        ulong ingress = base + index * CREDIT_INGRESS_WORDS;
+        if (scheduler_state[ingress + CI_LINK] == link) {
+            return ingress;
+        }
+    }
+    return NONE;
+}
+
+// FAB-B: non-mutating check of the next packet a credit-controlled host or switch queue can serve
+// (`Scalar::host_pfc_first_eligible` and `Scalar::switch_credit_next_eligible`). Writes the logical
+// queue position into `position`, or `NONE` when empty or short of credits; returns `false` only on
+// a malformed scheduler state.
+__device__ __noinline__ bool credit_next_eligible_position(
+    ulong node,
+    ulong role,
+    ulong credit_row,
+    ulong scheduler_kind,
+    ulong *error,
+    const ulong *queue_meta,
+    const ulong *queue_records,
+    const ulong *params,
+    const ulong *scheduler_state,
+    ulong &position
+) {
+    ulong meta_base = node * QUEUE_META_WORDS;
+    ulong count = queue_meta[meta_base + 3];
+    if (count == 0) {
+        position = NONE;
+        return true;
+    }
+    if (scheduler_state[credit_row + CR_HAS_EGRESS] == 0) {
+        position = 0;
+        return true;
+    }
+    ulong available = scheduler_state[credit_row + CR_AVAILABLE_CREDITS];
+    if (role == SWITCH && available == 0) {
+        position = NONE;
+        return true;
+    }
+    ulong unit_bytes = scheduler_state[credit_row + CR_UNIT_BYTES];
+    if (role == HOST || scheduler_kind == SCHED_FIFO || scheduler_kind == SCHED_SP) {
+        ulong offset = queue_meta[meta_base];
+        ulong head = queue_meta[meta_base + 2];
+        ulong size = queue_records[(offset + head) * EVENT_WORDS + PK_SIZE];
+        position = available >= credit_packet_units(size, unit_bytes) ? 0 : NONE;
+        return true;
+    }
+    // Unified single-pass non-mutating peek for DRR and WRR (`paused_mask == 0`).
+    ulong node_base = node * SCHEDULER_NODE_WORDS;
+    ulong class_count = scheduler_state[node_base + S_CLASS_COUNT];
+    ulong class_offset = scheduler_state[node_base + S_CLASS_OFFSET];
+    ulong current = scheduler_state[node_base + S_CURRENT_CLASS];
+    bool is_drr = scheduler_kind == SCHED_DRR;
+    if (!is_drr && scheduler_kind != SCHED_WRR) {
+        set_semantic_error(error, 32, node);
+        return false;
+    }
+    if (class_count == 0 || current >= class_count) {
+        set_semantic_error(error, is_drr ? 33 : 34, node);
+        return false;
+    }
+    ulong primary_pos = NONE;
+    ulong primary_size = 0;
+    ulong fallback_pos = NONE;
+    ulong fallback_size = 0;
+    ulong minimum_rounds = NONE;
+    for (ulong step = 0; step < class_count; ++step) {
+        ulong class_index = is_drr ? step : (current + step) % class_count;
+        ulong class_base = class_offset + class_index * SCHEDULER_CLASS_WORDS;
+        ulong value = scheduler_state[class_base + SC_VALUE];
+        ulong active = scheduler_state[class_base + SC_ACTIVE];
+        if (!is_drr && (value == 0 || active > value)) {
+            set_semantic_error(error, 34, node);
+            return false;
+        }
+        ulong candidate = 0;
+        ulong size = 0;
+        if (!scheduler_first_packet_for_class<false>(
+                node, class_count, class_index, queue_meta, queue_records, params,
+                scheduler_state, 0, candidate, size)) {
+            continue;
+        }
+        if (is_drr) {
+            if (class_index >= current && primary_pos == NONE &&
+                active > 0 && size <= active) {
+                primary_pos = candidate;
+                primary_size = size;
+            }
+            if (value == 0) {
+                set_semantic_error(error, 33, node);
+                return false;
+            }
+            ulong rounds = 1;
+            if (size > active) {
+                ulong needed = size - active;
+                rounds = (needed - 1) / value + 1;
+            }
+            if (fallback_pos == NONE || rounds < minimum_rounds) {
+                fallback_pos = candidate;
+                fallback_size = size;
+                minimum_rounds = rounds;
+            }
+        } else {
+            if (primary_pos == NONE && active < value) {
+                primary_pos = candidate;
+                primary_size = size;
+            }
+            if (fallback_pos == NONE) {
+                fallback_pos = candidate;
+                fallback_size = size;
+            }
+        }
+    }
+    ulong winner_pos = primary_pos != NONE ? primary_pos : fallback_pos;
+    ulong winner_size = primary_pos != NONE ? primary_size : fallback_size;
+    if (winner_pos == NONE) {
+        set_semantic_error(error, is_drr ? 33 : 34, node);
+        return false;
+    }
+    position = available >= credit_packet_units(winner_size, unit_bytes) ? winner_pos : NONE;
+    return true;
 }
 
 // Scalar `PfcQueueState::is_paused`: some controller still asserts pause for the priority.
@@ -4366,6 +4618,48 @@ __device__ __forceinline__ bool emit_pfc_frame(
     frame[PK_META_2] = pause;
     return emit_child(
         node, parent, scheduler_state[ingress + PI_TARGET], REMOTE_ARRIVAL, time, frame, error,
+        params, node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+        stream_records, tcp_state);
+}
+
+// FAB-B `emit_credit_return`: a 64-byte credit-return control frame whose identity is the emitting
+// switch LP's next origin sequence, delivered on the ingress tracker's reverse control lane.
+__device__ __noinline__ bool emit_credit_return(
+    ulong node,
+    const ulong *parent,
+    ulong ingress,
+    ulong flow,
+    ulong credits,
+    ulong *error,
+    const ulong *params,
+    ulong *node_state,
+    const ulong *scheduler_state,
+    ulong *fel_meta,
+    ulong *fel_records,
+    ulong *remote_meta,
+    ulong *remote_staging,
+    ulong *stream_state,
+    ulong *stream_records,
+    ulong *tcp_state
+) {
+    ulong sequence = node_state[node * NODE_WORDS + N_NEXT_ORIGIN];
+    ulong time;
+    if (sequence == NONE || sequence > (NONE - node) / params[P_NODE_COUNT] ||
+        !checked_add(parent[E_TIME], scheduler_state[ingress + CI_DELAY], time)) {
+        set_semantic_error(error, 76, node);
+        return false;
+    }
+    ulong frame[EVENT_WORDS];
+    packet_clear(frame);
+    frame[PK_ID] = sequence * params[P_NODE_COUNT] + node;
+    frame[PK_FLOW] = flow;
+    frame[PK_SIZE] = CREDIT_RETURN_FRAME_BYTES;
+    frame[PK_KIND] = CREDIT_RETURN_PACKET;
+    frame[PK_META_0] = scheduler_state[ingress + CI_LINK];
+    frame[PK_META_1] = credits;
+    frame[PK_META_2] = 0;
+    return emit_child(
+        node, parent, scheduler_state[ingress + CI_TARGET], REMOTE_ARRIVAL, time, frame, error,
         params, node_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
         stream_records, tcp_state);
 }
@@ -4659,6 +4953,19 @@ __device__ __forceinline__ bool roce_pacing_tick(
         }
         roce_settle(row, 1);
         return true;
+    }
+    ulong credit_row = credit_queue_row(node, params, scheduler_state);
+    if (credit_row != NONE && row[G_ROCE_NEXT_PSN] < total) {
+        ulong needed = credit_packet_units(
+            roce_packet_size(row, row[G_ROCE_NEXT_PSN]),
+            scheduler_state[credit_row + CR_UNIT_BYTES]);
+        if (scheduler_state[credit_row + CR_AVAILABLE_CREDITS] < needed) {
+            if (row[G_ROCE_SND_UNA] < total) {
+                credit_mark_parked(credit_row, flow, params, scheduler_state);
+            }
+            roce_settle(row, 1);
+            return true;
+        }
     }
     // P16 ruling D7: a closed window, at the rate as of the tick, parks the pacer without credit
     // until feedback moves `snd_una`.
@@ -5115,11 +5422,12 @@ __device__ __forceinline__ bool stage_unreleased(
 // or had acknowledged everything, or is a collective stage its prerequisites have not released
 // (P16 G1). So it restarts exactly Scalar's set in Scalar's order; a skip has no effect. The walk
 // clears each word before restarting its pairs; no restart writes the bitsets.
-__device__ __forceinline__ bool roce_resume_parked(
+__device__ __noinline__ bool roce_resume_parked(
     ulong node,
     const ulong *event,
     ulong row,
-    ulong priority,
+    ulong priority_or_available,
+    bool is_credit,
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -5133,23 +5441,46 @@ __device__ __forceinline__ bool roce_resume_parked(
     ulong *stream_records,
     ulong *tcp_state
 ) {
-    ulong list = scheduler_state[row + 4];
-    ulong pairs = scheduler_state[list];
-    ulong bitset = pfc_parked_bitset(list, pairs, priority);
+    ulong pairs;
+    ulong list_base;
+    ulong bitset;
+    ulong unit_bytes = 0;
+    if (is_credit) {
+        pairs = scheduler_state[row + CR_TAIL_COUNT];
+        if (pairs == 0) {
+            return true;
+        }
+        unit_bytes = scheduler_state[row + CR_UNIT_BYTES];
+        list_base = row + CREDIT_ROW_HEADER_WORDS;
+        bitset = list_base + pairs;
+    } else {
+        ulong list = scheduler_state[row + 4];
+        pairs = scheduler_state[list];
+        list_base = list + 1;
+        bitset = pfc_parked_bitset(list, pairs, priority_or_available);
+    }
     ulong words = (pairs + 63) / 64;
-    RECORD_RESUME_SCAN(params, scheduler_state, node, 0, 1);
-    RECORD_RESUME_SCAN(params, scheduler_state, node, 2, words);
+    if (!is_credit) {
+        RECORD_RESUME_SCAN(params, scheduler_state, node, 0, 1);
+        RECORD_RESUME_SCAN(params, scheduler_state, node, 2, words);
+    }
     for (ulong word = 0; word < words; ++word) {
         ulong bits = scheduler_state[bitset + word];
         if (bits == 0) {
             continue;
         }
-        scheduler_state[bitset + word] = 0;
+        ulong keep_bits = 0;
+        if (!is_credit) {
+            scheduler_state[bitset + word] = 0;
+        }
         while (bits != 0) {
-            ulong slot = word * 64 + (ulong)(__ffsll((long long)bits) - 1);
+            ulong bit_idx = (ulong)(__ffsll((long long)bits) - 1);
+            ulong slot = word * 64 + bit_idx;
             bits &= bits - 1;
-            RECORD_RESUME_SCAN(params, scheduler_state, node, 1, 1);
-            ulong flow = scheduler_state[list + 1 + slot];
+            if (!is_credit) {
+                RECORD_RESUME_SCAN(params, scheduler_state, node, 1, 1);
+            }
+            ulong flow = scheduler_state[list_base + slot];
             ulong *generator = generators + SOURCE_FLOW_ROW(flow, params) * GENERATOR_WORDS;
             ulong total = generator[G_RATE_TOTAL];
             if (generator[G_ROCE_PACER_ARMED] != 0 || generator[G_ROCE_WINDOW_PARKED] != 0 ||
@@ -5157,7 +5488,15 @@ __device__ __forceinline__ bool roce_resume_parked(
                 generator[G_ROCE_SND_UNA] >= total || stage_unreleased(flow, params, tcp_state)) {
                 continue;
             }
-            // A phase-0 transition: the controller's due instants before the RESUME apply first.
+            if (is_credit) {
+                ulong needed = credit_packet_units(
+                    roce_packet_size(generator, generator[G_ROCE_NEXT_PSN]), unit_bytes);
+                if (priority_or_available < needed) {
+                    keep_bits |= 1ul << bit_idx;
+                    continue;
+                }
+            }
+            // A phase-0 transition: the controller's due instants before the RESUME/return apply first.
             dcqcn_materialize_if_due(generator, false, event[E_TIME]);
             bool emit_tick;
             if (!roce_restart(generator, event[E_TIME], params[P_STOP_TIME], emit_tick)) {
@@ -5166,23 +5505,28 @@ __device__ __forceinline__ bool roce_resume_parked(
             }
             roce_settle(generator, generator[G_STATUS]);
             if (!roce_emit_timers(
-                    node, event, generator, flow, emit_tick, false, error, params, node_state, fel_meta,
-                    fel_records, remote_meta, remote_staging, stream_state, stream_records,
-                    tcp_state)) {
+                    node, event, generator, flow, emit_tick, false, error, params, node_state,
+                    fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+                    stream_records, tcp_state)) {
                 return false;
             }
+        }
+        if (is_credit) {
+            scheduler_state[bitset + word] = keep_bits;
         }
     }
     return true;
 }
 
-// `switch_pfc_remote_arrival`: assign one controller's pause bit; on the last resume, schedule
-// service for the first packet whose priority is no longer paused.
+// `switch_pfc_remote_arrival`, `host_pfc_remote_arrival`, and host `host_credit_return_arrival`:
+// assign one controller's pause bit (or add returned credit units on a host), schedule service for
+// the first eligible packet, and on hosts restart parked queue pairs via the shared `roce_resume_parked`.
 template <bool MECHANISMS>
 __device__ __forceinline__ bool pfc_frame_arrival(
     ulong node,
     const ulong *event,
     ulong role,
+    bool is_credit,
     ulong *error,
     const ulong *params,
     ulong *node_state,
@@ -5199,41 +5543,73 @@ __device__ __forceinline__ bool pfc_frame_arrival(
     ulong *tcp_state
 ) {
     ulong node_base = node * NODE_WORDS;
-    ulong row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
-    ulong priority = event[PK_META_1];
-    if (row == NONE || node_state[node_base + N_EGRESS] != event[PK_META_0] || priority >= 8) {
-        set_semantic_error(error, 77, node);
-        return false;
-    }
-    ulong controllers = scheduler_state[row];
-    ulong bit = NONE;
-    for (ulong index = 0; index < controllers; ++index) {
-        if (scheduler_state[row + PFC_ROW_HEADER_WORDS + index] == event[E_ORIGIN]) {
-            bit = index;
-            break;
+    ulong row = NONE;
+    ulong resume_arg = 0;
+    ulong position = NONE;
+    if (is_credit) {
+        row = MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
+        ulong credits = event[PK_META_1];
+        if (row == NONE || scheduler_state[row + CR_HAS_EGRESS] == 0 ||
+            node_state[node_base + N_EGRESS] != event[PK_META_0] || credits == 0) {
+            set_semantic_error(error, 77, node);
+            return false;
         }
+        ulong initial = scheduler_state[row + CR_INITIAL_CREDITS];
+        ulong available = scheduler_state[row + CR_AVAILABLE_CREDITS];
+        if (credits > initial || available > initial - credits) {
+            set_semantic_error(error, 78, node);
+            return false;
+        }
+        available += credits;
+        scheduler_state[row + CR_AVAILABLE_CREDITS] = available;
+        resume_arg = available;
+        // Host egress is strictly FIFO: head packet is eligible iff it fits `available`.
+        ulong meta_base = node * QUEUE_META_WORDS;
+        if (queue_meta[meta_base + 3] != 0) {
+            ulong size = queue_records
+                [(queue_meta[meta_base] + queue_meta[meta_base + 2]) * EVENT_WORDS + PK_SIZE];
+            if (available >= credit_packet_units(size, scheduler_state[row + CR_UNIT_BYTES])) {
+                position = 0;
+            }
+        }
+    } else {
+        row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+        ulong priority = event[PK_META_1];
+        if (row == NONE || node_state[node_base + N_EGRESS] != event[PK_META_0] || priority >= 8) {
+            set_semantic_error(error, 77, node);
+            return false;
+        }
+        ulong controllers = scheduler_state[row];
+        ulong bit = NONE;
+        for (ulong index = 0; index < controllers; ++index) {
+            if (scheduler_state[row + PFC_ROW_HEADER_WORDS + index] == event[E_ORIGIN]) {
+                bit = index;
+                break;
+            }
+        }
+        if (bit == NONE) {
+            set_semantic_error(error, 78, node);
+            return false;
+        }
+        ulong word = scheduler_state[row + 3] + priority * scheduler_state[row + 2] + bit / 64;
+        ulong mask_bit = 1ul << (bit % 64);
+        if (event[PK_META_2] != 0) {
+            scheduler_state[word] |= mask_bit;
+            return true;
+        }
+        // A duplicate or early resume is an idempotent no-op; another holder keeps the pause.
+        if ((scheduler_state[word] & mask_bit) == 0) {
+            return true;
+        }
+        scheduler_state[word] &= ~mask_bit;
+        if (pfc_priority_paused(row, priority, scheduler_state)) {
+            return true;
+        }
+        resume_arg = priority;
+        position = pfc_first_eligible(
+            node, pfc_paused_mask(row, scheduler_state), queue_meta, queue_records, params,
+            scheduler_state);
     }
-    if (bit == NONE) {
-        set_semantic_error(error, 78, node);
-        return false;
-    }
-    ulong word = scheduler_state[row + 3] + priority * scheduler_state[row + 2] + bit / 64;
-    ulong mask_bit = 1ul << (bit % 64);
-    if (event[PK_META_2] != 0) {
-        scheduler_state[word] |= mask_bit;
-        return true;
-    }
-    // A duplicate or early resume is an idempotent no-op; another holder keeps the pause.
-    if ((scheduler_state[word] & mask_bit) == 0) {
-        return true;
-    }
-    scheduler_state[word] &= ~mask_bit;
-    if (pfc_priority_paused(row, priority, scheduler_state)) {
-        return true;
-    }
-    ulong position = pfc_first_eligible(
-        node, pfc_paused_mask(row, scheduler_state), queue_meta, queue_records, params,
-        scheduler_state);
     if (position != NONE && node_state[node_base + N_SERVICE_VALID] == 0 &&
         node_state[node_base + N_READY_PENDING] == 0) {
         node_state[node_base + N_READY_PENDING] = 1;
@@ -5246,13 +5622,13 @@ __device__ __forceinline__ bool pfc_frame_arrival(
             return false;
         }
     }
-    // P15 host-link PFC (`host_pfc_remote_arrival`): after the TX_READY, the RESUME restarts the
-    // host's pause-parked queue pairs of this class, each emitting its tick in `FlowId` order.
+    // P15 host-link PFC / FAB-B host credits: after the TX_READY, restart parked queue pairs in
+    // canonical `FlowId` order via the single shared `roce_resume_parked` path.
     if (MECHANISMS && role == HOST) {
         return roce_resume_parked(
-            node, event, row, priority, error, params, node_state, generators, scheduler_state,
-            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
-            tcp_state);
+            node, event, row, resume_arg, is_credit, error, params, node_state, generators,
+            scheduler_state, fel_meta, fel_records, remote_meta, remote_staging, stream_state,
+            stream_records, tcp_state);
     }
     return true;
 }
@@ -5972,6 +6348,8 @@ __device__ __forceinline__ bool dispatch_event(
         return true;
     }
 
+    ulong credit_schedule_row = NONE;
+
     if (kind == TX_READY) {
         node_state[node_base + N_READY_PENDING] = 0;
         if (node_state[node_base + N_SERVICE_VALID] != 0) {
@@ -5990,6 +6368,7 @@ __device__ __forceinline__ bool dispatch_event(
         // P15 host-link PFC: a host with egress pause state serves the first packet whose class is
         // not paused, as a switch FIFO does (`host_pfc_start_eligible`).
         ulong pfc_row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+        ulong credit_row = MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
         ulong paused_mask = MECHANISMS && pfc_row != NONE
             ? pfc_paused_mask(pfc_row, scheduler_state) : 0;
         if (MECHANISMS && paused_mask != 0) {
@@ -5997,6 +6376,28 @@ __device__ __forceinline__ bool dispatch_event(
                 node, paused_mask, queue_meta, queue_records, params, scheduler_state);
             if (selected_position == NONE) {
                 return true;
+            }
+        }
+        // FAB-B credit egress gate: FIFO/SP/host checks head inline (zero loops); DRR/WRR checks
+        // the winning packet inside `drr_select_position`/`wrr_select_position` before mutating.
+        ulong credit_available = 0;
+        ulong credit_unit_bytes = 0;
+        if (MECHANISMS && credit_row != NONE) {
+            if (queue_meta[node * QUEUE_META_WORDS + 3] == 0) {
+                return true;
+            }
+            if (scheduler_state[credit_row + CR_HAS_EGRESS] != 0) {
+                credit_available = scheduler_state[credit_row + CR_AVAILABLE_CREDITS];
+                credit_unit_bytes = scheduler_state[credit_row + CR_UNIT_BYTES];
+                if (scheduler_kind != SCHED_DRR && scheduler_kind != SCHED_WRR) {
+                    ulong meta_base = node * QUEUE_META_WORDS;
+                    ulong size = queue_records
+                        [(queue_meta[meta_base] + queue_meta[meta_base + 2]) * EVENT_WORDS +
+                         PK_SIZE];
+                    if (credit_available < credit_packet_units(size, credit_unit_bytes)) {
+                        return true;
+                    }
+                }
             }
         }
         if (scheduler_kind == SCHED_DRR) {
@@ -6008,6 +6409,8 @@ __device__ __forceinline__ bool dispatch_event(
                 scheduler_state,
                 params,
                 paused_mask,
+                credit_available,
+                credit_unit_bytes,
                 selected_position
             );
         } else if (scheduler_kind == SCHED_WRR) {
@@ -6019,11 +6422,16 @@ __device__ __forceinline__ bool dispatch_event(
                 scheduler_state,
                 params,
                 paused_mask,
+                credit_available,
+                credit_unit_bytes,
                 selected_position
             );
         }
         if (!selected_position_valid) {
             return false;
+        }
+        if (MECHANISMS && credit_unit_bytes != 0 && selected_position == NONE) {
+            return true;
         }
         bool positional = scheduler_kind == SCHED_DRR || scheduler_kind == SCHED_WRR ||
             (MECHANISMS && paused_mask != 0);
@@ -6036,6 +6444,17 @@ __device__ __forceinline__ bool dispatch_event(
                 return false;
             }
             return true;
+        }
+        if (MECHANISMS && credit_row != NONE &&
+            scheduler_state[credit_row + CR_HAS_EGRESS] != 0) {
+            ulong needed = credit_packet_units(
+                selected[PK_SIZE], scheduler_state[credit_row + CR_UNIT_BYTES]);
+            ulong available = scheduler_state[credit_row + CR_AVAILABLE_CREDITS];
+            if (available < needed) {
+                set_semantic_error(error, 79, node);
+                return false;
+            }
+            scheduler_state[credit_row + CR_AVAILABLE_CREDITS] = available - needed;
         }
         if (role == SWITCH) {
             ulong queue_base = node * QUEUE_META_WORDS;
@@ -6085,6 +6504,35 @@ __device__ __forceinline__ bool dispatch_event(
                 }
             }
         }
+        // FAB-B credit drain: decrement the incoming link's occupancy and accumulate return units;
+        // emit a CreditReturn when coalescing threshold is reached or occupancy hits zero (Rule Y).
+        ulong credit_return_ingress = NONE;
+        ulong credit_return_units = 0;
+        if (MECHANISMS && role == SWITCH && credit_row != NONE) {
+            ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
+            ulong ingress = incoming == NONE
+                ? NONE : credit_ingress_for_link(credit_row, incoming, scheduler_state);
+            if (ingress != NONE) {
+                ulong units = credit_packet_units(
+                    selected[PK_SIZE], scheduler_state[ingress + CI_UNIT_BYTES]);
+                ulong occupancy = scheduler_state[ingress + CI_OCCUPANCY_UNITS];
+                ulong pending = scheduler_state[ingress + CI_PENDING_RETURN_UNITS];
+                if (occupancy < units || pending > NONE - units) {
+                    set_semantic_error(error, 79, node);
+                    return false;
+                }
+                occupancy -= units;
+                pending += units;
+                scheduler_state[ingress + CI_OCCUPANCY_UNITS] = occupancy;
+                if (pending >= scheduler_state[ingress + CI_COALESCE_UNITS] || occupancy == 0) {
+                    scheduler_state[ingress + CI_PENDING_RETURN_UNITS] = 0;
+                    credit_return_ingress = ingress;
+                    credit_return_units = pending;
+                } else {
+                    scheduler_state[ingress + CI_PENDING_RETURN_UNITS] = pending;
+                }
+            }
+        }
         node_state[node_base + N_SERVICE_VALID] = 1;
         copy_thread_to_device(selected, in_service, node);
         ulong egress = node_state[node_base + N_EGRESS];
@@ -6121,6 +6569,12 @@ __device__ __forceinline__ bool dispatch_event(
         if (MECHANISMS && resume_ingress != NONE && !emit_pfc_frame(
                 node, event, resume_ingress, selected[PK_FLOW], resume_priority, 0, error,
                 params, node_state, scheduler_state, fel_meta, fel_records, remote_meta,
+                remote_staging, stream_state, stream_records, tcp_state)) {
+            return false;
+        }
+        if (MECHANISMS && credit_return_ingress != NONE && !emit_credit_return(
+                node, event, credit_return_ingress, selected[PK_FLOW], credit_return_units,
+                error, params, node_state, scheduler_state, fel_meta, fel_records, remote_meta,
                 remote_staging, stream_state, stream_records, tcp_state)) {
             return false;
         }
@@ -6193,75 +6647,90 @@ __device__ __forceinline__ bool dispatch_event(
             queue_meta[node * QUEUE_META_WORDS + 3] != 0 &&
             node_state[node_base + N_READY_PENDING] == 0
         ) {
-            ulong next[EVENT_WORDS];
-            ulong pfc_row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
-            if (MECHANISMS && pfc_row != NONE) {
-                // PFC: the next decision point serves the first packet whose priority is unpaused;
-                // with none eligible, service waits for a resume.
-                ulong position = pfc_first_eligible(
-                    node, pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
-                    params, scheduler_state);
-                if (position == NONE) {
+            ulong credit_row =
+                MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
+            if (MECHANISMS && credit_row != NONE) {
+                credit_schedule_row = credit_row;
+            } else {
+                ulong next[EVENT_WORDS];
+                ulong pfc_row = MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
+                if (MECHANISMS && pfc_row != NONE) {
+                    // PFC: the next decision point serves the first packet whose priority is
+                    // unpaused; with none eligible, service waits for a resume.
+                    ulong position = pfc_first_eligible(
+                        node, pfc_paused_mask(pfc_row, scheduler_state), queue_meta, queue_records,
+                        params, scheduler_state);
+                    if (position == NONE) {
+                        return true;
+                    }
+                    pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
+                } else if (!queue_front(node, queue_meta, queue_records, next)) {
+                    set_semantic_error(error, 17, node);
+                    return false;
+                }
+                node_state[node_base + N_READY_PENDING] = 1;
+                ulong child[EVENT_WORDS];
+                if (!build_child(
+                    node,
+                    event,
+                    node,
+                    TX_READY,
+                    event[E_TIME],
+                    next,
+                    error,
+                    node_state,
+                    child
+                )) {
+                    return false;
+                }
+                counted_continuation = is_same_time_tx_ready_continuation(
+                    node,
+                    event,
+                    child,
+                    params,
+                    fel_meta,
+                    fel_records,
+                    stream_state
+                );
+                if (counted_continuation && retain_continuation) {
+                    for (uint word = 0; word < EVENT_WORDS; ++word) {
+                        event[word] = child[word];
+                    }
+                    has_continuation = true;
                     return true;
                 }
-                pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
-            } else if (!queue_front(node, queue_meta, queue_records, next)) {
-                set_semantic_error(error, 17, node);
-                return false;
+                return classified_push(
+                    node,
+                    child,
+                    params,
+                    error,
+                    fel_meta,
+                    fel_records,
+                    stream_state,
+                    stream_records,
+                    tcp_state
+                );
             }
-            node_state[node_base + N_READY_PENDING] = 1;
-            ulong child[EVENT_WORDS];
-            if (!build_child(
-                node,
-                event,
-                node,
-                TX_READY,
-                event[E_TIME],
-                next,
-                error,
-                node_state,
-                child
-            )) {
-                return false;
-            }
-            counted_continuation = is_same_time_tx_ready_continuation(
-                node,
-                event,
-                child,
-                params,
-                fel_meta,
-                fel_records,
-                stream_state
-            );
-            if (counted_continuation && retain_continuation) {
-                for (uint word = 0; word < EVENT_WORDS; ++word) {
-                    event[word] = child[word];
-                }
-                has_continuation = true;
-                return true;
-            }
-            return classified_push(
-                node,
-                child,
-                params,
-                error,
-                fel_meta,
-                fel_records,
-                stream_state,
-                stream_records,
-                tcp_state
-            );
         }
-        return true;
+        if (credit_schedule_row == NONE) {
+            return true;
+        }
     }
 
     if (kind == REMOTE_ARRIVAL && role == SWITCH) {
         if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == PFC_PACKET) {
             return pfc_frame_arrival<MECHANISMS>(
-                node, event, role, error, params, node_state, generators, queue_meta,
+                node, event, role, false, error, params, node_state, generators, queue_meta,
                 queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
                 remote_staging, stream_state, stream_records, tcp_state);
         }
+        if (MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == CREDIT_RETURN_PACKET) {
+            if (!credit_switch_return_apply(
+                    node, event, error, params, node_state, scheduler_state,
+                    credit_schedule_row)) {
+                return false;
+            }
+        } else {
         if (node_state[node_base + N_COUNTER_0] == NONE) {
             set_semantic_error(error, 18, node);
             return false;
@@ -6392,6 +6861,23 @@ __device__ __forceinline__ bool dispatch_event(
                 }
             }
         }
+        ulong credit_row =
+            MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
+        if (MECHANISMS && credit_row != NONE) {
+            ulong incoming = packet_incoming_link(node, event, flows, routes, links);
+            ulong credit_ingress = incoming == NONE
+                ? NONE : credit_ingress_for_link(credit_row, incoming, scheduler_state);
+            if (credit_ingress != NONE) {
+                ulong units = credit_packet_units(
+                    event[PK_SIZE], scheduler_state[credit_ingress + CI_UNIT_BYTES]);
+                ulong occupancy = scheduler_state[credit_ingress + CI_OCCUPANCY_UNITS];
+                if (occupancy > NONE - units) {
+                    set_semantic_error(error, 79, node);
+                    return false;
+                }
+                scheduler_state[credit_ingress + CI_OCCUPANCY_UNITS] = occupancy + units;
+            }
+        }
         if (
             egress != NONE &&
             node_state[node_base + N_SERVICE_VALID] == 0 &&
@@ -6399,26 +6885,33 @@ __device__ __forceinline__ bool dispatch_event(
             !(MECHANISMS && pfc_row != NONE &&
                 pfc_priority_paused(pfc_row, pfc_priority, scheduler_state))
         ) {
-            node_state[node_base + N_READY_PENDING] = 1;
-            return emit_child(
-                node,
-                event,
-                node,
-                TX_READY,
-                event[E_TIME],
-                event,
-                error,
-                params,
-                node_state,
-                fel_meta,
-                fel_records,
-                remote_meta,
-                remote_staging,
-                stream_state,
-                stream_records,
-                tcp_state);
+            if (MECHANISMS && credit_row != NONE) {
+                credit_schedule_row = credit_row;
+            } else {
+                node_state[node_base + N_READY_PENDING] = 1;
+                return emit_child(
+                    node,
+                    event,
+                    node,
+                    TX_READY,
+                    event[E_TIME],
+                    event,
+                    error,
+                    params,
+                    node_state,
+                    fel_meta,
+                    fel_records,
+                    remote_meta,
+                    remote_staging,
+                    stream_state,
+                    stream_records,
+                    tcp_state);
+            }
         }
-        return true;
+        }
+        if (credit_schedule_row == NONE) {
+            return true;
+        }
     }
 
     if (kind == REMOTE_ARRIVAL && role == HOST &&
@@ -6679,11 +7172,12 @@ __device__ __forceinline__ bool dispatch_event(
             }
             return true;
         }
-        if (MECHANISMS && packet_kind == PFC_PACKET) {
+        if (MECHANISMS &&
+            (packet_kind == PFC_PACKET || packet_kind == CREDIT_RETURN_PACKET)) {
             return pfc_frame_arrival<MECHANISMS>(
-                node, event, role, error, params, node_state, generators, queue_meta,
-                queue_records, scheduler_state, fel_meta, fel_records, remote_meta,
-                remote_staging, stream_state, stream_records, tcp_state);
+                node, event, role, packet_kind == CREDIT_RETURN_PACKET, error, params, node_state,
+                generators, queue_meta, queue_records, scheduler_state, fel_meta, fel_records,
+                remote_meta, remote_staging, stream_state, stream_records, tcp_state);
         }
         if (MECHANISMS && packet_kind == DCQCN_CNP_PACKET) {
             return dcqcn_cnp_arrival(
@@ -6742,6 +7236,36 @@ __device__ __forceinline__ bool dispatch_event(
             observed,
             arrivals
         );
+    }
+
+    // Single shared FAB-B credit TX_READY scheduling epilogue (reached from TX_COMPLETE, switch
+    // REMOTE_ARRIVAL, and switch CREDIT_RETURN_PACKET) so `credit_next_eligible_position` is
+    // instantiated once in `dispatch_event`.
+    if (MECHANISMS && credit_schedule_row != NONE) {
+        if (queue_meta[node * QUEUE_META_WORDS + 3] == 0 ||
+            node_state[node_base + N_SERVICE_VALID] != 0 ||
+            node_state[node_base + N_READY_PENDING] != 0) {
+            return true;
+        }
+        ulong scheduler_kind = role == SWITCH
+            ? scheduler_state[node * SCHEDULER_NODE_WORDS + S_KIND]
+            : SCHED_FIFO;
+        ulong position = NONE;
+        if (!credit_next_eligible_position(
+                node, role, credit_schedule_row, scheduler_kind, error, queue_meta, queue_records,
+                params, scheduler_state, position)) {
+            return false;
+        }
+        if (position == NONE) {
+            return true;
+        }
+        node_state[node_base + N_READY_PENDING] = 1;
+        ulong next[EVENT_WORDS];
+        pfc_copy_queue_record(node, position, queue_meta, queue_records, next);
+        return emit_child(
+            node, event, node, TX_READY, event[E_TIME], next, error, params, node_state,
+            fel_meta, fel_records, remote_meta, remote_staging, stream_state, stream_records,
+            tcp_state);
     }
 
     set_semantic_error(error, 25, node);

@@ -33,9 +33,16 @@ fn cuda_source() -> String {
 
 /// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
 /// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
-/// (the parked bitsets) and P18 f2park (out-of-line CUDA floor-rule helpers) added to the kernels.
-const LANE_B_FUNCTIONS: [&str; 52] = [
+/// (the parked bitsets), P18 f2park (out-of-line CUDA floor-rule helpers) and FAB-B (hop-by-hop
+/// credit flow control) added to the kernels.
+const LANE_B_FUNCTIONS: [&str; 59] = [
     "compute_timer",
+    "credit_ingress_for_link",
+    "credit_mark_parked",
+    "credit_next_eligible_position",
+    "credit_packet_units",
+    "credit_queue_row",
+    "credit_switch_return_apply",
     "dcqcn_alpha_through",
     "dcqcn_cnp_arrival",
     "dcqcn_data_arrival",
@@ -51,6 +58,7 @@ const LANE_B_FUNCTIONS: [&str; 52] = [
     "dcqcn_on_feedback",
     "dcqcn_pacing_timer",
     "dcqcn_settle",
+    "emit_credit_return",
     "emit_pfc_frame",
     "flow_route_mechanisms",
     // P16 H2: a stage notify's sender timer.

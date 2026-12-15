@@ -1006,6 +1006,11 @@ pub struct CudaConfig {
     #[doc(hidden)]
     #[cfg(feature = "cuda-test-hooks")]
     pub round_kernel_override: Option<RoundKernel>,
+    /// Test-only: exercise the CUDA hop-by-hop credit kernel while the public device refusal in
+    /// `validate` stays active pending four-backend identity verification.
+    #[doc(hidden)]
+    #[cfg(feature = "cuda-test-hooks")]
+    pub allow_credit_for_testing: bool,
 }
 
 impl Default for CudaConfig {
@@ -1030,6 +1035,8 @@ impl Default for CudaConfig {
             fault_injection: None,
             #[cfg(feature = "cuda-test-hooks")]
             round_kernel_override: None,
+            #[cfg(feature = "cuda-test-hooks")]
+            allow_credit_for_testing: false,
         }
     }
 }
@@ -1581,9 +1588,18 @@ impl CudaExecutor {
         }
         // P18 c4: an image validated for this backend at compile is not validated again.
         let mut run_image = image.into();
-        run_image
-            .validate_for(Backend::Cuda)
-            .map_err(|error| CudaError::Validation(error.to_string()))?;
+        #[cfg(feature = "cuda-test-hooks")]
+        let validation = if config.allow_credit_for_testing {
+            crate::validate::validate_allowing_device_credit_for_testing(
+                run_image.image(),
+                Backend::Cuda,
+            )
+        } else {
+            run_image.validate_for(Backend::Cuda)
+        };
+        #[cfg(not(feature = "cuda-test-hooks"))]
+        let validation = run_image.validate_for(Backend::Cuda);
+        validation.map_err(|error| CudaError::Validation(error.to_string()))?;
         crate::phase_marks::mark("validated", 0);
         let image = run_image.image();
         validate_config(config)?;
