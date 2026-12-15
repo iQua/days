@@ -2,13 +2,10 @@
 //!
 //! # Why a ring
 //!
-//! The device ledger holds one flow's unacknowledged segments in ascending sequence order. T20i
-//! layer 1 measured what that means dynamically: occupancy IS the congestion window, every new
-//! segment is appended past the highest sequence, every retransmission replaces an existing record
-//! in place, and every cumulative ACK removes a *prefix*. Those are exactly a ring's operations.
-//! The shifting array the plane used before paid an O(n) compaction on every acknowledgement and
-//! an O(n) scan on every insert; a stalled Reno recovery reached 11,058 records, so both costs are
-//! paid 36.7M times at frontier scale.
+//! Each flow's ledger holds unacknowledged segments in sequence order. New data appends at the
+//! tail. A retransmission replaces its record in place. A cumulative ACK removes a prefix and can
+//! trim the first remaining segment. Advancing the ring head avoids copying the remaining records
+//! on every ACK.
 //!
 //! # The canonical-state obligation
 //!
@@ -16,14 +13,11 @@
 //! fixture hashes cover. The ring is therefore a *physical* representation only. Logical index `i`
 //! of a flow's ledger lives at physical slot `(head + i) mod capacity`, and every reader walks
 //! `i = 0..count` in that order, so the decoded order and content are identical to what the
-//! shifting array produced. [`mirror`] pins that equality against a transliteration of the
-//! pre-ring algorithm.
+//! shifting array produced. Tests use `mirror` to compare the two algorithms directly.
 //!
-//! T20l fix 2 moved the *readback's* walk onto the device: `days_compact_gather` resolves the ring
-//! while gathering the live records, so the host decode sees logical order already. That kernel's
-//! slot expression is pinned against [`ledger_record_slot`] by
-//! `the_readback_compaction_ring_matches_the_canonical_ledger_slot`, which is why this function is
-//! now a test-only oracle rather than a readback-path call.
+//! The device kernel `days_compact_gather` gathers live records in logical order. The test
+//! `the_readback_compaction_ring_matches_the_canonical_ledger_slot` checks its slot expression
+//! against the host oracle `ledger_record_slot`.
 //!
 //! # Metadata layout
 //!
@@ -34,14 +28,12 @@
 //! | 0 | absolute record-arena offset of the flow's ring, in words |
 //! | 1 | ring capacity, in records |
 //! | 2 | live record count |
-//! | 3 | T20g live-state contract: fallback-heap slot + 1 of the flow's armed timer, 0 if none |
+//! | 3 | fallback-heap slot + 1 of the flow's armed timer, 0 if none |
 //! | 4 | ring head: physical slot holding logical index 0 |
-//! | 5 | T20i high-water mark: the maximum value word 2 has ever held |
+//! | 5 | maximum live record count |
 //!
-//! Words 4 and 5 are T20i additions. Word 5 exists so a capacity fault can report the *whole*
-//! per-flow occupancy vector rather than one first-offender tuple: layer 1 showed 377 of 262,144
-//! flows exceed the derived floor, so a first-offender retry chain would need up to 377 sequential
-//! replans, while one vector sizes every flow at once.
+//! Word 5 lets a capacity fault report peak occupancy for every flow in one readback. A single
+//! retry can then raise multiple floors instead of replanning once per overflowing flow.
 
 /// Metadata words per flow in the device TCP segment-ledger plane.
 pub(crate) const TCP_LEDGER_META_WORDS: usize = 6;
@@ -58,7 +50,7 @@ pub(crate) const LEDGER_META_CAPACITY: usize = 1;
 /// Metadata word holding the flow's live record count.
 #[cfg(test)]
 pub(crate) const LEDGER_META_COUNT: usize = 2;
-/// Metadata word holding the flow's armed fallback-heap slot + 1 (T20g live-state contract).
+/// Metadata word holding the flow's armed fallback-heap slot + 1.
 #[cfg(test)]
 pub(crate) const LEDGER_META_TIMER_SLOT: usize = 3;
 /// Metadata word holding the ring head: the physical slot of logical index 0.
@@ -79,13 +71,8 @@ pub(crate) const LEDGER_META_HIGH_WATER: usize = 5;
 /// Absolute word index of logical ledger record `logical` for a flow whose ring starts at
 /// `offset`, spans `capacity` records, and currently begins at physical slot `head`.
 ///
-/// This is the single source of truth for the ring's slot arithmetic; `tcp_ledger_slot` in
-/// `metal_kernels.metal` and `cuda_kernels.cu` are line-for-line transliterations of it, and so is
-/// the `days_compact_gather` ring expression T20l fix 2 added.
-///
-/// It is **test-only** since T20l fix 2. The readback used to call it once per resident record;
-/// the gather kernel now resolves the ring on the device and hands the host logical order, so the
-/// function's remaining job is to be the oracle those kernels are pinned against.
+/// Test oracle for the slot arithmetic in `tcp_ledger_slot` and `days_compact_gather` in both
+/// `metal_kernels.metal` and `cuda_kernels.cu`. The device resolves the ring before host readback.
 ///
 /// # Precondition, and why it is asserted rather than assumed
 ///
@@ -96,19 +83,11 @@ pub(crate) const LEDGER_META_HIGH_WATER: usize = 5;
 /// head + logical <= 2 * max(capacity, 1) - 1
 /// ```
 ///
-/// Every current call site satisfies that — the tightest is R7's `head + keep`, which is exactly
-/// `2 * capacity - 1` when a full ring is fully acknowledged from `head = capacity - 1`. But a
-/// future call site that violated it would be **correct here and wrong on the device**, and the
-/// byte-identity gates would stay green, because they compare a kernel against this mirror only
-/// through call sites that both of them make. The `debug_assert!` turns that blind spot into a
-/// test failure at the offending call site — in the mirror traces, in the Metal `tcp_semantics`
-/// suite, and in the host readback itself, all of which run with debug assertions on. It is
-/// deliberately not a hard `assert!`: this runs once per resident record per flow in the frontier
-/// readback, and `%` keeps the host answer right even where the device answer would be wrong.
-///
-/// The residual limitation, stated: a release build does not check the bound, and no static gate
-/// can. `the_kernels_single_conditional_subtraction_matches_this_modulo` pins the two forms equal
-/// across the whole precondition domain and shows exactly where they part company outside it.
+/// A full-ring ACK reaches the bound when `head = capacity - 1` and `keep = capacity`.
+/// Beyond that bound, host modulo can give the right slot even when one device subtraction
+/// cannot. The debug assertion catches invalid calls in mirror tests. Release builds omit that
+/// check. The test `the_kernels_single_conditional_subtraction_matches_this_modulo` compares the
+/// two forms at and beyond the boundary.
 #[cfg(test)]
 #[inline]
 pub(crate) fn ledger_record_slot(
@@ -149,12 +128,8 @@ pub(crate) fn ledger_high_water_vector(meta: &[u64], meta_offset: usize, flows: 
         .collect()
 }
 
-/// Host transliterations of the two ledger algorithms, and the gate that pins them equal.
-///
-/// The device kernels own the production implementations; these mirrors exist so the ring's
-/// canonical-decode obligation is testable without a GPU. Every mutation site in the mirrors is
-/// numbered, and the T20i report's audit table maps each number to its `metal_kernels.metal` and
-/// `cuda_kernels.cu` counterpart.
+/// Host mirrors of the shifting array and ring. Tests compare mutation outcomes and decoded records
+/// in logical order without requiring a GPU.
 #[cfg(test)]
 pub(crate) mod mirror {
     use super::{
@@ -261,7 +236,7 @@ pub(crate) mod mirror {
         }
     }
 
-    /// The pre-T20i shifting-array algorithm, transliterated from `metal_kernels.metal` at
+    /// The reference shifting-array algorithm, transliterated from `metal_kernels.metal` at
     /// `e78a2a9`. It is the reference the ring must reproduce.
     pub(crate) fn apply_array(plane: &mut LedgerPlane, op: LedgerOp) -> LedgerOutcome {
         let offset = plane.meta(LEDGER_META_OFFSET);
@@ -365,7 +340,7 @@ pub(crate) mod mirror {
         low
     }
 
-    /// The T20i ring algorithm, transliterated from the post-change kernels.
+    /// The ring algorithm used by both device kernels.
     pub(crate) fn apply_ring(plane: &mut LedgerPlane, op: LedgerOp) -> LedgerOutcome {
         let offset = plane.meta(LEDGER_META_OFFSET);
         let capacity = plane.meta(LEDGER_META_CAPACITY);
@@ -382,7 +357,7 @@ pub(crate) mod mirror {
                         if words[slot + 1] != size {
                             return LedgerOutcome::SizeConflict;
                         }
-                        // Mutation site R1: in-place replace.
+                        // Replace a retransmitted segment in place.
                         words[slot..slot + TCP_LEDGER_RECORD_WORDS].copy_from_slice(&record);
                         return LedgerOutcome::Applied;
                     }
@@ -394,15 +369,15 @@ pub(crate) mod mirror {
                     };
                 }
                 let slot = if insertion == count {
-                    // Mutation site R2: monotone append, O(1).
+                    // Append at the tail in constant time.
                     ledger_record_slot(offset, capacity, head, count)
                 } else if insertion == 0 {
-                    // Mutation site R3: prefix insert retreats the head, O(1).
+                    // Retreat the head to insert at the front in constant time.
                     let retreated = if head == 0 { capacity } else { head } - 1;
                     words[LEDGER_META_HEAD] = retreated as u64;
                     offset + retreated * TCP_LEDGER_RECORD_WORDS
                 } else {
-                    // Mutation site R4: interior insert still shifts, inside the ring window.
+                    // An interior insert shifts only the suffix.
                     for index in (insertion + 1..=count).rev() {
                         let target = ledger_record_slot(offset, capacity, head, index);
                         let source = ledger_record_slot(offset, capacity, head, index - 1);
@@ -413,7 +388,7 @@ pub(crate) mod mirror {
                     ledger_record_slot(offset, capacity, head, insertion)
                 };
                 words[slot..slot + TCP_LEDGER_RECORD_WORDS].copy_from_slice(&record);
-                // Mutation site R5: count grows, and the high-water word follows it up only.
+                // Update the peak only when the count exceeds it.
                 let grown = count + 1;
                 words[LEDGER_META_COUNT] = grown as u64;
                 if grown as u64 > words[LEDGER_META_HIGH_WATER] {
@@ -436,7 +411,7 @@ pub(crate) mod mirror {
                     if sequence < acknowledgment {
                         let acknowledged = acknowledgment - sequence;
                         if acknowledged < words[first + 1] {
-                            // Mutation site R6: partial cumulative ACK re-keys the head record.
+                            // Trim the acknowledged bytes from the first survivor.
                             words[first + 1] -= acknowledged;
                             words[first + 2] = acknowledgment;
                         } else {
@@ -444,7 +419,7 @@ pub(crate) mod mirror {
                         }
                     }
                 }
-                // Mutation site R7: prefix removal advances the head. No compaction.
+                // Remove the acknowledged prefix by advancing the head.
                 //
                 // This is the tightest consumer of the kernels' reduction precondition: `head` is
                 // at most `capacity - 1` and `keep` at most `count <= capacity`, so `head + keep`
@@ -533,7 +508,7 @@ mod tests {
     #[test]
     fn the_kernels_single_conditional_subtraction_matches_this_modulo() {
         // Exhaustive over the precondition domain: every capacity up to 12, every head inside the
-        // ring, and every logical index up to the `2 * span - 1` bound R7 makes tight. Inside the
+        // ring, and every logical index up to the `2 * span - 1` bound for prefix removal. Inside the
         // domain the kernels' cheaper form is the mirror's `%`, which is what lets one host mirror
         // gate two device kernels.
         for capacity in 0..=12_usize {
@@ -557,7 +532,7 @@ mod tests {
 
     #[test]
     fn the_readback_compaction_ring_matches_the_canonical_ledger_slot() {
-        // T20l fix 2 moved the readback's ring walk into `days_compact_gather`, whose slot
+        // The device walks the ring in `days_compact_gather`, whose slot
         // expression is `source_words + ((head + index) % max(capacity, 1)) * record_words`.
         // `device_compaction::CompactionEntity::live_record_slots` is that expression's host
         // mirror, and this pins it against the canonical ledger slot over the same exhaustive
@@ -770,9 +745,8 @@ mod tests {
 
     #[test]
     fn ledger_mutations_never_disturb_the_armed_timer_slot_word() {
-        // The T20g live-state contract parks the flow's fallback-heap slot + 1 in metadata word
-        // +3. Ring conversion adds two neighbouring words, so every mutation site must leave that
-        // word alone; a stray write would silently unbind a superseded retransmission timeout.
+        // Metadata word 3 stores the armed timer's fallback-heap slot plus one. Ledger mutations
+        // must leave it untouched so the queue can remove a superseded timeout.
         let mut ring = LedgerPlane::seed(4, &[]);
         ring.words[LEDGER_META_TIMER_SLOT] = 7_919;
         let ops = [
@@ -797,7 +771,7 @@ mod tests {
 
     #[test]
     fn the_fault_payload_reads_every_flows_high_water_word() {
-        // The vector payload is the whole point of T20i layer 2: one readback, every flow.
+        // One readback must include the high-water mark of every flow.
         let flows = 5;
         let mut meta = vec![0_u64; 3 + flows * TCP_LEDGER_META_WORDS];
         let peaks = [0_u64, 11_058, 520, u64::from(u32::MAX) + 9, 2];

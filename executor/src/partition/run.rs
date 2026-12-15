@@ -23,9 +23,8 @@ use crate::scalar::{ExecutionError, ObservationMode, RunResult};
 pub enum PartitionKind {
     /// A CPU worker pool restricted to the partition's LPs: the static (unclassified) CPU pool.
     Cpu { config: CpuConfig },
-    /// A plan on the CUDA device `config.device_index` holding the partition's LPs (P18 stage 2b).
-    /// The partitions on one device are driven by one runner (design C5). Every device
-    /// partition's `config` must be equal but for the device index.
+    /// A plan on CUDA device `config.device_index` holding the partition's LPs. All partitions
+    /// on one device share a runner. Device configurations may differ only in device index.
     #[cfg(feature = "cuda")]
     Cuda { config: crate::cuda::CudaConfig },
 }
@@ -133,7 +132,7 @@ pub struct PartitionedConfig {
     pub timing: bool,
     /// Test-only: the records one cross-partition channel may carry in one round's frame, like a
     /// device shadow ring's capacity. Exceeding it is a capacity fault that restarts every
-    /// partition from the window start with that channel's floor raised (ruling R4(a)).
+    /// partition from the window start with that channel's floor raised.
     #[doc(hidden)]
     pub cross_channel_capacity: Option<u64>,
 }
@@ -181,9 +180,9 @@ pub struct PartitionedRound {
     /// The round's frames, ascending by (source, target).
     pub frames: Vec<FrameRecord>,
     /// The least pending time over every partition's LPs after the preceding
-    /// round's frames were imported, before this round's drain. The root-cache audit (design
-    /// §2.5 step 2) requires it to equal `frontier_ns`. Multi-partition CPU runs need
-    /// planner test hooks to retain these minima.
+    /// round's frames were imported, before this round's drain. The root-cache audit
+    /// requires it to equal `frontier_ns`. Multi-partition CPU runs need planner test hooks
+    /// to retain these minima.
     pub post_import_minimum_ns: Option<u64>,
 }
 
@@ -192,9 +191,9 @@ pub struct PartitionedRound {
 pub struct PartitionedTotals {
     pub rounds: u64,
     pub events: u128,
-    /// Records carried by every frame of the run (M8's numerator).
+    /// Total records sent across partitions in all frames of the successful attempt.
     pub cross_records: u128,
-    /// Capacity faults that restarted the run (ruling R4(a)).
+    /// Number of times the run restarted after a capacity fault.
     pub capacity_restarts: u64,
     /// The image events each partition seeded into its LPs; they sum to the image's events.
     pub seeded_events: Vec<u64>,
@@ -246,8 +245,8 @@ pub struct PartitionedRun {
     pub rounds: Vec<PartitionedRound>,
     /// At `k = 1` on a CPU partition: the CPU run's own totals.
     pub cpu_totals: Option<CpuRunTotals>,
-    /// The device capacity faults that restarted the run, in order (ruling R4(a)); at `k = 1` on
-    /// a device, the run's own retry trace.
+    /// Device capacity faults that triggered restarts, in order. A single device running
+    /// directly provides its own retry trace.
     #[cfg(feature = "cuda")]
     pub device_retry_trace: Vec<crate::CapacityRetryRecord<crate::cuda::CudaArena>>,
 }
@@ -286,8 +285,8 @@ impl PartitionedResult {
 /// The map is computed once from the image, the partition count, the policy and the hint. At
 /// `k = 1` the backend runs directly, except when CUDA needs the partitioned module's
 /// per-round records. At `k > 1` one runner per CPU partition drives its pool and one
-/// runner per CUDA device drives every partition placed on it; a capacity fault in any partition
-/// restarts every partition from the window start with the fault's floor raised (ruling R4(a)).
+/// runner per CUDA device drives every partition placed on it. A capacity retry raises the
+/// affected floors and restarts every partition from the window start.
 pub fn run_partitioned(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
@@ -669,8 +668,8 @@ fn order_device_runners(devices: &BTreeMap<usize, usize>, runners: &mut [Runner]
     }
 }
 
-/// One attempt: every runner from the window start. CPU partitions get one runner each; the
-/// partitions on one CUDA device share that device's runner (design C5).
+/// Start every runner at the window boundary. Each CPU partition gets its own runner,
+/// and partitions on the same CUDA device share a runner.
 fn attempt(
     shared: &Shared<'_>,
     #[cfg(feature = "viz")] taps: &mut impl Iterator<Item = impl crate::viz::Collect>,
@@ -965,8 +964,8 @@ fn finish(
         relaunches: outcomes.iter().map(|outcome| outcome.relaunches).sum(),
         partition_clocks,
     };
-    // A run with any device partition has no diagnostic planes (devices produce none, design §6),
-    // so no partial certificate can pass as complete.
+    // Devices produce no diagnostic planes. Omit them from every slice of a run with device
+    // partitions so a partial certificate cannot pass as complete.
     let any_device = config
         .kinds
         .iter()

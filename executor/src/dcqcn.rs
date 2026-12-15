@@ -1,22 +1,18 @@
 //! Exact Mellanox-form DCQCN reaction point (the controller of HPCC's ns-3 `CC_MODE 1` and SimAI).
 //!
-//! Specification: `days-gpu/evidence/P16/simai-dcqcn-spec.md` section 7; design and rulings:
-//! `days-gpu/evidence/P16/dcqcn-design.md` (D1-D17).
-//!
 //! Arithmetic is exact integer arithmetic. Rates are integral bits per second. The congestion
 //! estimate alpha is a Q63 fraction (`alpha = 1` is `2^63`); each alpha step floors once, and a cut
 //! is `R - ceil(R * alpha / 2^64)`, which equals `floor(R * (1 - alpha / 2))` exactly. The rate
 //! average is `floor(R_C / 2) + floor(R_T / 2)`, as HPCC's `DataRate` divisions truncate each half.
 //!
-//! Timers are lazy (ruling D2): the controller owns three periodic timers (the alpha update, the
-//! rate-decrease check and the rate-increase timer) but no event. Their instants are applied, in
-//! the eager machine's order, by [`DcqcnController::materialize`] at the flow's next transition:
-//! with an exclusive `bound` of `now` at a phase-0 transition (a feedback arrival precedes every
-//! controller instant at its time) and `now + 1` at a phase-1 transition (a controller instant at
-//! `now` precedes the flow's pacing tick or timeout at `now`). At equal time the order is alpha,
-//! then rate increase, then rate decrease. Alpha ticks are applied only where alpha is read or
-//! written (at a feedback, at a cut and at the freeze), so `alpha_q63` is alpha as of
-//! `next_alpha_ns - alpha_interval_ns`. An instant at `u64::MAX` is never reached.
+//! The controller tracks three periodic timers without scheduling events for them. At the next
+//! flow transition, [`DcqcnController::materialize`] applies the timers in the eager machine's
+//! order. The exclusive bound is `now` for phase 0, so feedback precedes controller updates at
+//! the same time. For phase 1 the bound is `now + 1`, so updates precede a pacing tick or timeout
+//! at `now`. At equal times the alpha update comes first, then the rate increase, then the
+//! rate-decrease check. The controller applies alpha ticks only when feedback, a cut or a freeze
+//! reads or writes alpha. Thus `alpha_q63` holds alpha as of `next_alpha_ns - alpha_interval_ns`.
+//! An instant at `u64::MAX` is never reached.
 
 use std::error::Error;
 use std::fmt;
@@ -98,8 +94,8 @@ impl DcqcnAdvance {
 pub enum DcqcnTransitionKind {
     /// A feedback: a CNP arrival, or an ACK or NACK carrying the ECN echo (bound `now`).
     Feedback = 0,
-    /// A pacing tick of an unreliable DCQCN flow, emitting or not (bound `now + 1`); the rate the
-    /// tick read is the row's `after.current_rate_bps` (ruling D17).
+    /// Every pacing tick of an unreliable DCQCN flow, including ticks that emit no packet.
+    /// The bound is `now + 1`, and `after.current_rate_bps` records the rate the tick used.
     Tick = 1,
     /// Any other transition of the flow whose materialization applied a rate-increase or
     /// rate-decrease instant, or that froze the controller.
@@ -116,9 +112,9 @@ impl DcqcnTransitionKind {
     }
 }
 
-/// One exact controller transition (schema `days-gpu/plans/briefs/p16/dcqcn-schema.md`), consumed
-/// by the LeanGuard replay checker: `after` is `on_feedback(before, bound)` for a feedback, else
-/// `settle(before, bound)` when `frozen` and `materialize(before, bound)` otherwise.
+/// One controller transition for LeanGuard replay. The checker derives `after` from `before`
+/// and the exclusive bound using `on_feedback` for feedback, `settle` for a frozen controller
+/// and `materialize` otherwise.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DcqcnTransitionRecord {
     pub key: crate::EventKey,
@@ -128,7 +124,7 @@ pub struct DcqcnTransitionRecord {
     /// The exclusive bound of the controller instants this transition applied.
     pub bound_ns: u64,
     pub advance: DcqcnAdvance,
-    /// The flow is complete after this transition, and its controller frozen (ruling D11).
+    /// The flow completes and its controller freezes at this transition.
     pub frozen: bool,
     pub before: DcqcnController,
     pub after: DcqcnController,
@@ -222,13 +218,12 @@ impl DcqcnController {
         }
     }
 
-    /// The inert controller of a RoCE queue pair without congestion control (P17 lane nocc,
-    /// ruling R1a): pristine at `rate_bps`, with every rate `rate_bps`, no gain or increase steps,
-    /// and every interval `u64::MAX`. Its sender never feeds it (it ignores the ECN echo), so it
-    /// is never armed: `due_ns()` is `u64::MAX`, `settle` returns at once, and the pacer reads
-    /// `current_rate_bps = rate_bps` on every tick. The configuration passes [`Self::new`]'s
-    /// checks for `rate_bps >= 3`, so it needs no path of its own in validation or the device
-    /// codecs; validation pins a pair without congestion control to exactly this value.
+    /// The inert controller of a RoCE queue pair without congestion control. The initial, minimum
+    /// and maximum rates all equal `rate_bps`, gain and increase steps are zero and every timer
+    /// interval is `u64::MAX`. The sender ignores ECN echoes, so the controller stays unarmed.
+    /// `due_ns()` returns `u64::MAX`, `settle` returns immediately and every pacing tick reads
+    /// `current_rate_bps = rate_bps`. For `rate_bps >= 3` this configuration passes [`Self::new`]'s
+    /// checks and uses the usual device codecs. Validation requires exactly this controller.
     pub const fn fixed_rate(rate_bps: u64) -> Self {
         Self::pristine(DcqcnControllerConfig {
             initial_rate_bps: rate_bps,
@@ -327,9 +322,9 @@ impl DcqcnController {
         advance
     }
 
-    /// The freeze at the transition that completes the flow (ruling D11), with the same exclusive
-    /// bound: every instant before `bound_ns` applies, alpha included, and the decrease grid moves
-    /// to its first instant at or after the bound, so the frozen state equals the eager machine's.
+    /// Freezes the controller when the flow completes. To match eager execution, apply all
+    /// instants strictly before `bound_ns`, including alpha ticks, and advance the decrease grid
+    /// to its first instant at or after the bound.
     pub fn settle(&mut self, bound_ns: u64) -> DcqcnAdvance {
         if !self.armed {
             return DcqcnAdvance::default();

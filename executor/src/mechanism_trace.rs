@@ -170,8 +170,8 @@ pub struct WfqQueuedPacket {
     pub finish: ExactRational,
 }
 
-/// One exact WFQ transition of a switch egress queue (P16 L2; the `wfq` mode of LeanGuard's
-/// `days_mechanisms_check`), recorded after the event from the executor's state.
+/// One exact WFQ transition of a switch egress queue, recorded after the event for the
+/// `wfq` mode of LeanGuard's `days_mechanisms_check`.
 ///
 /// The record carries the state after the transition only: the scheduler changes only at these
 /// transitions, so [`wfq_transitions_csv`] writes each row's `before` state as the queue's state
@@ -238,7 +238,7 @@ pub enum SpTransitionKind {
     Depart,
 }
 
-/// One Static Priority transition of a switch egress queue (P16 L2; LeanGuard's `days_sp_check`).
+/// One static priority transition of a switch egress queue for LeanGuard's `days_sp_check`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpTransitionRecord {
     pub key: EventKey,
@@ -268,11 +268,10 @@ pub enum CollectiveStageKind {
     Tcp,
     /// A delay-only compute stage.
     Compute,
-    /// A collective stage carried by a RoCE queue pair (P15; `qp-schema.md` Amendment 4).
+    /// A collective stage carried by a RoCE queue pair.
     Roce,
-    /// A same-server collective stage carried by a stage notify (P16 H2): its row writes the chunk
-    /// as `packet_size_bytes`, the sender's lead as `interval_ns`, and the message delay (lead plus
-    /// lane) as `duration_ns`.
+    /// A same-server collective message. Its row records the chunk size in `packet_size_bytes`,
+    /// the sender's lead in `interval_ns`, and the lead plus lane latency in `duration_ns`.
     Notify,
 }
 
@@ -352,11 +351,11 @@ pub enum MechanismTransitionRecord {
     Wrr(WrrTransitionRecord),
     Dcqcn(DcqcnTransitionRecord),
     Collective(CollectiveProgressRecord),
-    /// A RoCE queue pair's reliability transition (P15; schema `qp-schema.md`).
+    /// A RoCE queue pair's reliability transition.
     Roce(crate::RoceTransitionRecord),
-    /// An exact WFQ transition (P16 L2), boxed so the enum keeps the size of its other variants.
+    /// An exact WFQ transition, boxed to keep the enum as small as its other variants allow.
     Wfq(Box<WfqTransitionRecord>),
-    /// A Static Priority transition (P16 L2).
+    /// A static priority transition.
     Sp(SpTransitionRecord),
     /// A FIFO service transition under the egress queue's current PFC pause state.
     Fifo(FifoTransitionRecord),
@@ -386,10 +385,10 @@ impl MechanismTransitionRecord {
             Self::PfcControl(_) => (2, 0),
             Self::Drr(_) => (3, 0),
             Self::Wrr(_) => (4, 0),
-            // A single host RESUME can advance several queue-pair controllers.
+            // A RESUME or credit return can advance several queue-pair controllers.
             Self::Dcqcn(record) => (5, record.flow.0),
             Self::Collective(record) => (6, record.ordinal),
-            // A host RESUME yields one `resume` row per restarted queue pair at one key.
+            // A RESUME or credit return can restart several queue pairs at one event key.
             Self::Roce(record) => (7, record.flow().0),
             Self::Wfq(_) => (8, 0),
             Self::Sp(_) => (9, 0),
@@ -399,38 +398,32 @@ impl MechanismTransitionRecord {
     }
 }
 
-/// The collective progress CSV (P14's schema). RoCE stages write `stage_kind = roce` rows under
-/// the same columns, as pinned by Amendment 4 of `days-gpu/plans/briefs/p15/qp-schema.md`: the MTU
-/// and pacing interval in `packet_size_bytes` and `interval_ns`, the PSN in `segment_sequence`,
-/// and the Go-back-N frontier's advance in `arrival_bytes`. A compute stage whose inbound
-/// predecessors are RoCE queue pairs names their MTU and pacing interval there (Amendment 5).
+/// Collective progress in event and ordinal order. A RoCE stage (`stage_kind = roce`) records
+/// the MTU in `packet_size_bytes`, the pacing interval in `interval_ns`, the PSN in
+/// `segment_sequence` and the Go-back-N frontier's advance in `arrival_bytes`. A compute stage
+/// with RoCE predecessors reports their common MTU and pacing interval in the same columns.
 ///
-/// P16 H1 (counted joins) replaces the single `local_predecessor_flow_id` and
-/// `inbound_predecessor_flow_id` columns by predecessor lists and appends the operation columns,
-/// read from `image`'s stage records: the row stage's `channel`, `chunk_policy` and
-/// `channel_policy`; `local_predecessors` and `inbound_predecessors` (`;`-separated flow ids,
-/// ascending) and `local_required`; the local completion count before and after; and
-/// `cause_total_bytes`, the byte total of the cause flow (zero for a compute stage); and
-/// `group_stages`, the stages of the row's collective or compute group in the image (a seeded
-/// all-to-all has no stage for a pair of zero bytes); and `seeded_matrix`, a seeded all-to-all's
-/// matrix parameters (`seed;matrix;group;transpose;experts;topk;tokens;bytes_per_copy;skew`),
-/// from which LeanGuard re-derives every pair's bytes, empty on every other row; and
-/// `cause_kind`, what carries the cause flow (`tcp`, `roce`, `notify` for a stage notify, or
-/// `compute`), which decides how LeanGuard replays an arrival and binds a completion; and
-/// `cause_collective_id`, a stage-notify cause's collective, empty for any other cause; and
-/// `target_node`, the host the row's stage delivers to (a compute stage's own host), which binds
-/// every stage that names it as an inbound predecessor to that host (the sendrecv-cert lane: a
-/// Send/Recv's receiver has no stage of its own to place it); and `cause_target_node`, the host
-/// the cause flow is delivered to (a compute cause's own host), which records an ungated root's
-/// delivery host on the rows it causes, since it logs no row of its own (fix round 2).
+/// The writer reads `channel`, `chunk_policy`, `channel_policy` and the join requirements from
+/// the image. The `local_predecessors` and `inbound_predecessors` lists contain ascending flow
+/// IDs separated by semicolons. The row gives `local_required` and both local completion counts.
+/// `inbound_predecessor_bytes` sums the inbound flows' byte totals, or zero for an empty list.
 ///
-/// P16 H1 fix round 2 (review N1): a stage notify is delay-only, delivered exactly its delay `d`
-/// (its timer's lead plus its lane) after its release. Its delivery rows name that release and
-/// delay, as timer completions do: `cause_origin_ns` = the delivery time minus `d`, and
-/// `cause_delay_ns` = `d`. (The progress record keeps zero there on every inbound row; only the
-/// certificate names the notify's.)
-/// `inbound_predecessor_bytes` is the stage's
-/// inbound requirement: the summed totals of its inbound predecessors, zero without any.
+/// `group_stages` counts stages in the collective or compute group. A seeded all-to-all omits
+/// zero-byte pairs. LeanGuard derives every pair's byte count from `seeded_matrix`, encoded
+/// as `seed;matrix;group;transpose;experts;topk;tokens;bytes_per_copy;skew`. Other rows
+/// leave this column empty.
+///
+/// LeanGuard uses `cause_kind` (`tcp`, `roce`, `notify` or `compute`) to replay arrivals and
+/// bind completions. `cause_total_bytes` gives the cause flow's size, zero for compute.
+/// Only notifications supply `cause_collective_id`. Their delay `d` is the sender's lead plus
+/// lane latency. On delivery the writer sets `cause_delay_ns` to `d` and `cause_origin_ns`
+/// to delivery time minus `d`, recovering the release time. The in-memory progress record
+/// keeps both fields zero for inbound arrivals.
+///
+/// `target_node` binds stages that name this stage as an inbound predecessor to its delivery
+/// host. This matters for Send/Recv, whose receiver has no stage of its own. The cause flow's
+/// delivery host appears in `cause_target_node` even when the cause is an ungated root with no
+/// row of its own. A compute stage delivers to its own host.
 pub fn collective_transitions_csv(
     records: &[MechanismTransitionRecord],
     image: &crate::SimulationImage,
@@ -459,8 +452,8 @@ pub fn collective_transitions_csv(
                         roce.pacer.total_bytes,
                         Carrier::Roce(roce.pacer.mtu_bytes, roce.pacer.pacing_interval_ns),
                     ),
-                    // A stage notify (P16 H2) carries its chunk on a constant timer, delivered its
-                    // lead plus its lane after its release.
+                    // A constant timer delivers the whole chunk after the sender's
+                    // lead plus the host pair's lane latency.
                     (
                         crate::FlowGeneratorKind::Constant(constant),
                         Some(crate::StageRole::Collective(identity)),
@@ -492,8 +485,8 @@ pub fn collective_transitions_csv(
             .and_then(|index| totals.get(index).copied())
             .unwrap_or((0, Carrier::Compute))
     };
-    // Amendment 5: the one fabric transport of a compute stage's inbound predecessors; a stage
-    // notify delivers its chunk whole and names none.
+    // A compute row can describe only one inbound fabric transport. A same-server
+    // notification delivers the whole chunk without using a fabric transport.
     let inbound_transport = |flow: FlowId, dependencies: crate::StageDependencies| {
         let mut transports = dependencies.inbound.iter(&image.stage_joins).filter_map(
             |predecessor| match totals_of(predecessor).1 {
@@ -545,7 +538,7 @@ pub fn collective_transitions_csv(
             crate::StageRole::Compute(_) => None,
         });
         let carrier = totals_of(record.cause_flow).1;
-        // A stage notify's delivery names its release and delay (review N1).
+        // Recover a notification's release time from its delivery time and delay.
         let (cause_origin_ns, cause_delay_ns) = match (record.cause, carrier) {
             (CollectiveActivationCause::InboundArrival, Carrier::Notify { delay_ns, .. }) => (
                 record.key.time_ns.checked_sub(delay_ns).ok_or(
@@ -665,8 +658,8 @@ enum Carrier {
     Tcp,
     /// A RoCE queue pair's MTU and pacing interval.
     Roce(u64, u64),
-    /// A stage notify (P16 H2): a same-server message of a collective, delivered whole its delay
-    /// (its timer's lead plus its lane) after its release.
+    /// A same-server collective message delivered in full after the sender's lead plus
+    /// lane latency.
     Notify {
         delay_ns: u64,
         collective_id: u64,
@@ -746,11 +739,10 @@ pub const fn collective_phase(phase: CollectivePhase) -> &'static str {
     }
 }
 
-/// The CNP arrivals at DCQCN reaction points, one row per arrival in `(time, flow, payload)`
-/// order (P16 D1 fix round 1: the LeanGuard CNP join for unreliable flows, `days_dcqcn_check
-/// trace`). Built from a full-observation result's arrival and packet planes: every arrival with
-/// disposition `Feedback` of a `DcqcnCnp` packet, which the source host consumes whether or not
-/// its controller is frozen. Columns: `time_ns,flow_id,payload`.
+/// CNP arrivals for the unreliable-flow join in LeanGuard's `days_dcqcn_check trace`.
+/// The full-observation arrival and packet planes supply one row per `DcqcnCnp` arrival
+/// with disposition `Feedback`, including arrivals after the controller freezes. The source
+/// host consumes each one. Rows are sorted by the three columns `time_ns,flow_id,payload`.
 pub fn dcqcn_cnp_arrivals_csv(
     arrivals: &[crate::PacketArrivalObservation],
     packets: &[crate::PacketDescriptor],
@@ -777,9 +769,8 @@ pub fn dcqcn_cnp_arrivals_csv(
     csv
 }
 
-/// The Mellanox-form DCQCN controller transitions, one row per (event, flow) in `EventKey` order
-/// (pinned schema `days-gpu/plans/briefs/p16/dcqcn-schema.md`). One event yields at most one row
-/// per flow; a host RESUME can yield one `advance` row per queue pair it restarts.
+/// Mellanox-form DCQCN transitions in `EventKey` order, at most one row per event and flow.
+/// A host RESUME or credit return can yield an `advance` row for each queue pair it restarts.
 pub fn dcqcn_transitions_csv(
     records: &[MechanismTransitionRecord],
 ) -> Result<String, MechanismTraceError> {
@@ -869,17 +860,16 @@ fn write_dcqcn_state(csv: &mut String, state: &DcqcnController) {
     .expect("writing to String cannot fail");
 }
 
-/// The sender transitions of RoCE queue pairs, one row per event in `EventKey` order (pinned
-/// schema `days-gpu/plans/briefs/p15/qp-schema.md`, with Amendment 6: the ECN echo and the
-/// window; P17's Amendment 7: the pair's congestion control, `dcqcn` or `none`, appended as
-/// column 46; and P18's Amendment 8: the pacing grid's anchor is state, `first_pacing_time_ns` the
-/// anchor before the transition and the appended column 47, `after_grid_anchor_ns`, the anchor
-/// after it).
+/// RoCE sender transitions in event and flow order. Each row records the window configuration
+/// and any ECN echo. Column 46 names the congestion control (`dcqcn` or `none`).
+/// `first_pacing_time_ns` and `after_grid_anchor_ns` (column 47) give the pacing grid's anchor
+/// before and after the transition. Column 48 gives the next rate-changing instant or
+/// `u64::MAX` if none is armed.
 pub fn roce_sender_transitions_csv(
     records: &[MechanismTransitionRecord],
 ) -> Result<String, MechanismTraceError> {
-    // Canonical order is (event key, flow): one event yields one sender row, except a host
-    // RESUME, which yields one `resume` row per queue pair it restarts (schema Amendment 2).
+    // A host RESUME or credit return can yield one `resume` row per restarted queue pair.
+    // Other events yield at most one sender row.
     let mut records = records
         .iter()
         .filter_map(|record| match record {
@@ -970,9 +960,8 @@ pub fn roce_sender_transitions_csv(
     Ok(csv)
 }
 
-/// The receiver transitions of RoCE queue pairs: one row per data arrival in `EventKey` order
-/// (pinned schema `days-gpu/plans/briefs/p15/qp-schema.md`, with Amendment 6: a queue pair's
-/// receiver has no notification point, and each ACK or NACK echoes its packet's CE mark).
+/// RoCE receiver transitions, one row per data arrival in `EventKey` order. The receiver
+/// has no notification point. Each ACK or NACK echoes the triggering packet's CE mark.
 pub fn roce_receiver_transitions_csv(
     records: &[MechanismTransitionRecord],
 ) -> Result<String, MechanismTraceError> {
@@ -1067,8 +1056,8 @@ impl std::error::Error for MechanismTraceError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollectiveTraceError {
     Duplicate(MechanismTraceError),
-    /// A compute stage's inbound predecessors use different transports, which its one pair of
-    /// Amendment 5 columns cannot name.
+    /// A compute row has only one MTU and pacing interval, so all inbound fabric transports
+    /// must agree on both.
     MixedInboundTransports {
         flow: FlowId,
     },

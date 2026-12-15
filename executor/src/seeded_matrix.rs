@@ -1,4 +1,4 @@
-//! The seeded per-pair routing matrix of an imbalanced all-to-all (P16 H1, ruling R7).
+//! The seeded per-pair routing matrix of an imbalanced all-to-all.
 //!
 //! It is image semantics: the lowering sizes each pair's stage from it, the image keeps the
 //! parameters of every seeded collective ([`crate::SimulationImage::seeded_all_to_alls`]), and
@@ -17,7 +17,7 @@ pub enum RoutingSkew {
     Zipf1,
 }
 
-/// The seeded, deterministic per-pair bytes of an imbalanced all-to-all (ruling R7).
+/// The seeded, deterministic per-pair bytes of an imbalanced all-to-all.
 ///
 /// Each source rank routes `tokens x topk` copies to distinct experts per token, drawn from the popularity weights
 /// with an integer SplitMix64 stream; expert `e` lives on rank `e / (experts / n)`. A pair's bytes

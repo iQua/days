@@ -1,5 +1,5 @@
-//! Sliced results (ruling R5(a)): one partition's share of a run's complete state, the canonical
-//! concatenation that equals the whole run's `RunResult`, and the streamed fingerprint.
+//! Each partition returns a slice of the complete state. Concatenating the slices in
+//! canonical order reproduces the whole run's `RunResult` and its fingerprint.
 //!
 //! A slice keeps what the global assembly still needs after each LP's state is gathered: the
 //! state slots it filled, the event keys of its departures and arrivals (the assembly orders them

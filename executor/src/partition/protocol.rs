@@ -1,4 +1,4 @@
-//! The round protocol between partition runners (P17 partition design §2.4 to §2.6).
+//! The round protocol between partition runners.
 //!
 //! Runners are actors: each owns its partition, and the only things that cross between them are
 //! round messages, which carry the frames. After each round every runner sends one message to
@@ -7,13 +7,13 @@
 //! the same k messages, so each computes the same next frontier with no coordinator. The setup
 //! exchange (index 0) carries the initial minima; exchange `r + 1` follows round `r`.
 //!
-//! That the least of the runners' minima is the post-exchange frontier is ruling R11(a), proved
-//! as `minimumLPFrontier_after_completeCanonicalExchange` in
+//! After a complete exchange the least of the runners' minima is the global frontier.
+//! See `minimumLPFrontier_after_completeCanonicalExchange` in
 //! `lean/DaysExecutor/PartitionFrontier.lean`.
 //!
 //! A runner that fails tells every peer at once with a `Failed` message (any exchange index), so
 //! no peer waits on it; capacity faults travel in the round's own messages, so every runner sees
-//! the same set at the same exchange and aborts the attempt there (ruling R4(a)).
+//! the same set at the same exchange and aborts the attempt there.
 
 use std::time::Instant;
 
@@ -32,7 +32,7 @@ pub(crate) enum CapacityFault {
         /// The records the channel's batch needed.
         records: u64,
     },
-    /// A device partition's capacity fault (P18 stage 2b).
+    /// A CUDA partition's capacity fault.
     #[cfg(feature = "cuda")]
     Device(Box<crate::cuda::partitioned::DeviceFault>),
 }
@@ -147,9 +147,8 @@ impl PeerLinks {
         self.receive(exchange, status, minimum_ns, wait_ns)
     }
 
-    /// The send half of [`Self::exchange`]. A runner that drives several partitions (one device
-    /// runner per device, P18 stage 2b) sends every partition's message before it receives any, so
-    /// its own partitions never wait on each other.
+    /// The send half of [`Self::exchange`]. A device runner sends every partition's message
+    /// before receiving any so partitions on the same device never wait on each other.
     pub(crate) fn send(
         &self,
         exchange: u64,

@@ -161,12 +161,9 @@ pub struct RunResult {
     pub diagnostics: Option<DiagnosticPlanes>,
     /// Live unprocessed events in canonical `EventKey` order.
     ///
-    /// Live, not retained: a retransmission timeout that stops being its flow's armed timer stops
-    /// being pending state and is removed from the future-event list inside the transition that
-    /// supersedes it, on every backend, so it is absent here even though its historical deadline
-    /// has not passed. Imported timeouts that no armed timer owns are the exception — validation
-    /// accepts them and they stay schedulable until they fire. Mechanism API errata E5
-    /// (`days-gpu/plans/mechanism-api-v1.md`).
+    /// Each backend removes a superseded retransmission timeout from the future-event list during
+    /// the transition that disarms it, even if its deadline is still ahead. Validation also accepts
+    /// imported timeouts that no armed timer owns. Those remain pending until they fire.
     pub pending_events: Vec<Event>,
 }
 
@@ -301,10 +298,10 @@ pub enum ExecutionError {
         flow: FlowId,
         payload: PayloadId,
     },
-    /// A partitioned run's configuration or map is invalid (P18 stage 2).
+    /// A partitioned run's configuration or map is invalid.
     InvalidPartition(&'static str),
     /// A cross-partition frame or channel record is malformed, or names an event a channel record
-    /// cannot carry (P18 stage 2).
+    /// cannot carry.
     InvalidFrame(&'static str),
     Time(TimeError),
 }
@@ -1027,13 +1024,12 @@ pub fn run_scalar_counting_pfc_service_for_testing(
 /// Proves that the keyed stage path answers every query as the retired scans did, on `image`
 /// and after every event of a Scalar run over it.
 ///
-/// This is the P14 scan equality gate. On the image, every host's index is compared with the
-/// retained scans (`stage_index::legacy_scans`) for every flow of the image; after each event, the
-/// index of the host the event targeted — the only host a transition mutates — must equal a fresh
-/// derivation from that host's state, and answer every flow its tables name as the scans do. The
-/// run stops at `exclusive_horizon_ns` when given. The images need not validate: a run the executor
-/// rejects part-way is checked up to its failing event. Returns the first disagreement, or else
-/// the run's own outcome, which the caller compares with `run_scalar_with_observations`.
+/// Check each host's initial index against `stage_index::legacy_scans` for every flow.
+/// After each event, rebuild the index for the target host, the only host the event can change.
+/// Its maintained index must match the rebuilt one and agree with the scans for every flow in
+/// its tables. Check up to the optional `exclusive_horizon_ns` or the first event the executor
+/// rejects. Return the first disagreement or the run's outcome for the caller to compare with
+/// `run_scalar_with_observations`.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub fn assert_scalar_stage_index_equivalent_for_testing(
@@ -2317,9 +2313,8 @@ impl<'image> TransitionState<'image> {
             )
         };
         if let (FlowGeneratorKind::Constant(constant), duration) = (kind, compute_duration) {
-            // A compute stage's token is a zero-byte `Data` timer; a stage notify's (a collective
-            // stage on a constant generator, P16 H2) is its chunk, which crosses to the target
-            // when the lead elapses.
+            // A compute timer carries zero bytes of `Data`. A stage notify carries the whole chunk
+            // to the target once its lead time elapses.
             let (duration_ns, token) = match duration {
                 Some(duration_ns) => (duration_ns, (0, PacketKind::Data)),
                 None => (
@@ -2353,12 +2348,10 @@ impl<'image> TransitionState<'image> {
         self.install_tcp_attempts(node, parent, plan, children)
     }
 
-    /// Releases a RoCE collective stage at `t`, the parent event's time (design note §5.2,
-    /// rulings C2 and C5): the pacing grid, held at zero while the stage was gated, is anchored at
-    /// `t`, and the pacer is armed with its first tick at `t`. The pair is then exactly a queue pair
-    /// whose initial delay is `t`; its retransmission timeout is armed by its first send, and a tick
-    /// that finds its data class paused parks it (H1). Its DCQCN controller stays pristine: the
-    /// Mellanox form starts its timers at the first feedback (P16), so nothing is anchored.
+    /// Release a RoCE collective stage at the parent event's time `t`. Until release the pacing
+    /// grid is anchored at zero. The first tick at `t` starts a new grid, just as for a standalone
+    /// pair with initial delay `t`. The first send arms any configured retransmission timeout.
+    /// On a DCQCN pair the first ECN echo before completion starts the controller timers.
     // Out of line: it runs once per stage, and must not grow `activate_wrapped_stage`'s TCP path.
     #[inline(never)]
     fn start_roce_stage(
@@ -2560,7 +2553,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A stage notify's lead ends (P16 H2): the sender's stage finishes, with its one message
+    /// A stage notify's lead ends: the sender's stage finishes, with its one message
     /// emitted, and its notify leaves on the lane to the target host, arriving `lane` later (the
     /// generator's `first_departure_ns`). Then the stage's local successors are released, after
     /// the transition's own emission, as every stage pass runs.
@@ -2640,7 +2633,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A stage notify arrives at its target (P16 H2): the whole chunk is delivered at once, so
+    /// A stage notify arrives at its target: the whole chunk is delivered at once, so
     /// the stages waiting on it as their inbound predecessor advance by it, and are released.
     #[inline(never)]
     fn host_notify_arrival(
@@ -3093,7 +3086,7 @@ impl<'image> TransitionState<'image> {
                 queue_has_pfc,
             )
         };
-        // The packet's PFC class (P15: its flow's feedback class for a CNP, ACK or NACK). Only a
+        // The PFC class for a CNP, ACK or NACK is the flow's feedback class. Only a
         // PFC queue reads it, so a queue without one skips the flow lookup and the kind match.
         let priority = if queue_has_pfc {
             usize::from(self.flow(packet.flow)?.packet_priority(packet.kind))
@@ -3344,9 +3337,8 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Kept out of line: inlined into `dispatch`, this PFC-only handler changed the code the
-    /// compiler emits for every other event, and Scalar E1, which carries no PFC, ran about 0.2%
-    /// more instructions (paired icount at P16 `b2cdd12`, `days-gpu/evidence/P16/pfcperf/`).
+    /// Keep the PFC handler out of line. Inlining it into `dispatch` increases the instruction
+    /// count even for open-loop traffic without PFC.
     #[inline(never)]
     fn switch_pfc_remote_arrival(
         &mut self,
@@ -3460,7 +3452,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Packet arrival at a credit-controlled switch queue (FAB-B). Kept cold and out of line so
+    /// Packet arrival at a credit-controlled switch queue. Kept cold and out of line so
     /// non-credit and PFC `switch_remote_arrival` paths keep exact `main` codegen.
     #[cold]
     #[inline(never)]
@@ -3657,7 +3649,7 @@ impl<'image> TransitionState<'image> {
         Ok(mark_packet)
     }
 
-    /// Hop-by-hop credit return arriving at a switch egress LP (FAB-B). Kept out of line so
+    /// Hop-by-hop credit return arriving at a switch egress LP. Kept out of line so
     /// non-credit runs keep `dispatch` and `switch_remote_arrival` unchanged.
     #[cold]
     #[inline(never)]
@@ -3798,7 +3790,7 @@ impl<'image> TransitionState<'image> {
     /// The controller set changes as at a switch queue, and the transition is recorded with the
     /// host as the node and queue 0. When the last controller of a class resumes, an idle host
     /// with an eligible packet schedules `TxReady` at this instant, and every queue pair the pause
-    /// parked restarts on its next grid point strictly after it (ruling D3), each with one
+    /// parked restarts on its next grid point strictly after it, each with one
     /// `resume` sender row (schema Amendment 2), in generator (`FlowId`) order.
     // Out of line: only host-link PFC images reach it.
     #[inline(never)]
@@ -3959,7 +3951,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Hop-by-hop credit return arriving at a host's egress (FAB-B). Reuses the host-link PFC
+    /// Hop-by-hop credit return arriving at a host's egress. Reuses the host-link PFC
     /// park/unpark path: adds returned credits, schedules `TxReady` when the head packet is now
     /// eligible, and restarts credit-parked RoCE queue pairs in canonical `FlowId` order.
     #[cold]
@@ -4342,9 +4334,9 @@ impl<'image> TransitionState<'image> {
                 .arrivals
                 .checked_add(1)
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
-            // A feedback (P16 ruling D4): the controller instants before `now` apply, then the
-            // feedback. A complete flow's controller is frozen and ignores it (ruling D11). A
-            // rate change also updates the prediction for an armed tick.
+            // Apply controller updates strictly before `now`, then feedback. A completed flow
+            // ignores feedback because its controller is frozen. A rate change also updates
+            // the prediction for an armed tick.
             let now = event.key.time_ns;
             let applied = match generator.kind {
                 FlowGeneratorKind::Dcqcn(mut dcqcn) => {
@@ -4560,9 +4552,9 @@ impl<'image> TransitionState<'image> {
             let mut retransmit = None;
             let mut fill = false;
             let mut acknowledged_through = None;
-            // Live-state contract (T20g item 2): a timer that stops being the flow's armed timer
-            // stops being pending state. Every `Some -> None` transition below reports the
-            // superseded identity so the queue owner removes its event in this same transition.
+            // Every `Some -> None` transition reports the disarmed timer's identity. The queue
+            // owner removes its event in the same transition, so it cannot appear in a later
+            // checkpoint.
             let mut superseded = None;
             if acknowledgment > tcp.highest_ack {
                 let acknowledged_bytes = acknowledgment - tcp.highest_ack;
@@ -4803,7 +4795,7 @@ impl<'image> TransitionState<'image> {
         if matches!(packet.kind, PacketKind::RocePacingTimer) {
             return self.host_roce_pacing_timer(node, event, packet, children);
         }
-        // A stage notify's token names its sender's timer (P16 H2).
+        // A stage notify's token names its sender's timer.
         if matches!(packet.kind, PacketKind::StageNotify) {
             return self.host_notify_timer(node, event, packet.flow, children);
         }
@@ -5078,7 +5070,7 @@ impl<'image> TransitionState<'image> {
             }
 
             // A phase-1 transition: the controller instants at or before `now` apply before the
-            // tick reads the rate (P16 ruling D2).
+            // tick reads the rate.
             let bound = event.key.time_ns.saturating_add(1);
             let controller_before = dcqcn.controller;
             let mut advance = dcqcn_materialize(&mut dcqcn.controller, false, bound)
@@ -5159,7 +5151,7 @@ impl<'image> TransitionState<'image> {
                 } else {
                     GeneratorStatus::Stopped
                 };
-                // The flow is complete: its controller freezes at this tick (ruling D11).
+                // The flow is complete: its controller freezes at this tick.
                 let settled = dcqcn.controller.settle(bound);
                 advance.alpha_ticks += settled.alpha_ticks;
                 advance.increase_fires += settled.increase_fires;
@@ -5170,7 +5162,7 @@ impl<'image> TransitionState<'image> {
                 terminal_unused_token = !emitted;
             }
             dcqcn.rate.rate_numerator_bits_per_second = dcqcn.controller.current_rate_bps;
-            // Every tick of an unreliable flow is a row (ruling D17); the rate it read is the
+            // Every tick of an unreliable flow is a row; the rate it read is the
             // row's `after.current_rate_bps`, unchanged by a freeze.
             if full {
                 tick_transition = Some(dcqcn_record(
@@ -5245,12 +5237,12 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A RoCE queue pair's pacing tick (design note §5, step 2): one tick of credit at the
+    /// A RoCE queue pair's pacing tick: one tick of credit at the
     /// controller's current rate; the packet at `next_psn`, a first transmission or a Go-back-N
     /// retransmission, is sent when the credit covers it. The pacer re-arms one interval later
     /// while packets remain, or parks.
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
-    // event of every image runs through (P15 inlining check, `qp-impl/callsites.txt`).
+    // event of every image runs through.
     #[inline(never)]
     fn host_roce_pacing_timer(
         &mut self,
@@ -5287,7 +5279,7 @@ impl<'image> TransitionState<'image> {
             let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
             roce.pacer_armed = false;
             // A phase-1 transition: the controller instants at or before `now` apply before the
-            // tick reads the rate or settles its prediction (P16 ruling D2).
+            // tick reads the rate or settles its prediction.
             let bound = now.saturating_add(1);
             let complete = roce.snd_una >= roce.pacer.total_bytes;
             let dcqcn_transition = dcqcn_materialize(&mut roce.controller, complete, bound)
@@ -5306,10 +5298,10 @@ impl<'image> TransitionState<'image> {
                     )
                 });
             let total = roce.pacer.total_bytes;
-            // Host-link PFC, tested first (LeanGuard's writer contract, `leanguard.md` §12): a
-            // tick that finds its data class paused at its host sends nothing, adds no credit and
-            // parks, and a pacer with packets left joins the class's parked list for the RESUME.
-            // A host without host-link PFC pays one `None` test.
+            // Check link flow control before the window. A PFC pause or insufficient link
+            // credits blocks the tick before it sends or earns pacing credit. Pacers with data
+            // left join the class's parked list (see `leanguard.md` §12 for the PFC contract).
+            // A host without either form of link flow control pays one `None` test.
             let paused_class = match state.pfc.as_deref_mut() {
                 None => None,
                 Some(pfc) => {
@@ -5352,9 +5344,9 @@ impl<'image> TransitionState<'image> {
                 });
                 break 'tick (None, None, None, dcqcn_transition, record);
             }
-            // P16 ruling D7: a tick that finds the window closed, at the rate as of the tick,
-            // sends nothing, adds no credit and parks until feedback moves `snd_una`. Without a
-            // window this is one zero test.
+            // At the current rate, a closed window blocks the tick before it sends or earns
+            // pacing credit. Feedback or a retransmission timeout can restart the pacer.
+            // A windowless pair pays one zero test.
             if roce.window_bytes != 0 && roce.next_psn < total && crate::roce::window_bound(&roce) {
                 roce.window_parked = true;
                 let class = image_flow_priority(image, packet.flow)?;
@@ -5438,14 +5430,11 @@ impl<'image> TransitionState<'image> {
                     .ok_or(ExecutionError::GeneratorTimeOverflow(packet.flow))?;
                 generator.next_emission.departure_time_ns = next;
                 if next <= stop_time_ns {
-                    // P18 f2park (floor rule, design §2.4 clauses 1, 3 and 4): a closing send
-                    // parks at the send with `next` kept in `departure_time_ns` as the floor,
-                    // unless a variable window's controller has a rate-changing instant due by
-                    // the floor (clause 3, ruling 2a) or the pair's armed retransmission deadline
-                    // equals the floor (clause 4, ruling 4, whether pre-existing or armed here).
-                    // Kept out of line behind `roce.window_bytes != 0` so windowless RoCE flows
-                    // do not pay for a second inlined window/due check on the hot path (M1), and
-                    // fixed-window non-closing sends skip the helper call.
+                    // A send that closes the window parks the pacer with `next` as its earliest
+                    // restart time. Keep the tick if a variable window can change by then or the
+                    // retransmission deadline coincides with it, including a deadline armed by this
+                    // send. Windowless pairs skip the check and fixed windows that remain open skip
+                    // the helper.
                     if roce.window_bytes != 0
                         && emission.is_some()
                         && (roce.variable_window
@@ -5536,16 +5525,16 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A RoCE ACK or NACK at its queue pair's sender (design note §5, steps 4 and 5).
+    /// A RoCE ACK or NACK at its queue pair's sender.
     ///
-    /// A fresh ACK advances the cumulative acknowledgment; a NACK also rewinds `next_psn` to it
-    /// (Go-back-N). An ACK at or below the acknowledgment, or a NACK below it, is stale. Every
-    /// advance or rewind restarts the retransmission timeout (removing the superseded event in
-    /// this transition) while data stays outstanding, and a parked pacer with packets to send
-    /// again restarts on its next grid point.
+    /// An ACK above `snd_una` advances the cumulative acknowledgment. A NACK at or above
+    /// `snd_una` sets it to the reported value and rewinds `next_psn` there (Go-back-N).
+    /// Either transition removes the superseded timeout from the pending set and arms a new
+    /// one if enabled and data remains outstanding. For a parked pacer with data left,
+    /// `restart_roce_pacer` determines whether and when to schedule a tick.
     #[allow(clippy::too_many_arguments)]
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
-    // event of every image runs through (P15 inlining check, `qp-impl/callsites.txt`).
+    // event of every image runs through.
     #[inline(never)]
     fn host_roce_feedback_arrival(
         &mut self,
@@ -5591,8 +5580,8 @@ impl<'image> TransitionState<'image> {
                 .checked_add(1)
                 .ok_or(ExecutionError::CounterOverflow(node.id))?;
             let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
-            // A phase-0 transition: the controller instants before `now` apply first (P16 ruling
-            // D2); the ACK that completes the pair then freezes the controller (ruling D11).
+            // The ACK runs before same-time timers. Apply controller updates strictly before `now`,
+            // then freeze the controller if this ACK completes the pair.
             let total = roce.pacer.total_bytes;
             let controller_before = roce.controller;
             let mut advance = dcqcn_materialize(&mut roce.controller, roce.snd_una >= total, now)
@@ -5639,7 +5628,7 @@ impl<'image> TransitionState<'image> {
                 // Skip `restart_roce_pacer` when the pacer is already armed (`pacer_armed`
                 // implies `!window_parked`, pinned in `validate.rs`) or has no packets left to
                 // send (clearing `window_parked` inline on rewind-then-complete ACKs), so armed
-                // windowless ACKs pay no call or register-save overhead (M1).
+                // windowless ACKs pay no call or register-save overhead.
                 if !roce.pacer_armed {
                     if roce.next_psn < total && roce.snd_una < total {
                         tick_ns =
@@ -5649,7 +5638,7 @@ impl<'image> TransitionState<'image> {
                     }
                 }
             }
-            // A pair without congestion control (P17) has no controller to freeze or feed: its
+            // A pair without congestion control has no controller to freeze or feed: its
             // inert controller is never armed, and its sender ignores the ECN echo, so neither
             // transition runs and no DCQCN record is written. The mode is tested last, so a DCQCN
             // pair pays for it only at its completion and on an echoing ACK or NACK.
@@ -5662,8 +5651,8 @@ impl<'image> TransitionState<'image> {
                 advance.increase_fires += settled.increase_fires;
                 advance.decrease_cuts += settled.decrease_cuts;
             }
-            // The ECN echo is the pair's congestion feedback (ruling D4), ignored once the pair is
-            // complete (ruling D11), as HPCC's `QpComplete` precedes `cnp_received_mlx`.
+            // The ECN echo is the pair's congestion feedback, ignored once the pair is
+            // complete, as HPCC's `QpComplete` precedes `cnp_received_mlx`.
             let feedback = header.ce_echo
                 && roce.snd_una < total
                 && roce.congestion_control == crate::RoceCongestionControl::Dcqcn;
@@ -5672,9 +5661,8 @@ impl<'image> TransitionState<'image> {
                 advance.alpha_ticks += fed.alpha_ticks;
                 advance.increase_fires += fed.increase_fires;
                 advance.decrease_cuts += fed.decrease_cuts;
-                // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by
-                // the floor of a variable-window pair still parked at or before its floor; re-arm
-                // the tick at the floor so the tick materializes and re-evaluates the window.
+                // Feedback can schedule a rate decrease by the parked pacer's floor. Re-arm the
+                // tick there to apply that change and recheck the variable window.
                 if roce.variable_window && roce.window_parked {
                     debug_assert!(tick_ns.is_none());
                     tick_ns = recheck_window_park_due(generator, &mut roce, now, stop_time_ns);
@@ -5723,7 +5711,7 @@ impl<'image> TransitionState<'image> {
                 )
             });
             // A collective stage completes on the ACK that brings the cumulative acknowledgment
-            // to its total (design note §4); a NACK carries the receiver's frontier, which stays
+            // to its total; a NACK carries the receiver's frontier, which stays
             // below the total, and later ACKs at the total are stale, so exactly one ACK does.
             // The stage record is read only then, once per pair.
             let completed_stage = (snd_una_before < total
@@ -5785,10 +5773,10 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A RoCE queue pair's retransmission timeout (design note §5, step 6): Go-back-N rewinds to
+    /// A RoCE queue pair's retransmission timeout: Go-back-N rewinds to
     /// the cumulative acknowledgment, the fixed timeout re-arms, and a parked pacer restarts.
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
-    // event of every image runs through (P15 inlining check, `qp-impl/callsites.txt`).
+    // event of every image runs through.
     #[inline(never)]
     fn host_roce_timeout(
         &mut self,
@@ -5821,8 +5809,8 @@ impl<'image> TransitionState<'image> {
                 && roce.rto_deadline_ns == now
                 && roce.pacing_timer_payload == event.payload;
             if !armed {
-                // Live-state contract (T20g item 2): a superseded timeout is removed by the
-                // transition that supersedes it, so only imported residue reaches this.
+                // Only an imported timeout can arrive unarmed. Disarming a live timer removes its
+                // event in the same transition.
                 #[cfg(debug_assertions)]
                 debug_assert!(
                     self.imported_timeout(event),
@@ -5833,7 +5821,7 @@ impl<'image> TransitionState<'image> {
             }
             let before = full.then(|| crate::roce::RoceSenderView::of(generator, &roce));
             // A phase-1 transition: the controller instants at or before `now` apply before the
-            // restart settles the pacer's prediction (P16 ruling D2). An armed timeout implies an
+            // restart settles the pacer's prediction. An armed timeout implies an
             // incomplete pair.
             let bound = now.saturating_add(1);
             let dcqcn_transition = dcqcn_materialize(&mut roce.controller, false, bound)
@@ -5918,12 +5906,12 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// A RoCE data packet at its queue pair's receiver (design note §5, step 9).
+    /// A RoCE data packet at its queue pair's receiver.
     ///
     /// The Go-back-N receiver accepts the in-order packet, or drops the packet and answers it. An
-    /// ACK or NACK echoes the packet's CE mark; the receiver sends no CNP (P16 rulings D4, D5).
+    /// ACK or NACK echoes the packet's CE mark; the receiver sends no CNP.
     // Out of line: queue-pair transitions must not grow the shared `dispatch` that every
-    // event of every image runs through (P15 inlining check, `qp-impl/callsites.txt`).
+    // event of every image runs through.
     #[inline(never)]
     fn host_roce_data_arrival(
         &mut self,
@@ -5968,7 +5956,7 @@ impl<'image> TransitionState<'image> {
             let action = crate::roce::receive(receiver, header.psn, packet.size_bytes, now);
             let receiver = *receiver;
             // A collective stage waiting on this queue pair counts the receiver's Go-back-N
-            // frontier (design note §3): the packet size for the PSN at the frontier, else 0.
+            // frontier: the packet size for the PSN at the frontier, else 0.
             // Every packet of a pending inbound predecessor is certified. A host without stages
             // returns at the index's one `None` test.
             let mut stage_causes = PendingCauses::default();
@@ -6049,7 +6037,7 @@ impl<'image> TransitionState<'image> {
         }
         let mut first = None;
         if let Some(((payload, size_bytes, action), frontier)) = feedback {
-            // The ECN echo of the packet that triggered the ACK or NACK (rulings D4 and D5).
+            // The ECN echo of the packet that triggered the ACK or NACK.
             let header = crate::RoceAckHeader {
                 acknowledgment: frontier,
                 echoed_sent_time_ns: header.sent_time_ns,
@@ -6866,7 +6854,7 @@ impl<'image> TransitionState<'image> {
         ))
     }
 
-    /// Full observation only (P16 L2 certificates): records an admitted packet's enqueue at a
+    /// Full observation only: records an admitted packet's enqueue at a
     /// FIFO, WFQ or SP queue, after the enqueue. A WFQ record carries the packet's finish tag and its
     /// virtual start, the tag less its service `size_bytes * 8 / weight`.
     #[cold]
@@ -6978,7 +6966,7 @@ impl<'image> TransitionState<'image> {
         )
     }
 
-    /// Full observation only (P16 L2 certificates): records a service start at a FIFO, WFQ or SP
+    /// Full observation only: records a service start at a FIFO, WFQ or SP
     /// queue, after the selection. The WFQ record lists the served packet and then every packet
     /// still waiting, in queue order, each with its finish tag and PFC class, and the PFC
     /// priorities paused at the egress. The FIFO and SP records carry the time the transmission
@@ -7060,7 +7048,7 @@ impl<'image> TransitionState<'image> {
         Ok(())
     }
 
-    /// Full observation only (P16 L2 certificates): records a service completion at a FIFO, WFQ or SP
+    /// Full observation only: records a service completion at a FIFO, WFQ or SP
     /// queue, after the completion.
     #[cold]
     #[inline(never)]
@@ -7499,8 +7487,8 @@ impl<'image> TransitionState<'image> {
         )
     }
 
-    /// Service start for a switch egress queue participating in hop-by-hop credit flow control
-    /// (FAB-B). Kept out of line so non-credit `switch_tx_ready` keeps its exact layout and codegen.
+    /// Start service on a credit-controlled switch egress queue. Keep this out of line to preserve
+    /// the layout of `switch_tx_ready` for queues without credits.
     #[cold]
     #[inline(never)]
     fn switch_credit_tx_ready(
@@ -7868,12 +7856,10 @@ impl<'image> TransitionState<'image> {
                 state_slot: node.state_slot,
             })?
             .queue;
-        // The queue key is `(rank, has_source_time, source_time_ns, flow, id)`. P18 decision D16b
-        // (window-throttle design F1): the rank is 0 for a RoCE ACK, RoCE NACK or DCQCN CNP and 1
-        // for every other packet, so control packets are served ahead of every queued packet,
-        // non-preemptively (the packet in service has left the queue) and in the old order among
-        // themselves. The rank is derived from the kind, never stored: a checkpoint restore
-        // resets only the source time, so a restored packet keys as `(rank, 0, 0, ..)`.
+        // The queue key is `(rank, has_source_time, source_time_ns, flow, id)`. RoCE ACKs, RoCE
+        // NACKs and DCQCN CNPs have rank 0. All other packets have rank 1. Control packets thus go
+        // first without preempting the packet already in service. Rank comes from packet kind.
+        // Restoring a checkpoint clears the source time and leaves the key at `(rank, 0, 0, ..)`.
         let key = (1, source_time_ns, packet.flow, packet.id);
         let queued_key = |resident: &ResidentPacket| {
             (
@@ -7886,7 +7872,7 @@ impl<'image> TransitionState<'image> {
         let position = if packet.kind.is_roce_control() {
             // After the leading run of control packets whose key is not greater, counted from the
             // head: the control packets lead the queue, so this costs the queued control packets
-            // (usually none or one), never the data behind them (window-throttle design §3.5).
+            // (usually none or one), never the data behind them.
             // Every backend counts the same run (the device kernels' `source_queue_insert`).
             #[cfg(feature = "planner-test-hooks")]
             let mut inspected = 0_u64;
@@ -9039,10 +9025,10 @@ fn add_summary(total: &mut u128, value: u64, node: NodeId) -> Result<(), Executi
     Ok(())
 }
 
-/// P16 ruling D2: a transition of a DCQCN flow or queue pair at exclusive bound `bound` first
+/// A transition of a DCQCN flow or queue pair at exclusive bound `bound` first
 /// applies its controller's due rate-increase and rate-decrease instants. Returns the controller
 /// before and what was applied, or `None` when nothing was due (the common case: one comparison)
-/// or the flow is complete and its controller frozen (ruling D11).
+/// or the flow is complete and its controller frozen.
 #[inline(always)]
 fn dcqcn_materialize(
     controller: &mut crate::DcqcnController,
@@ -9056,7 +9042,7 @@ fn dcqcn_materialize(
     Some((before, controller.materialize(bound)))
 }
 
-/// A DCQCN controller transition record (schema `days-gpu/plans/briefs/p16/dcqcn-schema.md`).
+/// Record one DCQCN controller transition for the certificate trace.
 #[allow(clippy::too_many_arguments)]
 const fn dcqcn_record(
     key: EventKey,
@@ -9082,13 +9068,7 @@ const fn dcqcn_record(
     }
 }
 
-/// Routes an arriving feedback packet through the source-generator contract hook.
-///
-/// Constant generators only record the arrival. TCP ACK processing calls this hook before its
-/// structured cumulative-ACK transition, then uses the caller's host-owned emission path to
-/// refill the congestion window without introducing a backend-specific event kind.
-/// Settles a queue pair's status and feedback mirrors after a transition (design note §5): the
-/// mirrors hold the outstanding bytes, as TCP's hold its bytes in flight.
+/// Settle the queue pair's status and mirror its outstanding bytes in both feedback counters.
 fn settle_roce_sender(
     generator: &mut crate::FlowGeneratorState,
     roce: &crate::RoceGenerator,
@@ -9102,14 +9082,13 @@ fn settle_roce_sender(
 
 #[cfg(feature = "planner-test-hooks")]
 std::thread_local! {
-    /// Test-only (P18 ackfix): the control-packet insertions into host queues on this thread
-    /// (a Scalar run's), the queued packets each inspected, and the deepest queue one met.
+    /// Count control-packet insertions into host queues on this thread, the packets inspected and
+    /// the deepest queue encountered.
     static CONTROL_INSERTS: std::cell::Cell<ControlInsertScans> =
         const { std::cell::Cell::new(ControlInsertScans { inserts: 0, inspected: 0, deepest_queue: 0 }) };
 }
 
-/// Test-only (P18 ackfix, window-throttle design §3.5): what placing control packets (RoCE ACKs
-/// and NACKs, DCQCN CNPs) in host queues cost on this thread.
+/// Work to enqueue RoCE ACKs, RoCE NACKs and DCQCN CNPs on this thread.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -9133,8 +9112,7 @@ fn note_control_insert(inspected: u64, queue_len: usize) {
     });
 }
 
-/// Test-only (P18 ackfix): this thread's control-packet insertions since the last call; resets
-/// them.
+/// Return and reset this thread's control-packet insertion counters.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub fn take_control_insert_scans_for_testing() -> ControlInsertScans {
@@ -9143,16 +9121,13 @@ pub fn take_control_insert_scans_for_testing() -> ControlInsertScans {
 
 #[cfg(test)]
 thread_local! {
-    /// P18 f2park fix 1 (M1): counts entries to `restart_roce_pacer` and `closing_send_should_park`
-    /// on the current thread so tests can pin zero-cost behaviour on `window_bytes = 0` RoCE runs.
+    /// Check that the windowless fixture skips both helpers without pauses or timeouts.
     static ROCE_RESTART_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ROCE_CLOSING_PARK_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// P18 f2park (design §2.4 clauses 1, 3 and 4): whether a closing send on a windowed queue pair
-/// parks at the send instead of arming the would-be next tick at `floor`. Kept out of line so
-/// `host_roce_pacing_timer` does not inline a second `window_bound` / 128-bit division onto the
-/// windowless hot path (review 1 M1).
+/// Check whether a send that closes a window can park the pacer until feedback. Keep the second
+/// `window_bound` check and its 128-bit division out of the windowless pacing path.
 #[cold]
 #[inline(never)]
 fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
@@ -9163,9 +9138,8 @@ fn closing_send_should_park(roce: &crate::RoceGenerator, floor: u64) -> bool {
         && !(roce.rto_ns != 0 && roce.rto_deadline_ns == floor)
 }
 
-/// P18 f2park (§2.6 C2): post-`on_feedback` due recheck for a variable-window pair still parked
-/// at or before its floor. Kept out of line behind `roce.window_parked` and returns `Option<u64>`
-/// by value so `tick_ns` stays in registers on the fast path (review 1 M1).
+/// Recheck the next controller deadline after feedback arrives at or before the window floor.
+/// Return the tick by value so the unparked path can keep `tick_ns` in a register.
 #[cold]
 #[inline(never)]
 fn recheck_window_park_due(
@@ -9186,14 +9160,15 @@ fn recheck_window_park_due(
     None
 }
 
-/// Restarts a parked pacer that has packets to send again, on its next grid point after `now_ns`
-/// (ruling D3), or, when `feedback` (an ACK or NACK that moved `snd_una`) finds it parked by the
-/// window, by the floor rule (P18 f2park, design §2.4): at or before the floor kept in
-/// `departure_time_ns`, stay parked while the window still binds (unless a variable window's
-/// controller has a rate-changing instant due by the floor) and otherwise re-arm at the floor on
-/// the existing grid; strictly after the floor, restart at `now_ns` on a grid re-anchored there
-/// (F2: ACK-clocked). Returns the tick to emit, or `None` when the pacer stays as it is; a restart
-/// beyond the stop time leaves it `Stopped` there.
+/// Restart on the next grid point after `now_ns` unless a fresh ACK or a NACK at or above
+/// `snd_una` arrives during a window park.
+///
+/// At or before the floor stored in `departure_time_ns`, stay parked if the window still binds and
+/// no variable-window rate change is due by the floor. Otherwise re-arm at the floor on the
+/// existing grid. Feedback strictly after the floor starts a new grid with a tick at `now_ns`.
+///
+/// Return the next tick or `None` if no tick is scheduled. A restart past the stop time leaves the
+/// generator `Stopped`.
 fn restart_roce_pacer(
     generator: &mut crate::FlowGeneratorState,
     roce: &mut crate::RoceGenerator,
@@ -9203,7 +9178,7 @@ fn restart_roce_pacer(
 ) -> Result<Option<u64>, ExecutionError> {
     #[cfg(test)]
     ROCE_RESTART_CALLS.with(|calls| calls.set(calls.get() + 1));
-    // Every restart attempt ends a window park (ruling D7), except feedback at or before the floor
+    // Every restart attempt ends a window park, except feedback at or before the floor
     // that finds the window still bound with no due variable-window rate change.
     let window_parked = std::mem::replace(&mut roce.window_parked, false);
     if roce.pacer_armed
@@ -9230,7 +9205,7 @@ fn restart_roce_pacer(
         }
     }
     let time_ns = if feedback && window_parked {
-        // F2: the tick runs at the feedback's instant, after it (a pacing timer is phase 1), and
+        // The tick runs at the feedback's instant, after it (a pacing timer is phase 1), and
         // credits one interval as every tick does. The floor (a window-blocked tick or a closing
         // send's would-be next tick) lay at least one interval after the last crediting tick, and
         // `now_ns > floor`, so crediting ticks stay at least one interval apart.
@@ -9250,9 +9225,8 @@ fn restart_roce_pacer(
     }
 }
 
-/// Keeps a host's parked list exact after an ACK, NACK or timeout (host-link PFC): a queue pair
-/// stays listed only while its pacer is parked, not stopped, with packets left to send. A restart
-/// (the restarted tick finds the class paused and parks it again) or completion takes it out.
+/// Remove a pair from the host's parked list on restart or completion after an ACK, NACK or
+/// timeout. If link flow control still blocks the restarted tick, the pacer parks again.
 fn leave_parked_list(
     pfc: &mut Option<Box<crate::HostPfcState>>,
     data_class: u8,
@@ -9353,6 +9327,8 @@ fn roce_sender_record(
     ))
 }
 
+/// Record the feedback arrival. Constant generators need no further action. The TCP caller
+/// handles cumulative acknowledgment and refills the congestion window after this hook.
 fn apply_generator_feedback(
     generator: &mut crate::FlowGeneratorState,
     node: NodeId,
@@ -9386,26 +9362,8 @@ mod tests {
         assert!(source.contains("if HOT_POP {\n            events.pop_hot()"));
     }
 
-    /// The CPU executor builds one `TransitionState` per LP and stores it inline in every LP, so
-    /// each byte here is a per-LP cost of every CPU run: on E1's 9,472 LPs the LP arrays grow by
-    /// 9,472 bytes per byte, and the serial worker walks them. At `main` (948a0e9) it is 512 B.
-    /// P14 first kept the host stage indices in a vector of their own beside `host_states` (24 B,
-    /// rounded to 32 B by the 16-byte alignment `RunSummary`'s `u128` counters force), 544 B.
-    /// Removing that growth, with the per-host allocation that came with it, is what the fix
-    /// targets; madrid's re-timing measured the CPU `--workers 1` E1 run recover from +2.3% over
-    /// `main` to +0.22% (median paired; -1.96% against the unfixed tip, 39 of 40 pairs). The
-    /// recovery is measured; that the memory footprint is its mechanism is the fix's premise, not
-    /// something measured directly (`days-gpu/evidence/P14/e1-residue.md`, `e1-retime.md`). Any
-    /// field added here rounds up to 528 B.
-    ///
-    /// The test hooks' dispatch counter (`stage_probe`, 16 B with the hooks, empty without) is the
-    /// one field `main` did not have, so it is allowed for. Layout is the compiler's choice, so the
-    /// bound is an upper bound on 64-bit targets.
-    /// P15 lane R3: `record_inbound_progress` runs on every TCP data arrival of every image, where a
-    /// host without stages returns at once. With one caller LLVM inlined it into
-    /// `host_tcp_data_arrival`; the RoCE data arrival is a second caller, and without the attribute
-    /// the function went out of line, so every TCP segment paid a call (sim call-site check at
-    /// `ff95eb1`, `days-gpu/evidence/P15/collectives-impl/sim/gate-ff95eb1/callsites.txt`).
+    /// TCP and RoCE both call `record_inbound_progress`. Force it inline so a TCP data arrival at a
+    /// host without stages can return immediately without paying for a call.
     #[test]
     fn record_inbound_progress_is_force_inlined() {
         let source = include_str!("scalar.rs");
@@ -9456,7 +9414,7 @@ mod tests {
         );
     }
 
-    /// P18 f2park fix 1 (M1): on windowless RoCE (`window_bytes = 0`), the floor rule must cost
+    /// On windowless RoCE (`window_bytes = 0`), the floor rule must cost
     /// nothing on the hot path — armed feedback skips `restart_roce_pacer`, and the closing-send
     /// park check lives in a `#[cold] #[inline(never)]` helper behind `roce.window_bytes != 0`.
     #[test]
@@ -9478,7 +9436,7 @@ mod tests {
         );
     }
 
-    /// P18 f2park fix 1 (M1): a `window_bytes = 0` RoCE run (no pause, no timeout) never enters
+    /// A `window_bytes = 0` RoCE run (no pause, no timeout) never enters
     /// `restart_roce_pacer` or `closing_send_should_park`, while the same image with a 1-packet
     /// window enters both.
     #[test]
@@ -9746,6 +9704,9 @@ mod tests {
         );
     }
 
+    /// The CPU stores a `TransitionState` inline per LP. On 64-bit targets, a separate stage-index
+    /// vector here would add 24 bytes per LP before alignment, even on a host without stages. Keep
+    /// the production state within 512 bytes and account for test probes separately.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn transition_state_keeps_main_size() {

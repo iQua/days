@@ -1,14 +1,10 @@
-//! The CUDA partition kind (P18 stage 2b; `days-gpu/evidence/P17/partition/design.md` §2.3 to
-//! §2.7).
+//! CUDA execution of partitioned safe-horizon rounds.
 //!
-//! A device partition is a plan of the partitioned module holding one partition's LPs (ruling
-//! R1(a), [`PlanOwnership`]), driven one round per graph launch with the horizon every runner
-//! computed (ruling R10(a)). One runner drives every partition placed on its device (design C5):
-//! it holds the device's execution guard and the partitioned module for the attempt and launches
-//! its partitions' plans in turn, so two partitions on one ordinal are two plans launched
-//! alternately by one thread. Runners are actors: a partition's planes belong to its runner, and
-//! only round messages, which carry the frames, cross between runners. A shadow ring is read (by
-//! `days_partition_end`) only after its producer's round is complete.
+//! Each plan holds one partition's LPs ([`PlanOwnership`]) and advances one round at a time
+//! to the horizon computed by all runners. One runner per device holds its execution guard
+//! and the partitioned module for the attempt. It launches its plans in turn on one thread.
+//! Each runner owns its partitions' planes and exchanges frames with peers only through round
+//! messages. `days_partition_end` reads a shadow ring only after its producer finishes the round.
 //!
 //! Each round, per partition: the host writes the round's frontier and exclusive horizon into the
 //! control words, arms the round, stages the frames received after the previous round in the
@@ -707,12 +703,10 @@ pub(crate) fn run_device_partitions(
     Ok(DeviceEnd::Done(outcomes, clocks))
 }
 
-/// The bytes one more partition plan may place on its device (P18 stage 2b, GB10 fix):
-/// [`plan_memory_limit`]'s limit, with `admitted`, the device bytes of the plans this runner already
-/// admitted on the device, counted against it. On a discrete GPU `free` already excludes them (the
-/// limit is re-read after every allocation); under managed provisioning the limit is a fixed share
-/// of the total, so each earlier plan must be subtracted, or several plans on one GB10 would each be
-/// admitted against the whole device.
+/// Bytes available to the next partition plan. On a discrete GPU, `free` is read after each
+/// allocation and already excludes earlier plans. With managed provisioning, [`plan_memory_limit`]
+/// uses a fixed share of total memory, so we charge the bytes already `admitted` on this device
+/// to prevent each plan from claiming the whole budget.
 fn partition_memory_limit(
     provisioning: CudaProvisioning,
     free: usize,
@@ -1220,7 +1214,7 @@ impl DeviceRunner<'_, '_> {
                 timing.clock.loop_wall_ns = loop_wall_ns;
             }
         }
-        // The last round's frames are imported before readback (design §2.4).
+        // Import the last round's frames before readback.
         let mut faults = Vec::new();
         for partition in partitions.iter_mut() {
             if partition.inbound.is_empty() {

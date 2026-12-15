@@ -1,4 +1,4 @@
-//! The host codec of the 11-word channel record (P17 partition design §2.3.5).
+//! Host codec for the 11-word channel record.
 //!
 //! A cross-partition event travels as the record the device keeps in a channel ring
 //! (`device_event_record`'s channel class), so one format runs from a producer of either kind to a

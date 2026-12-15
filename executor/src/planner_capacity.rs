@@ -229,7 +229,7 @@ impl PlannerCapacityContext {
         for packet in &image.initial_packets {
             let flow = packet.flow.0 as usize;
             let class = usize::from(!packet.kind.is_data());
-            // The queue-pair pacing token and a compute stage's timer token (P16 G1) are zero-byte
+            // The queue-pair pacing token and a compute stage's timer token are zero-byte
             // source-local timers, never packets on a link, so they bound no serialization
             // interval.
             if !packet.kind.is_timer_token() && !is_compute_timer_token(packet) {
@@ -283,7 +283,7 @@ impl PlannerCapacityContext {
                     }
                     FlowGeneratorKind::Roce(_) => crate::device_sizing::ROCE_MIN_PACKET_BYTES,
                 };
-                // A compute stage's generator is a timer (P16 G1): it sources no packet.
+                // A compute stage's generator is a timer: it sources no packet.
                 if !is_compute_timer_generator(generator.kind) {
                     update_minimum_packet_size(&mut minimum_packet_sizes[flow][0], size);
                 }
@@ -552,7 +552,7 @@ impl PlannerCapacityContext {
         })
     }
 
-    /// Whether the flow's source generator is a RoCE queue pair (P15).
+    /// Whether the flow's source generator is a RoCE queue pair.
     pub(crate) fn roce_generator(&self, image: &SimulationImage, flow: usize) -> bool {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
@@ -1066,13 +1066,13 @@ fn generated_feedback_size(kind: FlowGeneratorKind) -> Option<u64> {
     }
 }
 
-/// A compute stage's timer token (P16 G1): the only zero-byte `Data` packet the validator admits
+/// A compute stage's timer token: the only zero-byte `Data` packet the validator admits
 /// (`device_sizing::initial_packet_is_routed` excludes it from the routed counts on the same test).
 fn is_compute_timer_token(packet: &crate::PacketDescriptor) -> bool {
     packet.kind == PacketKind::Data && packet.size_bytes == 0
 }
 
-/// A compute stage's generator (P16 G1): the only zero-byte Constant generator the validator
+/// A compute stage's generator: the only zero-byte Constant generator the validator
 /// admits, a timer that sources no packet.
 fn is_compute_timer_generator(kind: FlowGeneratorKind) -> bool {
     matches!(kind, FlowGeneratorKind::Constant(constant) if constant.packet_size_bytes == 0)
@@ -1306,14 +1306,14 @@ fn legacy_source_queue_packet_bound(
     }
 }
 
-/// P16 D2: per-flow packet counts that bound the Full-observation records of the run actually
+/// Per-flow packet counts that bound the Full-observation records of the run actually
 /// requested, in `flow_packet_counts`'s form (`totals` with feedback included, and `feedback`).
 ///
 /// The planners' whole-run counts size every other arena and stay untouched; only the observation
 /// logs use these. A log keeps every record of the run, so its size grows with the run's length,
-/// and a run cut early needs only the packets that can exist before the cut. Sized from the whole
-/// run instead, b4 (1,920 queue pairs of 26,985 packets each) planned 186 GB of logs for a cutoff
-/// 1 ns past its first event.
+/// and a run cut early needs only the packets that can exist before the cut. For the dense GPT-13B
+/// workload (1,920 pairs of 26,985 packets), whole-run sizing reserved 186 GB of log capacity
+/// even with a cutoff 1 ns past the first event.
 ///
 /// The bound, per flow:
 /// - **Initial packets** (routed and live, counted exactly as `flow_packet_counts` counts them)

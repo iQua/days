@@ -1,4 +1,4 @@
-//! The ECN ramp: one marking policy for every switch queue that marks (P16 ecnramp).
+//! The byte-based ECN marking ramp shared by all switch queues that mark packets.
 //!
 //! For an arrival of `s` bytes at a queue holding `q` bytes (the packet in service excluded),
 //! the post-admission depth is `d = q + s`, and with `span = pmax_den * (kmax - kmin)`:

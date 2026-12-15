@@ -1,6 +1,5 @@
-//! Partitioned execution (P18 stage 2, `days-gpu/evidence/P17/partition/design.md` §2): whole LPs
-//! assigned to partitions that run the same safe-horizon rounds and exchange the round's
-//! cross-partition events as frames of channel records between rounds.
+//! Each partition owns whole LPs. All partitions run the same safe-horizon rounds and
+//! exchange cross-partition events as frames of channel records between rounds.
 
 pub(crate) mod codec;
 pub(crate) mod frame;

@@ -1,5 +1,4 @@
-//! The CPU partition kind (P18 stage 2a; P17 partition design §2.3.5 and §2.5): the static CPU
-//! pool restricted to one partition's LPs, driven by the partition's runner.
+//! Each CPU partition's runner drives a static worker pool restricted to that partition's LPs.
 //!
 //! The runner is the pool's coordinator and also its owner of every foreign LP: the placement
 //! puts each LP of another partition on owner index `workers`, so a worker's envelopes for it

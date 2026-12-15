@@ -1,4 +1,4 @@
-//! Test-only phase marks for memory accounting (P18 diet, design ruling 1).
+//! Test-only phase marks for memory accounting.
 //!
 //! The memory metric of a device run is, per phase (lowering, validation, planning, upload, the
 //! run, readback), the peak live host heap plus the device bytes held. A counting global

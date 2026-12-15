@@ -1,10 +1,9 @@
-//! RoCE queue pairs: exact Go-back-N rules and their LeanGuard transition records.
+//! Go-back-N reliability and LeanGuard transition records for RoCE queue pairs.
 //!
-//! A queue pair is a reliable DCQCN flow (`FlowGeneratorKind::Roce`). Its Mellanox-form controller
-//! takes its congestion feedback from the ECN echo of its ACKs and NACKs (P16 ruling D4) and emits
-//! [`crate::DcqcnTransitionRecord`]s. This module holds the reliability layer: the pure rules the
-//! Scalar and CPU transitions apply (pacer status, the restart grid point, the receiver's
-//! decision), and the records of the pinned schema `days-gpu/plans/briefs/p15/qp-schema.md`.
+//! A queue pair (`FlowGeneratorKind::Roce`) paces at a fixed rate or uses Mellanox-form DCQCN.
+//! The DCQCN controller takes congestion feedback from the ECN echo of ACKs and NACKs and emits
+//! [`crate::DcqcnTransitionRecord`]s. Scalar and CPU use the same rules below for pacer status,
+//! restart timing and receiver decisions.
 //!
 //! A PSN is the byte offset of a packet's first byte. Packet `psn` is
 //! `min(mtu_bytes, total_bytes - psn)` bytes, every PSN the sender can name is a packet boundary,
@@ -51,18 +50,18 @@ pub(crate) fn armed_status(roce: &RoceGenerator) -> GeneratorStatus {
     }
 }
 
-/// Why a pacing tick parked without crediting, when it did: its data class was paused at its host
-/// (host-link PFC, Amendment 1, tested first) or its window was closed (ruling D7).
+/// Why a tick parked without adding pacing credit. The host checks for a PFC pause or
+/// insufficient link credits before testing the queue pair's window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TickPark {
     ClassPaused,
     WindowBlocked,
 }
 
-/// P16 ruling D7: the queue pair's window at the controller's current rate, or `None` when the
-/// window is off: `window_bytes`, or with a variable window `max(1, floor(window_bytes * R_C /
-/// R_max))` (SimAI `GetWin`), computed exactly in `u128` (SimAI's `u64` product can wrap; this
-/// one cannot). It never exceeds `window_bytes`, since the controller keeps `R_C <= R_max`.
+/// The queue pair's window at the current rate, or `None` when disabled. A fixed window holds
+/// `window_bytes`. A variable window uses `max(1, floor(window_bytes * R_C / R_max))` (SimAI
+/// `GetWin`). The `u128` product avoids overflow even when the two factors would overflow
+/// SimAI's `u64`. The result never exceeds `window_bytes` because `R_C <= R_max`.
 pub(crate) fn window_bytes(roce: &RoceGenerator) -> Option<u64> {
     window_bytes_at_rate(roce, roce.controller.current_rate_bps)
 }
@@ -103,7 +102,7 @@ pub(crate) fn can_reach_acks(roce: &RoceGenerator, cadence: u64) -> bool {
         .is_none_or(|window| window.div_ceil(mtu) >= cadence.min(packets.saturating_sub(cadence)))
 }
 
-/// P16 ruling D7: the window binds: `next_psn - snd_una >= w` (SimAI `IsWinBound`).
+/// The window binds when `next_psn - snd_una >= w` (SimAI `IsWinBound`).
 pub(crate) fn window_bound(roce: &RoceGenerator) -> bool {
     window_bytes(roce).is_some_and(|window| roce.next_psn.saturating_sub(roce.snd_una) >= window)
 }
@@ -124,11 +123,10 @@ pub(crate) fn settled_status(
     }
 }
 
-/// The grid point at which a parked pacer restarts after a rewind at `now_ns`: the first point of
-/// its pacing grid strictly after `now_ns` (design note D3), so a restart never shares the rewind's
-/// instant and no credit accrues while parked. `None` on overflow. A pacer the window parked and
-/// an ACK or NACK restarts is the exception: it restarts at the feedback's instant, on a grid
-/// re-anchored there (P18 window-throttle design F2, `scalar::restart_roce_pacer`).
+/// The first pacing grid point strictly after a rewind at `now_ns`, or `None` on overflow.
+/// The pacer earns no credit while parked. For a window-parked pacer, `scalar::restart_roce_pacer`
+/// handles ACKs and NACKs separately. Feedback can rearm the tick at the pacing floor or,
+/// strictly after the floor, restart immediately and anchor a new grid at the feedback time.
 pub(crate) fn restart_time_ns(roce: &RoceGenerator, now_ns: u64) -> Option<u64> {
     let first = roce.pacer.first_pacing_time_ns;
     let interval = roce.pacer.pacing_interval_ns;
@@ -142,7 +140,7 @@ pub(crate) fn restart_time_ns(roce: &RoceGenerator, now_ns: u64) -> Option<u64> 
         .checked_add(first)
 }
 
-/// What a receiver answers one data arrival with (design note §5, step 9).
+/// The receiver's response to one data arrival.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RoceReceiverAction {
@@ -177,11 +175,11 @@ impl RoceReceiverAction {
 
 /// Applies the Go-back-N receiver to one data arrival of `size_bytes` at `psn`, at `now_ns`.
 ///
-/// In order, the frontier advances and an ACK goes out every `ack_every_packets` packets and at
-/// the last byte. Below the frontier, a duplicate is answered with an ACK when `duplicate_ack`
-/// holds (ruling D7). Above it, the packet is dropped and a NACK for the frontier goes out unless
-/// the rate limit suppresses it: a NACK repeats the last one's expected PSN only `nack_interval_ns`
-/// or more after it. Every ACK or NACK carries the frontier and restarts the cadence.
+/// In-order arrivals advance the frontier and trigger an ACK every `ack_every_packets` packets
+/// and at the last byte. A duplicate below the frontier triggers an ACK only if `duplicate_ack`
+/// is set. The receiver drops packets above the frontier and sends a NACK unless it already
+/// sent one for the same expected PSN less than `nack_interval_ns` ago. Every ACK or NACK
+/// carries the frontier and restarts the cadence.
 pub(crate) fn receive(
     receiver: &mut RoceReceiverState,
     psn: u64,
@@ -284,9 +282,9 @@ pub struct RoceSenderView {
     /// The pending tick's time while armed, or the beyond-stop tick while stopped.
     pub next_tick_ns: Option<u64>,
     pub status: GeneratorStatus,
-    /// The pacing grid's anchor, `RocePacer::first_pacing_time_ns` (qp-schema Amendment 8): state,
-    /// since an ACK or NACK that restarts a window-parked pacer re-anchors it at its own instant
-    /// (P18 window-throttle design F2). It sits in the view's tail padding.
+    /// The pacing grid's anchor, `RocePacer::first_pacing_time_ns`. An ACK or NACK that restarts
+    /// a window-parked pacer strictly after its pacing floor sets the anchor to the feedback
+    /// time. The field fits in the view's tail padding.
     pub grid_anchor_ns: u64,
 }
 
@@ -324,7 +322,7 @@ pub enum RoceSenderKind {
     Ack = 1,
     Nack = 2,
     Timeout = 3,
-    /// A host RESUME restarted the queue pair's pause-parked pacer (schema Amendment 2).
+    /// A host RESUME or credit return restarted a pacer blocked at host egress.
     Resume = 4,
 }
 
@@ -356,39 +354,37 @@ pub struct RoceSenderRecord {
     pub node: NodeId,
     pub flow: FlowId,
     pub kind: RoceSenderKind,
-    /// A tick that found the queue pair's data class paused at its host (Amendment 1).
+    /// A tick blocked by host-link PFC or insufficient link credits.
     pub class_paused: bool,
-    /// A tick that found the queue pair's window closed (P16 Amendment 6, ruling D7).
+    /// A tick that found the queue pair's window closed.
     pub window_blocked: bool,
-    /// The queue pair's data priority (Amendment 3).
+    /// The queue pair's data priority.
     pub data_class: u8,
     pub mtu_bytes: u64,
     pub total_bytes: u64,
     pub pacing_interval_ns: u64,
     pub rto_ns: u64,
-    /// The window configuration (Amendment 6): `window_bytes` (0: none), `variable_window`, and
-    /// the controller's maximum rate, which scales a variable window.
+    /// Window size in bytes (zero disables the window). When `variable_window` is set, the
+    /// controller's maximum rate supplies the denominator for scaling.
     pub window_bytes: u64,
     pub variable_window: bool,
     pub maximum_rate_bps: u64,
-    /// The controller's configured initial rate: a pair's rate until its controller's first
-    /// feedback (fix round 1, review F3), so a pair with no DCQCN row is tied to its config.
+    /// The configured rate before the first controller feedback. This lets the checker verify
+    /// the rate even when the pair has no DCQCN row.
     pub initial_rate_bps: u64,
-    /// P17 (qp-schema Amendment 7): the pair's congestion control. A pair without one never has
-    /// a DCQCN row, and its rate is `initial_rate_bps` throughout.
+    /// A fixed-rate pair has no DCQCN rows and uses `initial_rate_bps` throughout.
     pub congestion_control: crate::RoceCongestionControl,
     /// The controller rate a tick credited, for a tick that credited one.
     pub rate_bps: Option<u64>,
     /// The ACK or NACK value of an `ack` or `nack` transition.
     pub input_acknowledgment: Option<u64>,
-    /// The ECN echo of an `ack` or `nack` transition's packet (P16 schema Amendment 6).
+    /// The ECN echo carried by the incoming ACK or NACK.
     pub input_ce_echo: Option<bool>,
     pub emitted: Option<RoceEmission>,
     pub before: RoceSenderView,
     pub after: RoceSenderView,
-    /// P18 f2park (qp-schema Amendment 9, ruling 5a): the controller's earliest rate-changing
-    /// instant after the transition's materialization and any `on_feedback`, or `u64::MAX` when
-    /// none is armed (`DcqcnController::due_ns`).
+    /// The earliest rate-changing instant after materialization and any `on_feedback` call,
+    /// or `u64::MAX` when none is armed (`DcqcnController::due_ns`).
     pub controller_due_ns: u64,
 }
 
@@ -432,7 +428,7 @@ pub struct RoceReceiverRecord {
     /// The frontier an ACK or NACK carried.
     pub feedback_acknowledgment: Option<u64>,
     pub feedback_payload: Option<PayloadId>,
-    /// The ECN echo an ACK or NACK carried: the CE mark of the packet that triggered it (ruling D5).
+    /// The ACK or NACK echoes the CE mark of the packet that triggered it.
     pub feedback_ce_echo: Option<bool>,
     pub before: RoceReceiverView,
     pub after: RoceReceiverView,
@@ -586,8 +582,8 @@ mod tests {
         assert_eq!(silent.expected_psn, 2_000);
     }
 
-    /// A repeat NACK's earliest time beyond `u64::MAX` is never reached (design note §5.9, as the
-    /// notification point reads the CNP interval): the repeat stays suppressed for the whole run.
+    /// If the earliest repeat NACK would fall beyond `u64::MAX`, the receiver suppresses it
+    /// for the rest of the run, just as a notification point suppresses a CNP on overflow.
     #[test]
     fn a_nack_interval_beyond_u64_never_expires() {
         let mut state = receiver(1, true);

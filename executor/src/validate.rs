@@ -197,11 +197,10 @@ fn serialized_tcp_ack(
 /// initial-table order and an indexed walk visits exactly the elements the filter visited, in
 /// exactly the same order — the diagnostics that name the first offending element are unchanged.
 ///
-/// P14's stages added one more such question, "which generator owns this flow?", asked once per
-/// flow, once per initial packet and at every stage predecessor. It is answered by a first-
-/// occurrence slot per dense flow, so it too costs one pass instead of one scan per query. Only
-/// stages ask it, or ask for the stage at a collective position, so [`StageLookups`] is built only
-/// for an image with a stage generator; any other image skips the walk that fills it.
+/// Stage validation looks up a flow's generator once per flow, once per initial packet and at each
+/// stage predecessor. Record the first occurrence of each dense flow in one pass to preserve scan
+/// order. Only images with stage generators need these slots and the collective position index in
+/// [`StageLookups`].
 struct FlowIndex {
     // Shared only by the passes of this validation. Position queries are optional (PFC/DRR/ECN).
     live_payloads: OnceCell<BTreeSet<PayloadId>>,
@@ -245,7 +244,7 @@ struct StageLookups {
     /// in the same `host_states`-then-`generators` order. Empty on an image without collectives.
     collective_stages: BTreeMap<CollectivePosition, (usize, usize)>,
     /// The latency of the first channel along each host-to-host link, by `(source, target)`: the
-    /// stage-notify lane candidates (P16 H2), which `validate_notify_lanes` pins to one per pair.
+    /// stage-notify lane candidates, which `validate_notify_lanes` pins to one per pair.
     notify_lanes: BTreeMap<(NodeId, NodeId), u64>,
     /// The initial events of each stage-notify payload, as `(kind, target, time)` in event order.
     notify_events: BTreeMap<PayloadId, Vec<(EventKind, NodeId, u64)>>,
@@ -484,7 +483,7 @@ impl FlowIndex {
             })
     }
 
-    /// Whether a stage notify (P16 H2) owns this flow: a same-server collective message, whose
+    /// Whether a stage notify owns this flow: a same-server collective message, whose
     /// stage rides a constant timer generator. `false` without a lookup on a stageless image.
     fn is_notify_flow(&self, image: &SimulationImage, id: crate::FlowId) -> bool {
         self.has_stage_generators()
@@ -728,7 +727,7 @@ pub(crate) fn validate_node_layout(image: &SimulationImage) -> Result<(), Valida
     validate_state_ownership(image)
 }
 
-/// An image validated once for the backend that will run it (P18 c4, ruling 2(a)).
+/// An image validated once for the backend that will run it.
 ///
 /// A device run used to validate its image twice: `compile` for Scalar, then the device entry for
 /// the device (431 G instructions at the 1,024-GPU flagship). A `ValidatedImage` carries the
@@ -779,7 +778,7 @@ impl std::ops::Deref for ValidatedImage {
 }
 
 /// The image a device run is given: borrowed, which the run validates for its backend as it always
-/// has, or a [`ValidatedImage`] it takes over (P18 c4), which it revalidates for another backend
+/// has, or a [`ValidatedImage`] it takes over, which it revalidates for another backend
 /// or after state extraction.
 #[derive(Debug)]
 pub enum RunImage<'image> {
@@ -822,7 +821,7 @@ impl RunImage<'_> {
         validate(self.image(), backend)
     }
 
-    /// The host and switch states a run's readback rebuilds into its result (P18 c5): a borrowed
+    /// The host and switch states a run's readback rebuilds into its result: a borrowed
     /// image's are cloned, as before; a validated image's are moved out, since the run consumes
     /// it, so the result does not hold a second copy beside the image. Taken once, after the
     /// run's last attempt succeeded: a validated image keeps its other tables for the decoders,
@@ -846,7 +845,7 @@ fn validate_passes(
     backend: Backend,
     device: Option<Backend>,
 ) -> Result<(), ValidationError> {
-    // Counted by tests through the phase hook (P18 c4); empty in production builds.
+    // Counted by tests through the phase hook; empty in production builds.
     crate::phase_marks::mark("validation_pipeline", 0);
     if matches!(backend, Backend::Cpu { workers: 0 }) {
         return Err(ValidationError::new(
@@ -913,16 +912,9 @@ fn validate_backend_capabilities(
     if !matches!(backend, Backend::Metal | Backend::Cuda) {
         return Ok(());
     }
-    // P14 Lane B: both device backends run the DCQCN reaction and notification points and PFC
-    // per-priority link pause, so neither needs a refusal here. P16 G1: both run collective and
-    // compute stages over TCP and RoCE (`days-gpu/evidence/P16/colldev-design.md`), so stages need
-    // none either.
-    // P15 lane R4: both device backends run RoCE queue pairs, host-link PFC and a feedback class
-    // apart from the data class (`evidence/P15/device-design.md`), so none needs a refusal here.
-    //
-    // P16 H2: both run the stage notify (a same-server message), so it needs none either.
-    // P16 H1: both device backends count stage joins, up to 65,535 local predecessors per stage;
-    // an image without a join has nothing to check.
+    // Metal and CUDA support DCQCN, RoCE, link and host PFC, separate feedback classes, TCP and
+    // RoCE collectives, compute stages and same-server notifications. Their join counters can
+    // represent up to 65,535 local predecessors per stage. Skip the scan for images without joins.
     for stage in image
         .host_states
         .iter()
@@ -1164,7 +1156,7 @@ fn validate_links(image: &SimulationImage) -> Result<(), ValidationError> {
 
 fn validate_flows(image: &SimulationImage, flow_index: &FlowIndex) -> Result<(), ValidationError> {
     // Whether each host's generator table is strictly ascending by flow, checked once per host
-    // at its first lookup (P16 H3 part 2B).
+    // at its first lookup.
     let mut ascending = BTreeMap::<u32, bool>::new();
     for flow in &image.flows {
         if flow.priority > 7 {
@@ -1374,7 +1366,7 @@ fn physical_location(image: &SimulationImage, id: NodeId) -> PhysicalLocation {
 ///
 /// One pass over the image's packets and generators serves every controlled link: a rail
 /// switch monitors each ingress link at every egress queue, so a pass per monitor would cost
-/// O(monitors x flows) (P16 H3 part 2B).
+/// O(monitors x flows).
 fn derived_pfc_max_frame_bytes(
     image: &SimulationImage,
     flow_index: &FlowIndex,
@@ -2495,10 +2487,9 @@ pub fn pfc_required_headroom_bytes(
         .ok_or("PFC required headroom overflows u128")
 }
 
-/// The queue pairs a host's parked list must hold, by class: each queue pair whose data class is
-/// paused there and whose pacer a paused tick parked with packets left to send (parked, not
-/// window-parked, not stopped, `next_psn < total` and `snd_una < total`; LeanGuard's restartable
-/// parked pairs). A window-parked pair (P16 ruling D7) waits for feedback, not for the RESUME.
+/// Reconstruct each class's parked list. Include active pairs with data left whose pacers
+/// parked on a PFC pause or insufficient link credits. Exclude armed, stopped and window-parked
+/// pacers because a RESUME or credit return must leave them alone.
 pub(crate) fn expected_pause_parked(
     image: &SimulationImage,
     state: &crate::HostState,
@@ -2556,12 +2547,10 @@ const fn roce_boundary(psn: u64, mtu_bytes: u64, total_bytes: u64) -> bool {
     psn == total_bytes || psn.is_multiple_of(mtu_bytes) && psn < total_bytes
 }
 
-/// A RoCE collective stage that its prerequisites have not released holds the state its release
-/// starts from (`collectives-design.md` §6.1): nothing sent, acknowledged, credited, timed or
-/// fed back; the pacer parked with its scheduled payload the pacing token, anchored at zero
-/// (ruling C5); the controller pristine (the Mellanox form starts its timers at the first
-/// feedback, P16). The caller has already required that no pending event carries the pacing
-/// token, at any time.
+/// Before its prerequisites release a RoCE stage, the pair has sent and acknowledged nothing,
+/// earned no credit and received no feedback. Its parked pacer holds the pacing token with zero
+/// time anchors. The controller stays pristine until the first feedback. The caller has already
+/// excluded pending events carrying the token.
 fn validate_unreleased_roce_stage(
     generator: StagedGenerator<'_>,
     roce: crate::RoceGenerator,
@@ -2586,7 +2575,7 @@ fn validate_unreleased_roce_stage(
     Ok(())
 }
 
-/// Range checks of a Mellanox-form controller held in an image (P16): `DcqcnController::
+/// Range checks of a Mellanox-form controller held in an image: `DcqcnController::
 /// validate_state`, and both rates within `[dcqcn_rate_floor_bps(minimum), maximum]`, the range
 /// the controller's transitions keep.
 fn validate_dcqcn_controller_state(controller: crate::DcqcnController) -> Result<(), &'static str> {
@@ -2614,13 +2603,11 @@ fn validate_roce_generator(
 ) -> Result<(), ValidationError> {
     let invalid =
         |what: &str| ValidationError::new(format!("flow {:?} RoCE queue pair {what}", flow.id));
-    // A collective stage its prerequisites have not released (design note §6.1): pristine, parked
-    // with no pending event, its anchors at zero (ruling C5). Its release arms the pacer.
+    // An unreleased stage has zero anchors and no pending event. Release arms its pacer.
     let unreleased = generator.stage.is_some_and(|stage| !stage.activated);
     let controller = roce.controller;
-    // P17 (checked first, so its refusal names the mode): a pair without congestion control holds exactly the inert fixed-rate controller at its
-    // configured rate (no transition ever moves it), and no variable window (its rate never
-    // moves, so the window could only be fixed).
+    // Check the mode first so an invalid fixed-rate pair gets a specific diagnostic. Its controller
+    // must remain at the configured rate and its window cannot vary.
     if roce.congestion_control == crate::RoceCongestionControl::None {
         if controller != crate::DcqcnController::fixed_rate(controller.config.initial_rate_bps) {
             return Err(invalid(
@@ -2640,7 +2627,7 @@ fn validate_roce_generator(
     if pacer.pacing_interval_ns == 0 || pacer.mtu_bytes == 0 || pacer.total_bytes == 0 {
         return Err(invalid("needs a positive pacing interval, MTU and total"));
     }
-    // An ACK echoes its packet's size in 32 bits (P16 ruling D6).
+    // An ACK echoes its packet's size in 32 bits.
     if pacer.mtu_bytes > u64::from(u32::MAX) {
         return Err(invalid("needs an MTU of at most 4294967295 bytes"));
     }
@@ -2676,11 +2663,11 @@ fn validate_roce_generator(
             roce.snd_una, pacer.total_bytes
         )));
     }
-    // Window (P16 ruling D7; P18 f2park floor rule): a variable window scales a window; a window
-    // park is a Blocked, parked pacer with packets left and bytes in flight whose floor
-    // (`departure_time_ns`) lies on its pacing grid (either a window-blocked tick's instant or a
-    // closing send's would-be next tick; feedback at or before the floor stays parked only while
-    // the window still binds, so `next_psn > snd_una` holds throughout).
+    // A variable window needs a configured size. A pair parked by its window is blocked with
+    // packets left to send and bytes in flight. The floor in `departure_time_ns` is the blocked
+    // tick or the tick after a send that closed the window. Both lie on the pacing grid. Feedback
+    // at or before the floor keeps the pair parked only if the window still binds, so `next_psn >
+    // snd_una` throughout the park.
     if roce.variable_window && roce.window_bytes == 0 {
         return Err(invalid("has a variable window without a window"));
     }
@@ -2696,7 +2683,7 @@ fn validate_roce_generator(
         ));
     }
     // Token: a zero-byte pacing token of this flow, the generator's scheduled payload. The
-    // controller owns no token and no event (P16 ruling D2).
+    // controller owns no token and no event.
     let resident = packet(image, roce.pacing_timer_payload)
         .ok_or_else(|| invalid("names a missing timer token"))?;
     if resident.flow != flow.id
@@ -2755,16 +2742,15 @@ fn validate_roce_generator(
         if status == GeneratorStatus::Scheduled {
             return Err(invalid("parked pacer is Scheduled"));
         }
-        // P18 f2park (§4 item 1): a window-parked pacer's `departure_time_ns` is its floor, which
+        // A window-parked pacer's `departure_time_ns` is its floor, which
         // always lies on its pacing grid (a blocked tick's instant or a closing send's next tick).
         if roce.window_parked && !on_grid {
             return Err(invalid(
                 "window-parked pacer floor is not on its pacing grid",
             ));
         }
-        // A pacer parks with packets left to send only while its data class is paused at its
-        // host (host-link PFC; `validate_pfc` pins it in the host's parked list) or its window is
-        // closed (P16 ruling D7). An unreleased stage is parked before its first tick.
+        // After release, only a closed window, a PFC pause or insufficient link credits
+        // can leave a pacer parked with packets to send. Before release it has yet to tick.
         if status == GeneratorStatus::Blocked
             && roce.next_psn < pacer.total_bytes
             && !unreleased
@@ -3110,8 +3096,8 @@ fn validate_timeout_owners(
         if let Some(&flow) = active.get(&(payload, deadline)) {
             return Err(foreign_timeout_token(payload, flow, allocator, target));
         }
-        // A new ACK uses the bounded RTT estimator. Keep harmless E5
-        // residue outside the interval in which a rearm could claim it.
+        // An advancing ACK uses a bounded RTT estimate. Accept imported timeouts outside the
+        // interval in which rearming this attempt could claim them.
         let Some(&flow) = rearm.get(&payload) else {
             continue;
         };
@@ -4281,7 +4267,7 @@ fn validate_stage_streams(image: &SimulationImage) -> Result<(), ValidationError
 
 /// Every collective's stages partition its declared total as its algorithm and policies say.
 ///
-/// One ring under `EqualRemainderLast` (the P14 form): each owner's chunk is `EqualRemainderLast`
+/// One ring under `EqualRemainderLast`: each owner's chunk is `EqualRemainderLast`
 /// of the declared total and is propagated by `n - 1` stages per phase. Rings under `UniformFloor`
 /// (one or several channels): every message is `floor(floor(S / n) / c)` bytes and each of the
 /// `c` channels has `n (n - 1)` stages per phase. A uniform all-to-all has `n (n - 1)` messages of
@@ -4325,7 +4311,7 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
                 stage.collective_id
             )));
         }
-        // One ring under `EqualRemainderLast` (every P14 and P15 collective) is checked by owner
+        // One ring under `EqualRemainderLast` is checked by owner
         // below and allocates nothing more; the other forms are counted by channel and size.
         let one_ring = state.chunk_policy == Chunk::EqualRemainderLast
             && state.channel_policy == Channels::RingNext;
@@ -4363,7 +4349,7 @@ fn validate_collective_partitions(image: &SimulationImage) -> Result<(), Validat
         })?;
     }
 
-    // The image names the matrix of exactly its seeded collectives, ascending by id (ruling R7).
+    // The image names the matrix of exactly its seeded collectives, ascending by id.
     // Their pair sizes are the lowering's and LeanGuard re-derives them from the certificate; the
     // validator does not, as a matrix costs a draw per routed token copy.
     let table = &image.seeded_all_to_alls;
@@ -4672,12 +4658,12 @@ fn staged_generator(state: &crate::HostState, position: usize) -> StagedGenerato
 
 #[cfg(feature = "planner-test-hooks")]
 std::thread_local! {
-    /// Test-only (P16 H4): passes over a host's generator table ([`staged_generators`] calls) on
+    /// Test-only: passes over a host's generator table ([`staged_generators`] calls) on
     /// this thread, so a test can pin validation's generator passes per host.
     static GENERATOR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Test-only (P16 H4): this thread's passes over a host's generator table since the last call;
+/// Test-only: this thread's passes over a host's generator table since the last call;
 /// resets them to zero.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
@@ -4705,10 +4691,9 @@ fn generators_ascend(state: &crate::HostState) -> bool {
         .all(|pair| pair[0].flow < pair[1].flow)
 }
 
-/// The generator of `flow` in `state`'s table, by binary search, for a table strictly ascending
-/// by flow: there a scan for the flow finds this generator or none (P16 H3 part 2B: a scan per
-/// lookup cost queue pairs squared per host). Every check after `validate_generators`, which
-/// requires the order, looks up this way.
+/// After `validate_generators` establishes strictly ascending flow order, a binary search returns
+/// the same generator as a scan. A scan for every lookup would cost quadratic time in the number of
+/// queue pairs per host.
 fn ascending_generator(
     state: &crate::HostState,
     flow: crate::FlowId,
@@ -4768,7 +4753,7 @@ fn is_compute_generator(generator: StagedGenerator<'_>) -> bool {
         .is_some_and(|stage| matches!(stage.role, crate::StageRole::Compute(_)))
 }
 
-/// A stage notify (P16 H2): a collective stage whose transport is a constant timer generator.
+/// A stage notify: a collective stage whose transport is a constant timer generator.
 /// Its timer names a `StageNotify` packet of the whole chunk, which then crosses out of band to
 /// the target host on the pair's lane. TCP and RoCE stages carry their own generators.
 fn is_notify_generator(generator: StagedGenerator<'_>) -> bool {
@@ -4989,7 +4974,7 @@ fn validate_collective_stage(
         )));
     }
     // One collective, one fabric transport: its fabric stages share one traffic key. A stage
-    // notify (a same-server message, P16 H2) may sit next to any of them.
+    // notify (a same-server message) may sit next to any of them.
     let fabric_mismatch = |other: StagedGenerator<'_>| {
         !is_notify_generator(other)
             && !is_notify_generator(generator)
@@ -5014,8 +4999,8 @@ const fn is_ring_algorithm(algorithm: crate::CollectiveAlgorithm) -> bool {
     )
 }
 
-/// The bytes a delivering stage carries: its TCP or RoCE total, or a stage notify's chunk (P16
-/// H2); `None` for any other generator.
+/// Bytes delivered by a stage. TCP and RoCE deliver their flow total and a stage notify delivers
+/// its chunk. Other generators return `None`.
 fn delivered_total_bytes(generator: StagedGenerator<'_>) -> Option<u64> {
     match generator.kind {
         FlowGeneratorKind::Tcp(tcp) => Some(tcp.total_bytes),
@@ -5182,7 +5167,7 @@ fn host_inbound_frontier(
 }
 
 /// The bytes this host holds of the inbound predecessor `predecessor`: its receiver's in-order
-/// frontier, or, for a stage notify (P16 H2), the whole chunk once the notify has arrived (its
+/// frontier, or, for a stage notify, the whole chunk once the notify has arrived (its
 /// timer fired and its packet is no longer resident) and zero before.
 fn inbound_frontier(
     image: &SimulationImage,
@@ -5205,15 +5190,15 @@ fn inbound_frontier(
     host_inbound_frontier(state, predecessor.generator)
 }
 
-/// Generator and timer invariants of a stage notify (P16 H2).
+/// Generator and timer invariants of a stage notify.
 ///
 /// The generator is a constant timer of the stage's chunk: `interval_ns` is the sender's lead (at
 /// least one nanosecond), `first_departure_ns` the latency of its host pair's lane (which the
 /// notify crosses after the lead), `packet_size_bytes` and the byte termination the chunk.
 /// Unreleased, it is `Blocked`; released at instant `t` (its collective's start for a root, its
 /// prerequisites' completion otherwise), its timer is due at `t + lead`, so a released notify's
-/// due time is never below its lead (review F1: the image does not record `t`, so lowering pins the
-/// sum and this pins its lower bound). Released, its notify names one `PacingTimer` at the source
+/// due time cannot precede its lead. Lowering checks the sum. The image omits `t`, so validation
+/// checks the lower bound. A released notify names one `PacingTimer` at the source
 /// (`Scheduled`), or its due time passes the stop (`Stopped`); fired, it is
 /// `Finished` with one packet of the chunk emitted, and the notify is either in flight (resident,
 /// with one `RemoteArrival` at the target) or delivered (no longer resident).
@@ -5457,7 +5442,7 @@ const fn previous_rank(rank: u32, group_size: u32) -> u32 {
 
 /// The shape of the predecessors of a stage that follows stage groups (a compute stage, or a
 /// collective's root): it waits, at its host, for the groups it follows there (host-matched
-/// `after`, the ruling on H3's C1). Each local predecessor is a compute stage on its host, or a
+/// `after`). Each local predecessor is a compute stage on its host, or a
 /// completion stage of a collective there (`validate_stage_dependencies` pins the host); each
 /// inbound predecessor is a completion stage of a collective delivering here that also has a
 /// local completion stage here when it is a ring, at the collective's rank `r` here, and on one
@@ -5746,7 +5731,7 @@ fn validate_packets_and_derive_delays(
             let is_dcqcn =
                 ascending_generator(&image.host_states[source.state_slot as usize], flow.id)
                     .is_some_and(|generator| matches!(generator.kind, FlowGeneratorKind::Dcqcn(_)));
-            // A queue pair echoes ECN on its ACKs and never sends a CNP (P16 ruling D4).
+            // A queue pair echoes ECN on its ACKs and never sends a CNP.
             if packet.size_bytes != 64 || !is_dcqcn {
                 return Err(ValidationError::new(format!(
                     "DCQCN CNP packet {:?} must be an exact 64-byte NotECT frame bound to an unreliable DCQCN generator",
@@ -7266,7 +7251,7 @@ fn validate_channels(
     Ok(())
 }
 
-/// The host-to-host lanes of stage notifies (P16 H2), as channel indices.
+/// The host-to-host lanes of stage notifies, as channel indices.
 ///
 /// A stage notify's lane is the channel from its source host to its target host on a link that
 /// joins exactly those hosts: one per host pair, with event kind `RemoteArrival`, a positive
@@ -7476,7 +7461,7 @@ fn validate_events(
             }
             EventKind::RemoteArrival => {
                 if packet.kind == PacketKind::StageNotify {
-                    // P16 H2: a stage notify crosses its host pair's lane, source to target.
+                    // A stage notify crosses its host pair's lane, source to target.
                     let on_lane = lane_channels.iter().any(|channel_index| {
                         let channel = &image.channels[*channel_index];
                         channel.source == origin.id && channel.target == event.target
@@ -7871,9 +7856,9 @@ fn remaining_roce_ticks(
     ))
 }
 
-/// Pacing ticks beyond [`roce_grid_ticks`] that a RoCE queue pair can still run until the stop
-/// time: P18 window-throttle design F2 restarts a window-parked pacer at the instant of the ACK or
-/// NACK that reopens its window, off the old grid, and re-anchors the grid there.
+/// Extra pacing ticks beyond [`roce_grid_ticks`] before the stop time. Feedback that reopens a
+/// window after the parked pacer's floor can cause an immediate tick off the old grid. The ACK or
+/// NACK then anchors the new grid.
 ///
 /// Every tick but such a restart lies at least one interval after the tick before it, so at most
 /// [`roce_grid_ticks`] of them remain. Each restart follows the window-blocked tick that parked
@@ -7953,7 +7938,7 @@ fn resident_roce_data(image: &SimulationImage, index: &FlowIndex, flow: crate::F
         .any(|packet| matches!(packet.kind, PacketKind::RoceData(_)))
 }
 
-/// The largest feedback packet of a RoCE flow: an ACK or NACK (P16: no CNP).
+/// The largest feedback packet of a RoCE flow: an ACK or NACK (no CNP).
 fn roce_feedback_max_bytes(image: &SimulationImage, flow: &FlowDescriptor) -> u64 {
     roce_receiver(image, flow).map_or(0, |receiver| receiver.ack_size_bytes)
 }
@@ -8568,7 +8553,7 @@ struct FutureWork {
 
 /// The flows whose route (data) or reverse route (feedback) enters each PFC controller through
 /// its controlled link, by monitor `(controlled link, controller)`, each list in flow order: one
-/// pass over the routes instead of one pass over every flow per monitor (P16 H3 part 2B).
+/// pass over the routes instead of one pass over every flow per monitor.
 fn pfc_entering_flows(
     image: &SimulationImage,
 ) -> BTreeMap<(LinkId, NodeId), (Vec<usize>, Vec<usize>)> {
@@ -9368,9 +9353,8 @@ fn validate_origin_sequences(
                     pacing_successors
                 }
                 FlowGeneratorKind::Roce(roce) => {
-                    // Every pacing tick, restarts included (F2's off the grid too), and every
-                    // timeout installation is one emitted event (a conservative count: the pending
-                    // tick already exists).
+                    // Count each pacing tick, including off-grid restarts, and each timeout
+                    // installation as one emitted event. This overcounts the already pending tick.
                     let pacing_ticks = remaining_roce_ticks(image, flow_index, generator, roce)?;
                     let slot = generator.flow.0 as usize;
                     resident_roce_data += u128::from(work.data_by_flow[slot] - pacing_ticks);
@@ -9707,7 +9691,7 @@ fn validate_payload_sequences(
                 })?;
         }
         for receiver in state.roce_receivers.iter().flatten() {
-            // At most one ACK or NACK per data arrival (P16: no CNP).
+            // At most one ACK or NACK per data arrival (no CNP).
             let arrivals = work.data_by_flow[receiver.flow.0 as usize];
             allocations = allocations.checked_add(arrivals).ok_or_else(|| {
                 ValidationError::new(format!(
@@ -9952,7 +9936,7 @@ pub(crate) fn packet(image: &SimulationImage, id: PayloadId) -> Option<&crate::P
         .map(|index| &image.initial_packets[index])
 }
 
-/// Pre-index reference scans, retained as the oracle of the T20j equality gate.
+/// Reference scans for checking the flow index.
 ///
 /// Every function below is the exact expression the flow-indexed path replaced. They are
 /// compiled only for the test-hook surface and exist so that
@@ -10061,9 +10045,9 @@ mod legacy_scans {
         fresh.max(retransmission)
     }
 
-    /// P14's `stage_generator` before the P14 perf fix — the first generator whose flow is `id`,
-    /// in `host_states`-then-`generators` order. It ran once per flow in `validate_flows`, once
-    /// per initial packet in `validate_packets_and_derive_delays`, and at every stage predecessor.
+    /// Reference scan for the first generator whose flow is `id`, in `host_states` then
+    /// `generators` order. Flow, initial-packet and stage-predecessor lookups must agree with this
+    /// scan.
     pub(super) fn generator_for_flow(
         image: &SimulationImage,
         id: crate::FlowId,
@@ -10075,8 +10059,8 @@ mod legacy_scans {
             .find(|generator| generator.flow == id)
     }
 
-    /// `validate_collective_stage`'s `find_stage` before the P14 perf fix — the first generator,
-    /// in `host_states`-then-`generators` order, whose collective identity sits at `position`.
+    /// Reference scan for the first generator at collective `position`, in `host_states` then
+    /// `generators` order.
     pub(super) fn collective_stage(
         image: &SimulationImage,
         position: super::CollectivePosition,
@@ -10194,8 +10178,6 @@ pub fn validate_flow_index_builds_stage_lookups_for_testing(image: &SimulationIm
     FlowIndex::build(image).has_stage_generators()
 }
 
-/// P14 perf equality gate for the flow-keyed generator lookup alone.
-///
 /// Compares [`FlowIndex::generator_for_flow`] with the scan it replaced. Unlike the full
 /// [`assert_validate_flow_index_equivalent_for_testing`], it reads nothing but the generator
 /// tables, so it can be pointed at images the validator rejects: duplicate generators for one
@@ -10305,10 +10287,8 @@ pub fn assert_validate_generator_index_equivalent_for_testing(
 /// Proves that the flow-indexed validator answers every per-generator query exactly as the
 /// pre-index linear scans did, on `image`.
 ///
-/// This is the T20j verdict-equality gate. It compares, site by site, the value the shipped path
-/// derives against the value the retained scan derives: identical element *sequences* where a
-/// diagnostic names the first offender, and identical folds everywhere else. It reports the first
-/// disagreement instead of panicking so the caller can name the fixture.
+/// Compare the exact sequence of elements where a diagnostic names the first offender, and the
+/// folded values elsewhere. Return the first disagreement so the caller can name the fixture.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub fn assert_validate_flow_index_equivalent_for_testing(
@@ -10539,15 +10519,9 @@ mod tests {
         assert!(size_of::<super::FutureWork>() <= 4 * size_of::<Vec<u64>>());
     }
 
-    /// Every validator that asks about a generator's stage receives this view by value, so its
-    /// size is the number of bytes copied per call, once per generator in each of the validators
-    /// that walk the generator tables, on every image, stageless ones included. Holding the stage
-    /// record by value made the view the generator reference plus a copied
-    /// `Option<CollectiveStage>`, 144 B. The bound was motivated by `validate`'s residue on E1's
-    /// stageless image, 5.6 M instructions more than `main` (948a0e9); borrowing the record
-    /// recovered about 2.3 M of it, and the other 3.3 M is not attributed to the copy
-    /// (`days-gpu/evidence/P14/e1-residue.md`). A reference to the record in the host's stage
-    /// table keeps the view at two pointers, the reference and the niche-packed optional one.
+    /// Validation copies this view for every generator, even in images without stages. Borrowing
+    /// the stage record keeps it to two pointers. The optional reference uses the null pointer
+    /// niche.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn staged_generator_view_is_two_pointers() {
