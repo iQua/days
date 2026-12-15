@@ -211,6 +211,7 @@ fn an_unbuilt_device_engine_is_an_error_that_names_its_feature() {
 fn metal_matches_the_scalar_fingerprint() {
     let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "metal"]);
     assert!(ok, "{stderr}");
+    assert_smoke_stdout(&stdout, include_str!("fixtures/days_cli/metal.txt"));
     let protocol = record(&stdout, "days_protocol");
     assert_eq!(protocol.len(), 1, "{stdout}");
     assert!(
@@ -235,6 +236,14 @@ fn metal_matches_the_scalar_fingerprint() {
 fn cuda_matches_the_scalar_fingerprint() {
     let (ok, stdout, stderr) = days(&[SMOKE, "--engine", "cuda"]);
     assert!(ok, "{stderr}");
+    let golden = include_str!("fixtures/days_cli/metal.txt")
+        .replace("engine=metal", "engine=cuda")
+        .replace("same_time_continuations=0", "same_time_continuations=890")
+        .replace(
+            "round_threads_per_block=256 cuda_device=none",
+            "round_threads_per_block=64 cuda_device=0",
+        );
+    assert_smoke_stdout(&stdout, &golden);
     let protocol = record(&stdout, "days_protocol");
     assert_eq!(protocol.len(), 1, "{stdout}");
     assert!(
@@ -266,6 +275,7 @@ fn an_aicb_scenario_prints_its_workload_manifest() {
         "1000",
     ]);
     assert!(ok, "{stderr}");
+    assert_smoke_stdout(&stdout, include_str!("fixtures/days_cli/aicb.txt"));
     let manifest = record(&stdout, "days_workload");
     assert_eq!(manifest.len(), 1, "{stdout}");
     assert!(
@@ -324,5 +334,137 @@ fn sparse_ep36_pipeline_drains_with_the_pinned_result() {
         result[0]
             .contains("result_bytes=6229755 result_fnv1a64=592ede00e716ed9d pending_events=0 "),
         "{stdout}"
+    );
+}
+
+// Captured on b3d7118. Only clocks, their derived statistics and the number of
+// owner batches merged before the next wake depend on host scheduling.
+fn assert_smoke_stdout(stdout: &str, golden: &str) {
+    let mut expected = golden.to_owned();
+    for token in golden.split_ascii_whitespace() {
+        let Some((key, format)) = token.split_once('=') else {
+            continue;
+        };
+        if !format.starts_with('{') {
+            continue;
+        }
+        let value = stdout
+            .split_ascii_whitespace()
+            .filter_map(|field| field.split_once('='))
+            .find(|(name, _)| *name == key)
+            .unwrap()
+            .1;
+        let rendered = match format {
+            "{int}" => value.parse::<u128>().unwrap().to_string(),
+            "{3}" => format!("{:.3}", value.parse::<f64>().unwrap()),
+            "{6}" => format!("{:.6}", value.parse::<f64>().unwrap()),
+            _ => panic!("{format}"),
+        };
+        expected = expected.replace(&format!(" {token}"), &format!(" {key}={rendered}"));
+    }
+    assert_eq!(stdout, expected);
+}
+
+const SCALAR_STDOUT: &str = include_str!("fixtures/days_cli/scalar.txt");
+const CPU_STDOUT: &str = include_str!("fixtures/days_cli/cpu.txt");
+
+#[test]
+fn smoke_stdout_matches_main() {
+    for (args, golden) in [
+        (&[SMOKE, "--engine", "scalar"][..], SCALAR_STDOUT),
+        (
+            &[SMOKE, "--engine", "cpu", "--workers", "2"][..],
+            CPU_STDOUT,
+        ),
+    ] {
+        let (ok, stdout, stderr) = days(args);
+        assert!(ok, "{stderr}");
+        assert_smoke_stdout(&stdout, golden);
+    }
+}
+
+#[test]
+fn output_saves_the_fingerprinted_bytes_and_every_record() {
+    let root = tempfile::tempdir().unwrap();
+    let mut states = Vec::new();
+    for (engine, extra, repetitions) in [
+        ("scalar", &[][..], 1),
+        ("cpu", &["--workers", "2", "--repetitions", "2"][..], 2),
+    ] {
+        let dir = root.path().join("results").join(engine);
+        let mut args = vec![SMOKE, "--engine", engine, "--output", dir.to_str().unwrap()];
+        args.extend(extra);
+        let (ok, stdout, stderr) = days(&args);
+        assert!(ok, "{stderr}");
+        let state = std::fs::read(dir.join("state.txt")).unwrap();
+        let hash = state.iter().fold(0xcbf29ce484222325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        let fingerprint = format!("result_bytes={} result_fnv1a64={hash:016x}", state.len());
+        assert_eq!(fingerprint, SMOKE_RESULT);
+        assert_eq!(stdout.matches(&fingerprint).count(), repetitions);
+        assert!(state.starts_with(b"RunResult {\n"));
+        states.push(state);
+
+        let summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["scenario"], SMOKE);
+        assert_eq!(
+            summary["scenario_sha256"],
+            "a715aa8e4492583c1727224f161b61324d653382d331d270fb1850863f2a5440"
+        );
+        assert_eq!(summary["engine"], engine);
+        assert_eq!(summary["options"], serde_json::json!(args));
+        assert!(summary.get("git_revision").is_some());
+        assert!(
+            summary["finished_unix_ns"].as_u64().unwrap()
+                >= summary["started_unix_ns"].as_u64().unwrap()
+        );
+        let records = summary["records"].as_array().unwrap();
+        assert_eq!(records.len(), repetitions * 2);
+        for (saved, line) in records.iter().zip(stdout.lines()) {
+            for field in line.split_ascii_whitespace() {
+                let (key, value) = field.split_once('=').unwrap();
+                assert_eq!(saved[key], value, "{field}");
+            }
+        }
+    }
+    assert_eq!(states[0], states[1]);
+}
+
+#[test]
+fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("scenario with spaces x=y.toml");
+    std::fs::copy(SMOKE, &config).unwrap();
+    let mut args = vec![
+        config.to_str().unwrap(),
+        "--engine",
+        "scalar",
+        "--output",
+        dir.path().to_str().unwrap(),
+    ];
+    let (ok, stdout, stderr) = days(&args);
+    assert!(
+        !ok && stdout.is_empty() && stderr.contains("--force"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("state.txt").exists());
+    args.push("--force");
+    for _ in 0..2 {
+        let (ok, _, stderr) = days(&args);
+        assert!(ok, "{stderr}");
+        let summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("summary.json")).unwrap())
+                .unwrap();
+        assert_eq!(summary["records"][0]["config"], args[0]);
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            std::fs::read(SMOKE).unwrap()
+        );
+    }
+    assert_eq!(
+        days_exit_code(&[SMOKE, "--engine", "scalar", "--force"]),
+        Some(2)
     );
 }

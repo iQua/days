@@ -1193,6 +1193,15 @@ pub fn compile_config_with_display(
     route_workers: RouteWorkers,
     backend: Backend,
 ) -> Result<CompiledScenario, CompileError> {
+    compile_config_with_source(path, route_workers, backend).map(|(scenario, _)| scenario)
+}
+
+/// Retain the exact input text for callers that need to fingerprint the scenario.
+pub fn compile_config_with_source(
+    path: impl AsRef<Path>,
+    route_workers: RouteWorkers,
+    backend: Backend,
+) -> Result<(CompiledScenario, String), CompileError> {
     compile_scenario::<false>(path.as_ref(), route_workers, backend, &mut None)
 }
 
@@ -1202,7 +1211,7 @@ pub fn compile_config_with_witnesses(
     path: impl AsRef<Path>,
 ) -> Result<(SimulationImage, LoweringWitnesses), CompileError> {
     let mut inputs = None;
-    let scenario = compile_scenario::<true>(
+    let (scenario, _) = compile_scenario::<true>(
         path.as_ref(),
         RouteWorkers::serial(),
         Backend::Scalar,
@@ -1250,15 +1259,18 @@ fn compile_scenario<const CAPTURE: bool>(
     route_workers: RouteWorkers,
     backend: Backend,
     inputs: &mut Option<LoweringWitnesses>,
-) -> Result<CompiledScenario, CompileError> {
+) -> Result<(CompiledScenario, String), CompileError> {
     let content = read_scenario(path)?;
-    match compile_text_impl::<CAPTURE, CAPTURE>(&content, route_workers, None, backend, inputs) {
-        // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
-        Err(error @ CompileError::Parse(_)) => {
-            compile_adapter::<CAPTURE>(path, &content, route_workers, backend, error, inputs)
-        }
-        other => other,
-    }
+    let scenario =
+        match compile_text_impl::<CAPTURE, CAPTURE>(&content, route_workers, None, backend, inputs)
+        {
+            // Adapter scenarios derive their `[switch]` table before they reach ordinary lowering.
+            Err(error @ CompileError::Parse(_)) => {
+                compile_adapter::<CAPTURE>(path, &content, route_workers, backend, error, inputs)
+            }
+            other => other,
+        }?;
+    Ok((scenario, content))
 }
 
 #[cold]
