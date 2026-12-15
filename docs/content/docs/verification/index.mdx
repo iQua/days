@@ -1,13 +1,13 @@
 ---
 title: Conformance Verification (LeanGuard)
-description: Trace-certificate checking and executable Lean models for both Days engines.
+description: Trace-certificate checking and executable Lean models for Days and the legacy engine.
 ---
 
-**Scope: Days AGO and Legacy Days.** Days ships a Lean 4 verification tree under `lean/`. It has two related surfaces:
+**Scope: Days and the legacy engine.** The repository ships a Lean 4 verification tree under `lean/`. It has two related surfaces:
 
 - **Legacy protocol certificates**: `days-legacy`, built with the `lean` Cargo feature, writes
   `*_events.csv` files. LeanGuard canonicalizes and replays those traces.
-- **Days AGO certificates and proofs**: the executor exposes exact-integer transition records for
+- **Days certificates and proofs**: the executor exposes exact-integer transition records for
   TCP, AQM, DCQCN, RoCE queue pairs, PFC, schedulers, rate sources, and collectives. The
   `days_*_check` executables replay their CSV projections using the executor's complete `EventKey`, while
   `lean/DaysExecutor/` formalizes the image, transition, safe-horizon, and round-execution model.

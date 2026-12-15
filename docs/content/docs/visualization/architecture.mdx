@@ -3,7 +3,7 @@ title: Visualization Architecture
 description: How the executor shares sampled windows and exact rounds with the recorder and viewer, and what observation costs.
 ---
 
-**Scope: Days AGO.** The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
+**Scope: Days.** The visualization has four parts. Each part has one job, and only the first runs inside the simulator.
 
 ```text
  available today:
@@ -34,7 +34,7 @@ Packet animators such as NetAnim replay timestamped transmissions. That works of
 - If the display polls each LP on a timer, it can pair a queue already drained at 90 ns with another queue still waiting for its 20 ns drain. Those two states never coexist in simulation time.
 - Sorting a full trace fixes the order but needs proof that the trace is complete before any prefix can be shown.
 
-Days AGO already computes a common boundary. After the drain and exchange of a round, every LP has processed all events before `H`, and no remote arrival can land before `H`. All gauges in a round therefore describe the same instant, and all counters cover the same interval `[F, H)` across workers and partitions. The viewer shows that interval and the state at its right edge.
+Days already computes a common boundary. After the drain and exchange of a round, every LP has processed all events before `H`, and no remote arrival can land before `H`. All gauges in a round therefore describe the same instant, and all counters cover the same interval `[F, H)` across workers and partitions. The viewer shows that interval and the state at its right edge.
 
 By default the live CPU recorder requests a sample in the existing worker wake for the first round and again when at least 33 ms have elapsed. Owners read cumulative departure bytes and current gauges before replying. Finish supplies the last cut if any rounds remain. The coordinator subtracts the last published byte totals, combines the gauges and hashes the window. Scheduling can change the cuts and display digest for a given run. It cannot change the confirmed simulation result.
 

@@ -3,7 +3,7 @@ title: Trace schema conventions
 description: Canonical keys and integer encodings for legacy and exact certificates.
 ---
 
-**Scope: Days AGO and Legacy Days.** There is no single global CSV schema. Each certificate family defines its own
+**Scope: Days and the legacy engine.** There is no single global CSV schema. Each certificate family defines its own
 row type, required fields, event vocabulary, and replay rule.
 
 ## Legacy LeanGuard CSVs
@@ -19,9 +19,9 @@ suffixes (`*_ns`, `*_bps`, `*_bytes`), and fixed-point values such as
 `*_ppb`. Inapplicable kind-specific columns are empty; the checker enforces the
 required subset for each kind.
 
-## Days AGO certificates
+## Days certificates
 
-Days AGO events already carry integer nanosecond time. Its certificate
+Days events already carry integer nanosecond time. Its certificate
 projections use the complete canonical key:
 
 ```text
@@ -30,7 +30,7 @@ projections use the complete canonical key:
 
 The TCP serializer sorts by this key and rejects duplicates. Some `days_*_check`
 checkers instead require the input to be in strict canonical order and
-reject an out-of-order row. Days AGO families cover TCP Reno/CUBIC, SP,
+reject an out-of-order row. Days families cover TCP Reno/CUBIC, SP,
 rate/PFC/DRR/WRR mechanisms, AQM, DCQCN, RoCE queue pairs, and collectives.
 
 ## Diagnostics

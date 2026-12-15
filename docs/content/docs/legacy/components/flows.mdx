@@ -3,7 +3,7 @@ title: Flows
 description: Legacy Days source and sink actors, flow types, dependencies, and routing tables.
 ---
 
-**Scope: Legacy Days.** For the Days AGO flow model, see [Flows](/docs/components/flows).
+**Scope: Legacy Days.** For the Days flow model, see [Flows](/docs/components/flows).
 
 The legacy CLI builds Nexosim source and sink actors. Each `Flow` records its endpoints, type, traffic, route selection, priority, and dependency IDs. `Topology::attach_flows` creates one `PacketSource` and one `PacketSink` actor for every concrete flow.
 
@@ -38,7 +38,7 @@ cnp_priority = 0
 
 Rates must satisfy `min_rate_gbps <= rate_gbps <= max_rate_gbps`. `g` and `mi_factor` must lie in `0..=1`; priorities must lie in `0..=7`. The strict loader rejects any other key in this table.
 
-This is the paper-form controller. Days AGO replaced it in P16 with the Mellanox form, whose `[flow.traffic.dcqcn]` keys are on the [Days AGO flows](/docs/configuration/flows#dcqcn) page. The two tables differ: Days AGO rejects `mi_factor`, `rtt_ns` and `increase_byte_threshold` by name, and the strict legacy loader rejects the keys only Days AGO has (`alpha_resume_interval_ns`, `rate_decrease_interval_ns`, `rp_timer_ns`, `fast_recovery_times`, `clamp_target_rate`). The committed `configs/dcqcn_*.toml` and `configs/ci/leanguard_dcqcn.toml` scenarios set `mi_factor` and are legacy inputs; the Days AGO DCQCN fixtures are under `configs/p14/`, `configs/p15/` and `configs/p16/`.
+This is the paper-form controller. Days replaced it in P16 with the Mellanox form, whose `[flow.traffic.dcqcn]` keys are on the [Days flows](/docs/configuration/flows#dcqcn) page. The two tables differ: Days rejects `mi_factor`, `rtt_ns` and `increase_byte_threshold` by name, and the strict legacy loader rejects the keys only Days has (`alpha_resume_interval_ns`, `rate_decrease_interval_ns`, `rp_timer_ns`, `fast_recovery_times`, `clamp_target_rate`). The committed `configs/dcqcn_*.toml` and `configs/ci/leanguard_dcqcn.toml` scenarios set `mi_factor` and are legacy inputs; the Days DCQCN fixtures are under `configs/p14/`, `configs/p15/` and `configs/p16/`.
 
 ## Routing
 

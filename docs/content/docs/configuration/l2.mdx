@@ -1,16 +1,16 @@
 ---
 title: Link Layer (L2 / PFC)
-description: Days AGO and legacy PFC configuration with backend limits.
+description: Days and legacy PFC configuration with backend limits.
 ---
 
-**Scope: Days AGO and Legacy Days.** `link.mode` accepts `None` and `Pfc`:
+**Scope: Days and the legacy engine.** `link.mode` accepts `None` and `Pfc`:
 
 ```toml
 [link]
 mode = "Pfc"
 ```
 
-`None` is the default. Legacy `Pfc` requires `cargo build -p days-legacy --features l2_pfc`. Days AGO supports lowered PFC on Scalar, CPU, Metal, and CUDA without that legacy feature.
+`None` is the default. Legacy `Pfc` requires `cargo build -p days-legacy --features l2_pfc`. Days supports lowered PFC on Scalar, CPU, Metal, and CUDA without that legacy feature.
 
 ## Legacy PFC
 
@@ -39,9 +39,9 @@ Every vector must contain eight entries, one for each 802.1Q priority.
 
 The gate converts pause quanta to seconds as `pause_quanta * 512 / link_rate_bps`.
 
-## Days AGO PFC
+## Days PFC
 
-Days AGO requires `[link.pfc]` with eight-entry `xoff`, `xon`, and `buffer_capacity` arrays (or, on the Spectrum-X topology, the `by_tier` and `headroom_by_rate` tables [below](#thresholds-by-switch-tier-on-the-rail-fabric)). It implements edge-triggered XOFF/XON. Omit `refresh_interval` and `drain_interval`, or set them to zero; nonzero timer values produce this rejection:
+Days requires `[link.pfc]` with eight-entry `xoff`, `xon`, and `buffer_capacity` arrays (or, on the Spectrum-X topology, the `by_tier` and `headroom_by_rate` tables [below](#thresholds-by-switch-tier-on-the-rail-fabric)). It implements edge-triggered XOFF/XON. Omit `refresh_interval` and `drain_interval`, or set them to zero; nonzero timer values produce this rejection:
 
 ```text
 PFC refresh/drain timers are outside the T25 executor mechanism; use edge-triggered XOFF/XON

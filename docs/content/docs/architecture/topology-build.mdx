@@ -3,7 +3,7 @@ title: Topology Build Pipeline
 description: How shared graph configuration becomes an exact image or legacy model graph.
 ---
 
-**Scope: Days AGO and Legacy Days.** Both engines start with the shared topology builder, then diverge into different runtime representations.
+**Scope: Days and the legacy engine.** Both engines start with the shared topology builder, then diverge into different runtime representations.
 
 ## 1. Build the shared graph
 
@@ -13,9 +13,9 @@ description: How shared graph configuration becomes an exact image or legacy mod
 - `HostAttachments`, which maps semantic host IDs to attachment switches
 - `TopologyProfile`, used by topology-specific routing and lowering
 
-Supported inputs are FatTree, Torus, Dragonfly, Spectrum-X (`src/topos/rail.rs`, Days AGO only), and custom `edges`/`hosts` graphs. Host IDs are not assumed to be switch IDs; all flow pairing and routing resolves them through `HostAttachments`.
+Supported inputs are FatTree, Torus, Dragonfly, Spectrum-X (`src/topos/rail.rs`, Days only), and custom `edges`/`hosts` graphs. Host IDs are not assumed to be switch IDs; all flow pairing and routing resolves them through `HostAttachments`.
 
-## 2A. Compile a Days AGO image
+## 2A. Compile a Days image
 
 `compile_config` in `src/scenario/compile.rs` validates the exact-model vocabulary and creates stable semantic IDs. It lowers:
 
@@ -27,7 +27,7 @@ Supported inputs are FatTree, Torus, Dragonfly, Spectrum-X (`src/topos/rail.rs`,
 
 Exact scheduling supports FIFO, strict priority, WFQ, DRR, and WRR. The exact compiler rejects VirtualClock. Exact routing supports shortest path, `FatTreeEcmp`, and `SimAiEcmp`. `FatTreeEcmp` requires a canonical FatTree and derives a stable semantic flow hash rather than using construction order; `SimAiEcmp` requires the Spectrum-X fabric and hashes each flow's SimAI addresses and port with Murmur3, as SimAI does.
 
-Flow sets support `Random`, `SwitchOffsetHalf`, and `SameSwitchNext` pairing. Days AGO collectives are `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, and `SendRecv`, over byte-terminated TCP or RoCE queue pairs, and `[[compute]]` adds delay-only compute stages; see [Collectives](/docs/configuration/collectives). An AICB trace lowers through the same path from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
+Flow sets support `Random`, `SwitchOffsetHalf`, and `SameSwitchNext` pairing. Days collectives are `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, and `SendRecv`, over byte-terminated TCP or RoCE queue pairs, and `[[compute]]` adds delay-only compute stages; see [Collectives](/docs/configuration/collectives). An AICB trace lowers through the same path from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
 
 Callers pass the completed `SimulationImage` to `executor::validate(image, backend)`. Image invariants are backend-independent; capability checks then reject mechanisms not ported to the selected device.
 

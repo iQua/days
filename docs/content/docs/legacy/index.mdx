@@ -3,7 +3,7 @@ title: Legacy Days
 description: The frozen Nexosim actor-model simulator kept in legacy/ as a running baseline.
 ---
 
-**Scope: Legacy Days only.** Legacy Days is the original Days simulator: an actor-model engine on the vendored Nexosim runtime, in which each network element is a model with private state that communicates by message passing. Days AGO superseded it. The crate `days-legacy` (version 0.4.3) is frozen in `legacy/` and kept as a running baseline: CI still builds, tests, and runs it, but it receives no new features. Its last commit on `main` before Days AGO is tagged `legacy-main-final`.
+**Scope: Legacy Days only.** Legacy Days is the original simulator: an actor-model engine on the vendored Nexosim runtime, in which each network element is a model with private state that communicates by message passing. The current engine, Days, superseded it. The crate `days-legacy` (version 0.4.3) is frozen in `legacy/` and kept as a running baseline: CI still builds, tests, and runs it, but it receives no new features. Its last commit on `main` before Days replaced it is tagged `legacy-main-final`.
 
 ## Run it
 
@@ -42,7 +42,7 @@ cargo test -p days-legacy --features test,dcqcn
 
 ## What only Legacy Days models
 
-Legacy Days accepts parts of the TOML vocabulary that Days AGO rejects at compilation:
+Legacy Days accepts parts of the TOML vocabulary that Days rejects at compilation:
 
 - the VirtualClock scheduler and TCP BBR;
 - sampled arrival and packet-size distributions;

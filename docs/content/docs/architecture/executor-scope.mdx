@@ -1,9 +1,9 @@
 ---
-title: Days AGO Executor
+title: Days Executor
 description: Implemented model coverage, safe-horizon execution, and backend capabilities.
 ---
 
-**Scope: Days AGO.** `src/scenario/compile.rs` lowers supported TOML scenarios into `SimulationImage`; callers then select Scalar, CPU, Metal, or CUDA explicitly, for example with `days --engine`.
+**Scope: Days.** `src/scenario/compile.rs` lowers supported TOML scenarios into `SimulationImage`; callers then select Scalar, CPU, Metal, or CUDA explicitly, for example with `days --engine`.
 
 ## Compiled model
 
@@ -76,6 +76,6 @@ Each layer reports errors once it has enough information:
 | Device planning | Arithmetic/memory-size overflow, an invalid arena layout, or a plan over the device's memory limit (`DeviceMemoryExceeded`; a single-device plan before its capacity-sized host planes are built, a partitioned CUDA plan before upload) |
 | Device attempt and retry | Capacity demand beyond the current plan or configured cap, invalid readback metadata, or checked arithmetic overflow |
 
-Compilation and validation errors name the rejected field, mechanism, or backend and, for device-only gaps, direct callers to scalar or CPU. Unsupported configuration is never silently ignored: every Days AGO table refuses an unknown key, naming the key and the table, and the only keys accepted without being read are the legacy engine's twelve root keys (`LEGACY_ENGINE_ROOT_KEYS`; see [Overview](/docs/configuration/overview#root-keys)).
+Compilation and validation errors name the rejected field, mechanism, or backend and, for device-only gaps, direct callers to scalar or CPU. Unsupported configuration is never silently ignored: every Days table refuses an unknown key, naming the key and the table, and the only keys accepted without being read are the legacy engine's twelve root keys (`LEGACY_ENGINE_ROOT_KEYS`; see [Overview](/docs/configuration/overview#root-keys)).
 
 See [/docs/internals](/docs/internals) for the code-level round, capacity, warm-start, and compaction paths.

@@ -3,7 +3,7 @@ title: Internals
 description: Exact-executor internals and the boundary with the legacy Nexosim engine.
 ---
 
-**Scope: Days AGO.** This page covers the Days AGO executor, which compiles a scenario into a `SimulationImage` and runs it with the Scalar, CPU, Metal, or CUDA backend. The legacy Nexosim runtime is documented separately under [Legacy Days](/docs/legacy/nexosim) because its model, time, and scheduling APIs do not apply to Days AGO.
+**Scope: Days.** This page covers the Days executor, which compiles a scenario into a `SimulationImage` and runs it with the Scalar, CPU, Metal, or CUDA backend. The legacy Nexosim runtime is documented separately under [Legacy Days](/docs/legacy/nexosim) because its model, time, and scheduling APIs do not apply to Days.
 
 <Cards>
   <Card title="Executor map" href="#executor-map" />
@@ -13,14 +13,14 @@ description: Exact-executor internals and the boundary with the legacy Nexosim e
 
 ## Executor map
 
-The Days AGO path has four stages:
+The Days path has four stages:
 
 1. `src/scenario/compile.rs` lowers supported configuration into a `SimulationImage` with stable semantic IDs.
 2. `executor/src/validate.rs` checks image invariants and rejects mechanisms that the selected backend cannot execute.
 3. One of `scalar.rs`, `safe_horizon.rs`, `cpu.rs`, `metal.rs`, or `cuda.rs` applies the shared transition semantics.
 4. The backend returns a normalized `RunResult` containing canonical final state and observations.
 
-Days AGO is an **LP executor**, not an actor runtime. A logical process (LP) owns one host or one switch egress queue. Events have fixed payloads and a canonical key ordered by `(time_ns, phase, origin_node, origin_seq)`; there are no callbacks in the event image. See `executor/src/image.rs` and `executor/src/event.rs`.
+Days is an **LP executor**, not an actor runtime. A logical process (LP) owns one host or one switch egress queue. Events have fixed payloads and a canonical key ordered by `(time_ns, phase, origin_node, origin_seq)`; there are no callbacks in the event image. See `executor/src/image.rs` and `executor/src/event.rs`.
 
 ## Scalar and parallel execution
 

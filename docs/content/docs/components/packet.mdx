@@ -1,13 +1,13 @@
 ---
 title: Packets & Events
-description: Days AGO packet descriptors, event records, and canonical event order.
+description: Days packet descriptors, event records, and canonical event order.
 ---
 
-**Scope: Days AGO.** The legacy actor message is described in [Legacy packet](/docs/legacy/components/packet).
+**Scope: Days.** The legacy actor message is described in [Legacy packet](/docs/legacy/components/packet).
 
 ## Packet and event records
 
-Days AGO separates immutable packet data from scheduling:
+Days separates immutable packet data from scheduling:
 
 - `PacketDescriptor` stores `PayloadId`, `FlowId`, size, one congestion-experienced bit, and a typed `PacketKind`.
 - `Event` stores the target LP, event kind, payload ID, and canonical `EventKey`.

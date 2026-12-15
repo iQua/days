@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Run one scenario on the Days AGO Scalar, CPU, Metal, and CUDA engines.
+description: Run one scenario on the Days Scalar, CPU, Metal, and CUDA engines.
 ---
 
-**Scope: Days AGO.** Run commands from the repository root. Every run below uses the small TCP smoke fixture `configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml`.
+**Scope: Days.** Run commands from the repository root. Every run below uses the small TCP smoke fixture `configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml`.
 
 ## Scalar
 
@@ -44,7 +44,7 @@ A device run prints `record=days_protocol` (the run configuration), `record=days
 
 Run WFQ with `--engine scalar` or `--engine cpu`. Metal and CUDA reject it at validation.
 
-Days AGO rejects mechanisms outside its model at lowering, before backend selection. For example, the legacy RED drop policy produces this error.
+Days rejects mechanisms outside its model at lowering, before backend selection. For example, the legacy RED drop policy produces this error.
 
 ```text
 unsupported drop policy `RED`; Days AGO's only drop rule is TailDrop (RED, RED_ECN and ECN_THRESHOLD were removed in P16): ECN marking is `switch.ecn` or `switch.ecn_by_rate`

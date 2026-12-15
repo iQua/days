@@ -3,7 +3,7 @@ title: LeanGuard (Design)
 description: Legacy and exact-executor trace certificates, canonicalization, and replay.
 ---
 
-**Scope: Days AGO and Legacy Days.** LeanGuard checks an untrusted CSV certificate against executable Lean semantics. A checker parses
+**Scope: Days and the legacy engine.** LeanGuard checks an untrusted CSV certificate against executable Lean semantics. A checker parses
 typed rows, establishes a deterministic order, replays a partial transition function, and prints
 `ACCEPT` or the first `REJECT` diagnostic.
 
@@ -26,9 +26,9 @@ state internally.
 These files are produced only when CSV logging is enabled. `csv_logging` defaults to `true`; setting
 it to `false` suppresses the CSV files and `traces.json`.
 
-### Days AGO certificates
+### Days certificates
 
-Days AGO represents time and protocol state with exact integers. Its certificates use
+Days represents time and protocol state with exact integers. Its certificates use
 the complete canonical `EventKey`:
 
 ```text
@@ -37,7 +37,7 @@ the complete canonical `EventKey`:
 
 The TCP, Static Priority, AQM, rate, PFC, DRR, WRR, WFQ, and collective checkers canonicalize by this key
 (the collective schema adds an activation ordinal where one executor event produces multiple
-rows). The Days AGO DCQCN checker, `days_dcqcn_check`, instead requires the input to already be in strictly increasing
+rows). The Days DCQCN checker, `days_dcqcn_check`, instead requires the input to already be in strictly increasing
 `(EventKey, flow_id)` order, so rows of distinct flows may share a key; the RoCE sender log admits a
 shared key only for the `resume` rows of one RESUME. Any other duplicate key is rejected.
 
@@ -68,23 +68,23 @@ reference transition.
 | `legacy_pfc_check` | legacy PFC |
 | `legacy_cubic_check` | legacy CUBIC micro-events |
 | `legacy_drr_check` | legacy DRR |
-| `legacy_wfq_check` | legacy WFQ (Days AGO WFQ: `days_mechanisms_check wfq`) |
+| `legacy_wfq_check` | legacy WFQ (Days WFQ: `days_mechanisms_check wfq`) |
 | `legacy_aqm_check` | legacy AQM |
 | `legacy_aqm_dcqcn_check` | legacy cross-layer AQM to DCQCN causality |
-| `days_tcp_check` | Days AGO TCP (the Days TCP v1 profile: Reno with NewReno recovery, and CUBIC) |
-| `days_sp_check` | Days AGO Static Priority |
-| `days_mechanisms_check` | Days AGO rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
-| `days_aqm_check` | Days AGO AQM |
-| `days_dcqcn_check` | Days AGO DCQCN |
-| `days_collective_check` | Days AGO collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |
-| `days_roce_check` | Days AGO RoCE queue pairs (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
+| `days_tcp_check` | Days TCP v1 (Reno with NewReno recovery, and CUBIC) |
+| `days_sp_check` | Days Static Priority |
+| `days_mechanisms_check` | Days rate, PFC, DRR, WRR, WFQ or FIFO transitions, TailDrop admission, or ECMP path selection (`rate`, `pfc`, `drr`, `wrr`, `wfq`, `fifo`, `taildrop`, `ecmp`); `replay`: witness replay of sources, routes, service, admission, PFC and scheduling, over one run or a chain of checkpoint windows |
+| `days_aqm_check` | Days AQM |
+| `days_dcqcn_check` | Days DCQCN |
+| `days_collective_check` | Days collective progress; `witnesses`: transport replay plus the collective graph rebuilt from the lowering tables |
+| `days_roce_check` | Days RoCE queue pairs (receiver, sender joined with DCQCN, cross-role); `witnesses`: TCP, DCQCN and RoCE replay from a witness directory |
 | `days_collective_diff` | test only: the collective checker against its retained list-scan reference |
-| `days_aqm_diff` | test only: the Days AGO AQM checker against its retained list-scan reference |
+| `days_aqm_diff` | test only: the Days AQM checker against its retained list-scan reference |
 | `days_witness_schema` | structural check of a witness directory (`run`, `events`, `packets`); no protocol claim |
 
 ## Checker cost
 
-A Days AGO trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
+A Days trace can run to tens of thousands of rows, so the replay passes of the RoCE, DCQCN,
 collective and AQM checkers keep their state in hash maps keyed by flow, queue or stage and do not
 search earlier rows per row: each row looks up its state in constant expected time, or, for the
 collective checker's TCP frontier, in an ordered map (log n). The total is not simply linear in

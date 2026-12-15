@@ -1,18 +1,18 @@
 ---
 title: Collectives
-description: Days AGO ring, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies, and the legacy collective expansion.
+description: Days ring, all-to-all and send/receive collectives over TCP or RoCE queue pairs, with delay-only compute stages and host-matched dependencies, and the legacy collective expansion.
 ---
 
-**Scope: Days AGO and Legacy Days.** Both engines model collective traffic, not application payload arithmetic, and they accept different algorithms.
+**Scope: Days and the legacy engine.** Both engines model collective traffic, not application payload arithmetic, and they accept different algorithms.
 
 | Engine | Algorithms | Transport | Backends |
 | --- | --- | --- | --- |
-| Days AGO | `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, `SendRecv`, plus `[[compute]]` stages | `TCP` or `RoCE` | Scalar, CPU, Metal, and CUDA, byte-identical |
+| Days | `RingAllReduce`, `AllGather`, `ReduceScatter`, `AllToAll`, `SendRecv`, plus `[[compute]]` stages | `TCP` or `RoCE` | Scalar, CPU, Metal, and CUDA, byte-identical |
 | Legacy Days | `Broadcast`, `Gather`, `AllReduce`, `RingAllReduce` | `PacketDistribution`, `TCP`, or feature-gated `DCQCN` | Nexosim |
 
-## Days AGO collectives
+## Days collectives
 
-Days AGO lowers each collective into stage flows in the `SimulationImage`. Every message of every rank is an ordinary TCP flow or RoCE queue pair that carries one chunk, together with the list of stages it waits for. A `[[compute]]` group adds one delay-only stage per host. Groups wait for one another through `after` lists, matched by host: rank `r` of a group waits, at its host, for each listed group that runs on that host. A stage with several predecessors of one kind is a counted join; it starts when every predecessor is complete.
+Days lowers each collective into stage flows in the `SimulationImage`. Every message of every rank is an ordinary TCP flow or RoCE queue pair that carries one chunk, together with the list of stages it waits for. A `[[compute]]` group adds one delay-only stage per host. Groups wait for one another through `after` lists, matched by host: rank `r` of a group waits, at its host, for each listed group that runs on that host. A stage with several predecessors of one kind is a counted join; it starts when every predecessor is complete.
 
 On the Spectrum-X rail fabric, a message between two GPUs of one server does not enter the network: it lowers to a stage notify, a delay-only NVLink message. See [Spectrum-X](/docs/configuration/topology#spectrum-x). An AICB training trace lowers through the same stage groups from a `[workload.aicb]` table; see [Workloads](/docs/configuration/workloads).
 
@@ -91,7 +91,7 @@ Both runs end with `result_bytes=69710 result_fnv1a64=bf4bb10a72685679`. `--engi
 
 Lowering rejects `first_flow_id`, `routing`, a nonempty `graph` and a nonempty `paths`: flow identity comes from the collective stage key, and routes come from the topology. An empty `graph = []` or `paths = []` is accepted and has no effect.
 
-`[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days AGO table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days AGO accepts without reading are the legacy engine's twelve root keys (listed on [Overview](/docs/configuration/overview#root-keys)). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
+`[[collective_set]]` accepts the five algorithms with per-member `sources` and `sinks` lists (an all-to-all or send/receive member takes `sources` only); each member lowers as the same `[[collective]]` would. A set has no `name`, `after`, `stream`, `channels`, `chunk`, or `alltoall` key. Like every Days table, it refuses an unknown key, naming the key and the table it sits in, so a stage-group key written on a set, or a misspelled key anywhere, fails to lower rather than being ignored. The only keys Days accepts without reading are the legacy engine's twelve root keys (listed on [Overview](/docs/configuration/overview#root-keys)). A `traffic` table's `arr_dist` and `pkt_size_dist` must be one-line inline tables with no comment and no trailing comma.
 
 ### `[[compute]]` fields
 
@@ -453,7 +453,7 @@ arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
 pkt_size_dist = { type = "DiscreteUniform", low = 512, high = 512 }
 ```
 
-`collective_count` gives the number of members in the set. Each nested source/sink list must contain `flow_count` endpoints. Legacy reserves a contiguous concrete-flow range for each member; RingAllReduce uses its expanded flow count for that reservation. Days AGO also accepts `[[collective_set]]` for all five of its algorithms, with the per-member rules of `[[collective]]` and without its stage-group keys (see [`[[collective]]` fields](#collective-fields)).
+`collective_count` gives the number of members in the set. Each nested source/sink list must contain `flow_count` endpoints. Legacy reserves a contiguous concrete-flow range for each member; RingAllReduce uses its expanded flow count for that reservation. Days also accepts `[[collective_set]]` for all five of its algorithms, with the per-member rules of `[[collective]]` and without its stage-group keys (see [`[[collective]]` fields](#collective-fields)).
 
 ## Legacy TCP application buffers
 
