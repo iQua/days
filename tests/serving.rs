@@ -248,13 +248,62 @@ fn routing_sees_outstanding_work_and_only_observed_inbound_bytes() {
     assert_eq!(routes(&cfg, &trace), [(0, 2), (1, 3), (1, 2)]);
     cfg.placement = Placement::FewestHops(vec![vec![5, 3], vec![3, 5]]);
     assert_eq!(routes(&cfg, &trace), [(0, 3), (1, 2), (1, 2)]);
+    // With equal network costs, the first request's two pages outweigh the second's one.
+    cfg.placement = Placement::FewestHops(vec![vec![3, 3]; 2]);
+    assert_eq!(routes(&cfg, &trace), [(0, 2), (1, 3), (1, 3)]);
     cfg.placement = Placement::LeastInboundBytes;
+    assert_eq!(routes(&cfg, &trace), [(0, 2), (1, 3), (1, 3)]);
     let trace = [
         request(0, 0, 17, 1),
         request(1, 13, 2, 5),
         request(2, 34, 1, 1),
     ];
     assert_eq!(routes(&cfg, &trace), [(0, 2), (0, 3), (0, 2)]);
+}
+
+#[test]
+fn network_ties_spread_arrivals_during_prefill_on_a_fresh_h1_cluster() {
+    // Four leaves, each with one prefill and three decode servers, all TP8.
+    let ranks = |server: u64| (server * 8..server * 8 + 8).collect::<Vec<_>>();
+    let mut cfg = config();
+    cfg.decision_ns = 1_000_000;
+    cfg.stop_ns = 2_000_000_000;
+    cfg.kv_bytes_per_token = 327_680;
+    cfg.routing = PrefillRouting::LeastTokens;
+    cfg.prefill = Pool {
+        ranks: (0..4).map(ranks).collect(),
+        max_num_batched_tokens: 4096,
+        kv_blocks: 256,
+        ..pool(0, 40_000_000)
+    };
+    cfg.decode = Pool {
+        ranks: (4..16).map(ranks).collect(),
+        kv_blocks: 256,
+        ..pool(0, 10_000_000)
+    };
+    // Both bursts arrive before the first transfer starts.
+    let trace: Vec<_> = (0..24)
+        .map(|id| request(id, id / 12 * 5_000_000, 512, 16))
+        .collect();
+    let hops = (0..4)
+        .map(|p| (0..12).map(|d| if p == d / 3 { 3 } else { 5 }).collect())
+        .collect();
+    let mut distribution = |placement| {
+        cfg.placement = placement;
+        let result = run(&cfg, &trace, &mut StubFabric::new(5_000_000, 0)).unwrap();
+        let mut counts = [0; 12];
+        for o in result.outcomes {
+            let replica = o.decode - 4;
+            if matches!(cfg.placement, Placement::FewestHops(_)) {
+                assert_eq!(replica / 3, o.prefill);
+            }
+            counts[replica] += 1;
+        }
+        counts
+    };
+    let local = distribution(Placement::FewestHops(hops));
+    let inbound = distribution(Placement::LeastInboundBytes);
+    assert_eq!([local, inbound], [[2; 12]; 2]);
 }
 
 #[test]

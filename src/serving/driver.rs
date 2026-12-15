@@ -40,10 +40,12 @@ impl Driver<'_> {
             Placement::RoundRobin => index % d.len(),
             placement => (0..d.len())
                 .min_by_key(|&i| match placement {
-                    Placement::LeastTokens => d[i].outstanding_tokens,
-                    Placement::LeastBlocks => d[i].outstanding_blocks,
-                    Placement::FewestHops(hops) => u128::from(hops[prefill][i]),
-                    Placement::LeastInboundBytes => d[i].inbound_bytes,
+                    Placement::LeastTokens => (d[i].outstanding_tokens, 0),
+                    Placement::LeastBlocks => (d[i].outstanding_blocks, 0),
+                    Placement::FewestHops(hops) => {
+                        (u128::from(hops[prefill][i]), d[i].outstanding_blocks)
+                    }
+                    Placement::LeastInboundBytes => (d[i].inbound_bytes, d[i].outstanding_blocks),
                     Placement::RoundRobin => unreachable!(),
                 })
                 .unwrap(),

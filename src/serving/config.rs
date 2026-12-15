@@ -83,7 +83,9 @@ pub enum PrefillRouting {
     LeastTokens,
 }
 
-/// Choose the decode replica at arrival. Ties go to the lowest instance ID.
+/// Choose the decode replica at arrival. Equal hop counts or inbound bytes
+/// favor fewer outstanding KV blocks, including requests still in prefill.
+/// Remaining ties go to the lowest instance ID.
 #[derive(Clone, Debug)]
 pub enum Placement {
     RoundRobin,
