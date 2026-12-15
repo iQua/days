@@ -257,3 +257,108 @@ fn a_marker_on_the_grid_is_observed_once_in_the_next_cell() {
     }
     assert!(fabric.advance(54_000).is_err());
 }
+
+const RAIL: &str = "configs/serving/rail32.toml";
+
+fn rail32() -> Config {
+    Config {
+        stop_ns: 100_000,
+        prefill: pool(vec![(0..8).collect(), (16..24).collect()], 100),
+        decode: pool(vec![(24..32).collect(), (8..16).collect()], 50),
+        ..dense()
+    }
+}
+
+#[test]
+fn placement_observes_inbound_bytes_until_the_exact_receiver_marker() {
+    let mut cfg = rail32();
+    cfg.placement = Placement::LeastInboundBytes;
+    // Both replicas have one page assigned. The short KV arrives first.
+    // P0 -> D0 finishes at 5117 + 12*180 + 2540 + 1, inside the second cell.
+    for (arrival, target) in [(9_817, 3), (9_818, 2)] {
+        let requests = [
+            request(1, 17, 12, 2),
+            request(2, 17, 3, 4),
+            request(3, arrival, 1, 1),
+        ];
+        let trace = grid(RAIL, &cfg, &requests, scalar);
+        assert_eq!(trace.log.outcomes[2].decode, target);
+    }
+}
+
+#[test]
+fn colocated_kv_uses_a_declared_lane_between_replica_leaders() {
+    let mut cfg = rail32();
+    cfg.prefill.ranks = vec![vec![0, 1]];
+    cfg.decode.ranks = vec![vec![2, 3]];
+    cfg.placement = rail_placement(&cfg);
+    assert!(matches!(&cfg.placement, Placement::FewestHops(m) if m == &[[0]]));
+    let trace = grid(RAIL, &cfg, &[request(1, 17, 1, 1)], scalar);
+    // On the same server a 9,000 B message takes 2*(25+25) ns.
+    assert_eq!(trace.log.outcomes[0].token_times_ns, [10_268]);
+}
+
+fn rail_placement(cfg: &Config) -> Placement {
+    let scenario: toml::Table =
+        toml::from_str(include_str!("../configs/serving/rail32.toml")).unwrap();
+    let rail = days::topos::rail::RailTopology::new(
+        &scenario["topology"]["spectrum_x"]
+            .clone()
+            .try_into()
+            .unwrap(),
+    )
+    .unwrap();
+    Placement::fewest_hops(&rail, &cfg.prefill, &cfg.decode).unwrap()
+}
+
+#[test]
+fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
+    let requests = [
+        request(1, 17, 12, 2),
+        request(2, 17, 3, 4),
+        request(3, 8_400, 17, 1),
+        request(4, 8_400, 2, 3),
+        request(5, 8_400, 1, 4),
+    ];
+    for (routing, sources) in [
+        (PrefillRouting::RoundRobin, [0, 1, 0, 1, 0]),
+        (PrefillRouting::LeastTokens, [0, 1, 0, 1, 1]),
+    ] {
+        let mut cfg = rail32();
+        cfg.routing = routing;
+        let hops = rail_placement(&cfg);
+        assert!(matches!(&hops, Placement::FewestHops(m) if m == &[[4, 2], [2, 4]]));
+        for (placement, targets) in [
+            (Placement::RoundRobin, [2, 3, 2, 3, 2]),
+            (Placement::LeastTokens, [2, 3, 2, 2, 3]),
+            (Placement::LeastBlocks, [2, 3, 2, 3, 3]),
+            (Placement::LeastInboundBytes, [2, 3, 3, 3, 3]),
+            (hops, sources.map(|p| 3 - p)),
+        ] {
+            cfg.placement = placement;
+            let trace = o1(RAIL, &cfg, &requests);
+            let mut expected = Vec::new();
+            for (i, outcome) in trace.log.outcomes.iter().enumerate() {
+                assert_eq!((outcome.prefill, outcome.decode), (sources[i], targets[i]));
+                assert_eq!(
+                    outcome.token_times_ns.len() as u64,
+                    requests[i].output_tokens
+                );
+                let src = cfg.prefill.ranks[sources[i]][0];
+                let dst = cfg.decode.ranks[targets[i] - 2][0];
+                expected.push((src, dst, if src / 16 == dst / 16 { 2 } else { 4 }));
+            }
+            let mut actual: Vec<_> = trace
+                .image
+                .flows
+                .iter()
+                .filter(|flow| flow.source != flow.target)
+                .map(|flow| (flow.source.0, flow.target.0, flow.route.len()))
+                .collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+            assert_eq!(trace.summary.dropped_packets, 0);
+        }
+    }
+}

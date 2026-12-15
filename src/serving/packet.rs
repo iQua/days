@@ -48,7 +48,7 @@ impl<R: FnMut(&SimulationImage, u64) -> Result<RunResult, String>> PacketFabric<
         let t = &cfg.kv_transport;
         let mtu = workload_transport_mtu(&t.flow_type, t.priority, &t.traffic)
             .map_err(|e| e.to_string())?;
-        let instances: Vec<_> = cfg
+        let mut instances: Vec<_> = cfg
             .prefill
             .ranks
             .iter()
@@ -58,6 +58,16 @@ impl<R: FnMut(&SimulationImage, u64) -> Result<RunResult, String>> PacketFabric<
                 min_ep_message_bytes: 1,
             })
             .collect();
+        // Only replica leaders can exchange KV. A colocated pair needs its
+        // notify lane declared before the base link IDs are assigned.
+        let leaders = instances
+            .iter()
+            .filter_map(|i| i.ranks.first().copied())
+            .collect();
+        instances.push(Instance {
+            ranks: leaders,
+            min_ep_message_bytes: 1,
+        });
         let checkpoint =
             Graft::new(path, None, &instances, mtu, cfg.decision_ns).map_err(|e| e.to_string())?;
         if checkpoint.image().stop_time_ns != cfg.stop_ns {

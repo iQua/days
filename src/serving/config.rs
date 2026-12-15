@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use days_executor::RoutingSkew;
 
 use crate::scenario::{workload::Transport, workload_transport_mtu};
+use crate::topos::rail::RailTopology;
 
 use super::Request;
 
@@ -97,6 +98,45 @@ pub enum Placement {
     FewestHops(Vec<Vec<u64>>),
     /// Bytes between observed prefill completion and KV marker completion.
     LeastInboundBytes,
+}
+
+impl Placement {
+    /// Count fabric links between the first ranks used for KV. Same-server
+    /// transfers use NVLink, so they cross no fabric links.
+    pub fn fewest_hops(rail: &RailTopology, prefill: &Pool, decode: &Pool) -> Result<Self, String> {
+        let rail = rail.profile();
+        let leader = |group: &[u64]| {
+            group
+                .first()
+                .copied()
+                .filter(|&r| r < u64::from(rail.gpus))
+                .map(|r| r as u32)
+                .ok_or("missing or out-of-range KV endpoint")
+        };
+        let targets = decode
+            .ranks
+            .iter()
+            .map(|group| leader(group))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut hops = Vec::with_capacity(prefill.ranks.len());
+        for group in &prefill.ranks {
+            let src = leader(group)?;
+            let row = targets
+                .iter()
+                .map(|&dst| {
+                    if rail.server_of(src) == rail.server_of(dst) {
+                        0
+                    } else if rail.asw_of(src) == rail.asw_of(dst) {
+                        2
+                    } else {
+                        4
+                    }
+                })
+                .collect();
+            hops.push(row);
+        }
+        Ok(Self::FewestHops(hops))
+    }
 }
 
 /// Each layer dispatches and combines at the configured skew. The seeded
