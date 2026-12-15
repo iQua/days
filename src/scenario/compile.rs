@@ -8,17 +8,18 @@ use std::num::NonZeroU64;
 use std::path::Path;
 
 use days_executor::{
-    Backend, CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy, CollectivePhase,
-    CollectiveStage, CollectiveStageIdentity, ComputeStage, ConstantGenerator, DcqcnController,
+    Backend, CREDIT_RETURN_FRAME_BYTES, CollectiveAlgorithm, CollectiveChannelPolicy,
+    CollectiveChunkPolicy, CollectivePhase, CollectiveStage, CollectiveStageIdentity, ComputeStage,
+    ConstantGenerator, CreditEgressState, CreditIngressState, DcqcnController,
     DcqcnControllerConfig, DcqcnGenerator, DcqcnReceiverState, DropMarkPolicy, EcnRampPolicy,
     Event, EventKey, EventKind, FlowDescriptor, FlowGeneratorKind, FlowGeneratorState, FlowId,
     GeneratorFeedbackState, GeneratorStatus, GeneratorTermination, HostState, LinkDescriptor,
     LinkId, NodeDescriptor, NodeId, NodeKind, PacketDescriptor, PacketKind, PayloadId,
     PfcIngressState, PfcQueueState, RateGenerator, RemoteChannel, RoceCongestionControl,
     RoceGenerator, RocePacer, RoceReceiverState, ScheduledEmission, SchedulerKind, SimulationImage,
-    StageDependencies, StagePredecessors, StageRole, SwitchQueueState, SwitchState,
-    TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState, ValidatedImage,
-    event_phase,
+    StageDependencies, StagePredecessors, StageRole, SwitchLinkControl, SwitchQueueState,
+    SwitchState, TcpCongestionControl, TcpDataHeader, TcpGenerator, TcpReceiverState,
+    ValidatedImage, event_phase,
 };
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
@@ -207,6 +208,7 @@ enum RoutingPolicy {
 struct SourceLink {
     mode: Option<String>,
     pfc: Option<SourcePfc>,
+    credit: Option<SourceCredit>,
     propagation_ns: Option<u64>,
     propagation_tiers: Option<SourcePropagationTiers>,
     edge_attributes: Option<Vec<EdgeAttributes>>,
@@ -284,6 +286,14 @@ struct SourcePfcTier {
 struct SourceHeadroomRow {
     rate_bps: u64,
     bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceCredit {
+    initial_credits: u64,
+    unit_bytes: u64,
+    coalesce_units: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1375,6 +1385,7 @@ struct SupportedModel {
     /// `drop_mark`.
     ecn_by_rate: Option<BTreeMap<u64, EcnRampPolicy>>,
     pfc: Option<PfcLowering>,
+    credit: Option<CreditLowering>,
     routing: RoutingPolicy,
     propagation: PropagationModel,
     explicit_flows: Vec<ExplicitFlowKey>,
@@ -1448,6 +1459,13 @@ type PfcThresholds = ([u64; 8], [u64; 8]);
 
 /// XOFF, XON and buffer capacity of one ingress monitor.
 type PfcMonitorThresholds = ([u64; 8], [u64; 8], [u64; 8]);
+
+#[derive(Clone, Copy, Debug)]
+struct CreditLowering {
+    initial_credits: u64,
+    unit_bytes: u64,
+    coalesce_units: u64,
+}
 
 #[derive(Clone)]
 struct PfcLowering {
@@ -1656,7 +1674,13 @@ impl SupportedModel {
                 "`link.pfc` requires link mode Pfc".to_owned(),
             ));
         }
+        if link.credit.is_some() && link.mode.as_deref() != Some("Credit") {
+            return Err(CompileError::Invalid(
+                "`link.credit` requires link mode Credit".to_owned(),
+            ));
+        }
         let mut pfc = None;
+        let mut credit = None;
         if let Some(mode) = link.mode.as_deref() {
             if mode == "Pfc" {
                 let config = link.pfc.as_ref().ok_or_else(|| {
@@ -1749,9 +1773,42 @@ impl SupportedModel {
                     tiers,
                     headroom_by_rate,
                 });
+            } else if mode == "Credit" {
+                let config = link.credit.ok_or_else(|| {
+                    CompileError::Invalid(
+                        "`link.credit` is required when link mode is Credit".to_owned(),
+                    )
+                })?;
+                let coalesce_units = config.coalesce_units.unwrap_or(1);
+                if config.initial_credits == 0 {
+                    return Err(CompileError::Invalid(
+                        "`link.credit.initial_credits` must be positive".to_owned(),
+                    ));
+                }
+                if config.unit_bytes == 0 {
+                    return Err(CompileError::Invalid(
+                        "`link.credit.unit_bytes` must be positive".to_owned(),
+                    ));
+                }
+                if coalesce_units == 0 {
+                    return Err(CompileError::Invalid(
+                        "`link.credit.coalesce_units` must be positive".to_owned(),
+                    ));
+                }
+                if coalesce_units > config.initial_credits {
+                    return Err(CompileError::Invalid(format!(
+                        "`link.credit.coalesce_units` ({coalesce_units}) cannot exceed `link.credit.initial_credits` ({})",
+                        config.initial_credits
+                    )));
+                }
+                credit = Some(CreditLowering {
+                    initial_credits: config.initial_credits,
+                    unit_bytes: config.unit_bytes,
+                    coalesce_units,
+                });
             } else if mode != "None" {
                 return Err(CompileError::Unsupported(format!(
-                    "unsupported link mode `{mode}`; Days executor supports None and Pfc"
+                    "unsupported link mode `{mode}`; Days executor supports None, Pfc, and Credit"
                 )));
             }
         }
@@ -1868,6 +1925,7 @@ impl SupportedModel {
             drop_mark,
             ecn_by_rate,
             pfc,
+            credit,
             routing,
             propagation,
             explicit_flows,
@@ -4086,6 +4144,9 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
             "unsupported `link.pfc.by_tier` off the SpectrumX rail fabric; switch tiers are rail tiers".to_owned(),
         ));
     }
+    if model.credit.is_some() {
+        validate_credit_topology_scope(graph, profile)?;
+    }
     if model
         .edge_attributes
         .as_ref()
@@ -5303,7 +5364,7 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                         .expect("lowered switch egress owns the controlled link");
                     upstream_queue
                         .pfc
-                        .get_or_insert_with(PfcQueueState::default);
+                        .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()));
                 }
                 NodeKind::Host => {
                     host_states[upstream_slot]
@@ -5321,7 +5382,9 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                 .expect("lowered switch LP owns one queue");
             downstream_queue
                 .pfc
-                .get_or_insert_with(PfcQueueState::default)
+                .get_or_insert_with(|| SwitchLinkControl::Pfc(PfcQueueState::default()))
+                .as_pfc_mut()
+                .expect("PFC queue holds PFC control state")
                 .ingresses
                 .push(PfcIngressState {
                     controlled_link: controlled_id,
@@ -5332,6 +5395,129 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
                     xon_threshold_bytes,
                     occupancy_bytes: [0; 8],
                     pause_asserted: [false; 8],
+                });
+        }
+    }
+
+    if let Some(credit) = model.credit {
+        let mut monitored_paths = BTreeSet::<(LinkId, NodeId)>::new();
+        for (descriptor, input) in flow_descriptors.iter().zip(&flows) {
+            if graph.node_count() > 1 {
+                validate_credit_route_up_down(
+                    profile,
+                    descriptor.id,
+                    &descriptor.route,
+                    &links,
+                    &nodes,
+                    &switch_states,
+                )?;
+                validate_credit_route_up_down(
+                    profile,
+                    descriptor.id,
+                    &descriptor.reverse_route,
+                    &links,
+                    &nodes,
+                    &switch_states,
+                )?;
+            }
+            let monitored = |controlled: LinkDescriptor, downstream: NodeId| {
+                nodes[downstream.0 as usize].kind == NodeKind::Switch
+                    && matches!(
+                        nodes[controlled.source.0 as usize].kind,
+                        NodeKind::Switch | NodeKind::Host
+                    )
+            };
+            for pair in descriptor.route.windows(2) {
+                let controlled = links[pair[0].0 as usize];
+                let downstream = links[pair[1].0 as usize].source;
+                if monitored(controlled, downstream) {
+                    monitored_paths.insert((controlled.id, downstream));
+                }
+            }
+            let feedback = input.traffic.feedback_frame(&roce_keys);
+            if feedback.is_some() {
+                for pair in descriptor.reverse_route.windows(2) {
+                    let controlled = links[pair[0].0 as usize];
+                    let downstream = links[pair[1].0 as usize].source;
+                    if monitored(controlled, downstream) {
+                        monitored_paths.insert((controlled.id, downstream));
+                    }
+                }
+            }
+        }
+        let egress_state = CreditEgressState {
+            initial_credits: credit.initial_credits,
+            available_credits: credit.initial_credits,
+            unit_bytes: credit.unit_bytes,
+        };
+        for (controlled_id, downstream) in monitored_paths {
+            let controlled = links[controlled_id.0 as usize];
+            let upstream = nodes[controlled.source.0 as usize];
+            let target_port = nodes[controlled.target.0 as usize].state_slot as usize;
+            let reverse_id = switch_states[target_port].queues[0]
+                .egress_link
+                .expect("each switch port owns its reverse egress");
+            let reverse = links[reverse_id.0 as usize];
+            let control_channel_index = u32::try_from(channels.len()).map_err(|_| {
+                CompileError::Invalid("credit control channel table exceeds u32".to_owned())
+            })?;
+            channels.push(RemoteChannel {
+                source: downstream,
+                target: controlled.source,
+                link: reverse.id,
+                event_kind: EventKind::RemoteArrival,
+                min_delay_ns: reverse
+                    .delay_ns(CREDIT_RETURN_FRAME_BYTES)
+                    .map_err(|error| {
+                        CompileError::Invalid(format!(
+                            "credit reverse channel for controlled link {controlled_id:?} overflows: {error}"
+                        ))
+                    })?,
+            });
+
+            let upstream_slot = upstream.state_slot as usize;
+            match upstream.kind {
+                NodeKind::Switch => {
+                    let upstream_queue = switch_states[upstream_slot]
+                        .queues
+                        .iter_mut()
+                        .find(|queue| queue.egress_link == Some(controlled_id))
+                        .expect("lowered switch egress owns the controlled link");
+                    upstream_queue
+                        .pfc
+                        .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()))
+                        .as_credit_mut()
+                        .expect("credit queue holds credit control state")
+                        .egress
+                        .get_or_insert(egress_state);
+                }
+                NodeKind::Host => {
+                    host_states[upstream_slot]
+                        .pfc
+                        .get_or_insert_with(Box::default)
+                        .credit
+                        .get_or_insert_with(|| Box::new(egress_state));
+                }
+            }
+
+            let downstream_slot = nodes[downstream.0 as usize].state_slot as usize;
+            let downstream_queue = switch_states[downstream_slot]
+                .queues
+                .first_mut()
+                .expect("lowered switch LP owns one queue");
+            downstream_queue
+                .pfc
+                .get_or_insert_with(|| SwitchLinkControl::Credit(Box::default()))
+                .as_credit_mut()
+                .expect("credit queue holds credit control state")
+                .ingresses
+                .push(CreditIngressState {
+                    controlled_link: controlled_id,
+                    control_channel_index,
+                    unit_bytes: credit.unit_bytes,
+                    coalesce_units: credit.coalesce_units,
+                    occupancy_units: 0,
+                    pending_return_units: 0,
                 });
         }
     }
@@ -5352,6 +5538,122 @@ fn lower_impl<const ROUTES: bool, const STAGES: bool>(
         stage_streams,
     };
     Ok((image, display))
+}
+
+fn validate_credit_topology_scope(
+    graph: &petgraph::graph::UnGraph<usize, ()>,
+    profile: TopologyProfile,
+) -> Result<(), CompileError> {
+    if graph.node_count() <= 1 {
+        return Ok(());
+    }
+    match profile {
+        TopologyProfile::FatTree { .. } | TopologyProfile::Rail(_) => Ok(()),
+        TopologyProfile::Torus => Err(CompileError::Unsupported(
+            "multi-tier credit domain requires up/down routing; Torus topology is not up/down"
+                .to_owned(),
+        )),
+        TopologyProfile::Dragonfly { .. } => Err(CompileError::Unsupported(
+            "multi-tier credit domain requires up/down routing; Dragonfly topology is not up/down"
+                .to_owned(),
+        )),
+        TopologyProfile::Custom => {
+            let components = petgraph::algo::connected_components(graph);
+            if graph.edge_count() + components != graph.node_count() {
+                return Err(CompileError::Unsupported(
+                    "multi-tier credit domain requires up/down routing; cyclic custom switch graph is not up/down".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_credit_route_up_down(
+    profile: TopologyProfile,
+    flow_id: FlowId,
+    route: &[LinkId],
+    links: &[LinkDescriptor],
+    nodes: &[NodeDescriptor],
+    switch_states: &[SwitchState],
+) -> Result<(), CompileError> {
+    if route.len() < 2 {
+        return Ok(());
+    }
+    let mut switches = Vec::with_capacity(route.len() - 1);
+    for &link_id in &route[1..] {
+        let node = nodes[links[link_id.0 as usize].source.0 as usize];
+        if node.kind == NodeKind::Switch {
+            switches.push(switch_states[node.state_slot as usize].physical_switch);
+        }
+    }
+    match profile {
+        TopologyProfile::FatTree {
+            edge_switches,
+            aggregation_switches,
+            ..
+        } => {
+            let agg_end = edge_switches.saturating_add(aggregation_switches);
+            let mut going_down = false;
+            let mut prev_tier = None::<u8>;
+            for switch in switches {
+                let tier = if switch < edge_switches {
+                    0
+                } else if switch < agg_end {
+                    1
+                } else {
+                    2
+                };
+                if let Some(prev) = prev_tier {
+                    if tier == prev || (going_down && tier > prev) {
+                        return Err(CompileError::Unsupported(format!(
+                            "multi-tier credit domain requires up/down routing; flow {flow_id:?} violates FatTree up/down tier monotonicity"
+                        )));
+                    }
+                    if tier < prev {
+                        going_down = true;
+                    }
+                }
+                prev_tier = Some(tier);
+            }
+            Ok(())
+        }
+        TopologyProfile::Rail(rail) => {
+            let mut going_down = false;
+            let mut prev_tier = None::<u8>;
+            for switch in switches {
+                let switch_u32 = u32::try_from(switch)
+                    .map_err(|_| CompileError::Invalid("switch identity exceeds u32".to_owned()))?;
+                let tier = u8::from(!rail.is_asw(switch_u32));
+                if let Some(prev) = prev_tier {
+                    if tier == prev || (going_down && tier > prev) {
+                        return Err(CompileError::Unsupported(format!(
+                            "multi-tier credit domain requires up/down routing; flow {flow_id:?} violates SpectrumX rail up/down tier monotonicity"
+                        )));
+                    }
+                    if tier < prev {
+                        going_down = true;
+                    }
+                }
+                prev_tier = Some(tier);
+            }
+            Ok(())
+        }
+        TopologyProfile::Custom => {
+            let mut seen = BTreeSet::new();
+            for switch in switches {
+                if !seen.insert(switch) {
+                    return Err(CompileError::Unsupported(format!(
+                        "multi-tier credit domain requires up/down routing; flow {flow_id:?} revisits switch {switch}"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        TopologyProfile::Torus | TopologyProfile::Dragonfly { .. } => {
+            unreachable!("rejected by validate_credit_topology_scope")
+        }
+    }
 }
 
 #[cold]
@@ -7930,7 +8232,7 @@ initial_delay = 0.0
                     .switch_states
                     .iter()
                     .flat_map(|s| &s.queues)
-                    .flat_map(|q| &q.pfc)
+                    .flat_map(|q| q.pfc_state())
                     .flat_map(|p| &p.ingresses)
                 {
                     assert_eq!(ingress.max_frame_bytes, [maximum, 0, 0, 0, 0, 0, 0, 0]);
@@ -8435,7 +8737,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                     .switch_states
                     .iter()
                     .flat_map(|s| &s.queues)
-                    .flat_map(|q| &q.pfc)
+                    .flat_map(|q| q.pfc_state())
                     .flat_map(|p| &p.ingresses)
                 {
                     let control = &exact.channels[ingress.control_channel_index as usize];
@@ -8470,7 +8772,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
                 .switch_states
                 .iter()
                 .flat_map(|s| &s.queues)
-                .flat_map(|q| &q.pfc)
+                .flat_map(|q| q.pfc_state())
                 .flat_map(|p| &p.ingresses)
                 .find(|i| i.controlled_link == link)
                 .unwrap();
@@ -8686,7 +8988,7 @@ buffer_capacity = [100000,0,0,0,0,0,0,0]
         let image = lower(&format!("{text}{pfc}")).unwrap();
         let mut monitors = 0;
         for port in &image.switch_states {
-            if let Some(pfc) = &port.queues[0].pfc {
+            if let Some(pfc) = port.queues[0].pfc_state() {
                 for ingress in &pfc.ingresses {
                     let link = image.links[ingress.controlled_link.0 as usize];
                     let control = image.channels[ingress.control_channel_index as usize];

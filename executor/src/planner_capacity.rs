@@ -807,7 +807,7 @@ pub(crate) fn scheduler_words(
         match node.kind {
             NodeKind::Host => {
                 let host = &image.host_states[slot];
-                if host.pfc.is_some() {
+                if host.pfc_state().is_some() {
                     let pairs = host
                         .generators
                         .iter()
@@ -822,7 +822,7 @@ pub(crate) fn scheduler_words(
                 let Some(queue) = image.switch_states[slot].queues.first() else {
                     continue;
                 };
-                if let Some(pfc) = &queue.pfc {
+                if let Some(pfc) = queue.pfc_state() {
                     words = words
                         .saturating_add(row_words)
                         .saturating_add(pfc.ingresses.len().saturating_mul(PFC_INGRESS_WORDS + 1));

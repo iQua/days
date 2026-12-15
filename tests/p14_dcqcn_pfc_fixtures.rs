@@ -88,7 +88,7 @@ fn coverage(image: &SimulationImage) -> Coverage {
     Coverage {
         pfc_queues: queues().filter(|queue| queue.pfc.is_some()).count(),
         active_monitors: queues()
-            .filter_map(|queue| queue.pfc.as_ref())
+            .filter_map(|queue| queue.pfc_state())
             .flat_map(|pfc| &pfc.ingresses)
             .filter(|ingress| ingress.xoff_threshold_bytes.iter().any(|xoff| *xoff != 0))
             .count(),
