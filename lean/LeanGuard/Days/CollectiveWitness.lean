@@ -17,6 +17,7 @@ private structure Rail where
   gpusPerServer : Nat
   nvlinkRateBps : Nat
   nvlinkDelayNs : Nat
+  loadModel : Bool := false
 deriving BEq, Repr
 
 private def ceilDiv (num den : Nat) : Nat :=
@@ -31,6 +32,15 @@ private def nvlinkMessageDelay (r : Rail) (bytes concurrency mtu : Nat) : Option
     let scale := 8 * 1000000000
     let total := 2 * r.nvlinkDelayNs +
       ceilDiv (bytes * concurrency * scale) r.nvlinkRateBps +
+      ceilDiv (min bytes mtu * scale) r.nvlinkRateBps
+    if total ≤ Collective.maxU64 then some total else none
+
+private def nvlinkLoadMessageDelay (r : Rail) (bytes rowBytes colBytes mtu : Nat) : Option Nat :=
+  if bytes == 0 || mtu == 0 || rowBytes < bytes || colBytes < bytes then none
+  else
+    let scale := 8 * 1000000000
+    let total := 2 * r.nvlinkDelayNs +
+      ceilDiv (max rowBytes colBytes * scale) r.nvlinkRateBps +
       ceilDiv (min bytes mtu * scale) r.nvlinkRateBps
     if total ≤ Collective.maxU64 then some total else none
 
@@ -136,12 +146,23 @@ private def parseChannels (s : String) : Except String (List (List Nat)) := do
     (ring.splitOn ";").mapM u64
 
 private def parseRail (csv : String) : Except String (Option Rail) := do
-  let list ← rows csv "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns" fun line get => do
+  let firstLine := ((csv.splitOn "\n").headD "").trimRight
+  let withModel := firstLine == "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns,nvlink_delay_model"
+  let header :=
+    if withModel then "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns,nvlink_delay_model"
+    else "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns"
+  let list ← rows csv header fun line get => do
     let g ← u64 (← get "gpus_per_server")
     let r ← u64 (← get "nvlink_rate_bps")
     let d ← u64 (← get "nvlink_delay_ns")
+    let loadModel ← if withModel then
+      match ← get "nvlink_delay_model" with
+      | "port" => pure false
+      | "load" => pure true
+      | other => throw s!"invalid nvlink_delay_model: '{other}'"
+    else pure false
     require line (g > 0 && r > 0 && d > 0) "rail parameters must be positive"
-    return Rail.mk g r d
+    return Rail.mk g r d loadModel
   match list with
   | [] => pure none
   | [r] => pure (some r)
@@ -426,6 +447,9 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
     Except String (Std.HashMap StagePos DerivedStage × Std.HashMap (Nat × Nat) Nat) := do
   let mut stages : Array DerivedStage := #[]
   let mut a2aPeers : Std.HashMap (Nat × Nat) Nat := ∅
+  let mut a2aRow : Std.HashMap (Nat × Nat) Nat := ∅
+  let mut a2aCol : Std.HashMap (Nat × Nat) Nat := ∅
+  let useLoadModel := (rail.map (·.loadModel)).getD false
   let fuel := groups.size + 1
   for g in groups do
     match g.kind with
@@ -452,7 +476,11 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
             if sz == 0 then continue
             let car := carrierFor src dst
             if car == "notify" then
-              a2aPeers := a2aPeers.insert (g.id, r) (a2aPeers.getD (g.id, r) 0 + 1)
+              if useLoadModel then
+                a2aRow := a2aRow.insert (g.id, src) (a2aRow.getD (g.id, src) 0 + sz)
+                a2aCol := a2aCol.insert (g.id, dst) (a2aCol.getD (g.id, dst) 0 + sz)
+              else
+                a2aPeers := a2aPeers.insert (g.id, r) (a2aPeers.getD (g.id, r) 0 + 1)
             stages := stages.push ⟨StagePos.collective g.id .allToAll 0 r s, src, dst, car,
               0, sz, 0, 0, g.startNs, g.totalBytes, g.mtu, loc, inb, b⟩
       | .sendRecv =>
@@ -492,10 +520,17 @@ private def deriveStages (groups : Array GroupDecl) (named : Std.HashMap String 
     let s := stages[i]!
     if s.carrier == "notify" then
       let some r := rail | throw "notify stage requires rail.csv"
-      let conc := match s.pos with
-        | .collective gid .allToAll _ rank _ => a2aPeers.getD (gid, rank) 1
-        | _ => 1
-      let some d := nvlinkMessageDelay r s.chunk conc s.mtu | throw "NVLink message delay overflow"
+      let delayOpt := match s.pos with
+        | .collective gid .allToAll _ rank _ =>
+          if r.loadModel then
+            nvlinkLoadMessageDelay r s.chunk
+              (a2aRow.getD (gid, s.srcPhys) 0)
+              (a2aCol.getD (gid, s.dstPhys) 0)
+              s.mtu
+          else
+            nvlinkMessageDelay r s.chunk (a2aPeers.getD (gid, rank) 1) s.mtu
+        | _ => nvlinkMessageDelay r s.chunk 1 s.mtu
+      let some d := delayOpt | throw "NVLink message delay overflow"
       if d < 2 then throw "NVLink message delay must be at least 2 ns"
       delays := delays.set! i d
       let pair := (s.srcPhys, s.dstPhys)

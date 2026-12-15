@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use days::scenario::compile_config;
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailProfile, RailTopology};
 use days_executor::{CollectiveAlgorithm, SimulationImage, StageRole};
 
@@ -71,6 +71,7 @@ fn rail() -> RailProfile {
         nvlink_rate_bps: 2_400_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("mini rail")
     .profile()

@@ -13,6 +13,7 @@ use super::{
     TopologyProfile, TrafficKind, after_names,
 };
 use crate::scenario::EcmpInputManifest;
+use crate::topos::rail::NvlinkDelayModel;
 
 /// Sidecars for a single lowering. Physical host ids map to LPs via `routing.hosts`.
 #[derive(Debug, Eq, PartialEq)]
@@ -175,14 +176,17 @@ pub(super) fn stages_csv(flows: &[FlowInput], notify: &NotifyLowering) -> String
 }
 
 pub(super) fn rail_csv(profile: TopologyProfile) -> String {
-    let mut out = String::from("gpus_per_server,nvlink_rate_bps,nvlink_delay_ns\n");
     if let TopologyProfile::Rail(rail) = profile {
-        writeln!(
-            out,
-            "{},{},{}",
+        if rail.nvlink_delay_model == NvlinkDelayModel::Load {
+            return format!(
+                "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns,nvlink_delay_model\n{},{},{},load\n",
+                rail.gpus_per_server, rail.nvlink_rate_bps, rail.nvlink_delay_ns
+            );
+        }
+        return format!(
+            "gpus_per_server,nvlink_rate_bps,nvlink_delay_ns\n{},{},{}\n",
             rail.gpus_per_server, rail.nvlink_rate_bps, rail.nvlink_delay_ns
-        )
-        .unwrap();
+        );
     }
-    out
+    String::from("gpus_per_server,nvlink_rate_bps,nvlink_delay_ns\n")
 }
