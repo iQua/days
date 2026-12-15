@@ -392,7 +392,7 @@ byte depth before admission and its size, the run's `seed`, and the queue's ramp
 
 - The checker recomputes every decision. It derives the draw from the seed, the queue
   (`node_id`, `queue_id`) and the payload, exactly as the executor does
-  ([the switch configuration](/docs/configuration/switches#days-ago-the-ecn-ramp)), and applies the
+  ([the switch configuration](/docs/configuration/switches#days-the-ecn-ramp)), and applies the
   ramp in integer arithmetic. It also checks that the policy is well formed, that each queue's
   policy and the run's seed stay constant, and that the ECN bit changes exactly on a mark.
 - Days marks only data packets (`data`, `tcp_data`, `roce_data`). Any other packet is admitted

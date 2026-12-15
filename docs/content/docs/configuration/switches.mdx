@@ -3,7 +3,7 @@ title: Switches & Queues
 description: Scheduler, capacity, drop, ECN, and backend capability configuration.
 ---
 
-**Scope: Days AGO and Legacy Days.** The global `[switch]` table configures every egress scheduler created from the topology.
+**Scope: Days and the legacy engine.** The global `[switch]` table configures every egress scheduler created from the topology.
 
 ```toml
 [switch]
@@ -16,12 +16,12 @@ drop = "TailDrop"
 | Field | Type | Requirement |
 | --- | --- | --- |
 | `port_rate` | number | Required, except on the Spectrum-X topology, which refuses it (its link rates are in `[topology.spectrum_x]`). Bits per second. Exact lowering requires a positive integer bps value representable in `u64`. |
-| `capacity` | integer | Required. Packet capacity of a TailDrop queue. In Days AGO an ECN queue tail-drops at `ecn_capacity_bytes` instead; there `capacity` only informs the device planners' per-queue packet sizing. |
+| `capacity` | integer | Required. Packet capacity of a TailDrop queue. In Days an ECN queue tail-drops at `ecn_capacity_bytes` instead; there `capacity` only informs the device planners' per-queue packet sizing. |
 | `discipline` | string | Required. Selects the scheduler. |
-| `drop` | string | Required. Selects the drop rule. Days AGO accepts only `TailDrop`. |
-| `ecn` | table | Days AGO. The ECN ramp of every queue: `{ kmin_bytes, kmax_bytes, pmax }`. Exclusive with `ecn_by_rate`; needs `ecn_capacity_bytes`. |
-| `ecn_by_rate` | table array | Days AGO. One ramp per egress link rate: `{ rate_bps, kmin_bytes, kmax_bytes, pmax }`, one row per distinct rate, a row for every egress rate. Needs `ecn_capacity_bytes`. |
-| `ecn_capacity_bytes` | integer | Days AGO. The byte capacity an ECN queue tail-drops at. Valid only with `ecn` or `ecn_by_rate`. |
+| `drop` | string | Required. Selects the drop rule. Days accepts only `TailDrop`. |
+| `ecn` | table | Days only. The ECN ramp of every queue: `{ kmin_bytes, kmax_bytes, pmax }`. Exclusive with `ecn_by_rate`; needs `ecn_capacity_bytes`. |
+| `ecn_by_rate` | table array | Days only. One ramp per egress link rate: `{ rate_bps, kmin_bytes, kmax_bytes, pmax }`, one row per distinct rate, a row for every egress rate. Needs `ecn_capacity_bytes`. |
+| `ecn_capacity_bytes` | integer | Days only. The byte capacity an ECN queue tail-drops at. Valid only with `ecn` or `ecn_by_rate`. |
 | `ecn_threshold` | fraction | Legacy only. Valid with `drop = "ECN_THRESHOLD"`; must satisfy `0 < value <= 1`. |
 | `weights` | integer array | Used by WFQ, DRR, and WRR. |
 | `priorities` | integer array | Used by SP. |
@@ -44,9 +44,9 @@ All classed schedulers map `class_id = flow_id % class_count`.
 
 For SP, `priorities[class_id]` gives the service priority; larger values run first, with FIFO order inside a priority. Missing legacy priorities default to `[1]`. Exact lowering uses the same default.
 
-Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta. In Days AGO, DRR visits classes in fixed index order, resets a class's deficit when its last packet leaves for service, and keeps the deficit of a class that PFC has paused; see [Schedulers](/docs/components/schedulers#disciplines).
+Legacy requires a non-empty weights array for WFQ, DRR, and WRR. Exact lowering also requires every weight to be positive. It converts DRR weights into 1500-byte-relative quanta. In Days, DRR visits classes in fixed index order, resets a class's deficit when its last packet leaves for service, and keeps the deficit of a class that PFC has paused; see [Schedulers](/docs/components/schedulers#disciplines).
 
-For WFQ in Days AGO, use `--engine scalar` or `--engine cpu`. Exact fluid virtual time can require arbitrarily large denominators, so Metal and CUDA reject both fresh WFQ images and WFQ checkpoints at validation.
+For WFQ in Days, use `--engine scalar` or `--engine cpu`. Exact fluid virtual time can require arbitrarily large denominators, so Metal and CUDA reject both fresh WFQ images and WFQ checkpoints at validation.
 
 Legacy VirtualClock defaults missing `vticks` to `[1.0]`. Each tick is seconds per bit. Exact lowering returns:
 
@@ -56,7 +56,7 @@ unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR,
 
 ## Drop and ECN policies
 
-| Value | Legacy | Days AGO (all four backends) |
+| Value | Legacy | Days (all four backends) |
 | --- | --- | --- |
 | `TailDrop` | yes | yes |
 | `ECN_THRESHOLD` | yes | refused; use `ecn` or `ecn_by_rate` |
@@ -65,9 +65,9 @@ unsupported scheduler `VirtualClock`; Days executor supports FIFO, SP, WFQ, DRR,
 
 TailDrop drops a packet when admitting it would exceed packet capacity. Capacity `0` means unlimited for TailDrop.
 
-### Days AGO: the ECN ramp
+### Days: the ECN ramp
 
-Days AGO has one drop rule, tail drop at the queue's capacity, and one marking policy, the ECN ramp. It follows the Kmin/Kmax/Pmax shape of RED-style ECN on RoCE and DCQCN switches, over the instantaneous queue in bytes:
+Days has one drop rule, tail drop at the queue's capacity, and one marking policy, the ECN ramp. It follows the Kmin/Kmax/Pmax shape of RED-style ECN on RoCE and DCQCN switches, over the instantaneous queue in bytes:
 
 ```toml
 [switch]
@@ -94,7 +94,7 @@ The draw is stateless: `u = mix(queue_key ^ payload_id)`, where `queue_key = mix
 
 The ramp runs on Scalar, CPU, Metal and CUDA with byte-identical results. On Metal and CUDA it is part of the mechanisms build of the round kernel, so an image without ECN runs the plain build, which admits by tail drop alone. LeanGuard's `days_aqm_check` recomputes every decision and its draw from the AQM certificate (see [LeanGuard](/docs/verification/leanguard)).
 
-The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets). Days AGO decides at enqueue, where SimAI marks at dequeue; both decision points exist in switch hardware.
+The SimAI fidelity lowers `SimAI.conf`'s `KMIN_MAP`, `KMAX_MAP` and `PMAX_MAP` rows into `ecn_by_rate` (KB times 1,000), and `BUFFER_SIZE` into `ecn_capacity_bytes`; see [Workloads](/docs/configuration/workloads#what-simaiconf-sets). Days decides at enqueue, where SimAI marks at dequeue; both decision points exist in switch hardware.
 
 ### Legacy
 
@@ -104,7 +104,7 @@ Legacy RED and RED_ECN use packet occupancy, thresholds at 70% and 90% of capaci
 
 ## ECN-capable transports
 
-Legacy TCP emits `Ect0` only when `[flow.traffic.tcp] ecn = true`. DCQCN data is ECN-capable in both engines. Days AGO TCP rejects ECN and models loss feedback only.
+Legacy TCP emits `Ect0` only when `[flow.traffic.tcp] ecn = true`. DCQCN data is ECN-capable in both engines. Days TCP rejects ECN and models loss feedback only.
 
 ## PFC interaction
 

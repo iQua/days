@@ -3,7 +3,7 @@ title: Topology & Routing
 description: Custom, FatTree, Torus, Dragonfly, and Spectrum-X graphs with propagation and routing.
 ---
 
-**Scope: Days AGO and Legacy Days.** `src/topos/build.rs` builds an undirected switch graph plus explicit host-to-switch attachments. Days accepts one of five topology forms; the legacy runtime refuses the fifth, Spectrum-X.
+**Scope: Days and the legacy engine.** `src/topos/build.rs` builds an undirected switch graph plus explicit host-to-switch attachments. Days accepts one of five topology forms; the legacy runtime refuses the fifth, Spectrum-X.
 
 ## Custom graph
 
@@ -14,9 +14,9 @@ edges = [[0, 1], [0, 2]]
 hosts = [0, 1, 2]
 ```
 
-Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Days AGO refuses a custom graph that contains two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0"). The legacy runtime accepts both.
+Each edge is undirected. In custom graphs, each host ID attaches to the switch with the same ID. Days refuses a custom graph that contains two edges between the same pair of switches or an edge from a switch to itself ("unsupported parallel physical links between switch topology identities 0 and 1"; "unsupported self-loop at switch topology identity 0"). The legacy runtime accepts both.
 
-`edges` and `hosts` cannot be combined with `[topology]`, even as empty arrays. Days AGO refuses the combination with:
+`edges` and `hosts` cannot be combined with `[topology]`, even as empty arrays. Days refuses the combination with:
 
 ```text
 Invalid topology configuration: `edges` and `hosts` cannot be combined with `[topology]`
@@ -24,9 +24,9 @@ Invalid topology configuration: `edges` and `hosts` cannot be combined with `[to
 
 The legacy runtime refuses it too ("custom graph keys cannot accompany `[topology]`").
 
-P21 change (Days AGO): earlier releases of Days AGO ignored `edges` and `hosts` beside a `[topology]` table. Remove them.
+P21 change: earlier releases of Days ignored `edges` and `hosts` beside a `[topology]` table. Remove them.
 
-### Per-edge delay and rate in Days AGO
+### Per-edge delay and rate in Days
 
 For a WAN, put one TOML table in `link.edge_attributes` for each pair in `edges`, in the same order. Keep the two arrays together when reordering edges. Each table sets the one-way delay `propagation_ns` in nanoseconds and may also set `rate_bps` in bits per second. Both fields take positive integers and apply in both directions.
 
@@ -57,7 +57,7 @@ The 2 ↔ 1 edge inherits `switch.port_rate`. Host attachments always use that r
 
 The safe window uses the smallest channel delay, including host attachments. Each packet channel adds propagation to the serialization time of the smallest packet it can carry. For a TCP flow from 0 to 2 here, a one-byte data segment takes 80 ns to serialize on 0 → 1, giving 2,000,080 ns of lookahead. Zero-delay host attachments can shorten that window considerably.
 
-### Display names and coordinates in Days AGO
+### Display names and coordinates in Days
 
 The optional root array `nodes` describes physical nodes by topology ID. In a custom graph a row applies to the switch and its attached host, if present. In a generated topology, give each row a `kind` of `"host"` or `"switch"` alongside `id`. IDs refer to the original topology, independent of array order or logical process numbers.
 
@@ -97,7 +97,7 @@ k = 8
 hosts_per_edge = 4
 ```
 
-`k` must be positive and even. `hosts_per_edge` defaults to `1` and must fall in `1..=k/2`. The builder creates `k²/2` edge switches, the same number of aggregation switches, and `k²/4` core switches. It attaches `hosts_per_edge` hosts to every edge switch. Days AGO refuses switch, cable and host counts that overflow as configuration errors before the graph is built.
+`k` must be positive and even. `hosts_per_edge` defaults to `1` and must fall in `1..=k/2`. The builder creates `k²/2` edge switches, the same number of aggregation switches, and `k²/4` core switches. It attaches `hosts_per_edge` hosts to every edge switch. Days refuses switch, cable and host counts that overflow as configuration errors before the graph is built.
 
 ## Torus
 
@@ -110,7 +110,7 @@ dim = 2
 n = 3
 ```
 
-`dim` must be 1, 2, or 3 ("Unsupported torus dimension: 4"). `n` must be positive. Every one of the `n^dim` torus nodes also serves as a host attachment. Each node links to its successor along every axis, wrapping around, so the torus has `dim * n^dim` cables. In Days AGO, with `n = 2`, both cables of an axis join the same two nodes, and both are kept as separate links; with `n = 1`, each axis is a loop at the single node. Days AGO refuses node and cable counts that do not fit in 32 bits as configuration errors before anything is allocated.
+`dim` must be 1, 2, or 3 ("Unsupported torus dimension: 4"). `n` must be positive. Every one of the `n^dim` torus nodes also serves as a host attachment. Each node links to its successor along every axis, wrapping around, so the torus has `dim * n^dim` cables. In Days, with `n = 2`, both cables of an axis join the same two nodes, and both are kept as separate links; with `n = 1`, each axis is a loop at the single node. Days refuses node and cable counts that do not fit in 32 bits as configuration errors before anything is allocated.
 
 ## Dragonfly
 
@@ -134,7 +134,7 @@ Routers form an all-to-all graph inside each group, and each group pair receives
 
 ## Spectrum-X
 
-**Scope: Days AGO.** `SpectrumX` is SimAI's rail-optimized single-ToR fabric, the structure its `gen_Topo_Template.py` writes, built natively from its parameters in exact integers (`src/topos/rail.rs`). The legacy runtime refuses it ("the legacy runtime does not support the SpectrumX topology").
+**Scope: Days.** `SpectrumX` is SimAI's rail-optimized single-ToR fabric, the structure its `gen_Topo_Template.py` writes, built natively from its parameters in exact integers (`src/topos/rail.rs`). The legacy runtime refuses it ("the legacy runtime does not support the SpectrumX topology").
 
 ```toml
 [topology]
@@ -166,11 +166,11 @@ nvlink_delay_ns = 25
 
 All keys except `nvlink_delay_model` are required, and unknown keys are rejected. The builder refuses a ragged last segment when there is more than one segment, a GPU count that is not a multiple of `gpus_per_server`, and identities beyond `u32`. The fabric's link rates and delays live in this table, so a Spectrum-X scenario must not set `switch.port_rate` ("unsupported `switch.port_rate` on a SpectrumX topology; its link rates are `topology.spectrum_x.nic_rate_bps` and `uplink_rate_bps`") or `link.propagation_ns` and `link.propagation_tiers` ("unsupported `link.propagation_ns` or `link.propagation_tiers` on a SpectrumX topology; its link delays are `topology.spectrum_x.link_delay_ns`"). `switch.port_rate` stays required on every other topology.
 
-The lowered graph holds the ASWs and PSWs; each GPU host attaches to its ASW through one link, so hosts keep one egress. Host ids and switch hash seeds use SimAI's node numbering (GPUs, then NVSwitches, then ASWs, then PSWs), and `RailTopology::render_simai` writes the fabric in SimAI's topology-file grammar. The renders of SimAI's shipped `Spectrum-X_1024g_8gps_400Gbps_H100`, `_512g_8gps_400Gbps_H100` and `_128g_8gps_100Gbps_A100` files are byte-equal to those files; `tests/p16_rail_topology.rs` pins their SHA-256 digests. The switch parameters of SimAI's runs (an ECN ramp per link rate over a byte capacity, PFC thresholds by switch tier, headroom by link rate) have their own tables; see [Switches](/docs/configuration/switches#days-ago-the-ecn-ramp) and [L2 and PFC](/docs/configuration/l2#thresholds-by-switch-tier-on-the-rail-fabric).
+The lowered graph holds the ASWs and PSWs; each GPU host attaches to its ASW through one link, so hosts keep one egress. Host ids and switch hash seeds use SimAI's node numbering (GPUs, then NVSwitches, then ASWs, then PSWs), and `RailTopology::render_simai` writes the fabric in SimAI's topology-file grammar. The renders of SimAI's shipped `Spectrum-X_1024g_8gps_400Gbps_H100`, `_512g_8gps_400Gbps_H100` and `_128g_8gps_100Gbps_A100` files are byte-equal to those files; `tests/p16_rail_topology.rs` pins their SHA-256 digests. The switch parameters of SimAI's runs (an ECN ramp per link rate over a byte capacity, PFC thresholds by switch tier, headroom by link rate) have their own tables; see [Switches](/docs/configuration/switches#days-the-ecn-ramp) and [L2 and PFC](/docs/configuration/l2#thresholds-by-switch-tier-on-the-rail-fabric).
 
 ### NVLink is delay-only
 
-NVSwitches are not instantiated: Days AGO models a message between two GPUs of one server as a delay, with no queue, no PFC and no ECN. A message of `b` bytes sent while `k` equal messages (this one included) share the sender's NVLink port takes
+NVSwitches are not instantiated: Days models a message between two GPUs of one server as a delay, with no queue, no PFC and no ECN. A message of `b` bytes sent while `k` equal messages (this one included) share the sender's NVLink port takes
 
 ```text
 2 * nvlink_delay_ns + ceil(8 * k * b * 1e9 / nvlink_rate_bps) + ceil(8 * min(b, mtu) * 1e9 / nvlink_rate_bps)
@@ -182,7 +182,7 @@ nanoseconds: two NVLink hops through the server's NVSwitch, the sender's port se
 2 * nvlink_delay_ns + ceil(8 * max(R_s, C_d) * 1e9 / nvlink_rate_bps) + ceil(8 * min(b, mtu) * 1e9 / nvlink_rate_bps)
 ```
 
-(`ServerLocality::nvlink_load_message_delay_ns`), while rings and `SendRecv` keep the port formula. The collective lowering supplies `k`: the channel count for a ring collective whose ranks all share one server (its channels start together); 1 for the same-server hop of a ring that spans servers (each channel waits on its own inter-server hop) and for a `SendRecv`; and the number of same-server sends a rank releases at once for an all-to-all. The `k` rule comes from SimAI's own behaviour: in SimAI, the concurrent messages of one GPU share its single NVLink port, and a port-concurrency formula with the 3 µs per-step send latency included reproduces SimAI's tensor-parallel time within 0.03% on the dense b4 trace (`days-gpu/evidence/P16/nvlink-contention.md`, section 6). Days AGO does not model that send latency (SimAI's `AS_SEND_LAT`; a recorded divergence), so its tensor-parallel phase is shorter than shipped SimAI's: on the dense b4 scenario, 18,640.246 µs against SimAI's 20,683.227 µs, and against SimAI run with `AS_SEND_LAT=0`, 18,625.227 µs, a difference of 15.019 µs or 0.08% (`days-gpu/evidence/P16/b4pin/report.md`, section 2).
+(`ServerLocality::nvlink_load_message_delay_ns`), while rings and `SendRecv` keep the port formula. The collective lowering supplies `k`: the channel count for a ring collective whose ranks all share one server (its channels start together); 1 for the same-server hop of a ring that spans servers (each channel waits on its own inter-server hop) and for a `SendRecv`; and the number of same-server sends a rank releases at once for an all-to-all. The `k` rule comes from SimAI's own behaviour: in SimAI, the concurrent messages of one GPU share its single NVLink port, and a port-concurrency formula with the 3 µs per-step send latency included reproduces SimAI's tensor-parallel time within 0.03% on the dense b4 trace (`days-gpu/evidence/P16/nvlink-contention.md`, section 6). Days does not model that send latency (SimAI's `AS_SEND_LAT`; a recorded divergence), so its tensor-parallel phase is shorter than shipped SimAI's: on the dense b4 scenario, 18,640.246 µs against SimAI's 20,683.227 µs, and against SimAI run with `AS_SEND_LAT=0`, 18,625.227 µs, a difference of 15.019 µs or 0.08% (`days-gpu/evidence/P16/b4pin/report.md`, section 2).
 
 Two lowerings use the formula:
 
@@ -299,7 +299,7 @@ All fixtures use sequence length 4,096. The uniform cases use `micro_batch = 9` 
 
 `configs/p19/rubin-nvl72-1rack-inkling-packet.toml` is a **parameterized lossless scale-up switch model**. It represents one rack as 36 two-GPU servers connected by two rail leaf switches and one spine. The 12 Tb/s scale-up fabric carries RoCE packets with PFC enabled and congestion control disabled. Rail-aligned EP36 and DP36 traffic stays on its own leaf. The joint token-count gather and world-scope optimizer reductions cross the spine, accounting for 265,824 lowered data flows. TP2 remains a local delay within each GPU pair.
 
-The archived stage-0 packet run completed a full training step on a GB10 with zero drops and zero pending events. Scalar, CPU with four workers, Metal, and CUDA reported the same complete-state fingerprint, `0c69dcf36ea6d803`. That fingerprint belongs to the code of that run: P21 changed the recorded PFC ingress maxima of this image, so the current code reports a different fingerprint for the same run, with the same finish time. CUDA processed 2,133,017,356 transitions in 665,318 rounds, taking a median 384.1 s of device time across three runs with about 3.46 GB peak host RSS. In the calibration at 2,101,248 B per peer, estimated packet delivery took 57,266 ns, or 1.167× the NVLink delay formula's 49,086 ns. On the simulator's integer-nanosecond clock, every 60 B RoCE ACK takes 1 ns on the same egress as each 9,000 B data packet's 6 ns. [Stage-0 measurement report](https://github.com/baochunli/days-gpu/blob/c4fd807f4bba9234193a9f9631bc3173d2e72213/plans/briefs/p19/reports/rubin-stage0.md) These figures belong to that archived run. The current lowering records the actual RoCE reply and transfer sizes in the image's PFC frame maxima (see [L2 and PFC](/docs/configuration/l2#days-ago-pfc)), so a run of the current image has a different complete-state fingerprint.
+The archived stage-0 packet run completed a full training step on a GB10 with zero drops and zero pending events. Scalar, CPU with four workers, Metal, and CUDA reported the same complete-state fingerprint, `0c69dcf36ea6d803`. That fingerprint belongs to the code of that run: P21 changed the recorded PFC ingress maxima of this image, so the current code reports a different fingerprint for the same run, with the same finish time. CUDA processed 2,133,017,356 transitions in 665,318 rounds, taking a median 384.1 s of device time across three runs with about 3.46 GB peak host RSS. In the calibration at 2,101,248 B per peer, estimated packet delivery took 57,266 ns, or 1.167× the NVLink delay formula's 49,086 ns. On the simulator's integer-nanosecond clock, every 60 B RoCE ACK takes 1 ns on the same egress as each 9,000 B data packet's 6 ns. [Stage-0 measurement report](https://github.com/baochunli/days-gpu/blob/c4fd807f4bba9234193a9f9631bc3173d2e72213/plans/briefs/p19/reports/rubin-stage0.md) These figures belong to that archived run. The current lowering records the actual RoCE reply and transfer sizes in the image's PFC frame maxima (see [L2 and PFC](/docs/configuration/l2#days-pfc)), so a run of the current image has a different complete-state fingerprint.
 
 The opt-in 16-rack release gate covers host-side lowering and sizing. Both uncapped default GPU plan projections exceed one GB10's 128 GB of unified memory. Inkling-like projects 184,652,066,248 B and DeepSeek-V3-like projects 2,424,486,772,168 B. Both images lower 78,230,016 flows. The `queue_records` plane sizes switch queues from data and feedback packet counts along their routes. DeepSeek-V3-like's larger expert-DP gradient and parameter payloads drive most of the 13× gap. The stock CLI applies capacity caps. Actual 16-rack device allocation and completion remain unmeasured.
 
