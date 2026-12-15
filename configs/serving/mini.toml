@@ -1,0 +1,37 @@
+# Ply's reduced fabric. Each pair of adjacent GPUs shares a server.
+seed = 7
+duration = 0.000050
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 400000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2880000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[routing]
+policy = "SimAiEcmp"
+
+[switch]
+capacity = 3729
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+by_tier = [
+    { tier = "asw", xoff = [0, 0, 0, 2928768, 0, 0, 0, 0], xon = [0, 0, 0, 2925696, 0, 0, 0, 0] },
+    { tier = "psw", xoff = [0, 0, 0, 4036112, 0, 0, 0, 0], xon = [0, 0, 0, 4033040, 0, 0, 0, 0] },
+]
+headroom_by_rate = [{ rate_bps = 400000000000, bytes = 75000 }]
