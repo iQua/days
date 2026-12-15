@@ -91,8 +91,11 @@ Many small PRs, merged into `main` often (user rule, Dec 15, 2026: aim for
 about 10-40 merged PRs a day, not 1-2). Each lane works on `<phase>/<lane>` in
 its own worktree and commits in small, self-contained increments. Every
 verified increment (a lane milestone, a fix round, a docs change) becomes its
-own PR to `main`, merged on green with a merge commit, so commit hashes cited by
-the days-gpu evidence stay reachable. Phase branches are integration scratch
+own PR to `main`, squash-merged on green (user rule, Dec 15, 2026). Keep the
+lane branch after the merge, and cite branch commits in days-gpu evidence: they
+stay reachable through the kept branch and GitHub's `refs/pull/<n>/head`. A
+lane that continues after a squash merge first merges `origin/main` into its
+branch (identical content merges cleanly), so its next PR shows only new work. Phase branches are integration scratch
 only; never hold finished work on them. Reviews still gate code PRs: the volume
 comes from smaller units, not from skipped reviews. Never merge on a real
 failure; re-run an infrastructure flake once.
