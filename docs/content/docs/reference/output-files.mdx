@@ -1,0 +1,369 @@
+---
+title: Output files
+description: Save a complete simulation state, read the run summary and analyze packet and queue records.
+---
+
+Use `--output DIR` to save the first run's `state.txt` and a `summary.json` covering all repetitions. Days creates the directory and refuses to reuse a non-empty directory unless you specify `--force`. Replacing results leaves other files in place. Use a fresh directory or the JSON file list to identify the files from the current run.
+
+## Export observations
+
+Use **small and medium runs** for `--observe full`. The executor retains every observed packet, departure, arrival and available transition in memory until execution ends. Rendering a transition file also takes memory. Use the default Summary mode for large runs, and check disk space before saving. Even in Summary mode a 2,048-GPU simulation can produce about 115 GB of state.
+
+```bash
+cargo build --release --bin days
+target/release/days tests/fixtures/days_cli/incast.toml \
+  --engine scalar --observe full --output results/incast
+python3 examples/port_stats.py results/incast
+```
+
+Full requires `--output DIR`. The CLI lists the number of records and the file size in bytes on standard error. Use `-q` to suppress that display. With CPU repetitions the first run supplies all CSVs and the state.
+
+## Complete state
+
+`state.txt` contains exactly the bytes that produce `result_bytes` and `result_fnv1a64` in `record=days_result`. Days streams the pretty Rust `Debug` rendering of `RunResult` through the hash and the file together. The file ends at the closing brace.
+
+Compare engines with the same scenario, cutoff and observation mode. In Summary mode the `observed_packets`, `departures` and `arrivals` vectors are empty. In Full mode they contain the retained observations, which changes the byte count and fingerprint when there are observations. Scalar and CPU also retain diagnostic transitions. Days exports those separately and sets `diagnostics` to `None` before hashing, matching the state returned by Metal and CUDA.
+
+```bash
+target/release/days tests/fixtures/days_cli/incast.toml \
+  --engine cpu --workers 2 --observe full --output results/incast-cpu
+cmp results/incast/state.txt results/incast-cpu/state.txt
+cmp results/incast/arrivals.csv results/incast-cpu/arrivals.csv
+```
+
+## Run summary
+
+`summary.json` contains the following fields.
+
+| Key | Meaning |
+| --- | --- |
+| `scenario`, `scenario_sha256` | Input path and lowercase SHA-256 of the exact TOML bytes read. |
+| `engine`, `options` | Engine name and ordered argument list including the scenario path. |
+| `git_revision` | Source commit recorded at build time, or `null` if unavailable. |
+| `started_unix_ns`, `finished_unix_ns` | Wall-clock timestamps in nanoseconds since the Unix epoch. |
+| `records` | One object per [stdout record](/docs/reference/cli/days#output-records), in order. Fields are strings, including counts, decimal measurements and hex fingerprints. CPU repetitions each have their own `days_cpu` and `days_result` entries. |
+| `observation_mode`, `simulated_ns` | Full mode only. The value `Full` and simulated endpoint in nanoseconds, including any shorter cutoff. |
+| `files` | Full mode only. Each CSV filename maps to `records` (row count excluding the header) and `bytes` (file size including the header). |
+| `omitted` | Present if a renderer cannot represent a transition. Maps the missing filename to the reason. |
+
+## Packet files
+
+Full writes three UTF-8 CSV files with a header even if there are no observations. Use `payload` to join them. IDs are decimal integers. Times are simulated nanoseconds. Each departure and arrival file follows canonical event order, so a packet traveling five links can contribute five rows to each file.
+
+### Departures
+
+`departures.csv` records completed transmissions.
+
+| Column | Meaning |
+| --- | --- |
+| `payload` | Packet ID. |
+| `time_ns` | End of serialization and start of propagation. |
+| `link` | Directed link ID. |
+| `source`, `target` | Sending and receiving logical process IDs. At an intermediate switch the target owns the next egress link on the route. |
+
+### Arrivals
+
+`arrivals.csv` records processed arrivals. A packet still in flight at the cutoff may have a departure without a matching arrival.
+
+| Column | Meaning |
+| --- | --- |
+| `payload`, `time_ns` | Packet ID and arrival time after propagation. |
+| `disposition` | `admitted` to a switch queue, `dropped` at admission, `delivered` to the destination, or `feedback` received at the source. |
+| `node`, `link` | Receiving logical process and incoming directed link IDs. |
+
+### Packets
+
+`packets.csv` has one row per observed descriptor in packet ID order.
+
+| Column | Meaning |
+| --- | --- |
+| `payload`, `flow` | Packet ID and owning flow ID. |
+| `kind` | Data (`data`, `tcp_data`, `roce_data`) or feedback (`feedback`, `tcp_ack`, `dcqcn_cnp`, `roce_ack`, `roce_nack`). |
+| `size_bytes` | Size of this packet in bytes. |
+| `route` | Ordered directed link IDs separated by semicolons. Feedback uses the reverse route. |
+| `hop` | Number of processed link arrivals by the cutoff, including the arrival at a drop. A packet still on its first link has zero. |
+| `ecn_marked` | Congestion mark on the retained descriptor, 1 if marked and 0 otherwise. Use `aqm.csv` to locate each marking decision. |
+
+The CLI derives link and node IDs by following each payload's route in observation order. Local timers, delay-only notifications and out-of-band flow control do not create wire packet rows.
+
+## Switch port statistics
+
+`examples/port_stats.py DIR` reads a Scalar or CPU Full export using the Python 3 standard library and prints one CSV row per switch egress queue, including idle ports. Each switch port in a lowered TOML scenario owns one queue. Waiting occupancy excludes the packet in service. It increases at admission and decreases at service selection. Simultaneous arrivals precede service starts.
+
+| Column | Meaning |
+| --- | --- |
+| `node_id`, `queue_id`, `egress_link` | Port logical process, queue slot and outgoing directed link. |
+| `enqueued_packets`, `enqueued_bytes` | Packets and bytes admitted. |
+| `departed_packets`, `departed_bytes` | Packets and bytes that finished transmission. |
+| `dropped_packets`, `dropped_bytes` | Packets and bytes refused at admission. |
+| `ecn_marks` | Mark decisions recorded by the queue. |
+| `pfc_pauses` | Received pause controls. |
+| `paused_ns` | Time when at least one priority was paused. Overlapping pauses count once, and pauses still active end at the cutoff. |
+| `max_waiting_bytes`, `mean_waiting_bytes` | Peak and arithmetic mean of waiting bytes sampled after every admission and service start. |
+| `time_weighted_waiting_bytes` | Sum of each waiting byte count times its duration, divided by the whole simulated interval including idle time. |
+
+In the incast example, three 1,000-byte packets compete for port 10. It admits two, marks the second and drops the third. The waiting byte counts after successive changes are 1,000, 2,000, 1,000 and 0. The arithmetic mean is 1,000 bytes. Only one packet waits for a positive interval, 1,000 ns out of 10,000 ns. The time-weighted mean is 100 bytes.
+
+## Transition files
+
+Days writes each transition file only when it has rows. Scalar and CPU retain
+these decisions in full mode. All engines can produce
+`dcqcn_cnp_arrivals.csv` from packet and arrival records.
+
+### Shared columns and units
+
+Use all four event fields in the order below to distinguish events at the same
+simulated time. Initial queue state has no event key. A single event can update
+several flows or collective stages.
+
+| Columns | Meaning |
+| --- | --- |
+| `time_ns` | Simulated event time in nanoseconds. |
+| `event_phase` | Equal-time order. Arrivals use 0, transmission completions and timers use 1, and service selection uses 2. |
+| `event_origin_node`, `event_origin_sequence` | Node that created the event and its local sequence number. `sp.csv` spells these `origin_node` and `origin_seq`. |
+| `node_id`, `queue_id` | Node processing the transition and zero-based queue slot on that node, where applicable. Host PFC control uses slot 0. |
+| `flow_id` | Flow that owns the packet or generator. |
+| `payload`, `payload_id`, `packet_id` | Packet identifier. Join observed packets on `payload` in `packets.csv`. |
+| `size_bytes` | Packet size in bytes. |
+| `stop_time_ns` | Configured scenario stop time. |
+
+Times use nanoseconds and rates use bits per second. Flags use `1` for true and
+`0` for false. Empty fields indicate absent values or empty lists. Semicolons
+separate list entries. Columns beginning with `before_` and `after_` give the
+state on either side of the transition. Generator status values are `scheduled`,
+`blocked`, `finished` and `stopped`. A stopped generator's next emission would
+fall beyond the scenario stop time.
+
+### TCP sender
+
+`tcp.csv` records congestion control changes. Sequence numbers are byte offsets.
+A scaled window uses 1,000,000,000 units per maximum segment size (MSS).
+
+| Columns | Meaning |
+| --- | --- |
+| `kind`, `algorithm` | Input event (`new_ack`, `duplicate_ack` or `timeout`) and controller (`Reno` or `CUBIC`). |
+| `mss_bytes`, `flight_bytes` | MSS and bytes in flight at the input. |
+| `acked_bytes`, `rtt_ns`, `acknowledgment` | Newly acknowledged bytes, round-trip sample and cumulative acknowledgment on a new ACK. |
+| `recovery_high_input` | Next send sequence supplied on a duplicate ACK or timeout. |
+| `before_phase`, `after_phase` | `slow_start`, `congestion_avoidance` or `fast_recovery`. |
+| `before_cwnd_bytes`, `after_cwnd_bytes`, `before_ssthresh_bytes`, `after_ssthresh_bytes` | Congestion window and slow-start threshold in whole bytes. |
+| `before_cwnd_scaled`, `after_cwnd_scaled`, `before_ssthresh_scaled`, `after_ssthresh_scaled` | The same two quantities in scaled segments. |
+| `before_dupacks`, `after_dupacks` | Duplicate ACK count. |
+| `before_recovery_high`, `after_recovery_high` | Exclusive end of the flight at recovery, or zero when unset. |
+| `before_ca_credit`, `after_ca_credit` | Reno congestion avoidance credit in bytes or CUBIC's estimated window in scaled segments. |
+| `before_w_max_scaled`, `after_w_max_scaled`, `before_w_last_max_scaled`, `after_w_last_max_scaled` | CUBIC's adjusted peak and unadjusted prior window, both in scaled segments. |
+| `before_epoch_ns`, `after_epoch_ns` | Start of the active CUBIC epoch, blank outside an epoch. |
+| `before_srtt_ns`, `after_srtt_ns`, `before_k_ns`, `after_k_ns` | CUBIC's smoothed round-trip time and time from epoch start to the cubic curve's inflection point. |
+
+### ECN marking and admission
+
+`aqm.csv` has one row per ECN ramp decision. Only data packets can acquire
+a congestion mark.
+
+| Columns | Meaning |
+| --- | --- |
+| `packet_kind` | Packet type. Data types are `data`, `tcp_data` and `roce_data`. Other labels are `feedback`, `tcp_ack`, `pfc`, `dcqcn_cnp`, `roce_ack`, `roce_nack`, `roce_pacing_timer`, `stage_notify` and `credit_return`. |
+| `queued_bytes_before`, `packet_size_bytes` | Waiting bytes before admission and size of the arriving packet. |
+| `ecn_before`, `ecn_after` | Packet's congestion mark before and after this decision. |
+| `seed` | Scenario seed used for the marking draw. |
+| `capacity_bytes`, `kmin_bytes`, `kmax_bytes` | Buffer limit and lower and upper marking thresholds. |
+| `pmax_numerator`, `pmax_denominator` | Numerator and denominator of the maximum marking probability. |
+| `action` | `enqueue`, `mark` (mark and enqueue) or `drop`. |
+
+### FIFO and switch delivery
+
+`fifo.csv` appears on Scalar and CPU whenever there are switch egress queues.
+For FIFO it records initial state and service events. With another scheduler it supplies the queue
+mapping, selected packets and physical delivery evidence used to check TailDrop.
+Read `arrivals.csv` for the complete set of drops. The separate LeanGuard
+TailDrop and ECMP certificates need an additional Scalar capture. Ordinary
+Full runs do not produce those event keys.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind` | FIFO queue declaration (`initial`), checkpoint packet (`initial_queued` or `initial_in_service`), or FIFO event (`enqueue`, `schedule`, `depart`). Other schedulers use `SP`, `WFQ`, `DRR` or `WRR` for the declaration and `select` for the chosen payload. Delivery rows are described below. |
+| `rate_bps`, `egress_link` | Egress link rate and outgoing link ID. Use the declaration to map each node and queue to a link. |
+| `pfc_monitor`, `pfc_priority`, `paused_priorities` | Whether priority flow control (PFC) is monitored, packet priority and list of paused priorities. Unmonitored FIFO events use priority zero. |
+| `ready_time_ns`, `departure_time_ns` | Pending service selection time at initialization and scheduled or actual transmission completion time. |
+| `ingress_link`, `next_node` | Incoming link of an arrival or queued packet and next node after a departure. |
+| `propagation_ns` | Propagation delay on the declared egress link or the witnessed ingress link. |
+| `initial_packet_priority` | Flow-derived priority of a checkpoint packet on an unmonitored queue. |
+
+The file appends delivery rows after service records. For `external_depart` and
+`external_drop`, `time_ns` is the upstream departure time and `event_origin_node`
+is the sender. Add `propagation_ns` to get the arrival time at the receiving
+`node_id` and `queue_id`. The phase and sequence fields are empty. A
+`checkpoint_arrival` carries the original event key of an already pending arrival.
+
+### Static priority
+
+`sp.csv` tracks packets and effective changes in the pause state.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind` | `initial_in_service`, `initial_queued`, `enqueue`, `schedule` or `depart`. PFC adds `initial_pause`, `pause` and `resume`. |
+| `scheduler_id` | Combined queue identifier, `node_id * 2^32 + queue_id`. |
+| `class_count`, `class_id`, `priority` | Number of classes, packet class (`flow_id % class_count`) and scheduling priority. Higher values go first. |
+| `departure_time_ns` | Transmission completion time for a scheduled, departing or initially in-service packet. |
+| `pfc_priority`, `rate_bps` | Physical PFC priority and egress rate. These columns appear only when at least one static priority queue has a PFC monitor. |
+
+### Weighted fair queueing
+
+`wfq.csv` writes virtual times and finish tags in bits as exact fractions
+`numerator/denominator`.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind` | `initial` for non-idle starting state, `enqueue` on admission, `select` at service start or `complete` at service end. |
+| `rate_bps`, `weights` | Egress rate and ordered list of class weights. |
+| `pfc_monitor`, `pfc_priority` | PFC monitor flag and priority of the arriving or initially in-service packet. |
+| `virtual_start`, `finish_tag` | Virtual start at admission and the packet's virtual finish. A completion reuses the selected packet's tag. |
+| `before_virtual_time`, `after_virtual_time`, `before_last_updated_ns`, `after_last_updated_ns` | Virtual clock value and simulated time of its last update. |
+| `before_finish_tags`, `after_finish_tags` | Last virtual finish tag per class. |
+| `before_active_packets`, `after_active_packets` | Packet counts per class, including the packet in service. |
+| `queued_packets` | Waiting packets. Colons separate payload ID, flow ID, size in bytes, PFC priority and finish tag. At selection the chosen packet comes first, followed by the rest in queue order. |
+| `paused_priorities` | Paused PFC priorities at initialization or selection. |
+
+### Round-robin schedulers
+
+`drr.csv` and `wrr.csv` record service selections by deficit round robin and
+weighted round robin. Each list of class values is in class index order.
+
+| Columns | Meaning |
+| --- | --- |
+| `class_count`, `before_current_class`, `after_current_class` | Class count and the scheduler's class index before and after selection. |
+| `eligible_packets`, `selected_payload` | Eligible packets in queue order and the payload ID chosen for service. Colons separate payload ID, flow ID and byte size within each entry. |
+| `quanta_bytes`, `before_deficits_bytes`, `after_deficits_bytes` | DRR byte grant and remaining credit per class. |
+| `scan_steps` | Number of class advances DRR made before selection. |
+| `weights`, `before_packets_sent`, `after_packets_sent` | WRR packet allowance and packets sent in the current round per class. |
+
+### Rate pacing
+
+`rate.csv` includes ticks that earned too little credit to send a packet.
+Compare the packet counters to see whether the tick sent one. A candidate
+`payload_id` can repeat across ticks and may never be sent.
+
+| Columns | Meaning |
+| --- | --- |
+| `current_packet_size_bytes`, `packet_size_bytes`, `total_bytes` | Candidate packet size, nominal packet size and flow byte target. The last packet may be short. |
+| `pacing_interval_ns` | Time between ticks. |
+| `rate_numerator_bits_per_second`, `rate_denominator` | Divide the numerator by the denominator for the configured rate. |
+| `before_packets_emitted`, `after_packets_emitted`, `before_bytes_emitted`, `after_bytes_emitted` | Cumulative packets and bytes sent. |
+| `before_credit_quanta`, `after_credit_quanta` | Unspent pacing credit. One bit costs `rate_denominator * 10^9` quanta. |
+| `before_status`, `after_status`, `before_next_time_ns`, `after_next_time_ns` | Generator status and stored time of the next tick. Check status before treating it as a pending tick. |
+
+### Priority flow control
+
+`pfc.csv` separates occupancy changes from received control frames. To measure
+paused time, use the intervals when the set of controllers is nonempty on
+`control` rows for a given node, queue and priority.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind`, `controlled_link`, `priority` | `threshold` for occupancy changes or `control` for incoming frames, plus the controlled data link and priority. |
+| `xon_bytes`, `xoff_bytes`, `buffer_capacity_bytes` | Resume threshold, pause threshold and ingress buffer capacity for this priority. |
+| `amount_bytes`, `occupancy_action` | Bytes added on `admit` or removed on `drain` at service start. |
+| `before_occupancy_bytes`, `after_occupancy_bytes` | Buffered bytes for the controlled ingress and priority. |
+| `before_asserted`, `after_asserted` | Whether the downstream monitor requests a pause. |
+| `control_action` | `pause` or `resume` sent on a threshold row or received on a control row. Empty when no frame was sent. |
+| `controller`, `before_controllers`, `after_controllers` | Node sending the control frame and lists of nodes holding the priority paused at the receiver. |
+
+### DCQCN
+
+`dcqcn_cnp_arrivals.csv` lists congestion notification packets (CNPs) received
+by the sender, including arrivals after the controller froze. Its three columns
+are arrival time (`time_ns`), affected flow (`flow_id`) and CNP ID (`payload`).
+
+`dcqcn.csv` records controller updates. Divide Q63 values by `2^63` to recover
+fractions. One event may update more than one flow.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind` | `feedback` for a CNP or an ECN echo, `tick` for an unreliable flow's pacing tick, or `advance` for another update that applies a rate change or freezes the controller. |
+| `bound_ns`, `frozen` | Exclusive time bound for due timer actions and whether the flow completed and froze the controller. |
+| `alpha_ticks`, `increase_fires`, `decrease_cuts` | Counts of congestion estimate updates, rate increase timer firings and cuts applied by this transition. |
+| `initial_rate_bps`, `minimum_rate_bps`, `maximum_rate_bps` | Starting rate, floor after a decrease and ceiling on the target rate. |
+| `additive_rate_bps`, `hyper_rate_bps` | Target increments for additive and hyper increase. |
+| `g_q63`, `alpha_interval_ns` | Smoothing gain in Q63 and the congestion estimate update period. |
+| `decrease_interval_ns`, `increase_interval_ns` | Periods of the rate decrease checks and rate increase timer. |
+| `fast_recovery_steps`, `clamp_target_rate` | Number of recovery steps and whether every cut resets the target to the pre-cut rate. |
+| `before_alpha_q63`, `after_alpha_q63` | Congestion estimate in Q63. |
+| `before_current_rate_bps`, `after_current_rate_bps`, `before_target_rate_bps`, `after_target_rate_bps` | Current pacing rate and target rate. |
+| `before_next_alpha_ns`, `after_next_alpha_ns` | Time of the next unapplied estimate update. |
+| `before_next_decrease_ns`, `after_next_decrease_ns`, `before_next_increase_ns`, `after_next_increase_ns` | Next decrease check and increase time when the respective timers are active. |
+| `before_stage`, `after_stage` | Increase step since the last cut, capped at `fast_recovery_steps + 1`. |
+| `before_armed`, `after_armed` | Whether the controller has received feedback. |
+| `before_alpha_pending`, `after_alpha_pending`, `before_decrease_pending`, `after_decrease_pending` | Whether feedback is pending for the estimate update or decrease check. |
+| `before_increase_armed`, `after_increase_armed` | Whether the increase timer is active. |
+
+### RoCE sender
+
+`roce_sender.csv` records queue-pair sender events. A packet sequence number
+(PSN) is the byte offset of the packet's first byte. A single resume can restart
+multiple queue pairs.
+
+| Columns | Meaning |
+| --- | --- |
+| `kind` | `tick`, `ack`, `nack`, `timeout` or `resume`. |
+| `data_class`, `class_paused`, `window_blocked` | Data priority and flags indicating that PFC or a closed send window blocked this tick. |
+| `mtu_bytes`, `total_bytes` | Maximum packet size and total flow size. |
+| `pacing_interval_ns`, `first_pacing_time_ns`, `after_grid_anchor_ns` | Tick period and pacing grid anchor before and after the event. Restarting can shift the grid. |
+| `rto_ns`, `window_bytes`, `variable_window` | Retransmission timeout, send window and flag for scaling the window by current rate divided by maximum rate. Zero disables the timeout or window. |
+| `congestion_control`, `maximum_rate_bps`, `initial_rate_bps` | Controller (`dcqcn` or `none`), maximum rate and starting rate. With `none` the rate stays fixed. |
+| `rate_bps`, `controller_due_ns` | Rate credited on this tick, if any, and earliest possible timer-driven rate change after the event. The latter is `18446744073709551615` if none is armed. |
+| `input_acknowledgment`, `input_ce_echo` | Cumulative byte offset and congestion echo carried by an incoming ACK or NACK. |
+| `emitted`, `emitted_psn`, `emitted_bytes`, `emitted_retransmission`, `emitted_payload` | Whether the tick sent a packet and, if so, its PSN, size, retransmission flag and payload ID. |
+| `before_next_psn`, `after_next_psn`, `before_snd_una`, `after_snd_una` | Next send offset and first unacknowledged byte. |
+| `before_bytes_emitted`, `after_bytes_emitted`, `before_packets_emitted`, `after_packets_emitted` | Cumulative bytes and packets sent for the first time. |
+| `before_credit_quanta`, `after_credit_quanta` | Pacing credit in billionths of a bit. |
+| `before_rto_deadline_ns`, `after_rto_deadline_ns` | Armed retransmission deadline, blank when inactive. |
+| `before_pacer`, `after_pacer`, `before_next_tick_ns`, `after_next_tick_ns` | Pacer state (`armed`, `parked` or `stopped`) and tick time. The tick time is empty while parked and beyond the stop time while stopped. |
+| `before_status`, `after_status` | Generator status. |
+
+### RoCE receiver
+
+`roce_receiver.csv` records one decision per arriving data packet.
+
+| Columns | Meaning |
+| --- | --- |
+| `total_bytes`, `ack_every_packets`, `ack_size_bytes` | Flow size, number of in-order packets per ACK and feedback packet size. The last byte also triggers an ACK. |
+| `nack_interval_ns`, `duplicate_ack` | Minimum interval between NACKs for the same missing PSN and whether duplicates trigger an ACK. |
+| `packet_psn`, `packet_bytes`, `packet_sent_time_ns` | Incoming packet's byte offset, size and send time. |
+| `packet_retransmission`, `packet_ce` | Retransmission and congestion-experienced flags. |
+| `action` | `ack`, `duplicate_ack`, `nack`, `nack_suppressed` or `none`. |
+| `feedback_acknowledgment`, `feedback_payload`, `feedback_ce_echo` | Next expected byte, payload ID and echoed congestion flag on the outgoing ACK or NACK, if sent. |
+| `before_expected_psn`, `after_expected_psn`, `before_packets_since_ack`, `after_packets_since_ack` | Next expected byte and in-order packet count since the last ACK or NACK. |
+| `before_last_nack_psn`, `after_last_nack_psn`, `before_last_nack_time_ns`, `after_last_nack_time_ns` | Missing byte offset and send time of the most recent NACK, blank until the first NACK. |
+
+### Collective progress
+
+The existing collective format cannot represent a compute join with both TCP and RoCE inbound predecessors. Days reports the reason in `omitted` and on standard error, and saves all other files.
+
+
+`collective.csv` tracks the prerequisites of a stage. The row describes the
+stage waiting for work to finish. The cause identifies the predecessor whose
+completion or data arrival changed that stage's progress.
+
+| Columns | Meaning |
+| --- | --- |
+| `ordinal` | Orders several updates caused by one event. |
+| `stage_kind`, `cause_kind` | Stage and predecessor types. Each is `tcp`, `roce`, `notify` for a same-server message, or `compute` for a delay. |
+| `cause`, `cause_flow_id`, `cause_total_bytes` | `local_completion` or `inbound_arrival`, predecessor flow ID and its total bytes. Compute causes carry zero bytes. |
+| `target_node`, `cause_target_node` | Destination hosts of the stage and its predecessor. A compute stage targets its own host. |
+| `collective_id`, `cause_collective_id` | Collective or compute group ID of the stage and the predecessor's collective ID for a notify cause. |
+| `algorithm`, `collective_phase` | Algorithm (`ring_allreduce`, `allgather`, `reduce_scatter`, `all_to_all` or `send_recv`) and current operation (`reduce_scatter`, `allgather`, `all_to_all` or `send_recv`). Both are blank for compute. |
+| `group_size`, `rank`, `group_stages` | Participant count, participant index and total number of stages in this group. |
+| `declared_total_bytes`, `step`, `chunk_offset_bytes`, `chunk_bytes` | Declared operation size, one-based step, chunk offset and chunk length. All are zero for compute. |
+| `channel`, `chunk_policy`, `channel_policy` | Channel index, chunk split (`equal_remainder_last`, `uniform_floor` or `seeded`) and channel assignment (`ring_next`, `channels`, `all_pairs` or `pair`). Compute uses index zero and empty policies. |
+| `seeded_matrix` | For seeded all-to-all, a list containing the seed, matrix ID, group, transpose flag, expert count, top-k, token count, bytes per copy and skew (`uniform` or `zipf1`), in that order. |
+| `packet_size_bytes`, `interval_ns` | TCP MSS and zero, RoCE MTU and tick interval, or notification chunk size and sender lead time. Compute uses the inbound RoCE settings when present and zeros otherwise. |
+| `duration_ns` | Compute duration or total notification delay, zero for transport stages. |
+| `local_predecessors`, `inbound_predecessors` | Lists of local and incoming predecessor flow IDs. |
+| `local_required`, `inbound_predecessor_bytes` | Required number of local completions and required total incoming bytes. |
+| `before_local_completed`, `after_local_completed`, `before_local_complete`, `after_local_complete` | Local completion count and flag indicating that all local prerequisites are met. |
+| `before_inbound_bytes`, `after_inbound_bytes`, `before_inbound_complete`, `after_inbound_complete` | Credited inbound bytes and flag indicating that the inbound requirement is met. |
+| `arrival_bytes`, `segment_sequence`, `segment_bytes` | Newly credited bytes, arriving segment's byte offset and segment size. An out-of-order segment can give zero credit. |
+| `ack_number` | Cumulative acknowledgment completing a local TCP or RoCE predecessor, zero otherwise. |
+| `cause_origin_ns`, `cause_delay_ns` | For a local ACK, original send time and unloaded round-trip delay. For a timer or notification, release time and applicable delay. Other inbound arrivals use zeros. |
+| `activated` | Whether this event unblocked the stage. |
+| `after_packets_emitted`, `after_bytes_emitted`, `after_status`, `after_next_time_ns` | Stage packet and byte totals, generator status and stored next emission time after this event. |
