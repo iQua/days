@@ -21,6 +21,12 @@ pub(super) fn describe(cli: &Cli, image: &SimulationImage, lookahead: Option<u64
     let mut transports = BTreeSet::new();
     for generator in image.host_states.iter().flat_map(|host| &host.generators) {
         transports.insert(match &generator.kind {
+            // Compute timers and delay-only notifications have no packet route.
+            FlowGeneratorKind::Constant(_)
+                if image.flows[generator.flow.0 as usize].route.is_empty() =>
+            {
+                continue;
+            }
             FlowGeneratorKind::Constant(_) => "PacketDistribution",
             FlowGeneratorKind::Rate(_) => "paced traffic",
             FlowGeneratorKind::Tcp(tcp) => match tcp.control {
@@ -74,10 +80,7 @@ pub(super) struct Running {
 }
 
 pub(super) fn running(cli: &Cli, image: &SimulationImage, repetition: usize) -> Running {
-    let stop = cli
-        .exclusive_horizon_ns
-        .unwrap_or(u64::MAX)
-        .min(image.stop_time_ns);
+    let stop = cli.stop_ns(image);
     if !cli.quiet {
         let end = Duration::from_nanos(stop);
         match cli.repetitions {

@@ -95,7 +95,7 @@ pub fn aqm_transitions_csv(
 
 /// The certificate's name for a packet kind; `days_aqm_check` treats `data`, `tcp_data` and
 /// `roce_data` as data.
-const fn packet_kind(kind: PacketKind) -> &'static str {
+pub const fn packet_kind(kind: PacketKind) -> &'static str {
     match kind {
         PacketKind::Data => "data",
         PacketKind::Feedback => "feedback",

@@ -616,7 +616,14 @@ fn cpu_progress_tracks_completed_rounds_on_the_driver() {
             polls: Cell::new(0),
             updates: Vec::new(),
         };
-        let run = run_cpu_with_progress(&image, None, config, Some(&mut progress)).unwrap();
+        let run = run_cpu_with_progress(
+            &image,
+            None,
+            config,
+            days_executor::ObservationMode::Summary,
+            Some(&mut progress),
+        )
+        .unwrap();
         assert_eq!(run.result, oracle);
         assert_eq!(progress.polls.get(), run.totals.rounds);
         assert_eq!(progress.updates.len() as u64, run.totals.rounds / 2);
@@ -735,7 +742,13 @@ fn scalar_progress_is_bounded_by_dispatch_batches() {
             .unwrap();
     let mut samples = Samples::default();
     let expected = run_scalar_with_event_count(&image, None).unwrap();
-    let actual = run_scalar_with_progress(&image, None, Some(&mut samples)).unwrap();
+    let actual = run_scalar_with_progress(
+        &image,
+        None,
+        days_executor::ObservationMode::Summary,
+        Some(&mut samples),
+    )
+    .unwrap();
     assert_eq!(actual, expected);
     assert!(samples.0.len() > 1);
     assert_eq!(samples.0.len() as u128, actual.1 / 65536);
@@ -782,4 +795,208 @@ fn terminal_progress_leaves_stdout_and_saved_state_alone() {
         std::fs::metadata(saved.join("state.txt")).unwrap().len(),
         102538
     );
+}
+
+fn full_run(engine: &str, dir: &std::path::Path, fixture: &str) -> serde_json::Value {
+    let mut args = vec![
+        fixture,
+        "--engine",
+        engine,
+        "--observe",
+        "full",
+        "--output",
+        dir.to_str().unwrap(),
+    ];
+    if engine == "cpu" {
+        args.extend(["--workers", "2", "--repetitions", "2"]);
+    }
+    let (ok, stdout, stderr) = days(&args);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains(SMOKE_RESULT));
+    assert!(
+        stderr
+            .lines()
+            .last()
+            .unwrap()
+            .contains("/docs/reference/output-files")
+    );
+    let summary: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["observation_mode"], "Full");
+    for (name, info) in summary["files"].as_object().unwrap() {
+        let path = dir.join(name);
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(info["bytes"], bytes);
+        let rows = csv::Reader::from_path(path)
+            .unwrap()
+            .records()
+            .inspect(|r| assert!(r.is_ok(), "{r:?}"))
+            .count();
+        assert_eq!(info["records"], rows);
+        assert!(
+            stderr.contains(&format!("{name}  {rows} records, {bytes} bytes")),
+            "{stderr}"
+        );
+    }
+    summary
+}
+
+#[test]
+fn full_exports_identical_host_files_with_routed_hops() {
+    assert_eq!(
+        days_exit_code(&[SMOKE, "--engine", "scalar", "--observe", "full"]),
+        Some(2)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let scalar = dir.path().join("scalar");
+    let cpu = dir.path().join("cpu");
+    let first = full_run("scalar", &scalar, SMOKE);
+    let second = full_run("cpu", &cpu, SMOKE);
+    assert_eq!(first["files"], second["files"]);
+    assert_eq!(first["files"]["departures.csv"]["records"], 2816);
+    assert_eq!(first["files"]["arrivals.csv"]["records"], 2816);
+    assert_eq!(first["files"]["packets.csv"]["records"], 512);
+    assert_eq!(first["files"]["tcp.csv"]["records"], 256);
+    assert!(first["files"]["fifo.csv"]["records"].as_u64().unwrap() > 0);
+    for name in first["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .chain(["state.txt"])
+    {
+        assert_eq!(
+            std::fs::read(scalar.join(name)).unwrap(),
+            std::fs::read(cpu.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    let image = days::scenario::compile_config(SMOKE).unwrap();
+    let mut reference = days_executor::run_scalar_with_observations(
+        &image,
+        None,
+        days_executor::ObservationMode::Full,
+    )
+    .unwrap();
+    let diagnostics = reference.diagnostics.take().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(scalar.join("tcp.csv")).unwrap(),
+        days_executor::tcp_transitions_csv(&diagnostics.tcp_transitions).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(scalar.join("state.txt")).unwrap(),
+        format!("{reference:#?}")
+    );
+    let mut packets = csv::Reader::from_path(scalar.join("packets.csv")).unwrap();
+    let mut links = 0;
+    for row in packets.records() {
+        let row = row.unwrap();
+        let flow = &image.flows[row[1].parse::<usize>().unwrap()];
+        let route = match &row[2] {
+            "tcp_data" => &flow.route,
+            "tcp_ack" => &flow.reverse_route,
+            kind => panic!("unexpected {kind}"),
+        };
+        assert_eq!(row[5].parse::<usize>().unwrap(), route.len());
+        assert_eq!(
+            &row[4],
+            route
+                .iter()
+                .map(|id| id.0.to_string())
+                .collect::<Vec<_>>()
+                .join(";")
+        );
+        links += route.len();
+    }
+    assert_eq!(links, 2816);
+}
+
+#[test]
+fn full_keeps_queue_transport_and_congestion_records() {
+    for (name, required) in [
+        ("leanguard/fifo_pfc", &["pfc.csv", "fifo.csv"][..]),
+        ("leanguard/sched_drr", &["drr.csv"][..]),
+        ("leanguard/sched_wrr", &["wrr.csv"][..]),
+        ("leanguard/sched_wfq", &["wfq.csv"][..]),
+        ("leanguard/sched_sp", &["sp.csv"][..]),
+        (
+            "leanguard/aqm_roce_acks",
+            &["aqm.csv", "roce_sender.csv", "roce_receiver.csv"][..],
+        ),
+        (
+            "p16/dcqcn_mlx_coincident",
+            &["dcqcn.csv", "dcqcn_cnp_arrivals.csv"][..],
+        ),
+        ("p16/rail_mini_tcp_allgather", &["collective.csv"][..]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let summary = full_run("scalar", dir.path(), &format!("configs/{name}.toml"));
+        for file in required {
+            assert!(
+                summary["files"][file]["records"].as_u64().unwrap_or(0) > 0,
+                "{name} {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_inbound_join_reports_the_unavailable_projection_and_keeps_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = full_run("scalar", dir.path(), "tests/l16_mixed.toml");
+    assert!(
+        summary["omitted"]["collective.csv"]
+            .as_str()
+            .unwrap()
+            .contains("different transports")
+    );
+    assert!(!dir.path().join("collective.csv").exists());
+    for file in ["state.txt", "tcp.csv", "roce_sender.csv", "arrivals.csv"] {
+        assert!(dir.path().join(file).is_file());
+    }
+}
+
+#[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+#[test]
+fn full_device_state_and_packet_files_match_scalar() {
+    let dir = tempfile::tempdir().unwrap();
+    let scalar = dir.path().join("scalar");
+    full_run("scalar", &scalar, SMOKE);
+    for engine in [
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        "metal",
+        #[cfg(feature = "cuda")]
+        "cuda",
+    ] {
+        let device = dir.path().join(engine);
+        let summary = full_run(engine, &device, SMOKE);
+        assert_eq!(summary["records"][0]["observation_mode"], "Full");
+        for name in ["state.txt", "packets.csv", "arrivals.csv", "departures.csv"] {
+            assert_eq!(
+                std::fs::read(scalar.join(name)).unwrap(),
+                std::fs::read(device.join(name)).unwrap(),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_directory_in_place_of_a_csv_does_not_replace_the_old_state() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("fifo.csv")).unwrap();
+    let state = dir.path().join("state.txt");
+    std::fs::write(&state, "original").unwrap();
+    let (ok, _, stderr) = days(&[
+        SMOKE,
+        "--engine",
+        "scalar",
+        "--observe",
+        "full",
+        "--force",
+        "--output",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert!(!ok, "{stderr}");
+    assert_eq!(std::fs::read_to_string(state).unwrap().len(), 8);
 }

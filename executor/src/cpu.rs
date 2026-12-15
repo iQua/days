@@ -689,26 +689,11 @@ pub fn run_cpu_with_observations(
     config: CpuConfig,
     observation_mode: ObservationMode,
 ) -> Result<CpuRun, ExecutionError> {
-    run_cpu_inner(image, exclusive_horizon_ns, config, observation_mode, None)
+    run_cpu_with_progress(image, exclusive_horizon_ns, config, observation_mode, None)
 }
 
-/// Reports completed rounds on the calling thread, using summary observations.
+/// Reports completed rounds on the calling thread.
 pub fn run_cpu_with_progress(
-    image: &SimulationImage,
-    exclusive_horizon_ns: Option<u64>,
-    config: CpuConfig,
-    progress: Option<&mut dyn crate::Progress>,
-) -> Result<CpuRun, ExecutionError> {
-    run_cpu_inner(
-        image,
-        exclusive_horizon_ns,
-        config,
-        ObservationMode::Summary,
-        progress,
-    )
-}
-
-fn run_cpu_inner(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
