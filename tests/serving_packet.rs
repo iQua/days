@@ -362,3 +362,158 @@ fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
         }
     }
 }
+
+fn ep16(skew: days_executor::RoutingSkew) -> Config {
+    Config {
+        prefill: pool(vec![(16..24).collect()], 100),
+        // Four 101 ns computes and a distinct 100 ns terminal marker.
+        decode: pool(vec![(0..16).collect()], 504),
+        moe: Some(Moe {
+            layers: 2,
+            seed: 7,
+            experts: 32,
+            top_k: 4,
+            bytes_per_copy: 4_500,
+            skew,
+            transport: transport(),
+        }),
+        ..rail32()
+    }
+}
+
+fn check_exchanges(image: &SimulationImage) {
+    use days_executor::{FlowGeneratorKind, StageRole};
+    let mut matrices = std::collections::BTreeMap::new();
+    for host in &image.host_states[..16] {
+        for (g, stage) in host.generators_with_stages() {
+            let Some(StageRole::Collective(c)) = stage.map(|s| s.role) else {
+                continue;
+            };
+            let flow = &image.flows[g.flow.0 as usize];
+            let local = flow.source.0 / 8 == flow.target.0 / 8;
+            assert_eq!(matches!(g.kind, FlowGeneratorKind::Roce(_)), !local);
+            assert_eq!(flow.source.0, u64::from(c.rank));
+            let bytes = matrices
+                .entry(c.collective_id)
+                .or_insert_with(|| vec![0; 16 * 16]);
+            bytes[c.rank as usize * 16 + flow.target.0 as usize] += c.chunk_bytes;
+        }
+    }
+    for exchange in &image.seeded_all_to_alls {
+        assert_eq!(
+            matrices[&exchange.collective_id],
+            exchange.matrix.bytes(16).unwrap()
+        );
+    }
+}
+
+#[test]
+fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
+    use days_executor::{RoutingSkew, StageRole};
+    // The first delivery starts a step while the other sixteen queue at one NIC.
+    let requests: Vec<_> = (0..17).map(|i| request(i, 17, 1, 2)).collect();
+    for skew in [RoutingSkew::Uniform, RoutingSkew::Zipf1] {
+        let cfg = ep16(skew);
+        let trace = o1(RAIL, &cfg, &requests);
+        let steps = &trace.log.fragments[1..];
+        assert_eq!(
+            steps.iter().map(|s| s.batch.len()).collect::<Vec<_>>(),
+            [1, 17, 16]
+        );
+        assert!(
+            trace
+                .log
+                .outcomes
+                .iter()
+                .all(|o| o.token_times_ns.len() == 2)
+        );
+        let image = &trace.image;
+        assert_eq!(image.seeded_all_to_alls.len(), 12);
+        check_exchanges(image);
+        for (layer, pair) in image
+            .seeded_all_to_alls
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let dispatch = pair[0].matrix;
+            assert_eq!(dispatch.matrix, layer as u64);
+            assert_eq!(dispatch.tokens, [1, 2, 1][layer / 2]);
+            assert_eq!(dispatch.skew, skew);
+            assert!(!dispatch.transpose);
+            assert_eq!(
+                pair[1].matrix,
+                days_executor::SeededAllToAll {
+                    transpose: true,
+                    ..dispatch
+                }
+            );
+        }
+
+        let mut finishes = [Vec::new(), Vec::new(), Vec::new()];
+        for host in &image.host_states[..16] {
+            let mut terminal = host.generators_with_stages().filter_map(|(g, stage)| {
+                let StageRole::Compute(c) = stage?.role else {
+                    return None;
+                };
+                (c.group_size == 16 && c.duration_ns == 100).then_some(g.next_emission)
+            });
+            for times in &mut finishes {
+                let emission = terminal.next().unwrap();
+                assert_eq!(emission.status, GeneratorStatus::Finished);
+                times.push(emission.departure_time_ns);
+            }
+            assert!(terminal.next().is_none());
+        }
+        let last = finishes
+            .each_ref()
+            .map(|times| *times.iter().max().unwrap());
+        assert!(
+            finishes
+                .iter()
+                .any(|times| !times.iter().all(|t| *t == times[0]))
+        );
+        assert_eq!(steps[1].start_ns, last[0] + cfg.decision_ns);
+        assert_eq!(steps[2].start_ns, last[1] + cfg.decision_ns);
+        assert_eq!(trace.log.outcomes[0].token_times_ns, [last[0], last[1]]);
+        assert_eq!(trace.log.outcomes[16].token_times_ns, [last[1], last[2]]);
+    }
+}
+
+#[test]
+fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
+    let mut cfg = ep16(days_executor::RoutingSkew::Zipf1);
+    cfg.kv_transport.priority = 4;
+    let ep = &mut cfg.moe.as_mut().unwrap().transport;
+    ep.traffic = ep
+        .traffic
+        .replace("9000", "1500")
+        .replace("pacing_interval_ns = 180", "pacing_interval_ns = 30");
+    let trace = grid(RAIL, &cfg, &[request(0, 17, 1, 1)], scalar);
+    let image = &trace.image;
+    assert_eq!(trace.log.outcomes[0].token_times_ns.len(), 1);
+    for priority in [3, 4] {
+        assert!(image.switch_states.iter().all(|sw| {
+            let pfc = sw.queues[0].pfc_state().unwrap();
+            pfc.ingresses
+                .iter()
+                .all(|i| i.max_frame_bytes[priority] == 9_000)
+        }));
+    }
+    let mut remote_ep = 0;
+    let mut kv = 0;
+    for flow in &image.flows {
+        if flow.route.len() > 1 {
+            if flow.source.0 == 16 {
+                assert_eq!(flow.priority, 4);
+                kv += 1;
+            } else {
+                assert_eq!(flow.priority, 3);
+                remote_ep += 1;
+            }
+        }
+    }
+    assert_eq!(kv, 1);
+    assert!(remote_ep > 0);
+}
