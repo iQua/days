@@ -40,9 +40,9 @@ fn exchange(ranks: &[u64], root_ns: u64) -> Workload {
                 matrix: 0,
                 group: ranks[0],
                 transpose: i == 3,
-                experts: 8,
+                experts: 8.max(ranks.len() as u64),
                 topk: 4,
-                tokens: 4,
+                tokens: 4.max(ranks.len() as u64),
                 bytes_per_copy: 4_500,
                 skew: RoutingSkew::Zipf1,
             };
@@ -231,6 +231,92 @@ fn run_grid(
     }
 }
 
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+fn metal_segment(image: &SimulationImage, end: u64, pfc_stress: bool) -> RunResult {
+    let run =
+        days_executor::run_metal_with_observations(image, Some(end), Default::default(), Full)
+            .unwrap();
+    if pfc_stress {
+        // Only the low-threshold ramp case can overflow an actual PFC control inbox.
+        for retry in &run.capacity_retry_trace {
+            assert_eq!(retry.arena, days_executor::MetalArena::ChannelInbox);
+            let channel = image.channels[retry.stream.unwrap()];
+            assert_ne!(channel.source, image.links[channel.link.0 as usize].source);
+            eprintln!("PFC stress stop={end} {retry:?}");
+        }
+    } else {
+        assert!(
+            run.capacity_retry_trace.is_empty(),
+            "Metal stop {end} retried: {:?}",
+            run.capacity_retry_trace
+        );
+    }
+    run.result
+}
+
+#[cfg(any(
+    all(feature = "metal", target_vendor = "apple"),
+    feature = "cuda-planner-test"
+))]
+fn ep16_graft() -> Graft {
+    let scenario = tempfile::NamedTempFile::new().unwrap();
+    let text = std::fs::read_to_string(MINI)
+        .unwrap()
+        .replace("gpus = 8", "gpus = 16")
+        .replace("gpus_per_server = 2", "gpus_per_server = 8");
+    std::fs::write(scenario.path(), text).unwrap();
+    let instance = Instance {
+        ranks: (0..16).collect(),
+        min_ep_message_bytes: 4_500,
+    };
+    let step = exchange(&instance.ranks, 113);
+    let mut run = Graft::new(scenario.path(), None, &[instance], 9_000, D).unwrap();
+    run.graft(D, &step).unwrap();
+    run
+}
+
+#[cfg(all(feature = "metal", target_vendor = "apple"))]
+#[test]
+fn ep16_host_pfc_graft_runs_on_metal_without_retries() {
+    let run = ep16_graft();
+    let image = run.image();
+    let end = image.stop_time_ns;
+    let mut expected = run_scalar_with_observations(image, Some(end), Full).unwrap();
+    expected.diagnostics = None;
+    assert_eq!(metal_segment(image, end, false), expected);
+}
+
+#[cfg(feature = "cuda-planner-test")]
+#[test]
+fn ep16_cuda_sizes_host_delivery_inboxes_separately_from_pfc() {
+    let run = ep16_graft();
+    let image = run.image();
+    let plan = days_executor::cuda_partition_plan_report_for_testing(
+        image,
+        None,
+        Default::default(),
+        Full,
+        None,
+    )
+    .unwrap();
+    let mut deliveries = 0;
+    for (i, channel) in image.channels.iter().enumerate() {
+        let link = image.links[channel.link.0 as usize];
+        if channel.source != link.source {
+            assert_eq!(plan.stream_capacity[i], 2, "PFC control {i}");
+        } else if image.nodes[link.source.0 as usize].kind == NodeKind::Switch
+            && image.nodes[channel.target.0 as usize].kind == NodeKind::Host
+        {
+            assert!(
+                plan.stream_capacity[i] > 2,
+                "host delivery {i} has only slack"
+            );
+            deliveries += 1;
+        }
+    }
+    assert_eq!(deliveries, 16);
+}
+
 #[test]
 fn o1_fixed_grid_is_identical_across_workers_partitions_and_devices() {
     let ramp = tempfile::NamedTempFile::new().unwrap();
@@ -306,16 +392,11 @@ fn o1_fixed_grid_is_identical_across_workers_partitions_and_devices() {
         };
         #[cfg(all(feature = "metal", target_vendor = "apple"))]
         assert_eq!(
-            run_grid(path, training, |image, end| {
-                days_executor::run_metal_with_observations(
-                    image,
-                    Some(end),
-                    Default::default(),
-                    Full,
-                )
-                .unwrap()
-                .result
-            }),
+            run_grid(path, training, |image, end| metal_segment(
+                image,
+                end,
+                path == ramp.path()
+            )),
             expected,
             "Metal"
         );
