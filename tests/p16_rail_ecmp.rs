@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 
 use days::scenario::compile_config;
-use days::topos::config::SpectrumXConfig;
+use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailProfile, RailTopology, simai_ecmp_hash, simai_node_ip};
 use days_executor::SimulationImage;
 
@@ -92,6 +92,7 @@ fn profile(gpus: u32) -> RailProfile {
         nvlink_rate_bps: nvlink * 1_000_000_000,
         link_delay_ns: 500,
         nvlink_delay_ns: 25,
+        nvlink_delay_model: NvlinkDelayModel::Port,
     })
     .expect("shape")
     .profile()

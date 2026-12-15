@@ -28,7 +28,7 @@ use crate::scenario::collective_shapes::{
 use crate::scenario::workload::{
     Algorithm as IrAlgorithm, Collective, Operation, OperationKind, Transport, Workload,
 };
-use crate::topos::rail::ServerLocality;
+use crate::topos::rail::{NvlinkDelayModel, ServerLocality};
 use crate::workload::fusion::{DelayOverflow, fused_duration_ns, local_port_concurrency};
 
 use super::{
@@ -262,6 +262,17 @@ impl Builder<'_> {
         mtu: u64,
     ) -> Result<Range<usize>, AicbError> {
         let hosts = ranks[0] as usize..(ranks[ranks.len() - 1] as usize + 1);
+        if locality.profile().nvlink_delay_model == NvlinkDelayModel::Load
+            && segment.single_server_ops.iter().any(|&id| {
+                let op = &plan.ops[id];
+                op.algorithm == Algorithm::AllToAll && op.matrix.is_some()
+            })
+        {
+            return Err(AicbError::new(
+                "nvlink_delay_model = \"load\" does not support fused matrix-bearing local \
+                 DP_EP all-to-all",
+            ));
+        }
         let local_shapes = segment.single_server_ops.iter().filter_map(|&id| {
             let op = &plan.ops[id];
             if op.group == GroupKind::Tp && op.matrix.is_some() {
