@@ -116,6 +116,30 @@ fn exact_legacy_plans(image: &SimulationImage) -> Vec<(&'static str, DeviceSizin
 }
 
 #[test]
+fn only_tcp_senders_reserve_segment_records() {
+    // Neither fixture has stages or RoCE. The CUBIC plan has 24 receive ranges
+    // and 24 ledger records per flow. The open-loop plan needs neither.
+    for (fixture, ranges, segments) in [
+        (
+            "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
+            24,
+            24,
+        ),
+        ("configs/benchmarks/baseline/fattree_k4_f8_st.toml", 0, 0),
+    ] {
+        let image = lower(fixture);
+        let metadata_and_ranges = image.flows.len() * (7 + 6 + 2 * ranges);
+        for (backend, plan) in exact_plans(&image) {
+            assert_eq!(
+                plane_words(&plan, "tcp_state") - metadata_and_ranges,
+                image.flows.len() * segments * 5,
+                "{backend} {fixture} ledger words"
+            );
+        }
+    }
+}
+
+#[test]
 fn projected_tcp_state_is_the_planners_allocation() {
     for relative in FIXTURES {
         let image = lower(relative);
@@ -231,6 +255,13 @@ fn p18_shared_route_bytes(image: &SimulationImage) -> usize {
 fn stageless_windowless_plans_keep_their_bytes() {
     for &(relative, metal, cuda) in STAGELESS_PLAN_BYTES {
         let image = lower(relative);
+        let tcp_senders = image
+            .host_states
+            .iter()
+            .flat_map(|host| &host.generators)
+            .filter(|g| matches!(g.kind, days_executor::FlowGeneratorKind::Tcp(_)))
+            .count();
+        let unused_ledger_bytes = (image.flows.len() - tcp_senders) * 5 * size_of::<u64>();
         for ((backend, exact), (_, legacy)) in exact_plans(&image)
             .into_iter()
             .zip(exact_legacy_plans(&image))
@@ -239,7 +270,8 @@ fn stageless_windowless_plans_keep_their_bytes() {
                 - p17_generator_id_bytes(&image)
                 - p18_staging_bytes(&legacy)
                 - p18_shared_route_bytes(&image)
-                - image.nodes.len() * (29 - 8) * size_of::<u64>();
+                - image.nodes.len() * (29 - 8) * size_of::<u64>()
+                - unused_ledger_bytes;
             assert_eq!(
                 plane_words(&exact, "remote_staging"),
                 1,
@@ -698,6 +730,29 @@ fn check_cap_two_allgather(
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 mod metal {
     use days_executor::{MetalConfig, ObservationMode, run_metal_with_observations, run_scalar};
+
+    #[test]
+    fn ledger_retry_only_grows_tcp_senders() {
+        let image = super::lower("configs/p15/roce_tcp_mixed_collectives.toml");
+        let mut config = MetalConfig::default();
+        config.capacity_caps.tcp_ledger_segments_per_flow = Some(0);
+        let run = run_metal_with_observations(&image, None, config, ObservationMode::Summary)
+            .expect("a zero-capped TCP ledger must grow on retry");
+        let mut expected = run_scalar(&image, None).unwrap();
+        expected.diagnostics = None;
+        assert_eq!(run.result, expected);
+        let floors = run.capacity_warm_start.tcp_ledger_segments_by_flow;
+        assert!(!floors.is_empty());
+        for generator in image.host_states.iter().flat_map(|host| &host.generators) {
+            let grew = floors
+                .iter()
+                .any(|&(flow, _)| flow == generator.flow.0 as usize);
+            assert_eq!(
+                grew,
+                matches!(generator.kind, days_executor::FlowGeneratorKind::Tcp(_))
+            );
+        }
+    }
 
     #[test]
     fn metal_cap_two_allgather_grows_observed_faults_together() {
