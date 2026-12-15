@@ -1,8 +1,8 @@
 # Days: A Fast and Exact Discrete-Event Network Simulator on CPUs and GPUs
 
-Days simulates packet networks exactly and in parallel. Its executor, Days AGO,
-compiles a TOML scenario into a simulation image, splits the network into
-logical processes, and advances them concurrently in rounds bounded by a safe
+Days simulates packet networks exactly and in parallel. It compiles a TOML
+scenario into a simulation image, splits the network into logical processes,
+and advances them concurrently in rounds bounded by a safe
 horizon. Lean proofs (`lean/DaysExecutor/`) show that this round execution
 reaches the same result as serial execution, and every backend that runs a
 scenario produces byte-identical complete state.
@@ -23,7 +23,7 @@ all-gather, reduce-scatter, all-to-all, and send/receive collectives over TCP
 or RoCE queue pairs with delay-only compute stages; fat-tree, torus, dragonfly,
 and Spectrum-X rail topologies; and AICB/SimAI training traces as workloads.
 WFQ runs only on Scalar and CPU. Metal and CUDA reject WFQ at validation.
-Days AGO rejects scenarios outside its model at lowering with a message
+Days rejects scenarios outside its model at lowering with a message
 naming the field. It never falls back silently.
 
 ## Quick start
@@ -99,12 +99,12 @@ is frozen in `legacy/` as the `days-legacy` crate and still runs:
 cargo run --release -p days-legacy --bin days-legacy -- configs/simple.toml
 ```
 
-Its last commit on `main` before Days AGO is tagged `legacy-main-final`.
+Its last commit on `main` before Days replaced it is tagged `legacy-main-final`.
 
 ## Repository layout
 
 - `src/`: scenario compiler, topologies, and runners
-- `executor/`: the Days AGO executor and its four backends
+- `executor/`: the Days executor and its four backends
 - `lean/`: executor theorems and LeanGuard protocol checkers
 - `legacy/`: the frozen actor-model simulator
 - `validation/`: cross-engine tests against legacy Days
