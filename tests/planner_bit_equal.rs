@@ -480,6 +480,8 @@ fn assert_0695_initial_plan(
         (every_route_words - distinct_route_words) * std::mem::size_of::<u64>();
     // P21 removed two rational tags and a tag offset per LP. FIFO has no class rows.
     let p21_wfq_bytes = image.nodes.len() * (29 - 8) * size_of::<u64>();
+    // Each open-loop flow loses one unused TCP segment record.
+    let unused_ledger_bytes = image.flows.len() * 5 * size_of::<u64>();
     assert_eq!(
         strict.total_device_bytes,
         expected_total_device_bytes
@@ -490,11 +492,12 @@ fn assert_0695_initial_plan(
             - p17_generator_id_bytes
             - p18_staging_bytes
             - p18_shared_route_bytes
-            - p21_wfq_bytes,
+            - p21_wfq_bytes
+            - unused_ledger_bytes,
         "{backend} initial plan bytes, pre-T21 anchor plus the derived round-scratch region, \
          the P14 PFC-offset params word, the P15 RoCE-offset params word and the P16 \
          stage-offset params word, less the P17 generator stream ids, P18 staging and \
-         repeated routes, and P21 WFQ metadata",
+         repeated routes, P21 WFQ metadata and unused TCP segment records",
     );
 }
 

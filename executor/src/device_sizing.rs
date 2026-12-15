@@ -1300,7 +1300,7 @@ fn packed_tcp_state_words(
         let resident = ledger
             .get(&crate::FlowId(flow as u64))
             .map_or(0, BTreeMap::len);
-        let bound = context.tcp_generator(flow).map_or(1, |tcp| {
+        let bound = context.tcp_generator(flow).map_or(0, |tcp| {
             tcp_ledger_segment_bound(
                 tcp,
                 data_counts[flow],

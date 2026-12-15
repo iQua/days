@@ -72,15 +72,13 @@ fn k48_wide_sizing_dry_run_is_host_only_and_reproduces_load30_arenas() {
     assert!(
         stdout.contains("record=device_sizing_plane index=20 name=remote_staging words=1 bytes=8 ")
     );
-    // P16 G2: both planners allocate `tcp_state` for every image, so the projection reports it for
-    // this open-loop image too: a 7-word receiver row, a 6-word ledger row and one 5-word ledger
-    // record per flow, and no stage or RoCE region. The image has 5,530 flows (one generator stream
-    // of 2 slots each, below).
+    // Open-loop flows keep the 7-word receiver and 6-word ledger metadata rows.
+    // This image has no ledger records, stages or RoCE receivers.
     const FLOWS: usize = 11_060 / 2;
     assert!(stdout.contains(&format!(
         "record=device_sizing_plane index=28 name=tcp_state words={} bytes={} ",
-        18 * FLOWS,
-        18 * FLOWS * 8
+        13 * FLOWS,
+        13 * FLOWS * 8
     )));
     // T21 fix 2 appended the per-round FEL root cache to `stream_state`: two words per LP. O2.12
     // additionally sizes stream records at their exact 11/5/10-word physical widths. The literals

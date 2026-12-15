@@ -308,7 +308,7 @@ impl PlannerCapacityContext {
         }
         materialize_minimum_packet_sizes(&mut minimum_packet_sizes);
 
-        let mut tcp_ledger_segment_bounds = vec![1_usize; flow_count];
+        let mut tcp_ledger_segment_bounds = vec![0_usize; flow_count];
         let mut tcp_receiver_range_bounds = vec![1_usize; flow_count];
         let mut tcp_fallback_timer_bounds = vec![0_usize; flow_count];
         for (flow, location) in flow_to_generator.iter().copied().enumerate() {
@@ -598,7 +598,7 @@ impl PlannerCapacityContext {
     ) -> usize {
         #[cfg(any(test, feature = "planner-test-hooks"))]
         if self.mode == PlannerCapacityMode::Legacy {
-            return self.tcp_generator(image, flow).map_or(1, |tcp| {
+            return self.tcp_generator(image, flow).map_or(0, |tcp| {
                 crate::device_sizing::tcp_ledger_segment_bound(
                     tcp,
                     planned_data_capacity,
@@ -953,9 +953,16 @@ impl PlannerCapacityContext {
         for (flow, &data_count) in data_counts.iter().enumerate() {
             let id = crate::FlowId(flow as u64);
             let resident = ledger.get(&id).map_or(0, |entries| entries.len());
+            let derived = self
+                .tcp_ledger_segment_bound(image, flow, data_count)
+                .max(resident);
+            // Skip registration before applying caps. A TCP sender capped at zero must
+            // still grow on retry, but a non-TCP flow must never receive retry slack.
+            if derived == 0 {
+                continue;
+            }
             let base = bound_derived_capacity(
-                self.tcp_ledger_segment_bound(image, flow, data_count)
-                    .max(resident),
+                derived,
                 caps.tcp_ledger_segments_per_flow,
                 floors.tcp_ledger_segments_per_flow,
                 resident,
