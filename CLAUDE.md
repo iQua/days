@@ -87,11 +87,15 @@ lane_close <lane>              # close the lane's tab
 
 ### Branches and pull requests
 
-One branch and one PR per phase, merged into `main` with a merge commit (so
-commit hashes cited by the days-gpu evidence stay reachable). With parallel
-lanes, each lane works on `<phase>/<lane>` in its own worktree; the
-orchestrator merges each lane into the phase branch with a merge commit after
-its gate, then opens one PR from the phase branch to `main`.
+Many small PRs, merged into `main` often (user rule, Dec 15, 2026: aim for
+about 10-40 merged PRs a day, not 1-2). Each lane works on `<phase>/<lane>` in
+its own worktree and commits in small, self-contained increments. Every
+verified increment (a lane milestone, a fix round, a docs change) becomes its
+own PR to `main`, merged on green with a merge commit, so commit hashes cited by
+the days-gpu evidence stay reachable. Phase branches are integration scratch
+only; never hold finished work on them. Reviews still gate code PRs: the volume
+comes from smaller units, not from skipped reviews. Never merge on a real
+failure; re-run an infrastructure flake once.
 
 ### React the moment a lane finishes
 
