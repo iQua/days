@@ -673,6 +673,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, CudaEr
             }),
         10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
         11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        12 if metadata[1] != 0 && metadata[2] == 0 => {
+            Ok(PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: crate::LinkId(metadata[0]),
+                credits: metadata[1],
+            }))
+        }
         _ => Err(CudaError::DeviceExecution {
             code: 93,
             node: None,
@@ -3286,7 +3292,7 @@ impl CudaPlan {
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, false);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count

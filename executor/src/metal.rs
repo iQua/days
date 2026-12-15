@@ -2271,7 +2271,7 @@ impl MetalPlan {
         let observation_slots = checked_sum_usize(&observation_capacities, "observation slots")?;
         let queue_slots = checked_sum_usize(&queue_caps, "queue slots")?;
         let (inbound, max_controllers) =
-            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc);
+            crate::device_sizing::inbound_producers(image, notify.as_ref(), has_pfc, false);
         let inbound_words = inbound.iter().map(|row| row.len()).sum();
         let has_stages = concurrency.as_ref().is_some_and(|c| c.has_stages());
         let worklist_capacity = node_count
@@ -5455,6 +5455,12 @@ fn decode_packet_kind(value: u64, metadata: &[u64]) -> Result<PacketKind, MetalE
             }),
         10 if metadata == [0, 0, 0] => Ok(PacketKind::RocePacingTimer),
         11 if metadata == [0, 0, 0] => Ok(PacketKind::StageNotify),
+        12 if metadata[1] != 0 && metadata[2] == 0 => {
+            Ok(PacketKind::CreditReturn(crate::CreditReturnHeader {
+                controlled_link: crate::LinkId(metadata[0]),
+                credits: metadata[1],
+            }))
+        }
         _ => Err(MetalError::DeviceExecution {
             code: 93,
             node: None,
@@ -6945,6 +6951,29 @@ mod tests {
         assert_eq!(waves, 2);
         assert_eq!(mid_round_syncs, 1);
         assert!(attempts <= 128);
+    }
+
+    #[test]
+    fn decode_packet_kind_round_trips_credit_return() {
+        let header = crate::CreditReturnHeader {
+            controlled_link: crate::LinkId(17),
+            credits: 4,
+        };
+        let kind = crate::PacketKind::CreditReturn(header);
+        let packet = crate::PacketDescriptor {
+            id: crate::PayloadId(0),
+            flow: crate::FlowId(0),
+            size_bytes: crate::CREDIT_RETURN_FRAME_BYTES,
+            ecn_marked: false,
+            kind,
+        };
+        let word = super::encode_packet_kind_word(packet);
+        let mut meta = [0_u64; 3];
+        super::encode_packet_metadata(kind, &mut meta);
+        assert_eq!(meta, [17, 4, 0]);
+        assert_eq!(super::decode_packet_kind(word, &meta).unwrap(), kind);
+        assert!(super::decode_packet_kind(word, &[17, 0, 0]).is_err());
+        assert!(super::decode_packet_kind(word, &[17, 4, 1]).is_err());
     }
 }
 

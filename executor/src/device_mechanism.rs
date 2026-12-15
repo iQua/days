@@ -47,6 +47,10 @@ pub(crate) const MECHANISM_STAGES: u64 = 16;
 /// admits by TailDrop alone; the ECN path, step and ramp, compiles only into the mechanisms build.
 /// A queue's policy never changes during a run, so the bit holds for the whole run.
 pub(crate) const MECHANISM_ECN: u64 = 32;
+/// Mechanism bit (FAB-B): the image carries hop-by-hop credit flow-control state or a resident
+/// `CreditReturn` frame, so the plan holds a credit region tagged on `P_PFC_OFFSET` and selects
+/// the mechanisms build. Distinct from [`MECHANISM_PFC`].
+pub(crate) const MECHANISM_CREDIT: u64 = 64;
 
 /// The two builds of the device round kernel (`days_round`), selected per run from the image.
 ///
@@ -104,7 +108,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
         match packet.kind {
             PacketKind::DcqcnCnp(_) => flags |= MECHANISM_DCQCN,
             PacketKind::Pfc(_) => flags |= MECHANISM_PFC,
-            PacketKind::CreditReturn(_) => {}
+            PacketKind::CreditReturn(_) => flags |= MECHANISM_CREDIT,
             PacketKind::RoceData(_)
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
@@ -119,6 +123,9 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     }
     if crate::device_pfc::image_has_pfc(image) {
         flags |= MECHANISM_PFC;
+    }
+    if crate::device_pfc::image_has_credit(image) {
+        flags |= MECHANISM_CREDIT;
     }
     // One pass over the switch queues, stopping at the first ECN queue.
     if image
@@ -159,6 +166,8 @@ const ROCE_NACK_PACKET: u64 = 9;
 const ROCE_PACING_TIMER_PACKET: u64 = 10;
 /// P16 H2: a stage notify (`PacketKind::StageNotify`).
 const STAGE_NOTIFY_PACKET: u64 = 11;
+/// FAB-B: a hop-by-hop credit return (`PacketKind::CreditReturn`).
+const CREDIT_RETURN_PACKET: u64 = 12;
 
 /// The planes of one uploaded device plan that the plain-kernel check reads, in the word layout
 /// both device backends share (`cuda_kernels.cu` and `metal_kernels.metal`). Each backend fills it
@@ -357,6 +366,7 @@ fn scan_uploaded_plan(plan: &UploadedPlan<'_>) -> Result<Option<PlainKernelRefus
                 | ROCE_NACK_PACKET
                 | ROCE_PACING_TIMER_PACKET
                 | STAGE_NOTIFY_PACKET
+                | CREDIT_RETURN_PACKET
         )
         .then_some(PlainKernelRefusal::MechanismPacket { arena, lp, kind })
     };
@@ -945,12 +955,13 @@ pub(crate) fn queue_pair_tokens(
         .collect()
 }
 
-/// Recomputes each host's pause-parked queue pairs from the restored pause sets and queue-pair
-/// states with the validator's own characterization (ruling D3): the device stores no parked set.
+/// Recomputes each host's pause-parked queue pairs from the restored pause/credit sets and
+/// queue-pair states with the validator's own characterization (ruling D3): the device stores only
+/// a superset bitset.
 pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate::HostState) {
-    if let Some(pfc) = state.pfc_state() {
+    if let Some(pfc) = state.pfc.as_deref() {
         let parked = crate::validate::expected_pause_parked(image, state, pfc);
-        if let Some(pfc) = state.pfc_state_mut() {
+        if let Some(pfc) = state.pfc.as_deref_mut() {
             pfc.pause_parked = parked;
         }
     }
@@ -1271,7 +1282,8 @@ mod tests {
         );
         assert_eq!(mechanism_flags(&frame), MECHANISM_PFC);
 
-        // Credit frames, credit switch queues, and credit hosts must not set MECHANISM_PFC.
+        // Credit frames, credit switch queues, and credit hosts set MECHANISM_CREDIT (not
+        // MECHANISM_PFC) and select the mechanisms round kernel.
         let credit_frame = image(
             vec![host(Vec::new())],
             vec![PacketKind::CreditReturn(crate::CreditReturnHeader {
@@ -1279,13 +1291,20 @@ mod tests {
                 credits: 1,
             })],
         );
-        assert_eq!(mechanism_flags(&credit_frame), 0);
+        assert_eq!(mechanism_flags(&credit_frame), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_frame) & MECHANISM_PFC, 0);
+        assert_eq!(
+            RoundKernel::for_image(&credit_frame),
+            RoundKernel::Mechanisms
+        );
         assert!(!crate::device_pfc::image_has_pfc(&credit_frame));
 
         let mut credit_queue = pfc_queue();
         credit_queue.pfc = Some(crate::SwitchLinkControl::Credit(Box::default()));
         let credit_sw = switch_image(credit_queue);
-        assert_eq!(mechanism_flags(&credit_sw), 0);
+        assert_eq!(mechanism_flags(&credit_sw), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_sw) & MECHANISM_PFC, 0);
+        assert_eq!(RoundKernel::for_image(&credit_sw), RoundKernel::Mechanisms);
         assert!(!crate::device_pfc::image_has_pfc(&credit_sw));
 
         let mut credit_host = host(Vec::new());
@@ -1298,7 +1317,12 @@ mod tests {
             ..Default::default()
         }));
         let credit_host_img = image(vec![credit_host], Vec::new());
-        assert_eq!(mechanism_flags(&credit_host_img), 0);
+        assert_eq!(mechanism_flags(&credit_host_img), MECHANISM_CREDIT);
+        assert_eq!(mechanism_flags(&credit_host_img) & MECHANISM_PFC, 0);
+        assert_eq!(
+            RoundKernel::for_image(&credit_host_img),
+            RoundKernel::Mechanisms
+        );
         assert!(!crate::device_pfc::image_has_pfc(&credit_host_img));
     }
 
@@ -1794,9 +1818,9 @@ mod tests {
     fn a_live_mechanism_packet_in_any_arena_refuses_the_plain_kernel() {
         use crate::EventKind::{PacketArrival, RemoteArrival};
         use crate::device_event_record::StoredEventClass::{Channel, Generator};
-        // Code 6 (the paper-form control tick) is gone in P16; the queue-pair kinds 7..=10 are
-        // mechanism packets too.
-        for kind in [4_u64, 5, 7, 8, 9, 10] {
+        // Code 6 (the paper-form control tick) is gone in P16; the queue-pair kinds 7..=10 and
+        // credit-return kind 12 are mechanism packets too.
+        for kind in [4_u64, 5, 7, 8, 9, 10, 12] {
             for flag in [0, T_ECN] {
                 let packet_kind = kind | flag;
                 let expect =
