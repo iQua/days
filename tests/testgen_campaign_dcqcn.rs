@@ -78,8 +78,8 @@ fn test_campaign_dcqcn_days_targeted_mutations_in_dry_run() {
     fs::create_dir_all(&seeds_src).expect("create seeds src");
 
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let seed_src = repo_root.join("configs/p14/dcqcn_t26.toml");
-    fs::copy(&seed_src, seeds_src.join("dcqcn_t26.toml")).expect("copy seed");
+    let seed_src = repo_root.join("configs/dcqcn/dcqcn_single_flow.toml");
+    fs::copy(&seed_src, seeds_src.join("dcqcn_single_flow.toml")).expect("copy seed");
 
     let opts = TestGenOptions {
         engine: TestGenEngine::Days,

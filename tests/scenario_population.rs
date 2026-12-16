@@ -37,10 +37,14 @@ fn validation_corpus_requires_every_current_scenario_on_both_devices() {
     };
     for (dir, count, required) in [
         ("ci", 1, "executor_smoke.toml"),
-        ("p14", 9, "dcqcn_t26_pfc.toml"),
-        ("p15", 19, "roce_allgather_lossless.toml"),
-        ("p16", 9, "rail_mini_roce.toml"),
-        ("p17", 7, "nocc_mixed.toml"),
+        ("dcqcn", 8, "dcqcn_single_flow_pfc.toml"),
+        ("pfc", 1, "leanguard_pfc_executable.toml"),
+        ("roce", 15, "roce_allgather_lossless.toml"),
+        ("host_pfc", 4, "host_pfc_incast_lossless.toml"),
+        ("dcqcn_controller", 6, "dcqcn_mlx_coincident.toml"),
+        ("rail", 2, "rail_mini_roce.toml"),
+        ("roce_windows", 1, "roce_long_flow_cutoff.toml"),
+        ("roce_fixed_rate", 7, "roce_fixed_rate_mixed.toml"),
     ] {
         let directory = root.join("configs").join(dir);
         let mut checked = 0;
@@ -60,8 +64,8 @@ fn validation_corpus_requires_every_current_scenario_on_both_devices() {
         assert_eq!(checked, count, "{dir} validation corpus");
     }
     for file in [
-        "b4-simai.toml",
-        "b4-megatron.toml",
+        "gpt13b-simai.toml",
+        "gpt13b-megatron.toml",
         "reduced-dense-simai.toml",
         "reduced-dense-megatron.toml",
         "reduced-moe-simai.toml",

@@ -1,6 +1,6 @@
 //! Device PFC must reproduce Scalar's complete state for each supported discipline.
 //!
-//! The `configs/p14/` cases cover active pauses and inert PFC state with zero XOFF.
+//! The DCQCN and PFC cases cover active pauses and inert PFC state with zero XOFF.
 //! Incast pauses two priorities while a third remains eligible. Checkpoints include live
 //! pauses. Scalar also exercises WFQ, which devices must reject at validation.
 
@@ -21,7 +21,7 @@ use days_executor::{
 
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p14")
+        .join("configs")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
@@ -118,11 +118,11 @@ fn pfc_controls(image: &SimulationImage) -> usize {
 fn pfc_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in [
-        "dcqcn_t26_pfc.toml",
-        "leanguard_pfc_executable.toml",
-        "dcqcn_simple_zero_xoff.toml",
-        "dcqcn_multi_zero_xoff.toml",
-        "leanguard_dcqcn_zero_xoff.toml",
+        "dcqcn/dcqcn_single_flow_pfc.toml",
+        "pfc/leanguard_pfc_executable.toml",
+        "dcqcn/dcqcn_simple_zero_xoff.toml",
+        "dcqcn/dcqcn_multi_zero_xoff.toml",
+        "dcqcn/leanguard_dcqcn_zero_xoff.toml",
     ] {
         images.push((name.to_owned(), lower(name)));
     }
@@ -131,7 +131,9 @@ fn pfc_images() -> Vec<(String, SimulationImage)> {
     }
     let active = images
         .iter()
-        .filter(|(name, _)| name.starts_with("incast") || name == "dcqcn_t26_pfc.toml")
+        .filter(|(name, _)| {
+            name.starts_with("incast") || name == "dcqcn/dcqcn_single_flow_pfc.toml"
+        })
         .cloned()
         .collect::<Vec<_>>();
     for (name, image) in active {

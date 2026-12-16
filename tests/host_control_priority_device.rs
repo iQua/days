@@ -1,7 +1,7 @@
 //! Host NICs prioritize RoCE ACKs, RoCE NACKs and DCQCN CNPs. A new control packet goes
 //! immediately after the leading run of these packets with keys less than or equal to its own.
 //!
-//! Checkpoints from the `configs/p18/` fixtures exercise queue restoration and ACK-driven
+//! Checkpoints from the `configs/host_priority/` fixtures exercise queue restoration and ACK-driven
 //! pacing restarts. Validation also accepts a queue with data ahead of control packets.
 //! In that case the leading run is empty, so a new ACK goes to the head.
 //!
@@ -22,7 +22,7 @@ const FIXTURES: &[&str] = &["roce_ack_first.toml", "dcqcn_cnp_first.toml"];
 
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p18")
+        .join("configs/host_priority")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
@@ -104,7 +104,8 @@ fn data_ahead_of_control(image: &SimulationImage) -> (SimulationImage, days_exec
 /// counts the leading run of control packets from the head, which is empty there; a tail scan
 /// would have put the ACK after the restored ones.
 fn data_first_image() -> (String, SimulationImage) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p18/roce_ack_first.toml");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/host_priority/roce_ack_first.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     let packet = "pkt_size_dist = { type = \"DiscreteUniform\", low = 1000, high = 1000 }";
     let second = text.rfind(packet).expect("the second flow's packet size");

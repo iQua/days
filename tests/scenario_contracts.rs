@@ -61,7 +61,7 @@ fn traffic_requires_exactly_one_termination_field() {
 #[test]
 fn inactive_pfc_settings_must_be_refused() {
     must_reject_edit(
-        include_str!("../configs/p17/nocc_unmarked.toml"),
+        include_str!("../configs/roce_fixed_rate/roce_fixed_rate_unmarked.toml"),
         "mode = \"Pfc\"",
         "mode = \"None\"",
     );

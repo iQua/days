@@ -1,6 +1,6 @@
-# P16 H3: the reduced dense AICB trace (32 GPUs, TP8, PP2) under the Megatron fidelity: per-stage
-# DP2 rings and PP Send/Recv between the two 16-GPU stages, on the rail of
-# reduced-dense-simai.toml.
+# Reduced dense trace with Megatron fidelity (32 GPUs, TP8, PP2).
+# DP2 rings run within each 16-GPU stage. Pipeline sends and receives connect
+# the two stages on the same rail as reduced-dense-simai.toml.
 seed = 7
 duration = 0.01
 

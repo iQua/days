@@ -35,7 +35,7 @@ fn the_projected_streams_plan_has_no_remote_staging_arena() {
     for relative in [
         "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
         "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
-        "configs/p16/rail_mini_roce.toml",
+        "configs/rail/rail_mini_roce.toml",
     ] {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
         let image = days::scenario::compile_config(&path)
@@ -86,7 +86,7 @@ mod planners {
     fn check(backend: &str, size: impl Fn(&SimulationImage, bool) -> DeviceSizingReport) {
         for relative in [
             "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
-            "configs/p15/roce_compute_dag.toml",
+            "configs/roce/roce_compute_dag.toml",
         ] {
             let image = lower(relative);
             assert_eq!(
@@ -143,8 +143,8 @@ mod planners {
 const FIXTURES: [&str; 4] = [
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
-    "configs/p15/roce_timeout.toml",
-    "configs/p16/rail_mini_roce.toml",
+    "configs/roce/roce_timeout.toml",
+    "configs/rail/rail_mini_roce.toml",
 ];
 
 #[cfg(any(

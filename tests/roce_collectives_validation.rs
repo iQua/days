@@ -12,8 +12,8 @@ use days_executor::{
 };
 
 fn lower(name: &str) -> SimulationImage {
-    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")))
-        .unwrap_or_else(|error| panic!("configs/p15/{name} must lower: {error}"))
+    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/{name}")))
+        .unwrap_or_else(|error| panic!("configs/{name} must lower: {error}"))
 }
 
 /// The state after a Scalar run up to `horizon_ns`, as a continuation image.
@@ -115,7 +115,7 @@ fn with_tick(
 /// scheduled departure. Validation must check the token across all event times.
 #[test]
 fn a_gated_stage_owns_no_tick_at_any_time() {
-    let image = lower("roce_compute_dag.toml");
+    let image = lower("roce/roce_compute_dag.toml");
     let (slot, position, activated) = roce_stage_slots(&image)[0];
     assert!(!activated);
     let FlowGeneratorKind::Roce(roce) = image.host_states[slot].generators[position].kind else {
@@ -133,7 +133,7 @@ fn a_gated_stage_owns_no_tick_at_any_time() {
 /// have no pending tick until the pair restarts.
 #[test]
 fn a_pause_parked_pair_owns_no_tick_at_any_time() {
-    let image = lower("hostpfc_incast_lossless.toml");
+    let image = lower("host_pfc/host_pfc_incast_lossless.toml");
     let mut parked = 0;
     for horizon_ns in [350_000, 375_000] {
         let state = checkpoint(&image, horizon_ns);
@@ -165,7 +165,7 @@ fn a_pause_parked_pair_owns_no_tick_at_any_time() {
 /// A gated stage retains its pristine state until release.
 #[test]
 fn a_gated_roce_stage_is_pristine_and_idle() {
-    let image = lower("roce_compute_dag.toml");
+    let image = lower("roce/roce_compute_dag.toml");
     validate(&image, Backend::Scalar).expect("the lowered DAG validates");
     let (slot, position, activated) = roce_stage_slots(&image)[0];
     assert!(!activated, "every stage of the DAG is gated at lowering");
@@ -223,7 +223,7 @@ fn a_gated_roce_stage_is_pristine_and_idle() {
 /// Gated RoCE stages reserve the payload identities of their future sends, as TCP stages do.
 #[test]
 fn gated_roce_stages_reserve_their_payload_identities() {
-    let image = lower("roce_compute_dag.toml");
+    let image = lower("roce/roce_compute_dag.toml");
     let node_count = image.nodes.len() as u64;
     let mut exhausted = image;
     for node in exhausted
@@ -240,7 +240,7 @@ fn gated_roce_stages_reserve_their_payload_identities() {
 /// A RoCE stage's inbound byte count must match its receiver's Go-back-N frontier.
 #[test]
 fn a_roce_stage_counts_its_receivers_frontier() {
-    let image = lower("roce_ring_lossy.toml");
+    let image = lower("roce/roce_ring_lossy.toml");
     let state = checkpoint(&image, 3_000_000);
     validate(&state, Backend::Scalar).expect("the checkpoint validates");
     // A gated stage whose inbound predecessor has delivered some bytes but not all.
@@ -272,7 +272,7 @@ fn a_roce_stage_counts_its_receivers_frontier() {
 /// list until it is released and a paused tick parks it.
 #[test]
 fn gated_stages_on_a_paused_host_stay_off_its_parked_list() {
-    let image = lower("roce_ring_allreduce_lossless.toml");
+    let image = lower("roce/roce_ring_allreduce_lossless.toml");
     let mut found = 0;
     for horizon_ns in (1..=60).map(|step| step * 50_000) {
         let state = checkpoint(&image, horizon_ns);

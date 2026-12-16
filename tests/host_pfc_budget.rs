@@ -1,7 +1,7 @@
 //! Heap cost of host egress pause state.
 //!
 //! `HostState::pfc` uses an 8-byte optional box pointer per host. In the HPCC fixture
-//! (`configs/p15/hpcc_incast64_dragonfly.toml`), enabling `host_links` adds one allocation
+//! (`configs/roce/hpcc_incast64_dragonfly.toml`), enabling `host_links` adds one allocation
 //! for each of the 64 senders and the receiver. The 325 idle hosts allocate no pause state.
 //! Compare image clones and one-worker CPU and Scalar runs stopped before the first event
 //! to isolate the cost of building state.
@@ -46,7 +46,7 @@ fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
-const FIXTURE: &str = "configs/p15/hpcc_incast64_dragonfly.toml";
+const FIXTURE: &str = "configs/roce/hpcc_incast64_dragonfly.toml";
 
 /// The HPCC fixture, with or without `host_links`.
 fn lower(host_links: bool) -> SimulationImage {

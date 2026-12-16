@@ -53,7 +53,7 @@ fn lower_with_trace(scenario: &str, trace_env: &str, trace: &str) -> SimulationI
 fn b4_lowers_to_its_frozen_image() {
     check(
         "b4",
-        &aicb::lower("b4-simai.toml"),
+        &aicb::lower("gpt13b-simai.toml"),
         ImageFingerprint {
             flows: 2_048,
             debug_bytes: 15_207_992,
@@ -81,7 +81,11 @@ fn the_moe_smoke_lowers_to_its_frozen_image() {
 fn m2s_lowers_to_its_frozen_image() {
     check(
         "m2s",
-        &lower_with_trace("m2s-simai.toml", "DAYS_AICB_M2S", "m2s_tp2ep32.txt"),
+        &lower_with_trace(
+            "moe-w128-tp2-ep32-gbs64-simai.toml",
+            "DAYS_AICB_M2S",
+            "m2s_tp2ep32.txt",
+        ),
         ImageFingerprint {
             flows: 229_504,
             debug_bytes: 1_368_201_675,

@@ -146,7 +146,7 @@ fn wfq_star_keeps_the_first_class_fluidly_active() {
 
 #[test]
 fn drr_extreme_quantum_matches_scalar_before_and_after_refill() {
-    let image = compile_config("tests/p21_a1-core_drr.toml").unwrap();
+    let image = compile_config("tests/fixtures/drr_refill.toml").unwrap();
     assert!(!check_drr(&image, Some(4_000)).pending_events.is_empty());
     assert_eq!(check_drr(&image, None).summary.received_packets, 3);
 }

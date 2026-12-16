@@ -12,7 +12,7 @@ fn check(name: &str, expected: ImageFingerprint) {
         text.replace("[workload.template]\n","[workload.template]\nexpert_routing = \"imbalanced\"\nimbalanced = { seed = 11, zipf = 1 }\n")
     };
     let text = match name {
-        "inkling" => seeded(include_str!("../configs/p19/inkling-mini.toml")),
+        "inkling" => seeded(include_str!("../configs/workloads/inkling-mini.toml")),
         "smoke" => fixture::scenario(
             "smoke-imbalanced.toml",
             &seeded(&fixture::moe_template("smoke")),

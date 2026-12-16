@@ -63,8 +63,10 @@ fn assert_foreign_token_rejected(image: &SimulationImage, source: NodeId, target
 
 #[test]
 fn imported_timeout_with_foreign_roce_pacing_token_is_rejected() {
-    let mut image = days::scenario::compile_config(Path::new("configs/p17/nocc_gbn_lossy.toml"))
-        .expect("RoCE fixture lowers");
+    let mut image = days::scenario::compile_config(Path::new(
+        "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
+    ))
+    .expect("RoCE fixture lowers");
     let flow = &image.flows[0];
     let (source, target) = (flow.source, flow.target);
     let generator = image.host_states[image.nodes[source.0 as usize].state_slot as usize]
@@ -88,7 +90,7 @@ fn imported_timeout_with_foreign_scheduled_emission_is_rejected() {
     for fixture in [
         "configs/ci/executor_smoke.toml",
         "configs/leanguard/tcp_reno.toml",
-        "configs/p14/dcqcn_t26.toml",
+        "configs/dcqcn/dcqcn_single_flow.toml",
     ] {
         let mut image = days::scenario::compile_config(Path::new(fixture)).expect("fixture lowers");
         let event = image
@@ -154,7 +156,7 @@ fn imported_tcp_timeout_only_claims_the_armed_attempt_and_deadline() {
 fn moving_the_only_armed_timeout_reports_the_foreign_owner() {
     for fixture in [
         "configs/leanguard/tcp_reno.toml",
-        "configs/p17/nocc_gbn_lossy.toml",
+        "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
     ] {
         let mut image = days::scenario::compile_config(fixture).unwrap();
         let cut = image.initial_events[0].key.time_ns + 1;
@@ -188,8 +190,10 @@ fn ordinary_validation_errors_keep_their_layout_and_diagnostic() {
         size_of::<Result<(), ValidationError>>(),
         size_of::<Result<(), String>>()
     );
-    let image =
-        days::scenario::compile_config(Path::new("configs/p17/nocc_gbn_lossy.toml")).unwrap();
+    let image = days::scenario::compile_config(Path::new(
+        "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
+    ))
+    .unwrap();
     let error = validate(&image, Backend::Cpu { workers: 0 }).unwrap_err();
     assert_eq!(
         error.to_string(),

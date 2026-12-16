@@ -1,6 +1,6 @@
-# P16 H3, the PFC arm's shape: the reduced MoE AICB trace (32 GPUs, TP2, EP8, 16 experts,
-# top-2) on the 32-GPU rail of reduced-moe-simai.toml, Megatron fidelity (PP 1: the same groups)
-# with imbalanced expert routing (seeded, Zipf(1); tokens_per_rank = seq 128 / TP 2).
+# Reduced MoE trace on the same 32-GPU rail as reduced-moe-simai.toml.
+# Megatron and SimAI use the same groups at PP1 (TP2, EP8, 16 experts, top-2).
+# Seeded Zipf(1) routing assigns 128 / 2 = 64 tokens per rank.
 seed = 7
 duration = 0.01
 

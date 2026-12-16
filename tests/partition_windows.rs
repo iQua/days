@@ -3,7 +3,7 @@
 //! three partitions must match those counts under LPT, seeded random and rail-aligned
 //! placement. Each prints one `record=p18_partition_m8` line per ordered partition pair.
 //!
-//! - Run the committed `b4-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
+//! - Run the committed `gpt13b-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
 //! - Set `DAYS_AICB_M2S` to `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt`.
 //!   Resume at the first compute segment's end (3,267,228 ns) and run for another 4 ms.
 //! - Set `DAYS_HTSIM_TWINS` to `days-gpu/evidence/P16/speed/htsim/twins`. Run the single ring
@@ -140,14 +140,14 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 #[test]
 #[ignore = "P18 stage 2a release gate"]
 fn b4_window_partitions_equal_scalar() {
-    let image = resumed_at(&aicb::lower("b4-simai.toml"), 25_000_000);
+    let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
 #[test]
 #[ignore = "P18 stage 2a release gate: b4's whole 0.4 s"]
 fn b4_full_partitions_equal_scalar() {
-    gate("b4-full", &aicb::lower("b4-simai.toml"), None);
+    gate("b4-full", &aicb::lower("gpt13b-simai.toml"), None);
 }
 
 #[test]
@@ -155,11 +155,12 @@ fn b4_full_partitions_equal_scalar() {
 fn m2s_window_partitions_equal_scalar() {
     let source = std::env::var_os("DAYS_AICB_M2S").expect("DAYS_AICB_M2S names the M2s trace");
     let directory = tempfile::TempDir::new().expect("temp dir");
-    for file in ["m2s-simai.toml", "SimAI.conf"] {
+    for file in ["moe-w128-tp2-ep32-gbs64-simai.toml", "SimAI.conf"] {
         std::fs::copy(aicb::fixture(file), directory.path().join(file)).expect("copy");
     }
     std::fs::copy(Path::new(&source), directory.path().join("m2s_tp2ep32.txt")).expect("copy");
-    let image = compile_config(directory.path().join("m2s-simai.toml")).expect("M2s lowers");
+    let image = compile_config(directory.path().join("moe-w128-tp2-ep32-gbs64-simai.toml"))
+        .expect("M2s lowers");
     const START: u64 = 3_267_228;
     let image = resumed_at(&image, START);
     gate("m2s-w0", &image, Some(START + 4_000_000));

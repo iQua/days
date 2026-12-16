@@ -203,7 +203,7 @@ fn fresh_tcp_histories_and_restarts() {
 #[test]
 fn staged_cubic_enters_avoidance_and_drains() {
     let config =
-        include_str!("../configs/p16/rail_mini_tcp_allgather.toml").replace("TCPReno", "CUBIC");
+        include_str!("../configs/rail/rail_mini_tcp_allgather.toml").replace("TCPReno", "CUBIC");
     let image = compile(&config);
     let run = check_backends(&image, None);
     assert!(run.pending_events.is_empty());

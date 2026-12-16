@@ -142,7 +142,7 @@ window_bytes = {window_bytes}
     )
 }
 
-/// In the minimal fixture and `configs/p18/roce_ack_first.toml`, closing sends park the
+/// In the minimal fixture and `configs/host_priority/roce_ack_first.toml`, closing sends park the
 /// pacer and block the generator without scheduling a window-blocked tick.
 #[test]
 fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
@@ -164,7 +164,7 @@ fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
     assert_eq!(first.after.next_tick_ns, None);
     assert_eq!(first.after.status, GeneratorStatus::Blocked);
 
-    let ack_first = compile_config(repo_path("configs/p18/roce_ack_first.toml")).unwrap();
+    let ack_first = compile_config(repo_path("configs/host_priority/roce_ack_first.toml")).unwrap();
     let rows = sender_rows(&run_full(&ack_first));
     assert_eq!(
         rows.iter().filter(|row| row.window_blocked).count(),

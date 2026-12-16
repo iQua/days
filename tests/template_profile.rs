@@ -5,7 +5,7 @@ use std::fs;
 use days::scenario::{CompileError, compile_config};
 use days_executor::SimulationImage;
 
-const MINI: &str = include_str!("../configs/p19/inkling-mini.toml");
+const MINI: &str = include_str!("../configs/workloads/inkling-mini.toml");
 const PROFILE: &str = "megatron_distributed_optimizer";
 
 fn compile_profile(name: Option<&str>) -> Result<SimulationImage, CompileError> {

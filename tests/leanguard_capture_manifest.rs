@@ -83,7 +83,7 @@ fn ecmp_exports_keep_their_existing_input_bytes() {
     }
 }
 
-const RAIL: &str = include_str!("../configs/p16/rail_mini_tcp_allgather.toml");
+const RAIL: &str = include_str!("../configs/rail/rail_mini_tcp_allgather.toml");
 const SINKS: &str = "sinks = [1, 2, 3, 4, 5, 6, 7, 0]";
 
 #[test]
@@ -158,7 +158,7 @@ fn folded_ring_keeps_original_start_separate_from_lowered_timer() {
 
 #[test]
 fn sparse_groups_keep_input_ranks_and_matrix_before_pair_omission() {
-    let inputs = capture(include_str!("p21_a6-lean_seeded.toml"));
+    let inputs = capture(include_str!("fixtures/leanguard_seeded_collective.toml"));
     assert!(inputs.groups_csv.contains(
         "collective,0,0x6469737061746368,0x667764,0;1;2;3,,,all_to_all,seeded,roce,,0,0,0,2,500,7;1;0;0;4;1;2;1;zipf1"
     ));
@@ -174,7 +174,7 @@ fn sparse_groups_keep_input_ranks_and_matrix_before_pair_omission() {
 
 #[test]
 fn adapted_workloads_export_their_lowered_operation_order() {
-    let path = "tests/fixtures/aicb/b4-simai.toml";
+    let path = "tests/fixtures/aicb/gpt13b-simai.toml";
     let (image, inputs) = compile_config_with_witnesses(path).unwrap();
     assert!(image == compile_config(path).unwrap());
     assert_eq!(inputs.groups_csv.lines().count(), 10);

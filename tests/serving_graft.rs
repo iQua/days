@@ -274,7 +274,7 @@ fn o3_multiple_root_tokens_at_one_host_follow_the_live_cursors() {
 
 #[test]
 fn o3_plain_generators_keep_their_slots_when_the_first_stage_arrives() {
-    let mut run = Graft::new("configs/p15/roce_gbn_lossy.toml", None, &[], 1000, 1000).unwrap();
+    let mut run = Graft::new("configs/roce/roce_gbn_lossy.toml", None, &[], 1000, 1000).unwrap();
     let original = run.image().host_states[2].generators.clone();
     assert!(!original.is_empty());
     assert!(run.image().host_states[2].stages.is_empty());

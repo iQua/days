@@ -96,7 +96,7 @@ fn hand_authored_ecmp_manifests_match_exported_manifests() {
             "lean/fixtures/days/p10c/ecmp_fattree_e5_k4_hand_authored.manifest.csv",
         ),
         (
-            "configs/p16/rail_mini_roce.toml",
+            "configs/rail/rail_mini_roce.toml",
             "lean/fixtures/days/p10c/ecmp_rail_mini_roce_hand_authored.manifest.csv",
         ),
     ] {
@@ -1353,7 +1353,7 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
 
     // 3. SimAiEcmp: rail_mini_roce.toml (8-GPU Spectrum-X, RingAllReduce RoCE).
     let (rail_img, rail_manifest) =
-        compile_config_with_ecmp_manifest(scenario_path("configs/p16/rail_mini_roce.toml"))
+        compile_config_with_ecmp_manifest(scenario_path("configs/rail/rail_mini_roce.toml"))
             .unwrap();
     let (rail_res, rail_cap) =
         run_scalar_with_certificate_capture(&rail_img, None, CaptureRequest::ecmp_only()).unwrap();

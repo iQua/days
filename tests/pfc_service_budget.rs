@@ -2,7 +2,7 @@
 //!
 //! A FIFO queue builds its per-class order at the first pause. It can then locate the first
 //! eligible packet without scanning the queue. On the HPCC incast
-//! (`configs/p15/hpcc_incast64_dragonfly.toml`), scanning the whole queue at each decision
+//! (`configs/roce/hpcc_incast64_dragonfly.toml`), scanning the whole queue at each decision
 //! would read about 173 million entries across 256,000 decisions.
 //!
 //! `run_scalar_counting_pfc_service_for_testing` counts `TxReady` decisions and packet
@@ -136,7 +136,7 @@ const MAX_HPCC_ALLOCATIONS: u64 = 2_000_000;
 #[test]
 fn roce_lossless_pfc_serves_within_budget() {
     assert_within_budget(
-        "configs/p15/roce_lossless_pfc.toml",
+        "configs/roce/roce_lossless_pfc.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),
     );
 }
@@ -144,7 +144,7 @@ fn roce_lossless_pfc_serves_within_budget() {
 #[test]
 fn hostpfc_incast_serves_within_budget() {
     assert_within_budget(
-        "configs/p15/hostpfc_incast_lossless.toml",
+        "configs/host_pfc/host_pfc_incast_lossless.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),
     );
 }
@@ -152,7 +152,7 @@ fn hostpfc_incast_serves_within_budget() {
 #[test]
 fn hostpfc_multi_qp_tcp_serves_within_budget() {
     assert_within_budget(
-        "configs/p15/hostpfc_multi_qp_tcp.toml",
+        "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),
     );
 }
@@ -160,7 +160,7 @@ fn hostpfc_multi_qp_tcp_serves_within_budget() {
 #[test]
 fn dcqcn_t26_pfc_serves_within_budget() {
     assert_within_budget(
-        "configs/p14/dcqcn_t26_pfc.toml",
+        "configs/dcqcn/dcqcn_single_flow_pfc.toml",
         Allocations::PerDecision(MAX_ALLOCATIONS_PER_DECISION),
     );
 }
@@ -170,7 +170,7 @@ fn dcqcn_t26_pfc_serves_within_budget() {
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_incast_serves_within_budget() {
     assert_within_budget(
-        "configs/p15/hpcc_incast64_dragonfly.toml",
+        "configs/roce/hpcc_incast64_dragonfly.toml",
         Allocations::Total(MAX_HPCC_ALLOCATIONS),
     );
 }

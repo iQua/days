@@ -688,7 +688,7 @@ fn replacing_rail_during_read_keeps_the_first_image_and_dictionary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rail.toml");
     let replacement = dir.path().join("next.toml");
-    let first = include_str!("../../configs/p16/rail_mini_roce.toml")
+    let first = include_str!("../../configs/rail/rail_mini_roce.toml")
         .replace("nics_per_asw = 2", "nics_per_asw = 1");
     let second = first.replace("gpus_per_server = 2", "gpus_per_server = 4");
     let record = |path: &std::path::Path| {

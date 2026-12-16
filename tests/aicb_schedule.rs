@@ -12,7 +12,7 @@ use days::workload::aicb::{
     StartItem, Trace, form_groups, in_hang_window, parse_trace, plan_schedule,
 };
 
-const B4: &str = "b4-gpt13b-w128-tp8-pp2-gbs8.txt";
+const B4: &str = "gpt13b-w128-tp8-pp2-gbs8.txt";
 const SMOKE: &str = "smoke-moe-w128-tp2-ep32.txt";
 const SIMAI_ENV: SimaiEnv = SimaiEnv {
     send_lat_us: 3,

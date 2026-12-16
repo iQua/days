@@ -18,7 +18,7 @@ fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
 
 #[test]
 fn p21_compute_timer_cannot_finish_before_its_duration() {
-    let mut image = compile_config("configs/p15/roce_compute_dag.toml").unwrap();
+    let mut image = compile_config("configs/roce/roce_compute_dag.toml").unwrap();
     let timer = &mut image.initial_events[0];
     assert_eq!(timer.key.time_ns, 5000);
     timer.key.time_ns = 4999;
@@ -51,7 +51,7 @@ fn p21_compute_timer_cannot_finish_before_its_duration() {
 #[test]
 fn p21_notify_cannot_arrive_before_crossing_its_lane() {
     let mut image = checkpoint(
-        compile_config("configs/p16/rail_mini_roce.toml").unwrap(),
+        compile_config("configs/rail/rail_mini_roce.toml").unwrap(),
         100,
     );
     let notify = image
@@ -91,7 +91,7 @@ fn p21_notify_cannot_arrive_before_crossing_its_lane() {
 
 #[test]
 fn p21_inclusive_pacing_grid_exceeding_u64_is_rejected() {
-    let mut image = compile_config("configs/p18/roce_ack_first.toml").unwrap();
+    let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     image.stop_time_ns = u64::MAX;
     for generator in image
         .host_states
@@ -109,7 +109,7 @@ fn p21_inclusive_pacing_grid_exceeding_u64_is_rejected() {
 
 #[test]
 fn p21_metal_rejects_roce_timeout_reserved_as_none() {
-    let mut image = compile_config("configs/p18/roce_ack_first.toml").unwrap();
+    let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     image.stop_time_ns = 0;
     for host in &mut image.host_states {
         for generator in &mut host.generators {
@@ -175,7 +175,7 @@ fn p21_metal_rejects_roce_timeout_reserved_as_none() {
 
 #[test]
 fn p21_late_duplicate_requires_reverse_channels_after_roce_completion() {
-    let mut image = compile_config("configs/p18/roce_ack_first.toml").unwrap();
+    let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     let run = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     assert!(run.pending_events.is_empty());
     // Keep one completed pair and a late duplicate of its first data segment.
@@ -244,7 +244,7 @@ fn p21_late_duplicate_requires_reverse_channels_after_roce_completion() {
 #[test]
 fn p21_tcp_and_roce_cannot_claim_the_same_timeout() {
     let mut image = checkpoint(
-        compile_config("configs/p15/hostpfc_multi_qp_tcp.toml").unwrap(),
+        compile_config("configs/host_pfc/host_pfc_multi_qp_tcp.toml").unwrap(),
         7500,
     );
     let host = image
@@ -308,7 +308,7 @@ fn p21_tcp_and_roce_cannot_claim_the_same_timeout() {
 
 #[test]
 fn p21_drr_refill_must_account_for_an_empty_class_rejoining() {
-    let image = compile_config("tests/p21_a1-core_drr.toml").unwrap();
+    let image = compile_config("tests/fixtures/drr_refill.toml").unwrap();
     let run = run_scalar(&image, None)
         .expect("an accepted DRR queue must be able to refill without overflow");
     assert_eq!(run.summary.received_packets, 3);
@@ -349,7 +349,7 @@ fn p21_controller_rows_at_one_host_resume_have_a_total_order() {
     // controller cut due 1 ns before that RESUME.
     let resume = 479_512;
     let mut image = checkpoint(
-        compile_config("configs/p15/hostpfc_multi_qp_tcp.toml").unwrap(),
+        compile_config("configs/host_pfc/host_pfc_multi_qp_tcp.toml").unwrap(),
         resume,
     );
     for generator in &mut image.host_states[1].generators {

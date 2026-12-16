@@ -459,7 +459,7 @@ coalesce_units = 2
     let ft_res = run_scalar(&ft_img, None).expect("FatTree multi-tier runs");
     assert_all_roce_complete(&ft_res);
 
-    // 3) 4-switch custom line (acyclic tree) with 3->1 incast (hostpfc_incast_lossless shape).
+    // 3) 4-switch custom line (acyclic tree) with 3->1 incast (host_pfc_incast_lossless shape).
     let line = r#"
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
@@ -817,14 +817,14 @@ coalesce_units = 2
 fn feature_off_images_and_results_keep_exact_main_fingerprints() {
     let cases = [
         (
-            "configs/p15/hostpfc_incast_lossless.toml",
+            "configs/host_pfc/host_pfc_incast_lossless.toml",
             0x43e1_d043_9b76_f4d0_u64,
             85_265_u64,
             0x2974_fef5_6bb8_bae3_u64,
             67_898_u64,
         ),
         (
-            "configs/p15/roce_lossless_pfc.toml",
+            "configs/roce/roce_lossless_pfc.toml",
             0xafcb_2179_fb97_dca5_u64,
             60_166_u64,
             0xaa03_bbd8_1cd7_b0c5_u64,
@@ -2025,21 +2025,21 @@ fn pfc_full_observation_certificates_and_witnesses_match_main_byte_for_byte() {
     // Pinned directly against unmodified `main` (`910d4f40`).
     let pinned = [
         (
-            "configs/p15/hostpfc_incast_lossless.toml",
+            "configs/host_pfc/host_pfc_incast_lossless.toml",
             (0xe9fc_37f2_5008_90dc_u64, 3_997_761_usize),
             (0x38b3_9969_a504_8914_u64, 4_145_139_usize),
             (0xb1cd_edcd_721e_bf26_u64, 1_546_787_usize),
             (0xaa8a_0198_0e34_7aff_u64, 14_776_252_usize),
         ),
         (
-            "configs/p15/roce_lossless_pfc.toml",
+            "configs/roce/roce_lossless_pfc.toml",
             (0xc191_c825_83f6_1ece_u64, 602_118_usize),
             (0xc0ae_867e_418e_f1c7_u64, 612_160_usize),
             (0x8bcc_66fb_2834_7203_u64, 313_538_usize),
             (0x6a25_66f8_7af7_1ff2_u64, 2_038_821_usize),
         ),
         (
-            "configs/p16/rail_mini_roce.toml",
+            "configs/rail/rail_mini_roce.toml",
             (0x0073_1c47_c257_cd56_u64, 669_214_usize),
             (0xf7f8_e4b0_9fa7_fa62_u64, 690_051_usize),
             (0x4207_569d_18a6_ef78_u64, 499_167_usize),

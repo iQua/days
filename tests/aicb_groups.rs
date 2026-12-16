@@ -46,7 +46,10 @@ fn simai_groups_equal_mockncclgroup_byte_for_byte() {
             header(128, 2, 32, 1),
         ),
         // The dense GPT-13B trace specifies PP2, but SimAI forms groups with PP1.
-        ("mockncclgroup-b4-w128-tp8-ep1.txt", header(128, 8, 1, 2)),
+        (
+            "mockncclgroup-gpt13b-w128-tp8-ep1.txt",
+            header(128, 8, 1, 2),
+        ),
     ] {
         let groups = form_groups(&header, Fidelity::Simai, 8).expect(golden);
         assert_eq!(groups.stages, 1);
@@ -196,7 +199,10 @@ fn ring_channels_equal_mockncclgroup_byte_for_byte() {
             "mockncclgroup-smoke-w128-tp2-ep32.txt",
             header(128, 2, 32, 1),
         ),
-        ("mockncclgroup-b4-w128-tp8-ep1.txt", header(128, 8, 1, 2)),
+        (
+            "mockncclgroup-gpt13b-w128-tp8-ep1.txt",
+            header(128, 8, 1, 2),
+        ),
     ] {
         let groups = form_groups(&header, Fidelity::Simai, 8).expect(golden);
         let mut rendered = String::new();

@@ -162,7 +162,7 @@ fn aicb_refuses_more_distinct_expert_choices_than_experts() {
 #[cfg(feature = "test")]
 #[test]
 fn native_refuses_imbalanced_expert_tp_that_crosses_servers() {
-    let text = include_str!("../configs/p19/inkling-mini.toml")
+    let text = include_str!("../configs/workloads/inkling-mini.toml")
         .replace("gpus_per_server = 2", "gpus_per_server = 1")
         .replace(
             "[workload.template]",

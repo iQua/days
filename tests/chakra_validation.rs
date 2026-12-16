@@ -55,7 +55,7 @@ fn compile(
         fs::write(dir.path().join(format!("rank.{rank}.et")), bytes).unwrap();
     }
     fs::write(dir.path().join("groups.json"), groups).unwrap();
-    let (topology, _) = include_str!("fixtures/aicb/b4-simai.toml")
+    let (topology, _) = include_str!("fixtures/aicb/gpt13b-simai.toml")
         .split_once("[workload.aicb]")
         .unwrap();
     let topology = topology

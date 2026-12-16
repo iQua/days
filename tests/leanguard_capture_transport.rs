@@ -48,7 +48,7 @@ fn constant_witnesses_distinguish_byte_overshoot_and_half_open_duration() {
 #[test]
 fn unreliable_ticks_capture_credit_even_when_no_packet_is_emitted() {
     let image = lower(
-        &include_str!("../configs/p14/dcqcn_t26.toml")
+        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
             .replace("rate_gbps = 10.0", "rate_gbps = 1.0"),
     );
     let (_, trace) = run_scalar_with_witnesses(&image, Some(2000)).unwrap();
@@ -71,7 +71,7 @@ fn unreliable_ticks_capture_credit_even_when_no_packet_is_emitted() {
 
 #[test]
 fn cnp_receiver_records_all_suppressed_arrivals_and_the_interval_boundary() {
-    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let (_, trace) = run_scalar_with_witnesses(&image, None).unwrap();
     let receivers = rows(&trace.transport.dcqcn_receivers);
     assert_eq!(receivers.len(), 22);
@@ -158,7 +158,7 @@ fn tcp_ledger_timers_and_receivers_join_across_a_real_cut() {
 
 #[test]
 fn mixed_collectives_bind_each_transport_to_its_own_endpoints() {
-    let image = compile_config("configs/p15/roce_tcp_mixed_collectives.toml").unwrap();
+    let image = compile_config("configs/roce/roce_tcp_mixed_collectives.toml").unwrap();
     let (_, trace) = run_scalar_with_witnesses(&image, None).unwrap();
     let transport = trace.transport;
     let sources = rows(&transport.sources);
@@ -202,7 +202,8 @@ fn standalone_rational_rate_charges_the_short_packet_on_the_last_grid_point() {
     // Standalone Rate is an image API. Use the lowerer's real links and short-packet
     // channel bounds, as in the Metal Rate control.
     let mut image = lower(
-        &include_str!("../configs/p14/dcqcn_t26.toml").replace("size = 20_000", "size = 1250"),
+        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
+            .replace("size = 20_000", "size = 1250"),
     );
     let g = &mut image.host_states[0].generators[0];
     let days_executor::FlowGeneratorKind::Dcqcn(d) = g.kind else {

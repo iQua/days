@@ -19,8 +19,10 @@ use days_executor::{
 const LINE_RATE_BPS: u64 = 1_000_000_000;
 
 fn lower(name: &str) -> SimulationImage {
-    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p17/{name}")))
-        .unwrap_or_else(|error| panic!("configs/p17/{name} must lower: {error}"))
+    compile_config(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/roce_fixed_rate/{name}")),
+    )
+    .unwrap_or_else(|error| panic!("configs/roce_fixed_rate/{name} must lower: {error}"))
 }
 
 /// The Scalar full-observation result, after checking that every CPU worker count matches it.
@@ -177,8 +179,8 @@ fn assert_nocc_pairs_kept_line_rate(name: &str, image: &SimulationImage, result:
 
 #[test]
 fn marked_nocc_pairs_echo_but_never_move_their_controller() {
-    let image = lower("nocc_marked.toml");
-    let result = run_identical("nocc_marked.toml");
+    let image = lower("roce_fixed_rate_marked.toml");
+    let result = run_identical("roce_fixed_rate_marked.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert!(
@@ -193,8 +195,8 @@ fn marked_nocc_pairs_echo_but_never_move_their_controller() {
 
 #[test]
 fn unmarked_nocc_pairs_complete_without_echo() {
-    let image = lower("nocc_unmarked.toml");
-    let result = run_identical("nocc_unmarked.toml");
+    let image = lower("roce_fixed_rate_unmarked.toml");
+    let result = run_identical("roce_fixed_rate_unmarked.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert_eq!((contract.echoes, contract.dropped), (0, 0), "{contract:?}");
@@ -204,10 +206,10 @@ fn unmarked_nocc_pairs_complete_without_echo() {
 
 #[test]
 fn mixed_pairs_cut_only_under_dcqcn() {
-    let image = lower("nocc_mixed.toml");
+    let image = lower("roce_fixed_rate_mixed.toml");
     let nocc = nocc_flows(&image);
     assert_eq!(nocc.len(), 2);
-    let result = run_identical("nocc_mixed.toml");
+    let result = run_identical("roce_fixed_rate_mixed.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert!(contract.echoes > 0, "{contract:?}");
@@ -228,8 +230,8 @@ fn mixed_pairs_cut_only_under_dcqcn() {
 
 #[test]
 fn lossy_nocc_pairs_recover_by_go_back_n() {
-    let image = lower("nocc_gbn_lossy.toml");
-    let result = run_identical("nocc_gbn_lossy.toml");
+    let image = lower("roce_fixed_rate_gbn_lossy.toml");
+    let result = run_identical("roce_fixed_rate_gbn_lossy.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert!(contract.dropped > 0, "{contract:?}");
@@ -241,8 +243,8 @@ fn lossy_nocc_pairs_recover_by_go_back_n() {
 
 #[test]
 fn nocc_ring_all_reduce_finishes_every_stage() {
-    let image = lower("nocc_ring_lossless.toml");
-    let result = run_identical("nocc_ring_lossless.toml");
+    let image = lower("roce_fixed_rate_ring_lossless.toml");
+    let result = run_identical("roce_fixed_rate_ring_lossless.toml");
     let contract = contract(&result);
     let pairs = queue_pairs(&result);
     assert_eq!(pairs.len(), 24);
@@ -258,8 +260,14 @@ fn nocc_ring_all_reduce_finishes_every_stage() {
 #[test]
 fn pinned_dcqcn_twins_send_and_deliver_exactly_as_none() {
     for (nocc, pinned) in [
-        ("nocc_marked.toml", "nocc_pinned_marked.toml"),
-        ("nocc_unmarked.toml", "nocc_pinned_unmarked.toml"),
+        (
+            "roce_fixed_rate_marked.toml",
+            "roce_fixed_rate_pinned_marked.toml",
+        ),
+        (
+            "roce_fixed_rate_unmarked.toml",
+            "roce_fixed_rate_pinned_unmarked.toml",
+        ),
     ] {
         let none = run_identical(nocc);
         let twin = run_identical(pinned);
@@ -284,7 +292,7 @@ fn pinned_dcqcn_twins_send_and_deliver_exactly_as_none() {
 /// Validation requires an inert fixed-rate controller and rejects variable windows for `"none"`.
 #[test]
 fn validation_refuses_a_moved_controller_or_a_variable_window() {
-    let image = lower("nocc_marked.toml");
+    let image = lower("roce_fixed_rate_marked.toml");
     validate(&image, Backend::Scalar).expect("the lowered image is valid");
     type Tamper = fn(&mut RoceGenerator);
     let tampers: [(&str, Tamper); 4] = [
@@ -330,8 +338,8 @@ fn validation_refuses_a_moved_controller_or_a_variable_window() {
 #[test]
 fn only_nocc_pairs_render_their_mode() {
     for (name, nocc) in [
-        ("nocc_marked.toml", true),
-        ("nocc_pinned_marked.toml", false),
+        ("roce_fixed_rate_marked.toml", true),
+        ("roce_fixed_rate_pinned_marked.toml", false),
     ] {
         let image = lower(name);
         let generator = image
@@ -353,9 +361,9 @@ fn only_nocc_pairs_render_their_mode() {
 /// Every sender CSV row identifies the pair's congestion control as `dcqcn` or `none`.
 #[test]
 fn the_sender_csv_names_each_pairs_congestion_control() {
-    let image = lower("nocc_mixed.toml");
+    let image = lower("roce_fixed_rate_mixed.toml");
     let nocc = nocc_flows(&image);
-    let result = run_identical("nocc_mixed.toml");
+    let result = run_identical("roce_fixed_rate_mixed.toml");
     let csv = roce_sender_transitions_csv(
         &result
             .diagnostics

@@ -22,7 +22,7 @@ use days_executor::{
 };
 use tempfile::TempDir;
 
-const WINDOW: &str = "configs/p16/dcqcn_mlx_window.toml";
+const WINDOW: &str = "configs/dcqcn_controller/dcqcn_mlx_window.toml";
 
 fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
@@ -73,7 +73,7 @@ fn window_keys_lower_with_their_defaults() {
             (8_000, true, false)
         ]
     );
-    let defaults = "configs/p15/roce_gbn_lossy.toml";
+    let defaults = "configs/roce/roce_gbn_lossy.toml";
     assert_eq!(lowered_windows(&lower(defaults)), [(0, false, false); 2]);
     let text = fs::read_to_string(repo_path(defaults)).unwrap();
     let config = text.parse::<toml::Table>().unwrap();

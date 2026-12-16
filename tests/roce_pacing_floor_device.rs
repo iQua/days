@@ -99,7 +99,7 @@ window_bytes = {window_bytes}
 }
 
 fn lossy_window_image() -> SimulationImage {
-    let text = fs::read_to_string(repo_path("configs/p15/roce_gbn_lossy.toml")).unwrap();
+    let text = fs::read_to_string(repo_path("configs/roce/roce_gbn_lossy.toml")).unwrap();
     let windowed = text.replace(
         "retransmit_timeout_ns = 1000000\n",
         "retransmit_timeout_ns = 100000\nwindow_bytes = 8000\n",
@@ -386,11 +386,11 @@ fn f2park_images() -> Vec<(String, SimulationImage)> {
     let mut images = vec![
         (
             "dcqcn_mlx_window".to_owned(),
-            compile_config(repo_path("configs/p16/dcqcn_mlx_window.toml")).unwrap(),
+            compile_config(repo_path("configs/dcqcn_controller/dcqcn_mlx_window.toml")).unwrap(),
         ),
         (
             "roce_ack_first".to_owned(),
-            compile_config(repo_path("configs/p18/roce_ack_first.toml")).unwrap(),
+            compile_config(repo_path("configs/host_priority/roce_ack_first.toml")).unwrap(),
         ),
         ("lossy_window".to_owned(), lossy_window_image()),
         ("before_floor".to_owned(), before_floor),

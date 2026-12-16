@@ -1,0 +1,38 @@
+# Executor variant of configs/ci/leanguard_pfc.toml. Omit the legacy refresh and
+# drain timers and let the compiler assign the flow ID.
+
+# One 9,000 B packet on priority 3 triggers a pause followed by a resume.
+
+seed = 42
+edges = [[0, 1]]
+hosts = [0, 1]
+duration = 0.5
+threading = "single"
+log_path = "logs/ci/leanguard_pfc"
+
+[switch]
+port_rate = 1000000
+capacity = 50
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+xoff = [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]
+xon = [500, 500, 500, 500, 500, 500, 500, 500]
+pause_quanta = [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000]
+buffer_capacity = [20000, 20000, 20000, 20000, 20000, 20000, 20000, 20000]
+
+[[flow]]
+flow_type = "PacketDistribution"
+priority = 3
+graph = [[0, 1]]
+
+[flow.traffic]
+initial_delay = 0.1
+size = 9000
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }

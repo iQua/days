@@ -15,8 +15,8 @@ use days_executor::{
 };
 
 fn lower(name: &str) -> SimulationImage {
-    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")))
-        .unwrap_or_else(|error| panic!("configs/p15/{name} must lower: {error}"))
+    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/{name}")))
+        .unwrap_or_else(|error| panic!("configs/{name} must lower: {error}"))
 }
 
 /// The Scalar full-observation result, after checking that every CPU worker count matches it.
@@ -153,7 +153,7 @@ fn contract(result: &RunResult) -> Contract {
 
 #[test]
 fn lossless_pfc_completes_without_loss_or_recovery() {
-    let result = run_identical("roce_lossless_pfc.toml");
+    let result = run_identical("roce/roce_lossless_pfc.toml");
     let contract = contract(&result);
     assert_eq!(contract.queue_pairs, 2, "{contract:?}");
     assert_eq!(contract.finished_pairs, 2, "{contract:?}");
@@ -180,7 +180,7 @@ fn lossless_pfc_completes_without_loss_or_recovery() {
 /// The switches pause the sender NICs, and the affected queue pairs park and resume.
 #[test]
 fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
-    let image = lower("hostpfc_incast_lossless.toml");
+    let image = lower("host_pfc/host_pfc_incast_lossless.toml");
     let paused_hosts = image
         .host_states
         .iter()
@@ -190,7 +190,7 @@ fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
         paused_hosts, 4,
         "every host link carries data or feedback, so every host owns egress pause state"
     );
-    let result = run_identical("hostpfc_incast_lossless.toml");
+    let result = run_identical("host_pfc/host_pfc_incast_lossless.toml");
     let contract = contract(&result);
     assert_eq!(contract.queue_pairs, 3, "{contract:?}");
     assert_eq!(contract.finished_pairs, 3, "{contract:?}");
@@ -294,13 +294,13 @@ fn no_host_starts_a_paused_class(image: &SimulationImage, result: &RunResult) ->
     released
 }
 
-/// In `configs/p15/hostpfc_multi_qp_tcp.toml`, host 1 runs several queue pairs and host 2
+/// In `configs/host_pfc/host_pfc_multi_qp_tcp.toml`, host 1 runs several queue pairs and host 2
 /// sends TCP traffic on the same paused class. All five pairs and the TCP flow must finish
 /// without loss. A single RESUME must restart multiple pairs.
 #[test]
 fn several_queue_pairs_and_tcp_on_a_paused_class() {
-    let image = lower("hostpfc_multi_qp_tcp.toml");
-    let result = run_identical("hostpfc_multi_qp_tcp.toml");
+    let image = lower("host_pfc/host_pfc_multi_qp_tcp.toml");
+    let result = run_identical("host_pfc/host_pfc_multi_qp_tcp.toml");
     let contract = contract(&result);
     assert_eq!(
         (
@@ -353,10 +353,11 @@ fn several_queue_pairs_and_tcp_on_a_paused_class() {
     );
 }
 
-/// `configs/p15/hostpfc_incast_lossless.toml` with its `host_links` line replaced.
+/// `configs/host_pfc/host_pfc_incast_lossless.toml` with its `host_links` line replaced.
 fn host_links_variant(test: &str, line: &str) -> SimulationImage {
     let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/p15/hostpfc_incast_lossless.toml"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("configs/host_pfc/host_pfc_incast_lossless.toml"),
     )
     .expect("read the host-PFC fixture");
     assert_eq!(text.matches("\nhost_links = true\n").count(), 1);
@@ -390,7 +391,7 @@ fn host_links_default_off() {
 
 #[test]
 fn lossy_go_back_n_recovers_every_loss_by_nack() {
-    let result = run_identical("roce_gbn_lossy.toml");
+    let result = run_identical("roce/roce_gbn_lossy.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 2, "{contract:?}");
     assert_eq!(contract.complete_receivers, 2, "{contract:?}");
@@ -401,7 +402,7 @@ fn lossy_go_back_n_recovers_every_loss_by_nack() {
 
 #[test]
 fn timeout_arm_completes_through_retransmission_timeouts() {
-    let result = run_identical("roce_timeout.toml");
+    let result = run_identical("roce/roce_timeout.toml");
     let contract = contract(&result);
     assert_eq!(
         (contract.queue_pairs, contract.finished_pairs),
@@ -415,7 +416,7 @@ fn timeout_arm_completes_through_retransmission_timeouts() {
 
 #[test]
 fn nack_only_profile_has_no_timeout_and_can_stall() {
-    let result = run_identical("roce_nack_only.toml");
+    let result = run_identical("roce/roce_nack_only.toml");
     let contract = contract(&result);
     assert!(contract.nacks > 0, "{contract:?}");
     assert_eq!(contract.timeouts, 0, "{contract:?}");
@@ -453,7 +454,7 @@ fn nack_only_profile_has_no_timeout_and_can_stall() {
 /// Under PFC, queue pairs still echo ECN marks on ACKs and NACKs. No separate CNP is sent.
 #[test]
 fn echoes_under_pfc_complete_every_queue_pair() {
-    let result = run_identical("roce_cnp_under_pfc.toml");
+    let result = run_identical("roce/roce_cnp_under_pfc.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert!(contract.echoes > 0 && contract.cnps == 0, "{contract:?}");
@@ -463,8 +464,8 @@ fn echoes_under_pfc_complete_every_queue_pair() {
 
 #[test]
 fn a_separate_feedback_class_changes_the_run() {
-    let shared = run_identical("roce_cnp_under_pfc.toml");
-    let separate = run_identical("roce_feedback_priority.toml");
+    let shared = run_identical("roce/roce_cnp_under_pfc.toml");
+    let separate = run_identical("roce/roce_feedback_priority.toml");
     let contract = contract(&separate);
     assert_eq!(contract.finished_pairs, 4, "{contract:?}");
     assert!(contract.echoes > 0 && contract.cnps == 0, "{contract:?}");
@@ -476,7 +477,7 @@ fn a_separate_feedback_class_changes_the_run() {
 
 #[test]
 fn tcp_and_queue_pairs_share_a_bottleneck() {
-    let result = run_identical("roce_mixed_tcp.toml");
+    let result = run_identical("roce/roce_mixed_tcp.toml");
     let contract = contract(&result);
     assert_eq!(contract.finished_pairs, 2, "{contract:?}");
     let tcp_done = result
@@ -496,7 +497,10 @@ fn tcp_and_queue_pairs_share_a_bottleneck() {
 /// checks the same fixtures on Metal and CUDA.
 #[test]
 fn bidirectional_drr_and_wrr_host_pfc_fixtures_match_cpu_at_one_to_four_workers() {
-    for name in ["hostpfc_bidir_drr.toml", "hostpfc_bidir_wrr.toml"] {
+    for name in [
+        "host_pfc/host_pfc_bidir_drr.toml",
+        "host_pfc/host_pfc_bidir_wrr.toml",
+    ] {
         run_identical(name);
     }
 }
@@ -523,24 +527,36 @@ fn scalar_anchor(name: &str) -> (u64, u64) {
 /// hosts both send and acknowledge data. RoCE ACKs take priority at the host and their
 /// queued bytes count toward the switch's 50,000-byte ECN threshold.
 const ANCHORS: [(&str, u64, u64); 7] = [
-    ("roce_lossless_pfc.toml", 46_261, 0xaa03_bbd8_1cd7_b0c5),
-    ("roce_gbn_lossy.toml", 46_488, 0x9159_37dc_3c0c_15fb),
-    ("roce_timeout.toml", 35_202, 0xf44b_63d3_0ee8_dda7),
-    ("roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
-    ("roce_cnp_under_pfc.toml", 57_734, 0x53db_c9e5_6ced_42d3),
-    ("roce_feedback_priority.toml", 57_735, 0xcfc7_1a67_970b_d572),
+    ("roce/roce_lossless_pfc.toml", 46_261, 0xaa03_bbd8_1cd7_b0c5),
+    ("roce/roce_gbn_lossy.toml", 46_488, 0x9159_37dc_3c0c_15fb),
+    ("roce/roce_timeout.toml", 35_202, 0xf44b_63d3_0ee8_dda7),
+    ("roce/roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
+    (
+        "roce/roce_cnp_under_pfc.toml",
+        57_734,
+        0x53db_c9e5_6ced_42d3,
+    ),
+    (
+        "roce/roce_feedback_priority.toml",
+        57_735,
+        0xcfc7_1a67_970b_d572,
+    ),
     // The RoCE pairs acknowledge every four packets while sharing a bottleneck with TCP.
-    ("roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
+    ("roce/roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
 ];
 
 /// Frozen Scalar summary fingerprints for host-link PFC with and without competing TCP.
 const HOST_PFC_ANCHORS: [(&str, u64, u64); 2] = [
     (
-        "hostpfc_incast_lossless.toml",
+        "host_pfc/host_pfc_incast_lossless.toml",
         67_898,
         0x2974_fef5_6bb8_bae3,
     ),
-    ("hostpfc_multi_qp_tcp.toml", 78_210, 0x1a69_bd0c_f289_d7e5),
+    (
+        "host_pfc/host_pfc_multi_qp_tcp.toml",
+        78_210,
+        0x1a69_bd0c_f289_d7e5,
+    ),
 ];
 
 #[test]
@@ -562,7 +578,7 @@ fn p15_fixtures_match_their_frozen_anchors() {
 #[test]
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_incast_with_host_pfc_loses_nothing() {
-    let image = lower("hpcc_incast64_dragonfly.toml");
+    let image = lower("roce/hpcc_incast64_dragonfly.toml");
     let result = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("the Scalar run succeeds");
     let contract = contract(&result);
@@ -584,7 +600,7 @@ fn hpcc_incast_with_host_pfc_loses_nothing() {
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_fixture_matches_its_frozen_anchor() {
     assert_eq!(
-        scalar_anchor("hpcc_incast64_dragonfly.toml"),
+        scalar_anchor("roce/hpcc_incast64_dragonfly.toml"),
         // The PFC ingress bound accounts for this fixture's 60-byte ACKs.
         (1_279_643, 0x98b2_7c76_1370_cd5e)
     );

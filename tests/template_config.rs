@@ -21,7 +21,7 @@ use days_executor::{
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p19")
+        .join("configs/workloads")
         .join(name)
 }
 
@@ -543,7 +543,7 @@ fn imbalanced_routing_pairs_each_visits_dispatch_with_its_transpose() {
 
 #[test]
 fn layout_cross_server_tensor_parallelism_is_refused_for_uniform_moe_and_dense_layers() {
-    let original = include_str!("../configs/p19/inkling-mini.toml")
+    let original = include_str!("../configs/workloads/inkling-mini.toml")
         .replace("gpus_per_server = 2", "gpus_per_server = 1");
     for text in [
         original.clone(),
@@ -561,7 +561,7 @@ fn layout_cross_server_tensor_parallelism_is_refused_for_uniform_moe_and_dense_l
 
 #[test]
 fn layout_uniform_ep_cannot_split_one_copy_across_two_destinations() {
-    let text = include_str!("../configs/p19/inkling-mini.toml")
+    let text = include_str!("../configs/workloads/inkling-mini.toml")
         .replace("sequence_length = 16", "sequence_length = 2")
         .replace("top_k = 8", "top_k = 1");
     let err = compile_text(&text)
@@ -594,7 +594,7 @@ fn layout_uniform_ep_cannot_split_one_copy_across_two_destinations() {
 #[test]
 fn layout_uniform_ep_forward_clamp_must_also_preserve_whole_activations() {
     // Two 1,200-byte copies divide across EP2. The forward clamp would send 2,048 B per peer.
-    let text = include_str!("../configs/p19/inkling-mini.toml")
+    let text = include_str!("../configs/workloads/inkling-mini.toml")
         .replace("sequence_length = 16", "sequence_length = 4")
         .replace("top_k = 8", "top_k = 1")
         .replace("hidden = 2304", "hidden = 600");
@@ -610,7 +610,7 @@ fn layout_uniform_ep_forward_clamp_must_also_preserve_whole_activations() {
 
 #[test]
 fn layout_sparse_seeded_probabilities_reach_a_validated_public_image() {
-    let text = include_str!("../configs/p19/inkling-mini.toml")
+    let text = include_str!("../configs/workloads/inkling-mini.toml")
         .replace("gpus = 4\n", "gpus = 16\n")
         .replace("sequence_length = 16", "sequence_length = 6")
         .replace("top_k = 8", "top_k = 1")

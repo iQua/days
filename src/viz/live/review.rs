@@ -292,5 +292,5 @@ fn live_window_totals_and_end_match_scalar() {
     ignore = "run the large Summary check in release mode"
 )]
 fn sustained_live_window_totals_and_end_match_scalar() {
-    check_window_recording("configs/p19/inkling-inference-ep32.toml");
+    check_window_recording("configs/workloads/inkling-inference-ep32.toml");
 }

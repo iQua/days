@@ -20,7 +20,7 @@ use days_executor::{
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p19")
+        .join("configs/workloads")
         .join(name)
 }
 

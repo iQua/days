@@ -107,7 +107,7 @@ mod cuda_plan_tests {
     #[test]
     fn pfc_preflight_does_not_rescan_the_fabric_for_controllers() {
         let image =
-            days::scenario::compile_config("configs/p15/hpcc_incast64_dragonfly.toml").unwrap();
+            days::scenario::compile_config("configs/roce/hpcc_incast64_dragonfly.toml").unwrap();
         assert!(
             image
                 .switch_states
@@ -241,7 +241,7 @@ mod cuda_plan_tests {
     #[ignore = "release check of both B4 policies at the 25 ms CPU checkpoint"]
     fn partition_b4_refusals_match_the_materialized_plans() {
         let mut image =
-            days::scenario::compile_config("tests/fixtures/aicb/b4-simai.toml").unwrap();
+            days::scenario::compile_config("tests/fixtures/aicb/gpt13b-simai.toml").unwrap();
         let mode = ObservationMode::Summary;
         let checkpoint = run_cpu_with_observations(
             &image,
@@ -339,15 +339,15 @@ mod tests {
             "configs/ci/executor_smoke.toml",
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
             "configs/leanguard/fifo_pfc.toml",
-            "configs/p14/dcqcn_simple_zero_xoff.toml",
-            "configs/p15/hpcc_incast64_dragonfly.toml",
-            "configs/p15/hostpfc_bidir_drr.toml",
-            "configs/p15/hostpfc_bidir_wrr.toml",
-            "configs/p15/roce_lossless_pfc.toml",
-            "configs/p15/roce_gbn_lossy.toml",
-            "configs/p15/hostpfc_multi_qp_tcp.toml",
-            "configs/p15/roce_compute_dag.toml",
-            "configs/p16/rail_mini_tcp_allgather.toml",
+            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
+            "configs/roce/hpcc_incast64_dragonfly.toml",
+            "configs/host_pfc/host_pfc_bidir_drr.toml",
+            "configs/host_pfc/host_pfc_bidir_wrr.toml",
+            "configs/roce/roce_lossless_pfc.toml",
+            "configs/roce/roce_gbn_lossy.toml",
+            "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
+            "configs/roce/roce_compute_dag.toml",
+            "configs/rail/rail_mini_tcp_allgather.toml",
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
             let image = days::scenario::compile_config(&path).unwrap();

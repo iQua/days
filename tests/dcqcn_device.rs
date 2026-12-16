@@ -1,7 +1,7 @@
 //! Device DCQCN reaction and notification points must reproduce Scalar's complete state.
 //!
 //! Checkpoints exercise in-flight CNPs, blocked pacing tokens and armed controllers with
-//! pending rate changes. The DCQCN fixtures in `configs/p14/` with zero XOFF thresholds
+//! pending rate changes. The DCQCN fixtures in `configs/dcqcn/` with zero XOFF thresholds
 //! have their inert PFC state stripped to isolate the controller.
 
 #![cfg(any(
@@ -18,10 +18,9 @@ use days_executor::{
     run_scalar_with_observations,
 };
 
-/// Resolve fixture names relative to `configs/p14`, including controller cases in `../p16/...`.
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p14")
+        .join("configs")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
@@ -89,20 +88,20 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
 /// run and two cases where CNPs coincide with alpha ticks, a rate increase or a pending
 /// decrease check. Resume both coincidence cases at 1.7 ms with the controllers armed.
 fn dcqcn_images() -> Vec<(String, SimulationImage)> {
-    let t26 = lower("dcqcn_t26.toml");
-    let multi = strip_inert_pfc(lower("dcqcn_multi_zero_xoff.toml"));
-    let one_second = strip_inert_pfc(lower("dcqcn_1s_zero_xoff.toml"));
-    let coincident = strip_inert_pfc(lower("../p16/dcqcn_mlx_coincident.toml"));
-    let pending = strip_inert_pfc(lower("../p16/dcqcn_mlx_coincident_pending.toml"));
+    let t26 = lower("dcqcn/dcqcn_single_flow.toml");
+    let multi = strip_inert_pfc(lower("dcqcn/dcqcn_multi_zero_xoff.toml"));
+    let one_second = strip_inert_pfc(lower("dcqcn/dcqcn_1s_zero_xoff.toml"));
+    let coincident = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident.toml"));
+    let pending = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident_pending.toml"));
     let mut images = vec![
-        ("dcqcn_t26".to_owned(), t26.clone()),
+        ("dcqcn_single_flow".to_owned(), t26.clone()),
         ("dcqcn_multi".to_owned(), multi.clone()),
         ("dcqcn_1s".to_owned(), one_second),
         ("dcqcn_mlx_coincident".to_owned(), coincident.clone()),
         ("dcqcn_mlx_coincident_pending".to_owned(), pending.clone()),
     ];
     for (name, image, step) in [
-        ("dcqcn_t26", &t26, 25_000),
+        ("dcqcn_single_flow", &t26, 25_000),
         ("dcqcn_multi", &multi, 9_000_000),
     ] {
         let mut horizon = step;
@@ -145,7 +144,10 @@ fn dcqcn_fixtures_exercise_the_controller_and_carry_no_pfc_state() {
         days_executor::validate(&image, days_executor::Backend::Scalar)
             .unwrap_or_else(|error| panic!("{name} must validate: {error}"));
     }
-    let multi = scalar(&strip_inert_pfc(lower("dcqcn_multi_zero_xoff.toml")), None);
+    let multi = scalar(
+        &strip_inert_pfc(lower("dcqcn/dcqcn_multi_zero_xoff.toml")),
+        None,
+    );
     let cnps = multi
         .observed_packets
         .iter()
@@ -154,11 +156,12 @@ fn dcqcn_fixtures_exercise_the_controller_and_carry_no_pfc_state() {
     assert_eq!(cnps, 195, "the multi-hop fixture must stay CNP-heavy");
 }
 
-/// `configs/p16/dcqcn_mlx_blocked.toml` earns less than one packet per tick. At 1.7 ms a
+/// `configs/dcqcn_controller/dcqcn_mlx_blocked.toml` earns less than one packet per tick. At 1.7 ms a
 /// source is blocked with its controller armed. Lazy controller updates leave the pacing
 /// chain as the source's only live timer.
 fn blocked_dcqcn_checkpoint() -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p16/dcqcn_mlx_blocked.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/dcqcn_controller/dcqcn_mlx_blocked.toml");
     let image = compile_config(&path).expect("the blocked-source fixture lowers");
     let prefix = run_scalar_with_observations(&image, Some(1_700_000), ObservationMode::Full)
         .expect("checkpoint prefix must run");
@@ -180,7 +183,7 @@ fn blocked_dcqcn_checkpoint() -> SimulationImage {
 /// retransmission timeout. The two timer records force a retry with a one-record fallback
 /// heap. The late checkpoint keeps the replay short.
 fn armed_queue_pair_checkpoint() -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p15/roce_gbn_lossy.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/roce/roce_gbn_lossy.toml");
     let image = compile_config(&path).expect("the lossy queue-pair fixture lowers");
     let prefix = run_scalar_with_observations(&image, Some(9_920_000), ObservationMode::Full)
         .expect("checkpoint prefix must run");

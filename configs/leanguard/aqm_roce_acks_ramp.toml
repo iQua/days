@@ -1,6 +1,6 @@
-# LeanGuard CI fixture: aqm_roce_acks.toml on an ECN ramp for 20 ms with 2 MB flows (aqmkind review
-# M3; P16 ecnramp converted it from RED_ECN at 70%/90% of 20 packets, Pmax 4/5). Inside the ramp
-# each data arrival draws; an ACK never draws and is admitted unmarked at any depth.
+# Run the queue in aqm_roce_acks.toml for 20 ms with 2 MB flows and an ECN ramp
+# from 14,000 to 18,000 bytes (maximum marking probability 0.8). Inside the ramp,
+# each data arrival draws a random sample. ACKs skip the draw and stay unmarked.
 # tests/leanguard_certificates.rs lowers it and writes the Scalar AQM certificate
 # lean/fixtures/days/p10c/aqm_roce_acks_ramp_compiled_executor_accept.csv.
 seed = 16

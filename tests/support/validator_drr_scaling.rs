@@ -5,7 +5,7 @@ use days_executor::{
 };
 
 pub(super) fn images() -> (SimulationImage, SimulationImage) {
-    let base = compile_config("tests/fixtures/p18_validator_backlog.toml").expect("PFC backlog");
+    let base = compile_config("tests/fixtures/validator_backlog.toml").expect("PFC backlog");
     let with_classes = |horizon_ns, classes, residents| {
         let run = run_scalar_with_observations(&base, Some(horizon_ns), ObservationMode::Summary)
             .expect("Scalar checkpoint");
@@ -28,7 +28,7 @@ pub(super) fn images() -> (SimulationImage, SimulationImage) {
 
 /// The backlog fixture on a single shared route with `switches` intermediate switches.
 pub(super) fn chain_checkpoint(switches: usize, horizon_ns: u64) -> SimulationImage {
-    let template = include_str!("../fixtures/p18_validator_backlog.toml");
+    let template = include_str!("../fixtures/validator_backlog.toml");
     let (fabric, traffic) = template.split_once("[link]").unwrap();
     let (_, flow) = traffic.split_once("[[flow]]").unwrap();
     let path: Vec<_> = std::iter::once(0)

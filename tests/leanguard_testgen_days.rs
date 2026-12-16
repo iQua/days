@@ -45,10 +45,13 @@ fn populate_days_seed_dir(dest: &Path) {
     fs::create_dir_all(dest).expect("create seeds dir");
     let root = repo_root();
     let seeds = [
-        ("dcqcn_t26.toml", "configs/p14/dcqcn_t26.toml"),
+        (
+            "dcqcn_single_flow.toml",
+            "configs/dcqcn/dcqcn_single_flow.toml",
+        ),
         (
             "dcqcn_simple_zero_xoff.toml",
-            "configs/p14/dcqcn_simple_zero_xoff.toml",
+            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
         ),
         ("aqm_roce_acks.toml", "configs/leanguard/aqm_roce_acks.toml"),
         (
@@ -390,7 +393,7 @@ fn days_trace_analyzers_extract_dcqcn_and_aqm_features_from_fresh_runs() {
 
     // 1. Fresh unreliable DCQCN trace (`tick` + `feedback` rows, 45 columns).
     let dcqcn_log = tmp.path().join("dcqcn_logs");
-    let dcqcn_cfg = repo_root().join("configs/leanguard/testgen/dcqcn_t26.toml");
+    let dcqcn_cfg = repo_root().join("configs/leanguard/testgen/dcqcn_single_flow.toml");
     cargo_bin_cmd!("leanguard-run")
         .args([
             "--engine",
@@ -521,25 +524,25 @@ fn days_goal_directed_calibration_reaches_rare_targets_faster_than_random() {
     let max_cal_iters = 5;
 
     // Five rare Days coverpoints justified by 100-case random campaigns from one basic seed:
-    // - DCQCN (`dcqcn_t26.toml`): `target_clamped_max` (0/100), `hyper_increase` (0/100),
+    // - DCQCN (`dcqcn_single_flow.toml`): `target_clamped_max` (0/100), `hyper_increase` (0/100),
     //   `coincident_increase_decrease` (6/100 on seed 42, 2/100 on seed 100 with first hit at 63).
     // - AQM (`aqm_ecn_step.toml`): `at_capacity_admit` (1/100), `inside_ramp_mark` (14/100).
     let targets = [
         (
             TargetProtocol::Dcqcn,
-            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
             "target_clamped_max",
             42_u64,
         ),
         (
             TargetProtocol::Dcqcn,
-            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
             "hyper_increase",
             42_u64,
         ),
         (
             TargetProtocol::Dcqcn,
-            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
             "coincident_increase_decrease",
             100_u64,
         ),

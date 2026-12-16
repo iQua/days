@@ -139,7 +139,7 @@ fn ep32_confirmation_does_not_consume_the_output_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("ep32-12.toml");
     let trace = dir.path().join("stdout.dvz");
-    let ep32 = include_str!("../configs/p19/inkling-inference-ep32.toml");
+    let ep32 = include_str!("../configs/workloads/inkling-inference-ep32.toml");
     std::fs::write(
         &config,
         ep32.replace("decode_steps = 2", "decode_steps = 12"),

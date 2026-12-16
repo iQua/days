@@ -3,7 +3,7 @@ use days::scenario::collective_shapes::simai_ring_channels;
 use days::scenario::{CompileError, compile_config};
 use days_executor::SimulationImage;
 
-const RAIL: &str = include_str!("../configs/p16/rail_mini_tcp_allgather.toml");
+const RAIL: &str = include_str!("../configs/rail/rail_mini_tcp_allgather.toml");
 const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
 
 fn lower(text: &str) -> Result<SimulationImage, CompileError> {
@@ -116,7 +116,7 @@ fn size_and_duration_are_mutually_exclusive() {
 
 #[test]
 fn pfc_settings_require_pfc_mode() {
-    let text = include_str!("../configs/p15/roce_lossless_pfc.toml").replace("mode = \"Pfc\"", "");
+    let text = include_str!("../configs/roce/roce_lossless_pfc.toml").replace("mode = \"Pfc\"", "");
     assert!(
         lower(&text).is_err(),
         "link.pfc cannot silently lose every monitor"

@@ -20,16 +20,16 @@ use days_executor::{
     run_scalar_with_observations,
 };
 
-const RAIL_MINI_ROCE: &str = "configs/p16/rail_mini_roce.toml";
+const RAIL_MINI_ROCE: &str = "configs/rail/rail_mini_roce.toml";
 
 const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     "configs/leanguard/tcp_reno.toml",
     "configs/leanguard/pfc_switch.toml",
-    "configs/p17/nocc_mixed.toml",
-    "configs/p17/nocc_gbn_lossy.toml",
+    "configs/roce_fixed_rate/roce_fixed_rate_mixed.toml",
+    "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
     RAIL_MINI_ROCE,
-    "configs/p16/rail_mini_tcp_allgather.toml",
+    "configs/rail/rail_mini_tcp_allgather.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[
@@ -779,7 +779,7 @@ fn a_device_round_limit_reports_the_single_devices_error() {
 #[test]
 fn the_shared_device_retry_state_raises_each_floor_once() {
     let devices = cuda_device_count().expect("a CUDA device");
-    let image = lower("configs/p16/rail_mini_tcp_allgather.toml");
+    let image = lower("configs/rail/rail_mini_tcp_allgather.toml");
     let tight = |device: usize| PartitionKind::Cuda {
         config: CudaConfig {
             device_index: device,

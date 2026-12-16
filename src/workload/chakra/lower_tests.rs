@@ -198,7 +198,7 @@ fn zero_byte_all_reduce_replays_two_one_byte_steps_on_each_rank() {
     }
     let conf = include_bytes!("../../../tests/fixtures/aicb/SimAI.conf");
     fs::write(dir.path().join("SimAI.conf"), conf).unwrap();
-    let (topology, _) = include_str!("../../../tests/fixtures/aicb/b4-simai.toml")
+    let (topology, _) = include_str!("../../../tests/fixtures/aicb/gpt13b-simai.toml")
         .split_once("[workload.aicb]")
         .unwrap();
     let topology = topology

@@ -11,7 +11,7 @@ use days_executor::{
 
 #[test]
 fn compute_deadline_allows_a_nonnegative_release_time() {
-    let original = compile_config("configs/p15/roce_compute_dag.toml").unwrap();
+    let original = compile_config("configs/roce/roce_compute_dag.toml").unwrap();
     let mut early = original.clone();
     let event = &mut early.initial_events[0];
     assert_eq!(event.key.time_ns, 5000);
@@ -34,7 +34,7 @@ fn compute_deadline_allows_a_nonnegative_release_time() {
 
 #[test]
 fn a_resident_notification_has_exactly_one_lane_delay() {
-    let fresh = compile_config("configs/p16/rail_mini_roce.toml").unwrap();
+    let fresh = compile_config("configs/rail/rail_mini_roce.toml").unwrap();
     let sent = checkpoint(fresh.clone(), 100);
     let packet = sent
         .initial_packets
@@ -87,7 +87,7 @@ fn a_resident_notification_has_exactly_one_lane_delay() {
 
 #[test]
 fn unissued_tokens_are_pristine_even_when_scheduled() {
-    let fresh = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let fresh = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let mut marked = fresh.clone();
     assert_eq!(
         marked.host_states[0].generators[0].next_emission.status,
@@ -100,7 +100,7 @@ fn unissued_tokens_are_pristine_even_when_scheduled() {
 
 #[test]
 fn both_unreliable_endpoints_use_the_wire_cnp_size() {
-    let fresh = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let fresh = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     for (sender, receiver) in [(80, 64), (64, 80), (80, 80)] {
         let mut edited = fresh.clone();
         let FlowGeneratorKind::Dcqcn(ref mut dcqcn) = edited.host_states[0].generators[0].kind
@@ -116,7 +116,7 @@ fn both_unreliable_endpoints_use_the_wire_cnp_size() {
 
 #[test]
 fn extra_tick_cannot_share_an_armed_qp_pacing_token() {
-    let fresh = compile_config("configs/p18/roce_ack_first.toml").unwrap();
+    let fresh = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     let mut edited = fresh.clone();
     let mut tick = edited.initial_events[0];
     let host = &mut edited.host_states[edited.nodes[tick.target.0 as usize].state_slot as usize];
@@ -138,7 +138,7 @@ fn extra_tick_cannot_share_an_armed_qp_pacing_token() {
 #[test]
 fn tcp_and_roce_keep_distinct_active_timeouts_on_one_host() {
     let file = tempfile::NamedTempFile::new().unwrap();
-    let config = include_str!("../configs/p15/hostpfc_multi_qp_tcp.toml").replace(
+    let config = include_str!("../configs/host_pfc/host_pfc_multi_qp_tcp.toml").replace(
         "retransmit_timeout_ns = 0",
         "retransmit_timeout_ns = 1000000",
     );
@@ -183,7 +183,7 @@ fn tcp_rearm_checkpoint() -> SimulationImage {
     // The first ACK at 40,280 ns rearms TCP without a new send. Its next
     // deadline coincides with the queue pair's RTO on the same host.
     let file = tempfile::NamedTempFile::new().unwrap();
-    let config = include_str!("../configs/p15/hostpfc_multi_qp_tcp.toml")
+    let config = include_str!("../configs/host_pfc/host_pfc_multi_qp_tcp.toml")
         .replace("size = 400000", "size = 2000")
         .replace(
             "retransmit_timeout_ns = 0",

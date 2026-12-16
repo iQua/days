@@ -1,6 +1,6 @@
-# P19 lgchecks fixture: FatTreeEcmp DCQCN and RoCE-DCQCN flows where
-# initial_rate_bps (2 Gbit/s) != maximum_rate_bps (100 Gbit/s), pinning
-# independent Lean DCQCN controller field selection and fold order.
+# FatTreeEcmp routes both DCQCN and RoCE-DCQCN flows. Their initial rate
+# of 2 Gbit/s differs from the 100 Gbit/s maximum so the Lean checker can
+# distinguish the two fields and verify the controller update order.
 seed = 51001
 duration = 0.01
 model_host_attachment = true

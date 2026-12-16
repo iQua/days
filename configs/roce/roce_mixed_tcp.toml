@@ -1,0 +1,88 @@
+# TCP Reno and two RoCE queue pairs share the 1 Gbps bottleneck into host 0 on
+# the four-switch line of configs/dcqcn/dcqcn_multi_zero_xoff.toml.
+# Host 1 sends TCP on class 0 without PFC. Hosts 2 and 3 send RoCE on class 3 with PFC.
+# The queue pairs acknowledge every four in-order packets. All three flows must finish.
+seed = 42
+edges = [[0, 1], [1, 2], [2, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.02
+
+[switch]
+port_rate = 1000000000
+capacity = 64
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 64_000
+ecn = { kmin_bytes = 32_000, kmax_bytes = 32_000, pmax = 1 }
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
+xoff = [0, 0, 0, 20000, 0, 0, 0, 0]
+xon = [0, 0, 0, 10000, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "TCP"
+priority = 0
+graph = [[1, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 200000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.tcp]
+cc_algorithm = "Reno"
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[2, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 200000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+ack_every_packets = 4
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[3, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 200000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 1000000
+ack_every_packets = 4

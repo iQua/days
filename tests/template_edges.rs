@@ -121,7 +121,7 @@ fn world_norm_refuses_an_unrepresentable_ring_before_expanding_the_body() {
 
 #[test]
 fn an_overflow_in_the_first_segment_does_not_allocate_the_remaining_visits() {
-    let scenario = include_str!("../configs/p19/inkling-mini.toml");
+    let scenario = include_str!("../configs/workloads/inkling-mini.toml");
     let (prefix, rest) = scenario.split_once("layers = [").unwrap();
     let (_, suffix) = rest.split_once("]\n").unwrap();
     let peak = |visits| {

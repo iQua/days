@@ -41,7 +41,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn mixed_scheduler_image() -> SimulationImage {
-    let template = include_str!("fixtures/p18_validator_backlog.toml");
+    let template = include_str!("fixtures/validator_backlog.toml");
     let (fabric, rest) = template.split_once("[link]").unwrap();
     let (_, traffic) = rest.split_once("[[flow]]").unwrap();
     let mut edges = vec![[0, 4], [4, 5], [5, 1], [2, 6]];

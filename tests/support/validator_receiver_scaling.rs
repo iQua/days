@@ -24,6 +24,6 @@ pub(super) fn images() -> (SimulationImage, SimulationImage) {
 }
 
 pub(super) fn dcqcn_images() -> (SimulationImage, SimulationImage) {
-    let dcqcn = include_str!("../../configs/p14/leanguard_dcqcn_zero_xoff.toml");
+    let dcqcn = include_str!("../../configs/dcqcn/leanguard_dcqcn_zero_xoff.toml");
     (repeated_flows(dcqcn, 8192), repeated_flows(dcqcn, 32768))
 }

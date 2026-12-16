@@ -1936,7 +1936,17 @@ mod tests {
     fn collect_days_configs() -> Vec<PathBuf> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut paths = Vec::new();
-        for dir in ["configs/leanguard", "configs/p14", "configs/p16"] {
+        // The index seeds each mutation stream. Preserve directory order and
+        // sort within each directory so a path move cannot reshuffle the seeds.
+        for dir in [
+            "configs/leanguard",
+            "configs/dcqcn",
+            "configs/pfc",
+            "configs/dcqcn_controller",
+            "configs/rail",
+            "configs/roce_windows",
+        ] {
+            let start = paths.len();
             for entry in fs::read_dir(root.join(dir)).expect("read config dir") {
                 let path = entry.expect("dir entry").path();
                 if path.extension().and_then(|s| s.to_str()) == Some("toml")
@@ -1945,8 +1955,8 @@ mod tests {
                     paths.push(path);
                 }
             }
+            paths[start..].sort();
         }
-        paths.sort();
         paths
     }
 
@@ -2023,7 +2033,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let tmp = tempfile::tempdir().expect("tempdir");
         let seeds = [
-            "configs/leanguard/testgen/dcqcn_t26.toml",
+            "configs/leanguard/testgen/dcqcn_single_flow.toml",
             "configs/leanguard/testgen/dcqcn_mlx_blocked.toml",
             "configs/leanguard/testgen/aqm_ecn_step.toml",
             "configs/leanguard/testgen/aqm_ecn_ramp.toml",

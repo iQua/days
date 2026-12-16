@@ -24,8 +24,8 @@ use days_executor::{
 
 const FIXTURES: [&str; 3] = [
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
-    "configs/p15/roce_timeout.toml",
-    "configs/p16/rail_mini_roce.toml",
+    "configs/roce/roce_timeout.toml",
+    "configs/rail/rail_mini_roce.toml",
 ];
 
 fn lower(relative: &str) -> SimulationImage {

@@ -1,5 +1,5 @@
 //! Collective and compute stages must match Scalar on both device backends. Exercise the seven
-//! RoCE fixtures in `configs/p15` and the generated TCP rings, AllGathers and compute chains.
+//! RoCE fixtures in `configs/roce` and the generated TCP rings, AllGathers and compute chains.
 //! Resume checkpoints with pending timers, paused data queues and stages at each point in their
 //! lifecycle. Compare the full state after stripping Scalar diagnostics, the summary result and
 //! six fixed RoCE fingerprints.
@@ -91,7 +91,7 @@ const PINNED_RETRIES_CUDA: &[(&str, usize)] = PINNED_RETRIES_METAL;
 
 pub fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p15")
+        .join("configs/roce")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }

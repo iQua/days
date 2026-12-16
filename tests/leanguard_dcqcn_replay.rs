@@ -9,7 +9,7 @@ use days::scenario::compile_config;
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn dcqcn_ticks_cnp_and_freeze_share_one_history() {
-    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let dir = leanguard_transport::capture(&image, None);
     leanguard_transport::accept(dir.path());
 
@@ -51,7 +51,7 @@ fn dcqcn_honors_silent_ticks_short_tails_and_pending_ticks() {
     let path = temp.path().join("tail.toml");
     fs::write(
         &path,
-        include_str!("../configs/p14/dcqcn_t26.toml")
+        include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
             .replace("rate_gbps = 10.0", "rate_gbps = 1.0")
             .replace("size = 20_000", "size = 1100"),
     )
@@ -66,7 +66,8 @@ fn dcqcn_honors_silent_ticks_short_tails_and_pending_ticks() {
     // A one-packet flow is frozen before its marked packet can generate a CNP.
     fs::write(
         &path,
-        include_str!("../configs/p14/dcqcn_t26.toml").replace("size = 20_000", "size = 1000"),
+        include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
+            .replace("size = 20_000", "size = 1000"),
     )
     .unwrap();
     let image = compile_config(path).unwrap();

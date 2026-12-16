@@ -72,7 +72,7 @@ fn drr_bounds_include_a_larger_in_service_frame_only_downstream() {
     use days_executor::{ObservationMode, run_scalar_with_observations};
 
     // Two 1000-byte frames traverse the backlog fixture's path without PFC.
-    let template = include_str!("fixtures/p18_validator_backlog.toml");
+    let template = include_str!("fixtures/validator_backlog.toml");
     let (topology, rest) = template.split_once("[link]").unwrap();
     let (_, traffic) = rest.split_once("[[flow]]").unwrap();
     let dir = tempfile::tempdir().unwrap();

@@ -246,7 +246,7 @@ fn days_aqm_accepts_and_rejects_mutation() {
 fn days_dcqcn_trace_accepts_and_rejects_state_and_cnp_mutations() {
     let tmp = tempfile::tempdir().unwrap();
     let log_path = tmp.path().join("logs");
-    let config = repo_path("configs/p14/dcqcn_t26.toml");
+    let config = repo_path("configs/dcqcn/dcqcn_single_flow.toml");
 
     let accepted = run_days(&config, &log_path, &["--coverage"], 0);
     let dcqcn = find_checker(&accepted, "days_dcqcn_check:trace");
@@ -415,7 +415,7 @@ fn days_roce_trace_and_collective_single_log_accept_and_reject_mutation() {
         bump_u64,
     );
     assert_accept_then_reject_on_mutation(
-        "configs/p16/rail_mini_tcp_allgather.toml",
+        "configs/rail/rail_mini_tcp_allgather.toml",
         &[],
         "days_collective_check",
         "collective_events.csv",
@@ -429,7 +429,7 @@ fn days_roce_trace_and_collective_single_log_accept_and_reject_mutation() {
 fn days_witness_checkers_and_horizon_accept_and_reject_mutation() {
     let tmp = tempfile::tempdir().unwrap();
     let log_path = tmp.path().join("logs");
-    let config = repo_path("configs/p15/roce_feedback_priority.toml");
+    let config = repo_path("configs/roce/roce_feedback_priority.toml");
     let extra = [
         "--exclusive-horizon-ns",
         "300000",
@@ -491,7 +491,7 @@ fn days_witness_checkers_and_horizon_accept_and_reject_mutation() {
 
     // Collective witnesses on a mixed TCP+RoCE inbound join.
     assert_accept_then_reject_on_mutation(
-        "tests/l16_mixed.toml",
+        "tests/fixtures/leanguard_mixed_transport.toml",
         &["--witness-checker", "collective"],
         "days_collective_check:witnesses",
         "witnesses/groups.csv",

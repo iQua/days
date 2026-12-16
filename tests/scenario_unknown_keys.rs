@@ -81,13 +81,13 @@ cc_algorithm = "TCPReno"
 /// `(base scenario text, table header or None for the root, inserted line, unknown key)`.
 fn cases() -> Vec<(String, Option<&'static str>, &'static str, &'static str)> {
     let file = |path: &str| std::fs::read_to_string(repository(path)).expect("read config");
-    let t26 = file("configs/p14/dcqcn_t26.toml");
-    let pfc = file("configs/p14/dcqcn_t26_pfc.toml");
+    let t26 = file("configs/dcqcn/dcqcn_single_flow.toml");
+    let pfc = file("configs/dcqcn/dcqcn_single_flow_pfc.toml");
     let tiers = file("configs/benchmarks/evaluation/f_het_k8_tiered_delays.toml");
     let routing = file("configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml");
     let cubic = file("configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml");
-    let roce = file("configs/p15/roce_ring_lossy.toml");
-    let compute = file("configs/p15/roce_allgather_compute_lossy.toml");
+    let roce = file("configs/roce/roce_ring_lossy.toml");
+    let compute = file("configs/roce/roce_allgather_compute_lossy.toml");
     let fattree = file("configs/fattree.toml");
     vec![
         (t26.clone(), None, "sead = 1", "sead"),
@@ -298,7 +298,7 @@ fn an_aicb_topology_refuses_an_unknown_key() {
 /// The root accepts each legacy-engine key by name and ignores it: the image is the base's.
 #[test]
 fn the_root_accepts_and_ignores_the_legacy_engine_keys() {
-    let base = std::fs::read_to_string(repository("configs/p14/dcqcn_t26.toml")).unwrap();
+    let base = std::fs::read_to_string(repository("configs/dcqcn/dcqcn_single_flow.toml")).unwrap();
     let expected = lower_text(&base).expect("the base lowers");
     assert_eq!(LEGACY_ENGINE_ROOT_KEYS.len(), 12);
     for key in LEGACY_ENGINE_ROOT_KEYS {
@@ -332,7 +332,7 @@ fn add_to_inline(text: &str, key: &str, entry: &str) -> String {
 fn every_distribution_refuses_unknown_and_wrong_type_keys() {
     let mut accepted = Vec::new();
     for (path, table) in [
-        ("configs/p14/dcqcn_t26.toml", "[flow.traffic]"),
+        ("configs/dcqcn/dcqcn_single_flow.toml", "[flow.traffic]"),
         (
             "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
             "[flow_set.traffic]",
@@ -437,12 +437,12 @@ fn every_distribution_refuses_sub_tables_and_dotted_keys() {
             "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
             "[flow_set.traffic]",
         ),
-        ("configs/p14/dcqcn_t26.toml", "[flow.traffic]"),
+        ("configs/dcqcn/dcqcn_single_flow.toml", "[flow.traffic]"),
         (
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
             "[flow_set.traffic]",
         ),
-        ("configs/p15/roce_ring_lossy.toml", "[collective.traffic]"),
+        ("configs/roce/roce_ring_lossy.toml", "[collective.traffic]"),
     ] {
         let base = std::fs::read_to_string(repository(path)).expect("read config");
         lower_text(&base).unwrap_or_else(|error| panic!("{path} lowers: {error}"));
@@ -505,12 +505,12 @@ fn every_distribution_refuses_comments_newlines_and_trailing_commas() {
             "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
             "[flow_set.traffic]",
         ),
-        ("configs/p14/dcqcn_t26.toml", "[flow.traffic]"),
+        ("configs/dcqcn/dcqcn_single_flow.toml", "[flow.traffic]"),
         (
             "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
             "[flow_set.traffic]",
         ),
-        ("configs/p15/roce_ring_lossy.toml", "[collective.traffic]"),
+        ("configs/roce/roce_ring_lossy.toml", "[collective.traffic]"),
     ] {
         let base = std::fs::read_to_string(repository(path)).expect("read config");
         lower_text(&base).unwrap_or_else(|error| panic!("{path} lowers: {error}"));

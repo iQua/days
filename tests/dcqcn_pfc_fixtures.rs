@@ -1,6 +1,6 @@
 //! DCQCN congestion notifications and PFC pause and resume across backends.
 //!
-//! The fixtures in `configs/p14/` exercise the current compiler's transport and switch models.
+//! The DCQCN and PFC fixtures exercise the current compiler's transport and switch models.
 //! Full Scalar observations pin CNP and transition counts alongside the configured PFC queues
 //! and active monitors. In summary mode, CPU runs with two and four workers must match the
 //! Scalar `RunResult`. Scalar and each built device must reproduce the frozen byte length and
@@ -51,7 +51,7 @@ fn fingerprint(value: &impl Debug) -> Fingerprint {
 
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p14")
+        .join("configs")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
@@ -159,47 +159,47 @@ const fn fixture(
 /// final state, so all five share a fingerprint despite their different run durations.
 const FIXTURES: [Fixture; 9] = [
     fixture(
-        "dcqcn_t26.toml",
+        "dcqcn/dcqcn_single_flow.toml",
         (0, 0, 2, 0, 22),
         (8_745, 0x55e76169e22a133e),
     ),
     fixture(
-        "dcqcn_t26_pfc.toml",
+        "dcqcn/dcqcn_single_flow_pfc.toml",
         (4, 2, 2, 40, 22),
         (16_894, 0x357370434ce30d6f),
     ),
     fixture(
-        "dcqcn_simple_zero_xoff.toml",
+        "dcqcn/dcqcn_simple_zero_xoff.toml",
         (4, 0, 0, 0, 200),
         (16_866, 0x17fd70e855fdd4d1),
     ),
     fixture(
-        "dcqcn_1s_zero_xoff.toml",
+        "dcqcn/dcqcn_1s_zero_xoff.toml",
         (4, 0, 0, 0, 200),
         (16_866, 0x17fd70e855fdd4d1),
     ),
     fixture(
-        "dcqcn_2s_zero_xoff.toml",
+        "dcqcn/dcqcn_2s_zero_xoff.toml",
         (4, 0, 0, 0, 200),
         (16_866, 0x17fd70e855fdd4d1),
     ),
     fixture(
-        "dcqcn_10s_zero_xoff.toml",
+        "dcqcn/dcqcn_10s_zero_xoff.toml",
         (4, 0, 0, 0, 200),
         (16_866, 0x17fd70e855fdd4d1),
     ),
     fixture(
-        "dcqcn_multi_zero_xoff.toml",
+        "dcqcn/dcqcn_multi_zero_xoff.toml",
         (10, 0, 195, 0, 400),
         (48_376, 0xa3115549d08e89ad),
     ),
     fixture(
-        "leanguard_dcqcn_zero_xoff.toml",
+        "dcqcn/leanguard_dcqcn_zero_xoff.toml",
         (4, 0, 0, 0, 200),
         (16_866, 0x17fd70e855fdd4d1),
     ),
     fixture(
-        "leanguard_pfc_executable.toml",
+        "pfc/leanguard_pfc_executable.toml",
         (2, 1, 0, 2, 0),
         (9_269, 0x41f1c22a1b14b73b),
     ),

@@ -28,10 +28,10 @@ const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
     "configs/leanguard/tcp_reno.toml",
     "configs/leanguard/pfc_switch.toml",
-    "configs/p17/nocc_mixed.toml",
-    "configs/p17/nocc_gbn_lossy.toml",
-    "configs/p16/rail_mini_roce.toml",
-    "configs/p16/rail_mini_tcp_allgather.toml",
+    "configs/roce_fixed_rate/roce_fixed_rate_mixed.toml",
+    "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
+    "configs/rail/rail_mini_roce.toml",
+    "configs/rail/rail_mini_tcp_allgather.toml",
 ];
 
 const MAPS: &[PartitionPolicy] = &[

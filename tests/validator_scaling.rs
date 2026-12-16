@@ -57,7 +57,7 @@ fn validation_instructions(image: SimulationImage) -> u64 {
 
 fn backlog_scenario() -> SimulationImage {
     let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/p18_validator_backlog.toml");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/validator_backlog.toml");
     compile_config(fixture).expect("PFC backlog scenario")
 }
 

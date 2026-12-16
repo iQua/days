@@ -1,6 +1,5 @@
-# P19 lgchecks fixture: plain TailDrop on RoCE (4-switch line incast from
-# configs/p15/roce_gbn_lossy.toml with ECN settings removed so every switch
-# queue lowers to DropMarkPolicy::TailDrop with packet limit 8).
+# The four-switch incast from configs/roce/roce_gbn_lossy.toml runs without ECN.
+# Every switch queue uses TailDrop with an eight-packet limit.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

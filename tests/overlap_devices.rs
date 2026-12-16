@@ -167,7 +167,7 @@ fn overlap_uniform_and_seeded_metal_finish_in_the_scalar_state() {
 #[test]
 #[ignore = "release gate: four-rank Inkling overlap on Metal"]
 fn overlap_inkling_mini_metal_finishes_in_the_scalar_state() {
-    let text = include_str!("../configs/p19/inkling-mini.toml").replacen(
+    let text = include_str!("../configs/workloads/inkling-mini.toml").replacen(
         "[workload.template]\n",
         "[workload.template]\nschedule = \"overlap\"\n",
         1,

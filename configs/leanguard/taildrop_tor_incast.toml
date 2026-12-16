@@ -1,7 +1,5 @@
-# P19 lgchecks fixture: single-ToR Spectrum-X 3-to-1 incast where every arrival and
-# every TailDrop drop occurs directly on a host-to-ToR link (no intermediate switch hop).
-# Hosts 1, 2, 3 all attach directly to ASW 0 and contend for ASW 0's downlink to host 0
-# under a 4-packet TailDrop limit.
+# Three hosts send to host 0 through one Spectrum-X top-of-rack switch.
+# All traffic contends for the same downlink with a four-packet TailDrop limit.
 seed = 23
 duration = 0.05
 

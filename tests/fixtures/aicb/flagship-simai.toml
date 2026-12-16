@@ -1,7 +1,7 @@
-# P16 H3: the flagship AICB trace (Qwen3-like MoE, 48 layers, 1,024 H100s, TP2, EP32, gbs 1,024,
-# ga 2) on SimAI's 1024g Spectrum-X file, SimAI fidelity. The trace is not committed (ruling A5):
-# tests copy this scenario, SimAI.conf and the file named by DAYS_AICB_FLAGSHIP
-# (days-gpu evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt) into one directory.
+# Qwen3-like MoE with SimAI fidelity on the 1024g Spectrum-X fabric (48 layers,
+# 1,024 H100s, TP2, EP32, global batch 1,024, GA2). Tests place this scenario,
+# SimAI.conf and the external trace named by DAYS_AICB_FLAGSHIP together.
+# See days-gpu/evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt.
 seed = 7
 duration = 2.0
 

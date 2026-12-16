@@ -98,42 +98,42 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
     const BUNDLES: &[Bundle] = &[
         Bundle {
             stem: "roce_trace_timeout_executor_accept",
-            config: "configs/p15/roce_timeout.toml",
+            config: "configs/roce/roce_timeout.toml",
             edits: &[],
             horizon: None,
             has_collective: false,
         },
         Bundle {
             stem: "roce_trace_nack_only_executor_accept",
-            config: "configs/p15/roce_nack_only.toml",
+            config: "configs/roce/roce_nack_only.toml",
             edits: &[],
             horizon: None,
             has_collective: false,
         },
         Bundle {
             stem: "roce_trace_hostpfc_prefix_executor_accept",
-            config: "configs/p15/hostpfc_incast_lossless.toml",
+            config: "configs/host_pfc/host_pfc_incast_lossless.toml",
             edits: &[],
             horizon: Some(1_871_513),
             has_collective: false,
         },
         Bundle {
             stem: "roce_trace_roce_dag_prefix_executor_accept",
-            config: "configs/p15/roce_compute_dag.toml",
+            config: "configs/roce/roce_compute_dag.toml",
             edits: &[("size = 400000", "size = 8000")],
             horizon: Some(150_000),
             has_collective: true,
         },
         Bundle {
             stem: "roce_trace_roce_tcp_mixed_executor_accept",
-            config: "configs/p15/roce_tcp_mixed_collectives.toml",
+            config: "configs/roce/roce_tcp_mixed_collectives.toml",
             edits: &[("size = 30000", "size = 6000")],
             horizon: None,
             has_collective: true,
         },
         Bundle {
             stem: "roce_trace_nocc_echo_executor_accept",
-            config: "configs/p17/nocc_marked.toml",
+            config: "configs/roce_fixed_rate/roce_fixed_rate_marked.toml",
             edits: &[
                 ("size = 200000", "size = 40000"),
                 (
@@ -146,7 +146,7 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
         },
         Bundle {
             stem: "roce_trace_nocc_mixed_executor_accept",
-            config: "configs/p17/nocc_mixed.toml",
+            config: "configs/roce_fixed_rate/roce_fixed_rate_mixed.toml",
             edits: &[
                 ("size = 200000", "size = 40000"),
                 (
@@ -159,21 +159,21 @@ fn roce_bundle_accept_fixtures_match_merged_producer() {
         },
         Bundle {
             stem: "roce_trace_nocc_lossy_executor_accept",
-            config: "configs/p17/nocc_gbn_lossy.toml",
+            config: "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml",
             edits: &[("size = 200000", "size = 40000")],
             horizon: None,
             has_collective: false,
         },
         Bundle {
             stem: "roce_trace_window_prefix_executor_accept",
-            config: "configs/p16/dcqcn_mlx_window.toml",
+            config: "configs/dcqcn_controller/dcqcn_mlx_window.toml",
             edits: &[],
             horizon: Some(400_000),
             has_collective: false,
         },
         Bundle {
             stem: "roce_trace_window_timeout_prefix_executor_accept",
-            config: "configs/p15/roce_gbn_lossy.toml",
+            config: "configs/roce/roce_gbn_lossy.toml",
             edits: &[(
                 "retransmit_timeout_ns = 1000000",
                 "retransmit_timeout_ns = 100000\nwindow_bytes = 8000",
@@ -257,12 +257,12 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
     const EXACT_CASES: &[ExactCase] = &[
         ExactCase {
             name: "collective_roce_compute_dag_executor_accept.csv",
-            config: "configs/p15/roce_compute_dag.toml",
+            config: "configs/roce/roce_compute_dag.toml",
             edits: &[("size = 400000", "size = 8000")],
         },
         ExactCase {
             name: "collective_roce_tcp_mixed_executor_accept.csv",
-            config: "configs/p15/roce_tcp_mixed_collectives.toml",
+            config: "configs/roce/roce_tcp_mixed_collectives.toml",
             edits: &[("size = 30000", "size = 6000")],
         },
     ];
@@ -284,7 +284,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
     const PRE_P16_ECNRAMP_CASES: &[PreP16Case] = &[
         PreP16Case {
             name: "collective_roce_ring_lossy_executor_accept.csv",
-            config: "configs/p15/roce_ring_lossy.toml",
+            config: "configs/roce/roce_ring_lossy.toml",
             edits: &[("size = 400000", "size = 40000")],
             rows: 223,
             bytes: 55_318,
@@ -292,7 +292,7 @@ fn collective_roce_accept_fixtures_match_merged_producer() {
         },
         PreP16Case {
             name: "collective_roce_allgather_compute_lossy_executor_accept.csv",
-            config: "configs/p15/roce_allgather_compute_lossy.toml",
+            config: "configs/roce/roce_allgather_compute_lossy.toml",
             edits: &[
                 ("size = 40000\n", "size = 20000\n"),
                 ("size = 400000\n", "size = 40000\n"),
@@ -342,12 +342,12 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
     const EXACT_CONTROLLERS: &[(&str, &str, Option<u64>)] = &[
         (
             "dcqcn_qp_timeout_accept.csv",
-            "configs/p15/roce_timeout.toml",
+            "configs/roce/roce_timeout.toml",
             None,
         ),
         (
             "dcqcn_t26_ticks_accept.csv",
-            "configs/p14/dcqcn_t26.toml",
+            "configs/dcqcn/dcqcn_single_flow.toml",
             None,
         ),
     ];
@@ -366,7 +366,8 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
     {
         let name = "dcqcn_coincident_prefix_accept.csv";
         let committed = fs::read_to_string(fixture_path(name)).unwrap();
-        let image = compile_with_edits("configs/p16/dcqcn_mlx_coincident_qp.toml", &[]);
+        let image =
+            compile_with_edits("configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml", &[]);
         let result = run_scalar_with_observations(&image, None, ObservationMode::Full)
             .unwrap_or_else(|e| panic!("run {name}: {e}"));
         let records = &result.diagnostics.as_ref().unwrap().mechanism_transitions;
@@ -389,22 +390,22 @@ fn dcqcn_controller_and_cnp_join_accept_fixtures_match_merged_producer() {
     const JOINS: &[(&str, &str, Option<u64>)] = &[
         (
             "dcqcn_cnp_join_t26_accept",
-            "configs/p14/dcqcn_t26.toml",
+            "configs/dcqcn/dcqcn_single_flow.toml",
             None,
         ),
         (
             "dcqcn_cnp_join_blocked_prefix_accept",
-            "configs/p16/dcqcn_mlx_blocked.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
             Some(1_800_000),
         ),
         (
             "dcqcn_cnp_join_coincident_prefix_accept",
-            "configs/p16/dcqcn_mlx_coincident.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
             Some(2_050_000),
         ),
         (
             "dcqcn_cnp_join_multi_accept",
-            "configs/p14/dcqcn_multi_zero_xoff.toml",
+            "configs/dcqcn/dcqcn_multi_zero_xoff.toml",
             None,
         ),
     ];

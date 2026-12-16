@@ -1,7 +1,7 @@
 //! Fixed-rate RoCE queue pairs ignore ECN feedback at the sender. Their receivers still
 //! echo congestion marks, and loss recovery still runs when the timeout is enabled.
 //!
-//! Compare Metal and CUDA with Scalar at the midpoint and stop time of the `configs/p17/`
+//! Compare Metal and CUDA with Scalar at the midpoint and stop time of the `configs/roce_fixed_rate/`
 //! fixtures and their checkpoints. Check both full and summary observations, excluding
 //! Scalar's transition diagnostics because the devices omit them.
 
@@ -16,16 +16,16 @@ use days_executor::{
 };
 
 const FIXTURES: &[&str] = &[
-    "nocc_marked.toml",
-    "nocc_unmarked.toml",
-    "nocc_mixed.toml",
-    "nocc_gbn_lossy.toml",
-    "nocc_ring_lossless.toml",
+    "roce_fixed_rate_marked.toml",
+    "roce_fixed_rate_unmarked.toml",
+    "roce_fixed_rate_mixed.toml",
+    "roce_fixed_rate_gbn_lossy.toml",
+    "roce_fixed_rate_ring_lossless.toml",
 ];
 
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p17")
+        .join("configs/roce_fixed_rate")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
@@ -55,7 +55,11 @@ fn images() -> Vec<(String, SimulationImage)> {
         .iter()
         .map(|name| (name.trim_end_matches(".toml").to_owned(), lower(name)))
         .collect::<Vec<_>>();
-    for name in ["nocc_marked.toml", "nocc_mixed.toml", "nocc_gbn_lossy.toml"] {
+    for name in [
+        "roce_fixed_rate_marked.toml",
+        "roce_fixed_rate_mixed.toml",
+        "roce_fixed_rate_gbn_lossy.toml",
+    ] {
         let image = lower(name);
         for horizon in [600_000, 1_400_000] {
             let prefix = run_scalar_with_observations(&image, Some(horizon), ObservationMode::Full)

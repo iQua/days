@@ -1,5 +1,5 @@
 //! Replay Scalar's RoCE sender and receiver records for the queue pairs in these
-//! `configs/p15` fixtures. Consecutive records for a flow must agree on the state between
+//! RoCE and host PFC fixtures. Consecutive records for a flow must agree on the state between
 //! transitions. Check each tick, ACK, NACK, timeout and data arrival independently.
 //!
 //! The sender and receiver CSV writers must preserve their headers and column counts
@@ -18,15 +18,15 @@ use days_executor::{
 };
 
 const FIXTURES: [&str; 9] = [
-    "roce_lossless_pfc.toml",
-    "roce_gbn_lossy.toml",
-    "roce_timeout.toml",
-    "roce_nack_only.toml",
-    "roce_cnp_under_pfc.toml",
-    "roce_feedback_priority.toml",
-    "roce_mixed_tcp.toml",
-    "hostpfc_incast_lossless.toml",
-    "hostpfc_multi_qp_tcp.toml",
+    "roce/roce_lossless_pfc.toml",
+    "roce/roce_gbn_lossy.toml",
+    "roce/roce_timeout.toml",
+    "roce/roce_nack_only.toml",
+    "roce/roce_cnp_under_pfc.toml",
+    "roce/roce_feedback_priority.toml",
+    "roce/roce_mixed_tcp.toml",
+    "host_pfc/host_pfc_incast_lossless.toml",
+    "host_pfc/host_pfc_multi_qp_tcp.toml",
 ];
 
 const SENDER_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origin_sequence,node_id,flow_id,kind,class_paused,window_blocked,data_class,mtu_bytes,total_bytes,pacing_interval_ns,first_pacing_time_ns,rto_ns,window_bytes,variable_window,maximum_rate_bps,initial_rate_bps,rate_bps,input_acknowledgment,input_ce_echo,emitted,emitted_psn,emitted_bytes,emitted_retransmission,emitted_payload,before_next_psn,before_snd_una,before_bytes_emitted,before_packets_emitted,before_credit_quanta,before_rto_deadline_ns,before_pacer,before_next_tick_ns,before_status,after_next_psn,after_snd_una,after_bytes_emitted,after_packets_emitted,after_credit_quanta,after_rto_deadline_ns,after_pacer,after_next_tick_ns,after_status,congestion_control,after_grid_anchor_ns,controller_due_ns";
@@ -34,7 +34,7 @@ const RECEIVER_HEADER: &str = "time_ns,event_phase,event_origin_node,event_origi
 
 fn run(name: &str) -> RunResult {
     let image =
-        compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")))
+        compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/{name}")))
             .unwrap_or_else(|error| panic!("{name} must lower: {error}"));
     run_scalar_with_observations(&image, None, ObservationMode::Full)
         .unwrap_or_else(|error| panic!("{name} must run: {error}"))
@@ -398,7 +398,7 @@ fn queue_pair_records_replay_the_go_back_n_semantics() {
 /// the receiver record, and the fixture must exercise at least one marked packet.
 #[test]
 fn an_ack_or_nack_carries_the_echo_its_receiver_recorded() {
-    let result = run("roce_cnp_under_pfc.toml");
+    let result = run("roce/roce_cnp_under_pfc.toml");
     let packets = result
         .observed_packets
         .iter()
@@ -578,7 +578,7 @@ fn pause_and_resume_rows_agree_with_the_host_pfc_log() {
 /// list them in increasing `flow_id` order. At least one RESUME must restart multiple pairs.
 #[test]
 fn only_resume_rows_share_an_event_key() {
-    let result = run("hostpfc_multi_qp_tcp.toml");
+    let result = run("host_pfc/host_pfc_multi_qp_tcp.toml");
     let csv = roce_sender_transitions_csv(records(&result)).expect("sender CSV");
     let rows = csv
         .lines()

@@ -10,7 +10,7 @@ use aicb::{ecmp_pairs, lower, max_ring_channels, ring_pairs_across_channels};
 
 #[test]
 fn b4_has_128_network_pairs_of_15_messages_and_no_ring_pair_on_two_channels() {
-    let image = lower("b4-simai.toml");
+    let image = lower("gpt13b-simai.toml");
     let pairs = ecmp_pairs(&image);
     assert_eq!(pairs.len(), 128);
     assert!(pairs.values().all(|&count| count == 15), "{pairs:?}");
@@ -43,7 +43,7 @@ mod issue_order {
     use days::topos::rail::{RailProfile, RailTopology};
     use days_executor::{CollectiveAlgorithm, SimulationImage, StageRole};
 
-    /// The miniature rail (`configs/p16/rail_mini_roce.toml`): 8 GPUs, 2 per server, 2 NICs per
+    /// The miniature rail (`configs/rail/rail_mini_roce.toml`): 8 GPUs, 2 per server, 2 NICs per
     /// ASW, 2 PSWs.
     const BASE: &str = r#"seed = 7
 duration = 0.01

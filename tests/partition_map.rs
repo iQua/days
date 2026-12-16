@@ -202,12 +202,12 @@ fn max_route_crossings(image: &SimulationImage, map: &PartitionMap) -> usize {
 
 fn rail_fixtures() -> Vec<(&'static str, SimulationImage)> {
     vec![
-        ("rail_mini_roce", lower("configs/p16/rail_mini_roce.toml")),
+        ("rail_mini_roce", lower("configs/rail/rail_mini_roce.toml")),
         (
             "rail_mini_tcp_allgather",
-            lower("configs/p16/rail_mini_tcp_allgather.toml"),
+            lower("configs/rail/rail_mini_tcp_allgather.toml"),
         ),
-        ("b4", lower("tests/fixtures/aicb/b4-simai.toml")),
+        ("b4", lower("tests/fixtures/aicb/gpt13b-simai.toml")),
     ]
 }
 

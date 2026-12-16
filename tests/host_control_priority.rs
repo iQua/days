@@ -11,8 +11,8 @@ use days_executor::{
     run_cpu_with_observations, run_scalar_with_observations, serialization_time_ns, validate,
 };
 
-const ACK_FIRST: &str = "configs/p18/roce_ack_first.toml";
-const CNP_FIRST: &str = "configs/p18/dcqcn_cnp_first.toml";
+const ACK_FIRST: &str = "configs/host_priority/roce_ack_first.toml";
+const CNP_FIRST: &str = "configs/host_priority/dcqcn_cnp_first.toml";
 
 fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)

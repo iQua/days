@@ -77,7 +77,7 @@ fn hot_executor_struct_sizes_stay_within_bounds() {
 
 #[test]
 fn an_inference_compute_overflow_does_not_allocate_the_remaining_visits() {
-    let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let scenario = include_str!("../configs/workloads/inkling-inference-ep2.toml");
     let (prefix, rest) = scenario.split_once("layers = [").unwrap();
     let (_, suffix) = rest.split_once("]\n").unwrap();
     let peak = |visits: u32| {
@@ -109,7 +109,7 @@ fn an_inference_compute_overflow_does_not_allocate_the_remaining_visits() {
 
 #[test]
 fn inference_lowering_allocations_scale_linearly_with_decode_steps() {
-    let base = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let base = include_str!("../configs/workloads/inkling-inference-ep2.toml");
     let large_text = base.replacen("decode_steps = 2", "decode_steps = 16", 1);
 
     // Measure the inference template lowering itself (workload IR emission): must scale linearly
@@ -189,7 +189,7 @@ fn inference_lowering_allocations_scale_linearly_with_decode_steps() {
 #[cfg(feature = "test")]
 #[test]
 fn inference_ep32_device_stage_width_stays_constant_as_decode_steps_grow() {
-    let base = include_str!("../configs/p19/inkling-inference-ep32.toml");
+    let base = include_str!("../configs/workloads/inkling-inference-ep32.toml");
     let (res2, _, _, _) = compile_measured(base);
     let img2 = res2.expect("EP32 decode_steps=2 must compile");
     let (res6, _, _, _) =
@@ -215,7 +215,7 @@ fn inference_ep32_device_stage_width_stays_constant_as_decode_steps_grow() {
 fn unrepresentable_issue_ordinal_count_refuses_fast_without_large_allocation() {
     // One MoE layer issues dispatch and combine in each of 2^31 phases, including
     // prefill. The final one-based issue ordinal, 2^32, cannot fit in `NonZeroU32`.
-    let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let scenario = include_str!("../configs/workloads/inkling-inference-ep2.toml");
     let (prefix, rest) = scenario.split_once("layers = [").unwrap();
     let (_, suffix) = rest.split_once("]\n").unwrap();
     let input = format!(
@@ -249,7 +249,7 @@ fn unrepresentable_issue_ordinal_count_refuses_fast_without_large_allocation() {
 fn unrepresentable_operation_count_capacity_refuses_fast_without_large_allocation() {
     // Dense-only schedule has 0 collectives (passes ordinal check) and compute sum <= u64::MAX,
     // but 10^18 + 1 operations exceeds Vec<Operation> byte capacity (isize::MAX).
-    let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
+    let scenario = include_str!("../configs/workloads/inkling-inference-ep2.toml");
     let (prefix, rest) = scenario.split_once("layers = [").unwrap();
     let (_, suffix) = rest.split_once("]\n").unwrap();
     let input = format!(

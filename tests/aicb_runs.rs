@@ -52,12 +52,12 @@ const TIER_ONE: [&str; 4] = [
     "reduced-moe-imbalanced.toml",
 ];
 
-const B4: &str = "b4-simai.toml";
+const B4: &str = "gpt13b-simai.toml";
 
 /// Full traces for comparing the first cross-host collectives.
 const TIER_TWO: [&str; 4] = [
     B4,
-    "b4-megatron.toml",
+    "gpt13b-megatron.toml",
     "smoke-simai.toml",
     "smoke-imbalanced.toml",
 ];

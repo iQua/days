@@ -16,16 +16,16 @@ use days_executor::{
     run_scalar_with_observations, validate,
 };
 
-const P14_FIXTURES: [&str; 9] = [
-    "dcqcn_10s_zero_xoff.toml",
-    "dcqcn_1s_zero_xoff.toml",
-    "dcqcn_2s_zero_xoff.toml",
-    "dcqcn_multi_zero_xoff.toml",
-    "dcqcn_simple_zero_xoff.toml",
-    "dcqcn_t26_pfc.toml",
-    "dcqcn_t26.toml",
-    "leanguard_dcqcn_zero_xoff.toml",
-    "leanguard_pfc_executable.toml",
+const MECHANISM_FIXTURES: [&str; 9] = [
+    "dcqcn/dcqcn_10s_zero_xoff.toml",
+    "dcqcn/dcqcn_1s_zero_xoff.toml",
+    "dcqcn/dcqcn_2s_zero_xoff.toml",
+    "dcqcn/dcqcn_multi_zero_xoff.toml",
+    "dcqcn/dcqcn_simple_zero_xoff.toml",
+    "dcqcn/dcqcn_single_flow_pfc.toml",
+    "dcqcn/dcqcn_single_flow.toml",
+    "dcqcn/leanguard_dcqcn_zero_xoff.toml",
+    "pfc/leanguard_pfc_executable.toml",
 ];
 
 /// TCP, constant-rate and lookahead benchmarks that require no optional mechanisms.
@@ -46,7 +46,7 @@ fn lower(relative: &str) -> SimulationImage {
 }
 
 fn fixture(name: &str) -> SimulationImage {
-    lower(&format!("configs/p14/{name}"))
+    lower(&format!("configs/{name}"))
 }
 
 /// A three-source incast under `discipline`, without PFC or DCQCN: every scheduler path whose PFC
@@ -121,7 +121,7 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
 /// and receiver markers. The plan must still be refused without a PFC region.
 fn without_pfc(name: &str) -> Option<SimulationImage> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p14")
+        .join("configs")
         .join(name);
     let source = fs::read_to_string(&path).expect("fixture must be readable");
     let mut kept = Vec::new();
@@ -142,7 +142,7 @@ fn without_pfc(name: &str) -> Option<SimulationImage> {
         return None;
     }
     let directory = tempfile::TempDir::new().expect("temporary directory");
-    let stripped = directory.path().join(name);
+    let stripped = directory.path().join(path.file_name().unwrap());
     fs::write(&stripped, kept.join("\n")).expect("scenario must be written");
     let image = compile_config(&stripped)
         .unwrap_or_else(|error| panic!("{name} without PFC must lower: {error}"));
@@ -152,13 +152,13 @@ fn without_pfc(name: &str) -> Option<SimulationImage> {
     Some(image)
 }
 
-/// Include the nine `configs/p14/` fixtures and a stripped variant of each DCQCN fixture
+/// Include the nine DCQCN and PFC fixtures and a stripped variant of each DCQCN fixture
 /// that declares PFC.
 fn fail_closed_fixtures() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
-    for name in P14_FIXTURES {
+    for name in MECHANISM_FIXTURES {
         let image = fixture(name);
-        if name.starts_with("dcqcn") || name.starts_with("leanguard_dcqcn") {
+        if name.starts_with("dcqcn/") {
             if let Some(stripped) = without_pfc(name) {
                 images.push((format!("{name} without PFC"), stripped));
             }
@@ -175,7 +175,7 @@ fn dcqcn_only_variants_exercise_the_plan_check_without_a_pfc_region() {
         .filter(|(_, image)| !image_has_pfc_state(image))
         .map(|(name, _)| name)
         .collect::<Vec<_>>();
-    // dcqcn_t26 has no PFC state; each of the seven DCQCN fixtures with PFC contributes a variant.
+    // dcqcn_single_flow has no PFC state; each of the seven DCQCN fixtures with PFC contributes a variant.
     assert_eq!(dcqcn_only.len(), 8, "{dcqcn_only:?}");
 }
 
@@ -187,7 +187,7 @@ fn image_has_pfc_state(image: &SimulationImage) -> bool {
         .any(|queue| queue.pfc.is_some())
 }
 
-/// Each `configs/p14/` fixture and each stripped variant contributes its initial image and
+/// Each DCQCN and PFC fixture and each stripped variant contributes its initial image and
 /// seven Scalar checkpoints spaced one eighth of the run apart.
 fn mechanism_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
@@ -251,8 +251,8 @@ fn evaluation_cells_and_plain_scheduler_images_select_the_plain_round_kernel() {
 #[test]
 fn dcqcn_tail_checkpoints_select_the_mechanisms_round_kernel() {
     for (fixture_name, image) in [
-        ("dcqcn_t26", fixture("dcqcn_t26.toml")),
-        ("dcqcn_t26 bottleneck", dcqcn_t26_bottleneck(None)),
+        ("dcqcn_single_flow", fixture("dcqcn/dcqcn_single_flow.toml")),
+        ("dcqcn_single_flow bottleneck", single_flow_bottleneck(None)),
     ] {
         let tails = dcqcn_checkpoints(&image, CheckpointPhase::GeneratorFinished);
         assert!(
@@ -274,7 +274,7 @@ fn dcqcn_tail_checkpoints_select_the_mechanisms_round_kernel() {
 /// in flight.
 #[test]
 fn active_dcqcn_generator_checkpoints_select_the_mechanisms_round_kernel() {
-    let image = dcqcn_t26_bottleneck(Some("size = 200_000"));
+    let image = single_flow_bottleneck(Some("size = 200_000"));
     let active = dcqcn_checkpoints(&image, CheckpointPhase::GeneratorActive);
     // The variant keeps its generator active across most of its arrivals.
     assert!(
@@ -291,11 +291,12 @@ fn active_dcqcn_generator_checkpoints_select_the_mechanisms_round_kernel() {
     }
 }
 
-/// `dcqcn_t26` behind a 1 Gbps bottleneck with a one-packet (1,000 B) ECN step: CE-marked data keeps
+/// `dcqcn_single_flow` behind a 1 Gbps bottleneck with a one-packet (1,000 B) ECN step: CE-marked data keeps
 /// arriving at the notification point, between the 10 Gbps generator's ticks and after it
 /// finishes. `flow_size` replaces the flow's 20,000 B `size` line, to lengthen the active phase.
-fn dcqcn_t26_bottleneck(flow_size: Option<&str>) -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p14/dcqcn_t26.toml");
+fn single_flow_bottleneck(flow_size: Option<&str>) -> SimulationImage {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/dcqcn/dcqcn_single_flow.toml");
     let source = fs::read_to_string(&path).expect("fixture must be readable");
     let mut variant = source
         .replace("port_rate = 100_000_000_000", "port_rate = 1_000_000_000")
@@ -310,7 +311,7 @@ fn dcqcn_t26_bottleneck(flow_size: Option<&str>) -> SimulationImage {
     }
     assert_ne!(variant, source, "the variant must change the fixture");
     let directory = tempfile::TempDir::new().expect("temporary directory");
-    let stripped = directory.path().join("dcqcn_t26_bottleneck.toml");
+    let stripped = directory.path().join("single_flow_bottleneck.toml");
     fs::write(&stripped, variant).expect("scenario must be written");
     compile_config(&stripped).unwrap_or_else(|error| panic!("the variant must lower: {error}"))
 }
@@ -378,8 +379,8 @@ fn dcqcn_checkpoints(
         .collect()
 }
 
-/// Extend the `configs/p14/` images and checkpoints with the finished-generator tails of
-/// `dcqcn_t26` and its bottleneck variant, plus 104 active-generator checkpoints of the
+/// Extend the DCQCN and PFC images and checkpoints with the finished-generator tails of
+/// `dcqcn_single_flow` and its bottleneck variant, plus 104 active-generator checkpoints of the
 /// lengthened bottleneck. The host must refuse every forced plain launch in this set.
 #[cfg(any(
     all(feature = "metal-test-hooks", target_vendor = "apple"),
@@ -388,14 +389,14 @@ fn dcqcn_checkpoints(
 fn refused_images() -> Vec<(String, SimulationImage)> {
     let mut images = mechanism_images();
     for (name, image) in [
-        ("dcqcn_t26", fixture("dcqcn_t26.toml")),
-        ("dcqcn_t26 bottleneck", dcqcn_t26_bottleneck(None)),
+        ("dcqcn_single_flow", fixture("dcqcn/dcqcn_single_flow.toml")),
+        ("dcqcn_single_flow bottleneck", single_flow_bottleneck(None)),
     ] {
         for (horizon, tail) in dcqcn_checkpoints(&image, CheckpointPhase::GeneratorFinished) {
             images.push((format!("{name} tail@{horizon}"), tail));
         }
     }
-    let lengthened = dcqcn_t26_bottleneck(Some("size = 200_000"));
+    let lengthened = single_flow_bottleneck(Some("size = 200_000"));
     let active = dcqcn_checkpoints(&lengthened, CheckpointPhase::GeneratorActive);
     assert_eq!(
         active.len(),
@@ -403,7 +404,10 @@ fn refused_images() -> Vec<(String, SimulationImage)> {
         "the active-generator checkpoint set (P16 Mellanox form)"
     );
     for (horizon, checkpoint) in active {
-        images.push((format!("dcqcn_t26 lengthened active@{horizon}"), checkpoint));
+        images.push((
+            format!("dcqcn_single_flow lengthened active@{horizon}"),
+            checkpoint,
+        ));
     }
     images
 }
@@ -569,7 +573,7 @@ mod cuda {
 
         // One-record caps force retries. The record describes the final attempt. Use a queue
         // pair with both a pacing tick and a retransmission timeout to overflow the heap.
-        // In `dcqcn_t26` the controller updates lazily and only the pacing timer is live.
+        // In `dcqcn_single_flow` the controller updates lazily and only the pacing timer is live.
         let retrying = CudaConfig {
             max_channel_events_per_stream: Some(1),
             max_fel_events_per_lp: Some(1),
@@ -585,8 +589,8 @@ mod cuda {
                 false,
             ),
             (
-                "dcqcn_t26",
-                fixture("dcqcn_t26.toml"),
+                "dcqcn_single_flow",
+                fixture("dcqcn/dcqcn_single_flow.toml"),
                 RoundKernel::Mechanisms,
                 None,
                 CudaConfig::default(),
@@ -610,7 +614,7 @@ mod cuda {
             ),
             (
                 "roce_timeout after capacity retries",
-                lower("configs/p15/roce_timeout.toml"),
+                lower("configs/roce/roce_timeout.toml"),
                 RoundKernel::Mechanisms,
                 None,
                 retrying,
@@ -679,8 +683,8 @@ mod cuda {
                 false,
             ),
             (
-                "dcqcn_t26",
-                fixture("dcqcn_t26.toml"),
+                "dcqcn_single_flow",
+                fixture("dcqcn/dcqcn_single_flow.toml"),
                 RoundKernel::Mechanisms,
                 CudaConfig::default(),
                 false,
@@ -701,7 +705,7 @@ mod cuda {
             ),
             (
                 "roce_timeout after capacity retries",
-                lower("configs/p15/roce_timeout.toml"),
+                lower("configs/roce/roce_timeout.toml"),
                 RoundKernel::Mechanisms,
                 retrying,
                 true,
@@ -764,8 +768,8 @@ mod cuda {
                 CudaConfig::default(),
             ),
             (
-                "dcqcn_t26",
-                fixture("dcqcn_t26.toml"),
+                "dcqcn_single_flow",
+                fixture("dcqcn/dcqcn_single_flow.toml"),
                 CudaConfig::default(),
             ),
             (
@@ -775,7 +779,7 @@ mod cuda {
             ),
             (
                 "roce_timeout after capacity retries",
-                lower("configs/p15/roce_timeout.toml"),
+                lower("configs/roce/roce_timeout.toml"),
                 retrying,
             ),
         ] {
@@ -815,8 +819,8 @@ mod cuda {
             for (name, image, build) in [
                 ("FIFO incast", scheduler_image("FIFO"), RoundKernel::Plain),
                 (
-                    "dcqcn_t26",
-                    fixture("dcqcn_t26.toml"),
+                    "dcqcn_single_flow",
+                    fixture("dcqcn/dcqcn_single_flow.toml"),
                     RoundKernel::Mechanisms,
                 ),
             ] {

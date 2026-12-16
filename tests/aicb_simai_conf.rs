@@ -58,7 +58,7 @@ const RAIL_128G: RailShape = RailShape {
     ..RAIL_1024G
 };
 
-/// Eight-GPU rail matching `configs/p16/rail_mini_roce.toml`.
+/// Eight-GPU rail matching `configs/rail/rail_mini_roce.toml`.
 const RAIL_MINI: RailShape = RailShape {
     gpus: 8,
     gpus_per_server: 2,

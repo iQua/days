@@ -13,12 +13,12 @@ fn repo_path(relative: &str) -> PathBuf {
 }
 
 fn mini_rail() -> SimulationImage {
-    compile_config(repo_path("configs/p16/rail_mini_roce.toml"))
-        .unwrap_or_else(|error| panic!("configs/p16/rail_mini_roce.toml must lower: {error}"))
+    compile_config(repo_path("configs/rail/rail_mini_roce.toml"))
+        .unwrap_or_else(|error| panic!("configs/rail/rail_mini_roce.toml must lower: {error}"))
 }
 
 fn lower_variant(edit: impl FnOnce(String) -> String) -> Result<SimulationImage, String> {
-    let text = fs::read_to_string(repo_path("configs/p16/rail_mini_roce.toml")).expect("fixture");
+    let text = fs::read_to_string(repo_path("configs/rail/rail_mini_roce.toml")).expect("fixture");
     let directory = TempDir::new().expect("temp dir");
     let path = directory.path().join("variant.toml");
     fs::write(&path, edit(text)).expect("write variant");
@@ -75,7 +75,7 @@ fn rail_scenarios_refuse_the_single_rate_and_delay_keys() {
 fn other_topologies_still_require_a_port_rate() {
     let directory = TempDir::new().expect("temp dir");
     let path = directory.path().join("unrated.toml");
-    let text = fs::read_to_string(repo_path("configs/p15/roce_ring_allreduce_lossless.toml"))
+    let text = fs::read_to_string(repo_path("configs/roce/roce_ring_allreduce_lossless.toml"))
         .expect("fixture")
         .replace("port_rate = 1000000000\n", "");
     fs::write(&path, text).expect("write");
@@ -84,7 +84,7 @@ fn other_topologies_still_require_a_port_rate() {
 }
 
 mod switch_rows {
-    //! In `configs/p16/rail_mini_roce.toml`, the egress rate selects the ECN ramp.
+    //! In `configs/rail/rail_mini_roce.toml`, the egress rate selects the ECN ramp.
     //! The switch tier selects XOFF and XON. The controlled link's rate determines
     //! how much headroom each ingress monitor needs.
 
@@ -107,7 +107,7 @@ mod switch_rows {
     }
 
     fn fixture_text() -> String {
-        fs::read_to_string(repo_path("configs/p16/rail_mini_roce.toml")).expect("fixture")
+        fs::read_to_string(repo_path("configs/rail/rail_mini_roce.toml")).expect("fixture")
     }
 
     #[test]
@@ -214,7 +214,7 @@ mod switch_rows {
             assert!(error.contains(needle), "{needle}: {error}");
         }
         // Tiers are rail tiers.
-        let off_rail = fs::read_to_string(repo_path("configs/p15/roce_ring_allreduce_lossless.toml"))
+        let off_rail = fs::read_to_string(repo_path("configs/roce/roce_ring_allreduce_lossless.toml"))
         .expect("fixture")
         .replace(
             "xoff = [0, 0, 0, 20000, 0, 0, 0, 0]\nxon = [0, 0, 0, 10000, 0, 0, 0, 0]\n",

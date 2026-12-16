@@ -5,7 +5,7 @@
 //! releases its storage. The budgets catch repeated allocation on the event path.
 //!
 //! Count allocations and reallocations on the calling thread for a complete Scalar run
-//! of `configs/p17/nocc_gbn_lossy.toml`. With ACKs ahead of queued host data, this lossy
+//! of `configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml`. With ACKs ahead of queued host data, this lossy
 //! RoCE fixture has 22,192 departures and measured 87 allocations. The budgets come
 //! from the following comparison at 21,615 departures, with equal counts in debug
 //! and release builds.
@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
-const FIXTURE: &str = "configs/p17/nocc_gbn_lossy.toml";
+const FIXTURE: &str = "configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml";
 
 /// The departed packets and the allocations of a whole Scalar run of `FIXTURE` on this thread.
 fn scalar_run_allocations() -> (u128, u64) {

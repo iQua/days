@@ -1,6 +1,6 @@
-# P16 H3: the PFC arm's shape on the MoE smoke trace (128 GPUs, TP2, EP32) on SimAI's 128g file:
-# Megatron fidelity (PP 1: SimAI's groups) with imbalanced expert routing (seeded, Zipf(1);
-# 128 experts, top-8, tokens_per_rank = seq 4,096 / TP 2).
+# MoE smoke trace on SimAI's 128g fabric (TP2, EP32, 128 experts, top-8).
+# Megatron and SimAI use the same groups at PP1. Seeded Zipf(1) routing assigns
+# 4,096 / 2 = 2,048 tokens per rank.
 seed = 7
 duration = 0.5
 

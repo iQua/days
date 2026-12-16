@@ -90,7 +90,8 @@ fn phase(name: &'static str, device_bytes: usize) {
 }
 
 fn b4() -> SimulationImage {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/b4-simai.toml");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
     compile_config(&path).expect("b4 lowers")
 }
 

@@ -3,10 +3,10 @@ title: Native training workloads
 description: Configure a serial training step from model dimensions, layer applications and parallel groups.
 ---
 
-A `[workload.template]` scenario describes the network traffic of a parallel training strategy. It supplies model dimensions and collective groups directly. Use `configs/p19/inkling-mini.toml` for a four-rank completion run. The Qwen-like and datacenter Inkling examples each lower a 1,024-rank step.
+A `[workload.template]` scenario describes the network traffic of a parallel training strategy. It supplies model dimensions and collective groups directly. Use `configs/workloads/inkling-mini.toml` for a four-rank completion run. The Qwen-like and datacenter Inkling examples each lower a 1,024-rank step.
 
 ```sh
-cargo run --release --bin days -- configs/p19/inkling-mini.toml --engine scalar
+cargo run --release --bin days -- configs/workloads/inkling-mini.toml --engine scalar
 ```
 
 The ordered `layers` ranges describe forward applications. A range with `repeat = 3` visits the same weights three times. Count those weights once in `distinct_parameters` and `routed_expert_parameters`. Set `activation_bytes`, `parameter_bytes` and `gradient_bytes` explicitly. The sequence axis must divide evenly across tensor-parallel ranks.
@@ -49,10 +49,10 @@ These estimates use the example topology's NVLink rate and propagation delay. [B
 
 ## Fixed-schedule MoE inference
 
-Set `kind = "moe_inference"` inside `[workload.template]` to lower a fixed-schedule colocated prefill and decode pass over one expert-parallel (EP) group with tensor parallelism `tp = 1`. Every rank holds the full attention weights, a contiguous shard of `experts / ep` routed experts, and the KV cache for its persistent `batch / ep` share of requests. Use `configs/p19/inkling-inference-ep2.toml` for the two-server EP2 fixture and `configs/p19/inkling-inference-ep32.toml` for the 32-GPU Spectrum-X fixture.
+Set `kind = "moe_inference"` inside `[workload.template]` to lower a fixed-schedule colocated prefill and decode pass over one expert-parallel (EP) group with tensor parallelism `tp = 1`. Every rank holds the full attention weights, a contiguous shard of `experts / ep` routed experts, and the KV cache for its persistent `batch / ep` share of requests. Use `configs/workloads/inkling-inference-ep2.toml` for the two-server EP2 fixture and `configs/workloads/inkling-inference-ep32.toml` for the 32-GPU Spectrum-X fixture.
 
 ```sh
-cargo run --release --bin days -- configs/p19/inkling-inference-ep2.toml --engine scalar
+cargo run --release --bin days -- configs/workloads/inkling-inference-ep2.toml --engine scalar
 ```
 
 The template requires positive `batch`, `prompt_length`, `hidden` and `activation_bytes`, `decode_steps >= 0`, `1 <= top_k <= experts`, `ep >= 2`, `experts % ep == 0`, `batch % ep == 0`, `ep == topology.spectrum_x.gpus`, and a nonempty `layers` list with positive counts and repeats. Cross-server tensor parallelism is refused with `UnsupportedCrossServerTemplateTp`; other tensor-parallel widths are refused as unsupported for inference.
@@ -70,6 +70,6 @@ Cross-server pairs generate ordinary RoCE packets and feedback, while same-serve
 
 ### Recorded divergences for the two-GB10 real-run check
 
-- **One-leaf switch hop.** `configs/p19/inkling-inference-ep2.toml` models the two one-GPU servers (`gpus = 2`, `gpus_per_server = 1`) attached to a single Spectrum-X leaf switch (`nics_per_asw = 2`, `asws = 1`, `psws = 1` unused) rather than a switchless direct ConnectX-7 RoCE cable. All data and feedback packets traverse one leaf switch pipeline and two host links (`Host -> ASW 0 -> Host`), adding one switch hop relative to a direct back-to-back link.
+- **One-leaf switch hop.** `configs/workloads/inkling-inference-ep2.toml` models the two one-GPU servers (`gpus = 2`, `gpus_per_server = 1`) attached to a single Spectrum-X leaf switch (`nics_per_asw = 2`, `asws = 1`, `psws = 1` unused) rather than a switchless direct ConnectX-7 RoCE cable. All data and feedback packets traverse one leaf switch pipeline and two host links (`Host -> ASW 0 -> Host`), adding one switch hop relative to a direct back-to-back link.
 - **Fixed payload and schedule profile.** The template sends one hidden vector per expert assignment and returns one expert output per assignment without extra runtime metadata, coalescing, speculation, request arrivals, or continuous batching.
 

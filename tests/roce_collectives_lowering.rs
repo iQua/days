@@ -11,8 +11,8 @@ use days_executor::{
 };
 
 fn lower(name: &str) -> SimulationImage {
-    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")))
-        .unwrap_or_else(|error| panic!("configs/p15/{name} must lower: {error}"))
+    compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/roce/{name}")))
+        .unwrap_or_else(|error| panic!("configs/roce/{name} must lower: {error}"))
 }
 
 fn lower_text(label: &str, text: &str) -> Result<SimulationImage, String> {
@@ -30,7 +30,7 @@ fn lower_text(label: &str, text: &str) -> Result<SimulationImage, String> {
 
 fn fixture_text(name: &str) -> String {
     std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/roce/{name}")),
     )
     .expect("read the fixture")
 }

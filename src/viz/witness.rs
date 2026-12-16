@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn full_admission_charges_each_collective_successor_of_one_arrival() {
-        let mut image = days::scenario::compile_config("configs/p16/rail_mini_roce.toml").unwrap();
+        let mut image = days::scenario::compile_config("configs/rail/rail_mini_roce.toml").unwrap();
         let ordinary = full_event_limit(&image).unwrap();
         for stage in image
             .host_states

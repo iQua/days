@@ -362,7 +362,7 @@ mutate_case "compute-after-roce-out-of-order-advance" "$roce_dag" \
   'NR == 63 { $column["segment_sequence"] = 1000 }' \
   "REJECT: line 63: inbound progress does not match the receiver's Go-back-N frontier"
 # Schema Amendment 5 (fix round 1, review M1): a compute stage names its RoCE inbound predecessor's
-# MTU and pacing interval. roce_agc is configs/p15/roce_allgather_compute_lossy.toml with the ring
+# MTU and pacing interval. roce_agc is configs/roce/roce_allgather_compute_lossy.toml with the ring
 # at 40,000 B and the AllGather at 20,000 B: the AllGather's stages are unlogged roots. Flow 27
 # receives flow 24's PSNs 5000-9000 out of order (rows 37-53), then the Go-back-N resend from 0;
 # TCP's merge would jump from 4000 to 10000 at row 72 (PSN 4000) and log no later arrival.

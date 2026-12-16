@@ -1,6 +1,6 @@
 //! Lower AICB scenarios from a trace, a SimAI fabric configuration and a rail topology.
 //!
-//! For `tests/fixtures/aicb/b4-simai.toml`, the adapter checks the SHA-256 digests of the
+//! For `tests/fixtures/aicb/gpt13b-simai.toml`, the adapter checks the SHA-256 digests of the
 //! trace, `SimAI.conf` and rendered topology. It folds local tensor-parallel operations into
 //! one compute segment per rank. Each of the eight data-parallel groups then runs a
 //! reduce-scatter ring across 16 servers.
@@ -47,7 +47,7 @@ fn stages(image: &SimulationImage) -> (Vec<(CollectiveAlgorithm, usize)>, usize)
 
 #[test]
 fn b4_lowers_from_its_three_simai_inputs() {
-    let image = lower(&fixture("b4-simai.toml")).unwrap_or_else(|error| panic!("{error}"));
+    let image = lower(&fixture("gpt13b-simai.toml")).unwrap_or_else(|error| panic!("{error}"));
     let (collectives, computes) = stages(&image);
     // 8 DP16 rings x 16 ranks x 15 steps; one fused segment per rank.
     assert_eq!(collectives, [(CollectiveAlgorithm::ReduceScatter, 1_920)]);
@@ -79,7 +79,7 @@ fn variant(name: &str, edit: impl Fn(String) -> String) -> Result<SimulationImag
     let text = edit(std::fs::read_to_string(fixture(name)).unwrap());
     let directory = tempfile::TempDir::new().expect("temp dir");
     for file in [
-        "b4-gpt13b-w128-tp8-pp2-gbs8.txt",
+        "gpt13b-w128-tp8-pp2-gbs8.txt",
         "smoke-moe-w128-tp2-ep32.txt",
         "SimAI.conf",
     ] {
@@ -135,7 +135,7 @@ fn an_aicb_scenario_is_refused_when_it_is_not_what_it_names() {
             "AS_PXN_ENABLE",
         ),
     ] {
-        let error = variant("b4-simai.toml", edit).expect_err(expected);
+        let error = variant("gpt13b-simai.toml", edit).expect_err(expected);
         assert!(error.contains(expected), "`{error}` lacks `{expected}`");
     }
 }
@@ -176,7 +176,7 @@ fn the_megatron_arm_carries_pipeline_transfers() {
     // Megatron uses DP8 rings within each pipeline stage (16 groups × 8 ranks × 7 steps),
     // 64 pipeline transfers in each direction and three compute segments per rank.
     use CollectiveAlgorithm::*;
-    let image = lower(&fixture("b4-megatron.toml")).unwrap_or_else(|error| panic!("{error}"));
+    let image = lower(&fixture("gpt13b-megatron.toml")).unwrap_or_else(|error| panic!("{error}"));
     let (network, notify, computes) = stage_kinds(&image);
     assert_eq!(network, [(ReduceScatter, 896), (SendRecv, 128)]);
     assert_eq!(notify, 0);
@@ -239,12 +239,12 @@ fn every_rank_sends(image: &SimulationImage, ranks: usize) {
 #[test]
 fn the_manifest_records_what_the_run_was_made_from() {
     let (image, manifest) = days::scenario::compile_config_with_manifest(
-        fixture("b4-simai.toml"),
+        fixture("gpt13b-simai.toml"),
         days::topos::route::RouteWorkers::serial(),
     )
     .unwrap_or_else(|error| panic!("{error}"));
     let manifest = manifest.expect("an AICB scenario has a manifest");
-    assert_eq!(image, lower(&fixture("b4-simai.toml")).unwrap());
+    assert_eq!(image, lower(&fixture("gpt13b-simai.toml")).unwrap());
     let line = manifest.to_string();
     for field in [
         "record=days_workload adapter=aicb",
@@ -268,7 +268,7 @@ fn the_manifest_records_what_the_run_was_made_from() {
     }
     // An ordinary scenario has no manifest.
     let (_, none) = days::scenario::compile_config_with_manifest(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p16/rail_mini_roce.toml"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/rail/rail_mini_roce.toml"),
         days::topos::route::RouteWorkers::serial(),
     )
     .unwrap();
