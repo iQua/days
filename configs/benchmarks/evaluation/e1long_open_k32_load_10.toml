@@ -64,7 +64,7 @@
 # packets still in the fabric at the horizon. That headroom is gone by load 0.30 (sustains 3, 592
 # links overloaded) and by 0.60/0.90 a link sustains only ONE flow while ~8,600 carry two or more,
 # so those three points DO drop, structurally -- see their headers and
-# `static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point` in `tests/e1long_fixtures.rs`.
+# `static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point` in `tests/open_loop_20ms_fixtures.rs`.
 # Until a BALANCED fat-tree path assignment exists, this file is the only drop-free long-span
 # cross-arm row in the family.
 seed = 21032

@@ -4,7 +4,7 @@
     python3 configs/benchmarks/evaluation/gen_e4_gedes_native.py
 
 Writes `configs/benchmarks/evaluation/e4_gedes_native_k32.toml`. A test
-(`tests/e4_gedes_native_fixtures.rs::the_generator_reproduces_the_committed_fixture`) regenerates and compares
+(`tests/gedes_native_fixtures.rs::the_generator_reproduces_the_committed_fixture`) regenerates and compares
 byte-for-byte, so this script and the fixture cannot drift apart.
 
 ===============================================================================================
@@ -336,7 +336,7 @@ def render(flows) -> str:
     w("#     0 dropped packets and 0 retransmitted bytes; DRAIN at 96,054,393 ns over 78,999")
     w("#     rounds, against the 4,000,000,000 ns horizon -- a margin of 3,903,945,607 ns.")
     w("#")
-    w("# WORKLOAD SHAPE (measured over the committed table, asserted in tests/e4_gedes_native_fixtures.rs):")
+    w("# WORKLOAD SHAPE (measured over the committed table, asserted in tests/gedes_native_fixtures.rs):")
     w(f"#   flows                 {len(flows):>18,}")
     w(f"#   total payload         {total_bytes:>18,} B   ({total_bytes / SEGMENT_BYTES:,.0f} segments)")
     w(f"#   smallest / largest    {smallest:>18,} B / {largest:,} B  (1 and 20,000 segments)")

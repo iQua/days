@@ -37,7 +37,7 @@ The two table audits are syntactic. They also read the operands and messages of 
 A gate test is useful only if breaking the property it guards makes it fail. The gate tests follow three rules:
 
 - **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/scenario_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks that each listed fixture outside the Days model is refused for its known reason.
-- **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The open-loop load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
+- **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The open-loop load tests (`tests/support/open_loop.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/open_loop_20ms_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
 - **Real reads.** A test reads the fixture or the checker invocation it claims to check. The runner discovery tests in `tests/leanguard_run.rs` compare the full list of traces selected, checker names reported and checker executables actually invoked.
 
 When you add a gate test, run it once on an inverted control, an input with the property deliberately broken, and confirm that it fails.
@@ -155,14 +155,14 @@ Add `metal` on Apple or `cuda` on a CUDA host to include that device, for exampl
 The fast check regenerates the wide TCP flow sets and compares them with the committed fixtures:
 
 ```bash
-cargo test -p days --features test --test e5_wide_tcp_fixtures \
+cargo test -p days --features test --test tcp_wide_fixtures \
   e5_generator_reproduces_committed_flow_set_fixtures -- --exact --show-output
 ```
 
 The same test target contains ignored full-run gates: Scalar count and trajectory gates, CPU completion anchors, and a protocol golden-vector gate. Building it with `--features test,metal-test-hooks` adds ignored Metal completion gates. List the exact names before selecting a long run:
 
 ```bash
-cargo test -p days --features test --test e5_wide_tcp_fixtures -- --list
+cargo test -p days --features test --test tcp_wide_fixtures -- --list
 ```
 
 ## Metal on Apple7-family GPUs

@@ -1,24 +1,14 @@
-//! T21 (P12 wave-4) fixture gates: contract, cross-backend identity, frozen anchors.
+//! Check input parameters and complete results for the open-loop, closed-loop and
+//! rack-local evaluation fixtures. The short open-loop and closed-loop workloads
+//! share a fat tree and traffic matrix.
 //!
-//! Every fixture in `configs/benchmarks/evaluation/` is pinned three ways here:
-//!
-//! 1. **Contract** — the parameters a cross-arm or showcase claim rests on (packet size, load,
-//!    matrix, tiers, thresholds) are asserted against the file, so an edit that changes what the
-//!    fixture MEANS fails a test instead of silently changing a paper row.
-//! 2. **Cross-backend identity** — scalar, CPU and (on Apple hardware) Metal must return
-//!    byte-identical `RunResult`s. CUDA is not reachable from this machine and is deferred to the
-//!    next measurer round; that deferral is stated, not implied.
-//! 3. **Frozen anchor** — the scalar `RunResult` fingerprint recorded when the fixture was
-//!    authored, so any later change to lowering or semantics that moves these images is visible.
-//!
-//! The fingerprint is FNV-1a64 over the pretty `Debug` rendering of the whole `RunResult`, the
-//! same function `src/bin/days.rs` prints in its `record=days_result` line, so a fingerprint here
-//! and a fingerprint from that binary are directly comparable.
-//!
-//! Heavy fixtures carry `#[ignore]`; the anchor horizon each one was frozen at is named on it.
+//! Compare Scalar with CPU and, when enabled on Apple platforms, Metal. The frozen
+//! anchors use the byte count and FNV-1a64 hash of the complete pretty-printed
+//! `RunResult`, as in the CLI's `record=days_result`. Each ignored test specifies
+//! its observation horizon.
 
-#[path = "support/e1.rs"]
-mod e1;
+#[path = "support/open_loop.rs"]
+mod open_loop;
 
 use std::fmt::{self, Debug, Write as _};
 use std::path::PathBuf;
@@ -151,14 +141,11 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 }
 
 // -------------------------------------------------------------------------------------------
-// E1 — open-loop k=32 fat tree, 10/30/60/90% nominal offered host load.
+// Open-loop k = 32 fat tree at 10%, 30%, 60% and 90% offered host load.
 // -------------------------------------------------------------------------------------------
 
-/// The four E1 points must differ in EXACTLY one parameter: the inter-packet interval.
-///
-/// Everything else -- fabric, matrix, routing policy, packet size, per-flow byte budget, horizon,
-/// seed -- is the swept-fixture contract. If a later edit moves any of it, the four points stop
-/// being one sweep and the E1 row stops meaning what it says.
+/// Only the packet interval changes across the four loads. Keep the fabric, traffic
+/// matrix, routing, packet size, per-flow byte budget, horizon and seed fixed.
 #[test]
 fn e1_points_differ_only_in_the_inter_packet_interval() {
     const POINTS: [(&str, f64); 4] = [
@@ -173,12 +160,8 @@ fn e1_points_differ_only_in_the_inter_packet_interval() {
         assert_eq!(
             config["duration"].as_float(),
             Some(0.000_020),
-            // CORRECTED (2026-08-08). This message used to read "must be GeDES's 20,000 x 1,000 ns
-            // timeslot window", which is wrong by 1000x and wrong in OUR arithmetic, not GeDES's:
-            // 20,000 x 1,000 ns is 20 ms. GeDES prints its span correctly (`paced_udp.cu:155`;
-            // a live 2,000-slot run prints `simulated_seconds 0.002000000`). E1's horizon is 20 us,
-            // which is 20 of those quanta; `e1long_open_k32_load_*.toml` is the family that spans
-            // GeDES's 20,000.
+            // This sweep spans 20 slots of 1,000 ns. The 20 ms fixtures in
+            // `tests/open_loop_20ms_fixtures.rs` span 20,000 such slots.
             "{name} horizon must be 20 us, i.e. 20 quanta of GeDES's 1,000 ns timeslot"
         );
         assert_eq!(config["topology"]["fat_tree"]["k"].as_integer(), Some(32));
@@ -226,12 +209,12 @@ fn e1_points_differ_only_in_the_inter_packet_interval() {
 fn e1_achieved_offered_load_matches_the_disclosed_values() {
     for load in [10, 30, 60, 90] {
         let name = format!("e1_open_k32_load_{load}.toml");
-        e1::check_load(&name, load, 20_000, 1_000);
+        open_loop::check_load(&name, load, 20_000, 1_000);
     }
 }
 
-/// E1's whole point is that the fabric is not the bottleneck, exactly as GeDES reports for the
-/// same matrix. A dropped packet here means the arms are no longer running the same workload.
+/// No packets drop in the first 20 us at any load. The longer run tests how
+/// the same static ECMP routes behave after queues have had time to fill.
 #[test]
 #[ignore = "explicit P12 E1 anchor: full 20 us horizon on all four points"]
 fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
@@ -267,7 +250,12 @@ fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
         let image = lower(name);
         let scalar = scalar_run(&image, None);
         assert_eq!(scalar.summary.sourced_packets, sourced, "{name} sourced");
-        e1::Traffic::read(name).check_window(&image, scalar.summary, image.stop_time_ns, percent);
+        open_loop::Traffic::read(name).check_window(
+            &image,
+            scalar.summary,
+            image.stop_time_ns,
+            percent,
+        );
         assert_eq!(
             scalar.summary.dropped_packets, 0,
             "{name}: E1 must be drop-free; GeDES reports no queue overflow on this matrix"
@@ -282,7 +270,7 @@ fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
 }
 
 // -------------------------------------------------------------------------------------------
-// E2 — closed-loop k=32 TCP Reno, E1's twin.
+// Closed-loop TCP Reno on the same k = 32 fabric and traffic matrix.
 // -------------------------------------------------------------------------------------------
 
 #[test]
@@ -565,7 +553,7 @@ showcase_anchor!(
 );
 
 // -------------------------------------------------------------------------------------------
-// E3 — legacy-comparability fixture.
+// Rack-local traffic for comparison with the legacy simulator.
 // -------------------------------------------------------------------------------------------
 
 #[test]
@@ -639,9 +627,8 @@ fn e3_anchor_is_identical_across_local_backends() {
     );
 }
 
-/// The two E3 arms differ only in legacy threading keys, which Days ignores, so the two files
-/// must lower to the same image. That equality is itself part of the comparison: it is what lets
-/// the legacy ST and MT rows be read against one Days row.
+/// The rack-local fixtures differ only in the legacy threading settings.
+/// Days ignores these keys, so both inputs must lower to the same image.
 #[test]
 #[ignore = "explicit P12 E3 gate: lowers two 3.8 MB fixtures"]
 fn e3_arms_lower_to_the_same_image() {
@@ -650,13 +637,8 @@ fn e3_arms_lower_to_the_same_image() {
     assert_eq!(fingerprint(&st), fingerprint(&mt));
 }
 
-// Frozen scalar anchors for the two fixtures whose horizons make them explicit gates.
-//
-// E2 is anchored at a 50 us PROBE horizon rather than its own 1.152 ms: the fixture's horizon is
-// the closed-loop measurement window and belongs to the measurer, while this gate only has to
-// notice that lowering or semantics moved. E3 is anchored at its full 18 s simulated horizon
-// because that horizon is cheap in events (41,932,800 packets, ~59 s of scalar wall) and because
-// the packet total is itself the cross-check against the slide preview.
+// The closed-loop anchor uses the first 50 us of a 1.152 ms run. The rack-local
+// anchor covers all 18 simulated seconds and checks the full 41,932,800 packets.
 const E2_ANCHOR_BYTES: u64 = 218_993_720;
 const E2_ANCHOR_FNV: u64 = 0x2e8b_31d8_1ccd_20f9;
 const E3_ANCHOR_BYTES: u64 = 50_178_088;

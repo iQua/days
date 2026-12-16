@@ -1,33 +1,18 @@
-//! T21 (P12) E4 fixture gates: provenance, workload fidelity, contract, identity, anchors.
+//! Replay the native GeDES k = 32 TCP workload to completion.
 //!
-//! E4 is THE FAIR ROW of the P12 roster. E1, E1-LONG and E2 put a workload *we* authored onto a
-//! fabric sized like GeDES's; E4 inverts the burden and runs GeDES's OWN shipped workload — the
-//! flow-size distribution, the arrival process and the pairing its published k=32 sweep row
-//! produces — with Days doing the adapting. Every arm runs the same 8,192 flows, with the same
-//! per-flow byte counts from the same per-flow start instants, TO COMPLETION.
+//! The committed seed-41 CSV fixes the size, start time and endpoints of all 8,192
+//! flows. Check the source digest, regenerate the fixture byte for byte and verify
+//! each flow after converting GeDES host indices to the Days attachment grid.
+//! The fabric uses 100 Gbit/s ports and the Days Reno benchmark's 1,024-packet queues.
 //!
-//! Five kinds of gate here:
+//! Compare Scalar with two- and four-worker CPU runs. With Metal enabled on Apple
+//! hardware, the prefix comparison includes Metal and a separate completion test
+//! checks its fingerprint and capacity retries. This suite does not exercise CUDA.
 //!
-//! 1. **Provenance** — the committed flow table is byte-for-byte GeDES's own emitted CSV, checked
-//!    by md5 against the value P09 §7.2 recorded on a different GPU architecture. If that file is
-//!    ever edited, E4 stops being GeDES's workload and this test says so.
-//! 2. **Workload fidelity** — every flow in the fixture carries the byte count and start instant
-//!    GeDES drew for it, and the endpoint permutation is GeDES's, restated on Days' host grid.
-//!    This is the machine-checked form of the report's workload-fidelity argument.
-//! 3. **Contract** — the fabric parameters E4 takes from GeDES, and the ones it deliberately does
-//!    not share with E1/E2, are pinned so a later edit cannot quietly change what E4 means.
-//! 4. **Cross-backend identity** — scalar, CPU (two worker counts) and, on Apple hardware, Metal
-//!    must return byte-identical `RunResult`s. CUDA is not reachable from this machine; that
-//!    deferral is stated, not implied.
-//! 5. **Frozen anchors** — the scalar `RunResult` fingerprint, at two horizons, each named on its
-//!    own test per the E1-LONG precedent: a PREFIX anchor at 1.152 ms (GeDES's own F5 span, and
-//!    E2's horizon, so the prefix is a meaningful span rather than an arbitrary cut) and the
-//!    RUN-TO-COMPLETION anchor at the fixture's own 4 s horizon, which is the state E4's metric is
-//!    actually defined on.
-//!
-//! The fingerprint is FNV-1a64 over the pretty `Debug` rendering of the whole `RunResult`, the same
-//! function `src/bin/days.rs` prints in its `record=days_result` line, so a fingerprint here and
-//! one from that binary are directly comparable.
+//! The two anchors cover the first 1.152 ms and the drained state. Each records the
+//! byte count and FNV-1a64 hash of the whole summary-mode `RunResult` rendered with
+//! pretty `Debug`, as in the `days` CLI's `record=days_result` line. Separate Scalar
+//! round metrics pin the drain time and round count.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Write as _};
@@ -46,13 +31,11 @@ const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const FIXTURE: &str = "e4_gedes_native_k32.toml";
 const FLOW_TABLE: &str = "gedes_k32_seed41_flows.csv";
 
-/// md5 of the GeDES-emitted flow table for `script.py`'s k=32 sweep row at `--rng_seed=41`.
-///
-/// Recorded on boston (RTX 4090 / sm_89 / x86_64) at GeDES tree `1376c638a0ae66116430f953da137d0c536675ad`,
-/// and identical to the md5 P09 §7.2 recorded on madrid (GB10 / sm_121 / aarch64). The table is a
-/// property of GeDES's seeded generator, not of either machine. §7.2 is the AS-PUBLISHED sweep row
-/// (`--flow_time_range=10000000`); P09 §7.3 is the *saturated* load-matched variant and hashes to
-/// `e94a96ea…`, which is NOT this table and is not E4's workload.
+/// MD5 of the flow table from GeDES `script.py` at revision
+/// `1376c638a0ae66116430f953da137d0c536675ad`. The published k = 32 sweep uses
+/// `--rng_seed=41` and `--flow_time_range=10000000`. Both boston (RTX 4090,
+/// sm_89, x86_64) and madrid (GB10, sm_121, aarch64) produced this digest.
+/// The saturated load variant has a different digest starting with `e94a96ea`.
 const FLOW_TABLE_MD5: &str = "f9eec61c11a29a998d2c849f120eb396";
 
 // The workload, as GeDES drew it. Every one of these is arithmetic over the committed CSV.
@@ -70,32 +53,23 @@ const HOSTS_PER_EDGE: i64 = 16;
 const EDGE_SWITCHES: usize = 512;
 const PORT_RATE_BPS: i64 = 100_000_000_000;
 const PROPAGATION_NS: i64 = 1_000;
-/// E1/E2's depth, NOT GeDES's `Switch_DEFAULT_EGRESS_QUEUE_SIZE = 200` — see
-/// `e4_keeps_the_family_queue_depth_and_says_why`.
+/// The Days Reno benchmarks use 1,024 packets. GeDES sets `Switch_DEFAULT_EGRESS_QUEUE_SIZE = 200`.
 const SWITCH_CAPACITY_PACKETS: i64 = 1_024;
 
-/// E4's `duration`, in nanoseconds. A NON-BINDING upper bound, not a measurement window.
+/// The simulation must drain before this upper bound on `duration`, in nanoseconds.
 const HORIZON_NS: u64 = 4_000_000_000;
 /// Days' RTO floor (`executor/src/tcp.rs` `MIN_RTO_NS`) — RFC 6298's one second.
 const RTO_FLOOR_NS: u64 = 1_000_000_000;
-/// The latest armed retransmission deadline MEASURED on the REJECTED 200-packet-queue variant of
-/// this workload, where 7 of 8,192 flows were parked on timers. The committed fixture drops
-/// nothing, so this is the cost-of-one-loss datum the horizon is sized against, not an observation
-/// of the committed fixture.
+/// Latest armed retransmission deadline measured with 200-packet queues, where
+/// seven flows waited on timers. This sizes the horizon for potential losses.
 const MEASURED_LATEST_RTO_DEADLINE_NS: u64 = 1_013_783_350;
-/// The MEASURED drain instant of the committed fixture on scalar: 8,192/8,192 complete, zero drops,
-/// zero retransmitted bytes, nothing resident, nothing pending, over 78,999 rounds.
-///
-/// THIS IS E4'S OWN METRIC and it is ASSERTED against a run by `e4_runs_to_completion_and_drains`,
-/// not merely quoted: neither `RunResult` nor `RunSummary` carries a time field, so the two frozen
-/// anchors cannot cover it, and without a gate the executor's TCP timing could move while all the
-/// other gates stayed green and five committed artifacts quietly went false.
+/// Scalar drained all 8,192 flows with zero drops and zero retransmitted bytes.
+/// The last round's frontier gives the drain time, which the fingerprints omit.
 const MEASURED_DRAIN_NS: u64 = 96_054_393;
-/// The MEASURED executor round count of that same run. Gated with `MEASURED_DRAIN_NS`, and for the
-/// same reason: `RoundMetrics` is instrumentation, not fingerprinted state.
+/// The number of Scalar rounds needed to reach `MEASURED_DRAIN_NS`.
 const MEASURED_ROUNDS: usize = 78_999;
 
-/// The documented prefix the scalar anchor is frozen at: GeDES's own F5 span, and E2's horizon.
+/// The prefix matches the 1.152 ms GeDES measurement window and the closed-loop Reno horizon.
 const PREFIX_ANCHOR_NS: u64 = 1_152_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,7 +126,7 @@ fn scalar_run(image: &SimulationImage, horizon_ns: Option<u64>) -> RunResult {
         .expect("scalar run must succeed")
 }
 
-/// One E4 flow as the committed fixture states it.
+/// One explicit TCP flow from the committed fixture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct FixtureFlow {
     source: u64,
@@ -255,11 +229,8 @@ fn days_host_id(gedes_index: u64) -> u64 {
     ordinal * EDGE_SWITCHES as u64 + switch
 }
 
-/// Runs the fixture on every backend this machine can reach and returns the shared result.
-///
-/// Scalar is the reference. CPU runs at two worker counts because the worker count is a host
-/// scheduling parameter and must be invisible in complete state. Metal joins on Apple hardware.
-/// CUDA is NOT reachable here; that deferral is stated, not implied.
+/// Return the Scalar prefix fingerprint after comparing results and fingerprints
+/// with CPU at two and four workers and, when enabled on Apple hardware, Metal.
 fn identical_across_local_backends(
     name: &str,
     image: &SimulationImage,
@@ -308,12 +279,9 @@ fn identical_across_local_backends(
     reference
 }
 
-/// Scalar + CPU (two worker counts) identity, for the horizon Metal cannot reach.
-///
-/// Used ONLY by the run-to-completion anchor, and only because Metal refuses that run — see
-/// `e4_completion_on_metal_exhausts_the_tcp_segment_ledger`, which pins the refusal so this
-/// exclusion can never become a silent one. Every other E4 gate, including the prefix anchor,
-/// uses `identical_across_local_backends` and Metal is in it.
+/// Compare the complete Scalar run with CPU at two and four workers. The separate
+/// `e4_completion_on_metal_matches_the_frozen_scalar_anchor` test requires Metal to
+/// finish without a capacity retry and match the same frozen fingerprint.
 fn identical_across_cpu_backends(
     name: &str,
     image: &SimulationImage,
@@ -348,11 +316,7 @@ fn identical_across_cpu_backends(
 // 1. Provenance.
 // -------------------------------------------------------------------------------------------
 
-/// The committed flow table is GeDES's own output, unedited.
-///
-/// This is the root of E4's whole claim. If the CSV is regenerated, hand-trimmed, re-sorted or
-/// "cleaned up", E4 is no longer running GeDES's workload and every fidelity statement downstream
-/// of it becomes false without any other test noticing.
+/// Check the original GeDES CSV bytes, including the header and row order.
 #[test]
 fn the_flow_table_is_gedes_own_emitted_output() {
     let bytes = std::fs::read(fixture_path(FLOW_TABLE)).expect("flow table must be readable");
@@ -398,11 +362,8 @@ fn the_generator_reproduces_the_committed_fixture() {
 // 2. Workload fidelity.
 // -------------------------------------------------------------------------------------------
 
-/// EVERY flow carries the byte count and start instant GeDES drew for it — no aggregate stands in.
-///
-/// The byte and completion gates E4 publishes are sums, and a sum can be right while the
-/// distribution is wrong. This walks all 8,192 flows and pins the per-flow correspondence, so the
-/// claim "Days ran GeDES's workload" is checked at the resolution it is made at.
+/// Compare each source's peer, byte count and start time with the GeDES table.
+/// An aggregate byte count alone would miss flows assigned the wrong size or start.
 #[test]
 fn every_e4_flow_is_gedes_own_flow() {
     let gedes = gedes_flow_table();
@@ -441,10 +402,7 @@ fn every_e4_flow_is_gedes_own_flow() {
     }
 }
 
-/// The workload totals E4's count gates are stated in terms of.
-///
-/// These are the numbers every arm's report must reproduce: if an arm delivers a different total,
-/// it did not run E4.
+/// Pin total payload, segment alignment and the extrema of flow sizes and start times.
 #[test]
 fn e4_workload_totals_are_gedes_totals() {
     let flows = fixture_flows();
@@ -482,14 +440,9 @@ fn e4_workload_totals_are_gedes_totals() {
     );
 }
 
-/// E4's explicit endpoint list IS Days' `SwitchOffsetHalf`, computed independently.
-///
-/// E4 has to state its matrix flow by flow because each flow needs its own size and start, so the
-/// permutation is written out rather than named. That is exactly the situation in which an index
-/// error survives every other check — the file would still be a valid 8,192-flow permutation, just
-/// the wrong one, and T21 §2.3 records that copying GeDES's switch-major arithmetic onto Days'
-/// ordinal-major hosts produces a RACK-LOCAL matrix that looks entirely plausible. So the pairs are
-/// compared against the policy Days computes from the attachment grid itself.
+/// Compare the explicit endpoints with `SwitchOffsetHalf` computed from host attachments.
+/// Applying GeDES's switch-major half-offset directly to ordinal-major Days IDs would
+/// pair hosts within one rack while still producing a valid permutation.
 #[test]
 fn e4_endpoints_are_the_switch_offset_half_permutation() {
     let (_, attachments) = build_graph(
@@ -523,7 +476,7 @@ fn e4_endpoints_are_the_switch_offset_half_permutation() {
 // 3. Contract.
 // -------------------------------------------------------------------------------------------
 
-/// The fabric parameters E4 takes from GeDES.
+/// Check the shared fat-tree parameters, ECMP policy, FIFO tail drop and Reno segment size.
 #[test]
 fn e4_fabric_is_gedes_fabric_where_days_can_express_it() {
     let config = fixture_table(FIXTURE);
@@ -572,21 +525,13 @@ fn e4_fabric_is_gedes_fabric_where_days_can_express_it() {
     );
 }
 
-/// E4 keeps E1/E2's queue depth, and the one place it does NOT follow GeDES is stated here.
+/// Keep the 1,024-packet queue depth shared with the closed-loop Reno fixture.
 ///
-/// E4's subject is GeDES's WORKLOAD — flow sizes, pairings, arrivals, on a k = 32 fat tree. The
-/// queue depth is a fabric parameter E1 and E2 already fix at 1,024 and disclose, so E4 keeps it
-/// and stays differenceable against its own family.
-///
-/// THE 200-PACKET VARIANT WAS AUTHORED, RUN AND REJECTED, AND THE REJECTION IS A MEASURED RESULT.
-/// At GeDES's own `Switch_DEFAULT_EGRESS_QUEUE_SIZE = 200` this workload does not complete on Days:
-/// 776 tail drops out of 142,738,118 sourced packets (0.00054 %) concentrated in seven flows, which
-/// then advance ~39 kB per retransmission timeout — 8,185/8,192 complete by 150 ms, 8,189/8,192 by
-/// 4 s, ~400 s of tail still owed. Two mechanisms compose: the 1 s RTO floor against a measured
-/// 25–36 µs RTT, and `scalar.rs`'s `allowance = cwnd − bytes_in_flight` after a timeout collapses
-/// `cwnd` to one MSS without releasing the in-flight bytes. `evidence/P12/e4-authoring.md` carries
-/// the full record; the variant is owed as its own capability row and must not be folded into the
-/// completion-time row.
+/// With GeDES's 200-packet queues, 776 tail drops among 142,738,118 sourced packets
+/// affected seven flows. Only 8,185 of 8,192 flows finished by 150 ms and 8,189 by 4 s.
+/// A timeout reduces `cwnd` to one MSS while bytes remain in flight. With a 1 s RTO
+/// floor and measured RTTs of 25–36 µs, the affected flows advanced about 39 kB per
+/// timeout. The completion benchmark therefore uses the deeper queues.
 #[test]
 fn e4_keeps_the_family_queue_depth_and_says_why() {
     let e4 = fixture_table(FIXTURE);
@@ -603,8 +548,7 @@ fn e4_keeps_the_family_queue_depth_and_says_why() {
         SWITCH_CAPACITY_PACKETS, 200,
         "200 is GeDES's egress depth and is the value this workload provably does not complete at"
     );
-    // The rest of the fabric E4 and E2 share, so a reader can name the differences exactly: the
-    // traffic, and nothing else.
+    // Check that both fixtures also share switch settings, topology, links and routing.
     for key in ["port_rate", "weights", "discipline", "drop"] {
         assert_eq!(
             e4["switch"].get(key),
@@ -617,28 +561,13 @@ fn e4_keeps_the_family_queue_depth_and_says_why() {
     assert_eq!(e4["routing"], e2["routing"]);
 }
 
-/// The horizon is a NON-BINDING upper bound, and the arithmetic that makes it non-binding is here.
+/// The 4 s horizon must leave room for TCP recovery. The latest flow starts at
+/// 95.787147 ms, and the largest needs 2.336 ms to serialize at 100 Gbit/s. Their
+/// sum exceeds the measured drop-free drain time but falls well short of the first
+/// retransmission deadline observed with shallow queues.
 ///
-/// E4's semantics are run-to-completion: the run ends when the fabric drains, and Days has no
-/// stop-when-idle control, so `duration` has to be past the drain instant. A horizon that turned
-/// out to be binding would silently convert E4 from a completion-time fixture into a fixed-window
-/// one, and `e4_runs_to_completion_and_drains` is what detects that at run time.
-///
-/// THE SIZING IS SET BY THE RTO FLOOR, NOT BY THE WORKLOAD, and that is the whole content of this
-/// test. The workload's own arithmetic is small — the last flow ARRIVES at 95.787147 ms and the
-/// largest flow needs 2.336 ms of serialisation at 100 Gbit/s, so 98.123147 ms bounds an
-/// uncongested drain, and the committed fixture MEASURES a drain at 96,054,393 ns, drop-free.
-///
-/// The horizon is nonetheless forty times that, because the cost of ONE lost segment is a full
-/// second: Days' RTO floor is one second (RFC 6298) against a measured 25–36 µs RTT, and after a
-/// timeout `cwnd` collapses to one MSS without releasing the in-flight bytes, so a flow that loses
-/// a burst advances only as fast as its own cumulative ACK recovers the window — MEASURED at
-/// ~39 kB (about 27 segments) per one-second timeout, not one segment per second. That is not
-/// hypothetical — it was measured on
-/// the rejected 200-packet-queue variant, where seven flows parked on timers out to
-/// 1,013,783,350 ns. A horizon sized to the drain would turn a single drop into a SILENT
-/// truncation instead of a loud one, and the slack is free: 78,999 rounds for a 4 s horizon whose
-/// fabric is empty after 96 ms.
+/// Allow one doubled timeout beyond that measured deadline. A further doubling would
+/// exceed the horizon, leaving an unfinished run for the completion test to detect.
 #[test]
 fn e4_horizon_is_a_non_binding_upper_bound() {
     let config = fixture_table(FIXTURE);
@@ -647,7 +576,7 @@ fn e4_horizon_is_a_non_binding_upper_bound() {
         .expect("duration is a decimal-seconds literal");
     assert_eq!(duration, HORIZON_NS as f64 / 1e9);
 
-    // (1) The workload's own bound — necessary, and nowhere near sufficient.
+    // Compare the measured drain with the last arrival plus the longest serialization time.
     let serialisation_ns = LARGEST_FLOW_BYTES * 8 * 1_000_000_000 / PORT_RATE_BPS as u64;
     assert_eq!(serialisation_ns, 2_336_000, "29.2 MB at 100 Gbit/s");
     let uncongested_drain_ns = LATEST_ARRIVAL_NS + serialisation_ns;
@@ -661,8 +590,7 @@ fn e4_horizon_is_a_non_binding_upper_bound() {
         "the measured drain must sit under its own uncongested bound, or the bound is wrong"
     );
 
-    // (2) The bound that actually binds: a lost segment costs at least one RTO floor, and the
-    // measured worst deadline on this workload is already past it.
+    // The shallow-queue deadline exceeds ten times that serialization-based estimate.
     const {
         assert!(
             MEASURED_LATEST_RTO_DEADLINE_NS > RTO_FLOOR_NS,
@@ -675,9 +603,7 @@ fn e4_horizon_is_a_non_binding_upper_bound() {
          true the header's explanation has to be rewritten"
     );
 
-    // (3) One full x2 backoff past the measured deadline must still fit, so a single further
-    // timeout is recoverable inside the horizon. A SECOND backoff deliberately does not fit: a
-    // flow needing three consecutive timeouts is a finding and must fail the gate, not be absorbed.
+    // The first backoff adds two seconds. The next would add another four.
     let one_backoff_ns = MEASURED_LATEST_RTO_DEADLINE_NS + 2 * RTO_FLOOR_NS;
     let two_backoffs_ns = one_backoff_ns + 4 * RTO_FLOOR_NS;
     assert!(one_backoff_ns < HORIZON_NS, "one backoff must fit");
@@ -688,7 +614,7 @@ fn e4_horizon_is_a_non_binding_upper_bound() {
     );
 }
 
-/// E4 lowers, and lowers to the workload it states.
+/// Lowering must preserve the TCP flow count, MSS and total GeDES payload.
 #[test]
 fn e4_lowers_to_gedes_byte_demand() {
     let image = lower(FIXTURE);
@@ -713,24 +639,14 @@ fn e4_lowers_to_gedes_byte_demand() {
     );
 }
 
-/// `arr_dist` has NO effect on E4's lowered image — which is exactly why legacy cannot run E4.
+/// Closed-loop TCP controls send timing after the initial delay. Replacing the
+/// compatibility field `arr_dist` on every flow must leave the lowered image unchanged.
 ///
-/// The Days compiler (`src/scenario/compile.rs`) states: "Closed-loop TCP owns all post-start send
-/// timing. The legacy `arr_dist` field is accepted for source-file compatibility but has no
-/// executor semantic effect." Frozen legacy does NOT share that semantic: its TCP source draws its
-/// application data from the same distribution-driven generator the open-loop source uses, so
-/// `arr_dist` is a hard send-rate cap there. Measured on the E4 file itself
-/// (`evidence/P12/e4-authoring.md` §8.2): at E4's OWN 4 s horizon legacy's `Total packets
-/// processed` scales inversely with the interval across the two decades it survives — 98,280 at
-/// 1 s, 196,536 at 500 ms, 981,330 at 100 ms, 9,670,380 at 10 ms — and then, at 1 ms, where the
-/// extrapolation
-/// would first approach the workload's own 71,276,147 segments, legacy PANICS in its port
-/// scheduler (`legacy/src/schedulers/port.rs:425`, `InvalidScheduledTime`) and reports 0 packets
-/// while still exiting 0.
-///
-/// This test is the Days half of that finding, and it is what makes it a SEMANTIC divergence
-/// rather than a fixture typo: the same edit that moves legacy's packet count by two orders of
-/// magnitude, or crashes it outright, moves nothing at all in the image E4's own arms execute.
+/// The frozen legacy TCP source draws application data from that distribution.
+/// Over the same 4 s horizon it processed 98,280 packets at a 1 s interval, 196,536
+/// at 500 ms, 981,330 at 100 ms and 9,670,380 at 10 ms. At 1 ms the port scheduler
+/// reported `InvalidScheduledTime` (`legacy/src/schedulers/port.rs:425`) and the run
+/// reported zero packets despite a successful exit status.
 #[test]
 fn arr_dist_does_not_reach_e4s_lowered_image() {
     let committed = std::fs::read_to_string(fixture_path(FIXTURE)).expect("fixture readable");
@@ -759,33 +675,23 @@ fn arr_dist_does_not_reach_e4s_lowered_image() {
     );
 }
 
-/// E4's production Metal ledger plane, derived from the cap its allocator actually uses.
+/// Derive the Metal `tcp_state` size from the fixture's individual flow sizes.
 ///
-/// # The number this replaced
+/// The 65,535-byte slow-start threshold and 1,460-byte MSS give an encoded window
+/// of `W = 45` segments. Over 4 s, up to 314,317 round trips fit at the 12,726 ns
+/// minimum RTT. That leaves room for Reno's window to grow until the ledger bound
+/// reaches each flow's finite cap of `ceil(size / MSS) + 8`.
 ///
-/// Before T21's ledger fix `device_sizing::tcp_ledger_segment_bound` was
-/// `min(2 * W + 8, whole_flow_attempts)` with `W` read out of the image's encoded congestion
-/// state. E4's flows carry TCP's default 65,535-byte `ssthresh` at MSS 1,460, so `W = 45` and
-/// **every one of the 8,192 flows was planned at `2 * 45 + 8 = 98` records** — including
-/// `FlowId(3667)`, whose 29,200,000 B are 20,000 segments. Metal's whole `tcp_state` plane was
-/// 45,144,368 B. A run to completion leaves 98 behind in congestion avoidance, which is where
-/// `capacity: 98, demand: 99` came from on both Metal and CUDA.
-///
-/// # The number now, and why it is derived rather than pinned
-///
-/// E4's own 4 s horizon admits 314,317 round trips against its 12,726 ns minimum round trip, so the
-/// horizon term saturates and each flow's bound is the production planner's finite data cap. For a
-/// pristine E4 sender that cap is `ceil(size / MSS) + 8`: one live scheduled packet plus `n` fresh
-/// packets, four attempts per outstanding segment, and eight recovery slots, less the already
-/// scheduled packet. The plane is exactly the four regions below. The delta is `+70,541,451`
-/// ledger records = `+2,821,658,040 B`, and NOTHING else in the plane moves: receiver ranges
-/// deliberately keep the encoded-window form.
+/// Receiver ranges still use the smaller of that cap and `2 * W + 4`. Compared with
+/// a ledger limited to `2 * W + 8` records per flow, the plan adds 70,541,451 records
+/// (2,821,658,040 bytes) without changing the other regions. The host-only projection
+/// must agree with the production Metal plan.
 #[test]
 #[cfg(all(feature = "test", feature = "metal", target_vendor = "apple"))]
 fn e4_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
     use days_executor::{MetalConfig, size_metal_plan_for_testing};
 
-    /// `2 * W + 4` receiver ranges at `W = 45`, unchanged by the ledger fix.
+    /// At `W = 45`, the encoded window allows up to 94 receiver ranges per flow.
     const RECEIVER_RANGE_BOUND: u64 = 2 * 45 + 4;
     /// `tcp_state` layout: 7 receiver words and 6 ledger-metadata words per flow, then the two
     /// record arenas at 2 and 5 words each.
@@ -840,8 +746,7 @@ fn e4_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
         "the host-only projection and production Metal plan must use the same finite TCP cap"
     );
 
-    // Non-vacuity: the old bound really was one number for the whole workload, and really was
-    // shorter than the demand the device reported.
+    // The window-only limit of 98 records falls short of the finite caps by millions of slots.
     assert_eq!(2 * 45 + 8, 98);
     assert!(ledger_records - ledger_records_at_the_old_bound > 70_000_000);
 }
@@ -850,12 +755,8 @@ fn e4_metal_plan_sizes_every_flows_ledger_at_its_finite_data_cap() {
 // 4/5. Identity and anchors.
 // -------------------------------------------------------------------------------------------
 
-/// PREFIX anchor: scalar/CPU/Metal identity over E4's first 1.152 ms.
-///
-/// 1.152 ms is not an arbitrary cut. It is GeDES's own F5 span and E2's horizon, so the prefix is
-/// the window in which GeDES's published k=32 row was last characterised — the campaign reports
-/// 284 of 8,192 flows completed there, i.e. the prefix is the arrival transient, not the drained
-/// fabric. E4's run-to-completion state is anchored separately and is NOT this fingerprint.
+/// Pin the first 1.152 ms on Scalar, CPU and optionally Metal. GeDES reported
+/// 284 of 8,192 flows complete at this point, while arrivals were still in progress.
 #[test]
 #[ignore = "explicit P12 E4 PREFIX anchor: 1.152 ms of the 4 s horizon, 8,192 TCP flows on k=32"]
 fn e4_prefix_anchor_is_identical_across_local_backends() {
@@ -873,29 +774,16 @@ fn e4_prefix_anchor_is_identical_across_local_backends() {
     );
 }
 
-/// RUN-TO-COMPLETION anchor: the state E4's metric is actually defined on.
-///
-/// Separate from the prefix anchor because they are different states, not because the full run is
-/// out of reach: it is not. The measurement round owns E4's timing; this gate owns its state.
-///
-/// The fingerprint is SMALLER than the prefix anchor's because this is a DRAINED image — no
-/// resident packets, no pending events, no armed timers. That is the fixture working as specified,
-/// not a truncated run.
-///
-/// SCALAR + CPU here; Metal is pinned against these SAME two frozen constants by
-/// `e4_completion_on_metal_matches_the_frozen_scalar_anchor`, in its own test because it is its
-/// own hour of device time. Until T21's ledger fix Metal could not reach this state at all — it
-/// exhausted its per-flow TCP segment-ledger capacity at 98 records — and that refusal, its
-/// diagnosis and its repair are recorded on that test and in `evidence/P12/ledger98-fix.md`.
-/// `MetalConfig::default()` throughout, there as here.
+/// Pin the drained state on Scalar and CPU. With no resident packets, pending events
+/// or armed timers, its rendering is smaller than the prefix. The separate Metal test
+/// checks the same completion fingerprint with `MetalConfig::default()`.
 #[test]
 #[ignore = "explicit P12 E4 RUN-TO-COMPLETION anchor: full 4 s horizon, 104 GB of payload"]
 fn e4_completion_anchor_is_identical_across_local_backends() {
     let image = lower(FIXTURE);
     let observed = identical_across_cpu_backends(FIXTURE, &image, None);
     println!(
-        "E4 COMPLETION anchor (scalar + CPU x2/x4; Metal exhausts its ledger, see the doc \
-         comment): bytes={} fnv1a64={:016x}",
+        "E4 COMPLETION anchor (scalar + CPU x2/x4; Metal completion checked separately): bytes={} fnv1a64={:016x}",
         observed.bytes, observed.fnv1a64
     );
     assert_anchor(
@@ -906,23 +794,14 @@ fn e4_completion_anchor_is_identical_across_local_backends() {
     );
 }
 
-/// The run-to-completion COUNT GATES, checked on scalar state.
-///
-/// These are E4's definition of a valid run and every arm reproduces them in its own vocabulary:
-/// 8,192 of 8,192 flows byte-complete, the exact GeDES byte total delivered, nothing dropped
-/// unacknowledged, nothing left resident, and the drain strictly inside the horizon.
-///
-/// It is ALSO the only gate on E4's headline metric. The drain instant (`MEASURED_DRAIN_NS`) and
-/// the round count (`MEASURED_ROUNDS`) are asserted against this run, because neither is inside
-/// the two frozen fingerprints — see the constants' own doc comments.
+/// Check that all 8,192 flows finish, acknowledge the exact GeDES payload and drain
+/// before the horizon with no bytes in flight, armed timers, resident packets or
+/// pending events. Check the last frontier and round count independently.
 #[test]
 #[ignore = "explicit P12 E4 count gates: full 4 s horizon, 104 GB of payload"]
 fn e4_runs_to_completion_and_drains() {
     let image = lower(FIXTURE);
-    // The ROUND path, not the plain one, because E4's own metric is the DRAIN INSTANT and
-    // `RoundMetrics::frontier_ns` already carries it. Same canonical scalar execution, so the
-    // `RunResult` below is the anchored one; the round vector is instrumentation the executor
-    // has always returned (the F-HET horizon trace established that it needs no executor delta).
+    // The last `RoundMetrics::frontier_ns` gives the time the fabric drained.
     let run = run_scalar_rounds_with_observations(&image, None, ObservationMode::Summary)
         .expect("scalar round run must succeed");
     let result = run.result;
@@ -939,9 +818,7 @@ fn e4_runs_to_completion_and_drains() {
         LATEST_ARRIVAL_NS + LARGEST_FLOW_BYTES * 8 * 1_000_000_000 / PORT_RATE_BPS as u64,
     );
 
-    // DIAGNOSE FIRST, ASSERT SECOND. A run this expensive must not fail on its first assertion
-    // and throw away the state that explains the failure: the whole point of the gate is to say
-    // WHICH invariant broke and by how much.
+    // Collect diagnostics before asserting so a failure identifies every stalled flow.
     let mut completed = 0_usize;
     let mut demanded = 0_u128;
     let mut emitted = 0_u128;
@@ -960,9 +837,7 @@ fn e4_runs_to_completion_and_drains() {
                 if tcp.highest_ack >= tcp.total_bytes {
                     completed += 1;
                 } else {
-                    // An incomplete flow is the only thing that can make the horizon binding, so
-                    // it is reported in full: what it owes, and WHEN its transport intends to try
-                    // again. That deadline is what sizes `duration`.
+                    // Report the remaining work and any armed deadline for this incomplete flow.
                     stalled.push((
                         generator.flow,
                         tcp.total_bytes,
@@ -1001,8 +876,7 @@ fn e4_runs_to_completion_and_drains() {
         result.resident_packets.len(),
         result.pending_events.len(),
     );
-    // The retransmission publication: emitted payload beyond demand IS the retransmitted volume,
-    // read straight off complete state with no instrumentation and no measurement delta.
+    // Once every flow has finished, payload emitted beyond total demand is retransmitted data.
     let retransmitted = emitted.saturating_sub(demanded);
     println!(
         "E4 retransmission publication: demanded={demanded} B emitted={emitted} B \
@@ -1039,22 +913,15 @@ fn e4_runs_to_completion_and_drains() {
         result.pending_events.is_empty(),
         "no event may remain scheduled once every flow has completed"
     );
-    // G4, the Days-side twin of the ns-3 scenario's drain gate: the run ended because the fabric
-    // drained, not because the clock ran out.
+    // As in the ns-3 scenario, the fabric must drain strictly before the horizon.
     assert!(
         drain_ns < HORIZON_NS,
         "the horizon was BINDING (drain {drain_ns} ns >= {HORIZON_NS} ns): E4 is a completion-time \
          fixture, not a fixed-window one"
     );
 
-    // E4'S OWN METRIC, GATED — not merely printed. The drain instant and the round count are the
-    // numbers E4 exists to produce and they are frozen in five artifacts (this file, the fixture
-    // header, the generator, and evidence/P12/e4-authoring.md §1/§5/§6.2/§6.4/§9), yet NEITHER is
-    // inside a fingerprint: `RunResult` and `RunSummary` carry no time field at all, and the drain
-    // lives in `ScalarRoundRun::rounds`, which is instrumentation. Before this assertion existed,
-    // a millisecond of executor TCP drift would have left all fifteen gates green while every one
-    // of those artifacts silently went false. That is the vacuous-gate defect class T21 §4.7 had
-    // to fix in this suite's siblings, applied to E4's headline number.
+    // The fingerprint omits round metrics. Check both values against the measurements
+    // shared with the fixture header and generator.
     assert_eq!(
         drain_ns, MEASURED_DRAIN_NS,
         "E4's DRAIN INSTANT moved. This is E4's own time-to-completion metric; if the change is \
@@ -1068,34 +935,15 @@ fn e4_runs_to_completion_and_drains() {
     );
 }
 
-/// Metal RUNS E4 to completion and lands on the frozen scalar anchor. It used to refuse.
+/// Metal must complete the full drop-free workload without a capacity retry and
+/// match the frozen Scalar fingerprint.
 ///
-/// # What this test replaced, and why the refusal is kept here
-///
-/// Until T21's ledger fix this test pinned a refusal, verbatim and reproduced twice:
-///
-/// > Metal execution failed after 16 capacity retries: Metal TCP segment ledger capacity of 98
-/// > records exceeded at flow FlowId(3667); observed demand 99
-///
-/// The same three numbers appeared on madrid's CUDA sm_121 after 37:42 of wall clock, on a
-/// different backend, which is what identified the cause as **host-side plan sizing** rather than
-/// a kernel: `device_sizing::tcp_ledger_segment_bound` sized every flow's ledger from the encoded
-/// congestion window, and E4's flows carry TCP's default 65,535-byte `ssthresh` at MSS 1,460, so
-/// `2 * 45 + 8 = 98` records were planned for a run to completion whose windows grow for ~96 ms of
-/// congestion avoidance. The capacity-retry loop could not repair it: ledger growth is keyed per
-/// flow, E4's 8,192 flows start across a 95.787 ms span, and each attempt therefore repaired one
-/// flow and refused on the next one to cross 98 — the trace is sixteen records of
-/// `capacity: 98, demand: 99` on sixteen different flows.
-///
-/// The fix makes the plan-time window ceiling horizon-aware (`tcp_horizon_round_trips`), which for
-/// E4's run-to-completion horizon reaches the production planner's finite data capacity. The
-/// drop-free E4 trajectory fits that reservation **without a single capacity retry**, which this
-/// test asserts; lossy trajectories retain the exact capacity fault and retry-growth path.
-///
-/// # What it is worth
-///
-/// Metal is now pinned against the SAME frozen completion fingerprint scalar, CPU×2 and CPU×4 are
-/// pinned against, so E4's completion identity claim is four backends, not three.
+/// The regression case is `FlowId(3667)`, a 29,200,000-byte flow with 20,000 segments.
+/// A plan based only on the initial window reserved at most 98 ledger records. Both
+/// Metal and CUDA observed demand for a 99th. With starts spread over 95.787 ms,
+/// successive retries could hit different flows because each retry grows only the
+/// affected flow's ledger. Sizing for window growth across the full horizon gives
+/// each flow its finite data cap before execution.
 #[test]
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[ignore = "explicit P12 E4 Metal completion anchor: full 4 s horizon, 104 GB of payload"]
@@ -1148,19 +996,16 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 }
 
 // -------------------------------------------------------------------------------------------
-// Frozen anchor values. See `evidence/P12/e4-authoring.md` for how each was produced.
+// Frozen prefix and completion fingerprints.
 // -------------------------------------------------------------------------------------------
 
-/// Scalar/CPU/Metal fingerprint of E4's first 1.152 ms, frozen by the T21 authoring round.
+/// Fingerprint of the first 1.152 ms for Scalar, CPU and Metal.
 const E4_PREFIX_ANCHOR_BYTES: u64 = 114_896_891;
 const E4_PREFIX_ANCHOR_FNV: u64 = 0x9d85_6e6d_66b0_17ae;
 
-/// Scalar + CPU(2) + CPU(4) fingerprint of E4 run to completion. Metal refuses; see above.
-///
-/// Frozen from an ISOLATED worktree at this fixture's own commit, after another lane's uncommitted
-/// executor work was found in the shared tree (`evidence/P12/e4-authoring.md` §6.4). The value is
-/// bit-identical to the one the shared tree produced, which is the cross-check that the other
-/// lane's changes were device-only — but the frozen number is the isolated one.
+/// Completion fingerprint shared by Scalar, CPU (two and four workers) and Metal.
+/// An isolated checkout of the fixture revision produced the same value as the
+/// shared worktree.
 const E4_COMPLETION_ANCHOR_BYTES: u64 = 50_866_719;
 const E4_COMPLETION_ANCHOR_FNV: u64 = 0x64fb_70c3_3345_c10e;
 
