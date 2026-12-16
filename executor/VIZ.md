@@ -82,7 +82,7 @@ relocated branch and data operands before comparing instruction bytes.
 Unsupported relocations and missing graphs fail the build.
 
 The helper runs the **actual split executable** twice with
-`DAYS_VIZ_BUILD_CHECK=1`, `F4_WORKERS=1` and arguments
+`DAYS_VIZ_BUILD_CHECK=1`, `DAYS_VIZ_WORKERS=1` and arguments
 `configs/leanguard/tcp_reno.toml MODE`. It also writes the mode to stdin.
 Route through the same mode selection used for normal runs. Check the
 selected image type against the ordinary crate, execute the selected backend, compare

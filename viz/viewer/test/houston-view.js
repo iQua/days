@@ -78,7 +78,7 @@ export async function houstonView(browser, base, out) {
       await page.mouse.move(...pixel)
       await page.locator('#tooltip').waitFor()
       const hover = await page.innerText('#tooltip')
-      await page.screenshot({ path: resolve(out, 'm16-' + name + '-' + dpr + 'x.png') })
+      await page.screenshot({ path: resolve(out, 'marker-over-hidden-link-' + name + '-' + dpr + 'x.png') })
       await page.mouse.click(...pixel)
       await page.waitForFunction(() => window.trip && !window.trip.path)
       const selected = await page.innerText('#selection')
@@ -89,7 +89,7 @@ export async function houstonView(browser, base, out) {
         )
       })
       const result = { name, dpr, pixel, draws, hover, selected, landed }
-      console.log('M16', JSON.stringify(result))
+      console.log('marker_over_hidden_link', JSON.stringify(result))
       results.push(result)
     } finally {
       await page.close()

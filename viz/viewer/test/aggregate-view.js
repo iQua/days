@@ -48,7 +48,7 @@ export async function aggregateView(browser, base, out) {
           lit: tr.querySelector('.aggregate i:nth-child(2)').classList.contains('lit'),
         })),
       )
-      console.log('H4', name, 'strips', counts.at(-1), 'inspector', rows)
+      console.log('aggregate_clearance', name, 'strips', counts.at(-1), 'inspector', rows)
       assert.deepEqual(
         rows.map(r => r.marks),
         marks,

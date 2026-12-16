@@ -103,7 +103,7 @@ export async function landingView(browser, base, out) {
     await page.locator('#tooltip').waitFor()
     const hover = await page.innerText('#tooltip')
     const torus = await page.evaluate(sightlines)
-    console.log('M9 Switch 38', { hover, ...torus })
+    console.log('switch_landing Switch 38', { hover, ...torus })
     await page.screenshot({ path: resolve(out, 'torus-38.png') })
     assert.equal(await page.innerText('#selection'), 'Switch 38')
 
@@ -121,7 +121,7 @@ export async function landingView(browser, base, out) {
     const host = await page.evaluate(sightlines)
     const selected = await page.innerText('#selection')
     const telemetry = await page.innerText('#telemetry')
-    console.log('M10 pulse-host', body.length, 'B', selected, telemetry, host)
+    console.log('host_meter_visibility pulse-host', body.length, 'B', selected, telemetry, host)
     await page.screenshot({ path: resolve(out, 'pulse-host.png') })
     assert.match(selected, /^Link 0 .*H0 → R0/)
     assert.match(telemetry, /^100% busy · 1,000 B waiting/)
