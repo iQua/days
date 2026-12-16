@@ -1,7 +1,7 @@
-//! Compare the ordered native serial planner to the independently parsed P16 traces.
+//! Compare the native serial plan, in order, with independently parsed AICB traces.
 //! Run the native side with --features test. The external flagship uses DAYS_AICB_FLAGSHIP.
 
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 use std::collections::BTreeSet;
@@ -119,8 +119,8 @@ fn check_prologue(o: &Oracle) {
         })
         .collect();
     assert_eq!(actual, expected);
-    // Acceptance B: the generator dimensions predict the raw trace rows independently of
-    // both lowerings. The native equality tests then tie these values to each actual visit.
+    // Derive payload sizes from the generator dimensions independently of both
+    // lowerings. The native equality tests check these sizes at each visit.
     let top_k = if h.all_gpus == 32 { 2 } else { 8 };
     let activation = 2 * seq * hidden; // one sequence per microbatch
     for record in &o.trace.records {

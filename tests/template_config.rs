@@ -1,5 +1,5 @@
-//! P19 serial training templates through the public scenario entry points.
-//! The release-only gates use the full parameter counts, including the four-rank completion run.
+//! Compile serial training templates through the public scenario entry points.
+//! The ignored tests use full parameter counts, including the four-rank completion run.
 
 #[path = "support/image_fnv.rs"]
 mod image_fnv;

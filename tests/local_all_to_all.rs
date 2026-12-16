@@ -4,7 +4,7 @@
 
 #[path = "support/aicb.rs"]
 mod aicb_support;
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 use std::collections::BTreeMap;

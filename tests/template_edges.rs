@@ -2,7 +2,7 @@
 //! collectives, including the optimizer tail, survive as fused compute time.
 #![allow(unsafe_code)]
 
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 use days::scenario::compile_config;

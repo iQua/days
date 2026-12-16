@@ -1,5 +1,5 @@
-//! Canonical pretty-Debug pins for the three executable native seeded scenarios.
-#[path = "support/p19_template.rs"]
+//! Check flow counts, pretty-printed image sizes and hashes for three seeded native workloads.
+#[path = "support/workload_template.rs"]
 mod fixture;
 #[path = "support/image_fnv.rs"]
 mod image_fnv;
@@ -39,7 +39,7 @@ fn check(name: &str, expected: ImageFingerprint) {
 
 #[test]
 fn imbalanced_four_rank_inkling_image() {
-    // Updated at P21 L8 (RC-20: 12 cells cap at actual 512 B forward frame).
+    // Twelve cells cap the forward frame size at the actual 512 bytes.
     check(
         "inkling",
         ImageFingerprint {

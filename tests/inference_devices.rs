@@ -1,5 +1,5 @@
-//! Run the device selected for this build against the same Inkling inference Scalar steps.
-//! Metal runs on the lane Mac; CUDA runs on the orchestrator's GPU host (T4).
+//! Inkling EP2 and EP32 inference on Metal and CUDA must match Scalar in summary
+//! mode, with no dropped packets or pending events.
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
 use days::scenario::compile_config_validated;

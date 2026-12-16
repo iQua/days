@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 #[cfg(feature = "test")]
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 use days::workload::aicb::{
@@ -142,9 +142,9 @@ fn ep1_expert_tp_keeps_short_local_shards_through_the_end_of_the_trace() {
                 _ => None,
             })
             .collect();
-        // Each of four expert calls uses a 512-byte rank shard. Forward consumes
-        // 2 × 102 ns and backward 2 × 104 ns of process/issue/compute, minus the final
-        // omitted bookkeeping tick (P21 L3, decision 540): 411 ns fixed.
+        // Each expert call uses a 512-byte shard per rank. Two forward calls at 102 ns
+        // and two backward calls at 104 ns contribute 411 ns of fixed work because
+        // the final call skips the 1 ns bookkeeping tick.
         assert_eq!(
             times,
             [411 + 4 * local_delay(512)],

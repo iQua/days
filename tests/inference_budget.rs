@@ -1,4 +1,4 @@
-//! Deterministic allocation, scaling, stage-width and hot-struct budgets for P19 MoE inference.
+//! MoE inference budgets for allocations, decode scaling, stage width and executor struct sizes.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -213,8 +213,8 @@ fn inference_ep32_device_stage_width_stays_constant_as_decode_steps_grow() {
 
 #[test]
 fn unrepresentable_issue_ordinal_count_refuses_fast_without_large_allocation() {
-    // Reviewer's exact M2 case: EP2 with 1 MoE application and decode_steps = 2^31 - 1
-    // produces 2^32 collectives (final ordinal 2^32 - 1 overflows NonZeroU32 after +1).
+    // One MoE layer issues dispatch and combine in each of 2^31 phases, including
+    // prefill. The final one-based issue ordinal, 2^32, cannot fit in `NonZeroU32`.
     let scenario = include_str!("../configs/p19/inkling-inference-ep2.toml");
     let (prefix, rest) = scenario.split_once("layers = [").unwrap();
     let (_, suffix) = rest.split_once("]\n").unwrap();

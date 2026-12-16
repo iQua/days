@@ -1,4 +1,6 @@
-//! P19 PP1 overlap complete-state identity across Scalar, Metal, and CUDA (once released).
+//! Compare the complete state of single-stage (PP1) overlap runs with Scalar.
+//! Metal and CUDA cover uniform and seeded routing. Metal also covers Inkling mini.
+//! The CUDA test and the Inkling mini test are ignored by default.
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
 use std::fs;
