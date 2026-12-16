@@ -1,6 +1,6 @@
 # MoE training with 128 GPUs, TP2 and EP32 on the SimAI rail fabric.
 # tests/lowering_image_anchors.rs copies the external trace named by
-# DAYS_AICB_M2S next to this scenario before lowering it.
+# DAYS_AICB_MOE_128_GBS64 next to this scenario before lowering it.
 seed = 7
 duration = 0.5
 

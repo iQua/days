@@ -19,7 +19,9 @@ All fixtures use 100 Gbit/s links, 1 us propagation, 1,460-byte MSS, 23,360-byte
 convergence enabled). The smaller `fattree_k4_tcp_cubic_f16_smoke.toml` checks that the
 harness works. The scaling measurements exclude it. The lowering and four-backend
 byte-identity tests in `validation/tests/tcp_corpora.rs` include it alongside the four
-fixtures above and reject a `T24_CORPUS` filter that selects none of the five.
+fixtures above. To run the byte-identity test on a single fixture, set
+`DAYS_TCP_CORPUS` to its file name. The test rejects an empty or unknown name.
+The lowering test always checks all five fixtures.
 
 Run a corpus through the sustained harness by passing its path as the first argument. The harness
 retains four balanced-order samples and prints `workload=tcp rq=RQ9` on protocol, per-sample, and

@@ -6,7 +6,7 @@
 //! smoke fixture is also committed, but its rendering is 2.5 GB. The 1,024-GPU case needs
 //! about 36 GB of host memory to lower and streams 84 GB of text through the hasher.
 //!
-//! For the two external traces, set `DAYS_AICB_M2S` to
+//! For the two external traces, set `DAYS_AICB_MOE_128_GBS64` to
 //! `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt` (SHA-256 `fee71765…`)
 //! and `DAYS_AICB_FLAGSHIP` to the trace described in `tests/aicb_moe_1024.rs`.
 //! Run the three larger cases serially with
@@ -77,13 +77,13 @@ fn the_moe_smoke_lowers_to_its_frozen_image() {
 }
 
 #[test]
-#[ignore = "P18 image pin; set DAYS_AICB_M2S, run in release"]
+#[ignore = "requires DAYS_AICB_MOE_128_GBS64 in release mode"]
 fn moe_128_gbs64_lowers_to_its_frozen_image() {
     check(
         "m2s",
         &lower_with_trace(
             "moe-w128-tp2-ep32-gbs64-simai.toml",
-            "DAYS_AICB_M2S",
+            "DAYS_AICB_MOE_128_GBS64",
             "m2s_tp2ep32.txt",
         ),
         ImageFingerprint {

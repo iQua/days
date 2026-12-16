@@ -1,7 +1,7 @@
 //! Compare CUDA and CPU partitions over the windows in `partition_windows.rs`.
-//! Resume b4 from a CPU checkpoint at 25 ms and run to 29 ms. For M2s (`DAYS_AICB_M2S`),
-//! resume at 3,267,228 ns and run for 4 ms. Run the htsim twins (`DAYS_HTSIM_TWINS`)
-//! to 30 ms for dp1, 10 ms for dp8 and completion for a2a.
+//! Resume GPT-13B from a CPU checkpoint at 25 ms and run to 29 ms. For the 128-GPU
+//! MoE trace (`DAYS_AICB_MOE_128_GBS64`), resume at 3,267,228 ns and run for 4 ms.
+//! Run the htsim twins (`DAYS_HTSIM_TWINS`) to 30 ms for dp1, 10 ms for dp8 and completion for a2a.
 //!
 //! For two and three partitions, use LPT, seeded random and rail-aligned maps. Compare each
 //! admitted placement from [`device_kinds`] with CPU partitions using two workers each.
@@ -304,9 +304,10 @@ fn gpt13b_partition_admission_uses_one_channel_directory() {
 }
 
 #[test]
-#[ignore = "P18 stage 2b release gate; set DAYS_AICB_M2S"]
+#[ignore = "requires DAYS_AICB_MOE_128_GBS64 in release mode"]
 fn moe_128_gbs64_window_device_partitions_equal_scalar() {
-    let source = std::env::var_os("DAYS_AICB_M2S").expect("DAYS_AICB_M2S names the M2s trace");
+    let source = std::env::var_os("DAYS_AICB_MOE_128_GBS64")
+        .expect("DAYS_AICB_MOE_128_GBS64 names the 128-GPU MoE trace");
     let directory = tempfile::TempDir::new().expect("temp dir");
     for file in ["moe-w128-tp2-ep32-gbs64-simai.toml", "SimAI.conf"] {
         std::fs::copy(aicb::fixture(file), directory.path().join(file)).expect("copy");

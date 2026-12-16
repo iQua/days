@@ -13,7 +13,7 @@ the trace into one directory so the relative paths and SHA-256 checks still appl
 | Environment variable | File in days-gpu | SHA-256 |
 |---|---|---|
 | `DAYS_AICB_FLAGSHIP` | `evidence/P16/collops-design/traces/flagship-tp2-ep32-w1024.txt` | `2dfd84f5e49380fe7e5ad2ca429678e5c900faa924a8a9d293f04e79301c9737` |
-| `DAYS_AICB_M2S` | `evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt` | `fee71765a63249d26e41da718950c61c6e08bf7f9b53de7efe3dd542c47448e8` |
+| `DAYS_AICB_MOE_128_GBS64` | `evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt` | `fee71765a63249d26e41da718950c61c6e08bf7f9b53de7efe3dd542c47448e8` |
 
 The reduced traces come from the vendored AICB generator in
 `days-gpu/evidence/P16/aicb-impl/tooling/gen_reduced_traces.sh`.
