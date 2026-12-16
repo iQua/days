@@ -89,12 +89,12 @@ fn k48_wide_sizing_dry_run_is_host_only_and_reproduces_load30_arenas() {
         * std::mem::size_of::<u64>();
     // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
     // one word for each of the image's 5,530 generator streams (one per flow, above).
-    let p17_generator_id_bytes = FLOWS * std::mem::size_of::<u64>();
+    let generator_id_bytes = FLOWS * std::mem::size_of::<u64>();
     // P18 ring writes: a streams plan stages nothing, so `stream_state` no longer holds one channel
     // id per staging slot. The plan staged 30,281,956 records (363,383,472 words of 12-word
     // records in the `remote_staging` plane at `5c7629ff`).
     const STAGING_SLOTS: usize = 363_383_472 / 12;
-    let p18_staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
+    let staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
     assert!(stdout.contains(&format!(
         "record=device_sizing_arena \
          legacy_heap_event_slots=32775270 fallback_heap_event_slots=152986 \
@@ -102,8 +102,8 @@ fn k48_wide_sizing_dry_run_is_host_only_and_reproduces_load30_arenas() {
          generator_stream_event_slots=11060 heap_arena_bytes=21853024 \
          stream_arena_bytes={} total_event_arena_bytes={} \
          legacy_heap_arena_bytes=3675548832",
-        490_621_544_usize + round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes,
-        512_474_568_usize + round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes,
+        490_621_544_usize + round_scratch_bytes - generator_id_bytes - staging_id_bytes,
+        512_474_568_usize + round_scratch_bytes - generator_id_bytes - staging_id_bytes,
     )));
     assert!(stdout.contains("record=device_sizing_total plane_count=29 total_device_bytes="));
 }

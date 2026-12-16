@@ -416,24 +416,24 @@ fn assert_0695_initial_plan(
     // params word that addresses it. Both are device scratch: nothing decodes them, and no capacity
     // number moved. The anchor is left at its pre-T21 value and the delta is DERIVED from this
     // plan's own dimensions, so it stays honest if the image or the region ever changes shape.
-    let t21_round_scratch_bytes =
+    let round_scratch_bytes =
         (days_executor::device_sizing::round_scratch_words(image.nodes.len())
             .expect("round scratch must size")
             + 1)
             * std::mem::size_of::<u64>();
     // P14 Lane B T4 appended one params word addressing the PFC region (`u64::MAX` for this
     // image, which carries no PFC state and plans no PFC words). No other plane moved.
-    let p14_pfc_params_bytes = std::mem::size_of::<u64>();
+    let pfc_params_bytes = std::mem::size_of::<u64>();
     // P15 lane R4 appended one params word addressing the RoCE receiver region (`u64::MAX` for this
     // image, which carries no queue pairs and plans no RoCE words). No other plane moved.
-    let p15_roce_params_bytes = std::mem::size_of::<u64>();
+    let roce_params_bytes = std::mem::size_of::<u64>();
     // P16 G1 appended one params word addressing the stage region (`u64::MAX` for this image, which
     // carries no collective or compute stage and plans no stage words). No other plane moved.
-    let p16_stage_params_bytes = std::mem::size_of::<u64>();
+    let stage_params_bytes = std::mem::size_of::<u64>();
     // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids
     // (the device merge reads only each LP's inbound channels and service stream), one word per
     // distinct generator flow. DERIVED from the image, like the round-scratch delta above.
-    let p17_generator_id_bytes = image
+    let generator_id_bytes = image
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
@@ -459,7 +459,7 @@ fn assert_0695_initial_plan(
     );
     assert_eq!(staging(&legacy) % EVENT_WORDS, 0);
     let staging_slots = staging(&legacy) / EVENT_WORDS;
-    let p18_staging_bytes = (staging_slots * 12 - 1 + staging_slots) * std::mem::size_of::<u64>();
+    let staging_bytes = (staging_slots * 12 - 1 + staging_slots) * std::mem::size_of::<u64>();
     // P18 c9: the `routes` plane stores each distinct route once; the repeated route words are
     // DERIVED from the image as every forward and reverse route's words less the distinct ones.
     let every_route_words = image
@@ -476,23 +476,23 @@ fn assert_0695_initial_plan(
         .into_iter()
         .map(<[_]>::len)
         .sum::<usize>();
-    let p18_shared_route_bytes =
+    let shared_route_savings_bytes =
         (every_route_words - distinct_route_words) * std::mem::size_of::<u64>();
     // P21 removed two rational tags and a tag offset per LP. FIFO has no class rows.
-    let p21_wfq_bytes = image.nodes.len() * (29 - 8) * size_of::<u64>();
+    let wfq_state_bytes = image.nodes.len() * (29 - 8) * size_of::<u64>();
     // Each open-loop flow loses one unused TCP segment record.
     let unused_ledger_bytes = image.flows.len() * 5 * size_of::<u64>();
     assert_eq!(
         strict.total_device_bytes,
         expected_total_device_bytes
-            + t21_round_scratch_bytes
-            + p14_pfc_params_bytes
-            + p15_roce_params_bytes
-            + p16_stage_params_bytes
-            - p17_generator_id_bytes
-            - p18_staging_bytes
-            - p18_shared_route_bytes
-            - p21_wfq_bytes
+            + round_scratch_bytes
+            + pfc_params_bytes
+            + roce_params_bytes
+            + stage_params_bytes
+            - generator_id_bytes
+            - staging_bytes
+            - shared_route_savings_bytes
+            - wfq_state_bytes
             - unused_ledger_bytes,
         "{backend} initial plan bytes, pre-T21 anchor plus the derived round-scratch region, \
          the P14 PFC-offset params word, the P15 RoCE-offset params word and the P16 \

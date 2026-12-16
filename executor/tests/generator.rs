@@ -560,7 +560,7 @@ fn converging_emissions_keep_canonical_flow_order_at_the_source() {
 }
 
 #[test]
-fn p21_finished_duration_does_not_need_an_unrepresentable_successor() {
+fn finished_duration_does_not_need_an_unrepresentable_successor() {
     // The only emission, the link arrival and the duration end all fit.
     let mut image = image(GeneratorStatus::Scheduled, 1, 1);
     image.stop_time_ns = 10;

@@ -207,7 +207,7 @@ fn mechanism_images() -> Vec<(String, SimulationImage)> {
 }
 
 #[test]
-fn every_p14_fixture_and_checkpoint_selects_the_mechanisms_round_kernel() {
+fn every_dcqcn_pfc_fixture_and_checkpoint_selects_the_mechanisms_round_kernel() {
     for (name, image) in mechanism_images() {
         assert_eq!(
             RoundKernel::for_image(&image),

@@ -264,7 +264,7 @@ fn review_closure_reverse() {
 }
 
 #[test]
-fn p21_l7b_future_payload() {
+fn imported_timeout_cannot_claim_a_future_generator_payload() {
     let mut image = generator_image(GeneratorTermination::Bytes(6));
     image.initial_events.push(Event {
         key: EventKey {
@@ -2373,7 +2373,7 @@ fn metal_final_bytes_emission_does_not_compute_an_unused_overflowing_successor()
 }
 
 #[test]
-fn p21_a2_gpu_ignored_pacing_timer_preserves_its_resident_packet() {
+fn insufficient_pacing_credit_rearms_the_same_packet() {
     let mut image = generator_image(GeneratorTermination::Bytes(2));
     image.host_states[0].generators.clear();
     let event = &mut image.initial_events[0];

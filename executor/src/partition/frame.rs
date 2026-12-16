@@ -450,7 +450,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn p21_a4_part_nonempty_frame_preserves_the_last_frontier() {
+    fn nonempty_frame_preserves_the_last_frontier() {
         use crate::partition::{PartitionPolicy, PartitionedConfig, run_partitioned};
         use crate::{Backend, CpuConfig, ObservationMode, run_scalar, validate};
 
@@ -499,7 +499,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn p21_a4_part_channel_frame_rejects_a_timer_phase() {
+    fn channel_frame_rejects_a_timer_phase() {
         let mut words = single_record_words(0);
         words[FRAME_HEADER_WORDS + SEGMENT_HEADER_WORDS + 1] =
             u64::from(crate::event_phase(crate::EventKind::PacingTimer));
@@ -510,7 +510,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn p21_a4_part_channel_frame_rejects_a_nonboolean_tcp_flag() {
+    fn channel_frame_rejects_a_nonboolean_tcp_flag() {
         let mut words = single_record_words(2); // TcpData
         *words.last_mut().unwrap() = 2;
         assert!(

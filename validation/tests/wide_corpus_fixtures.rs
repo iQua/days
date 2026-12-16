@@ -287,13 +287,12 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
     // T21 fix 2 appended the per-round scratch to `stream_state`. O2.12 sizes the three stream
     // classes at 11/5/10 words, removing 122,669,440 bytes from this fixture's record plane.
     // Scratch remains image-derived so the physical-record anchor stays legible.
-    let t21_round_scratch_bytes =
-        days_executor::device_sizing::round_scratch_words(image.nodes.len())
-            .expect("round scratch must size")
-            * std::mem::size_of::<u64>();
+    let round_scratch_bytes = days_executor::device_sizing::round_scratch_words(image.nodes.len())
+        .expect("round scratch must size")
+        * std::mem::size_of::<u64>();
     // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
     // one word per distinct generator flow (11,059 here, one per flow); DERIVED from the image.
-    let p17_generator_id_bytes = image
+    let generator_id_bytes = image
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
@@ -305,7 +304,7 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
     // id per staging slot. The plan staged 60,293,602 records (723,523,224 words of 12-word records
     // in the `remote_staging` plane at `5c7629ff`, measured).
     const STAGING_SLOTS: usize = 723_523_224 / 12;
-    let p18_staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
+    let staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
     assert_eq!(
         report
             .planes
@@ -324,9 +323,9 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
             service_stream_event_slots: 294_912,
             generator_stream_event_slots: 22_118,
             heap_arena_bytes: 22_472_272,
-            stream_arena_bytes: 896_615_984 + t21_round_scratch_bytes
-                - p17_generator_id_bytes
-                - p18_staging_id_bytes,
+            stream_arena_bytes: 896_615_984 + round_scratch_bytes
+                - generator_id_bytes
+                - staging_id_bytes,
             legacy_heap_arena_bytes: 7_217_131_632,
         }
     );

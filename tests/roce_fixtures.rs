@@ -560,7 +560,7 @@ const HOST_PFC_ANCHORS: [(&str, u64, u64); 2] = [
 ];
 
 #[test]
-fn p15_fixtures_match_their_frozen_anchors() {
+fn roce_fixtures_match_their_frozen_anchors() {
     for (name, bytes, fnv1a64) in ANCHORS.into_iter().chain(HOST_PFC_ANCHORS) {
         let actual = scalar_anchor(name);
         assert_eq!(

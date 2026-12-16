@@ -4,7 +4,7 @@ const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
 
 #[test]
-fn metal_omits_the_o13_continuation_fast_path() {
+fn metal_omits_the_cuda_continuation_fast_path() {
     for token in [
         "DAYS_ENABLE_SAME_TIME_CONTINUATION_FAST_PATH",
         "L_SAME_TIME_CONTINUATIONS",
@@ -24,7 +24,7 @@ fn metal_omits_the_o13_continuation_fast_path() {
 }
 
 #[test]
-fn cuda_retains_the_independently_tuned_o13_fast_path() {
+fn cuda_retains_the_continuation_fast_path() {
     for token in [
         "L_SAME_TIME_CONTINUATIONS",
         "is_same_time_tx_ready_continuation",

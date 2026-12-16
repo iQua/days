@@ -1443,8 +1443,8 @@ mod tests {
             .expect("the region exists");
         // The node's row offset precedes a five-word header and eight one-word pause bitsets.
         // This switch has no controllers.
-        let pre_h4_switch_row = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8;
-        assert_eq!(words.len() - region, 1 + pre_h4_switch_row);
+        let switch_row_without_resume_bits = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8;
+        assert_eq!(words.len() - region, 1 + switch_row_without_resume_bits);
 
         let mut tcp_host = switch_image(pfc_queue());
         tcp_host.nodes.push(crate::NodeDescriptor {
@@ -1463,10 +1463,10 @@ mod tests {
             .expect("host rows are planned")
             .expect("the region exists");
         // The host row has a header, no controllers, eight pause words and the empty list `[0]`.
-        let pre_h4_host_row = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8 + 1;
+        let host_row_without_resume_bits = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8 + 1;
         assert_eq!(
             words.len() - region,
-            2 + 1 + pre_h4_switch_row + pre_h4_host_row,
+            2 + 1 + switch_row_without_resume_bits + host_row_without_resume_bits,
             "a host row without queue pairs plans no bitset word"
         );
         assert_eq!(words[region + 2], 3, "the class word is unchanged");

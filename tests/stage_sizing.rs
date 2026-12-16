@@ -182,7 +182,7 @@ const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
 ];
 
 /// Generator stream IDs omitted from the LP lists save one word per distinct generator flow.
-fn p17_generator_id_bytes(image: &SimulationImage) -> usize {
+fn generator_id_bytes(image: &SimulationImage) -> usize {
     image
         .host_states
         .iter()
@@ -195,7 +195,7 @@ fn p17_generator_id_bytes(image: &SimulationImage) -> usize {
 
 /// Stream producers skip the heap plan's staging slots. Account for each staging record and its
 /// channel ID in `stream_state`, retaining one placeholder word for the empty staging plane.
-fn p18_staging_bytes(legacy: &DeviceSizingReport) -> usize {
+fn staging_bytes(legacy: &DeviceSizingReport) -> usize {
     let words = plane_words(legacy, "remote_staging");
     assert_eq!(words % 14, 0, "legacy staging records are 14 words");
     let slots = words / 14;
@@ -204,7 +204,7 @@ fn p18_staging_bytes(legacy: &DeviceSizingReport) -> usize {
 
 /// Route sharing saves the forward and reverse route words beyond the first copy of each distinct
 /// nonempty route.
-fn p18_shared_route_bytes(image: &SimulationImage) -> usize {
+fn shared_route_savings_bytes(image: &SimulationImage) -> usize {
     let every = image
         .flows
         .iter()
@@ -238,9 +238,9 @@ fn stageless_windowless_plans_keep_their_bytes() {
             .zip(exact_legacy_plans(&image))
         {
             let expected = if backend == "Metal" { metal } else { cuda }
-                - p17_generator_id_bytes(&image)
-                - p18_staging_bytes(&legacy)
-                - p18_shared_route_bytes(&image)
+                - generator_id_bytes(&image)
+                - staging_bytes(&legacy)
+                - shared_route_savings_bytes(&image)
                 - image.nodes.len() * (29 - 8) * size_of::<u64>()
                 - unused_ledger_bytes;
             assert_eq!(
