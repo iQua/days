@@ -206,7 +206,7 @@ const FIXTURES: [Fixture; 9] = [
 ];
 
 #[test]
-fn p14_fixtures_exercise_their_mechanisms_and_match_their_frozen_anchors() {
+fn dcqcn_pfc_fixtures_exercise_their_mechanisms_and_match_their_frozen_anchors() {
     for fixture in &FIXTURES {
         let image = lower(fixture.name);
         assert_eq!(
@@ -228,7 +228,7 @@ fn p14_fixtures_exercise_their_mechanisms_and_match_their_frozen_anchors() {
 /// Each built device must reproduce every fixture's frozen Scalar fingerprint.
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 #[test]
-fn p14_fixtures_match_their_anchors_on_every_built_device() {
+fn dcqcn_pfc_fixtures_match_their_anchors_on_every_built_device() {
     for fixture in &FIXTURES {
         let image = lower(fixture.name);
         #[cfg(all(feature = "metal", target_vendor = "apple"))]

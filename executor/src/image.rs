@@ -1559,8 +1559,8 @@ mod tests {
     /// DCQCN pairs keep the derived `Debug` bytes of the struct without the mode field.
     /// A fixed-rate pair appends its mode.
     #[test]
-    fn a_dcqcn_queue_pair_renders_as_the_pre_p17_derive() {
-        mod pre_p17 {
+    fn dcqcn_queue_pair_preserves_derived_debug_format() {
+        mod expected_dcqcn_debug {
             #[allow(dead_code)]
             #[derive(Debug)]
             pub struct RoceGenerator {
@@ -1597,7 +1597,7 @@ mod tests {
             window_parked: true,
             congestion_control: super::RoceCongestionControl::Dcqcn,
         };
-        let mirror = pre_p17::RoceGenerator {
+        let mirror = expected_dcqcn_debug::RoceGenerator {
             pacer: roce.pacer,
             controller: roce.controller,
             pacing_timer_payload: roce.pacing_timer_payload,

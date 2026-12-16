@@ -694,7 +694,7 @@ fn live_pfc_checkpoint_image(stop_time_ns: u64) -> SimulationImage {
 }
 
 #[test]
-fn p21_a3_proto_wfq_checkpoint_survives_a_pfc_bypass() {
+fn wfq_checkpoint_survives_a_pfc_bypass() {
     let mut image = path_image();
     image.switch_states[0].queues[0].scheduler = SchedulerKind::weighted_fair_queue(vec![1]);
     // One WFQ class, two PFC priorities. Only the first packet is paused.

@@ -680,7 +680,7 @@ fn scheduled_tcp_checkpoint_image(in_flight_segments: u64, total_segments: u64) 
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn p21_a3_proto_accepted_receive_ranges_agree_on_metal() {
+fn accepted_receive_ranges_agree_on_metal() {
     let mut image = scheduled_tcp_checkpoint_image(4, 5);
     image
         .initial_events
@@ -714,7 +714,7 @@ fn p21_a3_proto_accepted_receive_ranges_agree_on_metal() {
 }
 
 #[test]
-fn p21_a3_proto_marking_in_transit_does_not_change_the_sender_after_restart() {
+fn marking_in_transit_does_not_change_the_sender_after_restart() {
     let mut image = switched_tcp_image(TcpCongestionControl::cubic(MSS), SchedulerKind::Fifo, 64);
     image.switch_states[0].queues[0].drop_mark =
         days_executor::DropMarkPolicy::EcnRamp(days_executor::EcnRampPolicy {
@@ -741,7 +741,7 @@ fn p21_a3_proto_marking_in_transit_does_not_change_the_sender_after_restart() {
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn p21_a3_proto_marked_tcp_checkpoint_keeps_the_same_ledger_on_metal() {
+fn marked_tcp_checkpoint_keeps_the_same_ledger_on_metal() {
     let image = data_descendant_chain_forward_ecn_checkpoint();
     // The switch marked the data before the checkpoint. After delivery the
     // sender still holds the segment until its ACK reaches it at 459 ns.
@@ -759,7 +759,7 @@ fn p21_a3_proto_marked_tcp_checkpoint_keeps_the_same_ledger_on_metal() {
 }
 
 #[test]
-fn p21_a3_proto_cubic_slow_start_caps_growth_per_ack() {
+fn cubic_slow_start_caps_growth_per_ack() {
     let mut cc = TcpCongestionControl::cubic(MSS);
     cc.on_new_ack(MSS, 100, 100, MSS, MSS);
     assert_eq!(cc.cwnd_bytes(MSS), 2 * MSS);
@@ -774,7 +774,7 @@ fn p21_a3_proto_cubic_slow_start_caps_growth_per_ack() {
 }
 
 #[test]
-fn p21_a3_proto_tcp_rejects_a_wrapping_duplicate_segment() {
+fn tcp_rejects_a_wrapping_duplicate_segment() {
     let mut image = tcp_image(TcpCongestionControl::reno(MSS), u64::MAX);
     image.stop_time_ns = 0;
     let sender = &mut image.host_states[0];
@@ -805,7 +805,7 @@ fn p21_a3_proto_tcp_rejects_a_wrapping_duplicate_segment() {
 }
 
 #[test]
-fn p21_a3_proto_reno_above_threshold_does_not_shrink_on_a_clean_ack() {
+fn reno_above_threshold_does_not_shrink_on_a_clean_ack() {
     let mss = 40_000;
     let mut cc = TcpCongestionControl::reno(mss);
     let initial = cc.cwnd_bytes(mss);
@@ -818,7 +818,7 @@ fn p21_a3_proto_reno_above_threshold_does_not_shrink_on_a_clean_ack() {
 }
 
 #[test]
-fn p21_a3_proto_cubic_limits_the_congestion_avoidance_target() {
+fn cubic_limits_the_congestion_avoidance_target() {
     let mut cc = TcpCongestionControl::cubic(MSS);
     let rtt = 5_000_000_000;
     for packet in 1..128 {
@@ -837,7 +837,7 @@ fn p21_a3_proto_cubic_limits_the_congestion_avoidance_target() {
 }
 
 #[test]
-fn p21_a3_proto_partial_ack_does_not_start_a_second_recovery() {
+fn partial_ack_does_not_start_a_second_recovery() {
     let mut cc = TcpCongestionControl::reno(MSS);
     for packet in 1..=6 {
         cc.on_new_ack(MSS, packet * 100, 100, packet * MSS, packet * MSS);
@@ -2967,14 +2967,14 @@ fn device_sizing_derives_a_tcp_plan() {
     // slots with 12-word records (352 fewer bytes), for a 448-byte exact reduction. Scratch stays
     // image-derived.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
-    let t21_round_scratch_bytes =
+    let round_scratch_bytes =
         days_executor::device_sizing::round_scratch_words(checkpoint.nodes.len())
             .expect("round scratch must size")
             * std::mem::size_of::<u64>();
     // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
     // one word per distinct generator flow (this image's one TCP flow).
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
-    let p17_generator_id_bytes = checkpoint
+    let generator_id_bytes = checkpoint
         .host_states
         .iter()
         .flat_map(|state| &state.generators)
@@ -2986,7 +2986,7 @@ fn device_sizing_derives_a_tcp_plan() {
     // id per staging slot. This finished image's derived staging was the seed of two records per
     // LP.
     #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
-    let p18_staging_id_bytes = 2 * checkpoint.nodes.len() * std::mem::size_of::<u64>();
+    let staging_id_bytes = 2 * checkpoint.nodes.len() * std::mem::size_of::<u64>();
 
     #[cfg(all(feature = "metal", target_vendor = "apple"))]
     {
@@ -3002,7 +3002,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(metal.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             metal.memory_layout.total_event_arena_bytes(),
-            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes
+            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 
@@ -3020,7 +3020,7 @@ fn device_sizing_derives_a_tcp_plan() {
         assert_eq!(cuda.memory_layout.channel_stream_event_slots, 4);
         assert_eq!(
             cuda.memory_layout.total_event_arena_bytes(),
-            1_680 + t21_round_scratch_bytes - p17_generator_id_bytes - p18_staging_id_bytes
+            1_680 + round_scratch_bytes - generator_id_bytes - staging_id_bytes
         );
     }
 }
@@ -5081,7 +5081,7 @@ fn future_initial_tcp_segments_report_the_first_offender_in_initial_packet_order
 }
 
 #[test]
-fn p21_cpu_keeps_acknowledged_tcp_ready_token_in_checkpoint() {
+fn acknowledged_tcp_ready_token_cannot_be_imported() {
     let mut image = scheduled_tcp_checkpoint_image(2, 3);
     let source = &mut image.host_states[0];
     source.queue.push_back(PayloadId(2));
@@ -5126,7 +5126,7 @@ fn p21_cpu_keeps_acknowledged_tcp_ready_token_in_checkpoint() {
 }
 
 #[test]
-fn p21_tcp_scheduled_payload_belongs_to_its_flow() {
+fn tcp_scheduled_payload_belongs_to_its_flow() {
     let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
     // Add a second sender and receiver, keeping just flow 0's packet and event.
     let mut flow = image.flows[0].clone();
@@ -5153,7 +5153,7 @@ fn p21_tcp_scheduled_payload_belongs_to_its_flow() {
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 #[test]
-fn p21_a2_gpu_tcp_checkpoint_preserves_ecn_on_a_ledger_only_segment() {
+fn metal_restart_keeps_the_ledger_only_segment_unmarked() {
     // Scalar stopped after the switch marked the first segment, before delivery at 451 ns.
     let image = data_descendant_chain_forward_ecn_checkpoint();
     let marked = image
@@ -5353,7 +5353,7 @@ fn marked_tcp_completion_requires_a_remote_arrival() {
 }
 
 #[test]
-fn review_l7_ready_reject_resume() {
+fn reject_invalid_ready_on_resume() {
     let mut start = tcp_ready_checkpoint(false);
     start.stop_time_ns = 1_000_000_200;
     start.initial_events[1].key.time_ns = 1_000_000_100;
@@ -5647,14 +5647,14 @@ fn wire_twins(size: u64, first_ns: u64, twin_ns: u64) -> SimulationImage {
 }
 
 #[test]
-fn review_l9_wire_twin() {
+fn rejects_imported_tx_ready_with_duplicate_tcp_data_in_flight() {
     for (size, delivery) in [(128, 1), (128, 2), (128, 3), (1, 1), (500, 1)] {
         admission::reject_ready(&wire_twins(size, delivery, 2));
     }
 }
 
 #[test]
-fn review_l9_wire_twin_after_advancing_ack() {
+fn rejects_imported_tx_ready_with_a_late_duplicate_after_an_advancing_ack() {
     for size in [500, 512, 524] {
         for delivery in [5, 6] {
             admission::reject_ready(&wire_twins(size, 1, delivery));
@@ -5683,7 +5683,7 @@ fn delta_tcp_copy_moves() {
 }
 
 #[test]
-fn r2_advance() {
+fn rejects_imported_tx_ready_with_an_advancing_ack_and_queued_segment() {
     for release in [1, 499, 500, 1000] {
         // The ACK at 440 exposes the queued segment starting at 256
         // as a predecessor of the switch control, which fires at 500.
@@ -5726,21 +5726,21 @@ fn r2_advance() {
 }
 
 #[test]
-fn review_r2_two_wakes() {
+fn rejects_unreachable_pair_of_tx_ready_events() {
     for size in [500, MSS + 12, MSS] {
         admission::reject_ready(&two_wakes_checkpoint(size));
     }
 }
 
 #[test]
-fn review_r2_retired_copy() {
+fn retired_copy_cannot_justify_a_ready_event() {
     for size in [500, MSS + 12, MSS] {
         admission::reject_ready(&retired_copy_checkpoint(size));
     }
 }
 
 #[test]
-fn review_r3_sender_view() {
+fn rejects_imported_tx_ready_with_swapped_host_and_switch_packets() {
     let mut start = two_wakes_checkpoint(500);
     start.host_states[0].queue[0] = PayloadId(4);
     start.switch_states[0].queues[0].queue[0] = PayloadId(8);
@@ -5748,7 +5748,7 @@ fn review_r3_sender_view() {
 }
 
 #[test]
-fn review_r3_remote_copy() {
+fn remote_copy_cannot_justify_an_unreachable_wakeup() {
     let mut start = retired_copy_checkpoint(500);
     let source = &mut start.host_states[0];
     assert_eq!(source.queue.pop_back(), Some(PayloadId(6)));
@@ -5769,7 +5769,7 @@ fn review_r3_remote_copy() {
 }
 
 #[test]
-fn review_r3_ledger_only_predecessor() {
+fn rejects_imported_tx_ready_with_a_ledger_only_predecessor() {
     let mut start = retired_copy_checkpoint(500);
     assert_eq!(start.host_states[0].queue.pop_back(), Some(PayloadId(6)));
     // The sender's ledger trims 6, but the only live copy is remote 8.
@@ -5777,7 +5777,7 @@ fn review_r3_ledger_only_predecessor() {
 }
 
 #[test]
-fn p21_l9_retired_wakeup_cannot_depend_on_a_remote_twin() {
+fn retired_wakeup_cannot_depend_on_a_remote_twin() {
     for size in [1, 2, 128, 256] {
         admission::reject_ready(&retired_copy_checkpoint(size));
     }
@@ -5859,7 +5859,7 @@ fn add_delayed_trim_ack(start: &mut SimulationImage, acknowledgment: u64) {
 }
 
 #[test]
-fn review_r3_split_head() {
+fn rejects_imported_tx_ready_with_a_split_segment() {
     let mut start = delayed_trim_checkpoint(MSS);
     let head = start.initial_packets.last_mut().unwrap();
     assert_eq!(head.id, PayloadId(6));
@@ -6002,7 +6002,7 @@ fn tcp_ready_keeps_its_token_across_partial_ack_and_replacement() {
 }
 
 #[test]
-fn p21_l7b_delayed_ack() {
+fn rejects_imported_tx_ready_with_a_queued_ack() {
     let mut image = tcp_ack_burst_image(TcpCongestionControl::reno(MSS), 2 * MSS, &[0, 0]);
     image.stop_time_ns = 200;
     let sink = &mut image.host_states[1];
@@ -6045,7 +6045,7 @@ fn p21_l7b_delayed_ack() {
 }
 
 #[test]
-fn p21_l7b_foreign_rearm() {
+fn imported_timeout_cannot_overlap_a_possible_tcp_rearm() {
     let mut start = tcp_image(TcpCongestionControl::reno(MSS), 2 * MSS);
     start.stop_time_ns = 1_000_000_100;
     let mut image = admission::checkpoint(start, 1);
@@ -6079,7 +6079,7 @@ fn p21_l7b_foreign_rearm() {
 }
 
 #[test]
-fn p21_l7b_payload_reserve() {
+fn tcp_resumes_near_the_payload_sequence_limit() {
     let mut image = tcp_image(TcpCongestionControl::reno(MSS), MSS);
     image.stop_time_ns = 45;
     image.host_states[0].next_payload_seq = u64::MAX / 2 - 91;
@@ -6088,7 +6088,7 @@ fn p21_l7b_payload_reserve() {
 }
 
 #[test]
-fn p21_l9_last_byte_cannot_rearm_the_same_tcp_attempt() {
+fn last_byte_cannot_rearm_the_same_tcp_attempt() {
     let mut start = tcp_image(TcpCongestionControl::reno(MSS), 1);
     start.stop_time_ns = 1_000_000_100;
     let mut image = admission::checkpoint(start, 1);
@@ -6126,7 +6126,7 @@ fn timeout_at_ack(rto_ns: u64, remaining: u64) -> SimulationImage {
 }
 
 #[test]
-fn review_l9_timeout_at_ack() {
+fn simultaneous_timeout_and_ack_advance_the_payload_cursor_once() {
     for rto_ns in [41, TcpGenerator::INITIAL_RTO_NS] {
         for remaining in [4, 0] {
             let mut image = timeout_at_ack(rto_ns, remaining);
@@ -6140,7 +6140,7 @@ fn review_l9_timeout_at_ack() {
 }
 
 #[test]
-fn review_l9_timeout_at_ack_preserves_unclaimed_import() {
+fn timeout_at_ack_preserves_unclaimed_import() {
     for rto_ns in [41, TcpGenerator::INITIAL_RTO_NS] {
         for remaining in [4, 0] {
             let mut image = timeout_at_ack(rto_ns, remaining);

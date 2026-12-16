@@ -2562,7 +2562,7 @@ impl TransitionState<'_> {
     }
 
     #[test]
-    fn scalar_table_audit_rejects_probe_r2_helper() {
+    fn scalar_table_audit_rejects_receiver_scan_in_helper() {
         // Review probe R2 (fix round 1): the receiver scan moved into a helper outside the
         // stage-path functions, over the raw host state, called from the data-arrival handler.
         let source = CLEAN_SCALAR
@@ -2777,7 +2777,7 @@ mod legacy_scans { fn first(state: &HostState) -> Option<usize> { state.generato
     }
 
     #[test]
-    fn p21_host_table_audit_rejects_scans_inside_assertions() {
+    fn host_table_audit_rejects_scans_inside_assertions() {
         let scan = "state.generators.iter().any(|g| g.flow == flow)";
         for body in [format!("let _ = {scan};"), format!("assert!({scan});")] {
             let source = format!("fn check(state: &HostState, flow: FlowId) {{ {body} }}");

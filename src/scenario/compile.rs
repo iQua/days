@@ -7982,7 +7982,7 @@ retransmit_timeout_ns = {timeout}
         }
 
         #[test]
-        fn review_l9_late_tcp() {
+        fn late_tcp_rearm_respects_the_timer_horizon() {
             // Both initial deadlines fit. The first timeout backs off and the
             // second flow learns a larger RTO from its first advancing ACK.
             for (span, size, propagation) in [
@@ -8240,7 +8240,7 @@ initial_delay = 0.0
         }
 
         #[test]
-        fn review_r1_stage() {
+        fn stage_resumes_near_the_pacing_grid_limit() {
             stage_horizon_pair(2);
         }
 
@@ -8281,7 +8281,7 @@ initial_delay = 0.0
         }
 
         #[test]
-        fn review_r1_timed_ack() {
+        fn timed_ack_resumes_with_the_same_origin_sequence() {
             let image = timed_pairs("9168361865.660810867");
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
@@ -8594,18 +8594,18 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn p21_l9_host_pfc_restart_near_the_origin_limit() {
+        fn host_pfc_restart_near_the_origin_limit() {
             check_host_pfc_restart("9168361865.660810937", 0);
             check_host_pfc_restart("9168361865.660810938", 0);
         }
 
         #[test]
-        fn p21_l9_delayed_host_pfc_restart_near_the_origin_limit() {
+        fn delayed_host_pfc_restart_near_the_origin_limit() {
             check_host_pfc_restart("9168361865.660810940", 1);
         }
 
         #[test]
-        fn p21_l9_host_pfc_every_cut_at_the_last_admitted_stop() {
+        fn host_pfc_every_cut_at_the_last_admitted_stop() {
             for (stop, delay) in [("9168361865.660810939", 0), ("9168361865.660810940", 1)] {
                 let mut image = host_pfc_pairs(stop, delay);
                 let whole = run_scalar(&image, None).unwrap();
@@ -8634,7 +8634,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn review_l9_three_qp() {
+        fn three_queue_pairs_resume_near_the_origin_sequence_limit() {
             for (stop, rto_ns, cursor) in [
                 ("9063664025.915370479", 58, 98),
                 ("9074969592.923439554", 68, 98),
@@ -8685,7 +8685,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn review_l9_mixed_pfc_timers_with_packets_in_flight() {
+        fn mixed_pfc_timers_resume_with_packets_in_flight() {
             let image = mixed_pfc_timers("9212317256.147398924", None);
             admits(&image);
             let whole = run_scalar(&image, None).unwrap();
@@ -8705,12 +8705,12 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn review_l9_bidirectional_host_pfc() {
+        fn bidirectional_host_pfc_preserves_state_across_reload() {
             check_mixed_pfc_reload("9210937271.538199234", "[[1, 0]]", 101);
         }
 
         #[test]
-        fn review_l9_two_controller_host_pfc() {
+        fn two_host_pfc_controllers_preserve_state_across_reload() {
             check_mixed_pfc_reload("9210477368.538821441", "[[0, 2]]", 103);
         }
 
@@ -8734,7 +8734,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn p21_l9_host_pfc_reserves_invalidated_resume_wakeups() {
+        fn host_pfc_reserves_invalidated_resume_wakeups() {
             use days_executor::{
                 Event, EventKey, EventKind, PacketDescriptor, PacketKind, PayloadId, PfcHeader,
                 event_phase,
@@ -8823,7 +8823,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn p21_l9_fabricated_ack_width() {
+        fn reject_fabricated_ack_width() {
             let qp = pair(2000, 0, 2, 0);
             let image = lower(&format!("{LINE}{qp}ack_size_bytes = 40")).unwrap();
             let mut saved = checkpoint(image, 4001);
@@ -8839,7 +8839,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
         }
 
         #[test]
-        fn p21_l9_fabricated_nack_width() {
+        fn reject_fabricated_nack_width() {
             let lossy = include_str!("../../configs/roce/roce_gbn_lossy.toml");
             for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
                 let text = lossy.replace(

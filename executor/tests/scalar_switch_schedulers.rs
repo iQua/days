@@ -211,7 +211,7 @@ fn switch_departures(image: &SimulationImage) -> Vec<PayloadId> {
 }
 
 #[test]
-fn p21_a3_proto_wfq_uses_fluid_finish_times() {
+fn wfq_uses_fluid_finish_times() {
     let image = image(
         SchedulerKind::weighted_fair_queue(vec![1, 1, 1, 1]),
         &[
@@ -228,7 +228,7 @@ fn p21_a3_proto_wfq_uses_fluid_finish_times() {
 }
 
 #[test]
-fn p21_a3_proto_drr_resets_credit_when_a_queue_drains() {
+fn drr_resets_credit_when_a_queue_drains() {
     let image = image(
         SchedulerKind::deficit_round_robin(vec![1_500, 1_500]),
         &[
@@ -246,7 +246,7 @@ fn p21_a3_proto_drr_resets_credit_when_a_queue_drains() {
 }
 
 #[test]
-fn p21_a3_proto_drr_refill_cannot_overflow_a_validated_quantum() {
+fn drr_refill_cannot_overflow_a_validated_quantum() {
     // Every class-0 packet costs one byte. An idle class has zero
     // residual credit when a new round grants it the maximum quantum.
     let image = image(

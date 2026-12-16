@@ -403,7 +403,7 @@ fn ready_control_token_can_coexist_with_an_in_flight_payload() {
 }
 
 #[test]
-fn p21_l9_ready_cannot_outlive_its_in_flight_packet() {
+fn ready_cannot_outlive_its_in_flight_packet() {
     for stop in [5, 100] {
         for marked in [false, true] {
             let mut image = ready_token_and_remote_arrival_image();
@@ -425,7 +425,7 @@ fn p21_l9_ready_cannot_outlive_its_in_flight_packet() {
 }
 
 #[test]
-fn p21_l9_imported_timeout_cannot_extend_ready_packet_lifetime() {
+fn imported_timeout_cannot_extend_ready_packet_lifetime() {
     for marked in [false, true] {
         let mut image = ready_token_and_remote_arrival_image();
         image.initial_events[0].key.time_ns = 6;
@@ -475,7 +475,7 @@ fn add_source_timeout(image: &mut SimulationImage) {
 }
 
 #[test]
-fn review_l9_ready_timeout_variants() {
+fn timeout_does_not_make_an_unreachable_wakeup_valid() {
     for time_ns in [1, 4] {
         for marked in [false, true] {
             let mut image = ready_token_and_remote_arrival_image();
@@ -1423,7 +1423,7 @@ fn canonical_exchange_image() -> SimulationImage {
 }
 
 #[test]
-fn review_l9_queued_remote() {
+fn rejects_imported_tx_ready_at_both_host_and_switch() {
     let mut image = canonical_exchange_image();
     let switch = &mut image.switch_states[0];
     switch.queues[0].queue.push_back(PACKET);
@@ -3922,7 +3922,7 @@ fn cpu_arithmetic_overflow_aborts_with_the_scalar_error() {
 }
 
 #[test]
-fn p21_queued_packet_cannot_also_be_in_flight() {
+fn queued_packet_cannot_also_be_in_flight() {
     let mut image = causally_incompatible_positions_image();
     image.stop_time_ns = 2;
     // TxReady may name an earlier packet, but the packet actually waiting
@@ -3953,7 +3953,7 @@ fn p21_queued_packet_cannot_also_be_in_flight() {
 }
 
 #[test]
-fn p21_taking_states_invalidates_the_validation_verdict() {
+fn taking_states_invalidates_the_validation_verdict() {
     let image = in_flight_image(3);
     let validated = days_executor::ValidatedImage::new(image, Backend::Metal).unwrap();
     let mut input = days_executor::RunImage::from(validated);
@@ -3965,7 +3965,7 @@ fn p21_taking_states_invalidates_the_validation_verdict() {
 }
 
 #[test]
-fn p21_unowned_pacing_timer_cannot_change_residency_by_backend() {
+fn unowned_pacing_timer_cannot_change_residency_by_backend() {
     let mut image = image(1, 0, 1);
     add_sink_owned_egress(&mut image);
     image.initial_events[0].kind = EventKind::PacingTimer;

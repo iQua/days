@@ -490,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn p21_a2_gpu_rejects_a_linear_count_that_reaches_the_next_lp() {
+    fn rejects_a_linear_count_that_reaches_the_next_lp() {
         // Each LP owns one record. Reading two for LP 0 would also copy LP 1's record.
         CompactionPlan::new(
             "FEL",
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn p21_a2_gpu_rejects_a_live_record_in_a_zero_capacity_ring() {
+    fn rejects_a_live_record_in_a_zero_capacity_ring() {
         // The first flow owns no slots. The only physical record belongs to the second.
         CompactionPlan::new(
             "TCP segment ledger",

@@ -81,7 +81,7 @@ cc_algorithm = "TCPReno"
 /// `(base scenario text, table header or None for the root, inserted line, unknown key)`.
 fn cases() -> Vec<(String, Option<&'static str>, &'static str, &'static str)> {
     let file = |path: &str| std::fs::read_to_string(repository(path)).expect("read config");
-    let t26 = file("configs/dcqcn/dcqcn_single_flow.toml");
+    let single_flow_dcqcn = file("configs/dcqcn/dcqcn_single_flow.toml");
     let pfc = file("configs/dcqcn/dcqcn_single_flow_pfc.toml");
     let tiers = file("configs/benchmarks/evaluation/fat_tree_k8_tiered_delays.toml");
     let routing = file("configs/benchmarks/evaluation/cbr_k32_load_01.toml");
@@ -90,9 +90,19 @@ fn cases() -> Vec<(String, Option<&'static str>, &'static str, &'static str)> {
     let compute = file("configs/roce/roce_allgather_compute_lossy.toml");
     let fattree = file("configs/fattree.toml");
     vec![
-        (t26.clone(), None, "sead = 1", "sead"),
-        (t26.clone(), Some("[switch]"), "capacty = 3", "capacty"),
-        (t26.clone(), Some("[link]"), "mod = \"Bulk\"", "mod"),
+        (single_flow_dcqcn.clone(), None, "sead = 1", "sead"),
+        (
+            single_flow_dcqcn.clone(),
+            Some("[switch]"),
+            "capacty = 3",
+            "capacty",
+        ),
+        (
+            single_flow_dcqcn.clone(),
+            Some("[link]"),
+            "mod = \"Bulk\"",
+            "mod",
+        ),
         (pfc, Some("[link.pfc]"), "xof = [1]", "xof"),
         (
             tiers,
@@ -106,8 +116,18 @@ fn cases() -> Vec<(String, Option<&'static str>, &'static str, &'static str)> {
             "polcy = \"ShortestPath\"",
             "polcy",
         ),
-        (t26.clone(), Some("[[flow]]"), "prority = 1", "prority"),
-        (t26, Some("[flow.traffic]"), "sise = 1000", "sise"),
+        (
+            single_flow_dcqcn.clone(),
+            Some("[[flow]]"),
+            "prority = 1",
+            "prority",
+        ),
+        (
+            single_flow_dcqcn,
+            Some("[flow.traffic]"),
+            "sise = 1000",
+            "sise",
+        ),
         (
             cubic.clone(),
             Some("[[flow_set]]"),

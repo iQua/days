@@ -17,7 +17,7 @@ fn checkpoint(mut image: SimulationImage, end: u64) -> SimulationImage {
 }
 
 #[test]
-fn p21_compute_timer_cannot_finish_before_its_duration() {
+fn compute_timer_cannot_finish_before_its_duration() {
     let mut image = compile_config("configs/roce/roce_compute_dag.toml").unwrap();
     let timer = &mut image.initial_events[0];
     assert_eq!(timer.key.time_ns, 5000);
@@ -49,7 +49,7 @@ fn p21_compute_timer_cannot_finish_before_its_duration() {
 }
 
 #[test]
-fn p21_notify_cannot_arrive_before_crossing_its_lane() {
+fn notify_cannot_arrive_before_crossing_its_lane() {
     let mut image = checkpoint(
         compile_config("configs/rail/rail_mini_roce.toml").unwrap(),
         100,
@@ -90,7 +90,7 @@ fn p21_notify_cannot_arrive_before_crossing_its_lane() {
 }
 
 #[test]
-fn p21_inclusive_pacing_grid_exceeding_u64_is_rejected() {
+fn inclusive_pacing_grid_exceeding_u64_is_rejected() {
     let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     image.stop_time_ns = u64::MAX;
     for generator in image
@@ -108,7 +108,7 @@ fn p21_inclusive_pacing_grid_exceeding_u64_is_rejected() {
 }
 
 #[test]
-fn p21_metal_rejects_roce_timeout_reserved_as_none() {
+fn all_backends_reject_roce_timeouts_without_service_headroom() {
     let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     image.stop_time_ns = 0;
     for host in &mut image.host_states {
@@ -174,7 +174,7 @@ fn p21_metal_rejects_roce_timeout_reserved_as_none() {
 }
 
 #[test]
-fn p21_late_duplicate_requires_reverse_channels_after_roce_completion() {
+fn late_duplicate_requires_reverse_channels_after_roce_completion() {
     let mut image = compile_config("configs/host_priority/roce_ack_first.toml").unwrap();
     let run = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     assert!(run.pending_events.is_empty());
@@ -242,7 +242,7 @@ fn p21_late_duplicate_requires_reverse_channels_after_roce_completion() {
 }
 
 #[test]
-fn p21_tcp_and_roce_cannot_claim_the_same_timeout() {
+fn tcp_and_roce_cannot_claim_the_same_timeout() {
     let mut image = checkpoint(
         compile_config("configs/host_pfc/host_pfc_multi_qp_tcp.toml").unwrap(),
         7500,
@@ -307,7 +307,7 @@ fn p21_tcp_and_roce_cannot_claim_the_same_timeout() {
 }
 
 #[test]
-fn p21_drr_refill_must_account_for_an_empty_class_rejoining() {
+fn drr_refill_must_account_for_an_empty_class_rejoining() {
     let image = compile_config("tests/fixtures/drr_refill.toml").unwrap();
     let run = run_scalar(&image, None)
         .expect("an accepted DRR queue must be able to refill without overflow");
@@ -315,7 +315,7 @@ fn p21_drr_refill_must_account_for_an_empty_class_rejoining() {
 }
 
 #[test]
-fn p21_scalar_event_count_excludes_cancelled_tcp_timers() {
+fn scalar_event_count_excludes_cancelled_tcp_timers() {
     let config = "configs/leanguard/tcp_reno.toml";
     let image = compile_config(config).unwrap();
     let rounds = days_executor::run_scalar_rounds(&image, None).unwrap();
@@ -343,7 +343,7 @@ fn p21_scalar_event_count_excludes_cancelled_tcp_timers() {
 }
 
 #[test]
-fn p21_controller_rows_at_one_host_resume_have_a_total_order() {
+fn controller_rows_at_one_host_resume_have_a_total_order() {
     use days_executor::run_cpu_with_observations;
     // Just before the first RESUME for host 1, give each parked pair a
     // controller cut due 1 ns before that RESUME.

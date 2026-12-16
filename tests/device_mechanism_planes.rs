@@ -81,7 +81,7 @@ fn evaluation_fixtures_plan_no_dcqcn_or_pfc_words() {
 }
 
 #[test]
-fn p14_fixtures_plan_their_mechanism_state() {
+fn dcqcn_pfc_fixtures_plan_their_mechanism_state() {
     for (name, pfc, dcqcn) in [
         ("dcqcn/dcqcn_single_flow.toml", false, 1),
         ("dcqcn/dcqcn_single_flow_pfc.toml", true, 1),
@@ -105,7 +105,7 @@ fn p14_fixtures_plan_their_mechanism_state() {
 /// TCP uses class 3 for both and keeps `3`. Bits 16 and above hold the queue pair's slot
 /// in the host's parked bitset. One host uses slots 0, 1 and 2, and two others use slot 0.
 #[test]
-fn p15_fixtures_plan_their_queue_pair_and_host_pfc_state() {
+fn roce_fixtures_plan_their_queue_pair_and_host_pfc_state() {
     for (name, pairs) in [
         ("roce/roce_gbn_lossy.toml", 2),
         ("roce/roce_lossless_pfc.toml", 2),

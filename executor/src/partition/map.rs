@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn p21_a4_part_one_partition_can_own_an_all_lp_hint() {
+    fn one_partition_can_own_an_all_lp_hint() {
         use super::{PartitionHint, PartitionMap, PartitionPolicy};
 
         let image = crate::stage_sizing::tests::local_request_reply_image();

@@ -35,7 +35,7 @@ fn cuda_source() -> String {
 /// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
 /// (the parked bitsets), P18 f2park (out-of-line CUDA floor-rule helpers) and FAB-B (hop-by-hop
 /// credit flow control) added to the kernels.
-const LANE_B_FUNCTIONS: [&str; 57] = [
+const MECHANISM_FUNCTIONS: [&str; 57] = [
     "compute_timer",
     "credit_ingress_for_link",
     "credit_mark_parked",
@@ -98,7 +98,7 @@ const LANE_B_FUNCTIONS: [&str; 57] = [
 
 /// Plane reads that exist only for Lane B: the PFC region offset, the DCQCN receiver marker and the
 /// stage region offset (P16 G1).
-const LANE_B_READS: [&str; 3] = [
+const MECHANISM_READS: [&str; 3] = [
     "params[P_PFC_OFFSET]",
     "DCQCN_RECEIVER_NO_CNP",
     "params[P_STAGE_OFFSET]",
@@ -228,7 +228,7 @@ fn entry_points(source: &str) -> Vec<(usize, String)> {
     for (index, line) in lines.iter().enumerate() {
         let text = code(line);
         // A call is the name followed by `(`, or by template arguments (`name<MECHANISMS>(`).
-        let calls = LANE_B_FUNCTIONS
+        let calls = MECHANISM_FUNCTIONS
             .iter()
             .filter(|function| {
                 text.match_indices(**function).any(|(at, _)| {
@@ -241,7 +241,7 @@ fn entry_points(source: &str) -> Vec<(usize, String)> {
                 })
             })
             .map(|function| format!("{function}("));
-        let reads = LANE_B_READS
+        let reads = MECHANISM_READS
             .iter()
             .filter(|read| text.contains(**read))
             .map(|read| (*read).to_owned());
@@ -250,7 +250,7 @@ fn entry_points(source: &str) -> Vec<(usize, String)> {
             continue;
         }
         let function = enclosing_function(&lines, index).unwrap_or_default();
-        if LANE_B_FUNCTIONS.contains(&function.as_str()) || indent(text) == 0 {
+        if MECHANISM_FUNCTIONS.contains(&function.as_str()) || indent(text) == 0 {
             // A Lane B function's own body, or its definition line.
             continue;
         }
@@ -262,7 +262,7 @@ fn entry_points(source: &str) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn every_lane_b_entry_point_tests_the_specialization_constant() {
+fn every_mechanism_entry_point_tests_the_specialization_constant() {
     for (backend, source, constant) in kernels() {
         let lines = source.lines().collect::<Vec<_>>();
         let sites = entry_points(&source);

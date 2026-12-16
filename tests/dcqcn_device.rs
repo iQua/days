@@ -88,20 +88,20 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
 /// run and two cases where CNPs coincide with alpha ticks, a rate increase or a pending
 /// decrease check. Resume both coincidence cases at 1.7 ms with the controllers armed.
 fn dcqcn_images() -> Vec<(String, SimulationImage)> {
-    let t26 = lower("dcqcn/dcqcn_single_flow.toml");
+    let single_flow_dcqcn = lower("dcqcn/dcqcn_single_flow.toml");
     let multi = strip_inert_pfc(lower("dcqcn/dcqcn_multi_zero_xoff.toml"));
     let one_second = strip_inert_pfc(lower("dcqcn/dcqcn_1s_zero_xoff.toml"));
     let coincident = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident.toml"));
     let pending = strip_inert_pfc(lower("dcqcn_controller/dcqcn_mlx_coincident_pending.toml"));
     let mut images = vec![
-        ("dcqcn_single_flow".to_owned(), t26.clone()),
+        ("dcqcn_single_flow".to_owned(), single_flow_dcqcn.clone()),
         ("dcqcn_multi".to_owned(), multi.clone()),
         ("dcqcn_1s".to_owned(), one_second),
         ("dcqcn_mlx_coincident".to_owned(), coincident.clone()),
         ("dcqcn_mlx_coincident_pending".to_owned(), pending.clone()),
     ];
     for (name, image, step) in [
-        ("dcqcn_single_flow", &t26, 25_000),
+        ("dcqcn_single_flow", &single_flow_dcqcn, 25_000),
         ("dcqcn_multi", &multi, 9_000_000),
     ] {
         let mut horizon = step;

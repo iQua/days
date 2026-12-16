@@ -69,7 +69,7 @@ fn packet(image: &SimulationImage, id: PayloadId) -> days_executor::PacketDescri
 }
 
 #[test]
-fn every_p15_fixture_lowers_to_queue_pairs_with_receivers_and_two_tokens() {
+fn every_roce_fixture_lowers_to_queue_pairs_with_receivers_and_one_pacing_token() {
     for name in FIXTURES {
         let image = lower_fixture(name);
         let pairs = queue_pairs(&image);
