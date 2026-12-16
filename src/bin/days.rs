@@ -9,14 +9,18 @@
 //! A device engine that this binary was not built for is an explicit error naming the missing
 //! feature; the engine is never chosen automatically.
 
-use std::fmt::{self, Debug, Write as _};
+#[path = "days/output.rs"]
+mod output;
+use output::Output;
+#[cfg(test)]
+use output::fingerprint;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
-use days::scenario::compile_config_validated;
+use days::scenario::compile_config_with_source;
 use days::topos::route::RouteWorkers;
 #[cfg(any(
     test,
@@ -101,6 +105,12 @@ struct Cli {
     /// Engine to run: the Scalar oracle, the CPU executor, or a device executor.
     #[arg(long, value_enum)]
     engine: Engine,
+    /// Save state.txt and summary.json. Complete states can be very large.
+    #[arg(long, value_name = "DIR")]
+    output: Option<PathBuf>,
+    /// Allow replacing results in a non-empty output directory.
+    #[arg(long, requires = "output")]
+    force: bool,
     /// Optional exclusive endpoint for a shorter partial run (every engine).
     #[arg(long)]
     exclusive_horizon_ns: Option<u64>,
@@ -546,19 +556,20 @@ mod warm_start {
 
     #[cfg(any(all(feature = "metal", target_vendor = "apple"), feature = "cuda"))]
     pub(super) fn dump(
+        output: &mut super::Output,
         path: &std::path::Path,
         warm_start: &CapacityWarmStart,
     ) -> Result<(), String> {
         std::fs::write(path, encode(warm_start))
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
-        println!(
+        output.record(format_args!(
             "record=days_capacity_warm_start path={} channels={} \
              tcp_receiver_classes={} tcp_ledger_flows={}",
             path.display(),
             warm_start.channel_events_by_stream.len(),
             warm_start.tcp_receiver_ranges_by_base.len(),
             warm_start.tcp_ledger_segments_by_flow.len(),
-        );
+        ));
         Ok(())
     }
 }
@@ -569,35 +580,15 @@ struct Fingerprint {
     fnv1a64: u64,
 }
 
-struct FingerprintWriter(Fingerprint);
-
-impl fmt::Write for FingerprintWriter {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        self.0.bytes = self
-            .0
-            .bytes
-            .checked_add(value.len() as u64)
-            .ok_or(fmt::Error)?;
-        self.0.fnv1a64 = value.bytes().fold(self.0.fnv1a64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(FNV1A64_PRIME)
-        });
-        Ok(())
-    }
-}
-
-/// FNV-1a over the pretty `Debug` rendering of a value, streamed without materializing it.
-fn fingerprint(value: &impl Debug) -> Fingerprint {
-    let mut writer = FingerprintWriter(Fingerprint {
-        bytes: 0,
-        fnv1a64: FNV1A64_OFFSET_BASIS,
-    });
-    write!(&mut writer, "{value:#?}").expect("debug serialization length must fit in u64");
-    writer.0
-}
-
-fn print_result(engine: &str, result: &RunResult, lowering_ns: u128, run_ns: u128) {
-    let fingerprint = fingerprint(result);
-    println!(
+fn print_result(
+    output: &mut Output,
+    engine: &str,
+    result: &RunResult,
+    lowering_ns: u128,
+    run_ns: u128,
+) -> Result<(), String> {
+    let fingerprint = output.fingerprint(result)?;
+    output.record(format_args!(
         "record=days_result engine={engine} lowering_ns={lowering_ns} \
          run_ns={run_ns} result_bytes={} result_fnv1a64={:016x} pending_events={} \
          resident_packets={} sourced_packets={} departed_packets={} received_packets={} \
@@ -610,7 +601,8 @@ fn print_result(engine: &str, result: &RunResult, lowering_ns: u128, run_ns: u12
         result.summary.departed_packets,
         result.summary.received_packets,
         result.summary.dropped_packets,
-    );
+    ));
+    Ok(())
 }
 
 /// Exit status for an argument or availability error, the code clap uses for its own argument
@@ -645,6 +637,7 @@ fn engine_available(engine: Engine) -> Result<(), String> {
 }
 
 fn run(cli: &Cli) -> Result<(), String> {
+    let mut output = Output::new(cli)?;
     let lowering_started = Instant::now();
     // P18 c4: a device engine's image is validated once, here, for that device; the Scalar and
     // CPU engines run what the Scalar validation accepts, as before.
@@ -653,35 +646,50 @@ fn run(cli: &Cli) -> Result<(), String> {
         Engine::Cuda => Backend::Cuda,
         Engine::Scalar | Engine::Cpu => Backend::Scalar,
     };
-    let (image, manifest) =
-        compile_config_validated(&cli.config, RouteWorkers::available(), backend)
+    let (scenario, source) =
+        compile_config_with_source(&cli.config, RouteWorkers::available(), backend)
             .map_err(|error| format!("failed to lower {}: {error}", cli.config.display()))?;
     let lowering_ns = lowering_started.elapsed().as_nanos();
+    let sha256 = cli
+        .output
+        .as_ref()
+        .map(|_| days::utils::sha256::sha256_hex(source.as_bytes()));
+    drop(source);
+    let (image, manifest) = (scenario.image, scenario.manifest);
+    drop(scenario.nodes);
     // An AICB scenario's run manifest (P16 H3): what the run was made from, before its result.
     if let Some(manifest) = manifest {
-        println!("{manifest}");
+        output.record(format_args!("{manifest}"));
     }
     match cli.engine {
-        Engine::Scalar => run_scalar_engine(cli, &image, lowering_ns),
-        Engine::Cpu => run_cpu_engine(cli, &image, lowering_ns),
+        Engine::Scalar => run_scalar_engine(&mut output, cli, &image, lowering_ns),
+        Engine::Cpu => run_cpu_engine(&mut output, cli, &image, lowering_ns),
         Engine::Metal | Engine::Cuda => {
-            print_protocol(cli);
+            output.record(format_args!("{}", protocol_record(cli)));
             match cli.engine {
-                Engine::Metal => run_metal(cli, image, lowering_ns),
-                _ => run_cuda(cli, image, lowering_ns),
+                Engine::Metal => run_metal(&mut output, cli, image, lowering_ns),
+                _ => run_cuda(&mut output, cli, image, lowering_ns),
             }
         }
-    }
+    }?;
+    output
+        .finish(sha256)
+        .map_err(|e| format!("failed to save results: {e}"))
 }
 
-fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
+fn run_scalar_engine(
+    output: &mut Output,
+    cli: &Cli,
+    image: &SimulationImage,
+    lowering_ns: u128,
+) -> Result<(), String> {
     let timer = Instant::now();
     let (result, events) = run_scalar_with_event_count(image, cli.exclusive_horizon_ns)
         .map_err(|error| format!("scalar run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
 
     let summary = result.summary;
-    println!(
+    output.record(format_args!(
         "record=days_scalar config={} stop_time_ns={} next_pending_ns={:?} pending_events={} \
          certified_lookahead_ns={:?} events={} \
          sourced_packets={} sourced_bytes={} \
@@ -703,13 +711,17 @@ fn run_scalar_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> R
         summary.received_bytes,
         summary.dropped_packets,
         summary.dropped_bytes,
-        elapsed.as_nanos()
-    );
-    print_result("scalar", &result, lowering_ns, elapsed.as_nanos());
-    Ok(())
+        elapsed.as_nanos(),
+    ));
+    print_result(output, "scalar", &result, lowering_ns, elapsed.as_nanos())
 }
 
-fn run_cpu_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Result<(), String> {
+fn run_cpu_engine(
+    output: &mut Output,
+    cli: &Cli,
+    image: &SimulationImage,
+    lowering_ns: u128,
+) -> Result<(), String> {
     let config = cli.cpu_config();
     let chunk = match config.granularity {
         ChunkGranularity::Static => "static".to_owned(),
@@ -725,6 +737,7 @@ fn run_cpu_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Resu
             .map_err(|error| format!("CPU run failed: {error:?}"))?;
         let wall_ns = timer.elapsed().as_nanos();
         print_cpu_record(
+            output,
             &cli.config,
             repetition,
             config.workers,
@@ -736,13 +749,14 @@ fn run_cpu_engine(cli: &Cli, image: &SimulationImage, lowering_ns: u128) -> Resu
             &run.totals,
             run.result.summary,
         );
-        print_result("cpu", &run.result, lowering_ns, wall_ns);
+        print_result(output, "cpu", &run.result, lowering_ns, wall_ns)?;
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn print_cpu_record(
+    output: &mut Output,
     path: &Path,
     repetition: usize,
     workers: usize,
@@ -842,7 +856,7 @@ fn print_cpu_record(
         )
     };
 
-    println!(
+    output.record(format_args!(
         "record=days_cpu config={path} repetition={repetition} mode=cpu workers={workers} \
          chunk={chunk} static_partition={static_partition} straggler_threshold={} \
          rounds={round_count} events={total_events} \
@@ -862,16 +876,12 @@ fn print_cpu_record(
         summary.sourced_packets,
         summary.received_packets,
         summary.dropped_packets,
-    );
+    ));
 }
 
 /// The mean of `count` values whose round-ordered sum is `sum`; 1.0 for no values.
 fn mean(sum: f64, count: u64) -> f64 {
     if count == 0 { 1.0 } else { sum / count as f64 }
-}
-
-fn print_protocol(cli: &Cli) {
-    println!("{}", protocol_record(cli));
 }
 
 /// The `record=days_protocol` line for a device engine. `cuda_device` names the CUDA ordinal the
@@ -958,7 +968,12 @@ fn cuda_available() -> Result<(), String> {
 }
 
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
-fn run_metal(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), String> {
+fn run_metal(
+    output: &mut Output,
+    cli: &Cli,
+    image: ValidatedImage,
+    lowering_ns: u128,
+) -> Result<(), String> {
     use days_executor::{MetalConfig, MetalExecutor, ObservationMode};
 
     let executor =
@@ -999,12 +1014,12 @@ fn run_metal(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), 
     .map_err(|error| format!("Metal run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
-        warm_start::dump(path, &run.capacity_warm_start)?;
+        warm_start::dump(output, path, &run.capacity_warm_start)?;
     }
     let (retry_count, grown_stream_count) = capacity_retry_counts(&run.capacity_retry_trace);
     let channel_capacity_distribution =
         channel_capacity_distribution(&run.channel_stream_capacity_distribution);
-    println!(
+    output.record(format_args!(
         "record=days_device engine=metal wall_ns={} device_ns={} rounds={} \
          transitions={} continuation_relaunches={} retry_count={retry_count} \
          grown_stream_count={grown_stream_count} \
@@ -1018,18 +1033,27 @@ fn run_metal(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), 
         run.capacity_retry_trace,
         run.same_time_continuations,
         round_kernel_name(run.round_kernel),
-    );
-    print_result("metal", &run.result, lowering_ns, run_ns);
-    Ok(())
+    ));
+    print_result(output, "metal", &run.result, lowering_ns, run_ns)
 }
 
 #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
-fn run_metal(_cli: &Cli, _image: ValidatedImage, _lowering_ns: u128) -> Result<(), String> {
+fn run_metal(
+    _output: &mut Output,
+    _cli: &Cli,
+    _image: ValidatedImage,
+    _lowering_ns: u128,
+) -> Result<(), String> {
     metal_available()
 }
 
 #[cfg(feature = "cuda")]
-fn run_cuda(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), String> {
+fn run_cuda(
+    output: &mut Output,
+    cli: &Cli,
+    image: ValidatedImage,
+    lowering_ns: u128,
+) -> Result<(), String> {
     use days_executor::{CudaConfig, CudaExecutor, ObservationMode};
 
     let executor = CudaExecutor::on_device(cli.cuda_device())
@@ -1070,12 +1094,12 @@ fn run_cuda(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), S
     .map_err(|error| format!("CUDA run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
-        warm_start::dump(path, &run.capacity_warm_start)?;
+        warm_start::dump(output, path, &run.capacity_warm_start)?;
     }
     let (retry_count, grown_stream_count) = capacity_retry_counts(&run.capacity_retry_trace);
     let channel_capacity_distribution =
         channel_capacity_distribution(&run.channel_stream_capacity_distribution);
-    println!(
+    output.record(format_args!(
         "record=days_device engine=cuda wall_ns={} device_ns={} rounds={} \
          transitions={} continuation_relaunches={} retry_count={retry_count} \
          grown_stream_count={grown_stream_count} \
@@ -1089,13 +1113,17 @@ fn run_cuda(cli: &Cli, image: ValidatedImage, lowering_ns: u128) -> Result<(), S
         run.capacity_retry_trace,
         run.same_time_continuations,
         round_kernel_name(run.round_kernel),
-    );
-    print_result("cuda", &run.result, lowering_ns, run_ns);
-    Ok(())
+    ));
+    print_result(output, "cuda", &run.result, lowering_ns, run_ns)
 }
 
 #[cfg(not(feature = "cuda"))]
-fn run_cuda(_cli: &Cli, _image: ValidatedImage, _lowering_ns: u128) -> Result<(), String> {
+fn run_cuda(
+    _output: &mut Output,
+    _cli: &Cli,
+    _image: ValidatedImage,
+    _lowering_ns: u128,
+) -> Result<(), String> {
     cuda_available()
 }
 

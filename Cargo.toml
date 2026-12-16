@@ -21,7 +21,7 @@ required-features = ["viz"]
 
 [features]
 serving = []
-viz = ["days-executor/viz", "dep:tempfile", "dep:rustix"]
+viz = ["days-executor/viz", "dep:rustix"]
 test = ["days-executor/planner-test-hooks"]
 metal = ["days-executor/metal"]
 cuda = ["days-executor/cuda"]
@@ -40,7 +40,7 @@ rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2"
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 toml = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -52,4 +52,3 @@ nexosim = { path = "crates/nexosim" }
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
-tempfile = "3"

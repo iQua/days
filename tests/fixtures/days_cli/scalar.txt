@@ -1,0 +1,2 @@
+record=days_scalar config=configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml stop_time_ns=1152000 next_pending_ns=None pending_events=0 certified_lookahead_ns=Some(1001) events=8464 sourced_packets=512 sourced_bytes=384000 received_packets=256 received_bytes=373760 dropped_packets=0 dropped_bytes=0 wall_ns={int}
+record=days_result engine=scalar lowering_ns={int} run_ns={int} result_bytes=102538 result_fnv1a64=b39c4c693ba3e330 pending_events=0 resident_packets=0 sourced_packets=512 departed_packets=2816 received_packets=256 dropped_packets=0
