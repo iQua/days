@@ -1,11 +1,8 @@
-//! P15 host-link PFC: the validator's rules for a host's egress pause state.
+//! Validate host egress pause state in the lossless incast fixture.
 //!
-//! A host owns `HostState::pfc` exactly when its egress link is PFC-controlled; its pause sets
-//! name only the switch LPs that monitor that link; and its parked list holds exactly the queue
-//! pairs a paused tick parked that can still restart (`evidence/P15/hostpfc-design.md` §3, §5, and
-//! LeanGuard's writer contract, `leanguard.md` §12). Checkpoints of the lossless host-PFC incast,
-//! taken mid-pause, revalidate on Scalar and CPU; the same checkpoints with one rule broken are
-//! refused; and the device backends refuse host-link PFC until the device lane ports it.
+//! Each PFC-controlled host link needs pause state. Only switches monitoring that link
+//! can pause it. The parked list must identify exactly the pairs waiting for a resume.
+//! Scalar and CPU revalidate mid-pause checkpoints. Scalar must reject each mutation.
 
 use std::path::Path;
 
@@ -69,7 +66,7 @@ fn host_pfc_mut(image: &mut SimulationImage, host: usize) -> &mut HostPfcState {
         .expect("the host owns egress pause state")
 }
 
-/// P15 lane R4: every backend accepts host-link PFC (the devices hold host rows in the PFC region).
+/// Every backend accepts host-link PFC. Devices store host rows in the PFC region.
 #[test]
 fn the_lowered_image_validates_on_every_backend() {
     let image = lower(None);
@@ -156,14 +153,11 @@ fn mid_pause_checkpoints_revalidate_and_pin_the_parked_list() {
     );
 }
 
-/// Fix round 1 of the host-PFC review (M2, R3): the parked list's upkeep after an ACK, NACK or
-/// timeout restart. On the multi-pair, TCP-on-a-paused-class variant
-/// (`configs/p15/hostpfc_multi_qp_tcp.toml`), checkpoints every 250 us over its first 10 ms
-/// revalidate on Scalar and CPU (2 workers). At least one checkpoint lands inside a window between
-/// a restart of a pause-parked pair (an `ack`, `nack` or `timeout` row taking the pacer from
-/// `parked` to `armed`) and its re-park (that flow's next row, a `class_paused` tick): there a
-/// stale parked-list entry would be refused, so the executor's upkeep is pinned, not only the
-/// validator's rule.
+/// An ACK, NACK or timeout that restarts a parked pair must remove it from the host's
+/// parked list, even if its next tick parks it again. The multi-pair fixture with TCP
+/// on the paused class (`configs/p15/hostpfc_multi_qp_tcp.toml`) exercises this interval.
+/// Validate checkpoints every 250 us for 10 ms on Scalar and two-worker CPU, including
+/// at least one after the restart and before the next `class_paused` tick.
 #[test]
 fn checkpoints_inside_a_restart_window_revalidate() {
     use days_executor::{

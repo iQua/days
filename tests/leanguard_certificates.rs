@@ -130,7 +130,7 @@ fn certificates(name: &str, image: &SimulationImage, families: &[Family]) -> Vec
 }
 
 /// The image that resumes `image` from its Scalar state at `horizon_ns` (the checkpoint of
-/// `tests/p16_pfc_service_identity.rs`), and that state.
+/// `tests/pfc_service_identity.rs`), and that state.
 fn resumed(image: &SimulationImage, horizon_ns: u64) -> (SimulationImage, RunResult) {
     let checkpoint =
         run_scalar_with_observations(image, Some(horizon_ns), ObservationMode::Full).unwrap();

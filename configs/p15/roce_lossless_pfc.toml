@@ -1,8 +1,7 @@
-# P15 lane R1 fixture (RoCE queue pairs), derived from configs/p14/dcqcn_multi_zero_xoff.toml:
-# the same 4-switch line (hosts 0..3 on switches 0..3, 1 Gbps ports) and DCQCN controller keys
-# scaled to 1 Gbps. Lossless arm: a 2->1 incast into host 0 on class 0 with PFC on class 0 and
-# no ECN marking (threshold = capacity), so the bottleneck is held by PFC alone. Contract
-# (tests/p15_roce_fixtures.rs): every QP completes; no drop, NACK or timeout; PFC pauses occur.
+# Two queue pairs converge on host 0 over the four-switch line in
+# configs/p14/dcqcn_multi_zero_xoff.toml. The 1 Gbps ports use PFC on class 0.
+# The ECN threshold equals queue capacity, leaving PFC to control the bottleneck.
+# tests/roce_fixtures.rs checks for pauses and completion without drops, NACKs or timeouts.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

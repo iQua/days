@@ -9,7 +9,7 @@
 //! scheduler certificate records. Removing just the FIFO records must recover every FIFO
 //! fingerprint from before those records were included.
 //!
-//! Run `cargo test -p days --test p16_pfc_service_identity` in the default matrix.
+//! Run `cargo test -p days --test pfc_service_identity` in the default matrix.
 
 use std::fs;
 
@@ -59,7 +59,7 @@ const ANCHORS: [(&str, &[(u64, u64)]); 5] = [
             (267_721, 0x5035_b69e_d708_56fb),
         ],
     ),
-    // Updated at P21 L10 (RC-30 exact DKS fluid WFQ and RC-29 DRR credit reset on drain).
+    // WFQ uses exact fluid finish times. DRR resets credit when a queue drains.
     (
         "WFQ",
         &[
@@ -254,11 +254,9 @@ fn stripping_fifo_records_restores_each_pre_certificate_fingerprint() {
     assert_eq!(fingerprints, FIFO_BEFORE_CERTIFICATES);
 }
 
-/// The incasts exercise the first-eligible plan where the anchors hold it: under FIFO and WFQ,
-/// decisions serve packets behind a paused head (the FIFO ones through the class order, the WFQ
-/// ones by search), and FIFO reads stay within the per-decision budget of
-/// `tests/p16_pfc_service_budget.rs`, from the start and from paused checkpoints, where the FIFO
-/// class order is built from the starting state.
+/// FIFO and WFQ must serve packets behind a paused head. FIFO uses the per-class order
+/// and WFQ searches the queue. FIFO must meet the average read budget in
+/// `tests/pfc_service_budget.rs` even when it rebuilds the order from a paused checkpoint.
 #[cfg(feature = "test")]
 #[test]
 fn incasts_serve_past_paused_heads_without_reading_the_queue() {

@@ -1,6 +1,4 @@
-//! P15 lane R3: collective stages over RoCE queue pairs lower with their queue-pair keys, seeds
-//! and gated state (`days-gpu/evidence/P15/collectives-design.md` §1, §2, §5.1, §6.1; rulings C1,
-//! C3 and C5 of Oct 1, 2026).
+//! Lowering RoCE collective stages into queue pairs with stable seeds and pacing tokens.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -98,9 +96,9 @@ fn roce_collectives_lower_one_queue_pair_per_stage_with_their_keys() {
     }
 }
 
-/// Ruling C1: both tokens of every RoCE stage are allocated at lowering; C5: a gated stage holds
-/// its anchors at zero, a parked pacer, and no pending event; a root stage lowers exactly as a
-/// plain queue pair (its first tick at the initial delay).
+/// Each stage gets one pacing token at lowering. A root has a pending tick. A gated
+/// stage keeps its pacer parked, its time anchors at zero and its controller pristine
+/// until release.
 #[test]
 fn gated_roce_stages_hold_their_tokens_zero_anchors_and_no_event() {
     for name in [
@@ -120,7 +118,7 @@ fn gated_roce_stages_hold_their_tokens_zero_anchors_and_no_event() {
             let FlowGeneratorKind::Roce(roce) = generator.kind else {
                 unreachable!()
             };
-            // The Mellanox-form controller owns no token (P16): one pacing token per stage.
+            // The controller needs no separate timer token.
             let packet = packets
                 .get(&roce.pacing_timer_payload)
                 .unwrap_or_else(|| panic!("{name}: a stage token is resident"));
@@ -208,7 +206,7 @@ fn roce_collectives_need_a_nonempty_chunk_per_rank() {
     );
 }
 
-/// Ruling C3: the retransmission timeout may be off on a RoCE collective, as on a plain pair.
+/// RoCE collective stages can disable retransmission timeouts just like plain pairs.
 #[test]
 fn roce_collectives_accept_the_timeout_off() {
     let name = "roce_allgather_lossless.toml";
@@ -228,8 +226,8 @@ fn roce_collectives_accept_the_timeout_off() {
     )));
 }
 
-/// Design note §2: a stage queue pair's seed hashes its key's content, not its ordinal, so an
-/// unrelated RoCE flow with a different key (which changes the ordinals) leaves it unchanged.
+/// A stage seed hashes the queue-pair key's contents. Adding an unrelated flow that
+/// shifts the key's ordinal must preserve the seed.
 #[test]
 fn roce_stage_seeds_hash_key_content_not_ordinals() {
     let base = fixture_text("roce_ring_lossy.toml");
@@ -282,7 +280,7 @@ retransmit_timeout_ns = 500000
     assert_eq!(seeds(&alone), seeds(&one_order));
 }
 
-/// Design note §2: a TCP collective's stages keep their seeds next to a RoCE collective.
+/// Adding a RoCE collective preserves the TCP collective's stage seeds.
 #[test]
 fn tcp_stage_seeds_do_not_see_roce_collectives() {
     let mixed = lower("roce_tcp_mixed_collectives.toml");

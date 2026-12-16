@@ -176,9 +176,8 @@ fn lossless_pfc_completes_without_loss_or_recovery() {
     assert!(contract.pfc_controls > 0, "{contract:?}");
 }
 
-/// Host-link PFC (§10.1 of `evidence/P15/hostpfc-design.md`): the switches pause the sender NICs,
-/// the paused queue pairs park and resume, and nothing is lost, with no retransmission timeout to
-/// fall back on.
+/// Host-link PFC must keep the incast lossless with retransmission timeouts disabled.
+/// The switches pause the sender NICs, and the affected queue pairs park and resume.
 #[test]
 fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
     let image = lower("hostpfc_incast_lossless.toml");
@@ -213,13 +212,10 @@ fn host_pfc_incast_pauses_sender_nics_and_loses_nothing() {
     no_host_starts_a_paused_class(&image, &result);
 }
 
-/// Host egress eligibility (ruling H1 (a)), checked semantically: no host starts transmitting a
-/// packet whose class (`packet_priority`) is paused at that host, per the host's `PfcControl`
-/// records. A packet's first departure is its originating host's (data from the flow's source,
-/// feedback from its target; departures are in event-key order), and the service started one
-/// serialization time earlier on the host's egress link, at a `TxReady` (phase 2) that follows
-/// every PFC frame (phase 0) of that instant. Returns the number of packets a pause held and its
-/// RESUME released: host service starts at the instant a RESUME unpaused the packet's class there.
+/// No host may start transmitting a packet while its class is paused. Subtract one
+/// serialization time from each packet's first departure to recover the host's service
+/// start. Apply all `PfcControl` records through that instant because PFC frames precede
+/// `TxReady` at the same timestamp. Count starts that coincide with a RESUME lifting a pause.
 fn no_host_starts_a_paused_class(image: &SimulationImage, result: &RunResult) -> usize {
     use std::collections::{BTreeMap, BTreeSet};
     let records = &result
@@ -298,13 +294,9 @@ fn no_host_starts_a_paused_class(image: &SimulationImage, result: &RunResult) ->
     released
 }
 
-/// Fix round 1 of the host-PFC review (M1, M2): several queue pairs on one host, and a TCP flow on
-/// the paused class beside them (`configs/p15/hostpfc_multi_qp_tcp.toml`).
-/// - One RESUME at host 1 restarts several pause-parked pairs: `resume` rows share event keys.
-/// - The TCP flow's packets wait at host 2 while class 3 is paused there, so egress eligibility
-///   decides real service starts: no host starts a paused-class packet, checked semantically.
-/// - Lossless, every queue pair and the TCP flow complete, and Scalar = CPU at 1-4 workers with
-///   full observation (records included).
+/// In `configs/p15/hostpfc_multi_qp_tcp.toml`, host 1 runs several queue pairs and host 2
+/// sends TCP traffic on the same paused class. All five pairs and the TCP flow must finish
+/// without loss. A single RESUME must restart multiple pairs.
 #[test]
 fn several_queue_pairs_and_tcp_on_a_paused_class() {
     let image = lower("hostpfc_multi_qp_tcp.toml");
@@ -335,7 +327,7 @@ fn several_queue_pairs_and_tcp_on_a_paused_class() {
         [true],
         "the TCP flow on the paused class completes"
     );
-    // Amendment 2: some RESUME restarts two or more pairs, one row each at the RESUME's key.
+    // Each restarted pair contributes one row at the RESUME's event key.
     let mut resumes_by_key = std::collections::BTreeMap::<_, usize>::new();
     for record in &result
         .diagnostics
@@ -458,8 +450,7 @@ fn nack_only_profile_has_no_timeout_and_can_stall() {
     assert!(stalled.1.snd_una < stalled.1.pacer.total_bytes);
 }
 
-/// The P15 fixture's CNPs are ECN echoes on ACKs since P16 (rulings D4-D6): the congestion signal
-/// still flows under PFC, with no CNP at all.
+/// Under PFC, queue pairs still echo ECN marks on ACKs and NACKs. No separate CNP is sent.
 #[test]
 fn echoes_under_pfc_complete_every_queue_pair() {
     let result = run_identical("roce_cnp_under_pfc.toml");
@@ -528,18 +519,9 @@ fn scalar_anchor(name: &str) -> (u64, u64) {
     fingerprint(&result)
 }
 
-/// Frozen at authoring (`b448d08`, 2026-10-01, sim), with `roce_mixed_tcp` re-frozen at `e32bf1f`
-/// when it moved to an ACK every 4 packets; every anchor re-frozen at P16 D1 (2026-10-03, Mac) for
-/// the Mellanox-form controller, the ECN echo (no CNP) and the queue-pair window fields
-/// (`days-gpu/evidence/P16/dcqcn-impl/anchors.md`): the anchors the device lane proves Metal and CUDA
-/// against. `run_identical` shows CPU at 1-4 workers equal to Scalar; the `days` CLI cross-check
-/// (Scalar and CPU at 2 workers) is `days-gpu/evidence/P15/qp-impl/sim/p15_anchors.tsv`. Every
-/// anchor re-frozen at P16 ecnramp (2026-10-08, Mac) for the byte ECN step; with `drop_mark`
-/// normalized, `roce_cnp_under_pfc` and `roce_feedback_priority` mark fewer data packets (ACKs now
-/// count their 60 B toward the 50,000 B step) and the rest are unchanged
-/// (`days-gpu/evidence/P16/ecnramp/refreeze-compare-c6.txt`). P18 ackfix (2026-10-13, Mac) re-froze
-/// `roce_cnp_under_pfc` and `roce_feedback_priority` for decision D16b: their hosts both send and
-/// acknowledge, and their ACKs now lead the host queue (`days-gpu/evidence/P18/ackfix/`).
+/// Frozen Scalar summary fingerprints. In `roce_cnp_under_pfc` and `roce_feedback_priority`,
+/// hosts both send and acknowledge data. RoCE ACKs take priority at the host and their
+/// queued bytes count toward the switch's 50,000-byte ECN threshold.
 const ANCHORS: [(&str, u64, u64); 7] = [
     ("roce_lossless_pfc.toml", 46_261, 0xaa03_bbd8_1cd7_b0c5),
     ("roce_gbn_lossy.toml", 46_488, 0x9159_37dc_3c0c_15fb),
@@ -547,21 +529,17 @@ const ANCHORS: [(&str, u64, u64); 7] = [
     ("roce_nack_only.toml", 35_181, 0xdd48_bebf_f7f0_7cb1),
     ("roce_cnp_under_pfc.toml", 57_734, 0x53db_c9e5_6ced_42d3),
     ("roce_feedback_priority.toml", 57_735, 0xcfc7_1a67_970b_d572),
-    // Updated at P21 L11 (Days TCP v1: NewReno / RFC 9438 CUBIC).
+    // The RoCE pairs acknowledge every four packets while sharing a bottleneck with TCP.
     ("roce_mixed_tcp.toml", 52_642, 0x4e3c_6abf_c4c7_e05d),
 ];
 
-/// Host-link PFC anchors (`p15/hostpfc`, frozen at `c26865f` on the Mac; the sim gate's CLI
-/// confirms them on Linux, Scalar and CPU at 2 workers); re-frozen at P16 D1 and ecnramp with the
-/// others.
+/// Frozen Scalar summary fingerprints for host-link PFC with and without competing TCP.
 const HOST_PFC_ANCHORS: [(&str, u64, u64); 2] = [
     (
         "hostpfc_incast_lossless.toml",
         67_898,
         0x2974_fef5_6bb8_bae3,
     ),
-    // Fix round 1: the Summary anchor of the multi-QP and TCP variant (frozen on the Mac at
-    // c762428's code; the sim gate's CLI confirms it on Linux).
     ("hostpfc_multi_qp_tcp.toml", 78_210, 0x1a69_bd0c_f289_d7e5),
 ];
 
@@ -579,9 +557,8 @@ fn p15_fixtures_match_their_frozen_anchors() {
     }
 }
 
-/// The HPCC 64->1 incast with host-link PFC (§10.2 of `evidence/P15/hostpfc-design.md`): router 0
-/// pauses the sender NICs, nothing is lost, and every queue pair completes with HPCC's profile
-/// (no retransmission timeout). Release-only, like the anchor below.
+/// In the HPCC 64-to-1 incast, router 0 pauses the sender NICs. All pairs must finish
+/// without loss or retransmission timeouts.
 #[test]
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_incast_with_host_pfc_loses_nothing() {
@@ -601,17 +578,14 @@ fn hpcc_incast_with_host_pfc_loses_nothing() {
     assert!(contract.resumes > 0, "{contract:?}");
 }
 
-/// The HPCC cross-check fixture's anchor; ignored in the default matrix (64 queue pairs at 100
-/// Gbps; run it in release: `cargo test --release -p days --test p15_roce_fixtures -- --ignored`).
+/// Run both HPCC checks for 64 queue pairs at 100 Gbps with
+/// `cargo test --release -p days --test roce_fixtures -- --ignored`.
 #[test]
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_fixture_matches_its_frozen_anchor() {
     assert_eq!(
         scalar_anchor("hpcc_incast64_dragonfly.toml"),
-        // Re-frozen at c26865f: the fixture re-sized for host-link PFC (hostpfc-design.md §10.2);
-        // re-frozen at P16 D1 for the Mellanox-form controller and the ECN echo; re-frozen at P16
-        // ecnramp for the byte ECN step (unchanged with `drop_mark` normalized); re-frozen at
-        // P21 L8 (RC-20: actual 60 B ACK size in PFC ingress max_frame_bytes).
+        // The PFC ingress bound accounts for this fixture's 60-byte ACKs.
         (1_279_643, 0x98b2_7c76_1370_cd5e)
     );
 }

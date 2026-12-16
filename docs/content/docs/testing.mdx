@@ -46,7 +46,7 @@ When you add a gate test, run it once on an inverted control, an input with the 
 
 CI runs the four commands above, plus `cargo test -p xtask`, in debug, as parallel `test-shard`
 jobs. `.github/test-shards.sh` holds the layout: six shards, each a list of units, where a unit is
-a whole package, one integration-test target (`days:p15_roce_fixtures`), one target with its
+a whole package, one integration-test target (`days:roce_fixtures`), one target with its
 ignored tests included (`days:l17_replay+ignored`), or `days:rest`, every `days` target not named
 in another unit. `rest` first runs the package's default `--no-run` build, so every example and
 test target still compiles as the unsharded command compiled it, then runs the remaining targets,
@@ -55,9 +55,9 @@ then the doctests.
 ```text
 validation              days-validation
 width-via-load          days:width_via_load_fixtures days:p16_aicb_scenario
-roce-fixtures-executor  days:p15_roce_fixtures days-executor
-roce-collectives        days:p15_roce_collectives days:p16_aicb_runs
-                        days:executor_small_lookahead days:p16_roce_window
+roce-fixtures-executor  days:roce_fixtures days-executor
+roce-collectives        days:roce_collectives days:p16_aicb_runs
+                        days:executor_small_lookahead days:roce_window
 leanguard               days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv
                         days:leanguard_run_days days:leanguard_testgen_seeds
                         days:l16_manifest+ignored days:l16_transport+ignored

@@ -1,10 +1,7 @@
-# P18 ackfix (window-throttle design F1, decision D16b): DCQCN CNPs lead the host NIC queue.
-# Hosts 2 and 3 each send an unreliable DCQCN flow to host 0 at the 1 Gbps line rate, so host 0's
-# switch port marks (ECN at 2,000 B) and host 0's notification point answers with CNPs, while host
-# 0 sends its own DCQCN flow to host 2 at line rate, so its NIC queue holds its own data when a
-# CNP is queued.
-# Contract (tests/p18_ack_first.rs): a CNP is served ahead of the data its host had queued and not
-# yet started; CPU and the devices match Scalar.
+# Hosts 2 and 3 send unreliable DCQCN flows to host 0 at 1 Gbps each.
+# The switch marks at 2,000 B, so host 0 sends CNPs while its own line-rate flow
+# to host 2 has data waiting. In tests/host_control_priority.rs each CNP must depart
+# before that waiting data. CPU and device results must match Scalar.
 seed = 42
 edges = [[0, 1], [1, 2], [1, 3]]
 hosts = [0, 2, 3]

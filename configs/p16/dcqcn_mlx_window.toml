@@ -1,14 +1,11 @@
-# P16 D1 ruling D7: the queue-pair window (SimAI `HAS_WIN` and `VAR_WIN`; design note
-# days-gpu evidence/P16/dcqcn-design.md section 4). The 3->1 incast of
-# configs/p15/hostpfc_incast_lossless.toml (host-link PFC on class 3, feedback on class 0) with ECN
-# marking at 5% of a 300-packet queue, so echoes cut the pairs' rates and a variable window
-# shrinks with them, a second queue pair on host 1, and XON at 18,000 B (P15: 10,000 B), so a
-# host pause is short enough to begin and end inside a window park. Windows: host 1 a fixed 200,000 B (it
-# drives host 1's pauses) and a fixed 4,000 B paced every 8 us, one packet of credit per tick,
-# so its status is Blocked by the window alone (window-parked while host 1 is paused); host 2 a
-# variable 20,000 B; host 3 a variable 8,000 B. Contract (tests/p16_roce_window.rs):
-# window-blocked ticks park without credit until feedback; a window-parked pair sits in a class
-# paused at its host and is not restarted by the RESUME; every queue pair completes.
+# Three sources send to host 0 with class 3 data and class 0 feedback, as in
+# configs/p15/hostpfc_incast_lossless.toml. ECN marking at 5% of a 300-packet queue
+# reduces rates and shrinks the variable windows on hosts 2 and 3 (20,000 and 8,000 B).
+# Host 1 has two fixed windows. The 200,000 B pair drives pauses while the 4,000 B pair
+# earns one packet every 8 us and can stall on its window alone. XON at 18,000 B lets a
+# pause begin and end during that stall.
+# tests/roce_window.rs checks that the stalled pair earns no credit until feedback,
+# that RESUME leaves it parked and that every pair completes.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

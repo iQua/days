@@ -1,37 +1,22 @@
-//! P16 PFC service budget: a service decision at a PFC switch queue does work, and allocates,
-//! independently of the queue's depth.
+//! Bound packet lookups and allocations for FIFO service at PFC switch queues.
 //!
-//! Until P16 every `TxReady` decision at a PFC queue built the whole-queue eligible-packet plan:
-//! for every queued entry it looked up the packet, its flow's PFC class and its incoming link, and
-//! it pushed four vectors (`queue_serves_head` returned false whenever a queue had PFC). On the
-//! HPCC incast (`configs/p15/hpcc_incast64_dragonfly.toml`) the mean queue depth at a decision is
-//! 676, so the run read 173 M entries over 256,000 decisions, about 1.39x `main`'s Scalar
-//! instructions at about 217 instructions per entry (`days-gpu/evidence/P16/dcqcn-review.md`,
-//! finding F2). A completed transmission at a PFC queue and every PFC control frame searched the
-//! queue in the same way.
+//! A FIFO queue builds its per-class order at the first pause. It can then locate the first
+//! eligible packet without scanning the queue. On the HPCC incast
+//! (`configs/p15/hpcc_incast64_dragonfly.toml`), scanning the whole queue at each decision
+//! would read about 173 million entries across 256,000 decisions.
 //!
-//! **What is counted.** A test-only probe
-//! (`days_executor::scalar::run_scalar_counting_pfc_service_for_testing`) counts the `TxReady`
-//! decisions made at PFC queues and the queued entries the PFC service paths *read*: an entry is
-//! read when its packet record is looked up, for its PFC class or its incoming link. The paths are
-//! the `TxReady` decision, the first-eligible search after a transmission completes, and the
-//! search on a PFC control frame. The allocations are those the calling thread makes during the
-//! Scalar run, counted by this binary's thread-local allocator.
+//! `run_scalar_counting_pfc_service_for_testing` counts `TxReady` decisions and packet
+//! lookups for PFC class or incoming link. Reads during transmission completion and PFC
+//! control handling count toward the same budget of two reads per decision on average.
+//! The allocator counts allocations and reallocations on the calling thread throughout
+//! the Scalar run, including work outside PFC service.
 //!
-//! **The budgets.** The fixtures here use FIFO queues, the discipline every RoCE and HPCC fixture
-//! uses. A decision at such a queue reads one entry, the packet it serves (for its class and
-//! incoming link). With a class paused, the queue's per-class order finds the first eligible packet
-//! without reading the queue; building that order reads the queue once, when the queue is first
-//! paused. [`MAX_READS_PER_DECISION`] (2) is the bound. The whole-queue paths read 9.5 to 10.8
-//! entries per decision on the three RoCE and host-link fixtures, 1.0 on `dcqcn_t26_pfc` (whose
-//! queues hold one packet at a decision), and 676 on the HPCC incast. The allocation caps are
-//! stated where they are defined. Static priority and WFQ queues search from the head up to the
-//! first eligible packet, as their admission does, and DRR and WRR keep the whole eligible list
-//! their schedulers choose from; `tests/p16_pfc_service_identity.rs` holds all five disciplines to
-//! the bytes they served before.
+//! Static priority and WFQ search from the head when a class is paused. DRR and WRR select
+//! from the full eligible list. `tests/pfc_service_identity.rs` checks the results of all
+//! five disciplines against frozen fingerprints.
 //!
-//! Run: `cargo test -p days --features test --test p16_pfc_service_budget` (debug or release);
-//! the HPCC case is release-only: add `--release -- --ignored`.
+//! Run `cargo test -p days --features test --test pfc_service_budget` in debug or release.
+//! Add `--release -- --ignored` for the release-only HPCC case.
 #![cfg(feature = "test")]
 #![allow(unsafe_code)]
 
@@ -72,7 +57,7 @@ fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
-/// Queued entries the PFC service paths may read per `TxReady` decision at a PFC queue.
+/// Maximum average queued entries read per `TxReady` decision over the run.
 const MAX_READS_PER_DECISION: u64 = 2;
 
 fn lower(name: &str) -> SimulationImage {
@@ -139,15 +124,13 @@ enum Allocations {
     Total(u64),
 }
 
-/// Allocations per PFC decision allowed on the small FIFO fixtures, all allocations of the run
-/// included. Measured when this budget was set (allocations / decisions): the whole-queue plan
-/// made 5.6 to 9.3 per decision in release, its four vectors growing to the eligible count on
-/// every decision; the depth-independent plans make 0.5 to 1.7 in release and 1.1 to 2.8 in
-/// debug, where the consistency assertions allocate too.
+/// On the small FIFO fixtures, building a full eligible list measured 5.6 to 9.3 allocations
+/// per decision in release. The per-class order measured 0.5 to 1.7 in release and 1.1 to 2.8
+/// in debug, including consistency checks.
 const MAX_ALLOCATIONS_PER_DECISION: u64 = 4;
 
-/// The HPCC incast's whole Scalar run (release). Measured when this budget was set: 6,448,319
-/// with the whole-queue plan, 1,749,235 with the depth-independent plans.
+/// The full HPCC incast measured 6,448,319 allocations with whole-queue scans and
+/// 1,749,235 with per-class ordering in release.
 const MAX_HPCC_ALLOCATIONS: u64 = 2_000_000;
 
 #[test]
@@ -182,7 +165,7 @@ fn dcqcn_t26_pfc_serves_within_budget() {
     );
 }
 
-/// The HPCC incast: 256,000 decisions at a mean depth of 676 before P16. Release-only.
+/// The release-only HPCC incast averages 676 queued packets at a service decision.
 #[test]
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn hpcc_incast_serves_within_budget() {

@@ -34,7 +34,7 @@ const ROCE_FIXTURES: &[&str] = &[
 ];
 
 /// Devices must reproduce the Scalar summary lengths and FNV-1a64 hashes of the pretty-printed
-/// `Debug` output in `tests/p15_roce_collectives.rs`.
+/// `Debug` output in `tests/roce_collectives.rs`.
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",

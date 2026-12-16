@@ -1,11 +1,9 @@
-//! P16 D1 condition 1 (`days-gpu/plans/briefs/p16/dcqcn-go.md`): on every DCQCN and queue-pair
-//! fixture, the lazy controller of the executor equals the test-only eager oracle
-//! (`executor/tests/support/dcqcn_oracle.rs`: three timers, every alpha tick applied as it fires).
+//! Compare the executor's lazy DCQCN controller with the eager oracle in
+//! `executor/tests/support/dcqcn_oracle.rs`, which applies each alpha tick as it fires.
 //!
-//! The oracle sees only the feedback times the run recorded. Each DCQCN row of a flow is replayed in
-//! `EventKey` order: the oracle fires its timers up to the row's bound, takes the row's feedback, and
-//! must then equal the row's `after` state field for field at every feedback and at the freeze, and
-//! in every rate-relevant field at every other row (alpha is lazy between feedbacks and cuts).
+//! Replay each flow in event order. Fire timers strictly before the row's bound, then apply
+//! any feedback. The entire controller state must agree after feedback and at the freeze.
+//! Between those points, the executor can defer alpha updates, so compare the rate state.
 
 #[path = "../executor/tests/support/dcqcn_oracle.rs"]
 mod oracle;
@@ -20,8 +18,8 @@ use days_executor::{
 };
 use oracle::{EagerDcqcn, rate_state_matches};
 
-/// Every DCQCN and queue-pair fixture of `configs/p14`, `configs/p15` and `configs/p16`, except
-/// the 64-pair HPCC incast, which the release-only test below covers.
+/// DCQCN and queue-pair fixtures from `configs/p14`, `configs/p15` and `configs/p16`.
+/// A separate release-only test covers the 64-pair HPCC incast.
 const FIXTURES: [&str; 31] = [
     "p14/dcqcn_10s_zero_xoff.toml",
     "p14/dcqcn_1s_zero_xoff.toml",
@@ -63,12 +61,9 @@ struct Coverage {
     freezes: usize,
     cuts: u64,
     increases: u64,
-    /// Feedbacks at exactly an instant the eager oracle had pending.
+    /// Feedback arrivals that coincide with at least one oracle timer.
     coincident_feedbacks: usize,
-    /// Fix round 1 (review F1): the same-instant classes. A feedback at `t` (phase 0) precedes
-    /// every timer at `t` (ruling D3), so each class pins one ordering: an alpha tick, a
-    /// rate-increase (RP) fire, a pending decrease check, and an idle decrease-grid instant (the
-    /// grid fires with nothing pending, so a feedback there opens a cut at `t`, not `t + D`).
+    /// Count each timer separately because one arrival can coincide with several timers.
     on_alpha_tick: usize,
     on_rp_fire: usize,
     on_pending_decrease: usize,
@@ -175,11 +170,10 @@ fn the_lazy_controller_equals_the_eager_oracle_on_every_fixture() {
     );
 }
 
-/// The synthetic images put feedback in the same nanosecond as alpha ticks, rate-increase fires and
-/// decrease checks, pending and idle. Each must reach its controllers with feedback that cuts before
-/// its flows finish (an unreliable flow's controller freezes when it has sent its last byte, ruling
-/// D11), and together they must land feedback exactly on every class of instant (review F1): a
-/// feedback at `t` precedes every timer at `t` (ruling D3), so each class pins one ordering.
+/// Feedback precedes timers at the same timestamp. In particular, feedback at an idle
+/// decrease check can trigger a cut immediately. Each fixture must produce feedback and
+/// a rate cut. Together they must cover ties with alpha ticks, rate increases and both
+/// pending and idle decrease checks.
 #[test]
 fn the_coincident_fixtures_exercise_same_instant_order() {
     let mut total = Coverage::default();

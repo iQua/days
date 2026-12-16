@@ -1,9 +1,8 @@
-//! P15 lane R1: lowering of RoCE queue pairs (`flow_type = "RoCE"`).
+//! Lowering of RoCE queue pairs (`flow_type = "RoCE"`).
 //!
-//! A queue pair is a reliable DCQCN flow: the `[flow.traffic.dcqcn]` table configures its exact
-//! controller and pacer, and `[flow.traffic.roce]` its Go-back-N reliability (design note
-//! `days-gpu/evidence/P15/qp-design.md` §6, rulings D5, D7 and D8). These tests pin the lowered
-//! records, the defaults, the refusals and the canonical identity of every `configs/p15` fixture.
+//! These fixtures use `[flow.traffic.dcqcn]` to configure the controller and pacer and
+//! `[flow.traffic.roce]` to configure Go-Back-N recovery. Check the initial sender and
+//! receiver state, option defaults, invalid combinations and flow identity across reorderings.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +18,7 @@ fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
 }
 
-/// Every `configs/p15` fixture. Each must lower before any test names its contract.
+/// Queue-pair scenarios from `configs/p15`, including the 64-sender HPCC incast.
 const FIXTURES: [&str; 8] = [
     "roce_lossless_pfc.toml",
     "roce_gbn_lossy.toml",
@@ -107,7 +106,7 @@ fn every_p15_fixture_lowers_to_queue_pairs_with_receivers_and_two_tokens() {
                 packet(&image, roce.pacing_timer_payload).kind,
                 PacketKind::RocePacingTimer
             );
-            // The Mellanox-form controller owns no token and no event (P16 ruling D2).
+            // The pacer owns the timer token. The controller schedules no separate event.
             let token = packet(&image, roce.pacing_timer_payload);
             assert_eq!((token.flow, token.size_bytes), (flow, 0), "{name}");
             assert_eq!(
@@ -133,7 +132,7 @@ fn every_p15_fixture_lowers_to_queue_pairs_with_receivers_and_two_tokens() {
                 if name == "roce_feedback_priority.toml" {
                     1
                 } else if name == "hpcc_incast64_dragonfly.toml" {
-                    // P16 ruling D16: HPCC's switch queues ACKs in the data class.
+                    // HPCC's switch queues ACKs in the data class.
                     3
                 } else {
                     descriptor.priority
@@ -171,7 +170,7 @@ fn queue_pair_keys_lower_with_their_defaults_and_the_hpcc_profile() {
         assert_eq!(receiver.ack_size_bytes, 60);
         let descriptor = &hpcc.flows[flow.0 as usize];
         assert_eq!(descriptor.target.0 % 6, 0);
-        // P16 ruling D16: ACKs ride the data class, as at HPCC's switch.
+        // Data and feedback share priority 3 at the HPCC switch.
         assert_eq!((descriptor.priority, descriptor.feedback_priority), (3, 3));
     }
     // HPCC host n maps to Days host 6 (n - 1): the receiver is host 0 and the senders are
@@ -264,8 +263,8 @@ fn queue_pair_options_are_refused_where_they_do_not_apply() {
         ),
         "cnp_priority",
     );
-    // P16: a queue pair echoes ECN on its ACKs and sends no CNP (ruling D4), and the paper-form
-    // keys are rejected by name (ruling D9).
+    // Queue pairs echo ECN on ACKs and NACKs, so a separate CNP interval is invalid.
+    // Check the diagnostic for each unsupported controller option.
     for (line, expected) in [
         ("cnp_interval_ns = 0\n", "cnp_interval_ns"),
         ("mi_factor = 0.5\n", "mi_factor"),

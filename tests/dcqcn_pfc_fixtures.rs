@@ -1,17 +1,10 @@
-//! P14 Lane B fixture gates for the DCQCN controller/CNP and PFC device ports.
+//! DCQCN congestion notifications and PFC pause and resume across backends.
 //!
-//! The fixtures in `configs/p14/` replace the legacy-simulator configs (`configs/dcqcn_*.toml`,
-//! `configs/ci/leanguard_{dcqcn,pfc}.toml`, `configs/pfc.toml`), which the current compiler does not
-//! lower (orchestrator ruling, 2026-09-27; `days-gpu/evidence/P14/lane-b/report.md`). Each one is
-//! pinned three ways:
-//!
-//! 1. **Mechanism contract**: the counts that make the fixture worth running on a device (CNPs
-//!    sourced, PFC control frames delivered, DCQCN transitions, PFC state present) are asserted, so
-//!    an edit that stops a fixture exercising its mechanism fails here.
-//! 2. **Cross-backend identity**: Scalar and CPU at two worker counts return byte-identical
-//!    `RunResult`s. Device identity is asserted by the device conformance tests.
-//! 3. **Frozen anchor**: the Scalar `RunResult` fingerprint recorded when the fixture was authored,
-//!    the same FNV-1a64 over the pretty `Debug` rendering that `days` prints as `result_fnv1a64`.
+//! The fixtures in `configs/p14/` exercise the current compiler's transport and switch models.
+//! Full Scalar observations pin CNP and transition counts alongside the configured PFC queues
+//! and active monitors. In summary mode, CPU runs with two and four workers must match the
+//! Scalar `RunResult`. Scalar and each built device must reproduce the frozen byte length and
+//! FNV-1a64 hash of the pretty `Debug` rendering (`result_fnv1a64` in `days`).
 
 use std::fmt::{self, Debug, Write as _};
 use std::path::PathBuf;
@@ -161,14 +154,9 @@ const fn fixture(
     }
 }
 
-/// Frozen at authoring (tree `e625b9e`, 2026-09-27); re-frozen at P16 D1 (2026-10-03, Mac) for the
-/// Mellanox-form controller (rulings D2, D11, D17): no control ticks, one `tick` row per pacing
-/// tick, frozen controllers ignore later CNPs. The five single-flow zero-XOFF fixtures see no CE,
-/// so their controllers stay pristine and their final states, and anchors, now coincide (their
-/// durations differed only in control ticks). `leanguard_pfc_executable` (no DCQCN) is unmoved.
-/// Old and new values: `days-gpu/evidence/P16/dcqcn-impl/anchors.md`. Re-frozen at P16 ecnramp
-/// (2026-10-08, Mac) for the byte ECN step: every ECN fixture's result is unchanged with the
-/// queues' `drop_mark` normalized (`days-gpu/evidence/P16/ecnramp/refreeze-compare-c6.txt`).
+/// The five single-flow fixtures with zero XOFF see no CE marks and generate no CNPs.
+/// Their controllers stay pristine. Each records 200 pacing ticks and reaches the same
+/// final state, so all five share a fingerprint despite their different run durations.
 const FIXTURES: [Fixture; 9] = [
     fixture(
         "dcqcn_t26.toml",
@@ -237,7 +225,7 @@ fn p14_fixtures_exercise_their_mechanisms_and_match_their_frozen_anchors() {
     }
 }
 
-/// Acceptance 1: every P14 fixture reproduces its frozen Scalar anchor on each built device.
+/// Each built device must reproduce every fixture's frozen Scalar fingerprint.
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 #[test]
 fn p14_fixtures_match_their_anchors_on_every_built_device() {

@@ -1,10 +1,9 @@
-//! P15 lane R1: the RoCE queue-pair transition records replay the design note's semantics.
+//! Replay Scalar's RoCE sender and receiver records for the queue pairs in these
+//! `configs/p15` fixtures. Consecutive records for a flow must agree on the state between
+//! transitions. Check each tick, ACK, NACK, timeout and data arrival independently.
 //!
-//! For every `configs/p15` fixture, the Scalar full-observation records of each queue pair are
-//! replayed independently of the executor: consecutive records of a flow continue each other's
-//! state, and every tick, ACK, NACK, timeout and data arrival obeys its rule (design note
-//! `days-gpu/evidence/P15/qp-design.md` §5). The CSV writers emit the pinned schema
-//! (`days-gpu/plans/briefs/p15/qp-schema.md`), one row per record.
+//! The sender and receiver CSV writers must preserve their headers and column counts
+//! and emit exactly one row per record.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -57,9 +56,8 @@ fn cost(bytes: u64) -> u128 {
     u128::from(bytes) * 8 * 1_000_000_000
 }
 
-/// The reliability state one record's `after` hands to the next record of the same flow, status
-/// included: nothing recomputes a pair's prediction between its transitions (P16 ruling D2; in P15
-/// a CNP or control tick could).
+/// The next sender record for this flow must start with the previous record's reliability
+/// state, including the predicted tick and generator status.
 fn continuation(view: &days_executor::RoceSenderView) -> impl PartialEq + std::fmt::Debug {
     (
         view.next_psn,
@@ -108,7 +106,7 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
     };
     match record.kind {
         RoceSenderKind::Tick if record.class_paused => {
-            // Amendment 1: the tick sends nothing, adds no credit, and parks.
+            // A paused tick parks the pacer without sending or adding credit.
             assert_eq!(before.pacer, RocePacerState::Armed, "{context}");
             assert_eq!(before.next_tick_ns, Some(now), "{context}");
             assert_eq!(
@@ -138,8 +136,8 @@ fn check_sender(name: &str, record: &RoceSenderRecord) {
             );
         }
         RoceSenderKind::Resume => {
-            // Amendment 2: a pause-parked pacer with data to send restarts on its next grid
-            // point strictly after the RESUME, or stops beyond the stop time.
+            // Restart on the first grid point strictly after RESUME. If that tick falls
+            // beyond the stop time, the pacer stops.
             assert_eq!(
                 (record.emitted, record.rate_bps, record.input_acknowledgment),
                 (None, None, None),
@@ -340,8 +338,7 @@ fn check_receiver(name: &str, record: &RoceReceiverRecord) {
         assert_eq!(after.packets_since_ack, 0, "{context}");
         assert_eq!(record.feedback_acknowledgment, Some(after.expected_psn));
     }
-    // P16 rulings D4 and D5: an ACK or NACK echoes the CE mark of the packet that triggered it;
-    // the receiver sends no CNP.
+    // Each ACK or NACK echoes the triggering packet's CE bit. The receiver sends no CNP.
     assert_eq!(
         record.feedback_ce_echo,
         sends.then_some(record.packet_ce),
@@ -397,8 +394,8 @@ fn queue_pair_records_replay_the_go_back_n_semantics() {
     }
 }
 
-/// Ordering S1: when one arrival yields a CNP and an ACK or NACK, the receiver host serves the CNP
-/// first, because both enter its FIFO at the same instant and the CNP holds the smaller payload.
+/// Match each feedback payload to its observed ACK or NACK. Its CE echo must agree with
+/// the receiver record, and the fixture must exercise at least one marked packet.
 #[test]
 fn an_ack_or_nack_carries_the_echo_its_receiver_recorded() {
     let result = run("roce_cnp_under_pfc.toml");
@@ -487,10 +484,9 @@ fn paused_before(
         .is_some_and(|control| !control.after_controllers.is_empty())
 }
 
-/// Schema Amendment 3 and the `class_paused` writer contract (`evidence/P15/leanguard.md` §12):
-/// every tick records whether its queue pair's data class is paused at its host, a no-op tick
-/// included; every `resume` row shares the key of a host RESUME of its class at its node; and every
-/// such RESUME restarts every restartable pause-parked queue pair of that class there.
+/// Even a tick that sends nothing must report `class_paused` consistently with the host
+/// PFC log. When a RESUME clears the last pause on a class, each eligible parked pair
+/// must produce a `resume` row at the control frame's event key.
 #[test]
 fn pause_and_resume_rows_agree_with_the_host_pfc_log() {
     let mut paused_ticks = 0;
@@ -578,9 +574,8 @@ fn pause_and_resume_rows_agree_with_the_host_pfc_log() {
     );
 }
 
-/// Amendment 2: rows share an event key only as `resume` rows of distinct flows at one node, in
-/// ascending `flow_id`. The multi-pair fixture's RESUMEs restart several pairs at one key, so the
-/// shared-key case is exercised, not passed vacuously (host-PFC review M1).
+/// Only `resume` rows for distinct flows at one node may share an event key. The CSV must
+/// list them in increasing `flow_id` order. At least one RESUME must restart multiple pairs.
 #[test]
 fn only_resume_rows_share_an_event_key() {
     let result = run("hostpfc_multi_qp_tcp.toml");

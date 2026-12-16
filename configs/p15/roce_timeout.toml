@@ -1,10 +1,8 @@
-# P15 lane R1 fixture (RoCE queue pairs), derived from configs/p14/dcqcn_multi_zero_xoff.toml:
-# the same 4-switch line (hosts 0..3 on switches 0..3, 1 Gbps ports) and DCQCN controller keys
-# scaled to 1 Gbps. Retransmission-timeout arm: a 30 KB queue pair (host 2 -> 0, from 0.5 ms)
-# competes with an unresponsive 1,000-byte constant-rate flow (host 1 -> 0, every 8.5 us, so its
-# phase drifts against the 8 us serialization grid) at 8-packet drop-tail queues, PFC inert. A
-# loss the NACK rate limit cannot repair is repaired by the 1 ms timeout. Contract
-# (tests/p15_roce_fixtures.rs): timeouts occur and the queue pair completes.
+# A 30 KB queue pair from host 2 to host 0 starts at 0.5 ms on the four-switch line
+# from configs/p14/dcqcn_multi_zero_xoff.toml. Host 1 sends 1,000 bytes to host 0 every
+# 8.5 us, drifting against the 8 us serialization grid. Eight-packet queues drop packets
+# without triggering PFC. The 1 ms timeout repairs a loss that the NACK rate limit masks.
+# tests/roce_fixtures.rs checks for timeouts and completion.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

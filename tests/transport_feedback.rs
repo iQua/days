@@ -1,4 +1,4 @@
-//! P21 protocol reproducers. Three links each way, one byte per ns, no contention.
+//! Check DCQCN and RoCE feedback on three uncontended links each way at one byte per ns.
 
 use days::scenario::{CompileError, compile_config};
 use days_executor::{

@@ -1,11 +1,8 @@
-# P16 D1 fix round 1 (review F1): same-instant coverage of the decrease grid and the rate-increase
-# timer, for queue pairs. configs/p16/dcqcn_mlx_coincident_qp.toml with rate_decrease_interval_ns = 3
-# and rp_timer_ns = 5: the decrease grid and the RP timer fire every few nanoseconds, so echoing
-# ACKs land exactly on idle decrease-grid instants (the grid fires with no decrease pending; the
-# feedback, a phase-0 arrival, precedes it, so the cut is at the feedback's own instant, ruling D3)
-# and on RP fires. Coverage (tests/p16_dcqcn_oracle_fixtures.rs): 218 feedbacks on an idle grid
-# instant, 178 on an RP fire. The dense timers make each transition apply many RP fires (about
-# 1.3 million in the run).
+# In this variant of configs/p16/dcqcn_mlx_coincident_qp.toml the decrease interval is
+# 3 ns and the rate-increase timer runs every 5 ns. An ACK echoing a congestion mark at
+# an idle decrease check arrives first, so the rate drops at that instant.
+# tests/dcqcn_oracle_fixtures.rs reports feedback at 178 idle checks and 156
+# rate-increase ticks for this fixture.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]
