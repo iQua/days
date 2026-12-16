@@ -61,6 +61,9 @@ fn observed() {
 }
 
 fn main() {
+    if std::env::var_os("DAYS_VIZ_BUILD_CHECK").is_some() {
+        assert_eq!(std::env::var("DAYS_VIZ_WORKERS").as_deref(), Ok("1"));
+    }
     #[cfg(days_viz_split)]
     if std::env::args().nth(2).as_deref() == Some("Detail") {
         return observed();

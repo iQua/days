@@ -38,10 +38,10 @@ export async function horizon(browser, base, out) {
     await page.keyboard.press('3')
     for (let i = 0; i < 3; i++) await page.keyboard.press('n')
     await page.waitForFunction(() => window.hop.bothHidden > 0)
-    await page.screenshot({ path: resolve(out, 'm56-hop.png') })
+    await page.screenshot({ path: resolve(out, 'visible-route-hop.png') })
     await page.waitForFunction(() => document.querySelector('#tourStatus').textContent === 'Hop 5 / 6')
     const hop = await page.evaluate(() => window.hop)
-    console.log('M5 L3742', hop)
+    console.log('visible_route L3742', hop)
 
     await open('wan')
     await page.evaluate(async () => {
@@ -68,7 +68,7 @@ export async function horizon(browser, base, out) {
     await page.locator('#query').press('Enter')
     await page.waitForFunction(() => window.searchFlight.arrived)
     const search = await page.evaluate(() => window.searchFlight)
-    console.log('M6 Nouméa', search)
+    console.log('above_globe_search Nouméa', search)
     assert.match(await page.locator('#selection').innerText(), /Nouméa/)
     assert.ok(hop.frames > hop.bothHidden && hop.bothHidden > 0)
     assert.ok(search.frames > 1 && search.arrived < 102)
@@ -119,7 +119,7 @@ export async function searchRoll(browser, base) {
       assert.equal(await page.locator('#selection').innerText(), city)
       const turns = await page.evaluate(() => window.turns)
       const max = Math.max(...turns)
-      console.log('M7', city, { frames: turns.length, maxDegrees: max, frame: turns.indexOf(max) + 1 })
+      console.log('camera_orientation', city, { frames: turns.length, maxDegrees: max, frame: turns.indexOf(max) + 1 })
       peaks.push(max)
     }
     assert.ok(

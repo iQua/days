@@ -192,6 +192,6 @@ function sweep(name, dict) {
 }
 
 for await (const { name, dict } of worlds()) {
-  if (bookmarks[name]) test('M13 bookmark ' + name, () => witness(name, dict))
+  if (bookmarks[name]) test('bookmark entry clears hardware for ' + name, () => witness(name, dict))
   test('free flight ' + name, () => sweep(name, dict))
 }

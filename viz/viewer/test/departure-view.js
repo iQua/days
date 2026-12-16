@@ -109,7 +109,7 @@ export async function departureView(browser, base, out) {
       await page.screenshot({ path: resolve(out, 'overlay-' + id + '.png') })
       await move(() => page.mouse.click(720, 450))
       const selected = await page.innerText('#selection')
-      console.log('M12', { id, first, hover, selected })
+      console.log('visible_switch_selection', { id, first, hover, selected })
       if (first !== id || hover !== 'Switch ' + id || selected !== hover)
         errors.push({ id, first, hover, selected })
     }
@@ -131,7 +131,7 @@ export async function departureView(browser, base, out) {
         if (link === 39) assert.ok(await page.evaluate(() => window.trip.eye.equals(window.trip.origin[0])))
         if (link === 28) assert.match(await page.innerText('#tourStatus'), /^Hop 1 /)
         const result = await page.evaluate(crossings, link)
-        console.log('M11', { name, link, fixed, pixel, ...result })
+        console.log('router_departure_clearance', { name, link, fixed, pixel, ...result })
         if (fixed) assert.equal(result.frames, link === 28 ? 240 : 90)
         else assert.ok(result.frames > 1)
         if (result.hits || result.inside.length) errors.push({ name, link, fixed, ...result })

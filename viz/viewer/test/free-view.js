@@ -150,7 +150,7 @@ export async function freeView(browser, base, out) {
       await page.mouse.click(...pixel)
       const selected = await page.innerText('#selection')
       const result = { name, pixel, changed, hover, selected }
-      console.log('M14', result)
+      console.log('marker_over_cable', result)
       if (
         changed.noWires ||
         changed.noMarkers !== 4 ||
@@ -175,7 +175,7 @@ export async function freeView(browser, base, out) {
         await page.keyboard.press(key)
         await page.waitForFunction(() => window.done)
         const result = await page.evaluate(crossings)
-        console.log('M13', { name, fixed, ...result })
+        console.log('bookmark_clearance', { name, fixed, ...result })
         assert.deepEqual(result.start, bookmark.split(',').slice(0, 3).map(Number))
         // Natural timing can land just into the first tour leg.
         assert.ok(result.parts && result.remaining < (key === 't' && !fixed ? 1 : 1e-8))

@@ -58,7 +58,7 @@ def verify_selection(binary, metal):
     for mode, graph in [("Off", "ordinary"), ("Detail", "observed")]:
         output = subprocess.check_output(
             [binary, "configs/leanguard/tcp_reno.toml", mode],
-            env=dict(os.environ, DAYS_VIZ_BUILD_CHECK="1", F4_WORKERS="1"),
+            env=dict(os.environ, DAYS_VIZ_BUILD_CHECK="1", DAYS_VIZ_WORKERS="1"),
             # A cold native Metal compilation can exceed half an hour.
             input=mode + "\n", text=True, timeout=7200 if metal else 90,
         )

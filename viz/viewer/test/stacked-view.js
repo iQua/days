@@ -200,7 +200,7 @@ export async function stackedView(browser, base, out) {
         )
       })
       const result = { height, dpr, first, changed, counts, hover, selected, landed }
-      console.log('M15', result)
+      console.log('host_over_hidden_router', result)
       results.push(result)
     } finally {
       await page.close()
