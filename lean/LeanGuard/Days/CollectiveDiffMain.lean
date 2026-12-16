@@ -6,7 +6,7 @@ import LeanGuard.Days.Test.Rng
 * `days_collective_diff <events.csv>`: a drop-in for `days_collective_check` (same output and exit
   code) that also runs the reference checker (`checkRowsReference`, the list-scan checker of
   `26dc1d1`) and exits 3 with a `DIFFERENTIAL MISMATCH` line when the two `Except` results differ.
-  `run-p10c-collective-differential.sh` runs the collective campaign through it.
+  `run-days-collective-differential.sh` runs the collective campaign through it.
 * `days_collective_diff mutate <seed> <per-kind> <events.csv>...`: a generated mutation set. For
   every input and every mutation kind, `<per-kind>` single-edit mutants from a deterministic
   splitmix64 stream; each mutant is checked by both checkers and must give the identical result.

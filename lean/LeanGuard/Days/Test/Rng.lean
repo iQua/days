@@ -1,6 +1,6 @@
 import Std
 
-/-! Deterministic splitmix64 stream for the test-only mutation generators (P16 lane L1). -/
+/-! Deterministic splitmix64 stream for the test-only mutation generators. -/
 
 namespace LeanGuard.Days.Test
 
@@ -18,7 +18,7 @@ def Rng.below (g : Rng) (n : Nat) : Nat × Rng :=
   let (value, g) := g.next
   (if n = 0 then 0 else value.toNat % n, g)
 
-/-- The stream for one input: from the seed and the input's file name. -/
+/-- The deterministic stream for one seed and input basename. -/
 def Rng.forInput (seed : Nat) (path : String) : Rng :=
   ⟨(seed.toUInt64 * 0x100000001B3) ^^^ (hash (System.FilePath.mk path).fileName)⟩
 

@@ -1,5 +1,6 @@
 # LeanGuard CSV fixtures are source-controlled test inputs despite the repository-wide log rule.
-!days/p10c/*.csv
+!days/protocols/*.csv
+!days/protocols/budget/*.csv
 !days/sp/*.csv
 !days/tcp/*.csv
 !legacy/wfq/wfq_exact_subnanosecond_order_accept.csv

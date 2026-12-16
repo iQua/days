@@ -1,7 +1,7 @@
 //! P14 T5: executor-generated collective progress certificates.
 //!
-//! Each fixture under `lean/fixtures/days/p10c/` is the exact Scalar trace of one scenario; the
-//! LeanGuard campaign (`lean/scripts/run-p10c-collective-campaign.sh`) accepts them and rejects
+//! Each fixture under `lean/fixtures/days/protocols/` is the exact Scalar trace of one scenario; the
+//! LeanGuard campaign (`lean/scripts/run-days-collective-campaign.sh`) accepts them and rejects
 //! their mutations. Set `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to regenerate.
 
 #[path = "collective_tcp.rs"]
@@ -96,7 +96,7 @@ fn collective_certificates_are_scalar_generated() {
         }
         let csv = collective_transitions_csv(records, &image).unwrap();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("lean/fixtures/days/p10c")
+            .join("lean/fixtures/days/protocols")
             .join(fixture);
         if std::env::var_os("DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES").is_some() {
             fs::write(&path, &csv).unwrap();

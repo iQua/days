@@ -441,7 +441,7 @@ fn mechanism_checkers_emit_coverage_on_fresh_producer_traces() {
     Command::new("lean/.lake/build/bin/days_mechanisms_check")
         .args([
             "rate",
-            "lean/fixtures/days/p10c/rate_executor_accept.csv",
+            "lean/fixtures/days/protocols/rate_executor_accept.csv",
             "--coverage-out",
         ])
         .arg(dir.path().join("rate.coverage.json"))

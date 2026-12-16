@@ -2,7 +2,7 @@
 # from 14,000 to 18,000 bytes (maximum marking probability 0.8). Inside the ramp,
 # each data arrival draws a random sample. ACKs skip the draw and stay unmarked.
 # tests/leanguard_certificates.rs lowers it and writes the Scalar AQM certificate
-# lean/fixtures/days/p10c/aqm_roce_acks_ramp_compiled_executor_accept.csv.
+# lean/fixtures/days/protocols/aqm_roce_acks_ramp_compiled_executor_accept.csv.
 seed = 16
 edges = [[0, 3], [1, 3], [2, 3]]
 hosts = [0, 1, 2]

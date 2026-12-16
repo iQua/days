@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# P15 RoCE queue-pair LeanGuard campaign (schema Amendment 6 since P16: ECN echo on ACKs and
-# NACKs, no CNP, and the Mellanox-form controller's rows joined to the sender rows that make
-# them): accept fixtures, committed reject fixtures, and awk mutations of the accept fixtures,
-# each with its exact expected verdict.
+# RoCE queue-pair LeanGuard campaign. ACKs and NACKs echo ECN marks instead of sending
+# a separate CNP. The checker joins Mellanox-form controller rows to the sender rows
+# that produce them. Each accept fixture, reject fixture and awk mutation has an exact
+# expected verdict.
 #
 # Optional: ROCE_TRACE_DIR=<dir> also checks every executor trace triple
 # <name>.roce_sender.csv / <name>.roce_receiver.csv / <name>.dcqcn.csv found there
 # (with <name>.pfc.csv passed as --pfc, <name>.horizon_ns as --horizon-ns, and <name>.stop_time_ns
-# holding the image's stop time, when present). Those must ACCEPT, strictly: there is one sender
-# format (fix round 4).
+# holding the image's stop time, when present). These traces must pass the same strict
+# sender format checks as the committed fixtures.
 # Optional: ADE_TRACE_DIR=<dir> does the same with <name>.pfc.csv and <name>.stop_time_ns
 # required; sender logs above ADE_TRACE_MAX_BYTES (default 64 MiB) are skipped.
 #
@@ -22,8 +22,7 @@
 #   25 after_expected_psn  26 after_packets_since_ack  27 after_last_nack_psn
 #   28 after_last_nack_time_ns
 #
-# Sender CSV columns (roce_sender_transitions_csv, the P16 schema; the only sender format the
-# checker reads, and the layout of every sender fixture here):
+# Sender CSV columns (roce_sender_transitions_csv, the only supported sender format):
 #   1 time_ns  2 event_phase  3 event_origin_node  4 event_origin_sequence  5 node_id  6 flow_id
 #   7 kind  8 class_paused  9 window_blocked  10 data_class  11 mtu_bytes  12 total_bytes
 #   13 pacing_interval_ns  14 first_pacing_time_ns  15 rto_ns  16 window_bytes  17 variable_window
@@ -36,18 +35,18 @@
 #   37 after_next_psn  38 after_snd_una  39 after_bytes_emitted  40 after_packets_emitted
 #   41 after_credit_quanta  42 after_rto_deadline_ns  43 after_pacer  44 after_next_tick_ns
 #   45 after_status
-#   46 congestion_control (P17 Amendment 7: `dcqcn` or `none`; appended, so 1..45 keep their places)
-#   47 after_grid_anchor_ns (P18 Amendment 8: the pacing grid's anchor is sender state; column 14,
+#   46 congestion_control (`dcqcn` or `none`)
+#   47 after_grid_anchor_ns (the pacing grid's anchor is sender state. Column 14,
 #      first_pacing_time_ns, is the anchor before the transition and column 47 the anchor after it.
 #      An ACK or NACK that restarts a window-parked pacer strictly past its floor re-anchors it at
 #      its own instant.)
-#   48 controller_due_ns (P18 f2park Amendment 9, ruling 5a: the controller's earliest
+#   48 controller_due_ns (the controller's earliest
 #      rate-changing instant after the transition's materialization and any feedback, or u64::MAX
 #      when none is armed.)
 # Every sender log carries data_class, so every sender case passes its PFC log (--pfc); the hand
 # fixtures without host PFC have a header-only one.
 #
-# DCQCN CSV columns: as in run-p10c-dcqcn-campaign.sh (dcqcn_transitions_csv, the P16 schema).
+# DCQCN CSV columns match run-days-dcqcn-campaign.sh (dcqcn_transitions_csv).
 # A queue pair's DCQCN rows share the event key of the sender row whose transition made them.
 set -euo pipefail
 
@@ -58,7 +57,7 @@ cd "$lean_dir"
 lake build days_roce_check
 
 checker="$lean_dir/.lake/build/bin/days_roce_check"
-fixture_dir="$lean_dir/fixtures/days/p10c"
+fixture_dir="$lean_dir/fixtures/days/protocols"
 failures=0
 checked=0
 mutations=0
@@ -102,7 +101,7 @@ expected_case() {
 campaign_tmp="$(mktemp -d)"
 trap 'rm -rf "$campaign_tmp"' EXIT
 
-# External executor traces (fix round 4: checked strictly, as every log here). ROCE_TRACE_DIR:
+# External executor traces use the same strict checks. ROCE_TRACE_DIR:
 # every <name>.roce_sender.csv with <name>.roce_receiver.csv and <name>.dcqcn.csv, and, when
 # present, <name>.pfc.csv (--pfc), <name>.horizon_ns (--horizon-ns) and <name>.stop_time_ns.
 # ADE_TRACE_DIR: the same with <name>.pfc.csv and <name>.stop_time_ns required, and sender logs
@@ -141,7 +140,7 @@ run_external_traces() {
   fi
   return 0
 }
-if [[ -n "${P10C_ROCE_CAMPAIGN_NESTED:-}" ]]; then
+if [[ -n "${DAYS_ROCE_CAMPAIGN_NESTED:-}" ]]; then
   run_external_traces
   echo "Days RoCE campaign checks (external traces only): $checked"
   exit "$failures"
@@ -218,7 +217,7 @@ mutate_receiver "cadence-not-reset-by-nack" "$rules" \
 mutate_receiver "suppressed-nack-moves-mark" "$rules" \
   'NR == 12 { $28 = 400 } { print }' \
   'REJECT: line 12: RoCE receiver after-state mismatch'
-# Amendment 6 (P16 ruling D5): an ACK or NACK echoes the CE mark of the packet that triggered it.
+# An ACK or NACK echoes the CE mark of the packet that triggered it.
 echo_mismatch="RoCE feedback CE echo is not the arriving packet's CE mark (or is present without feedback)"
 mutate_receiver "echo-without-ce" "$rules" \
   'NR == 4 { $16 = 0 } { print }' \
@@ -377,7 +376,7 @@ mutate_sender "emission-not-packet-size" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
 mutate_sender "tick-rate-not-controller-rate" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 7 { $20 = 8000000000 } { print }' \
   "REJECT: sender: line 7: RoCE tick rate differs from the DCQCN controller's current rate"
-# The lazy controller recomputes nothing between the pair's transitions (P16 ruling D2).
+# The lazy controller recomputes nothing between the pair's transitions.
 mutate_sender "status-recomputed-between-transitions" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 7 { $36 = "blocked" } { print }' \
   'REJECT: sender: line 7: RoCE sender state discontinuity (node_id=1, flow_id=3)'
@@ -486,14 +485,14 @@ check_case "roce_trace_loss_accept" 0 "ACCEPT" \
   trace "$loss_sender" "$loss_receiver" "$loss_dcqcn" --pfc "$loss_pfc" "$loss_stop" || true
 # Executor traces committed as fixtures (tests/fixtures-style triples with a .stop_time_ns file):
 # Scalar full-observation logs of configs/roce/roce_timeout.toml and roce_nack_only.toml, written
-# by days-gpu evidence/P15/leanguard/tooling/p15_lg_csvs.rs. Generated at p15/qp a4387f4;
-# regenerated at R1's final head 4624d21 (feat/p15 d97cc3e) byte-identically (F6).
+# by days-gpu evidence/P15/leanguard/tooling/p15_lg_csvs.rs at a4387f4.
+# Regenerating them at 4624d21 (d97cc3e) produced identical bytes.
 # roce_trace_hostpfc_prefix_executor_accept: the logs of configs/host_pfc/host_pfc_incast_lossless.toml
-# at p15/hostpfc ade83b4 (p15_lg_csvs_pfc.rs), cut to the rows with time_ns < 1,871,513 (the 10th
+# at ade83b4 (p15_lg_csvs_pfc.rs), cut to the rows with time_ns < 1,871,513 (the 10th
 # host RESUME, at 1,871,512, and every row up to its instant): 10 complete host PAUSE/RESUME
 # cycles. A prefix is checked with --horizon-ns: the log holds exactly the events before it.
-# Collective stages over RoCE (schema Amendment 4; P15 LeanGuard part 3), with the run's
-# collective progress log (.collective.csv, checked with --collective): at 9bc3c63, R3's
+# Collective stages over RoCE include the run's collective progress log (.collective.csv,
+# checked with --collective). The traces at 9bc3c63 use
 # configs/roce/roce_compute_dag.toml and roce_tcp_mixed_collectives.toml at size = 8000 and 6000
 # (days-gpu evidence/P15/leanguard/tooling/p15_lg3_csvs.rs). roce_trace_roce_dag_prefix keeps
 # the rows with time_ns < 150,000: 11 stage releases, 4 of them compute-gated roots under host-link
@@ -635,15 +634,13 @@ mutate_executor "nack-only-suppressed-sent" nack_only receiver \
   '$17 == "nack_suppressed"' '$17 = "nack"' \
   'REJECT: receiver: line LINE: RoCE receiver action mismatch'
 
-# --- P17 lane nocc: queue pairs without congestion control (qp-schema Amendment 7) -------------
-# Executor traces (days-gpu evidence/P17/nocc/tooling/p17_lg_csvs.rs) of the configs in
-# days-gpu evidence/P17/nocc/tooling/p17-lg-configs/ (configs/roce_fixed_rate/roce_fixed_rate_marked, roce_fixed_rate_mixed and
-# roce_fixed_rate_gbn_lossy at size 40,000 B with a 4 to 12 KB ECN ramp), at p17/nocc, checked by the
-# executor-trace loop above: roce_trace_nocc_echo (4 pairs without congestion control echoing CE
-# under PFC, all complete), roce_trace_nocc_mixed (2 DCQCN pairs, flows 1 and 3, cutting beside 2
-# without, flows 0 and 2) and roce_trace_nocc_lossy (no PFC: drops, NACKs and timeouts). A pair
-# without congestion control has no DCQCN row: its echoes, its completion and time change nothing,
-# and its rate is its configured one throughout.
+# --- Queue pairs without congestion control ----------------------------------------------------
+# Executor traces from days-gpu evidence/P17/nocc/tooling/p17_lg_csvs.rs and p17-lg-configs/
+# use the marked, mixed and lossy cases in configs/roce_fixed_rate/ at 40,000 B with a
+# 4 to 12 KB ECN ramp. In roce_trace_nocc_echo all four fixed-rate pairs echo CE under PFC
+# and complete. In roce_trace_nocc_mixed, flows 1 and 3 cut their rates under DCQCN while
+# flows 0 and 2 keep their configured rates. The roce_trace_nocc_lossy trace has drops,
+# NACKs and timeouts without PFC. A fixed-rate pair never produces a DCQCN row.
 # mutate_nocc <label> <name> <sender|dcqcn> <awk program> <expected REJECT line>
 mutate_nocc() {
   local label="$1"
@@ -677,10 +674,9 @@ mutate_nocc "lossy-pairs-relabelled-dcqcn" nocc_lossy sender \
 mutate_nocc "dcqcn-pair-relabelled-none" nocc_mixed sender \
   'NR > 1 && $6 == 1 { $46 = "none" } { print }' \
   'REJECT: dcqcn: line 2: DCQCN row of a queue pair without congestion control (node_id=1, flow_id=1)'
-# A feedback row for pair 0 (no congestion control) at its first echoing ACK (located by named
-# columns: (334168, 0, 4, 131) since P18's F1), consistent on its own terms (a first feedback:
-# next alpha tick at +1,000 ns, next decrease check at +4,001 ns), joined at a sender row that may
-# not have one.
+# Insert a feedback row for fixed-rate pair 0 at its first echoing ACK (334168, 0, 4, 131).
+# Its next alpha tick at +1,000 ns and decrease check at +4,001 ns are consistent, but
+# the sender row cannot have a DCQCN transition.
 nocc_mixed_base="$fixture_dir/roce_trace_nocc_mixed_executor_accept"
 read -r fed_t fed_p fed_o fed_s <<<"$(awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } $c["flow_id"] == 0 && $c["kind"] == "ack" && $c["input_ce_echo"] == 1 { print $1, $2, $3, $4; exit }' "$nocc_mixed_base.sender.csv")"
 {
@@ -720,11 +716,11 @@ mutate_nocc "mode-column-missing" nocc_echo sender \
   '{ for (i = 46; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
   'sender: line 1: sender log lacks P16 sender schema column(s): congestion_control' 2
 
-# --- Pending events must fire (review H1) -----------------------------------------------------
+# --- Pending events must fire -------------------------------------------------------------------
 # A full run executes exactly the events with time <= stop_time_ns (scalar.rs run loop), so a
 # pair's pending pacing tick or timeout must appear as a row before any later row of the pair,
 # and, at the end, if it lies at or before the stop time. A pair's controller has no events of its
-# own since P16 (ruling D2); a rate instant it skipped is the join's "due" rule above.
+# own. The join checks for skipped rate updates using the due time above.
 # expect_reject <label> <expected REJECT line> <checker args...>
 expect_reject() {
   local label="$1"
@@ -736,7 +732,7 @@ expect_reject() {
   fi
 }
 pf="$fixture_dir/roce_pending"
-# Hand traces from the review (evidence/P15/leanguard-review): each reject differs from its
+# Hand traces from evidence/P15/leanguard-review. Each reject differs from its
 # accepted twin only by the missing event.
 expect_reject "lost-timeout (M1)" \
   'REJECT: sender: line 3: pending RoCE timeout at 2500 did not fire before this row (node_id=1, flow_id=3)' \
@@ -872,11 +868,11 @@ mutate_amended "paused-tick-lost" "$paused" "$paused_dcqcn" "$paused_pfc" "$paus
   'NR == 4 { for (i = 28; i <= 36; i++) before[i] = $i; next } NR == 6 { for (i = 28; i <= 36; i++) $i = before[i] } { print }' \
   'REJECT: sender: line 5: pending RoCE pacing tick at 2000 did not fire before this row (node_id=1, flow_id=3)'
 
-# --- Fix round 1 (review F3): a pristine pair's rate is its initial_rate_bps -------------------
+# --- A pristine pair's rate is its initial_rate_bps ---------------------------------------------
 # roce_sender_paused_accept.csv's pairs see no echo and have no DCQCN row, so only their
-# initial_rate_bps ties their credited rate to their configuration. The reviewer's probe
-# (days-gpu evidence/P16/dcqcn-review/lean/rate-probe/rerate.py): re-rate flow 3 on every row and
-# recompute its credit chain, so the sender log stays consistent on its own terms.
+# initial_rate_bps ties their credited rate to their configuration. Change flow 3's rate
+# on every row and recompute its credit chain to keep the sender log internally consistent
+# (days-gpu evidence/P16/dcqcn-review/lean/rate-probe/rerate.py).
 # rerate <rate>: the awk program over named columns.
 rerate() {
   printf '%s' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; print; next }
@@ -905,10 +901,8 @@ if check_case "sender/initial-rate-not-the-credited-rate" 1 \
   mutations_caught=$((mutations_caught + 1))
 fi
 
-# Fix round 4 (format consolidated): the checker reads one sender format, the full P16 schema (the
-# header roce_sender_transitions_csv writes), and names every column a log lacks. The pre-P16
-# layouts are gone; their committed fixtures were converted. Deleting or renaming a column of a
-# current log is therefore a schema rejection, never a reading under another layout.
+# The checker requires the header written by roce_sender_transitions_csv. Deleting or
+# renaming a column produces a schema error listing every missing column.
 lacks() {
   echo "sender: line 1: sender log lacks P16 sender schema column(s): $1"
 }
@@ -953,16 +947,16 @@ format_trace "marker-renamed" 2 "$(lacks maximum_rate_bps)" "$campaign_tmp/forma
 awk -F, -v OFS=, "$(rename_column maximum_rate_bps maximum_rate)" "$wn_fmt.sender.csv" \
   | drop_columns initial_rate_bps > "$campaign_tmp/format.csv"
 format_trace "marker-renamed-and-initial-rate-deleted" 2 "$(lacks "maximum_rate_bps, initial_rate_bps")" "$campaign_tmp/format.csv"
-# The reviewer's probe: the paused fixture with flow 3 re-rated to 9 Gb/s (its credit chain
-# recomputed) and initial_rate_bps deleted, which would leave the re-rate untied.
+# Recompute flow 3's credit chain at 9 Gb/s and delete the initial_rate_bps column
+# that would tie this rate to the configuration.
 awk -F, -v OFS=, "$(rerate 9000000000)" "$paused" | drop_columns initial_rate_bps > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
 if check_case "format/re-rated-pair-with-initial-rate-deleted" 2 "$(lacks initial_rate_bps)" \
     sender "$campaign_tmp/format.csv" "$paused_dcqcn" --pfc "$paused_pfc" "$paused_stop"; then
   mutations_caught=$((mutations_caught + 1))
 fi
-# The converted fixtures with their P16 columns removed again: the two pre-P16 layouts (the
-# unamended hand layout, and the amended layout of the pre-P16 executor) are rejected by name.
+# Reconstruct the older hand-written and executor layouts by dropping columns.
+# Both must fail with the missing columns named.
 drop_columns class_paused window_blocked data_class window_bytes variable_window maximum_rate_bps \
   initial_rate_bps < "$gbn" > "$campaign_tmp/format.csv"
 mutations=$((mutations + 1))
@@ -981,9 +975,9 @@ if check_case "format/pre-p16-amended-layout" 2 \
 fi
 
 # --- Amendment 2: resume rows (a PFC RESUME restarts pause-parked queue pairs) -----------------
-# A resume row is a D3 restart of a pair parked by a paused tick, at the
-# RESUME's event key (phase 0: a PFC frame arrival); several may share one key, for distinct
-# flows of one node in flow_id order.
+# A resume row restarts a pair parked by a paused tick on its existing grid. Several
+# flows at one node may share the RESUME event key (phase 0, a PFC frame arrival).
+# Their rows must appear in flow_id order.
 resume="$fixture_dir/roce_sender_resume_accept.csv"
 resume_dcqcn="$fixture_dir/roce_sender_resume_accept.dcqcn.csv"
 resume_pfc="$fixture_dir/roce_sender_resume_accept.pfc.csv"
@@ -1074,19 +1068,19 @@ mutate_pfc() {
   fi
 }
 
-# The review's round-2 probes (evidence/P15/leanguard-review/round2), data_class 3 inserted,
-# against roce_sender_resume_accept.pfc.csv (PAUSE 1800, RESUME 4500, PAUSE 5200, RESUME 7600).
+# Check data_class 3 traces from evidence/P15/leanguard-review/round2 against
+# roce_sender_resume_accept.pfc.csv (PAUSE 1800, RESUME 4500, PAUSE 5200, RESUME 7600).
 expect_warrant_reject "review B1: flow 3's resume row and restarted tick missing" \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)' \
-  sender "$fixture_dir/roce_review_b1.sender.csv" "$fixture_dir/roce_review_b1.dcqcn.csv" \
+  sender "$fixture_dir/roce_missing_resume.sender.csv" "$fixture_dir/roce_missing_resume.dcqcn.csv" \
   --pfc "$resume_pfc" "$resume_stop"
 expect_warrant_reject "review B2: B1, masked by a later ACK restart" \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=3)' \
-  sender "$fixture_dir/roce_review_b2.sender.csv" "$fixture_dir/roce_review_b2.dcqcn.csv" \
+  sender "$fixture_dir/roce_missing_resume_before_ack.sender.csv" "$fixture_dir/roce_missing_resume_before_ack.dcqcn.csv" \
   --pfc "$resume_pfc" "$resume_stop"
 expect_warrant_reject "review S1: a resume, and a pause, at instants no PFC record claims" \
   'REJECT: sender: line 14: RoCE resume row without a host RESUME of data_class 3 at node 1 at this event key' \
-  sender "$fixture_dir/roce_review_s1.sender.csv" "$resume_dcqcn" --pfc "$resume_pfc" "$resume_stop"
+  sender "$fixture_dir/roce_unwarranted_pause_resume.sender.csv" "$resume_dcqcn" --pfc "$resume_pfc" "$resume_stop"
 mutate_amended "resume-row-missing-for-one-pair" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
   'NR != 9 { print }' \
   'REJECT: pfc: line 3: host RESUME of data_class 3 at node 1 did not restart pause-parked queue pair (flow_id=5)'
@@ -1114,9 +1108,8 @@ mutate_amended "data-class-out-of-range" "$resume" "$resume_dcqcn" "$resume_pfc"
 mutate_amended "data-class-discontinuity" "$resume" "$resume_dcqcn" "$resume_pfc" "$resume_stop" \
   'NR == 5 { $10 = 4 } { print }' \
   'REJECT: sender: line 5: RoCE data_class discontinuity (node_id=1, flow_id=3)'
-# Input rules: every sender log carries data_class (Amendment 3), so it needs its PFC log. A log
-# without data_class is not a P16 sender log: the schema names the column, whether the log has
-# pause and resume rows or not, and with or without --pfc (fix round 4).
+# Every sender log needs a PFC log. The checker requires data_class even for a log
+# without pause or resume rows, and reports the missing column with or without --pfc.
 expect_warrant_reject "amended-log-without-pfc-log" \
   'REJECT: sender: the log carries data_class (Amendment 3); pass its PFC log with --pfc' \
   sender "$resume" "$resume_dcqcn" "$resume_stop"
@@ -1133,45 +1126,43 @@ if check_case "warrant/pfc-log-without-data-class" 2 "$(lacks data_class)" \
   mutations_caught=$((mutations_caught + 1))
 fi
 
-# --- Ruling C6: a pair whose first ticks are class-paused (no rate yet) ------------------------
-# A class-paused tick writes no rate, so a pair paused at its first tick has no known rate until
-# its first crediting tick or its first DCQCN row reveals it. Until then the rate cannot change
-# (only the pair's DCQCN rows change it, and since P16 its controller moves only on the ECN echoes
-# of its own ACKs, so in an executor log the first crediting tick always comes first), the armed
-# statuses it predicts bound it, and the revealed rate must fall within those bounds.
-c6="$fixture_dir/roce_sender_c6_accept.csv"
-c6_dcqcn="$fixture_dir/roce_sender_c6_accept.dcqcn.csv"
-c6_pfc="$fixture_dir/roce_sender_c6_accept.pfc.csv"
-c6_stop=7000
-c6_one="$fixture_dir/roce_sender_c6_one_accept.csv"
-c6_one_dcqcn="$fixture_dir/roce_sender_c6_one_accept.dcqcn.csv"
-c6_one_pfc="$fixture_dir/roce_sender_c6_one_accept.pfc.csv"
-c6_one_stop=3000
-check_case "roce_sender_c6_accept.csv (two paused ticks and two resumes before the first credit)" \
-  0 "ACCEPT" sender "$c6" "$c6_dcqcn" --pfc "$c6_pfc" "$c6_stop" || true
-check_case "roce_sender_c6_one_accept.csv (one paused tick)" 0 "ACCEPT" \
-  sender "$c6_one" "$c6_one_dcqcn" --pfc "$c6_one_pfc" "$c6_one_stop" || true
-# roce_sender_c6_accept.csv rows (NR): 2 t1000 first tick, paused (status before: scheduled, so
+# --- Unknown rate during initial class-paused ticks --------------------------------------------
+# A class-paused tick writes no rate. Until the first crediting tick or DCQCN row reveals
+# the rate, the predicted armed statuses constrain it and only a DCQCN row can change it.
+# In an executor log, earning credit precedes any ECN echo for the pair's own packets.
+initial_pause="$fixture_dir/roce_sender_initial_paused_ticks_accept.csv"
+initial_pause_dcqcn="$fixture_dir/roce_sender_initial_paused_ticks_accept.dcqcn.csv"
+initial_pause_pfc="$fixture_dir/roce_sender_initial_paused_ticks_accept.pfc.csv"
+initial_pause_stop=7000
+initial_pause_one="$fixture_dir/roce_sender_single_paused_tick_accept.csv"
+initial_pause_one_dcqcn="$fixture_dir/roce_sender_single_paused_tick_accept.dcqcn.csv"
+initial_pause_one_pfc="$fixture_dir/roce_sender_single_paused_tick_accept.pfc.csv"
+initial_pause_one_stop=3000
+check_case "roce_sender_initial_paused_ticks_accept.csv (two paused ticks and two resumes before the first credit)" \
+  0 "ACCEPT" sender "$initial_pause" "$initial_pause_dcqcn" --pfc "$initial_pause_pfc" "$initial_pause_stop" || true
+check_case "roce_sender_single_paused_tick_accept.csv (one paused tick)" 0 "ACCEPT" \
+  sender "$initial_pause_one" "$initial_pause_one_dcqcn" --pfc "$initial_pause_one_pfc" "$initial_pause_one_stop" || true
+# roce_sender_initial_paused_ticks_accept.csv rows (NR): 2 t1000 first tick, paused (status before: scheduled, so
 # rate >= 8 Gb/s); 3 RESUME 1500 restarts at 2000 (scheduled); 4 t2000 paused again; 5 RESUME
 # 3000 restarts at 4000 (scheduled); 6 t4000 the first crediting tick reveals the rate, 8 Gb/s,
 # and sends PSN 0; 7 t5000 sends PSN 1000, the last packet, and parks. No DCQCN row: the pair
 # never sees an echo and never completes.
-mutate_amended "c6-statuses-contradict-revealed-rate" "$c6" "$c6_dcqcn" "$c6_pfc" "$c6_stop" \
+mutate_amended "c6-statuses-contradict-revealed-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 || NR == 4 || NR == 6 { $36 = "blocked" } NR == 3 || NR == 5 { $45 = "blocked" } { print }' \
   'REJECT: sender: line 6: RoCE status predicted before the rate was known contradicts the controller rate 8000000000 (node_id=1, flow_id=3)'
-mutate_amended "c6-statuses-fit-no-rate" "$c6" "$c6_dcqcn" "$c6_pfc" "$c6_stop" \
+mutate_amended "c6-statuses-fit-no-rate" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 { $36 = "blocked" } { print }' \
   'REJECT: sender: line 3: RoCE statuses predicted before the rate was known fit no controller rate (node_id=1, flow_id=3)'
-mutate_amended "c6-rate-changes-without-a-controller-row" "$c6" "$c6_dcqcn" "$c6_pfc" "$c6_stop" \
+mutate_amended "c6-rate-changes-without-a-controller-row" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 7 { $20 = 9000000000 } { print }' \
   "REJECT: sender: line 7: RoCE tick rate differs from the DCQCN controller's current rate"
-mutate_amended "c6-revealed-rate-below-bound" "$c6_one" "$c6_one_dcqcn" "$c6_one_pfc" "$c6_one_stop" \
+mutate_amended "c6-revealed-rate-below-bound" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
   'NR == 4 { $20 = 7000000000 } { print }' \
   'REJECT: sender: line 4: RoCE status predicted before the rate was known contradicts the controller rate 7000000000 (node_id=1, flow_id=3)'
-mutate_amended "c6-first-row-unpaused-without-rate" "$c6_one" "$c6_one_dcqcn" "$c6_one_pfc" "$c6_one_stop" \
+mutate_amended "c6-first-row-unpaused-without-rate" "$initial_pause_one" "$initial_pause_one_dcqcn" "$initial_pause_one_pfc" "$initial_pause_one_stop" \
   'NR == 2 { $8 = 0 } { print }' \
   'REJECT: sender: line 2: RoCE queue pair'"'"'s first row is neither a crediting tick nor a class-paused tick (node_id=1, flow_id=3)'
-mutate_amended "c6-parked-status-is-exact" "$c6" "$c6_dcqcn" "$c6_pfc" "$c6_stop" \
+mutate_amended "c6-parked-status-is-exact" "$initial_pause" "$initial_pause_dcqcn" "$initial_pause_pfc" "$initial_pause_stop" \
   'NR == 2 { $45 = "scheduled" } NR == 3 { $36 = "scheduled" } { print }' \
   'REJECT: sender: line 2: invalid RoCE sender after-state'
 
@@ -1211,8 +1202,8 @@ expect_hp_reject "a pair's last tick before the horizon lost" \
   "REJECT: sender: pending RoCE pacing tick at $last_time never fired before horizon_ns=$hp_horizon (node_id=$last_node, flow_id=$last_flow)" \
   "$campaign_tmp/hp.sender.csv" "$hp.receiver.csv" "$hp.dcqcn.csv" "$hp.pfc.csv"
 
-# Red capability on the executor prefix (the brief's seven mutations). The first resume row, at
-# a key no other resume row shares, and the host RESUME record that warrants it:
+# Mutate the first resume row in the executor prefix and the host RESUME that warrants
+# it. No other resume row shares this key.
 read -r r_line r_time r_node r_flow r_restart <<<"$(awk -F, 'NR > 1 && $7 == "resume" { print NR, $1, $5, $6, $44; exit }' "$hp.sender.csv")"
 r_key="$(awk -F, -v n="$r_line" 'NR == n { print $1 "," $2 "," $3 "," $4 }' "$hp.sender.csv")"
 read -r p_line p_ctl p_link <<<"$(awk -F, -v k="$r_key" -v node="$r_node" 'NR > 1 && $7 == "control" && $5 == node && ($1 "," $2 "," $3 "," $4) == k { print NR, $9, $8; exit }' "$hp.pfc.csv")"
@@ -1304,7 +1295,7 @@ expect_hp_reject "delete the host RESUME record (unrepaired)" \
   "REJECT: pfc: line $((n_line - 1)): PFC controller-set discontinuity for queue (node_id=$r_node, queue_id=0, controlled_link=$p_link, priority=3)" \
   "$hp.sender.csv" "$hp.receiver.csv" "$hp.dcqcn.csv" "$campaign_tmp/hp.pfc.csv"
 
-# --- Amendment 6: the queue-pair window (P16 ruling D7) ----------------------------------------
+# --- The queue-pair window ----------------------------------------------------------------------
 # roce_trace_window_prefix_executor_accept: the logs of configs/dcqcn_controller/dcqcn_mlx_window.toml before
 # 400,000 ns (Scalar, full observation; days-gpu evidence/P16/dcqcn-impl/tooling/p16_lg_csvs.rs):
 # four queue pairs with fixed (200,000 and 4,000 B) and variable (20,000 and 8,000 B) windows,
@@ -1367,11 +1358,11 @@ read -r f_line f_flow <<<"$(awk -F, "$columns"' $c["window_blocked"] == 1 && $c[
 window_reject "variable-window-read-as-fixed" \
   '$c["flow_id"] == '"$f_flow"' { $c["variable_window"] = 0 }' \
   "REJECT: sender: line $f_line: RoCE window-blocked tick finds the window open"
-# D. The prediction: an armed pacer whose next tick has the credit for its packet but finds the
-# window closed predicts Blocked (flow 5 of roce_sender_f2park_floor_accept, kept armed by
-# clause 4 because rto_deadline_ns == floor while window is bound with full credit).
-f2p_pred="$fixture_dir/roce_sender_f2park_floor_accept.csv"
-mutate_sender "prediction-ignores-the-window" "$f2p_pred" "${f2p_pred%.csv}.dcqcn.csv" 10000 \
+# D. An armed pacer predicts Blocked when the next tick has enough credit but the window
+# is closed. Flow 5 in roce_sender_pacing_floor_accept stays armed with full credit
+# because rto_deadline_ns == floor.
+pacing_floor_input="$fixture_dir/roce_sender_pacing_floor_accept.csv"
+mutate_sender "prediction-ignores-the-window" "$pacing_floor_input" "${pacing_floor_input%.csv}.dcqcn.csv" 10000 \
   'NR == 10 { $45 = "scheduled" } { print }' \
   'REJECT: sender: line 10: RoCE sender after-state mismatch'
 # E. Shape: window_blocked only on ticks, never with class_paused.
@@ -1393,9 +1384,10 @@ window_reject "maximum-rate-not-the-controllers" \
   '$c["flow_id"] == '"$m_flow"' { $c["maximum_rate_bps"] += 1 }' \
   "REJECT: dcqcn: line $m_line: DCQCN maximum rate differs from the queue pair's maximum_rate_bps (node_id=$m_node, flow_id=$m_flow)"
 
-# --- Amendment 8 (P18 window-throttle F2): the pacing grid's anchor is sender state -------------
-# An ACK or NACK that moves `snd_una` and finds the pacer parked by the window restarts it at its own
-# instant, on a grid re-anchored there; timeouts and host RESUMEs restart on the old grid (D3).
+# --- The pacing grid's anchor is sender state --------------------------------------------------
+# A non-stale ACK or NACK restarting a window-parked pacer strictly after its floor
+# re-anchors the grid at the feedback time. Earlier feedback and feedback at the floor
+# preserve the anchor, as do timeouts and host RESUMEs.
 # Column 14, first_pacing_time_ns, is the anchor before a transition and column 47,
 # after_grid_anchor_ns, the anchor after it. The window prefix above re-anchors 24 times;
 # roce_trace_window_timeout_prefix_executor_accept is configs/roce/roce_gbn_lossy.toml with an
@@ -1414,22 +1406,21 @@ anchor_reject() {
     mutations_caught=$((mutations_caught + 1))
   fi
 }
-# The first feedback row that re-anchors a window-parked pacer, and its D3 restart on the old grid.
-read -r r_line r_old r_d3 <<<"$(awk -F, "$columns"' $c["first_pacing_time_ns"] != $c["after_grid_anchor_ns"] { a = $c["first_pacing_time_ns"]; i = $c["pacing_interval_ns"]; print NR, a, a + (int(($c["time_ns"] - a) / i) + 1) * i; exit }' "$wn.sender.csv")"
-# The design's RED fixture, committed: that ACK restarts the window-parked pacer on its old grid,
-# as ruling D3 did before F2.
+# Find the first feedback re-anchor and compute the next tick on the old grid.
+read -r r_line r_old restart_grid_time <<<"$(awk -F, "$columns"' $c["first_pacing_time_ns"] != $c["after_grid_anchor_ns"] { a = $c["first_pacing_time_ns"]; i = $c["pacing_interval_ns"]; print NR, a, a + (int(($c["time_ns"] - a) / i) + 1) * i; exit }' "$wn.sender.csv")"
+# The reject fixture incorrectly restarts the window-parked pacer on the old grid.
 check_case "roce_window_old_grid_restart_reject" 1 "$(sed -n '2p' "$fixture_dir/roce_window_old_grid_restart_reject.expected")" \
   trace "$fixture_dir/roce_window_old_grid_restart_reject.sender.csv" "$wn.receiver.csv" \
   "$wn.dcqcn.csv" --pfc "$wn.pfc.csv" --horizon-ns "$(cat "$wn.horizon_ns")" \
   "$(cat "$wn.stop_time_ns")" || true
 anchor_reject "feedback-restart-on-the-old-grid" "$wn" \
-  "NR == $r_line"' { $c["after_next_tick_ns"] = '"$r_d3"'; $c["after_grid_anchor_ns"] = '"$r_old"' }' \
+  "NR == $r_line"' { $c["after_next_tick_ns"] = '"$restart_grid_time"'; $c["after_grid_anchor_ns"] = '"$r_old"' }' \
   "REJECT: sender: line $r_line: RoCE sender after-state mismatch"
 anchor_reject "feedback-restart-at-its-instant-without-re-anchoring" "$wn" \
   "NR == $r_line"' { $c["after_grid_anchor_ns"] = '"$r_old"' }' \
   "REJECT: sender: line $r_line: invalid RoCE sender after-state"
 anchor_reject "feedback-restart-re-anchored-on-the-old-grid-point" "$wn" \
-  "NR == $r_line"' { $c["after_next_tick_ns"] = '"$r_d3"'; $c["after_grid_anchor_ns"] = '"$r_d3"' }' \
+  "NR == $r_line"' { $c["after_next_tick_ns"] = '"$restart_grid_time"'; $c["after_grid_anchor_ns"] = '"$restart_grid_time"' }' \
   "REJECT: sender: line $r_line: RoCE sender after-state mismatch"
 # A crediting tick that moves the anchor (still on the grid it claims).
 read -r k_line k_time <<<"$(awk -F, "$columns"' seen[$c["flow_id"]]++ && $c["kind"] == "tick" && $c["rate_bps"] != "" && $c["after_pacer"] == "armed" { print NR, $c["time_ns"]; exit }' "$wn.sender.csv")"
@@ -1448,11 +1439,11 @@ anchor_reject "timeout-restart-re-anchored" "$wt" \
   "NR == $t_line"' { $c["after_next_tick_ns"] = '"$t_time"'; $c["after_grid_anchor_ns"] = '"$t_time"' }' \
   "REJECT: sender: line $t_line: RoCE sender after-state mismatch"
 # A feedback re-anchor of the timeout fixture, restarted on the old grid instead.
-read -r q_line q_old q_d3 <<<"$(awk -F, "$columns"' $c["first_pacing_time_ns"] != $c["after_grid_anchor_ns"] { a = $c["first_pacing_time_ns"]; i = $c["pacing_interval_ns"]; print NR, a, a + (int(($c["time_ns"] - a) / i) + 1) * i; exit }' "$wt.sender.csv")"
+read -r q_line q_old resume_grid_time <<<"$(awk -F, "$columns"' $c["first_pacing_time_ns"] != $c["after_grid_anchor_ns"] { a = $c["first_pacing_time_ns"]; i = $c["pacing_interval_ns"]; print NR, a, a + (int(($c["time_ns"] - a) / i) + 1) * i; exit }' "$wt.sender.csv")"
 anchor_reject "lossy-feedback-restart-on-the-old-grid" "$wt" \
-  "NR == $q_line"' { $c["after_next_tick_ns"] = '"$q_d3"'; $c["after_grid_anchor_ns"] = '"$q_old"' }' \
+  "NR == $q_line"' { $c["after_next_tick_ns"] = '"$resume_grid_time"'; $c["after_grid_anchor_ns"] = '"$q_old"' }' \
   "REJECT: sender: line $q_line: RoCE sender after-state mismatch"
-# A host RESUME restarts a pause-parked pacer on its old grid (D3), never at its instant.
+# A host RESUME restarts a pause-parked pacer strictly later on its old grid.
 read -r h_line h_time <<<"$(awk -F, "$columns"' $c["kind"] == "resume" && $c["after_pacer"] == "armed" { print NR, $c["time_ns"]; exit }' "$hp.sender.csv")"
 awk -F, -v OFS=, "$named"' NR == '"$h_line"' { $c["after_next_tick_ns"] = '"$h_time"'; $c["after_grid_anchor_ns"] = '"$h_time"' } { print }' \
   "$hp.sender.csv" > "$campaign_tmp/anchor-resume.sender.csv"
@@ -1464,22 +1455,21 @@ mutate_nocc "anchor-column-missing" nocc_echo sender \
   '{ for (i = 47; i < NF; i++) $i = $(i + 1); NF = NF - 1; print }' \
   'sender: line 1: sender log lacks P16 sender schema column(s): after_grid_anchor_ns' 2
 
-# --- Amendment 9 (P18 f2park floor rule & controller_due_ns) -----------------------------------
-# Hand accept fixture covering closing-send parks, early ACK (< floor), exact-floor ACK (== floor,
-# ruling 4i) and late ACK (> floor, F2 re-anchor); the four committed RED fixtures of §3.2 item 2
-# (roce_sender_f2park_*_reject.csv) run in the sender reject loop above.
-f2p="$fixture_dir/roce_sender_f2park_floor_accept.csv"
-check_case "roce_sender_f2park_floor_accept.csv" 0 "ACCEPT" \
-  sender "$f2p" "${f2p%.csv}.dcqcn.csv" --pfc "${f2p%.csv}.pfc.csv" 10000 || true
-check_case "roce_sender_f2park_floor_accept.csv (stop inferred)" 0 "ACCEPT" \
-  sender "$f2p" "${f2p%.csv}.dcqcn.csv" --pfc "${f2p%.csv}.pfc.csv" || true
-# Executor trace early-ACK (< floor) mutation on window_prefix: naive F2 before floor is rejected.
+# --- Pacing floor and controller_due_ns ---------------------------------------------------------
+# The hand-written accept case parks after a send closes the window and checks ACKs
+# before, at and after the floor. Only a late restart re-anchors the grid. The sender
+# reject loop above checks the four roce_sender_pacing_floor_*_reject.csv cases.
+pacing_floor="$fixture_dir/roce_sender_pacing_floor_accept.csv"
+check_case "roce_sender_pacing_floor_accept.csv" 0 "ACCEPT" \
+  sender "$pacing_floor" "${pacing_floor%.csv}.dcqcn.csv" --pfc "${pacing_floor%.csv}.pfc.csv" 10000 || true
+check_case "roce_sender_pacing_floor_accept.csv (stop inferred)" 0 "ACCEPT" \
+  sender "$pacing_floor" "${pacing_floor%.csv}.dcqcn.csv" --pfc "${pacing_floor%.csv}.pfc.csv" || true
+# An early ACK in window_prefix cannot schedule a tick before the floor.
 read -r ef_line ef_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 < fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wn.sender.csv")"
 anchor_reject "f2park-early-ack-takes-f2-on-window-prefix" "$wn" \
   "NR == $ef_line"' { $c["after_next_tick_ns"] = '"$ef_time"'; $c["after_grid_anchor_ns"] = '"$ef_time"' }' \
   "REJECT: sender: line $ef_line: RoCE sender after-state mismatch"
-# Executor trace exact-floor ACK (t == floor, ruling 4i) mutation on window_timeout_prefix:
-# re-anchoring at t == floor is rejected.
+# An ACK exactly at the floor in window_timeout_prefix cannot re-anchor the grid.
 read -r eq_line eq_time <<<"$(awk -F, "$columns"' { k = $c["kind"]; f = $c["flow_id"] } k == "tick" && $c["emitted"] == 1 && $c["after_pacer"] == "parked" && $c["after_next_psn"] + 0 < $c["total_bytes"] + 0 { fl[f] = $c["time_ns"] + $c["pacing_interval_ns"]; next } (k == "ack" || k == "nack") && (f in fl) { if ($c["time_ns"] + 0 == fl[f] && $c["after_pacer"] == "armed") { print NR, $c["time_ns"]; exit } if ($c["after_pacer"] != "parked") delete fl[f] }' "$wt.sender.csv")"
 anchor_reject "f2park-exact-floor-ack-reanchors-on-window-timeout" "$wt" \
   "NR == $eq_line"' { $c["after_grid_anchor_ns"] = '"$eq_time"' }' \
@@ -1498,11 +1488,11 @@ mutate_sender "due-off-by-one" "$gbn" "$gbn_dcqcn" "$gbn_stop" \
   'NR == 5 { $48 = 3501 } { print }' \
   'REJECT: sender: line 5: RoCE controller_due_ns (3501) differs from the controller'"'"'s due instant (3500)'
 
-# --- Collective stages over RoCE (P15 LeanGuard part 3): the --collective joins -----------------
+# --- Collective stages over RoCE and their --collective joins ----------------------------------
 # The DAG prefix: rows 2-5 release the four compute-gated roots at 5,000 ns; row 11 releases flow 7
 # at node 1 by the ACK of flow 6 (sender line 67) that completes it; flow 6's previous ACK is at
 # sender line 66 (53024 ns, origin 6, sequence 8). A pair's controller has no timer to anchor at
-# the release since P16 (ruling D2).
+# the release.
 rd="$fixture_dir/roce_trace_roce_dag_prefix_executor_accept"
 rd_stop="$(cat "$rd.stop_time_ns")"
 rd_horizon="$(cat "$rd.horizon_ns")"
@@ -1550,11 +1540,10 @@ mutate_stages "collective-row-at-horizon" collective \
   'NR == 29 { print; $column["time_ns"] = 150000 }' \
   "REJECT: collective: line 30: event at or after horizon_ns=150000"
 
-# --- External executor traces, checked strictly (fix round 4) -----------------------------------
-# A current executor trace (the whole run of roce_trace_timeout_executor_accept) in ROCE_TRACE_DIR
-# or ADE_TRACE_DIR with both rate columns deleted (the columns a pre-P16 layout lacks) must fail
-# the campaign pointed at it, and the intact trace must pass: this script runs nested, on its
-# external loops alone (P10C_ROCE_CAMPAIGN_NESTED).
+# --- Strict validation of external executor traces -----------------------------------------------
+# Run a nested campaign on the external loops alone (DAYS_ROCE_CAMPAIGN_NESTED).
+# The full roce_trace_timeout_executor_accept trace in ROCE_TRACE_DIR or ADE_TRACE_DIR
+# must pass intact and fail with both rate columns deleted.
 # nested_external <label> <ROCE_TRACE_DIR|ADE_TRACE_DIR> <dir> <pass|fail>
 nested_external() {
   local label="$1"
@@ -1566,8 +1555,8 @@ nested_external() {
   checked=$((checked + 1))
   [[ "$expected" == fail ]] && mutations=$((mutations + 1))
   set +e
-  output="$(env P10C_ROCE_CAMPAIGN_NESTED=1 ROCE_TRACE_DIR= ADE_TRACE_DIR= "$variable=$dir" \
-    bash "$script_dir/run-p10c-roce-campaign.sh" 2>&1)"
+  output="$(env DAYS_ROCE_CAMPAIGN_NESTED=1 ROCE_TRACE_DIR= ADE_TRACE_DIR= "$variable=$dir" \
+    bash "$script_dir/run-days-roce-campaign.sh" 2>&1)"
   status=$?
   set -e
   local verdict=pass
@@ -1599,7 +1588,7 @@ external_dir() {
   done
   echo "$dir"
 }
-if [[ -z "${P10C_ROCE_CAMPAIGN_NESTED:-}" ]]; then
+if [[ -z "${DAYS_ROCE_CAMPAIGN_NESTED:-}" ]]; then
   intact="$(external_dir intact cat)"
   downgraded="$(external_dir downgraded "drop_columns maximum_rate_bps initial_rate_bps")"
   for variable in ROCE_TRACE_DIR ADE_TRACE_DIR; do

@@ -962,8 +962,8 @@ fn a_workload_lowers_as_its_toml_rendering() {
     assert_eq!(lowered, lower("workload-rendering", &rendering));
 }
 
-/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/p10c/`
-/// (`collective_collops_<label>_executor_accept.csv`), where the LeanGuard collective campaign
+/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/protocols/`
+/// (`collective_operations_<label>_executor_accept.csv`), where the LeanGuard collective campaign
 /// accepts it and rejects its mutations. Set `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to
 /// regenerate.
 #[test]
@@ -976,9 +976,9 @@ fn the_certificates_are_scalar_generated() {
         )
         .unwrap_or_else(|error| panic!("{label}: {error}"));
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("lean/fixtures/days/p10c")
+            .join("lean/fixtures/days/protocols")
             .join(format!(
-                "collective_collops_{}_executor_accept.csv",
+                "collective_operations_{}_executor_accept.csv",
                 label.replace('-', "_")
             ));
         if std::env::var_os("DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES").is_some() {

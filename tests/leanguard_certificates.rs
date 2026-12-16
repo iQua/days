@@ -4,7 +4,7 @@
 //! full-observation run writes is committed under `lean/fixtures/days/`, byte for byte, and a CPU run
 //! must write the same bytes. CI's LeanGuard job checks the committed certificates (expected
 //! ACCEPT) and mutations of them (expected REJECT): `run-tcp-campaign.sh` and
-//! `run-p10c-mechanism-campaign.sh` (its `wfq` mode certifies exact-rational WFQ in Days), and
+//! `run-days-mechanism-campaign.sh` (its `wfq` mode certifies exact-rational WFQ in Days), and
 //! `run-sp-campaign.sh` for Static Priority. Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to regenerate.
 
 use std::fs;
@@ -202,7 +202,7 @@ fn compiled_switch_pfc_certificate_pauses_and_resumes_a_switch_link() {
     let csv = certificate("pfc_switch", Family::Pfc);
     assert!(rows_with(&csv, "control_action", "pause") > 0);
     assert!(rows_with(&csv, "control_action", "resume") > 0);
-    assert_fixture(&csv, "p10c/pfc_compiled_executor_accept.csv");
+    assert_fixture(&csv, "protocols/pfc_compiled_executor_accept.csv");
 }
 
 #[test]
@@ -211,12 +211,12 @@ fn compiled_round_robin_certificates_serve_both_classes() {
         (
             "sched_drr",
             Family::Drr,
-            "p10c/drr_compiled_executor_accept.csv",
+            "protocols/drr_compiled_executor_accept.csv",
         ),
         (
             "sched_wrr",
             Family::Wrr,
-            "p10c/wrr_compiled_executor_accept.csv",
+            "protocols/wrr_compiled_executor_accept.csv",
         ),
     ] {
         let csv = certificate(config, family);
@@ -240,7 +240,7 @@ fn compiled_wfq_certificate_records_exact_tags_and_every_service_decision() {
         line.split(',')
             .any(|field| field.contains('/') && !field.ends_with("/1"))
     }));
-    assert_fixture(&csv, "p10c/wfq_compiled_executor_accept.csv");
+    assert_fixture(&csv, "protocols/wfq_compiled_executor_accept.csv");
 }
 
 /// `numerator/denominator` as a pair, compared by cross-multiplication.
@@ -282,11 +282,11 @@ fn compiled_wfq_certificate_under_pfc_serves_past_paused_smaller_tags() {
         bypasses > 0,
         "no service start bypasses a paused smaller tag"
     );
-    assert_fixture(&csv, "p10c/wfq_pfc_compiled_executor_accept.csv");
+    assert_fixture(&csv, "protocols/wfq_pfc_compiled_executor_accept.csv");
     // The pause log the WFQ checker joins its paused sets to.
     assert_fixture(
         &certificate("wfq_pfc", Family::Pfc),
-        "p10c/wfq_pfc_compiled_executor_accept.pfc.csv",
+        "protocols/wfq_pfc_compiled_executor_accept.pfc.csv",
     );
 }
 
@@ -317,7 +317,7 @@ fn resumed_wfq_and_sp_certificates_start_from_the_checkpoint_state() {
         (
             "sched_wfq",
             Family::Wfq,
-            "p10c/wfq_resumed_executor_accept.csv",
+            "protocols/wfq_resumed_executor_accept.csv",
         ),
         ("sched_sp", Family::Sp, "sp/sp_resumed_executor_accept.csv"),
     ] {
@@ -364,8 +364,8 @@ fn resumed_wfq_incast_certificate_starts_paused() {
         }),
         "no initial row starts paused"
     );
-    assert_fixture(&wfq, "p10c/wfq_incast_resumed_executor_accept.csv");
-    assert_fixture(&pfc, "p10c/wfq_incast_resumed_executor_accept.pfc.csv");
+    assert_fixture(&wfq, "protocols/wfq_incast_resumed_executor_accept.csv");
+    assert_fixture(&pfc, "protocols/wfq_incast_resumed_executor_accept.pfc.csv");
 }
 
 /// RoCE ACKs share an ECN-step queue with data: Days marks only data packets, so the
@@ -398,7 +398,7 @@ fn compiled_aqm_certificate_names_packet_kinds_and_acks_stay_unmarked() {
             && row[column("action")] == "mark"),
         "no data packet is marked"
     );
-    assert_fixture(&csv, "p10c/aqm_roce_acks_compiled_executor_accept.csv");
+    assert_fixture(&csv, "protocols/aqm_roce_acks_compiled_executor_accept.csv");
 }
 
 /// The same RoCE-ACK queue on an ECN ramp (P16 ecnramp; it was RED_ECN): inside the ramp a data
@@ -443,7 +443,10 @@ fn compiled_ramp_aqm_certificate_draws_for_data_and_admits_acks_unmarked() {
         count("roce_data", "enqueue") > 0,
         "no data packet admitted unmarked inside the ramp"
     );
-    assert_fixture(&csv, "p10c/aqm_roce_acks_ramp_compiled_executor_accept.csv");
+    assert_fixture(
+        &csv,
+        "protocols/aqm_roce_acks_ramp_compiled_executor_accept.csv",
+    );
 }
 
 #[test]
@@ -466,7 +469,7 @@ fn compiled_fifo_certificate_records_enqueue_schedule_and_depart() {
         rows_with(&csv, "kind", "external_depart") > 0,
         "a host departure must witness admission to the first FIFO hop"
     );
-    assert_fixture(&csv, "p10c/fifo_compiled_executor_accept.csv");
+    assert_fixture(&csv, "protocols/fifo_compiled_executor_accept.csv");
 }
 
 /// The producer of a FIFO admission can be a different scheduler. A checkpoint taken during
@@ -575,7 +578,7 @@ fn resumed_fifo_certificate_starts_with_the_queue_and_in_service_packet() {
     for kind in ["initial_queued", "initial_in_service", "depart"] {
         assert!(rows_with(&csv, "kind", kind) > 0, "missing {kind}");
     }
-    assert_fixture(&csv, "p10c/fifo_resumed_executor_accept.csv");
+    assert_fixture(&csv, "protocols/fifo_resumed_executor_accept.csv");
 }
 
 #[test]
@@ -616,8 +619,11 @@ fn compiled_fifo_certificate_schedules_an_unpaused_class_under_pfc() {
     }
     assert!(bypassed_paused_head, "the fixture must exercise PFC bypass");
     assert!(rows_with(&csvs[1], "control_action", "resume") > 0);
-    assert_fixture(&csvs[0], "p10c/fifo_pfc_compiled_executor_accept.csv");
-    assert_fixture(&csvs[1], "p10c/fifo_pfc_compiled_executor_accept.pfc.csv");
+    assert_fixture(&csvs[0], "protocols/fifo_pfc_compiled_executor_accept.csv");
+    assert_fixture(
+        &csvs[1],
+        "protocols/fifo_pfc_compiled_executor_accept.pfc.csv",
+    );
 }
 
 #[test]

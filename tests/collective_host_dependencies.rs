@@ -6,7 +6,7 @@
 //! shared by two collective families, rail traffic and a pipeline Send/Recv.
 //! Compare CPU (1, 2 and 4 workers), Metal and CUDA with Scalar in full and summary
 //! modes from the initial image and four checkpoints. Devices also run to half the
-//! stop time. The LeanGuard fixtures under `lean/fixtures/days/p10c/` pin the Scalar
+//! stop time. The LeanGuard fixtures under `lean/fixtures/days/protocols/` pin the Scalar
 //! progress certificates.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -611,8 +611,8 @@ fn cpu_matches_scalar_on_every_fixture_and_checkpoint() {
     }
 }
 
-/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/p10c/`
-/// (`collective_hostafter_<label>_executor_accept.csv`). Set
+/// The Scalar progress certificate of every fixture is pinned under `lean/fixtures/days/protocols/`
+/// (`collective_host_dependencies_<label>_executor_accept.csv`). Set
 /// `DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES=1` to regenerate.
 #[test]
 fn the_certificates_are_scalar_generated() {
@@ -624,9 +624,9 @@ fn the_certificates_are_scalar_generated() {
         )
         .unwrap_or_else(|error| panic!("{label}: {error}"));
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("lean/fixtures/days/p10c")
+            .join("lean/fixtures/days/protocols")
             .join(format!(
-                "collective_hostafter_{}_executor_accept.csv",
+                "collective_host_dependencies_{}_executor_accept.csv",
                 label.replace('-', "_")
             ));
         if std::env::var_os("DAYS_UPDATE_COLLECTIVE_TRACE_FIXTURES").is_some() {
