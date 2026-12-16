@@ -1062,17 +1062,9 @@ fn cuda_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
             0,
             1,
         ),
-        // The two producer arenas below exist only on the legacy heap path: since P18 a streams
-        // plan stages nothing (producers write the channel rings directly).
-        //
-        // T20lm F-A. `max_outbox_events` is the *override* that serves BOTH producer arenas, and
-        // under a zero override the arena that faults first is per-LP remote staging, not the
-        // plane-wide outbox. This case asserted `Outbox` from the day it was written and had never
-        // run, because every retained CUDA validate script built `--features cuda` only, which
-        // compiles out every `cfg(feature = "cuda-test-hooks")` test in this file. Metal returns
-        // `RemoteStaging { node: 0 }` for the same config, byte-identically, and
-        // `metal_production::metal_device_capacity_faults_are_explicit_and_do_not_poison_the_executor`
-        // now pins that locally.
+        // Stream producers write directly to channel rings. Use the legacy heap to
+        // exercise both producer arenas. A zero `max_outbox_events` limit applies to
+        // both, so the source LP exhausts remote staging first.
         (
             CudaConfig {
                 streams_enabled: false,
@@ -1086,9 +1078,7 @@ fn cuda_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
             0,
             1,
         ),
-        // ...and the arena-specific cap, which is what actually selects the outbox. Without this
-        // case, correcting the one above would have left the CUDA suite with no outbox coverage at
-        // all; the Metal sibling has used this form since it was written.
+        // Capping only `outbox_events_total` lets the event reach the outbox.
         (
             CudaConfig {
                 streams_enabled: false,
@@ -1171,14 +1161,9 @@ fn cuda_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
     }
 }
 
-/// The CUDA sibling of
-/// `metal_production::metal_capacity_warm_start_records_a_plane_wide_arena_raised_through_its_override`.
-///
-/// T20l fix 3: `CudaConfig::raise_capacity` satisfies a producer-arena fault by raising the
-/// explicit `max_outbox_events` override and leaves `capacity_floors` alone, and that one override
-/// serves BOTH the outbox and the remote-staging arena. A snapshot taken from `capacity_floors`
-/// would therefore be silently short and the replay would fault again; the snapshot records the
-/// effective planned capacity instead.
+/// `CudaConfig::raise_capacity` raises the shared `max_outbox_events` override
+/// for outbox and remote staging faults. The configured floors stay unchanged,
+/// so the snapshot must record the effective capacity for replay without retries.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
 fn cuda_capacity_warm_start_records_a_plane_wide_arena_raised_through_its_override() {
@@ -1186,7 +1171,7 @@ fn cuda_capacity_warm_start_records_a_plane_wide_arena_raised_through_its_overri
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full)
         .expect("scalar outbox oracle must run");
     let executor = CudaExecutor::new().expect("CUDA executor must initialize");
-    // The producer arenas exist only on the legacy heap path since P18.
+    // Only the legacy heap uses the producer arenas.
     let config = CudaConfig {
         streams_enabled: false,
         max_outbox_events: Some(0),

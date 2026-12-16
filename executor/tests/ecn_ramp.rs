@@ -1,6 +1,5 @@
-//! The ECN ramp's exact decision and stateless draw (P16 ecnramp), checked against independent
-//! re-statements: the draw against a SplitMix64 written out here, and the ramp test against the
-//! rational form `u * span < b * 2^64` in `u128`, with no high multiply.
+//! Check the stateless draw against an independent SplitMix64 implementation. For the ECN
+//! decision, evaluate `u * span < b * 2^64` in `u128` without a high multiply.
 
 use days_executor::EcnRampPolicy;
 use days_executor::ecn_ramp::{

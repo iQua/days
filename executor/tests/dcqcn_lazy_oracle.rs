@@ -1,8 +1,7 @@
-//! P16 D1 condition 1: the lazy Mellanox-form controller against the eager oracle, in lockstep on
-//! random feedback and observation streams. Feedback times and observation times are drawn so that
-//! many fall exactly on alpha, rate-increase and rate-decrease instants; the configurations include
-//! nanosecond-granular intervals whose grids collide. The controller state must be identical at
-//! every feedback and at the freeze, and the rate-relevant state at every observation.
+//! Run the lazy Mellanox-form controller and the eager oracle in lockstep. Random feedback and
+//! observation times include exact alpha, rate-increase and rate-decrease instants, including
+//! collisions on nanosecond grids. Compare the full controller state at every feedback event
+//! and at freeze, and the rate-relevant state at every observation.
 
 #[path = "support/dcqcn_oracle.rs"]
 mod oracle;
@@ -53,7 +52,7 @@ fn config(
 fn configs() -> Vec<DcqcnControllerConfig> {
     let g8 = DCQCN_ALPHA_ONE >> 8;
     vec![
-        // SimAI / HPCC shipped block and the P15 custody block.
+        // Compare the SimAI / HPCC increase interval of 900 µs with a 300 µs interval.
         config(1_000, 4_000, 900_000, 1, false, g8),
         config(1_000, 4_000, 300_000, 1, false, g8),
         // Collisions: the first check meets an alpha tick (A = D + 1); RP = 2D meets every check.

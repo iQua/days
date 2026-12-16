@@ -179,10 +179,8 @@ fn select_campaign_corpora(filter: Option<&str>) -> Vec<Corpus> {
         .collect()
 }
 
-/// Campaign members selected by the ambient `DAYS_TCP_CORPUS` filter, guaranteed non-empty.
-///
-/// A filter that matches no campaign member is a harness error, never an empty pass: a campaign
-/// that compares nothing must not be able to report a green row (T20g review round 1, M1).
+/// Reject an unmatched `DAYS_TCP_CORPUS` filter so every passing campaign
+/// has processed at least one fixture.
 fn selected_campaign_corpora() -> Vec<Corpus> {
     let filter = std::env::var("DAYS_TCP_CORPUS").ok();
     let selected = select_campaign_corpora(filter.as_deref());
@@ -493,8 +491,7 @@ fn full_tcp_corpora_are_byte_identical_across_available_backends() {
             backends.push("CUDA");
         }
 
-        // Positive evidence of executed work, so a campaign log can never be read as a green row
-        // for a comparison that did not happen (T20g review round 1, M1).
+        // Report only backends that completed the comparison for this fixture.
         eprintln!(
             "T24 campaign: {} byte-identical across {} \
              (flows={} observed_packets={} departures={} arrivals={} pending_events={})",

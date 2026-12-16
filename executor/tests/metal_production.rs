@@ -280,8 +280,8 @@ fn imported_timeout_cannot_claim_a_future_generator_payload() {
     image.host_states[0].next_origin_seq = 2;
     admission::reject(&image, "imported timeout overlaps a future payload");
 
-    // The generator issues 0, 2 and 4. An unclaimed timer outside its
-    // allocation range remains schedulable under the E5 import contract.
+    // The generator issues 0, 2 and 4. An imported timer with payload 6 lies
+    // outside that range and stays pending until its deadline.
     image.initial_events[1].payload = PayloadId(6);
     let before = admission::checkpoint(image, 0);
     let saved = admission::resume(&before, Some(1));
@@ -1454,9 +1454,9 @@ fn process_wide_guard_recovers_after_a_mid_execution_panic() {
     assert_metal_full_result_matches_scalar(&recovered.result, &expected, "recovered Metal run");
 }
 
-/// The plane-wide outbox bounds the legacy heap path's staged exchange. Since P18 the streams path
-/// stages nothing (producers write the channel rings directly), so the same two-record bound
-/// neither faults nor changes a byte there.
+/// The two-record outbox limit bounds the legacy heap's staged exchange.
+/// Stream producers write directly to channel rings, so the same limit leaves
+/// their results unchanged.
 #[test]
 fn metal_global_outbox_capacity_faults_only_the_legacy_staged_exchange() {
     let backlog = |count: usize| {
@@ -1604,8 +1604,7 @@ fn metal_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
         "Metal run recovered after channel-stream fault",
     );
 
-    // The two producer arenas below exist only on the legacy heap path: since P18 a streams plan
-    // stages nothing.
+    // Only the legacy heap stages remote events and gathers them into the outbox.
     let outbox = executor
         .run(
             &image,
@@ -1639,11 +1638,8 @@ fn metal_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
         "Metal run recovered after outbox fault",
     );
 
-    // T20lm F-A: `max_outbox_events` is the *override* for BOTH producer arenas, and the one that
-    // faults first under a zero override is per-LP remote staging, not the plane-wide outbox. The
-    // arena-specific `outbox_events_total` cap above is what selects the outbox. The CUDA sibling
-    // asserted the outbox for this config and had never been executed; it is corrected against this
-    // case, which runs locally on every gate.
+    // `max_outbox_events` overrides both producer arenas. With a zero limit the
+    // source LP exhausts remote staging before the event can reach the outbox.
     let remote_staging = executor
         .run(
             &image,
@@ -1707,19 +1703,9 @@ fn metal_device_capacity_faults_are_explicit_and_do_not_poison_the_executor() {
     );
 }
 
-/// T20l fix 3: the warm start records what the attempt PLANNED, not what one config field held.
-///
-/// `MetalConfig::raise_capacity` satisfies an outbox fault by raising the explicit
-/// `max_outbox_events` override and deliberately leaves `capacity_floors` alone — the override is
-/// what the next plan reads. A snapshot taken from `capacity_floors` would therefore be silently
-/// short for every arena with an override, and the replay would fault again on an image whose
-/// answer is already known. `record_warm_start_floor` records the effective grown capacity in the
-/// floor lane instead, which every planner site honours under both forms.
-///
-/// This is the plane-wide counterpart of the per-flow ledger case in `tcp_semantics`, and it is the
-/// only test that drives a plane-wide arena through a real retry on hardware.
-///
-/// The producer arenas exist only on the legacy heap path since P18, so the test runs it there.
+/// A retry raises `max_outbox_events` while leaving `capacity_floors` unchanged.
+/// The warm start must capture the effective capacity so replay can
+/// use the legacy heap's producer arenas without another retry.
 #[test]
 fn metal_capacity_warm_start_records_a_plane_wide_arena_raised_through_its_override() {
     let image = generator_image(GeneratorTermination::Bytes(4));
@@ -2109,8 +2095,8 @@ fn metal_continuations_advance_across_uneven_active_lps() {
     assert_metal_full_result_matches_scalar(&capped.result, &scalar, "capped Metal run");
     assert_eq!(capped.result, uncapped.result);
     assert_eq!(uncapped.continuation_relaunches, 0);
-    // The per-LP cap advances all active LPs in the same encoded dispatch, unlike T14's shared
-    // serial cap. This fixture still requires many physical continuation launches.
+    // Each dispatch advances all active LPs up to their individual caps.
+    // The longest backlog still requires more than ten continuation launches.
     assert!(capped.continuation_relaunches > 10);
     assert_eq!(capped.rounds, uncapped.rounds);
     assert_eq!(capped.transitions, uncapped.transitions);

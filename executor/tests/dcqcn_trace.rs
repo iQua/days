@@ -1,4 +1,4 @@
-//! The DCQCN transition CSV of the pinned schema `days-gpu/plans/briefs/p16/dcqcn-schema.md`.
+//! Check the DCQCN transition CSV against its exact column order and field values.
 
 use days_executor::{
     DCQCN_ALPHA_ONE, DcqcnController, DcqcnControllerConfig, DcqcnTransitionKind,

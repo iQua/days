@@ -1,4 +1,4 @@
-//! Source contracts for MT1's Metal-only Stage 1 specializations.
+//! Only CUDA uses the same-time continuation fast path. Both backends inline timer removal.
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
@@ -44,11 +44,11 @@ fn cuda_retains_the_continuation_fast_path() {
 
 #[test]
 fn metal_forces_the_timer_heap_removal_inline_as_cuda_does() {
-    // P15 R4: the queue-pair ACK/NACK driver is the third call site of `heap_remove_timer`. Left to
-    // Apple's inliner heuristics, that third site moved the mechanisms pipeline's run time on
-    // DCQCN images that never execute it (host instructions on `dcqcn_1s_zero_xoff`, interleaved:
-    // 811M with plain `inline`, 780M forced, 777M before queue pairs). CUDA already declares it
-    // `__forceinline__`; Metal must match.
+    // The queue-pair ACK/NACK handler shares `heap_remove_timer` with two other
+    // callers. Inlining decisions can affect DCQCN runs even when they never
+    // reach that handler. Interleaved runs of `dcqcn_1s_zero_xoff` measured
+    // 811M host instructions with plain `inline`, 780M with forced inlining
+    // and 777M without the queue-pair call site.
     assert!(
         CUDA.contains("__device__ __forceinline__ bool heap_remove_timer("),
         "CUDA's timer-heap removal must stay force-inlined",

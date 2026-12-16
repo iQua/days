@@ -1,6 +1,5 @@
-//! P18 ring writes (`days-gpu/evidence/P17/partition/design.md` §1): source pins on the streams
-//! exchange, and a host model of why direct ring writes leave every ring byte where the retired
-//! scatter left it.
+//! Check direct ring writes in the streams exchange kernels. A host model compares every
+//! ring byte with the result of a staged scatter.
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const CUDA_MERGE: &str = include_str!("../src/cuda_exchange_merge_body.inc");
@@ -290,12 +289,11 @@ fn the_reset_snapshots_each_channel_tail_and_count() {
     }
 }
 
-/// P17 merge (`days-gpu/evidence/P17/merge/design.md`, ruling R1 (d)) and P18: on the streams
-/// path the exchange merge keeps the incrementally maintained active list, reads only the LP's
-/// inbound channels (the declared list's prefix that ends at the LP's service stream), and
-/// publishes each channel's round with `count += b`, appending an entry for a channel that was
-/// empty. It must not rebuild the list from every declared stream (one generator stream per sourced
-/// flow: 14,443 per host on the flagship), which the hooks-only audit alone may still sweep.
+/// The streams exchange merge maintains the active list incrementally. It reads only inbound
+/// channels in the LP's declared prefix before the service stream. It publishes each channel's
+/// round with `count += b` and appends an entry if the channel was empty. Only the hooks audit
+/// may scan every declared stream. That scan includes one generator stream per sourced flow,
+/// which can reach 14,443 per host.
 #[test]
 fn merge_publishes_the_inbound_channel_prefix() {
     for (backend, body) in [

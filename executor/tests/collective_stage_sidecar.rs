@@ -1,8 +1,8 @@
-//! P14 T1: a collective stage is a dependency record attached to an ordinary generator.
+//! Each collective stage records dependencies for one ordinary generator.
 //!
-//! The record lives in the host's stage table, parallel to its generators, is read and written
-//! through one accessor pair on the host, and renders inline in its generator: absent, it is
-//! invisible in the complete-state rendering, and the table itself never renders.
+//! A host stores stages in a table parallel to its generators and exposes them through one
+//! accessor pair. Complete state renders each stage inline with its generator. An absent stage
+//! adds no bytes, and the table has no separate rendering.
 
 use std::collections::VecDeque;
 
@@ -117,8 +117,7 @@ fn absent_sidecar_is_invisible_in_the_complete_state_rendering() {
 
     let wrapped = host(generator(tcp()), Some(collective_stage()));
     let rendered = format!("{wrapped:#?}");
-    // The record renders inline in its generator, where the generator field used to hold it; the
-    // table does not render.
+    // Only the inline stage appears in the generator's rendering.
     assert!(
         rendered.contains("            stage: Some(\n"),
         "{rendered}"

@@ -1,27 +1,13 @@
-//! Kernel-span extraction shared by the two T21 source gates.
-//!
-//! **Why this exists as a shared module.** Both `fel_root_cache.rs` and
-//! `control_phase_grid.rs` assert over the *body of one kernel*, and both originally carried their
-//! own copy of a helper that split the source on the literal opener
-//! `extern "C" __global__ void `. That literal does not match
+//! Both `fel_root_cache.rs` and `control_phase_grid.rs` need the exact body of a single kernel.
+//! A CUDA entry point can include attributes between `__global__` and `void`.
 //!
 //! ```text
 //! extern "C" __global__ __launch_bounds__(256) void days_round(DAYS_BUFFERS) {
 //! ```
 //!
-//! which is the one CUDA entry point in the tree carrying an attribute between `__global__` and
-//! `void`. Because the helper also *terminated* each body at the next occurrence of that same
-//! literal, `days_round_prepare`'s extracted body silently ran on through the whole of
-//! `days_round` — 170 lines instead of 66. The adversarial review demonstrated both consequences
-//! with probes: the fix-2 recompute count was being measured over `days_round_prepare ∪
-//! days_round`, and the "retained 1,024-lane width" assertion could not fail, because
-//! the then-`__launch_bounds__(1024)` on `days_round`'s signature satisfied
-//! `body.contains("1024")` even
-//! after every real `1024` in `days_round_prepare` was rewritten to `512`.
-//!
-//! The extraction below is form-agnostic: it enumerates every entry point in a source, whatever
-//! attributes its declaration carries, and bounds each body at the **next entry point of any
-//! form**. One copy, used by both gates, so the two cannot drift apart again.
+//! End each body at the next entry point, including declarations with attributes. Otherwise
+//! `days_round_prepare` can absorb `days_round`, inflating the recompute count and allowing
+//! a launch bound in the next signature to satisfy a width check on the preceding body.
 
 // This module is compiled separately into each gate binary, and neither uses every item, so an
 // item unused by one of them is not dead code.

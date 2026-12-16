@@ -1,18 +1,13 @@
-//! P14 spec: every Lane B entry point in both round kernels is guarded by the specialization
-//! constant, so the plain `days_round` build compiles the DCQCN and PFC code out, and the plain
-//! build carries no mechanism code of its own: no device-side stop (the host refuses the plain
-//! kernel on mechanism plans, `device_mechanism::plain_round_kernel_refusal`) and no forwarding
-//! function (round 2, `evidence/P14/zero-cost-diagnosis.md` §3.2).
+//! Check that CUDA and Metal guard every call or plane read that enters mechanism code.
+//! The host rejects an incompatible plan in `device_mechanism::plain_round_kernel_refusal`
+//! before the plain kernel runs.
 //!
-//! The constant is `MECHANISMS` in CUDA (a block-scope `constexpr bool` in each round kernel, ahead
-//! of the included round body, and the template parameter of the helpers it calls) and the
-//! `DAYS_MECHANISMS` function constant in Metal. A Lane B entry point is a call
-//! into one of the functions Lane B added (listed below, from `git diff 948a0e9 b912af6`), or a
-//! read of the PFC region offset or of a DCQCN receiver-row marker, made from code outside those
-//! functions. Each must sit in a statement, or under an enclosing condition, that tests the
-//! constant; an `else` branch inherits nothing from its `if`. The fingerprint suites prove the
-//! mechanisms build is byte-identical; these gates prove the plain build cannot reach the code it
-//! claims to compile out.
+//! CUDA declares `constexpr bool MECHANISMS` in each round kernel and passes it to
+//! templated helpers. Metal uses the `DAYS_MECHANISMS` function constant.
+//! Outside the listed helpers, each entry must test the constant in its statement
+//! or an enclosing condition. An `else` branch inherits no guard from its `if`.
+//! Check both settings of `DAYS_CREDIT` and compare entry points across backends.
+//! The fingerprint suites check the resulting state.
 
 const CUDA: &str = include_str!("../src/cuda_kernels.cu");
 const METAL: &str = include_str!("../src/metal_kernels.metal");
@@ -31,10 +26,9 @@ fn cuda_source() -> String {
     format!("{CUDA}\n{}", cuda_round_body())
 }
 
-/// The functions P14 Lane B, P15 lane R4 (queue pairs, host-link PFC), P16 D1 (the Mellanox-form
-/// DCQCN controller), P16 G1 (collective and compute stages), P16 H2 (the stage notify), P16 H4
-/// (the parked bitsets), P18 f2park (out-of-line CUDA floor-rule helpers) and FAB-B (hop-by-hop
-/// credit flow control) added to the kernels.
+/// Helpers for DCQCN, PFC, link credits, RoCE queue pairs and pacing, collective
+/// and compute stages, and stage notifications. Only calls from outside this set
+/// need a separate specialization guard.
 const MECHANISM_FUNCTIONS: [&str; 57] = [
     "compute_timer",
     "credit_ingress_for_link",
@@ -59,7 +53,7 @@ const MECHANISM_FUNCTIONS: [&str; 57] = [
     "dcqcn_settle",
     "emit_pfc_frame",
     "flow_route_mechanisms",
-    // P16 H2: a stage notify's sender timer.
+    // Sender timer for a stage notification.
     "notify_timer",
     "packet_egress_mechanisms",
     "packet_incoming_link",
@@ -96,8 +90,7 @@ const MECHANISM_FUNCTIONS: [&str; 57] = [
     "stage_unreleased",
 ];
 
-/// Plane reads that exist only for Lane B: the PFC region offset, the DCQCN receiver marker and the
-/// stage region offset (P16 G1).
+/// The shared PFC or link-credit offset, DCQCN receiver marker and stage offset.
 const MECHANISM_READS: [&str; 3] = [
     "params[P_PFC_OFFSET]",
     "DCQCN_RECEIVER_NO_CNP",
@@ -221,7 +214,7 @@ fn guarded(lines: &[&str], index: usize, constant: &str) -> bool {
     }
 }
 
-/// Every Lane B entry point outside the Lane B functions, as `(line number, token)`.
+/// Calls and plane reads outside mechanism helpers, as `(line number, token)`.
 fn entry_points(source: &str) -> Vec<(usize, String)> {
     let lines = source.lines().collect::<Vec<_>>();
     let mut sites = Vec::new();
@@ -251,7 +244,7 @@ fn entry_points(source: &str) -> Vec<(usize, String)> {
         }
         let function = enclosing_function(&lines, index).unwrap_or_default();
         if MECHANISM_FUNCTIONS.contains(&function.as_str()) || indent(text) == 0 {
-            // A Lane B function's own body, or its definition line.
+            // Skip calls inside mechanism helpers and top-level declarations.
             continue;
         }
         for token in tokens {
@@ -306,7 +299,7 @@ fn both_kernels_guard_the_same_entry_points() {
 
 /// Even a dead credit branch can change register allocation in the plain round.
 /// The preprocessor must remove credit state and helpers before either compiler
-/// sees a non-credit build. The pacer's 128-bit rate credit predates link credits.
+/// sees a non-credit build. The pacer's 128-bit rate credit is independent of link credits.
 #[test]
 fn non_credit_builds_exclude_link_credit_code() {
     for (backend, source) in [("CUDA", cuda_source()), ("Metal", METAL.to_owned())] {
@@ -329,10 +322,9 @@ fn non_credit_builds_exclude_link_credit_code() {
     }
 }
 
-/// One round body, included verbatim by both CUDA round kernels, each preceded by its own
-/// `constexpr bool MECHANISMS`: no forwarding function. Compiled through a forwarding function, the
-/// body lost the hoisting of launch-constant `params` loads, and neither kernel matched its
-/// reference byte for byte (`evidence/P14/zero-cost-diagnosis.md` §1.4, §2.2).
+/// Include the same body directly in both CUDA round kernels after declaring
+/// `constexpr bool MECHANISMS`. A forwarding function can prevent the compiler
+/// from hoisting loads of launch-constant `params`.
 #[test]
 fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
     assert!(!CUDA.contains("days_round_body"), "no forwarding function");
@@ -340,9 +332,9 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
         !CUDA.contains("DAYS_BUFFER_ARGS"),
         "no forwarded argument list"
     );
-    // The mechanisms build states one resident block per SM: under `__launch_bounds__(256)` alone,
-    // CUDA 13.0's ptxas targets 128 registers on sm_121 for it and spills (evidence/P14/spec.md
-    // §4). The plain build keeps the allocation the probe measured.
+    // Request one resident block per SM for the mechanisms kernel. With only
+    // `__launch_bounds__(256)`, CUDA 13.0 ptxas targets 128 registers on sm_121
+    // and spills. The plain kernel keeps its own launch bounds.
     for (build, bounds, value) in [
         ("days_round", "256", "false"),
         ("days_round_mechanisms", "256, 1", "true"),
@@ -368,9 +360,8 @@ fn both_cuda_round_kernels_include_one_body_without_a_forwarding_function() {
     assert_eq!(METAL.matches("[[function_constant(").count(), 1);
 }
 
-/// P14 round 3: each round kernel is emitted by its own compile of the kernel file, so the plain
-/// and mechanisms modules each carry every shared kernel and exactly one round kernel
-/// (`evidence/P14/modprobe-ab.md`: a module holding both moved the code placed after them).
+/// Compile each CUDA module with its shared kernels and exactly one round entry.
+/// Including both round kernels can change the layout of the code that follows them.
 #[test]
 fn each_round_kernel_is_built_into_its_own_module() {
     // Both the partitioned and credit modules use the mechanisms entry point.
@@ -434,9 +425,8 @@ fn each_round_kernel_is_built_into_its_own_module() {
     );
 }
 
-/// The plain build carries no mechanism code: every Lane B entry point is guarded by the constant
-/// (above), and nothing tests its negation. There is no device-side stop and no mechanism error
-/// code; the host check of the uploaded plan is the plain kernel's only fail-closed path.
+/// The host checks the uploaded plan. The plain kernel needs neither a branch
+/// on the negated specialization constant nor a mechanism-specific error code.
 #[test]
 fn the_plain_build_has_no_device_side_stop() {
     for (backend, source, constant) in kernels() {

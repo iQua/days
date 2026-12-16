@@ -1,14 +1,9 @@
-//! T21 fix 2 — the gate for `evidence/P12/perround-upperbound.md` §5 item 3(a): the per-node FEL
-//! root query is evaluated ONCE per round, not three times.
+//! Check that both device backends evaluate each LP's future event list (FEL) root
+//! once per round. The horizon sweep caches it for both worklist passes.
 //!
-//! This is a *source* gate. It cannot prove device semantics — the frozen fixture anchors and the
-//! four-backend byte-identity suites do that — but it pins the recompute count the analysis
-//! measured the cost of, so a later change cannot silently reintroduce the two redundant sweeps.
-//!
-//! **Item 3(b), the re-grid of the control phases, is gated in `control_phase_grid.rs`**, not
-//! here. This file keeps only the recompute count, because that count is the thing the re-grid
-//! must not disturb: after the re-grid the single evaluation lives in `days_horizon_sweep` rather
-//! than `days_horizon_sweep`; O1.4's reset/count and prepare/write dispatches read it once each.
+//! These source checks count queries and cache accesses. `control_phase_grid.rs`
+//! checks launch geometry and scratch sizing. The frozen anchors and four-backend
+//! comparisons check the resulting state.
 
 use days_executor::device_sizing::{ROUND_SCRATCH_CACHE_WORDS, round_scratch_words};
 
@@ -28,13 +23,9 @@ fn metal_kernel(entry: &str) -> &'static str {
     kernel_body(METAL_KERNELS, METAL_MARKER, entry)
 }
 
-/// The extraction every other test in this file depends on sees each kernel and *only* that kernel.
-///
-/// The first version of the helper split on the literal `extern "C" __global__ void `, which does
-/// did not match `days_round`'s attributed `__launch_bounds__` form, so
-/// `days_round_prepare`'s span ran on
-/// through the whole of `days_round`. Two assertions below were consequently evaluated over the
-/// wrong text, and one of them could not fail at all. This test is the floor under both.
+/// Each source span must end at the next kernel declaration. A search for the literal
+/// `extern "C" __global__ void ` would miss CUDA kernels with `__launch_bounds__`
+/// and include their code in the preceding kernel's access counts.
 #[test]
 fn each_kernel_span_stops_at_the_next_entry_point_whatever_form_it_takes() {
     let cuda = kernel_names(CUDA_KERNELS, CUDA_MARKER);
@@ -43,8 +34,7 @@ fn each_kernel_span_stops_at_the_next_entry_point_whatever_form_it_takes() {
         "the `__launch_bounds__` entry form must be recognized, or the kernel before it absorbs \
          `days_round`: saw {cuda:?}",
     );
-    // The pair the regression was about: `days_round_prepare` is declared immediately before
-    // `days_round`, so a miss on the latter's form is exactly what widened the former's span.
+    // The attributed `days_round` entry immediately follows `days_round_prepare`.
     let prepare = cuda_kernel("days_round_prepare");
     assert!(
         !prepare.contains("days_round(") && !prepare.contains("active_index"),
@@ -81,9 +71,8 @@ fn each_kernel_span_stops_at_the_next_entry_point_whatever_form_it_takes() {
     }
 }
 
-/// `evidence/P12/perround-upperbound.md` §1.5.2 measured the per-node FEL root query at three
-/// full-width evaluations per round. The query now runs once in `days_horizon_sweep`; O1.4's
-/// reset/count and prepare/write passes consume the cached answer once each.
+/// `days_horizon_sweep` queries each root once. Reset reads the cached result to
+/// count eligible LPs and prepare reads it again to write the worklist.
 #[test]
 fn the_fel_root_query_is_evaluated_once_per_node_per_round() {
     for (backend, horizon, reset, prepare) in [
@@ -128,27 +117,22 @@ fn the_fel_root_query_is_evaluated_once_per_node_per_round() {
     }
 }
 
-/// The cache is two words per LP — the root event's time and a validity flag — and nothing else.
-/// A single-word encoding would have to spend a sentinel, and `u64::MAX` is a legal event time on
-/// this simulator (`evaluation_fixture_anchors` runs a real event at the inclusive stop), so validity is
-/// carried separately rather than folded into the value.
-///
-/// The round scratch region's *total* size is gated in `control_phase_grid.rs`: fix 1 appends the
-/// per-block reduction partials to the same region.
+/// Each LP needs one word for the root time and one for validity. Even `u64::MAX`
+/// is a legal event time, so it cannot serve as an empty-list sentinel.
+/// The scratch region also holds the sweep partials and compaction counts.
 #[test]
 fn the_cache_is_two_words_per_lp() {
     assert_eq!(ROUND_SCRATCH_CACHE_WORDS, 2);
     const PARTIAL_WORDS: usize = 128 * 8;
     assert_eq!(round_scratch_words(0), Some(PARTIAL_WORDS + 1));
-    // E1 k=32, the fixture the analysis measured: 49,152 LPs.
+    // Open-loop k=32 fabric with 49,152 LPs.
     assert_eq!(round_scratch_words(49_152), Some(148_480));
     assert_eq!(round_scratch_words(1), Some(2 + PARTIAL_WORDS + 1));
     assert_eq!(round_scratch_words(usize::MAX), None);
 }
 
-/// O1.4 replaces the old prepare geometry pin with an actual-device output gate in
-/// `worklist_compaction.rs`. The legacy exchange prefix remains genuinely partition-dependent and
-/// retains its single-block, literal-1,024 partition.
+/// The heap exchange uses one block of 1,024 lanes to assign node-ordered offsets.
+/// Its chunk boundaries must stay independent of the configurable worklist grid.
 #[test]
 fn the_legacy_exchange_prefix_keeps_its_single_block_partition() {
     // Every way either language has of asking how wide the grid is.

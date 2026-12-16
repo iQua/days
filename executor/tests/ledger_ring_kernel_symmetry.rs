@@ -1,14 +1,9 @@
-//! T20i static gate: the two device ledger kernels must stay symmetric, and the pre-ring costs
-//! must be deleted rather than gated.
+//! Check both device ledger kernels without requiring a GPU. Normalize the language differences
+//! in the five Metal and CUDA ledger functions and require character-for-character equality.
 //!
-//! CUDA cannot be executed on this host, and the follow-up measurement round owns remote
-//! execution, so the CUDA half of the ring conversion has no dynamic gate here. What *can* be
-//! pinned without a GPU is that the CUDA kernel is a transliteration of the Metal kernel that the
-//! Apple `tcp_semantics` suite does execute byte-identically. These tests extract the five ledger
-//! functions from both sources, erase the language-level differences between Metal and CUDA, and
-//! require the results to be identical character for character.
+//! The source checks also rule out linear scans and compaction, even behind a guard.
 
-/// The ledger functions the ring conversion owns, in source order.
+/// Ledger ring functions in source order.
 const LEDGER_FUNCTIONS: [&str; 5] = [
     "tcp_ledger_slot",
     "tcp_ledger_lower_bound",
@@ -157,14 +152,10 @@ fn the_high_water_word_has_exactly_one_writer_in_each_kernel() {
 
 #[test]
 fn the_ring_head_word_has_exactly_two_writers_in_each_kernel() {
-    // The head is the ring's only reordering degree of freedom: it decides which physical slot
-    // logical index 0 lives in, and every canonical decode walks `0..count` from it. The design
-    // allows exactly two writers — R3, where a prefix insert retreats the head by one, and R7,
-    // where prefix removal advances it past the acknowledged records. A stray third writer would
-    // rotate the decoded record order without changing `count`, `high_water` or any record byte,
-    // so nothing else in the suite would see it: `the_acknowledge_compaction_loop_is_deleted_not_gated`
-    // only checks that R7 exists, and the byte-identity gates compare a kernel against a mirror
-    // that would have to acquire the same stray write to stay equal.
+    // The head locates logical index zero. A prefix insert retreats it by one and prefix
+    // removal advances it past the acknowledged records. A third writer could rotate the
+    // decoded sequence while preserving `count`, `high_water` and every record byte.
+    // Check the number of writers independently since both kernels could share the bug.
     for (backend, kernel) in [("Metal", METAL), ("CUDA", CUDA)] {
         let writes = kernel
             .matches("tcp_state[meta + TCP_LEDGER_META_HEAD] =")

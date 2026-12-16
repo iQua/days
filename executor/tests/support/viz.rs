@@ -3,7 +3,7 @@ use days_executor::partition::{PartitionPolicy, PartitionedConfig};
 use days_executor::viz::{self, Record, VizObserver};
 
 fn final_tick() -> SimulationImage {
-    // Under P21's service-and-timer horizon rule, a 1 ns link send caps stop_time_ns at u64::MAX - 1.
+    // A 1 ns link send requires a service horizon beyond stop_time_ns, limiting it to u64::MAX - 1.
     let mut refused = image(u64::MAX, u64::MAX - 1, 1);
     add_sink_owned_egress(&mut refused);
     assert!(
@@ -21,7 +21,7 @@ fn final_tick() -> SimulationImage {
 
 fn last_tick_arrival() -> SimulationImage {
     // A packet whose only placement is its destination arrival has zero remaining service bound,
-    // so stop_time_ns = u64::MAX remains admissible under P21 and still exercises h = 2^64.
+    // so stop_time_ns = u64::MAX is admissible and exercises h = 2^64.
     let mut model = in_flight_image(0);
     model.stop_time_ns = u64::MAX;
     model.host_states[0].in_service = None;
@@ -488,8 +488,8 @@ fn oversized_or_unfunded_feed_closes_and_preserves_the_ordinary_run() {
 
 #[test]
 fn feed_requires_room_beyond_the_ordinary_cpu_peak() {
-    // Measured one-worker peaks for the two review fixtures. Treat these as
-    // caller reservations, never as an estimator inside the executor.
+    // The caller reserves the measured one-worker peak for each fixture. The executor
+    // does not estimate these bounds.
     for (packets, slots, total, ordinary) in [
         (100, 64, 65_536usize, 45_840),
         (512, 256, 245_760usize, 206_816),

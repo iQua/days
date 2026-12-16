@@ -436,8 +436,8 @@ fn an_ingress_free_pfc_monitor_serves_exactly_what_no_monitor_serves() {
 #[test]
 fn fifo_certificate_carries_the_initial_ready_reservation() {
     let mut image = image();
-    // A flow without a generator accepts one source arrival. The other three packets in the
-    // review's input would be dropped while the two-packet egress queue is full.
+    // A flow without a generator accepts one source arrival. Additional packets would drop
+    // while the two-packet egress queue is full.
     image.initial_packets.truncate(2);
     let arriving = PayloadId::from_node_sequence(SOURCE, image.nodes.len() as u64, 1).unwrap();
     image.initial_packets[1].id = arriving;

@@ -1,7 +1,6 @@
-//! T24 lever 2 — only a streams+Summary lowered plan may omit the finalize sweep.
-//!
-//! Runtime byte identity remains the job of the frozen T21/P12 anchors. This source gate pins the
-//! plan selector and the ordered boundary so it cannot silently widen to Full or legacy plans.
+//! Only Summary plans with streams can skip the finalize sweep. Full observations
+//! need cumulative log totals and the heap merge can still report an LP error.
+//! Every plan must publish round completion before the next horizon.
 
 use days_executor::device_sizing::finalize_sweep_required;
 
@@ -44,8 +43,7 @@ fn only_streams_summary_omits_the_finalize_sweep() {
             "{backend} must derive the finalize policy from the lowered Full and streams words",
         );
     }
-    // P18: each backend decides every omitted entry (the finalize sweep, and on the streams path
-    // the legacy staged exchange) in one place, from the lowered-plan policy words.
+    // Both backends decide which dispatches to omit from the lowered plan.
     assert_eq!(
         CUDA_BACKEND
             .matches("buffers.finalize_sweep_required,\n                        staged_exchange_required,")

@@ -976,8 +976,8 @@ const RAW_TABLE_ELEMENTS: &[&str] = &["FlowGeneratorState", "TcpReceiverState"];
 const RAW_STAGE_RECORD: &str = "CollectiveStage";
 const RAW_CAUSE_ELEMENT: &str = "PendingCollectiveProgress";
 
-/// P14 scan audit: the named stage-path functions of `scalar.rs` reach host tables only through
-/// the counted stage view, and never scan a table directly.
+/// Require the listed stage handlers in `scalar.rs` to access host tables through the
+/// counted stage view and reject direct scans.
 ///
 /// The rule rejects, inside each listed function (signature and body):
 /// - a scan of a stage-path table: `<table>.iter()`, `.iter_mut()`, `.into_iter()`, or a `for`
@@ -1317,8 +1317,7 @@ pub struct AllowedTableScanner {
     pub reason: &'static str,
 }
 
-/// P14 scan audit, default-deny half: no function of the file scans a host table
-/// ([`HOST_TABLES`]), or reaches one at all, unless its scope is allowlisted.
+/// Restrict scans and other accesses to [`HOST_TABLES`] to explicitly allowed scopes.
 ///
 /// - A *scan* is a call of a `TABLE_WALK_METHODS` method on, or a `for` loop over, a field or
 ///   binding named in [`HOST_TABLES`] (through `&`, `&mut` and parentheses). Only the allow-listed
@@ -2382,8 +2381,7 @@ impl TransitionState<'_> {
 
     #[test]
     fn stage_table_audit_rejects_probe_a_scans() {
-        // Probe A of the P14 scan review: the receiver found by a linear scan, and the inbound
-        // walk over every generator, in each form such a scan can take.
+        // Exercise each spelling of a linear receiver lookup and a walk over every generator.
         for (scan, expected) in [
             (
                 "let position = state.tcp_receivers.iter().position(|receiver| receiver.flow == flow).unwrap();",
@@ -2409,7 +2407,7 @@ impl TransitionState<'_> {
                 "let first = stage_causes.iter().position(|cause| cause.flow == flow);",
                 "scans `stage_causes` with `.iter()`",
             ),
-            // P14 slim round 2: the host's stage table is a stage-path table too.
+            // Include the host's stage table in the scan checks.
             (
                 "let first = state.stages.iter().position(Option::is_some);",
                 "scans `stages` with `.iter()`",
@@ -2563,8 +2561,8 @@ impl TransitionState<'_> {
 
     #[test]
     fn scalar_table_audit_rejects_receiver_scan_in_helper() {
-        // Review probe R2 (fix round 1): the receiver scan moved into a helper outside the
-        // stage-path functions, over the raw host state, called from the data-arrival handler.
+        // The data-arrival handler delegates a raw receiver scan to a helper outside the
+        // listed stage handlers. The audit must still catch it.
         let source = CLEAN_SCALAR
             .replace(
                 "let receiver = &mut state.tcp_receivers[index.first_receiver(flow).unwrap()];",

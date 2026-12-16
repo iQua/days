@@ -284,14 +284,13 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
     let image = compile_config(fixture_path(FIXTURES[1].name)).unwrap();
     let report = size_default_device_plan(&image).unwrap();
 
-    // T21 fix 2 appended the per-round scratch to `stream_state`. O2.12 sizes the three stream
-    // classes at 11/5/10 words, removing 122,669,440 bytes from this fixture's record plane.
-    // Scratch remains image-derived so the physical-record anchor stays legible.
+    // Channel, service and generator records occupy 11, 5 and 10 words respectively.
+    // Compared with 14 words per event, this saves 122,669,440 bytes in the baseline
+    // below. Size round scratch separately from the image's node count.
     let round_scratch_bytes = days_executor::device_sizing::round_scratch_words(image.nodes.len())
         .expect("round scratch must size")
         * std::mem::size_of::<u64>();
-    // P17 merge: the LP stream lists in `stream_state` no longer store the generator stream ids,
-    // one word per distinct generator flow (11,059 here, one per flow); DERIVED from the image.
+    // The static LP stream lists omit one generator ID word per distinct flow (11,059 here).
     let generator_id_bytes = image
         .host_states
         .iter()
@@ -300,9 +299,8 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
         .collect::<BTreeSet<_>>()
         .len()
         * std::mem::size_of::<u64>();
-    // P18 ring writes: a streams plan stages nothing, so `stream_state` no longer holds one channel
-    // id per staging slot. The plan staged 60,293,602 records (723,523,224 words of 12-word records
-    // in the `remote_staging` plane at `5c7629ff`, measured).
+    // Direct ring writes omit one channel ID per staging slot. The baseline includes
+    // 60,293,602 slots, measured as 723,523,224 words at 12 words per record.
     const STAGING_SLOTS: usize = 723_523_224 / 12;
     let staging_id_bytes = STAGING_SLOTS * std::mem::size_of::<u64>();
     assert_eq!(
@@ -342,17 +340,13 @@ fn k48_wide_load60_sizing_reproduces_retained_arenas_and_plane_total() {
     );
 }
 
-/// `nvidia-smi --query-gpu=memory.total` on boston's RTX 4090, in bytes.
+/// Total bytes reported by `nvidia-smi --query-gpu=memory.total` for the RTX 4090.
 const RTX_4090_TOTAL_BYTES: usize = 24_564 * 1_048_576;
 
-/// What the plan must leave free on that card.
-///
-/// P12 wave 2 §2.3 measured the k48/h16 load-90 CUDA arm dying in the allocator on boston twice,
-/// with a 23,983 MiB of 24,564 MiB device high-water 19 s before the panic. The dry run is a
-/// *plan*, not an allocation trace (P12 wave 2 limitation 3): the CUDA context, the module image,
-/// the driver reserve and the transient compaction destination buffer that actually failed are all
-/// outside it. A plan that merely "fits" is therefore not a plan that runs, and this gate demands a
-/// quarter of the card be left over rather than the 4.06% the plan left at `89ec7c4`.
+/// Reserve a quarter of the card for the CUDA context, module, driver and temporary
+/// compaction buffers outside the plan. With only 4.06% planned headroom, the
+/// k48/h16 workload at 90% load failed twice allocating the compaction destination.
+/// Device memory usage reached 23,983 of 24,564 MiB 19 seconds before failure.
 const REQUIRED_FREE_BYTES: usize = RTX_4090_TOTAL_BYTES / 4;
 
 #[test]
