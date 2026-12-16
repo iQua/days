@@ -357,6 +357,7 @@ dependencies = [
  "clap",
  "csv",
  "days-executor",
+ "indicatif",
  "log",
  "num-bigint",
  "petgraph",

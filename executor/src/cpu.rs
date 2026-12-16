@@ -689,11 +689,37 @@ pub fn run_cpu_with_observations(
     config: CpuConfig,
     observation_mode: ObservationMode,
 ) -> Result<CpuRun, ExecutionError> {
+    run_cpu_inner(image, exclusive_horizon_ns, config, observation_mode, None)
+}
+
+/// Reports completed rounds on the calling thread, using summary observations.
+pub fn run_cpu_with_progress(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CpuConfig,
+    progress: Option<&mut dyn crate::Progress>,
+) -> Result<CpuRun, ExecutionError> {
+    run_cpu_inner(
+        image,
+        exclusive_horizon_ns,
+        config,
+        ObservationMode::Summary,
+        progress,
+    )
+}
+
+fn run_cpu_inner(
+    image: &SimulationImage,
+    exclusive_horizon_ns: Option<u64>,
+    config: CpuConfig,
+    observation_mode: ObservationMode,
+    progress: Option<&mut dyn crate::Progress>,
+) -> Result<CpuRun, ExecutionError> {
     #[rustfmt::skip]
     let run = run_cpu_collecting_metrics(
         image,
         exclusive_horizon_ns, config,
-        observation_mode, config.round_records,
+        observation_mode, progress,
         #[cfg(feature = "viz")] (),
     )?;
     let (totals, rounds) = run.metrics.finish();
@@ -704,15 +730,38 @@ pub fn run_cpu_with_observations(
     })
 }
 
+// The coordinator can report the current round before its late timing attribution
+// arrives. The retained totals alone would omit that round (or all PerRound records).
+struct RoundProgress<'a> {
+    sink: &'a mut dyn crate::Progress,
+    events: u128,
+    stop_ns: u64,
+}
+
+impl RoundProgress<'_> {
+    fn completed(&mut self, horizon: u128, events: u64) {
+        self.events += u128::from(events);
+        if self.sink.ready() {
+            self.sink
+                .update(horizon.min(u128::from(self.stop_ns)) as u64, self.events);
+        }
+    }
+}
+
 fn run_cpu_collecting_metrics(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
-    retention: CpuRoundRecords,
+    progress: Option<&mut dyn crate::Progress>,
     #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     validate_config(config)?;
+    let progress = progress.map(|sink| RoundProgress {
+        sink,
+        events: 0,
+        stop_ns: image.stop_time_ns,
+    });
     if config.granularity == ChunkGranularity::Static && config.straggler_threshold_events.is_some()
     {
         return run_classified_static_cpu_with_observations(
@@ -720,7 +769,7 @@ fn run_cpu_collecting_metrics(
             exclusive_horizon_ns,
             config,
             observation_mode,
-            retention,
+            progress,
             #[cfg(feature = "viz")]
             tap,
         );
@@ -731,7 +780,7 @@ fn run_cpu_collecting_metrics(
             exclusive_horizon_ns,
             config,
             observation_mode,
-            retention,
+            progress,
             #[cfg(feature = "viz")]
             tap,
         );
@@ -805,7 +854,7 @@ fn run_cpu_collecting_metrics(
             &reply_rx,
             &routes,
             observation_mode,
-            retention,
+            progress,
             #[cfg(feature = "viz")]
             tap,
         );
@@ -854,7 +903,7 @@ fn run_owned_static_cpu_with_observations(
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
-    retention: CpuRoundRecords,
+    progress: Option<RoundProgress<'_>>,
     #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
@@ -930,7 +979,7 @@ fn run_owned_static_cpu_with_observations(
             &commands,
             &reply_rx,
             observation_mode,
-            retention,
+            progress,
             #[cfg(feature = "viz")]
             tap,
         );
@@ -950,7 +999,7 @@ fn run_classified_static_cpu_with_observations(
     exclusive_horizon_ns: Option<u64>,
     config: CpuConfig,
     observation_mode: ObservationMode,
-    retention: CpuRoundRecords,
+    progress: Option<RoundProgress<'_>>,
     #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let lps = build_lps(image, observation_mode)?;
@@ -1045,7 +1094,7 @@ fn run_classified_static_cpu_with_observations(
         let result = run_owned_static_coordinator(
             image, config, run_end, minimum_lookahead_ns,
             &commands, &reply_rx,
-            observation_mode, retention,
+            observation_mode, progress,
             #[cfg(feature = "viz")] tap,
         );
         drop(commands);
@@ -2690,11 +2739,11 @@ fn run_coordinator<'image>(
     replies: &Receiver<WorkerReply<'image>>,
     routes: &[OwnerRoutes],
     observation_mode: ObservationMode,
-    retention: CpuRoundRecords,
+    mut progress: Option<RoundProgress<'_>>,
     #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let mut previous_horizon = None;
-    let mut metrics = CpuMetricsCollector::new(retention);
+    let mut metrics = CpuMetricsCollector::new(config.round_records);
     let mut round_number = 0_u64;
     let mut minima = vec![None; config.workers];
     for _ in 0..config.workers {
@@ -2935,6 +2984,9 @@ fn run_coordinator<'image>(
             },
             lists,
         )?;
+        if let Some(progress) = &mut progress {
+            progress.completed(exclusive_horizon_ns, events_processed);
+        }
         previous_horizon = Some(exclusive_horizon_ns);
         round_number = round_number
             .checked_add(1)
@@ -2951,7 +3003,7 @@ fn run_owned_static_coordinator<'image>(
     commands: &[Sender<OwnedWorkerCommand>],
     replies: &Receiver<OwnedWorkerReply<'image>>,
     observation_mode: ObservationMode,
-    retention: CpuRoundRecords,
+    mut progress: Option<RoundProgress<'_>>,
     #[cfg(feature = "viz")] mut tap: impl crate::viz::Collect,
 ) -> Result<CollectedCpuRun, ExecutionError> {
     let mut minima = vec![None; config.workers];
@@ -2974,7 +3026,7 @@ fn run_owned_static_coordinator<'image>(
     let mut worker_busy_ns = vec![0_u64; config.workers];
     let mut inbound_busy_by_worker = vec![0_u64; config.workers];
     let mut previous_horizon = None;
-    let mut metrics = CpuMetricsCollector::new(retention);
+    let mut metrics = CpuMetricsCollector::new(config.round_records);
     let mut round_number = 0_u64;
     while let Some(frontier_ns) = minima.iter().copied().flatten().min() {
         if u128::from(frontier_ns) >= run_end {
@@ -3201,6 +3253,9 @@ fn run_owned_static_coordinator<'image>(
             },
             lists,
         )?;
+        if let Some(progress) = &mut progress {
+            progress.completed(exclusive_horizon_ns, events_processed);
+        }
         previous_horizon = Some(exclusive_horizon_ns);
         round_number = round_number
             .checked_add(1)
@@ -5760,14 +5815,7 @@ pub(crate) fn observed(
     config: CpuConfig,
     tap: impl crate::viz::Collect,
 ) -> Result<CpuRun, ExecutionError> {
-    let run = run_cpu_collecting_metrics(
-        image,
-        cut,
-        config,
-        ObservationMode::Summary,
-        config.round_records,
-        tap,
-    )?;
+    let run = run_cpu_collecting_metrics(image, cut, config, ObservationMode::Summary, None, tap)?;
     let (totals, rounds) = run.metrics.finish();
     Ok(CpuRun {
         result: run.result,

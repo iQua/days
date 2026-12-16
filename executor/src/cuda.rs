@@ -135,6 +135,7 @@ const CONTROL_DONE: usize = 4;
 const CONTROL_RUN_END_LO: usize = 7;
 const CONTROL_RUN_END_HI: usize = 8;
 const CONTROL_ROUNDS: usize = 9;
+const CONTROL_FRONTIER: usize = 16;
 const CONTROL_CONTINUATION: usize = 17;
 const CONTROL_RELAUNCHES: usize = 18;
 const CONTROL_WORDS: usize = 20;
@@ -1536,6 +1537,27 @@ impl CudaExecutor {
         observation_mode: ObservationMode,
         warm_start: &CapacityWarmStart,
     ) -> Result<CudaRun, CudaError> {
+        self.run_with_progress(
+            image,
+            exclusive_horizon_ns,
+            config,
+            observation_mode,
+            warm_start,
+            None,
+        )
+    }
+
+    /// Sample the simulated frontier and event count on the driver at completed wave boundaries.
+    /// A capacity retry restarts the simulation and its counters from the input image.
+    pub fn run_with_progress<'image>(
+        &self,
+        image: impl Into<RunImage<'image>>,
+        exclusive_horizon_ns: Option<u64>,
+        config: CudaConfig,
+        observation_mode: ObservationMode,
+        warm_start: &CapacityWarmStart,
+        mut progress: Option<&mut dyn crate::Progress>,
+    ) -> Result<CudaRun, CudaError> {
         #[cfg(feature = "cuda-test-hooks")]
         {
             crate::device_pfc::take_resume_scan_counts_for_testing();
@@ -1608,7 +1630,7 @@ impl CudaExecutor {
                 let buffers = CudaBuffers::new(&direct.stream, plan, direct.provisioning)?;
                 record_run_step("buffers_allocated");
                 crate::phase_marks::mark("uploaded", planned_bytes);
-                let timing = direct.run(&buffers, attempt_config, &held.module)?;
+                let timing = direct.run(&buffers, attempt_config, &held.module, &mut progress)?;
                 crate::phase_marks::mark("executed", planned_bytes);
                 #[cfg(feature = "cuda-test-hooks")]
                 panic_after_execution_if_requested();
@@ -6718,6 +6740,7 @@ impl DirectCuda {
         buffers: &CudaBuffers,
         config: CudaConfig,
         module: &RoundModule,
+        progress: &mut Option<&mut dyn crate::Progress>,
     ) -> Result<CudaTiming, CudaError> {
         let round_kernel = module.build;
         let functions = module.attempt_functions(buffers)?;
@@ -6805,6 +6828,17 @@ impl DirectCuda {
                 .stream
                 .clone_dtoh(&buffers.planes[0])
                 .map_err(|error| driver_error("graph-wave control readback", error))?;
+            // Queue the LP counter read only when due, before the existing wave wait.
+            let sample = match progress.as_deref_mut() {
+                Some(sink) if sink.ready() => {
+                    let counters = self
+                        .stream
+                        .clone_dtoh(&buffers.planes[18])
+                        .map_err(|error| driver_error("graph-wave progress readback", error))?;
+                    Some((sink, counters))
+                }
+                _ => None,
+            };
             // This is the explicit boundary synchronization counted below.
             self.stream.synchronize().map_err(|error| {
                 driver_error("graph-wave control readback synchronization", error)
@@ -6821,6 +6855,16 @@ impl DirectCuda {
             let done = control[CONTROL_DONE] != 0;
             let error = control[CONTROL_ERROR] != 0;
             let continuation = control[CONTROL_CONTINUATION] != 0;
+            if let Some((sink, counters)) = sample.filter(|_| !error) {
+                let events = counters
+                    .as_chunks::<LP_STATE_WORDS>()
+                    .0
+                    .iter()
+                    .take(buffers.node_count)
+                    .map(|lp| u128::from(lp[1]))
+                    .sum();
+                sink.update(control[CONTROL_FRONTIER], events);
+            }
             // Mirror partitioned CUDA (`cuda/partitioned.rs`): once a finished round brings
             // `CONTROL_ROUNDS` to `round_capacity`, every subsequent `days_horizon` returns
             // without setting `CONTROL_DONE`, so further graph replays do no work. Preserving
@@ -7650,7 +7694,9 @@ mod tests {
             }
             let buffers =
                 super::CudaBuffers::new(&direct.stream, plan, direct.provisioning).unwrap();
-            let timing = direct.run(&buffers, config, &held.module).unwrap();
+            let timing = direct
+                .run(&buffers, config, &held.module, &mut None)
+                .unwrap();
             let counts = (
                 timing.wave_boundary_syncs,
                 timing.mid_round_wave_boundary_syncs,
