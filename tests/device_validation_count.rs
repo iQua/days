@@ -1,16 +1,13 @@
-//! P18 diet-host c4: a device run's image is validated once (ruling 2(a)).
+//! Count validation passes from scenario lowering through device entry.
 //!
-//! The `days` CLI lowered an image, validated it for Scalar inside `compile`, and the device entry
-//! validated it again for the device: 431 G instructions at the 1,024-GPU flagship (P16 aicb-2b
-//! review). `compile_config_validated` now validates once for the target device (the Scalar
-//! passes and the device's own refusals, `ValidatedImage`), and a device entry given that
-//! `ValidatedImage` does not validate again. A borrowed image is still validated at the entry.
+//! The CLI and `compile_config_validated` both call `compile_config_with_source` to check
+//! Scalar invariants and device restrictions together. Passing the resulting validated
+//! image to the selected device must skip a second check.
+//! A borrowed image needs both the Scalar check during lowering and validation at device entry.
+//! Count `validation_pipeline` hook calls on the thread running each test.
 //!
-//! **What is measured.** Each run of the validation pipeline marks `validation_pipeline` through
-//! the executor's phase hook (`planner-test-hooks`), counted here on the test's thread.
-//!
-//! Run: `cargo test --release -p days --features test,metal --test p18_validate_once` on the
-//! Mac, `--features test,cuda` on a CUDA host.
+//! Run `cargo test --release -p days --features test,metal --test device_validation_count`
+//! on macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))
@@ -37,9 +34,7 @@ fn b4() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/b4-simai.toml")
 }
 
-/// Validation pipelines run by lowering b4 for `backend` and running it with `run`, the CLI's
-/// path (`compile_config_validated` and the validated image), and the borrowed path
-/// (`compile_config` and `&image`).
+/// Return the validation counts for the CLI and borrowed paths on the same 128-GPU workload.
 fn validations(backend: Backend, run: impl Fn(RunImage<'_>)) -> (usize, usize) {
     days_executor::phase_marks::set_phase_hook_for_testing(Some(count));
     VALIDATIONS.set(0);

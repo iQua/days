@@ -1,23 +1,17 @@
-//! P18 diet-host c1 (host half): the stock channel cap is sized from observed ring occupancy, and
-//! it bounds the data rings only.
+//! The channel cap limits the initial capacity of data rings. An append to a full ring
+//! fails before the exchange commits. The retry grows the ring, so the planner can
+//! reduce memory use while preserving the complete state.
 //!
-//! P17 M5 reconstructed every channel ring's high-water on the flagship (1 ms window), M2s and the
-//! MoE smoke (`days-gpu/evidence/P17/scale/measure/tables/m5.md`): data rings peaked at 251
-//! events (flagship), 101 (M2s, smoke), against derived capacities of 327 to 1,005 slots, 0.62%
-//! of the flagship's 13.0 GB of data rings used. Ruling 4 sets the stock cap to the next power of
-//! two at or above twice the largest high-water: 2 x 251 = 502, so 512. Capacity is refuse-or-run,
-//! never semantics: a ring that needs more fails its attempt before committing an exchange and
-//! the retry grows it, so the cap changes plan bytes and never complete state.
+//! The stock cap of 512 slots allows twice the observed peak occupancy of 251 events,
+//! rounded up to the next power of two.
 //!
-//! The stage-notify lanes were not observable in M5, so the cap leaves them alone: a lane holds at
-//! most its host pair's unfired notifies, a count lowering fixes, and keeps that capacity.
+//! The planner hooks expose the MoE smoke plan without running a device. Lowering the cap
+//! to 64 must shrink all 19,072 data rings while leaving the two-slot PFC control lanes and
+//! the 98- and 287-slot stage-notify lanes intact. Each notify lane needs enough slots for
+//! all the unfired notifications that lowering assigns to its host pair.
 //!
-//! **What is measured.** The exact plan's channel-ring capacity levels (planner test hooks, no
-//! device needed) on the MoE smoke: 18,944 two-slot PFC control lanes, 256 and 128 notify lanes
-//! of 98 and 287 slots, and 19,072 data rings derived at 1,005 slots.
-//!
-//! Run: `cargo test --release -p days --features test,metal --test p18_ring_caps` on the Mac,
-//! `--features test,cuda` on a CUDA host.
+//! Run `cargo test --release -p days --features test,metal --test ring_caps` on macOS or
+//! use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))
@@ -50,9 +44,9 @@ fn levels(report: &DeviceSizingReport) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The smoke's ring levels under a channel cap of `cap`, from `plan`.
+/// Compare the smoke plan's capacity distributions under the stock and tighter caps.
 fn check(backend: &str, plan: impl Fn(DeviceCapacityCaps) -> DeviceSizingReport) {
-    // Ruling 4: twice the largest M5 data-ring high-water, rounded up to a power of two.
+    // Keep room for twice the largest observed data-ring occupancy.
     assert_eq!(
         days::STOCK_CAPACITY_CAPS.channel_events_per_stream,
         Some((2 * 251_usize).next_power_of_two())

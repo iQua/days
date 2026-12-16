@@ -1,26 +1,15 @@
-//! P16 PFC service identity: the depth-independent PFC service paths serve exactly the packets the
-//! whole-queue plan served, under every scheduling discipline, from the start of a run and from
-//! checkpoints taken while a class is paused.
+//! PFC service must preserve packet order and full results across five switch disciplines.
 //!
-//! The images are P14's three-source PFC incast (`tests/p14_device_pfc.rs`) under each of the five
-//! disciplines: priorities 3 and 1 are lossless and pause, and priority 0 is not PFC-controlled, so
-//! its packets are served past paused heads. For each discipline the anchor is the list of
-//! fingerprints of the Scalar full-observation run and of the runs resumed from every
-//! eighth-of-the-run checkpoint at which a switch queue has a paused class (a resumed run builds
-//! its FIFO class orders from the paused state it starts in). The anchors were recorded at
-//! `feat/p16` `6454583`, before the change, with this file; the fingerprint is the FNV-1a64 over
-//! the pretty `Debug` rendering that `days` prints as `result_fnv1a64`. The CPU executor at one
-//! and three workers must equal Scalar on every one of those runs.
+//! The three-source incast in `tests/pfc_device.rs` pauses lossless priorities 3 and 1.
+//! Priority 0 stays eligible even behind a paused head. For each discipline, compare Scalar
+//! with CPU at one and three workers on the full run and on resumptions from checkpoints
+//! taken at eighths of the run while a switch queue is paused.
 //!
-//! P16 L2 re-recorded the SP and WFQ anchors when their full-observation runs gained the Static
-//! Priority and WFQ certificate records (`MechanismTransitionRecord::Sp` and `::Wfq`), and the WFQ
-//! anchors again when its enqueue records gained the packet's PFC class (fix round 1). With those
-//! records removed, every run still fingerprints to the `6454583` anchors (evidence:
-//! `days-gpu/evidence/P16/lgci/tooling/zz_lgci_anchor_check.rs`).
+//! Pin the byte length and FNV-1a64 hash of each pretty-printed full result, including the
+//! scheduler certificate records. Removing just the FIFO records must recover every FIFO
+//! fingerprint from before those records were included.
 //!
-//! P19 adds the FIFO certificate. The stripping test below checks every original FIFO anchor.
-//!
-//! Run: `cargo test -p days --test p16_pfc_service_identity` (default matrix, any profile).
+//! Run `cargo test -p days --test p16_pfc_service_identity` in the default matrix.
 
 use std::fs;
 
@@ -30,7 +19,7 @@ use days_executor::{
     run_cpu_with_observations, run_scalar_with_observations,
 };
 
-/// Full results at the parent commit, before FIFO certificate records.
+/// Full FIFO results with the scheduler certificate records removed.
 const FIFO_BEFORE_CERTIFICATES: &[(u64, u64)] = &[
     (641_403, 0x9513_c6fc_ff79_fc5b),
     (545_896, 0x1d91_02e9_d0f7_e32d),
@@ -120,9 +109,8 @@ fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
     (text.len() as u64, hash)
 }
 
-/// Three sources converge on switch 2, whose egress to switch 3 is the bottleneck. Priorities 3
-/// and 1 are lossless (nonzero XOFF); priority 0 is not PFC-controlled, so its packets stay
-/// eligible while the others are paused. (`tests/p14_device_pfc.rs`, unchanged.)
+/// Switch 2's link to switch 3 is the bottleneck. Its queue must serve priority 0 while
+/// the lossless classes are paused, just as in `tests/pfc_device.rs`.
 fn incast(discipline: &str) -> SimulationImage {
     let directory = tempfile::TempDir::new().expect("temporary directory");
     let path = directory.path().join("pfc_incast.toml");
@@ -243,7 +231,7 @@ fn incasts_and_paused_checkpoints_match_their_frozen_anchors() {
     }
 }
 
-/// The new diagnostic records account for every changed byte at each frozen checkpoint.
+/// FIFO diagnostic records account for every changed byte at each frozen checkpoint.
 #[test]
 fn stripping_fifo_records_restores_each_pre_certificate_fingerprint() {
     let image = incast("FIFO");

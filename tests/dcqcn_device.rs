@@ -1,11 +1,8 @@
-//! P14 Lane B: DCQCN reaction/notification points on the device backends, byte-identical to the
-//! Scalar oracle.
+//! Device DCQCN reaction and notification points must reproduce Scalar's complete state.
 //!
-//! The images are the `configs/p14/` DCQCN fixtures and checkpoints taken from them at many
-//! horizons, so the devices resume from mid-run controller states: in-flight CNPs, Blocked pacing
-//! tokens, armed controllers with pending rate instants, every increase stage. Fixtures lowered
-//! with inert PFC state (all XOFF thresholds zero) have that state stripped here; PFC itself is
-//! exercised by the PFC tests.
+//! Checkpoints exercise in-flight CNPs, blocked pacing tokens and armed controllers with
+//! pending rate changes. The DCQCN fixtures in `configs/p14/` with zero XOFF thresholds
+//! have their inert PFC state stripped to isolate the controller.
 
 #![cfg(any(
     feature = "cuda",
@@ -21,7 +18,7 @@ use days_executor::{
     run_scalar_with_observations,
 };
 
-/// A fixture of `configs/p14`; a P16 fixture is named relative to it (`../p16/...`).
+/// Resolve fixture names relative to `configs/p14`, including controller cases in `../p16/...`.
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("configs/p14")
@@ -88,10 +85,9 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
     expected
 }
 
-/// The DCQCN images without PFC state: the T26 scenario, the CNP-heavy multi-hop fixture, the 1 s
-/// fixture and the two unreliable P16 same-instant images (fix round 1, review F1: CNPs on alpha
-/// ticks, an RP fire and a pending decrease check), plus checkpoints of the first two at every
-/// `step` ns and of the P16 images at 1.7 ms, with their controllers armed mid-run.
+/// Sample the single-flow and CNP-heavy multi-hop runs every `step` ns. Include a one-second
+/// run and two cases where CNPs coincide with alpha ticks, a rate increase or a pending
+/// decrease check. Resume both coincidence cases at 1.7 ms with the controllers armed.
 fn dcqcn_images() -> Vec<(String, SimulationImage)> {
     let t26 = lower("dcqcn_t26.toml");
     let multi = strip_inert_pfc(lower("dcqcn_multi_zero_xoff.toml"));
@@ -158,10 +154,9 @@ fn dcqcn_fixtures_exercise_the_controller_and_carry_no_pfc_state() {
     assert_eq!(cnps, 195, "the multi-hop fixture must stay CNP-heavy");
 }
 
-/// A resumed checkpoint whose DCQCN source is Blocked with its controller armed (its timers are
-/// lazy, P16: the pacing chain is the only live timer). `configs/p16/dcqcn_mlx_blocked.toml` paces
-/// below one packet per tick and is still sending when its first cuts land; 1.7 ms is the first
-/// 50 us horizon with such a source (scanned when the test was written; asserted here).
+/// `configs/p16/dcqcn_mlx_blocked.toml` earns less than one packet per tick. At 1.7 ms a
+/// source is blocked with its controller armed. Lazy controller updates leave the pacing
+/// chain as the source's only live timer.
 fn blocked_dcqcn_checkpoint() -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p16/dcqcn_mlx_blocked.toml");
     let image = compile_config(&path).expect("the blocked-source fixture lowers");
@@ -181,11 +176,9 @@ fn blocked_dcqcn_checkpoint() -> SimulationImage {
     checkpoint_image(&image, &prefix)
 }
 
-/// A resumed checkpoint of a lossy queue-pair fixture whose source LP holds two fallback-heap
-/// records (the pacing tick and an armed retransmission timeout) while its Mellanox-form controller
-/// is armed: a one-record heap must fault, retry, and reproduce the Scalar result, controller
-/// state included. 9.92 ms is the latest 10 us horizon of `roce_gbn_lossy` with such a pair
-/// (scanned when the test was written; asserted here), so the retried run replays little.
+/// At 9.92 ms, a queue pair in `roce_gbn_lossy` has an armed controller, pacing tick and
+/// retransmission timeout. The two timer records force a retry with a one-record fallback
+/// heap. The late checkpoint keeps the replay short.
 fn armed_queue_pair_checkpoint() -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p15/roce_gbn_lossy.toml");
     let image = compile_config(&path).expect("the lossy queue-pair fixture lowers");
@@ -304,11 +297,8 @@ mod cuda {
         }
     }
 
-    /// The T24 gate failure: a resumed checkpoint with live timers hit a capacity fault the
-    /// planner never sized for. Here the fallback heap is capped at one record while a queue pair
-    /// holds two (P16: the controller has no timer chain of its own), so the first attempt must
-    /// fault on the heap, retry, and still reproduce the Scalar result exactly, armed controller
-    /// included.
+    /// Growing the fallback heap to accommodate both timers must preserve the full Scalar
+    /// result, including the armed controller.
     #[test]
     fn cuda_armed_controller_survives_a_fallback_heap_capacity_retry() {
         let image = armed_queue_pair_checkpoint();

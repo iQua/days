@@ -1,10 +1,8 @@
-//! P14 Lane B Acceptance 5: DCQCN and PFC state costs nothing in a production device plan when the
-//! image carries none.
+//! Production plans allocate mechanism state according to the image.
 //!
-//! The hooks build the real production plan and measure what it spends on the mechanisms: the PFC
-//! region appended to the scheduler plane and the DCQCN-marked per-flow receiver rows. The E5/E6
-//! evaluation fixtures, which the zero-cost A/B measures, must plan zero words for both. The P14
-//! fixtures must plan a nonzero amount, so the measurement is not vacuous.
+//! The TCP and constant-rate benchmarks need no PFC or RoCE region and no DCQCN or RoCE
+//! receiver rows. The shared link-control offset still occupies one parameter word.
+//! Fixtures with each mechanism exercise the same counters on nonempty plans.
 #![cfg(all(
     feature = "test",
     any(
@@ -102,14 +100,10 @@ fn p14_fixtures_plan_their_mechanism_state() {
     }
 }
 
-/// P15 lane R4: queue-pair images plan the RoCE region (10 words per receiver since P16, whose
-/// receiver holds no notification point; 13 in P15) and mark their
-/// receiver rows; host-link PFC adds host rows; and the per-flow class word pins the feedback
-/// class (ruling D2): `hostpfc_multi_qp_tcp`'s queue pairs carry data on class 3 and feedback on
-/// class 0, so their word is `3 | (3 << 8)`, while its TCP flow (both classes 3) keeps `3`. P16 H4
-/// (ruling G9): a queue pair at a host with a PFC row also carries its slot in that host's
-/// queue-pair list in bits 16.. (the parked-bitset index): here slots 0, 1 and 2 at one host and
-/// slot 0 at two others.
+/// Each queue pair needs a marked RoCE receiver row and ten words in the RoCE region.
+/// In `hostpfc_multi_qp_tcp`, data class 3 and feedback class 0 encode as `3 | (3 << 8)`.
+/// TCP uses class 3 for both and keeps `3`. Bits 16 and above hold the queue pair's slot
+/// in the host's parked bitset. One host uses slots 0, 1 and 2, and two others use slot 0.
 #[test]
 fn p15_fixtures_plan_their_queue_pair_and_host_pfc_state() {
     for (name, pairs) in [
@@ -162,10 +156,8 @@ fn p15_fixtures_plan_their_queue_pair_and_host_pfc_state() {
     }
 }
 
-/// P14 cuda-host: on an image without PFC state, one production CUDA plan walks the switch LPs for
-/// PFC state once. Each scan walks every switch LP (49,152 nodes and 40,960 switch states on E6),
-/// and the plan used to repeat it for the PFC region, the PFC frame bound and the PFC control
-/// lanes, about 0.25 ms each (`evidence/P14/cuda-host.md` in days-gpu).
+/// On this plain image each PFC scan visits every switch. CUDA kernel selection and
+/// planning must share one scan across region sizing, frame bounds and control lanes.
 #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
 #[test]
 fn plain_cuda_selection_and_planning_scan_for_pfc_once() {

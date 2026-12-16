@@ -1,26 +1,17 @@
-//! P18 diet-host c2: the host heap a device run's plan holds.
+//! Host plans keep only the lengths of the all-zero planes. The backend clears
+//! the allocated buffers in place, including the stream rings and observation logs.
 //!
-//! A device plan held every plane as a host `Vec<u64>` until upload, the all-zero ones included:
-//! the stream rings, the remote staging arena, the outbox, the observation logs, the worklist,
-//! the summary counters, the LP state and the merge cursors. On the b4 fixture under the stock
-//! caps that was the whole 70 MB plan, half of it the zero stream rings; at the 1,024-GPU flagship
-//! 16.5 GB of the 31.2 GB plan. c2a keeps only their lengths and zeroes them on the device.
+//! This binary's global allocator counts live heap bytes on the run's thread. The
+//! `planner-test-hooks` callback in `days_executor::phase_marks` measures the host plan
+//! as the increase between `validated` and `planned`. Device bytes are the sum of the
+//! `device_alloc` marks before `uploaded`.
 //!
-//! **What is measured.** The executor's phase marks (`days_executor::phase_marks`, a
-//! `planner-test-hooks` hook) split one device run; this binary's allocator counts live heap
-//! bytes on the run's thread. The plan's host bytes are the live heap at the end of planning
-//! less the live heap when validation ended; the device bytes are what the run allocated on the
-//! device (`device_alloc` marks up to the end of upload). Both are deterministic.
+//! Use the planner's sizing report to account for the all-zero planes under the stock
+//! capacity caps. The host plan plus those planes must fit within the device plan's
+//! size plus 4 MiB of overhead.
 //!
-//! **The cap:** the host plan and the all-zero planes together are at most the device plan plus
-//! 4 MiB: the host holds no all-zero plane. The planner's own exact report names the all-zero
-//! planes' bytes, so the check holds under any capacity caps. On CUDA (sim), before c2a and the
-//! P18 c1 stock cap, the host plan was 70,777,720 B against a 70,074,936 B device plan; after
-//! c2a, 34,678,512 B. Under the c1 stock cap the device plan is 53,256,760 B, 19,338,376 B of it
-//! all zero, and the host plan 34,617,072 B.
-//!
-//! Run: `cargo test --release -p days --features test,metal --test p18_device_plan_memory` on
-//! the Mac, `--features test,cuda` on a CUDA host.
+//! Run `cargo test --release -p days --features test,metal --test device_plan_memory` on
+//! macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))

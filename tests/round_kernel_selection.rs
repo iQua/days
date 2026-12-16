@@ -1,13 +1,9 @@
-//! P14 spec: the two builds of `days_round`, selected per run from the image.
+//! Each run selects the plain or mechanisms round kernel from the image.
 //!
-//! - Selection: every `configs/p14/` fixture and its checkpoints select the mechanisms build; the
-//!   evaluation cells and plain scheduler images select the plain build.
-//! - Fail closed: forced onto the plain build, every image with DCQCN or PFC state (the
-//!   `configs/p14/` fixtures, their DCQCN-only variants, checkpoints, and the finished- and
-//!   active-generator checkpoints of review F2) is refused by the host before launch with
-//!   `MechanismsKernelRequired`, and produces no result.
-//! - Forced onto the mechanisms build, images without DCQCN or PFC state reproduce the plain
-//!   build's bytes and the Scalar oracle's, so a selection error can only cost time.
+//! The DCQCN and PFC fixtures and their checkpoints require mechanisms. Forcing the plain
+//! kernel on these images must return `MechanismsKernelRequired` before launch, even after
+//! a generator finishes. The benchmarks and plain scheduler images select the plain kernel.
+//! Forcing mechanisms on a plain scheduler image must preserve the Scalar result.
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
@@ -32,7 +28,7 @@ const P14_FIXTURES: [&str; 9] = [
     "leanguard_pfc_executable.toml",
 ];
 
-/// The six evaluation cells in the repository (E5 active's fixture lives in days-gpu).
+/// TCP, constant-rate and lookahead benchmarks that require no optional mechanisms.
 const PLAIN_CELLS: [&str; 6] = [
     "configs/benchmarks/evaluation/e5_wide_k32_q200.toml",
     "configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml",
@@ -121,9 +117,8 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
     expected
 }
 
-/// A DCQCN fixture lowered without its (zero-XOFF, inert) PFC link section: the host must then
-/// refuse the plain kernel through the plan check's DCQCN conditions (the generator row and the
-/// receiver marker) alone, without the PFC region.
+/// Removing the PFC link section isolates the plain-kernel check for DCQCN generator rows
+/// and receiver markers. The plan must still be refused without a PFC region.
 fn without_pfc(name: &str) -> Option<SimulationImage> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("configs/p14")
@@ -157,8 +152,8 @@ fn without_pfc(name: &str) -> Option<SimulationImage> {
     Some(image)
 }
 
-/// The fixtures the plain build must refuse: every `configs/p14/` fixture, plus each DCQCN
-/// fixture without its PFC state where that validates.
+/// Include the nine `configs/p14/` fixtures and a stripped variant of each DCQCN fixture
+/// that declares PFC.
 fn fail_closed_fixtures() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in P14_FIXTURES {
@@ -192,8 +187,8 @@ fn image_has_pfc_state(image: &SimulationImage) -> bool {
         .any(|queue| queue.pfc.is_some())
 }
 
-/// Every `configs/p14/` fixture, and checkpoints of each taken across its run, down to the tail
-/// where every DCQCN generator has finished and only in-flight data and feedback remain.
+/// Each `configs/p14/` fixture and each stripped variant contributes its initial image and
+/// seven Scalar checkpoints spaced one eighth of the run apart.
 fn mechanism_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for (name, image) in fail_closed_fixtures() {
@@ -250,15 +245,9 @@ fn evaluation_cells_and_plain_scheduler_images_select_the_plain_round_kernel() {
     }
 }
 
-/// The receiver-only gap (see `evidence/P14/spec.md`): on the plain build, only a DCQCN timer event
-/// (a pacing tick; in P14 also a control timer, which P16 removed) or a CNP arrival fails closed.
-/// Any run window that holds none of them, but in which CE-marked data reaches a notification
-/// point, runs to completion on the plain build and silently omits the CNPs. Such windows exist
-/// whenever the run's horizon falls inside one pacing interval of an active generator, or after the
-/// generator finishes. Both were measured (P14) to diverge from Scalar on the bottleneck variants
-/// below. The only guard is static, image-level selection: every checkpoint of a DCQCN image keeps
-/// its notification points, so it selects the mechanisms build. These tests pin that for
-/// checkpoints taken while the generator is active and after it has finished.
+/// A notification point can still receive CE-marked data and emit a CNP after the last
+/// pacing tick. The checkpoint retains the receiver state, so kernel selection must keep
+/// DCQCN enabled even when no generator timer remains.
 #[test]
 fn dcqcn_tail_checkpoints_select_the_mechanisms_round_kernel() {
     for (fixture_name, image) in [
@@ -280,10 +269,9 @@ fn dcqcn_tail_checkpoints_select_the_mechanisms_round_kernel() {
     }
 }
 
-/// Checkpoints between the ticks of an active DCQCN generator: the lengthened bottleneck variant,
-/// checkpointed at every packet arrival and 1 ns before it while the generator is `Scheduled` and
-/// data is in flight. These are the windows in which the plain build was measured to return wrong
-/// bytes without failing closed (the review's probe, reproduced in `evidence/P14/spec`).
+/// A receiver can also emit a CNP between pacing ticks. Sample the lengthened bottleneck
+/// at packet arrivals and 1 ns before them while the generator is `Scheduled` and data is
+/// in flight.
 #[test]
 fn active_dcqcn_generator_checkpoints_select_the_mechanisms_round_kernel() {
     let image = dcqcn_t26_bottleneck(Some("size = 200_000"));
@@ -390,14 +378,9 @@ fn dcqcn_checkpoints(
         .collect()
 }
 
-/// Every image the plain build must refuse before launch: each `configs/p14/` fixture and DCQCN-only
-/// variant with seven checkpoints of each, the finished-generator tails of `dcqcn_t26` and its
-/// bottleneck variant, and the 104 active-generator checkpoints of the lengthened bottleneck
-/// variant (132 under P14's paper-form controller). With the host refusal bypassed (a scratch
-/// patch), the plain build runs all 104 to silently wrong bytes on Metal, and the mechanisms build
-/// reproduces all 104 (`days-gpu/evidence/P16/dcqcn-impl/raw/f4-plain-forced-head.log`); P14's
-/// review F2 counted 42 of 132 when the plain build still had per-event stops, which the host
-/// refusal replaced. The refusal is the only guard.
+/// Extend the `configs/p14/` images and checkpoints with the finished-generator tails of
+/// `dcqcn_t26` and its bottleneck variant, plus 104 active-generator checkpoints of the
+/// lengthened bottleneck. The host must refuse every forced plain launch in this set.
 #[cfg(any(
     all(feature = "metal-test-hooks", target_vendor = "apple"),
     feature = "cuda-test-hooks"
@@ -443,7 +426,7 @@ mod metal {
 
     /// The host refuses the plain kernel on every image with DCQCN or PFC state, before launch:
     /// the plain kernel carries no device-side stop, so `MechanismsKernelRequired` can only come
-    /// from the host's check of the uploaded plan.
+    /// from the host's check of the encoded plan before upload.
     #[test]
     fn metal_plain_round_kernel_is_refused_before_launch_on_every_mechanism_image() {
         for (name, image) in refused_images() {
@@ -522,10 +505,9 @@ mod cuda {
         ]
     }
 
-    /// P14 round 3: each round-kernel build is its own complete module, holding only its own round
-    /// kernel, and every run launches its kernels from that one module. Since round 4 a run loads
-    /// only that module, so the mixed-array probe loads the other build's module itself. A streams
-    /// run launches neither legacy staged-exchange kernel (P18 ring writes).
+    /// Each CUDA module contains one round kernel and all shared kernels. A run launches
+    /// kernels only from its selected module. The mixed-array probe loads the other module
+    /// itself. Streams write directly into rings and skip both staged-exchange kernels.
     #[test]
     fn cuda_each_run_launches_one_complete_round_module() {
         let executor = CudaExecutor::on_device(0).expect("CUDA device 0");
@@ -585,11 +567,9 @@ mod cuda {
             }
         }
 
-        // One-record channel and fallback-heap caps force capacity retries; the record is the
-        // final attempt's. The mechanisms case is a queue pair, whose host holds its pacing tick
-        // and its retransmission timeout at once: since P16 a DCQCN host holds only its pacing
-        // timer (the Mellanox-form controller has no events), so `dcqcn_t26` no longer overflows
-        // a one-record cap.
+        // One-record caps force retries. The record describes the final attempt. Use a queue
+        // pair with both a pacing tick and a retransmission timeout to overflow the heap.
+        // In `dcqcn_t26` the controller updates lazily and only the pacing timer is live.
         let retrying = CudaConfig {
             max_channel_events_per_stream: Some(1),
             max_fel_events_per_lp: Some(1),
@@ -676,11 +656,8 @@ mod cuda {
         }
     }
 
-    /// P14 round 4: a run captures its graph with exactly one round module loaded in the context,
-    /// its own. Round 3's residue was reproduced with the other build's module loaded at
-    /// initialization, and was absent with it never loaded or loaded after graph capture
-    /// (retry-free runs; `evidence/P14/diag3-timing.md`). One module per run is the design that
-    /// this parity evidence covers, so each run loads its module and no other.
+    /// Exactly one round module may be loaded in the context at graph capture, including
+    /// after capacity retries or a previous run with a different round kernel.
     #[test]
     fn cuda_each_run_captures_its_graph_with_one_round_module_loaded() {
         let executor = CudaExecutor::on_device(0).expect("CUDA device 0");
@@ -762,11 +739,9 @@ mod cuda {
         }
     }
 
-    /// P14 cuda-host round 3 (option f): a run takes its round module, under the device's guard,
-    /// before it plans its first attempt, and holds it across capacity retries. Its steps are one
-    /// load, then each attempt's plan, upload, capture and first launch, then one unload when the
-    /// run ends. An attempt whose plan is refused for capacity retries before it records a step,
-    /// so a run makes at most one recorded attempt per retry plus its final one.
+    /// Load the module before planning and hold it across retries. Each recorded attempt
+    /// plans, allocates buffers, captures the graph and launches it before the final unload.
+    /// A capacity refusal during planning can trigger a retry without recording an attempt.
     #[test]
     fn cuda_each_run_loads_its_round_module_before_it_plans() {
         use days_executor::cuda::take_cuda_run_steps_for_testing;
@@ -831,8 +806,8 @@ mod cuda {
         }
     }
 
-    /// P14 round 4: the executor loads no module; each run loads its own and reports what that
-    /// cost. Printed for the cost record (`--nocapture`).
+    /// Every run on the same executor reports its own module load time, including repeated
+    /// runs of the same build. Use `--nocapture` to see the timing records.
     #[test]
     fn cuda_each_run_reports_its_round_module_load_time() {
         let executor = CudaExecutor::on_device(0).expect("CUDA device 0");
@@ -876,11 +851,10 @@ mod cuda {
 
     /// The host refuses the plain kernel on every image with DCQCN or PFC state, before launch:
     /// the plain kernel carries no device-side stop, so `MechanismsKernelRequired` can only come
-    /// from the host's check of the uploaded plan.
+    /// from the host's check of the encoded plan before upload.
     ///
-    /// P14 cuda-host round 3 (option f): the run takes its module before it plans, so a refused run
-    /// loads the module, plans, is refused, and unloads the module before it returns. It allocates
-    /// no buffer, captures no graph and launches nothing.
+    /// A refused run still loads its module before planning and unloads it before returning.
+    /// It allocates no buffers, captures no graph and launches nothing.
     #[test]
     fn cuda_plain_round_kernel_is_refused_before_launch_on_every_mechanism_image() {
         use days_executor::cuda::take_cuda_run_steps_for_testing;

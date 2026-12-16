@@ -1,17 +1,13 @@
-//! P18 ring writes (`days-gpu/evidence/P17/partition/design.md` §1, stage 1).
+//! A producer LP writes remote events directly into its consumer's channel ring. The merge
+//! publishes those records in emission order.
 //!
-//! The producer LP writes each remote event as its final 11-word channel record straight into the
-//! consumer's channel ring, at slot `(tail0 + b) mod capacity`, where `tail0` is the ring's tail
-//! snapshotted by `days_round_reset` and `b` counts the records the producer wrote this round. The
-//! merge publishes `count += b`. The staged exchange (`days_exchange_prefix_sweep`,
-//! `days_exchange_prefix`, `days_exchange_scatter`) and its `remote_staging` plane leave the
-//! streams path; the legacy heap path keeps them.
+//! `days_round_reset` snapshots the tail as `tail0`. After writing `b` records this round,
+//! the producer writes the next one at `(tail0 + b) mod capacity`. Only the consumer's pops
+//! change the visible count until the merge publishes `count += b`.
 //!
-//! The visibility rule: during a round a channel's count changes only by its consumer's pops, and
-//! the records its producer writes become visible only at the publish step. The hooks-only audit
-//! checks it for every inbound channel at every merge: the consumer's pops account for the whole
-//! change of count since the snapshot, the ring's tail did not move, the round's records fit, and
-//! the published records hash to what the producer wrote, in emission order.
+//! At every merge the audit hooks check each inbound channel. Pops must account for the entire
+//! change in count since the snapshot, the tail must stay fixed, and the new records must fit.
+//! The hash of the published records must match the producer's hash in emission order.
 
 #[cfg(any(
     feature = "cuda-test-hooks",
@@ -32,9 +28,8 @@ use days_executor::{
     MergeAuditRow, ObservationMode, RunResult, SimulationImage, run_scalar_with_observations,
 };
 
-/// The projection the fit arguments rest on (`device-sizing-report`) carries no staging arena: a
-/// streams plan's `remote_staging` plane is the one-word placeholder every logically empty plane
-/// keeps.
+/// In the streams projection from `device-sizing-report`, `remote_staging` needs only the
+/// one-word placeholder that every logically empty plane keeps.
 #[test]
 fn the_projected_streams_plan_has_no_remote_staging_arena() {
     for relative in [

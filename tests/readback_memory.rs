@@ -1,26 +1,15 @@
-//! P18 diet-host c5: readback moves a validated image's states instead of cloning them.
+//! Readback can move host and switch states from a consumed `ValidatedImage` into the result.
+//! A borrowed image must keep its states, so readback clones them. Both paths must return the
+//! same result after diagnostics are cleared.
 //!
-//! A device run's readback cloned the image's host and switch states into the result while
-//! every device plane was still allocated: 8.2 GB at the 1,024-GPU flagship, 18.6 GB at 2,048
-//! (design finding F2). A run that consumes a `ValidatedImage` now moves the states into the
-//! result; a borrowed image is still cloned.
+//! This binary's allocator tracks the net change in live heap bytes on the calling thread
+//! between the executor's `executed` and `read_back` marks (`planner-test-hooks`). Releasing the
+//! device plan also frees host tables, so growth can be negative. Compare the two paths to
+//! isolate the cost of the clone. The borrowed path must grow by at least one extra copy of
+//! the states, measured here by cloning them separately.
 //!
-//! **What is measured.** The executor's phase marks split each run (`planner-test-hooks`); this
-//! binary's allocator counts live heap bytes on the run's thread. The readback growth is the live
-//! heap when readback ends (the result built, the device planes still allocated) less the live
-//! heap when the run finished executing. The states' own size is measured by cloning them here.
-//! On the borrowed path the result holds a clone; on the validated path it holds the moved
-//! states: the borrowed growth exceeds the validated growth by at least the states' size. On CUDA
-//! (sim), MoE smoke to 5 ms: states 246,192,128 B; borrowed growth 270,601,240 B both before and
-//! after c5 on the validated path, 21,767,192 B after. Since readback releases the device plan
-//! (design option 3(b)) it also drops the buffers' host-side tables before returning: 203,489,752
-//! B borrowed, -45,344,296 B validated. (Whether
-//! the clone raised the readback *peak* depends on the image: on the MoE smoke the peak is the
-//! gathered arenas, 644 MB above the run's live heap either way; at the flagship the clone,
-//! 8.2 GB, is part of it.)
-//!
-//! Run: `cargo test --release -p days --features test,metal --test p18_readback_memory` on the
-//! Mac, `--features test,cuda` on a CUDA host.
+//! Run `cargo test --release -p days --features test,metal --test readback_memory` on
+//! macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))
@@ -99,7 +88,7 @@ fn smoke() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/smoke-simai.toml")
 }
 
-/// The readback growth of one run of `run` on `image`, and its result.
+/// Return the change in live heap bytes during readback alongside the run result.
 fn readback_growth(run: impl FnOnce() -> RunResult) -> (isize, RunResult) {
     days_executor::phase_marks::set_phase_hook_for_testing(Some(phase));
     let result = run();

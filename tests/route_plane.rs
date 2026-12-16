@@ -1,13 +1,11 @@
-//! P18 diet-host c9: identical routes share one copy in the device `routes` plane.
+//! Store each distinct nonempty route once in the device `routes` plane.
 //!
-//! The kernels read a flow's route through its `(offset, length)` row in the `flows` plane, so
-//! the planners place each distinct route once. On the b4 rail fixture (2,048 flows, 128 GPUs)
-//! the plane held every flow's forward and reverse route, 7,680 words; it now holds the 512 words
-//! of the distinct routes only. The exact plan reports of both device planners (planner test hooks, no device
-//! needed) must size the plane at exactly the distinct routes' words, and the host-only
-//! projection (`size_default_device_plan`) must agree.
+//! Each forward or reverse route is addressed by offset and length. The 128-GPU rail fixture
+//! has 2,048 flows with 7,680 route words in total. Sharing identical routes leaves 512 words.
+//! Each device planner and the host projection must report exactly eight bytes per distinct
+//! route word. The planner hooks require no device execution.
 //!
-//! Run: `cargo test -p days --features test,metal --test p18_route_plane` on the Mac,
+//! Run `cargo test -p days --features test,metal --test route_plane` on macOS or use
 //! `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
