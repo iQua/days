@@ -1,10 +1,8 @@
-//! P16 H3 (aicb): communication groups, byte for byte against SimAI's own `MockNcclGroup`
-//! (days-gpu `evidence/P16/aicb-design.md` §2).
+//! Compare AICB communication groups and ring channels with SimAI byte for byte.
 //!
-//! The golden files under `tests/fixtures/aicb/` were printed by SimAI's `MockNcclGroup.cc`
-//! (SimAI `f5efb5a`) linked standalone (`evidence/P16/aicb-design/tooling/mockncclgroup_dump.cc`).
-//! They also list each group's ring channels, which `ring_channels_equal_mockncclgroup_byte_for_byte`
-//! compares with H1's `simai_ring_channels`.
+//! The golden files under `tests/fixtures/aicb/` come from SimAI's `MockNcclGroup.cc`
+//! at revision `f5efb5a`, linked standalone. Compare group membership first, then
+//! include each channel's successor map from `simai_ring_channels`.
 
 use std::path::PathBuf;
 
@@ -47,7 +45,7 @@ fn simai_groups_equal_mockncclgroup_byte_for_byte() {
             "mockncclgroup-smoke-w128-tp2-ep32.txt",
             header(128, 2, 32, 1),
         ),
-        // b4's header says PP 2; SimAI forces PP to 1 when it forms groups (Sys.cc:1363).
+        // The dense GPT-13B trace specifies PP2, but SimAI forms groups with PP1.
         ("mockncclgroup-b4-w128-tp8-ep1.txt", header(128, 8, 1, 2)),
     ] {
         let groups = form_groups(&header, Fidelity::Simai, 8).expect(golden);
@@ -95,7 +93,8 @@ fn flagship_group_shapes() {
 
 #[test]
 fn megatron_groups_are_simai_groups_per_pipeline_stage() {
-    // b4 faithful: TP8, PP2, so DP 8 per stage at stride 8; PP pairs (r, r + 64).
+    // With TP8 and PP2, Megatron uses DP groups of eight at stride eight per stage.
+    // Pipeline pairs connect ranks r and r + 64.
     let header = header(128, 8, 1, 2);
     let groups = form_groups(&header, Fidelity::Megatron, 8).unwrap();
     assert_eq!(groups.stages, 2);
@@ -112,7 +111,7 @@ fn megatron_groups_are_simai_groups_per_pipeline_stage() {
     assert_eq!(groups.pp_pairs.len(), 64);
     assert_eq!(groups.pp_pairs[0], (0, 64));
     assert_eq!(groups.pp_pairs[63], (63, 127));
-    // With PP 1 both fidelities form the same groups (design note §2.3).
+    // With PP1 both fidelities form the same groups.
     let flat = header_pp1();
     let simai = form_groups(&flat, Fidelity::Simai, 8).unwrap();
     let megatron = form_groups(&flat, Fidelity::Megatron, 8).unwrap();
@@ -181,9 +180,9 @@ fn group_formation_refusals() {
     assert!(form_groups(&header(128, 8, 1, 3), Fidelity::Simai, 8).is_ok());
 }
 
-/// Every group's ring channels from H1's `simai_ring_channels`, in the golden files' form
-/// (`  channel <k> next <rank>><next> ...`, ascending rank), equal SimAI's `genringchannels`
-/// byte for byte: the full golden files, groups and channel lines.
+/// Render the successors from `simai_ring_channels` in ascending rank order
+/// (`  channel <k> next <rank>><next> ...`). The entire file, including group
+/// lines, must match SimAI's `MockNcclGroup` and `genringchannels` output.
 #[test]
 fn ring_channels_equal_mockncclgroup_byte_for_byte() {
     use days::scenario::collective_shapes::simai_ring_channels;

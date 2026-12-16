@@ -9,7 +9,7 @@
 //! - Links: per GPU its NVLink, then its NIC link to the ASW; then every ASW to every PSW.
 //!
 //! [`RailTopology::render_simai`] writes that structure in SimAI's topology-file grammar, and the
-//! pinned SimAI files are reproduced byte for byte (`tests/p16_rail_topology.rs`), so one
+//! pinned SimAI files are reproduced byte for byte (`tests/rail_topology.rs`), so one
 //! definition serves both engines.
 //!
 //! Days models NVLink delay-only: the graph holds the ASWs and PSWs (dense indices: ASW `a` is `a`,
@@ -79,7 +79,7 @@ impl RailProfile {
 /// SimAI's ECMP hash, `SwitchNode::EcmpHash` (Murmur3 x86-32) over three little-endian 32-bit
 /// words, the only length SimAI hashes: `(sip, dip, sport | dport << 16)` (ns-3-alibabacloud
 /// `switch-node.cc:63-90,142-178`). Golden vectors from SimAI's own code pin it
-/// (`tests/p16_rail_ecmp.rs`).
+/// (`tests/rail_ecmp.rs`).
 pub const fn simai_ecmp_hash(words: [u32; 3], seed: u32) -> u32 {
     let mut hash = seed;
     let mut index = 0;

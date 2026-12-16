@@ -1,10 +1,7 @@
-//! P16 H3 (aicb): SimAI topology file names onto H2's `[topology.spectrum_x]` (design note §4.1).
+//! Map SimAI topology names to `[topology.spectrum_x]` parameters.
 //!
-//! The adapter knows the four SimAI files pinned in `days-gpu/evidence/P16/railtopo-design/
-//! baseline/pinned/` by name, with their parameters and sha256: H2's three, and the 2,048-GPU
-//! file of P17's 2K workload (`days-gpu/evidence/P17/scale/2k/topology/`). A scenario that names
-//! one must declare exactly those parameters, and H2's renderer must reproduce the file byte for
-//! byte.
+//! For the 128-, 512-, 1,024- and 2,048-GPU fabrics, the declared parameters must match
+//! the named topology and the rendered file must reproduce its pinned SHA-256 digest.
 
 use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::workload::aicb::{RailShape, check_simai_topology, simai_topology};

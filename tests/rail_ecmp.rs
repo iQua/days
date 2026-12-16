@@ -1,12 +1,10 @@
-//! P16 H2: SimAI's ECMP on the rail fabric (ruling H2-6).
+//! Rail ECMP must reproduce SimAI's hash and spine choice in both directions.
 //!
-//! Golden vectors come from SimAI's own `SwitchNode::EcmpHash` and `node_id_to_ip`, copied
-//! verbatim into `days-gpu/evidence/P16/railtopo-design/tooling/ecmp_golden.cc`
-//! (`baseline/ecmp-golden.txt`): for each `(gpus, source, target, k)` the data hash at the source
-//! ASW of the tuple with source port `10000 + k`, and the feedback hash at the target ASW of the
-//! swapped tuple. SimAI lists an ASW's PSW next hops in descending node id, MEASURED from its
-//! printed routing tables on the 128g and 1024g files
-//! (`days-gpu/evidence/P16/railtopo-impl/psw-order/`): entry `h % 64` is PSW `63 - h % 64`.
+//! The golden vectors use SimAI's `SwitchNode::EcmpHash` and `node_id_to_ip`. For message
+//! ordinal `k`, the source ASW hashes the data tuple with source port `10000 + k`. The
+//! target ASW hashes the reversed tuple for feedback. SimAI's routing tables for 128 and
+//! 1,024 GPUs list the 64 PSWs in descending node ID order, so hash `h` selects PSW
+//! `63 - (h % 64)`.
 
 use std::fmt::Write as _;
 

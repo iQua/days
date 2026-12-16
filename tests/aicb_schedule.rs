@@ -1,9 +1,7 @@
-//! P16 H3 (aicb): the per-rank schedule SimAI runs for a trace (days-gpu
-//! `evidence/P16/aicb-design.md` §3): SimAI's size rules in SimAI's order, the wire-size hang
-//! gate, fused delay chains (A1), the data queue's LIFO order (R9), the realized start order the
-//! ECMP ordinals follow (A7), the imbalanced arm's matrices (R7), and Megatron's pipeline
-//! transfers. The expected numbers for the committed traces are the ones `aicb_plan.py` printed
-//! (`evidence/P16/aicb-design/baseline/aicb-plan.txt`).
+//! Check how each rank schedules an AICB trace. Message sizes determine whether SimAI
+//! can finish a transfer. Fused delays and data queue order determine which operations
+//! start first and how ECMP assigns their ordinals. Megatron cases also cover pipeline
+//! transfers and the paired dispatch and combine matrices for imbalanced routing.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -53,7 +51,7 @@ fn try_plan(trace: &Trace, options: &PlanOptions) -> Result<Plan, String> {
     plan_schedule(trace, &groups, options, &BOUNDS_100G).map_err(|e| e.to_string())
 }
 
-/// Gaps between consecutive non-delay chain items, as `aicb_plan.py` prints them.
+/// Count how often each delay in nanoseconds occurs between consecutive operations.
 fn gap_histogram(items: &[ChainItem]) -> BTreeMap<u64, usize> {
     let mut histogram = BTreeMap::new();
     let mut run = 0;
@@ -426,9 +424,9 @@ fn the_hang_gate_refuses_under_simai_and_records_under_megatron() {
         (plan.ops.len(), plan.counters.elided_zero_all_to_all),
         (0, 1)
     );
-    // A ring whose per-message floor is 0: SimAI builds no flow but still creates the stream,
-    // which never finishes (part-1 review F1), so the SimAI fidelity refuses it; Megatron drops
-    // it, with its process_time. W 16, TP2: DP 8 over 2 servers, 4 channels: 31 / 8 / 4 = 0.
+    // Dividing 31 bytes among 8 ranks and 4 channels gives zero bytes per message. SimAI would
+    // create a stream with no flow to complete it, so planning rejects the ring. Megatron
+    // omits the ring and its processing delay.
     for record in [
         "r\t-1\t1\tNONE\t0\t1\tNONE\t0\t1\tREDUCESCATTER\t31\t100",
         "r\t-1\t1\tNONE\t0\t1\tALLGATHER_EP\t15\t1\tNONE\t0\t100",

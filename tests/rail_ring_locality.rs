@@ -1,4 +1,4 @@
-//! P21 rail lowering should preserve the requested participants, timing, and paths.
+//! Rail lowering must resolve ring participants before choosing local NVLink timing.
 
 use days::scenario::compile_config;
 use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};

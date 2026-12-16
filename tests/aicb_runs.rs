@@ -1,31 +1,18 @@
-//! P16 H3 (aicb): AICB scenarios run byte-identically on every backend (design note §7, test
-//! tiers of ruling A5).
+//! Compare AICB results with Scalar. Metal and CUDA use the CLI's `days::STOCK_CAPACITY_CAPS`
+//! and omit Scalar's transition diagnostics.
 //!
-//! - **Tier (i):** four reduced traces run to completion on Scalar (every stage finished) and
-//!   equal Scalar on CPU (1, 2 and 4 workers), Metal and CUDA, under Full and Summary
-//!   observation, at the stop, at stop/2 and from checkpoints: the dense trace (32 GPUs, TP8,
-//!   PP2) under the SimAI fidelity and under the Megatron fidelity (per-stage groups and PP
-//!   Send/Recv), and the MoE trace (32 GPUs, TP2, EP8) under the SimAI fidelity and under the
-//!   Megatron fidelity with imbalanced expert routing.
-//! - **Tier (ii):** SimAI's b4 trace (SimAI and Megatron fidelity) and the MoE smoke (SimAI
-//!   fidelity, and Megatron fidelity with imbalanced routing) lower in full and run to a cutoff
-//!   past the start of their first cross-host collectives (the end of the first fused segment
-//!   plus 10 us): CPU under Full and Summary, the devices under Summary. Full
-//!   observation on a device sizes its logs for the whole run, not the cutoff: b4's 1,920 ring
-//!   stages of 26,985 packets each exhaust CUDA's 20 GB on sim (result-plane upload out of memory)
-//!   and stall Metal; that device-side finding is recorded in the lane report. The devices' Full
-//!   identity on an AICB image is tier (i)'s. The flagship's cutoff runs are
-//!   `tests/p16_aicb_flagship.rs`'s.
-//! - **Devices:** every device tier runs under the `days` CLI's stock capacity caps
-//!   (`days::STOCK_CAPACITY_CAPS`; user ruling Oct 8, P16 ecnbytes). The byte-unit ECN queues
-//!   (32 MiB) make the uncapped default plan bound each switch queue by 32 MiB / 60 B records:
-//!   59.3 GB for the smoke and 11.6 GB for b4, against 2.8 GB and 70 MB capped.
-//! - **Tier (iii):** b4 to completion, every stage finished, Scalar against CPU (`#[ignore]`:
-//!   51.8 M data packets; run it explicitly as the acceptance test). Devices: the `#[ignore]`
-//!   tests in the device modules.
-//! - **Smoke completion (P16 milestone 3):** the MoE smoke (`smoke-simai.toml`) to completion,
-//!   every stage finished: Scalar against CPU (4 workers), and Metal and CUDA against Scalar
-//!   (`#[ignore]`; run them explicitly in release). `smoke_finish_time` pins the simulated finish.
+//! The reduced 32-GPU scenarios cover dense training (TP8, PP2) and MoE (TP2, EP8) under
+//! both SimAI and Megatron, including imbalanced expert routing for Megatron. Run each
+//! initial image and four checkpoints to the stop time under Full and Summary observation
+//! on CPU (1, 2 and 4 workers) and both devices. Devices also run to half the stop time.
+//!
+//! For the 128-GPU dense GPT-13B and MoE smoke traces, stop 10 µs after the first fused
+//! compute segments finish. Compare both observation modes on CPU (1 and 4 workers).
+//! Devices use Summary to avoid large packet logs. The dense SimAI run alone has 1,920
+//! ring stages of 26,985 data packets each. See `tests/aicb_moe_1024.rs` for the larger run.
+//!
+//! The ignored release tests run both SimAI traces to completion on CPU (4 workers) and
+//! the enabled devices. `smoke_finish_time` pins the last stage's finish at 581,038,119 ns.
 
 #[path = "support/aicb.rs"]
 mod aicb;
@@ -57,7 +44,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
     image
 }
 
-/// Tier (i): the reduced traces.
+/// Reduced scenarios small enough for full device observations and checkpoint replay.
 const TIER_ONE: [&str; 4] = [
     "reduced-dense-simai.toml",
     "reduced-dense-megatron.toml",
@@ -67,7 +54,7 @@ const TIER_ONE: [&str; 4] = [
 
 const B4: &str = "b4-simai.toml";
 
-/// Tier (ii): the full traces run to a cutoff.
+/// Full traces for comparing the first cross-host collectives.
 const TIER_TWO: [&str; 4] = [
     B4,
     "b4-megatron.toml",
@@ -75,7 +62,7 @@ const TIER_TWO: [&str; 4] = [
     "smoke-imbalanced.toml",
 ];
 
-/// Tier (i): each reduced trace and checkpoints at four horizons over its departures.
+/// Sample each reduced trace at fifths of the time to its last departure.
 fn tier_one_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
     for name in TIER_ONE {
@@ -100,7 +87,7 @@ fn tier_one_images() -> Vec<(String, SimulationImage)> {
     all
 }
 
-/// Tier (ii): a full trace with its cutoff horizon.
+/// Allow 10 µs of communication after the longest initial compute segment.
 fn tier_two(name: &str) -> (SimulationImage, u64) {
     let image = lower(name);
     let horizon = first_segment_end(&image) + 10_000;
@@ -173,7 +160,7 @@ fn cpu_runs_the_full_traces_to_their_cutoffs_as_scalar() {
     }
 }
 
-/// Tier (iii): SimAI's b4 run to completion (51.8 M data packets).
+/// The dense SimAI run processes 51.8 million data packets. Every stage must finish.
 #[test]
 #[ignore = "acceptance: b4 to completion (51.8 M data packets); run explicitly in release"]
 fn b4_runs_to_completion() {

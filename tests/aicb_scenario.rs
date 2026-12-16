@@ -1,10 +1,9 @@
-//! P16 H3 (aicb): an AICB scenario lowers from SimAI's three inputs (design note §5; ruling A3).
+//! Lower AICB scenarios from a trace, a SimAI fabric configuration and a rail topology.
 //!
-//! `tests/fixtures/aicb/b4-simai.toml` names SimAI's b4 trace, its `SimAI.conf` and its 128g
-//! topology file; the adapter checks their sha256, plans the trace (SimAI fidelity), derives the
-//! fabric from `SimAI.conf` and lowers the workload IR: one fused compute segment per DP16 group
-//! (the forward and backward TP collectives are delay-only), then the group's reduce-scatter ring
-//! on 16 servers, every message on the network.
+//! For `tests/fixtures/aicb/b4-simai.toml`, the adapter checks the SHA-256 digests of the
+//! trace, `SimAI.conf` and rendered topology. It folds local tensor-parallel operations into
+//! one compute segment per rank. Each of the eight data-parallel groups then runs a
+//! reduce-scatter ring across 16 servers.
 
 #[path = "support/aicb.rs"]
 mod aicb;
@@ -143,9 +142,8 @@ fn an_aicb_scenario_is_refused_when_it_is_not_what_it_names() {
 
 #[test]
 fn the_reduced_moe_trace_lowers_across_group_families() {
-    // All-to-alls on EP, the data queue's DP_EP and DP rings after them (host-matched `after`,
-    // ruling C1). Counts from aicb_plan.py: 1,568 network and 2,208 notify messages; 11 fused
-    // segments per rank.
+    // Expert-parallel all-to-alls precede the DP_EP and DP rings. Count network messages,
+    // same-server notifications and fused compute segments separately.
     use CollectiveAlgorithm::*;
     let image = lower(&fixture("reduced-moe-simai.toml")).unwrap_or_else(|error| panic!("{error}"));
     let (network, notify, computes) = stage_kinds(&image);
@@ -175,8 +173,8 @@ fn the_smoke_lowers_across_group_families() {
 
 #[test]
 fn the_megatron_arm_carries_pipeline_transfers() {
-    // b4 faithful: per-stage DP8 rings (16 groups x 8 ranks x 7 steps) and 64 PP pairs in each
-    // direction; three fused segments per stage (to the send, the receive and the fork).
+    // Megatron uses DP8 rings within each pipeline stage (16 groups × 8 ranks × 7 steps),
+    // 64 pipeline transfers in each direction and three compute segments per rank.
     use CollectiveAlgorithm::*;
     let image = lower(&fixture("b4-megatron.toml")).unwrap_or_else(|error| panic!("{error}"));
     let (network, notify, computes) = stage_kinds(&image);
@@ -187,8 +185,8 @@ fn the_megatron_arm_carries_pipeline_transfers() {
 
 #[test]
 fn the_reduced_dense_megatron_arm_carries_pipeline_transfers() {
-    // Per-stage DP2 rings across the stage's two servers (2 stages x 8 groups x 2 ranks x 1
-    // step) and 16 PP pairs in each direction; three fused segments per stage.
+    // Each pipeline stage spans two servers. Its eight DP2 rings each take one step.
+    // The pipeline adds 16 transfers in each direction, with three compute segments per rank.
     use CollectiveAlgorithm::*;
     let image =
         lower(&fixture("reduced-dense-megatron.toml")).unwrap_or_else(|error| panic!("{error}"));
@@ -215,16 +213,15 @@ fn the_imbalanced_arm_lowers_seeded_all_to_alls() {
 
 #[test]
 fn the_imbalanced_smoke_lowers_seeded_all_to_alls() {
-    // The PFC arm's shape at 128 GPUs: 24 matrices on 4 EP groups, each as a dispatch, a combine
-    // and their backward all-to-alls.
+    // Each of four expert groups uses 24 matrices for dispatch, combine and the two
+    // corresponding backward all-to-alls.
     let image = lower(&fixture("smoke-imbalanced.toml")).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(image.seeded_all_to_alls.len(), 24 * 4 * 4);
     every_rank_sends(&image, 32);
 }
 
-/// Every rank of every seeded all-to-all sends to another rank. A rank that sent nothing would
-/// have no stage of the all-to-all, which the compute after it cannot follow at that host (an
-/// open H1 validator item, found by the sendrecv-cert lane).
+/// In these imbalanced fixtures, each source row of every seeded all-to-all matrix
+/// must contain at least one nonzero transfer.
 fn every_rank_sends(image: &SimulationImage, ranks: usize) {
     for seeded in &image.seeded_all_to_alls {
         let bytes = seeded.matrix.bytes(ranks as u64).expect("the matrix");

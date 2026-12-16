@@ -1,11 +1,9 @@
-//! P16 H3 (aicb): the adapter's allocation budgets (perf-discipline; design note §6.2).
+//! Allocation budgets for the AICB trace adapter.
 //!
-//! The adapter's work is per trace, not per rank: the parser allocates the record vector and one
-//! name per record; group formation allocates a fixed number of vectors per family whatever the
-//! world size; the schedule allocates nothing that grows with the world size. A per-rank or
-//! per-group allocation (P14's rank-length-key pattern) fails these tests. The counts are
-//! deterministic: this binary's global allocator counts allocation calls (fresh allocations and
-//! reallocations) on the current thread only.
+//! The parser has room for a record vector and one name per record. Expanding the same
+//! trace from 128 to 1,024 ranks must leave the allocation counts for group formation
+//! and scheduling unchanged. Group formation has a separate ceiling of ten calls.
+//! The allocator counts fresh allocations and reallocations on the current thread.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

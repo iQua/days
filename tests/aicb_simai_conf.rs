@@ -1,7 +1,6 @@
-//! P16 H3 (aicb): `SimAI.conf` as the single source of an AICB scenario's fabric settings
-//! (ruling A3; days-gpu `evidence/P16/aicb-design.md` §4.2). The expected values are G1's profile
-//! table (`evidence/P16/colldev-design.md` §6.2, F and S columns) and H2's switch rows
-//! (`evidence/P16/railtopo-design.md` §4; `configs/p16/rail_mini_roce.toml` on `p16/railtopo`).
+//! Derive the AICB fabric from `SimAI.conf` and the rail topology. Check that the adapter
+//! preserves the ECN ramp for each link rate, sizes PFC thresholds for each switch tier
+//! and configures the DCQCN controller and RoCE queue pairs.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -45,7 +44,7 @@ const RAIL_1024G: RailShape = RailShape {
     nvlink_delay_ns: 25,
 };
 
-/// `Spectrum-X_2048g_8gps_400Gbps_H100` (P17's 2K workload).
+/// `Spectrum-X_2048g_8gps_400Gbps_H100`.
 const RAIL_2048G: RailShape = RailShape {
     gpus: 2048,
     ..RAIL_1024G
@@ -59,7 +58,7 @@ const RAIL_128G: RailShape = RailShape {
     ..RAIL_1024G
 };
 
-/// H2's miniature rail (`configs/p16/rail_mini_roce.toml`).
+/// Eight-GPU rail matching `configs/p16/rail_mini_roce.toml`.
 const RAIL_MINI: RailShape = RailShape {
     gpus: 8,
     gpus_per_server: 2,
@@ -86,9 +85,8 @@ fn the_shipped_conf_reads_every_key_once() {
     }
     assert!(INERT_KEYS.contains(&"FCT_OUTPUT_FILE"));
     assert!(RECORDED_KEYS.contains(&"GLOBAL_T"));
-    // L2_CHUNK_SIZE is not inert in SimAI (part-1 review F2): it is read as a byte chunk for
-    // extra ACKs and back-to-zero recovery, both unreachable under the required
-    // L2_ACK_INTERVAL 1 and L2_BACK_TO_ZERO 0, so it is recorded, not ignored.
+    // SimAI uses L2_CHUNK_SIZE for extra ACKs and back-to-zero recovery. Record its value
+    // even though L2_ACK_INTERVAL 1 and L2_BACK_TO_ZERO 0 make both effects unreachable.
     assert!(!INERT_KEYS.contains(&"L2_CHUNK_SIZE"));
     assert!(RECORDED_KEYS.contains(&"L2_CHUNK_SIZE"));
 }
@@ -197,7 +195,7 @@ fn the_128g_fabric_equals_g1_and_h2() {
             xon_bytes: 4_112_136
         }
     );
-    // Days validation needs 30,574 B at 100 Gb/s, above SimAI's 18,750 (G1 §6.2, MEASURED).
+    // At 100 Gb/s, Days requires 30,574 bytes of headroom, above SimAI's 18,750 bytes.
     assert_eq!(
         fabric.headroom_by_rate,
         BTreeMap::from([(100 * G, 30_574), (400 * G, 75_000)])
@@ -334,8 +332,7 @@ fn fabric_refusals() {
         ),
         ("BUFFER_SIZE 32", "BUFFER_SIZE 1", "exceed BUFFER_SIZE"),
         ("RP_TIMER 900", "", "`RP_TIMER` is missing"),
-        // P16 ecnramp: SimAI's ramp lowers as is, so PMAX must be a decimal in (0, 1] and KMAX
-        // within BUFFER_SIZE.
+        // Preserve the ramp exactly. PMAX must lie in (0, 1] and KMAX must fit in BUFFER_SIZE.
         (
             "400000000000 0.2 1600000000000",
             "400000000000 1.5 1600000000000",

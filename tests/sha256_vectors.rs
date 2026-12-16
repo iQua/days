@@ -1,5 +1,5 @@
-//! P16 H3 (aicb): the shared SHA-256 (ruling A6) against FIPS 180-4's vectors and the committed
-//! AICB fixtures' recorded hashes (`tests/fixtures/aicb/README.md`).
+//! Check the shared SHA-256 implementation against standard test vectors and the AICB
+//! fixture digests recorded in `tests/fixtures/aicb/README.md`.
 
 use std::path::PathBuf;
 
