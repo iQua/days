@@ -22,7 +22,7 @@ use days_executor::{
     take_cpu_batch_buffer_counts_for_testing,
 };
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/e1long_open_k32_load_30.toml";
+const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 
 const ONE_WAY_CHAIN: &str = r#"
 seed = 18

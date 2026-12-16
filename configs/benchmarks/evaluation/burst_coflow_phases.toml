@@ -1,0 +1,94 @@
+# Four coflows of 16 TCP Reno flows start 250 us apart. Each flow sends
+# 146,000 B in 100 segments of 1,460 B. The congestion window, acknowledgments
+# and retransmissions determine progress. Each coflow drains before the next
+# starts, leaving gaps in which the event frontier can skip idle time.
+#
+# On the k = 4 fat tree, `SwitchOffsetHalf` keeps each host's rack ordinal
+# and shifts its destination by four edge switches (two pods). Six hops each
+# way contribute 12 us of round-trip propagation. The reference run receives
+# all sourced packets and ends with no pending events.
+#
+# The sparse traffic illustrates the effect of idle gaps on round count.
+# See days-gpu/evidence/P12/horizon-traces.md for the round and slot counts.
+# These counts alone do not predict wall-clock performance.
+seed = 21016
+duration = 0.001000
+threading = "single"
+log_path = "logs/evaluation/burst_coflow_phases"
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 4
+hosts_per_edge = 2
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+# Coflow phase starting at 0.
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.0
+size = 146_000
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1460, high = 1460 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+# Coflow phase starting at 250 us.
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.000250
+size = 146_000
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1460, high = 1460 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+# Coflow phase starting at 500 us.
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.000500
+size = 146_000
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1460, high = 1460 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "TCPReno"
+
+# Coflow phase starting at 750 us.
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 16
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.000750
+size = 146_000
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1460, high = 1460 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "TCPReno"

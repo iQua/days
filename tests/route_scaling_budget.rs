@@ -3,7 +3,7 @@
 //!
 //! Lowering routes each flow between its hosts' edge switches over the switch graph of a k-ary fat
 //! tree: `N = 5k^2/4` switches, `E = k^3/2` links, `k^2/2` edge switches, and `k^3/4` hosts. The
-//! scenarios are the frontier's traffic (`configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml`)
+//! scenarios are the frontier's traffic (`configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml`)
 //! on a k=16 and a k=32 fat tree, one flow per host: 1,024 and 8,192 flows. Every entity grows 8x
 //! except the switch graph's nodes (4x), and its links and each search's work (8x).
 //!

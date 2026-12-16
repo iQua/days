@@ -18,7 +18,7 @@ use days_executor::{
     SimulationImage, run_cpu_with_observations,
 };
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/e1long_open_k32_load_30.toml";
+const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 const SMOKE_FIXTURE: &str = "configs/ci/executor_smoke.toml";
 
 /// The `days` CLI's fold over per-round records at `571d708c` (`print_cpu_record`), as totals.

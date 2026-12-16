@@ -1,27 +1,21 @@
-# P12 E5 BACKUP: frozen wide TCP, k=32, queue 256. GENERATED -- do not hand-edit.
+# Wide TCP (BACKUP), k = 32, queue depth 256. Generated file. Do not edit by hand.
 #
-# Regenerate with: python3 configs/benchmarks/evaluation/gen_e5_wide_tcp.py
-# The generator preserves the design probe's single `[[flow_set]]`; the test suite
-# compares regenerated files byte-for-byte and pins the ruled semantic form.
+# Regenerate with python3 configs/benchmarks/evaluation/gen_tcp_wide.py
+# Keep a single `[[flow_set]]`. Expanding it changes flow identity and ECMP routes.
 #
-# FROZEN CONTRACT (evidence/P12/e5-design.md):
 #   topology              FatTree k=32, hosts_per_edge=16 (8,192 hosts)
 #   fabric                100 Gbit/s, 1,000 ns propagation, FatTreeEcmp
 #   queue                 FIFO TailDrop, 256 packets (BACKUP)
-#   transport             Days AGO Reno, MSS 1,460 B, immediate 40 B ACK
+#   transport             Reno with NewReno recovery, MSS 1,460 B, immediate 40 B ACK
 #   traffic               one fixed 1 MiB flow per host, SwitchOffsetHalf
 #   starts / seed         all 0 ns / 51001
-#   horizon               3 s; acceptance requires natural drain before it
+#   simulation stop       3 s
 #   total demand          8,589,934,592 B
-#   frozen scalar result  157 drops / 8,508 inferred data-attempt excess
-#
-# FIXTURE-FORM RULING. E5 retains the probe's `[[flow_set]]` semantic identity. Round 1's
-# explicit rewrite rerouted 8,158/8,192 flows and did not complete; E4 remains explicit
-# because its flows have distinct byte sizes and starts. See evidence/P12/e5-authoring.md.
+#   historical Scalar run 157 drops / 8,508 inferred excess data attempts
 seed = 51001
 duration = 3.000000000
 threading = "single"
-log_path = "logs/p12/e5_wide_k32_q256"
+log_path = "logs/evaluation/tcp_reno_wide_k32_q256"
 
 [topology]
 category = "FatTree"

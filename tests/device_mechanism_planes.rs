@@ -18,14 +18,14 @@ use days::scenario::compile_config;
 use days_executor::{MechanismPlaneWords, SimulationImage};
 
 const EVALUATION: [&str; 8] = [
-    "e5_wide_k32_q200.toml",
-    "e5_wide_k32_q200_cubic.toml",
-    "e5_wide_k32_q256.toml",
-    "e5_legacy_k4_loss.toml",
-    "e6_cbr_k32_load_01.toml",
-    "e6_cbr_k32_load_10.toml",
-    "e6_cbr_k32_load_30.toml",
-    "e6_cbr_k32_load_60.toml",
+    "tcp_reno_wide_k32_q200.toml",
+    "tcp_cubic_wide_k32_q200.toml",
+    "tcp_reno_wide_k32_q256.toml",
+    "tcp_loss_k4.toml",
+    "cbr_k32_load_01.toml",
+    "cbr_k32_load_10.toml",
+    "cbr_k32_load_30.toml",
+    "cbr_k32_load_60.toml",
 ];
 
 fn lower(relative: &str) -> SimulationImage {
@@ -161,7 +161,7 @@ fn p15_fixtures_plan_their_queue_pair_and_host_pfc_state() {
 #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
 #[test]
 fn plain_cuda_selection_and_planning_scan_for_pfc_once() {
-    let image = lower("configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml");
+    let image = lower("configs/benchmarks/evaluation/cbr_k32_load_01.toml");
     let scans = days_executor::pfc_state_scans_cuda_plan_for_testing(
         &image,
         days_executor::CudaConfig::default(),

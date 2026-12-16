@@ -1,0 +1,59 @@
+# Three propagation tiers in a k = 8 fat tree with 128 hosts, 32 edge switches,
+# 32 aggregation switches and 16 cores. Host to edge takes 100 ns, edge to
+# aggregation 1,000 ns and aggregation to core 10,000 ns. The named tiers in
+# `link.propagation_tiers` apply only to fat trees.
+#
+# All 128 hosts send 25 rack-local packets each at 2 us intervals, ending at
+# 48 us. `SameSwitchNext` keeps these flows on two 100 ns links. The 32 ordinal-0
+# hosts also send 20 packets each at 10 us intervals, ending at 190 us.
+# `SwitchOffsetHalf` shifts each destination by 16 racks (four pods), crossing
+# two 10,000 ns links. The two groups source 3,840 packets in 200 us.
+#
+# The global channel minimum stays at 224 ns (100 ns propagation plus 124 ns
+# serialization). The frontier advances to the earliest pending event, skipping
+# idle intervals even with this fixed lookahead. In the recorded trace all
+# 229 rounds had 224 ns windows. The median advance between horizons was 248 ns
+# and the largest was 6,808 ns.
+#
+# Compare 229 rounds with 893 slots at 224 ns (3.90×) or 2,000 propagation-only
+# slots at 100 ns (8.73×). The latter ratio rose from 5.13× during rack-local
+# traffic to 10.64× with only inter-pod flows. These ratios measure skipped slots.
+# Device work per round still depends on fabric width. See sections 4 and 5.1 of
+# days-gpu/evidence/P12/horizon-traces.md for the measurement and denominators.
+seed = 21008
+duration = 0.000200
+threading = "single"
+log_path = "logs/evaluation/fat_tree_k8_tiered_delays"
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 8
+hosts_per_edge = 4
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link.propagation_tiers]
+host_to_edge_ns = 100
+edge_to_aggregation_ns = 1000
+aggregation_to_core_ns = 10000
+
+# Rack-local phase: 128 flows, two 100 ns hops, silent after 48 us.
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 128
+pairing = "SameSwitchNext"
+traffic = { initial_delay = 0.0, size = 38_500, arr_dist = { type = "Uniform", low = 0.000002, high = 0.000002 }, pkt_size_dist = { type = "DiscreteUniform", low = 1540, high = 1540 } }
+
+# Inter-pod phase: 32 flows, two 10,000 ns hops, the only traffic left after 48 us.
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 32
+pairing = "SwitchOffsetHalf"
+traffic = { initial_delay = 0.0, size = 30_800, arr_dist = { type = "Uniform", low = 0.00001, high = 0.00001 }, pkt_size_dist = { type = "DiscreteUniform", low = 1540, high = 1540 } }

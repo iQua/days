@@ -72,7 +72,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/e1long_open_k32_load_30.toml";
+const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 /// About 1,000 rounds at the fixture's 1,000-ns propagation lookahead.
 const SHORT_NS: u64 = 1_000_000;
 /// The cap on the allocation difference between the two horizons, for about 1,000 added rounds.

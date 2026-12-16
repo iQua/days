@@ -81,7 +81,7 @@ fn e3_integer_totals_match_pre_e5_tag() {
     let directory = TempDir::new().unwrap();
     for mode in ["st", "mt"] {
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../configs/benchmarks/evaluation/e3_legacy_rack_local_{mode}.toml"
+            "../configs/benchmarks/evaluation/rack_local_{mode}.toml"
         ));
         let config = directory
             .path()
@@ -89,7 +89,7 @@ fn e3_integer_totals_match_pre_e5_tag() {
         let logs = directory.path().join(format!("{mode}-logs"));
         let original = fs::read_to_string(source).unwrap();
         let body = original.replace(
-            &format!("log_path = \"logs/p12/e3_legacy_rack_local_{mode}\""),
+            &format!("log_path = \"logs/evaluation/rack_local_{mode}\""),
             &format!("log_path = \"{}\"", logs.display()),
         );
         assert_ne!(body, original, "E3 log path replacement must take effect");

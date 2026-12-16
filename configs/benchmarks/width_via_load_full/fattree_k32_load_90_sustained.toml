@@ -1,5 +1,5 @@
-# T15e sustained ~90% point: exact 64x flow-byte and stop-time scaling of load_90.
-# T15d W4 estimate: 1,416,769,416 ns / 18 rounds * 1,152 rounds ~= 90.7 s.
+# Sustained load near 90% point: exact 64x flow-byte and stop-time scaling of load_90.
+# Four-worker estimate: 1,416,769,416 ns / 18 rounds * 1,152 rounds ~= 90.7 s.
 # Estimated work is ~1.9907B transitions; this intentionally exceeds the spike budget.
 # Endpoint seed 13032 preserves the short fixture's 7,373 source/sink pairs.
 seed = 13032

@@ -1,4 +1,4 @@
-# T17b wide canonical-host correctness point: 147,456 LPs with a small flow set.
+# Wide canonical-host correctness check with 147,456 LPs with a small flow set.
 seed = 17048
 duration = 0.0000001
 threading = "single"

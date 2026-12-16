@@ -83,8 +83,8 @@ fn cases() -> Vec<(String, Option<&'static str>, &'static str, &'static str)> {
     let file = |path: &str| std::fs::read_to_string(repository(path)).expect("read config");
     let t26 = file("configs/dcqcn/dcqcn_single_flow.toml");
     let pfc = file("configs/dcqcn/dcqcn_single_flow_pfc.toml");
-    let tiers = file("configs/benchmarks/evaluation/f_het_k8_tiered_delays.toml");
-    let routing = file("configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml");
+    let tiers = file("configs/benchmarks/evaluation/fat_tree_k8_tiered_delays.toml");
+    let routing = file("configs/benchmarks/evaluation/cbr_k32_load_01.toml");
     let cubic = file("configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml");
     let roce = file("configs/roce/roce_ring_lossy.toml");
     let compute = file("configs/roce/roce_allgather_compute_lossy.toml");
@@ -233,7 +233,7 @@ fn every_topology_table_refuses_an_unknown_key() {
             "dimension",
         ),
         (
-            "configs/benchmarks/evaluation/f_topo_dragonfly_g33.toml",
+            "configs/benchmarks/evaluation/dragonfly_g33.toml",
             "[topology.dragonfly]",
             "routers = 2",
             "routers",

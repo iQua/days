@@ -1,17 +1,11 @@
-# P12 E3 legacy-comparability fixture, mt arm. GENERATED -- do not hand-edit.
+# Rack-local legacy comparison (mt). Generated file. Do not edit by hand.
 #
-# Regenerate with: python3 configs/benchmarks/evaluation/gen_e3_rack_local.py
-# The generator carries the full rationale; the three load-bearing facts are:
-#   * every flow is BYTE-terminated (legacy emits one extra packet per duration-terminated flow);
-#   * the traffic matrix is explicit and rack-local-dominant (the executor rejects non-constant
-#     arrival distributions, and the shared canonical fat-tree route table concentrates cross-pod
-#     traffic onto a small minority of aggregation and core switches -- under an offset permutation
-#     onto exactly one of each per source pod -- capping active width at roughly hops x k);
-#   * routing is left at the DEFAULT shortest path. E1 and E2 use `FatTreeEcmp`; E3 must not,
-#     because legacy Days has no equal-cost multipath and is frozen against new features, so an
-#     ECMP row here would not be running legacy's fabric.
+# Regenerate with python3 configs/benchmarks/evaluation/gen_rack_local.py
+# Both engines use default shortest paths. The legacy simulator lacks ECMP,
+# so most packets stay within racks to avoid concentrating traffic at the core.
+# Exact byte limits avoid an extra legacy packet on duration-terminated flows.
 #
-# 16896 flows in three permutation components on a k = 32, 16-hosts-per-edge fat tree:
+# 16896 flows on a k = 32 fat tree with 16 hosts per edge switch
 #   A intra-rack               8192 flows, 320 pkt/s, 4800000 B
 #   B intra-pod cross-rack     8192 flows, 20 pkt/s, 300000 B
 #   C cross-pod                 512 flows, 20 pkt/s, 300000 B
@@ -20,7 +14,7 @@ duration = 18
 threading = "multiple"
 concurrency_level = "accelerated"
 hot_workers = 2
-log_path = "logs/p12/e3_legacy_rack_local_mt"
+log_path = "logs/evaluation/rack_local_mt"
 
 [topology]
     category = "FatTree"

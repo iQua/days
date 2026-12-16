@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""Generate the frozen P12 E5 wide-TCP Reno fixtures or CUBIC sensitivity row.
+"""Generate wide TCP Reno and CUBIC fixtures on a k = 32 fat tree.
 
-Run from any directory:
+Run from the repository root with
+    python3 configs/benchmarks/evaluation/gen_tcp_wide.py
+    python3 configs/benchmarks/evaluation/gen_tcp_wide.py --controller cubic
 
-    python3 configs/benchmarks/evaluation/gen_e5_wide_tcp.py
-    python3 configs/benchmarks/evaluation/gen_e5_wide_tcp.py --controller cubic
+Keep the single `[[flow_set]]`. FatTreeEcmp hashes semantic flow identity.
+Expanding the same pairs into explicit flows rerouted 8,158 of 8,192 flows
+in the original comparison.
 
-The authored fixtures preserve the design probe's single `[[flow_set]]`. This is intentional:
-`FatTreeEcmp` hashes semantic flow identity, and round 1 proved that expanding the same endpoints
-into explicit `[[flow]]` blocks reroutes 8,158 of 8,192 flows and changes the trajectory.
-
-The protocol endpoint/work target is committed beside the fixtures as
-`e5_wide_k32_q200_protocol_golden.csv`. Its stable CSV schema is generated and byte-checked by the
-ignored Full-observation test `e5_primary_protocol_golden_vectors_match`; set
-`E5_UPDATE_GOLDEN=1` only when intentionally re-authoring it. Every `flow` row contains FlowId,
-endpoints, demand/ACKed bytes, start/first-send/completion instants, original/retransmitted data and
-ACK packet/byte counts, data/ACK drop packet/byte counts, fast-retransmit/RTO counters, and final
-cwnd/ssthresh/RTO. The final `aggregate` row sums meaningful work counters and records the earliest
-start/first send and last completion; aggregate final-state fields stay blank.
+The drop counts and excess data attempts in the headers are historical.
+The 200-packet Reno protocol reference is
+`tcp_reno_wide_k32_q200_protocol_golden.csv`. It records per-flow endpoints,
+timing, traffic, drops, retransmissions and final TCP state, then aggregates
+the work counters. With NewReno recovery, flow 3909 was measured finishing
+at 3,000,353,231 ns, beyond the 3 s stop used by these repository fixtures.
+The ignored full-observation check `e5_primary_protocol_golden_vectors_match`
+therefore cannot reproduce that reference. Keep `E5_UPDATE_GOLDEN` unset.
 """
 
 import argparse
@@ -39,10 +38,10 @@ SEED = 51_001
 DURATION_S = "3.000000000"
 
 VARIANTS = (
-    ("e5_wide_k32_q200.toml", 200, "PRIMARY", 549, 9_551),
-    ("e5_wide_k32_q256.toml", 256, "BACKUP", 157, 8_508),
+    ("tcp_reno_wide_k32_q200.toml", 200, "PRIMARY", 549, 9_551),
+    ("tcp_reno_wide_k32_q256.toml", 256, "BACKUP", 157, 8_508),
 )
-CUBIC_VARIANT = ("e5_wide_k32_q200_cubic.toml", 200, "CUBIC SENSITIVITY", 1_140, 27_537)
+CUBIC_VARIANT = ("tcp_cubic_wide_k32_q200.toml", 200, "CUBIC SENSITIVITY", 1_140, 27_537)
 
 
 def render(
@@ -56,40 +55,36 @@ def render(
     total_bytes = HOSTS * FLOW_BYTES
     out: list[str] = []
     write = out.append
-    write(f"# P12 E5 {role}: frozen wide TCP, k=32, queue {queue_packets}. GENERATED -- do not hand-edit.")
+    write(f"# Wide TCP ({role}), k = 32, queue depth {queue_packets}. Generated file. Do not edit by hand.")
     write("#")
-    regenerate = "python3 configs/benchmarks/evaluation/gen_e5_wide_tcp.py"
+    regenerate = "python3 configs/benchmarks/evaluation/gen_tcp_wide.py"
     if controller == "cubic":
         regenerate += " --controller cubic"
-    write(f"# Regenerate with: {regenerate}")
-    write("# The generator preserves the design probe's single `[[flow_set]]`; the test suite")
-    write("# compares regenerated files byte-for-byte and pins the ruled semantic form.")
+    write(f"# Regenerate with {regenerate}")
+    write("# Keep a single `[[flow_set]]`. Expanding it changes flow identity and ECMP routes.")
     if controller == "cubic":
-        write("# DISCLOSED UNPAIRED sensitivity: GeDES PATCH-E5-TCP ports Reno only.")
-        write("# Controller identity participates in Days' ECMP hash; endpoints remain frozen.")
+        write("# The controller also affects the route hash, even with identical endpoints.")
     write("#")
-    write("# FROZEN CONTRACT (evidence/P12/e5-design.md):")
     write("#   topology              FatTree k=32, hosts_per_edge=16 (8,192 hosts)")
     write("#   fabric                100 Gbit/s, 1,000 ns propagation, FatTreeEcmp")
     write(f"#   queue                 FIFO TailDrop, {queue_packets} packets ({role})")
-    transport = "Days exact fixed-point CUBIC" if controller == "cubic" else "Days AGO Reno"
+    transport = "fixed-point CUBIC" if controller == "cubic" else "Reno with NewReno recovery"
     write(f"#   transport             {transport}, MSS 1,460 B, immediate 40 B ACK")
     write("#   traffic               one fixed 1 MiB flow per host, SwitchOffsetHalf")
     write("#   starts / seed         all 0 ns / 51001")
-    write("#   horizon               3 s; acceptance requires natural drain before it")
+    write("#   simulation stop       3 s")
     write(f"#   total demand          {total_bytes:,} B")
     write(
-        f"#   frozen scalar result  {drops:,} drops / "
-        f"{data_attempt_excess:,} inferred data-attempt excess"
+        f"#   historical Scalar run {drops:,} drops / "
+        f"{data_attempt_excess:,} inferred excess data attempts"
     )
-    write("#")
-    write("# FIXTURE-FORM RULING. E5 retains the probe's `[[flow_set]]` semantic identity. Round 1's")
-    write("# explicit rewrite rerouted 8,158/8,192 flows and did not complete; E4 remains explicit")
-    write("# because its flows have distinct byte sizes and starts. See evidence/P12/e5-authoring.md.")
+    if controller == "reno" and queue_packets == 200:
+        write("# In a NewReno run, flow 3909 finished 353,231 ns past this stop.")
+        write("# The protocol CSV preserves the earlier recovery behavior.")
     write(f"seed = {SEED}")
     write(f"duration = {DURATION_S}")
     write('threading = "single"')
-    write(f'log_path = "logs/p12/{pathlib.Path(name).stem}"')
+    write(f'log_path = "logs/evaluation/{pathlib.Path(name).stem}"')
     write("")
     write("[topology]")
     write('category = "FatTree"')

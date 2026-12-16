@@ -1,4 +1,4 @@
-# T17c k48/h16 wide-corpus ~30% point.
+# Fat tree with k=48 and 16 hosts per edge, targeting the 30% point.
 # 18,432 hosts + 129,024 switch-port LPs = 147,456 topology LPs.
 # Inclusive source budget: floor(1,024,000 ns / 21 ns) + 1 = 48,762 packets/flow.
 # 5,530 flows source 269,653,860 packets = 69,031,388,160 bytes, or

@@ -1,0 +1,63 @@
+# Open-loop k = 32 fat tree, nominal 30% load over 20 ms.
+# GeDES uses 20,000 slots of 1,000 ns (`code/c++/include/conf.h:26`, `paced_udp.cu:155`).
+# The fabric, seed, pairing, ECMP policy and pacing match `open_loop_k32_load_30.toml`.
+# Each of 8,192 hosts sends one paced flow through a 100 Gbit/s NIC.
+# `SwitchOffsetHalf` keeps the host ordinal and shifts the pod by 16 modulo 32.
+# This matches GeDES `BuildTCPConnections` pairing i with i + N/2 under switch-major
+# numbering. Days numbers hosts by ordinal first, with 16 hosts per edge switch.
+#
+# At 411 ns between packets the paced host load is 29.9756691%.
+# A 1,460 B payload and 80 B header occupy 1,540 B on the wire, or 123.2 ns
+# at 100 Gbit/s. Intervals round to whole nanoseconds. Across the four loads
+# the largest deviation is 0.098 percentage points at 60% (0.163% relative).
+# The GeDES token bucket stayed within 0.005% of nominal in relative terms.
+#
+# The short budget would run out at 410,589 ns. For the full span,
+# emissions at 0, I, 2I, ... require N = floor(20000000 / 411) + 1 = 48,662
+# packets per flow, or 74,939,480 B. The last leaves at 19,999,671 ns (99.9984% of the
+# span). The next would fall beyond the horizon at 20,000,082 ns.
+# That gives 398,639,104 packets across 8,192 hosts. GeDES sent 48,701 packets
+# per host, a relative difference of -0.080% for Days.
+#
+# The busiest link carries seven flows. A link can sustain only
+# floor(411 / 123.2) = 3 at this interval, leaving 592 links overloaded.
+# Scalar dropped 2,506 of 3,989,504 packets (0.06%) in a 200 us prefix.
+# GeDES delivered 0.999651 over 20 ms with only in-flight packets outstanding.
+# Use `open_loop_20ms_k32_load_10.toml` for a drop-free full-span comparison.
+# See `static_ecmp_cannot_sustain_this_matrix_above_the_ten_percent_point`
+# in `tests/open_loop_20ms_fixtures.rs`.
+seed = 21032
+duration = 0.020000
+threading = "single"
+log_path = "logs/evaluation/open_loop_20ms_k32_load_30"
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 32
+hosts_per_edge = 16
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+# `FatTreeEcmp` selects an aggregation group and core offset from separate halves
+# of each flow hash. Multiple flows can land on the same uplink even with 16 flows
+# and 16 uplinks per edge switch. Queue capacity delays the onset of losses under
+# sustained overload. Assigning each source ordinal a distinct uplink would change
+# the routing policy. The short fixture records the single-path comparison.
+[routing]
+policy = "FatTreeEcmp"
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 8192
+pairing = "SwitchOffsetHalf"
+traffic = { initial_delay = 0.0, size = 74_939_480, arr_dist = { type = "Uniform", low = 0.000000411, high = 0.000000411 }, pkt_size_dist = { type = "DiscreteUniform", low = 1540, high = 1540 } }

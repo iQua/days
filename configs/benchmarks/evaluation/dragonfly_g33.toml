@@ -1,0 +1,42 @@
+# Balanced Kim dragonfly with 8 routers per group and 4 global ports per router.
+# The 8 × 4 + 1 = 33 groups form 528 pairs, each joined by one global link.
+# Within each group every router connects to the other seven. Each of the 264
+# routers has 11 fabric ports and four hosts, for 1,056 hosts in total.
+#
+# Global port q of group i connects to group (i + q + 1) mod 33.
+# Shortest-path routing crosses the unique direct global link for an inter-group
+# pair, with local hops to and from the routers that own it as needed.
+# The topology follows from these parameters alone. GeDES's k-ary fat-tree
+# indexing cannot represent this group structure.
+#
+# The sampler shuffles the hosts, then pairs each index with the index 528 places
+# away modulo 1,056. This gives 528 reciprocal pairs with no self-traffic.
+# Each host sends 1,540 B every 1,232 ns, or 10 Gbit/s on a 100 Gbit/s port.
+# Each group offers 320 Gbit/s in total and has 32 global links.
+seed = 21033
+duration = 0.000020
+threading = "single"
+log_path = "logs/evaluation/dragonfly_g33"
+
+[topology]
+category = "Dragonfly"
+
+[topology.dragonfly]
+routers_per_group = 8
+global_ports_per_router = 4
+hosts_per_router = 4
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 1056
+traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = "Uniform", low = 0.000001232, high = 0.000001232 }, pkt_size_dist = { type = "DiscreteUniform", low = 1540, high = 1540 } }

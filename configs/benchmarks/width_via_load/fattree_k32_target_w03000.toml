@@ -1,4 +1,4 @@
-# T13e empirical target ~3,000 mean active LPs: one 1,660-flow cohort.
+# Target about 3,000 mean active LPs: one 1,660-flow cohort.
 # Ceiling probe: measured offered host load is 302.2%, outside the intended 10-90% range.
 seed = 13003
 duration = 0.000045

@@ -1,23 +1,19 @@
-# P11 T20a RQ9 FRONTIER rung, closed-loop arm (SELECTED).
+# Closed-loop TCP Reno at high active width. The topology, seed, propagation,
+# port rate, queue capacity and 1.152 ms horizon match the open-loop fixture
+# configs/benchmarks/width_via_load_full/fattree_k32_load_90_sustained.toml.
+# TCP segments and open-loop packets are both 256 B.
 #
-# Topology, seed, propagation, port rate, switch capacity and stop time are IDENTICAL to the
-# canonical open frontier fixture configs/benchmarks/width_via_load_full/fattree_k32_load_90_sustained.toml.
-# Only the traffic model differs: fully closed-loop TCP Reno instead of open-loop packet
-# distribution. The 256-byte segment size matches the open arm's 256-byte packets, so the two arms
-# are packet-size-matched and the comparison isolates the closed loop rather than packet granularity.
+# Each flow set uses all 8,192 source hosts. Stacking 32 sets gives 262,144 flows,
+# 32 per host. At 100 Gbit/s even one host sending continuously could transfer
+# only 14.4 MB in this window, so each 16 MiB transfer stays resident.
 #
-# WIDTH CONTROL. A single flow_set may not exceed the 8,192 distinct source hosts, so additional
-# flows per host require stacked flow_sets. 32 stacked sets = 262,144 TCP flows = 32 per host and
-# yields 9,417.69 mean active LPs, 93.0% of the open arm's 10,131.95. See
-# raw/t20a-frontier-width-calibration-20260803.txt for the full width ladder and for why climbing
-# past this point was stopped.
-#
-# Transfers are sized so that no flow completes before the stop time, keeping the closed-loop
-# population resident for the whole measured window.
+# Calibration measured a mean of 9,417.69 active logical processes per round,
+# 93.0% of the open-loop mean of 10,131.95. See
+# days-gpu/evidence/P11/raw/t20a-frontier-width-calibration-20260803.txt.
 seed = 13032
 duration = 0.001152
 threading = "single"
-log_path = "logs/p11/rq9_frontier_closed_k32"
+log_path = "logs/lookahead/tcp_closed_frontier_k32"
 
 [topology]
 category = "FatTree"

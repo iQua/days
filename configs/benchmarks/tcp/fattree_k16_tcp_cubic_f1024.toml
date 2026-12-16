@@ -1,4 +1,4 @@
-# T24 GeDES-style pre-benchmark corpus: canonical hosts and one CUBIC flow per host.
+# One CUBIC flow per host on a canonical fat tree.
 seed = 2416
 duration = 0.001152
 threading = "single"

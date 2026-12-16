@@ -30,12 +30,12 @@ const MECHANISM_FIXTURES: [&str; 9] = [
 
 /// TCP, constant-rate and lookahead benchmarks that require no optional mechanisms.
 const PLAIN_CELLS: [&str; 6] = [
-    "configs/benchmarks/evaluation/e5_wide_k32_q200.toml",
-    "configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml",
-    "configs/benchmarks/evaluation/e6_cbr_k32_load_10.toml",
-    "configs/benchmarks/evaluation/e6_cbr_k32_load_30.toml",
-    "configs/benchmarks/evaluation/e6_cbr_k32_load_60.toml",
-    "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml",
+    "configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml",
+    "configs/benchmarks/evaluation/cbr_k32_load_01.toml",
+    "configs/benchmarks/evaluation/cbr_k32_load_10.toml",
+    "configs/benchmarks/evaluation/cbr_k32_load_30.toml",
+    "configs/benchmarks/evaluation/cbr_k32_load_60.toml",
+    "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml",
 ];
 
 const DISCIPLINES: [&str; 4] = ["FIFO", "SP", "DRR", "WRR"];

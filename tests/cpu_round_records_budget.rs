@@ -75,7 +75,7 @@ unsafe impl GlobalAlloc for PeakCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: PeakCountingAllocator = PeakCountingAllocator;
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/e1long_open_k32_load_30.toml";
+const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 const K: u64 = 4;
 const HOSTS_PER_EDGE: u64 = 2;
 /// The shorter horizon: about 1,000 rounds at the fixture's 1,000-ns propagation lookahead.

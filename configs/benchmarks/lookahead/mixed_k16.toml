@@ -1,9 +1,9 @@
-# P11 T20a RQ9 rung 2: fully closed-loop TCP Reno. Scenario lowering certifies the reachable
-# one-byte forward tail (1 ns) and exact 40-byte ACK reverse channel (4 ns).
+# Mix eight forward-only generators with 1,016 closed-loop TCP Reno flows.
+# Each generator sends 512 B every 117 ns until its 500,000 B budget runs out.
 seed = 2416
 duration = 0.001152
 threading = "single"
-log_path = "logs/p11/rq9_closed_k16"
+log_path = "logs/lookahead/mixed_k16"
 
 [topology]
 category = "FatTree"
@@ -23,8 +23,18 @@ drop = "TailDrop"
 propagation_ns = 0
 
 [[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 8
+
+[flow_set.traffic]
+initial_delay = 0.0
+size = 500_000
+arr_dist = { type = "Uniform", low = 0.000000117, high = 0.000000117 }
+pkt_size_dist = { type = "Uniform", low = 512, high = 512 }
+
+[[flow_set]]
 flow_type = "TCP"
-flow_count = 1024
+flow_count = 1016
 
 [flow_set.traffic]
 initial_delay = 0.0
