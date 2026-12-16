@@ -10,7 +10,7 @@
 # - Two reverse queue pairs, host 0 to host 3 and host 1 to host 3, so ACK/NACK feedback
 #   travels against paused data through the same switch egress queues.
 # - Switch discipline WRR with weights [3, 1, 2] and priorities [3, 2, 1].
-# Contract (tests/roce_device.rs): Metal and CUDA equal Scalar; tests/p15_roce_fixtures.rs: CPU
+# Contract (tests/roce_device.rs): Metal and CUDA equal Scalar; tests/roce_fixtures.rs: CPU
 # at 1-4 workers equals Scalar.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]

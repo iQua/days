@@ -1,8 +1,7 @@
-# LeanGuard CI fixture: P14's three-source PFC incast (tests/p16_pfc_service_identity.rs) under
-# WFQ. Priorities 3 and 1 are lossless and pause; priority 0 is not PFC-controlled, so its packets
-# are served past paused heads. tests/leanguard_certificates.rs resumes it from its seventh
-# eighth-of-the-run checkpoint, taken while a switch queue is paused, and writes the WFQ and PFC
-# certificates of the resumed run.
+# LeanGuard runs the three-source PFC incast from tests/pfc_service_identity.rs under WFQ.
+# Priorities 3 and 1 pause while priority 0 remains eligible behind paused packets.
+# tests/leanguard_certificates.rs resumes at seven eighths of the run, while a switch queue
+# is paused, and writes the WFQ and PFC certificates for the remaining interval.
 seed = 14
 edges = [[0, 2], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

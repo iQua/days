@@ -1,18 +1,13 @@
-//! P16 H4 (resumebits): the device PFC RESUME scan walks per-class parked bitsets (ruling G9).
+//! A PFC RESUME that unpauses a host class scans that class's parked queue-pair bitset.
 //!
-//! The images are P16 G2's RESUME-scan gate (`evidence/P16/stagesize/tooling/gen_resume_gate.py`
-//! in days-gpu, ported here): the P15 RoCE fabric (a switch line, one host per switch, 1 Gb/s,
-//! lossless classes with host-link PFC, feedback on class 0, no ECN marking) on five switches,
-//! with `k` concurrent RoCE RingAllReduce collectives over the ring 0, 2, 4, 1, 3 and a fixed
-//! 20,000 B per stage. Each host holds `8k` stage queue pairs, about `k` of them released at once,
-//! and its host link keeps pausing however large `k` is.
+//! Five switches form a 1 Gb/s line with one host per switch. The hosts run `k` concurrent
+//! RoCE RingAllReduce collectives in rank order 0, 2, 4, 1, 3. Each stage sends 20,000 B.
+//! Each host has `8k` queue pairs, with host-link PFC on the data classes and feedback on
+//! class 0.
 //!
-//! - Identity: the gate images, a two-class variant, an 8-pair variant with a 20 us retransmission
-//!   timeout (whose timeouts leave stale parked bits), and checkpoints taken just before RESUMEs
-//!   that restart two or more pairs, on Metal and CUDA against Scalar, in Full and Summary.
-//! - Scan work (test hooks): the device counts the queue pairs each unpausing RESUME examines.
-//!   Before G9 the scan walked the host's whole queue-pair list, `8k` pairs per RESUME; with the
-//!   bitsets it examines the pairs parked since the class's last RESUME, independent of `k`.
+//! Compare Metal and CUDA with Scalar in full and summary modes on one and two data classes,
+//! checkpoints just before a RESUME restarts several pairs, and a timeout case with stale
+//! bits. Test hooks count bitset words read and pairs examined separately.
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
@@ -250,7 +245,7 @@ fn max_parked(image: &SimulationImage) -> usize {
         .unwrap_or(0)
 }
 
-/// The identity images: the 256-pair gate, the two-class gate, and mid-pause checkpoints of both.
+/// Include one- and two-class runs, mid-pause checkpoints of each, and the stale-bit case.
 fn identity_images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for (label, image) in [
@@ -401,14 +396,12 @@ mod metal {
     }
 }
 
-/// The device RESUME scans' work at 256 and 768 queue pairs per host, from the test-hook
-/// counters, against Scalar's unpausing RESUMEs and restarts (ruling G9).
+/// Compare device scans with Scalar restarts at 256 and 768 queue pairs per host.
 ///
-/// Each unpausing RESUME reads its class's `ceil(Q/64)` bitset words and examines only the pairs
-/// whose bits are set: the pairs parked since the class's last RESUME. A bit is set when a paused
-/// tick parks its pair and cleared by the RESUME's walk, so a pair an ACK, NACK or timeout restarted
-/// after it parked is examined once and skipped. The skips per RESUME therefore stay bounded independent of `Q`;
-/// before G9 every RESUME examined all `Q` pairs, skipping about `Q - 1`.
+/// With `Q` pairs at a host, each RESUME that unpauses a class reads `ceil(Q/64)` words
+/// and examines only pairs with set bits. A paused tick sets its pair's bit. The scan
+/// clears the bit and skips the pair if feedback or a timeout already restarted it.
+/// These runs allow at most one skipped pair per unpausing RESUME on average.
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")

@@ -1,9 +1,9 @@
-//! P16 D1 fix round 1 (the orchestrator's ruled addition to review finding 2): the CNP join for
-//! unreliable DCQCN flows. A CNP that arrives at an unreliable flow's reaction point while its
-//! controller is not frozen must apply as exactly one `feedback` row at the arrival's time; one
-//! that arrives after the freeze (the flow's finishing or stopping tick, ruling D11) is ignored and
-//! has none. `dcqcn_cnp_arrivals_csv` is the log LeanGuard's trace mode joins against
-//! (`days_dcqcn_check trace`).
+//! Each CNP that reaches an unreliable DCQCN sender at or before its final tick produces
+//! one `feedback` row at the arrival time. Finishing or stopping freezes the controller,
+//! so later arrivals produce no rows.
+//!
+//! Compare counts by time and flow against `dcqcn_cnp_arrivals_csv`, the arrival log
+//! used by LeanGuard's `days_dcqcn_check trace`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -75,7 +75,7 @@ fn every_cnp_arrival_before_its_flows_freeze_applies_as_one_feedback_row() {
         }
         let mut expected = BTreeMap::<(u64, u64), usize>::new();
         for &(time, flow) in &arrivals {
-            // A CNP is a phase-0 arrival: at the freezing tick's own instant it still applies.
+            // Arrivals precede ticks at the same timestamp, so a tie still counts.
             if freeze.get(&flow).is_none_or(|&frozen| time <= frozen) {
                 *expected.entry((time, flow)).or_default() += 1;
             }

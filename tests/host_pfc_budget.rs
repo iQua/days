@@ -1,14 +1,12 @@
-//! P15 host-link PFC: the deterministic heap cost of a host's egress pause state.
+//! Heap cost of host egress pause state.
 //!
-//! `HostState::pfc` is one optional box (8 B per host; `image::tests` pins the size). Here the
-//! allocations it costs are pinned: a host without a PFC-controlled egress link allocates nothing
-//! for it, and a host with one costs one block, in the image and in every executor's copy of the
-//! host state. The HPCC fixture (`configs/p15/hpcc_incast64_dragonfly.toml`) is measured with and
-//! without `host_links`: the 64 sender hosts and the receiver own pause state; its 325 idle hosts
-//! do not. One-worker CPU and Scalar runs stop before their first event, so the counts are those
-//! of building the run's state.
+//! `HostState::pfc` uses an 8-byte optional box pointer per host. In the HPCC fixture
+//! (`configs/p15/hpcc_incast64_dragonfly.toml`), enabling `host_links` adds one allocation
+//! for each of the 64 senders and the receiver. The 325 idle hosts allocate no pause state.
+//! Compare image clones and one-worker CPU and Scalar runs stopped before the first event
+//! to isolate the cost of building state.
 //!
-//! Run: `cargo test -p days --test p15_hostpfc_budget` (default matrix, any profile).
+//! Run `cargo test -p days --test host_pfc_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

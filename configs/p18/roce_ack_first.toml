@@ -1,14 +1,10 @@
-# P18 ackfix (window-throttle design F1 and F2, user-approved Oct 13; days-gpu
-# evidence/P18/window-throttle/design.md section 3): two hosts that each send a RoCE queue pair to
-# the other through one switch, so each host's NIC queue holds its own paced data while it
-# acknowledges the other pair. Both pairs pace at the 1 Gbps line rate (no congestion control),
-# 1,000 B packets, one ACK per packet; the pacer pushes data into the host FIFO, and every ACK the
-# host sends delays that data, so data waits in the FIFO when the next ACK is queued. A 16,000 B
-# window binds once the round trip grows, so window parks and their ACK-clocked restarts occur.
-# Contract (tests/p18_ack_first.rs): a RoCE ACK queued while data waits departs before that data
-# (F1, non-preemptive); a window-parked pacer restarts at the instant of the ACK that reopens it
-# (F2); both pairs complete; CPU and the devices match Scalar; a checkpoint whose host queue holds
-# an ACK ahead of data resumes exactly.
+# Two hosts send fixed-rate RoCE traffic to each other through one switch.
+# Each sends 1,000 B packets at 1 Gbps and acknowledges every packet. ACKs take link
+# time from the data, so each new ACK finds data waiting. A 16,000 B window eventually
+# stalls each pacer until feedback allows it to restart.
+# tests/host_control_priority.rs checks that an ACK overtakes queued data without
+# preempting service and that a checkpoint with this queue order resumes exactly.
+# Both pairs must complete. CPU and device results must match Scalar.
 seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 2]

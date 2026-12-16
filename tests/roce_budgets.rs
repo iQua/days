@@ -1,18 +1,15 @@
-//! P15 lane R1: deterministic heap budgets of RoCE queue pairs.
+//! Allocation budgets for RoCE queue pairs.
 //!
-//! A queue pair's per-host state is its generator (inline in the 352-B generator record, which
-//! `image::tests` holds) and, on its target host, one receiver in the host's boxed
-//! `roce_receivers` slice: one allocation per receiving host, none on a host without one (ruling
-//! D1). These budgets hold that through lowering and both executors, against the same scenario
-//! with open-loop flows, which `cpu_host_lp_heap_budget` pins to `main`.
+//! The sender fits inline in the 352-byte generator record. Each receiving host allocates
+//! one boxed `roce_receivers` slice for all its pairs. Hosts without receivers skip it.
 //!
-//! **What is measured.** As in `cpu_host_lp_heap_budget`: the allocations this thread makes while
-//! lowering, and during one-worker CPU and Scalar runs that stop before their first event, for two
-//! E1-shaped scenarios on the same k = 8 fat tree that differ only in hosts per edge switch (64 and
-//! 128 hosts, one flow each), so the switches and every fixed cost cancel. The counts are a pure
-//! function of the code, the scenario and the toolchain's container implementations.
+//! Measure thread-local allocations during lowering and during one-worker CPU and Scalar
+//! runs stopped before the first event. On a k = 8 fat tree, increasing hosts per edge
+//! switch from two to four doubles the population from 64 to 128 without adding switches.
+//! Each host sends one flow to its peer half a fabric away. Compare the marginal cost of
+//! those extra hosts across open-loop, TCP and RoCE traffic.
 //!
-//! Run: `cargo test -p days --test p15_roce_budgets` (default matrix, any profile).
+//! Run `cargo test -p days --test roce_budgets` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -61,14 +58,12 @@ const LARGE_HOSTS_PER_EDGE: u64 = 4;
 /// Hosts the larger scenario adds; every one sources one flow and receives one.
 const ADDED_HOSTS: u64 = EDGE_SWITCHES * (LARGE_HOSTS_PER_EDGE - SMALL_HOSTS_PER_EDGE);
 
-/// The E1 flow set's open-loop traffic, and the queue-pair traffic that replaces it.
+/// All three transports specify 1,540,000 bytes per flow and 1,540-byte packets.
 const OPEN_LOOP_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 0.000001232, high = 0.000001232 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 } }";
 const TCP_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 1, high = 1 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 }, tcp = { cc_algorithm = \"Reno\" } }";
 const QUEUE_PAIR_TRAFFIC: &str = "traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = \"Uniform\", low = 1, high = 1 }, pkt_size_dist = { type = \"DiscreteUniform\", low = 1540, high = 1540 }, dcqcn = { rate_gbps = 100.0, min_rate_gbps = 0.1, max_rate_gbps = 100.0, g = 0.00390625, ai_rate_gbps = 0.02, hai_rate_gbps = 0.2, rp_timer_ns = 50000, pacing_interval_ns = 100 }, roce = { retransmit_timeout_ns = 1_000_000 } }";
 
-/// E1 on a k = 8 fat tree with `hosts_per_edge` hosts per edge switch and one flow per host,
-/// open-loop or queue pairs, written to a file private to this process and test.
-/// The transport of every flow of a derived scenario.
+/// All flows in a derived scenario use the same transport.
 #[derive(Clone, Copy, Debug)]
 enum Transport {
     OpenLoop,

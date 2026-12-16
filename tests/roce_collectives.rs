@@ -1,11 +1,8 @@
-//! P15 lane R3: collective stages over RoCE queue pairs run on Scalar and CPU
-//! (`days-gpu/evidence/P15/collectives-design.md` §3 to §6 and §9; rulings C1 to C6 and
-//! Amendment 4 of `plans/briefs/p15/qp-schema.md`).
+//! RoCE collective stages on Scalar and CPU with one to four workers.
 //!
-//! Each fixture is pinned by its mechanism contract and by Scalar = CPU identity at 1 to 4
-//! workers. The stage rules are checked on the records: a release starts the pair's pacing grid at
-//! the release instant, an inbound stage counts the receiver's Go-back-N frontier, and a local
-//! stage completes on the ACK that brings the pair's cumulative acknowledgment to its total.
+//! Compare full observations and check the stage transitions. Release anchors the pacing
+//! grid. Inbound progress follows the receiver's Go-back-N frontier. A local dependency
+//! completes when the cumulative ACK covers the predecessor's entire transfer.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -213,8 +210,7 @@ fn ring_allreduce_completes_without_loss_under_pfc() {
     assert!(contract.pfc_pauses > 0, "PFC must act: {contract:?}");
 }
 
-/// Ruling C3: the stages of a lossless collective run with the timeout off, so no timer is ever
-/// armed and nothing is pending at the stop.
+/// Lossless AllGather completes without arming a retransmission timer or leaving pending events.
 #[test]
 fn allgather_runs_lossless_with_the_timeout_off() {
     let image = lower("roce_allgather_lossless.toml");
@@ -303,8 +299,7 @@ fn compute_dag_releases_each_root_at_the_compute_deadline() {
     }
 }
 
-/// Every RoCE collective of the design, including the mixed image, and the rules that hold on
-/// each run (Amendment 4; design note §3 to §5).
+/// Check release, pacing and dependency progress across all fixtures, including mixed TCP and RoCE.
 #[test]
 fn stage_rules_hold_on_every_fixture() {
     for name in [
@@ -324,8 +319,9 @@ fn stage_rules_hold_on_every_fixture() {
 fn check_stage_rules(name: &str, image: &SimulationImage, result: &RunResult) {
     let stages = roce_stages(image);
     let senders = sender_rows(result);
-    // The Mellanox-form controller starts at the pair's first feedback (P16): a stage's first
-    // DCQCN row, if any, comes no earlier than its first tick and starts from the pristine state.
+    // DCQCN uses ECN echoes on ACKs and NACKs while the pair is incomplete. Even without
+    // an echo, completion can record a transition. The first row must follow the first
+    // pacing tick and start from pristine controller state.
     let first_dcqcn_rows = records(result)
         .iter()
         .filter_map(|record| match record {
@@ -354,7 +350,7 @@ fn check_stage_rules(name: &str, image: &SimulationImage, result: &RunResult) {
             "{name}"
         );
         if row.activated {
-            // The first tick is at the release instant, on a grid anchored there (C2).
+            // Release anchors the pacing grid and schedules the first tick immediately.
             assert_eq!(row.after_next_time_ns, row.key.time_ns, "{name}: {row:?}");
             assert_eq!((row.after_packets_emitted, row.after_bytes_emitted), (0, 0));
             assert!(matches!(
@@ -427,10 +423,9 @@ fn check_stage_rules(name: &str, image: &SimulationImage, result: &RunResult) {
     }
 }
 
-/// Ruling C3: with the timeout off, a stage whose tail is lost stalls with no error, and so do its
-/// successors. The documented signs (`collectives.mdx`, RoCE stages): the stage's generator is not
-/// `Finished` and nothing is pending for it, its successors' records read `activated: false`, and
-/// no local-completion row names it.
+/// With retransmission timeouts off, losing the tail can leave a stage parked with
+/// unacknowledged data and no pending events. The run succeeds, but the stage emits
+/// no local completion and its dependent local stages stay gated.
 #[test]
 fn with_the_timeout_off_a_lost_tail_stalls_its_stage_and_successors_visibly() {
     let text = fixture_text("roce_ring_lossy.toml").replace(
@@ -474,10 +469,9 @@ fn with_the_timeout_off_a_lost_tail_stalls_its_stage_and_successors_visibly() {
     assert!(contract.finished_stages < 24, "{contract:?}");
 }
 
-/// Design note §5.3 and ruling C6: a stage released while its data class is paused at its host
-/// arms its first tick at the release like any other; that tick parks the pair (no credit, no
-/// packet, `class_paused`), the pair joins the host's parked list, and a RESUME restarts it on
-/// the grid anchored at the release.
+/// A stage released onto a paused data class still ticks at release. That tick parks
+/// the pair on its host without earning pacing credit or sending a packet. RESUME
+/// schedules a later tick on the original release grid.
 #[test]
 fn a_stage_released_on_a_paused_class_parks_at_its_first_tick_and_resumes() {
     let image = lower("roce_ring_release_paused.toml");
@@ -602,9 +596,9 @@ fn a_tcp_collective_beside_a_roce_collective_progresses_as_alone() {
     assert_eq!(contract.finished_stages, 12, "{contract:?}");
 }
 
-/// Design note §5.2: a stage released at `T` sends exactly as a plain queue pair whose initial
-/// delay is `T`. Compared on the semantic columns; origin sequences and payloads differ by
-/// construction (runtime against lowered events, another allocation order).
+/// A stage released at `T` matches a plain pair with initial delay `T`. Compare sender
+/// timing, state and packet contents. Runtime release and lowering assign different
+/// origin sequences and payload identities.
 #[test]
 fn a_released_stage_sends_as_a_queue_pair_starting_at_its_release() {
     let fabric = r#"seed = 42
@@ -745,8 +739,8 @@ fn complete_state(result: &RunResult) -> String {
     )
 }
 
-/// Design note §6.3: checkpoints holding gated, active and finished RoCE stages revalidate, and a
-/// continuation from each reaches the uninterrupted run's complete state on Scalar and CPU.
+/// Checkpoints with gated, active and finished stages must validate. Resuming on
+/// Scalar or CPU must reproduce the complete state of the uninterrupted Scalar run.
 #[test]
 fn checkpoints_of_gated_active_and_finished_stages_revalidate_and_resume() {
     let image = lower("roce_compute_dag.toml");
@@ -809,18 +803,9 @@ fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
     (text.len() as u64, hash)
 }
 
-/// Frozen at authoring (`5752c51`, 2026-10-01, Mac): the Scalar summary-mode results, which the
-/// `days` CLI reproduced on Scalar and CPU at 2 workers
-/// (`days-gpu/evidence/P15/collectives-impl/raw/anchors-mac-5752c51.txt`); re-frozen at P16 D1
-/// (2026-10-03, Mac) for the Mellanox-form controller and the ECN echo
-/// (`days-gpu/evidence/P16/dcqcn-impl/anchors.md`); re-frozen at P16 H1 (2026-10-06, Mac) for the
-/// counted stage dependencies, which change only the stage records' rendering
-/// (`days-gpu/evidence/P16/collops-impl/semantic-identity-r1.txt`); re-frozen at P16 ecnramp
-/// (2026-10-08, Mac) for the byte ECN step, which changes only the queues' `drop_mark` rendering
-/// here (`days-gpu/evidence/P16/ecnramp/refreeze-compare-c6.txt`); re-frozen at P18 ackfix
-/// (2026-10-13, Mac) for decision D16b (every ring host sends and acknowledges, and its ACKs now lead
-/// its NIC queue), with `roce_ring_release_paused` re-tuned (its background pair starts at 100 us)
-/// (`days-gpu/evidence/P18/ackfix/`).
+/// Frozen byte lengths and FNV-1a64 hashes of Scalar summary results. In the paused
+/// ring fixture, the background pair starts at 100 us so a stage releases during
+/// a host pause even with ACKs taking priority over queued data.
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",
@@ -878,13 +863,10 @@ fn roce_transport(image: &SimulationImage, flow: FlowId) -> Option<(u64, u64)> {
         })
 }
 
-/// Schema Amendment 5 (LeanGuard part 3, review M1): a compute stage whose inbound predecessor is
-/// a RoCE stage carries that queue pair's MTU and pacing interval on every certificate row, so the
-/// certificate can be replayed with the Go-back-N frontier even when the predecessor is an
-/// unlogged root (`roce_allgather_compute_lossy`, an ungated two-rank AllGather); every other
-/// compute row writes zero. The certificate writer reads them from the image (P16 H1). Every
-/// compute inbound row of a RoCE predecessor is a packet of that pair at its PSN and advances the
-/// frontier exactly when the PSN is the frontier.
+/// Each compute certificate row carries its inbound RoCE predecessor's MTU and pacing
+/// interval, or zeros if there is no such predecessor. Reading both from the image
+/// allows replay even for an unlogged root in `roce_allgather_compute_lossy`. An inbound
+/// packet advances the Go-back-N frontier only when its PSN equals that frontier.
 #[test]
 fn compute_rows_name_their_roce_inbound_transport() {
     for name in ["roce_compute_dag.toml", "roce_allgather_compute_lossy.toml"] {

@@ -1,12 +1,13 @@
-//! P16 D1 ruling D7: the queue-pair window (SimAI `HAS_WIN` and `VAR_WIN`; design note
-//! `days-gpu/evidence/P16/dcqcn-design.md` §4).
+//! RoCE send windows gate pacing on outstanding bytes (SimAI `HAS_WIN` and `VAR_WIN`).
 //!
-//! `[flow.traffic.roce] window_bytes` (default 0, no window) and `variable_window` (default
-//! false). The window is `w = window_bytes`, or `max(1, floor(window_bytes * R_C / R_max))` with a
-//! variable window, at the controller's rate as of the transition. A pacing tick that finds
-//! `next_psn - snd_una >= w` sends nothing, adds no credit and parks (after the host-link PFC test);
-//! only an ACK or NACK that moves `snd_una`, or a timeout, restarts it, never a host RESUME. An
-//! armed pacer's status prediction is `Blocked` while the window binds.
+//! In `[flow.traffic.roce]`, `window_bytes` defaults to zero (disabled) and `variable_window`
+//! defaults to false. A fixed window uses `window_bytes`. A variable window uses
+//! `max(1, floor(window_bytes * R_C / R_max))` at the controller rate for the transition.
+//!
+//! A pacing tick checks host PFC first. If the window is enabled and `next_psn - snd_una`
+//! meets or exceeds it, the tick parks without sending or adding credit. A send that closes the
+//! window can also park the pacer immediately. Feedback or a timeout can restart it.
+//! A host RESUME leaves a window-parked pair alone.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -44,7 +45,7 @@ fn queue_pairs(image: &SimulationImage) -> Vec<(FlowId, days_executor::RoceGener
         .collect()
 }
 
-/// The window at controller rate `rate_bps` (design note §4), computed in `u128`.
+/// Compute the window at `rate_bps` using a `u128` intermediate for the scaled byte count.
 fn window(record: &RoceSenderRecord, rate_bps: u64) -> u64 {
     if !record.variable_window {
         return record.window_bytes;
@@ -162,8 +163,8 @@ fn sender_rows_with_rates(
     rows
 }
 
-/// Whether a sender row begins a window park: either a window-blocked tick (guard-suppressed or
-/// pause-then-block) or a closing send under the P18 f2park floor rule.
+/// A tick can find the window already closed or close it by sending a packet. In the
+/// latter case, count a park only if the pacer stops with more data to send.
 fn starts_window_park(row: &RoceSenderRecord) -> bool {
     row.window_blocked
         || (row.kind == RoceSenderKind::Tick

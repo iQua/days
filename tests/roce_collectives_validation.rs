@@ -1,7 +1,7 @@
-//! P15 lane R3: the validator's rules for RoCE collective stages (design note §6.2, §6.3).
+//! Validation of RoCE collective stages in lowered images and Scalar checkpoints.
 //!
-//! Lowered images and Scalar checkpoints that hold gated, released and finished RoCE stages
-//! validate; each one broken in one rule is refused with that rule's message.
+//! Gated, released and finished stages must validate. Each mutation must trigger
+//! the diagnostic for the specific invariant it breaks.
 
 use std::path::Path;
 
@@ -111,10 +111,8 @@ fn with_tick(
     broken
 }
 
-/// Fix round 1 (review M1): a pacer that owns no tick (a gated stage, or a pair parked by a pause)
-/// owns none at any time (in P15 a gated stage also owned no control tick; P16 removed the control
-/// tick). The validator counted ticks only at the departure and the control deadline, so a stray tick at another time passed
-/// validation and failed the Scalar run.
+/// A gated stage owns no pending pacing tick, even at a time unrelated to its
+/// scheduled departure. Validation must check the token across all event times.
 #[test]
 fn a_gated_stage_owns_no_tick_at_any_time() {
     let image = lower("roce_compute_dag.toml");
@@ -131,8 +129,8 @@ fn a_gated_stage_owns_no_tick_at_any_time() {
     }
 }
 
-/// Review M1, the parked branch shared with host-link PFC: a pair a pause parked (no tick pending,
-/// packets left) given a stray tick is refused.
+/// Host-link PFC can park a pair with data left to send. Its pacing token must
+/// have no pending tick until the pair restarts.
 #[test]
 fn a_pause_parked_pair_owns_no_tick_at_any_time() {
     let image = lower("hostpfc_incast_lossless.toml");
@@ -164,7 +162,7 @@ fn a_pause_parked_pair_owns_no_tick_at_any_time() {
     assert!(parked > 0, "no checkpoint held a pause-parked pair");
 }
 
-/// A gated stage holds the pristine state its release starts from (§6.1).
+/// A gated stage retains its pristine state until release.
 #[test]
 fn a_gated_roce_stage_is_pristine_and_idle() {
     let image = lower("roce_compute_dag.toml");
@@ -239,7 +237,7 @@ fn gated_roce_stages_reserve_their_payload_identities() {
     refused(&exhausted, "payload identity sequence");
 }
 
-/// A RoCE stage's inbound bytes are its receiver's Go-back-N frontier (§6.2 item 3).
+/// A RoCE stage's inbound byte count must match its receiver's Go-back-N frontier.
 #[test]
 fn a_roce_stage_counts_its_receivers_frontier() {
     let image = lower("roce_ring_lossy.toml");
@@ -270,8 +268,8 @@ fn a_roce_stage_counts_its_receivers_frontier() {
     refused(&broken, "disagree with the in-order frontiers");
 }
 
-/// Host-link PFC (§5.3): a gated stage on a paused host is not on its parked list, and listing it
-/// is refused; a checkpoint with one validates.
+/// A host pause can overlap a gated stage. The stage stays off the host's parked
+/// list until it is released and a paused tick parks it.
 #[test]
 fn gated_stages_on_a_paused_host_stay_off_its_parked_list() {
     let image = lower("roce_ring_allreduce_lossless.toml");

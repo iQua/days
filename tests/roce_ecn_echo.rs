@@ -1,6 +1,6 @@
-//! P16 D1 rulings D4 and D5: a queue pair's receiver echoes ECN on its ACKs and NACKs and sends no
-//! CNP, and the sender's Mellanox-form controller takes one feedback per echoing ACK or NACK that
-//! reaches it before the pair completes (`days-gpu/evidence/P16/dcqcn-design.md` §3).
+//! A RoCE receiver echoes congestion marks on ACKs and NACKs and sends no CNP.
+//! Each echo that leaves the queue pair incomplete triggers exactly one DCQCN feedback
+//! transition at the sender. An ACK that completes the transfer triggers none.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,8 +12,7 @@ use days_executor::{
     RoceTransitionRecord, RunResult, run_scalar_with_observations,
 };
 
-/// The P15 queue-pair fixtures whose ACKs see CE (`evidence/P16/dcqcn-impl/
-/// ce-echo-census-main-9ff20ea.txt`).
+/// Each fixture must deliver at least one congestion echo to an active DCQCN controller.
 const ECHOING: [&str; 6] = [
     "roce_cnp_under_pfc.toml",
     "roce_feedback_priority.toml",
@@ -62,8 +61,8 @@ fn queue_pairs_send_no_cnp_and_react_to_echoing_acks() {
     }
 }
 
-/// The join the LeanGuard RoCE checker certifies: the DCQCN feedback rows are exactly the sender
-/// ACK and NACK rows that carry an echo and leave the pair incomplete, at the same event key.
+/// Match the DCQCN feedback rows to the qualifying ACK and NACK rows by event key and flow,
+/// as the LeanGuard RoCE checker does.
 #[test]
 fn feedback_rows_are_exactly_the_incomplete_echoing_acks() {
     for name in ECHOING {

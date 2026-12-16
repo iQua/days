@@ -1,10 +1,8 @@
-# P16 D1 fix round 1 (review F1): same-instant coverage of a pending decrease check, for unreliable
-# flows. configs/p16/dcqcn_mlx_coincident.toml with rate_decrease_interval_ns = 15999 and
-# rp_timer_ns = 16000: each flow's CNPs arrive exactly 16,000 ns apart, so its first decrease check
-# (first feedback + D + 1 = +16,000 ns) falls exactly on its second CNP while the first one's
-# decrease is pending, and the RP timer armed by that cut fires exactly on a later CNP. Coverage
-# (tests/p16_dcqcn_oracle_fixtures.rs): 2 feedbacks on a pending check, 2 on an RP fire, 40 on an
-# alpha tick.
+# In this variant of configs/p16/dcqcn_mlx_coincident.toml, CNPs arrive 16,000 ns apart.
+# The 15,999 ns decrease interval puts the first pending check on the second CNP.
+# Its 16,000 ns rate-increase timer then expires on a later CNP.
+# tests/dcqcn_oracle_fixtures.rs reports two feedback arrivals at pending checks, two at
+# rate-increase ticks and 40 at alpha ticks.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

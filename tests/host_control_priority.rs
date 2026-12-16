@@ -1,7 +1,5 @@
-//! P18 ackfix: the window-throttle design's F1 (`days-gpu/evidence/P18/window-throttle/design.md`
-//! §3.1, user-approved Oct 13, recorded as decision D16b): at a host's NIC, every RoCE ACK, RoCE
-//! NACK and DCQCN CNP is served ahead of every other queued packet, non-preemptively and in
-//! today's order among themselves. TCP ACKs, PFC frames and data keep the FIFO order.
+//! A host NIC serves RoCE ACKs, RoCE NACKs and DCQCN CNPs ahead of queued data.
+//! The packet in service finishes first. TCP ACKs, PFC frames and data retain FIFO order.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +34,7 @@ struct Sourced {
     /// The instant it entered the host queue: the sender transition that emitted it (data) or
     /// the receiver transition that answered with it (an ACK or NACK).
     enqueued_ns: u64,
-    /// A RoCE ACK or NACK (F1's control class).
+    /// Whether the packet is a RoCE ACK or NACK.
     control: bool,
     /// Its service start at the host link: departure minus serialization.
     started_ns: u64,
@@ -108,8 +106,8 @@ fn host_timelines(image: &SimulationImage, result: &RunResult) -> BTreeMap<NodeI
     timelines
 }
 
-/// The `(control, data)` pairs of one host where the data entered the queue no later than the
-/// control packet and had not started service when it did: F1 sends the control packet first.
+/// Pair each control packet with data that was already queued at the same host and
+/// had yet to start service when the control packet arrived.
 fn overtaking_pairs(timeline: &[Sourced]) -> Vec<(Sourced, Sourced)> {
     let mut pairs = Vec::new();
     for control in timeline.iter().filter(|packet| packet.control) {
@@ -198,9 +196,8 @@ fn resumed_from(image: &SimulationImage, prefix: &RunResult) -> SimulationImage 
     resumed
 }
 
-/// A checkpoint taken while a host queue holds an ACK ahead of data that was queued before it
-/// (restored packets lose their source instants, design note §3.1): the resumed run equals the
-/// uninterrupted one on Scalar and on CPU at one to four workers, and the checkpoint validates.
+/// Resume with an ACK ahead of older data. The checkpoint must validate and reach the
+/// uninterrupted Scalar state. CPU with one to four workers must match the resumed run.
 #[test]
 fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
     let image = lower(ACK_FIRST);
@@ -208,9 +205,7 @@ fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
     let uninterrupted =
         run_scalar_with_observations(&image, None, ObservationMode::Summary).expect("runs");
     let timelines = host_timelines(&image, &full);
-    // The first overtake of data queued strictly before the ACK, whose ACK still waits after it
-    // was queued: at a horizon at its service start, the queue holds the ACK and the older data
-    // behind it.
+    // Stop just before the first such ACK starts service so both packets are still queued.
     let (node, control, data) = timelines
         .iter()
         .flat_map(|(node, timeline)| {
@@ -277,10 +272,9 @@ fn a_checkpoint_with_an_ack_queued_ahead_of_data_resumes_exactly() {
     }
 }
 
-/// A DCQCN CNP is a control packet too: queued while its host's data waits, it departs ahead of
-/// every packet that had not started service. Its queue entry is the delivery of the data packet
-/// that triggered it; a host allocates payload sequences in sourcing order, so a smaller payload
-/// of the same host was queued earlier.
+/// A DCQCN CNP must depart before data waiting at its host. The packet that triggered
+/// the CNP gives its enqueue time. Smaller payload IDs from the same host identify
+/// data queued earlier.
 #[test]
 fn a_dcqcn_cnp_queued_behind_data_departs_first() {
     let image = lower(CNP_FIRST);
@@ -299,7 +293,7 @@ fn a_dcqcn_cnp_queued_behind_data_departs_first() {
         .filter(|arrival| arrival.disposition == ArrivalDisposition::Delivered)
         .map(|arrival| (arrival.payload, arrival.time_ns))
         .collect::<BTreeMap<_, _>>();
-    // (payload, control, queued at for a CNP, service start, departure) per source host.
+    // Record payload ID, optional CNP enqueue time, service start and departure by host.
     let mut hosts = BTreeMap::<u64, Vec<(PayloadId, Option<u64>, u64, u64)>>::new();
     for packet in &result.observed_packets {
         let Some(&departed_ns) = first_departure.get(&packet.id) else {
@@ -369,10 +363,9 @@ fn the_cnp_first_fixture_matches_cpu_at_one_to_four_workers() {
     }
 }
 
-/// Window-throttle design §3.5: placing a control packet in a host queue inspects the queued
-/// control packets ahead of it, not the queued data behind them. `roce_ack_first` without its
-/// window, with 4 MB per pair and a 50 ms run: each pacer pushes data at the line rate, so every
-/// ACK its host sends deepens that host's queue, which ends up hundreds of packets deep.
+/// Inserting a control packet should scan only the leading control packets and at most
+/// the first data packet. Removing the window in `roce_ack_first` and sending 4 MB per
+/// pair at line rate for up to 50 ms lets ACKs build a queue hundreds of packets deep.
 #[cfg(feature = "test")]
 #[test]
 fn placing_a_control_packet_inspects_the_queued_control_packets_not_the_data() {
