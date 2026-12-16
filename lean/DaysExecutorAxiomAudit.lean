@@ -7,7 +7,7 @@ import Lean.Util.Path
 Audit every kernel declaration from the DaysExecutor modules, including private proofs and
 declarations outside the DaysExecutor namespace. Keep the five original closure sizes separately.
 THEOREM_ROOT gives each non-private theorem's type and transitive axioms. PREDICATE gives the
-bodies of named propositions so premises packaged inside definitions such as F3RunComposition
+bodies of named propositions so premises packaged inside definitions such as RunComposition
 and AcceptedModel are visible alongside the signatures.
 -/
 
@@ -16,11 +16,11 @@ open Lean Lean.Elab
 namespace DaysExecutorAxiomAudit
 
 def familyRoots : Array Name := #[
-  ``DaysExecutor.f1RemoteLowerBound_proved,
-  ``DaysExecutor.f2RoundSerializability_proved,
-  ``DaysExecutor.f3RunComposition_proved,
-  ``DaysExecutor.f4DecisionPointScope_proved,
-  ``DaysExecutor.f5IntraRoundReordering_proved
+  ``DaysExecutor.remoteLowerBound_proved,
+  ``DaysExecutor.roundSerializability_proved,
+  ``DaysExecutor.runComposition_proved,
+  ``DaysExecutor.decisionPointScope_proved,
+  ``DaysExecutor.intraRoundReordering_proved
 ]
 
 /-- A source added without an import must fail the audit, even if no audited theorem uses it. -/

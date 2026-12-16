@@ -136,8 +136,8 @@ def BoundFamilyValid
     ¬ belowBound bounds event
 
 /--
-Named obligation that the V1 constant instance satisfies the general bound-family validity
-condition; T12 proves it from the accepted channel assumptions behind
+The constant horizon satisfies the general bound-family validity condition under the
+accepted channel assumptions in
 `executor/src/safe_horizon.rs:200-207,259-264`.
 -/
 def ConstantGlobalBoundsValid

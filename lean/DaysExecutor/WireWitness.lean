@@ -240,7 +240,7 @@ theorem independent_packet_holds :
 
 /-- The delayed wakeup wins over a clipped seed matching its suffix.
 After the last wire copy and the ledger have gone it is a one-byte
-control. A live copy takes priority (L7 scalar.rs:7473–7633). -/
+control. A live copy takes priority (`7598e7e9:executor/src/scalar.rs:7473–7633`). -/
 theorem delayed_ready_after_ack :
     let suffix := { packet 50 with sizeBytes := 600 }
     let matching := tcpImage [⟨400, suffix⟩]
@@ -254,7 +254,7 @@ theorem delayed_ready_after_ack :
 /-- Two controls for one segment agree in length. A surviving wire copy can
 supply the length to both but only its own ID retains CE. Once delivered,
 the old length cannot be recovered from the original image or observation
-history (L7 tcp_semantics.rs:5572–5621,5622–5670). -/
+history (`7598e7e9:executor/tests/tcp_semantics.rs:5572–5621,5622–5670`). -/
 theorem twin_ready_at_cut :
     let copy := { forwarded with payload := 51 }
     let both := snapshot [token, twin]
@@ -266,7 +266,7 @@ theorem twin_ready_at_cut :
 
 /-- Scalar exports the delayed control only when the original descriptor
 is available. A generated retry can still have a real wire placement
-(L7 scalar.rs:7473–7479,7562–7565). -/
+(`7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565`). -/
 theorem ready_needs_sender_and_import :
     let foreign := { tcpImage [] with tcpMss := fun _ => none }
     let generated := { tcpImage [] with tcpAttempt := fun _ => some ⟨0, false⟩ }
@@ -278,7 +278,8 @@ theorem ready_needs_sender_and_import :
 
 /-- Only a later wire predecessor inside the segment can take over a
 nonmatching trim. Crossing the next MSS or advancing the ACK cannot bring
-back the retired bytes (L7 scalar.rs:7570–7588, tcp_semantics.rs:5672–5721). -/
+back the retired bytes
+(`7598e7e9:executor/src/scalar.rs:7570–7588`, `7598e7e9:executor/tests/tcp_semantics.rs:5672–5721`). -/
 theorem retired_ready_length :
     let bytes := fun (ack size : Nat) (live : List PayloadId) =>
       tcpReadyBytes (tcpImage []) [packet 50] live [⟨ack, { packet 52 with sizeBytes := size }⟩] 1 0

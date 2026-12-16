@@ -5,8 +5,8 @@ import DaysExecutor.WitnessChecks
 namespace DaysExecutor
 
 /-!
-F5 replay support.  The public commutation premise makes a reversed adjacent pair executable;
-the owned cross-LP diamond upgrades that pair to suffix-stable replay equality.
+The commutation premise makes a reversed adjacent pair executable.
+The cross-LP diamond then shows that replaying the remaining events preserves equality.
 -/
 
 theorem canonicalSerialExecution_to_executionInOrder
@@ -643,10 +643,10 @@ theorem crossLPSameKindClusteringLicensed_proved :
     · exact hrightPacket hpacket
     · exact htarget hqueue.1.symm
 
-theorem f5IntraRoundReordering_proved
+theorem intraRoundReordering_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F5IntraRoundReordering image transition := by
+    IntraRoundReordering image transition := by
   refine ⟨?_, crossLPSameKindClusteringLicensed_proved,
     unsoundReorderingCounterexampleCheck_true⟩
   intro haccepted bounds cut start drainedEvents roundFinish

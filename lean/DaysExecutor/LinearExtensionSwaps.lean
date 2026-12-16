@@ -3,8 +3,8 @@ import DaysExecutor.Statements
 namespace DaysExecutor
 
 /-!
-Pure list normalization for F5.  The trace records only adjacent inversions whose events are
-independent under the frozen required-order relation.
+Normalize a round by swapping adjacent inversions. The trace records only swaps of events
+that are independent under the required order.
 -/
 
 theorem appearsBefore_mem_left
@@ -331,7 +331,7 @@ theorem peelCanonicalHead_by_independent_adjacent_swaps
     (fun event hevent => (hheadData event hevent).2)
 
 /--
-Every finite linear extension of the required F5 order normalizes to the strictly key-ordered
+Every finite linear extension of the required intra-round order normalizes to the strictly key-ordered
 canonical list by adjacent independent inversion swaps.  The extra `hrequiredKey` premise is the
 trace-validity bridge supplied by child-key advancement: recorded causal edges, like same-node
 queue conflicts, point forward in canonical key order.

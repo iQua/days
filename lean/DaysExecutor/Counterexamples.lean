@@ -146,7 +146,7 @@ instance (fixture : RelayCounterexample) : Decidable (TwoHopRelayPath fixture) :
   infer_instance
 
 /--
-Extended-time addition used by the one-hop relay policy rejected in plan §4.2; `none` corresponds
+The one-hop relay counterexample uses extended-time addition. Here `none` corresponds
 to the empty frontier read at `executor/src/safe_horizon.rs:248-264`.
 -/
 def extendedAdd (time : ExtendedTime) (delay : Nat) : ExtendedTime :=
@@ -169,8 +169,7 @@ def oneHopBound
     none
 
 /--
-Concrete `m → i → j` unit-delay relay with frontiers `5, ∞, 100`, exactly the permanent
-counterexample in plan §4.2 to any one-hop replacement for
+The `m → i → j` unit-delay relay with frontiers `5, ∞, 100` rules out a one-hop replacement for
 `executor/src/safe_horizon.rs:259-264`.
 -/
 def relayCounterexample : RelayCounterexample :=
@@ -212,9 +211,8 @@ def relayOneHopBoundUnsoundCheck : Bool :=
     fixture.relayedArrivalTime < fixture.jPendingTime)
 
 /--
-Permanent relay regression obligation: the direct-predecessor bound for `j` is infinity while the
-two-hop event arrives at `7`, before `j`'s pending event at `100`. T12 proves this concrete
-proposition; T11 only states it, as required for the forbidden refinement of
+The direct-predecessor bound for `j` is infinity, yet the two-hop event arrives at `7`, before
+`j`'s pending event at `100`. This rules out a one-hop bound in
 `executor/src/safe_horizon.rs:259-264`.
 -/
 def RelayOneHopBoundUnsound : Prop :=
@@ -1200,7 +1198,7 @@ def PacketLifetimeRemovalRaceRejectedShape : Prop :=
   packetLifetimeRemovalRaceRejectedCheck = true
 
 /--
-Executable rejection witness for the session-6 consume-and-reacquire launderer. The processed e2
+The witness rejects an attempt to consume and reacquire another event’s holds. Event e2
 owns payload 12 and changes no queue or in-service residency, while its forged effects name the
 payload-99 completion and envelope holds created by e1. Aggregate source counts permit the update;
 the owned lifecycle delta must reject it structurally.
@@ -1262,7 +1260,7 @@ def referenceProvenanceLaundererRejectedCheck : Bool :=
     decide (¬ ReferenceConsumptionsValid
       queueCounterexampleImage node e2 state forged store)
 
-/-- The session-6 foreign-owner consume-and-reacquire transition is structurally rejected. -/
+/-- The ownership check rejects the forged consume-and-reacquire transition. -/
 theorem referenceProvenanceLaundererRejected :
     referenceProvenanceLaundererRejectedCheck = true := by
   decide
@@ -1525,7 +1523,7 @@ def CommittedServiceMultiplicityCounterexamples : Prop :=
 /--
 Countermodel-shaped statement for decision-trace completeness. The erasure policy retains actual
 start, exact decision tracing, child payload binding, and private irrelevance, but violates exact
-non-preemption and therefore no longer satisfies the complete F4 contract.
+non-preemption and therefore fails the complete service contract.
 -/
 def CommittedServiceErasurePreemptorCountermodel : Prop :=
   committedServiceErasureCheck = true ∧
@@ -1550,7 +1548,7 @@ def queueCounterexampleMachine : MachineState TinyQueueStateFamily :=
     emissions := [] }
 
 /--
-Reachable semantic countermodel for F4. The same accepted image and canonical event order execute
+The service counterexample runs the same accepted image and canonical event order
 under deterministic canonical and eager policies. The horizon is valid, yet results differ; the
 eager policy records its eventual `TxReady` decision completely but fails the general
 private-state-irrelevance premise. With public queue `[21]` and an empty ledger, hidden reservation
@@ -1561,9 +1559,6 @@ capacity one and drops packet 21; `TxReady` at 10 removes public head 12, commit
 exactly one completion and one remote-arrival child carrying packet 12. Its selection and every
 public effect are unchanged by arbitrary private bookkeeping; the duplicate-free list `[12]`
 persists by exact equality until a matching `TxComplete 12` produces `[12].erase 12`.
-
-This is a `Prop`-valued T11 statement over concrete executable data. T12 proves the proposition
-alongside F4.
 -/
 def ReachableEagerSelectionCountermodel : Prop :=
   EagerSelectionCounterexampleShape ∧

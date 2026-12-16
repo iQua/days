@@ -175,10 +175,10 @@ theorem ReachablePostExchangeStart.pfcReservations
   · exact .inr (.inr ⟨lp, hlp, by rwa [hrole lp hlp]⟩)
 
 /-- Repeated safe-horizon rounds compose to the canonical scalar run through stop. -/
-theorem f3RunComposition_proved
+theorem runComposition_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F3RunComposition image transition := by
+    RunComposition image transition := by
   intro hsafety start bounds finish hinitial hstart hrounds hstopped
   have hreachable :
       ReachablePostExchangeStart image transition start :=

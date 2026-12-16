@@ -236,9 +236,9 @@ theorem roce_ack_replay :
       exact ⟨rfl, rfl⟩
   have hstop : StoppedThroughInclusiveStop image finish := roce_ack_rearms_timeout.2.1.2
   obtain ⟨order, scalar, canonical, membership, same⟩ :=
-    (f2RoundSerializability_proved image transition).1 replayAssumptions _ _ _ _ _ round
+    (roundSerializability_proved image transition).1 replayAssumptions _ _ _ _ _ round
   refine ⟨⟨order, scalar, canonical, fun e => (membership e).trans List.mem_singleton, same⟩, ?_⟩
-  obtain ⟨trace, endpoint, throughStop, equal⟩ := f3RunComposition_proved image transition
+  obtain ⟨trace, endpoint, throughStop, equal⟩ := runComposition_proved image transition
     replayAssumptions start [bounds] finish hinit start_valid (.step round (.refl _)) hstop
   refine ⟨trace, endpoint, throughStop, equal, ?_⟩
   rw [equal.2.2]

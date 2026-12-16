@@ -49,7 +49,7 @@ def wfqFinishTag (packet : PayloadId) : Nat :=
 def wfqBefore (left right : PayloadId) : Bool :=
   wfqFinishTag left < wfqFinishTag right
 
-/-- Mutable bookkeeping excluded from service selection by the frozen F4 contract. -/
+/-- Mutable bookkeeping excluded from service selection by the service contract. -/
 structure OrderedQueuePrivateState where
   capacity : Nat
   accepted : List PayloadId
@@ -1248,7 +1248,7 @@ theorem wfq_arrival_visible_at_service_start :
   decide
 
 /--
-SP arrival, selection, and completion all occupy F5's conservative same-LP queue conflict class.
+SP arrival, selection, and completion all occupy one queue conflict class at the same LP.
 -/
 theorem sp_queueMutationConflictCoverage :
     fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
@@ -1256,7 +1256,7 @@ theorem sp_queueMutationConflictCoverage :
   exact ⟨rfl, rfl⟩
 
 /--
-WFQ arrival, selection, and completion all occupy F5's conservative same-LP queue conflict class.
+WFQ arrival, selection, and completion all occupy one queue conflict class at the same LP.
 -/
 theorem wfq_queueMutationConflictCoverage :
     fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
@@ -1276,7 +1276,7 @@ private theorem orderedQueueRoundEmissions_payload :
   simp [RecordedEmissionEdge, orderedQueueRoundEmissions] at hedge
   rcases hedge with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
 
-/-- SP discharges the scoped F5 commutation premise for its actual service emissions. -/
+/-- SP discharges the intra-round commutation premise for its actual service emissions. -/
 theorem sp_independentStepsCommute :
     IndependentStepsCommute orderedQueueImage spTransition
       orderedQueueRoundEmissions :=
@@ -1284,7 +1284,7 @@ theorem sp_independentStepsCommute :
     orderedQueueRoundEmissions sp_acceptedModel
     orderedQueueRoundEmissions_payload
 
-/-- WFQ discharges the scoped F5 commutation premise for its actual service emissions. -/
+/-- WFQ discharges the intra-round commutation premise for its actual service emissions. -/
 theorem wfq_independentStepsCommute :
     IndependentStepsCommute orderedQueueImage wfqTransition
       orderedQueueRoundEmissions :=
@@ -1321,7 +1321,7 @@ theorem sp_conflictRespectingReorderings_preserve_results
           candidateOrder candidateFinish ∧
         SameMachineResult orderedQueueImage canonicalFinish candidateFinish := by
   exact
-    (f5IntraRoundReordering_proved orderedQueueImage spTransition).1
+    (intraRoundReordering_proved orderedQueueImage spTransition).1
       sp_acceptedModel bounds cut start drainedEvents roundFinish
       canonicalOrder canonicalFinish candidateOrder
       orderedQueueRoundEmissions hround hcanonical hdelta
@@ -1356,7 +1356,7 @@ theorem wfq_conflictRespectingReorderings_preserve_results
           candidateOrder candidateFinish ∧
         SameMachineResult orderedQueueImage canonicalFinish candidateFinish := by
   exact
-    (f5IntraRoundReordering_proved orderedQueueImage wfqTransition).1
+    (intraRoundReordering_proved orderedQueueImage wfqTransition).1
       wfq_acceptedModel bounds cut start drainedEvents roundFinish
       canonicalOrder canonicalFinish candidateOrder
       orderedQueueRoundEmissions hround hcanonical hdelta

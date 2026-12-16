@@ -4,7 +4,7 @@ import DaysExecutor.Statements
 namespace DaysExecutor
 
 /--
-Internal strengthening of F2: the serial endpoint retains exact owner provenance and allocation
+The stronger round result retains exact owner provenance and allocation
 ghosts, so a later round can be replayed from it.
 -/
 theorem roundSerializabilityOverCut_strong
@@ -78,8 +78,8 @@ theorem roundSerializabilityOverCut_proved
   exact ⟨serialOrder, serialFinish, hserial, hmembership,
     strongMachineReplay_implies_result image serialFinish finish.machine hreplay⟩
 
-theorem f2GlobalTimePrefixCorollary_core :
-    F2GlobalTimePrefixCorollary := by
+theorem globalTimePrefixCorollary_core :
+    GlobalTimePrefixCorollary := by
   intro emissions startPending drainedEvents bounds horizon cut cancelled
       hconstant hdrained event
   subst bounds
@@ -87,11 +87,11 @@ theorem f2GlobalTimePrefixCorollary_core :
   unfold TimePrefix
   rw [belowConstantTimeBound_iff]
 
-theorem f2RoundSerializability_core
+theorem roundSerializability_core
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F2RoundSerializability image transition :=
+    RoundSerializability image transition :=
   ⟨roundSerializabilityOverCut_proved image transition,
-    f2GlobalTimePrefixCorollary_core⟩
+    globalTimePrefixCorollary_core⟩
 
 end DaysExecutor

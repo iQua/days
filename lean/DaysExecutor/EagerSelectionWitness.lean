@@ -2477,7 +2477,7 @@ private theorem queueCounterexample_canonicalThroughStop :
   simp at hevent
 
 /--
-Concrete non-vacuity witness for the F2/F3 premise surface. Three actual constant-bound rounds
+This execution meets the round and run hypotheses. Three constant-bound rounds
 start from the accepted three-LP initial machine. The second switch step leaves a local completion
 and a descriptor-carrying remote envelope; canonical exchange transfers that envelope to the
 terminal host. The third round executes the host arrival and switch completion through distinct

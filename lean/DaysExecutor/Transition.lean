@@ -403,7 +403,7 @@ instance (image : SimulationImage State) (parent child : Event) (channel : Remot
   unfold ChannelAdvance
   split <;> infer_instance
 
-/-- Each of the three timing rules supplies the inequality used by F1. -/
+/-- Each of the three timing rules supplies the remote arrival lower bound. -/
 theorem ChannelAdvance.lowerBound
     {image : SimulationImage State} {parent child : Event} {channel : RemoteChannel}
     (h : ChannelAdvance image parent child channel) :
@@ -789,7 +789,7 @@ def TxReadySelectionPrivateIrrelevant
           alternateResult ∧
         SameServiceSelectionResult result alternateResult
 
-/-- Scheduler contract examined by F4, separate from the sufficient replay premises. -/
+/-- The service contract constrains scheduling separately from the replay premises. -/
 def CompleteActualServiceStartDiscipline
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=

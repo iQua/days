@@ -98,7 +98,7 @@ def PacketDescriptor.markEcn (packet : PacketDescriptor) : PacketDescriptor :=
 
 /-- The original sequence of a TCP wire attempt and whether its ID is
 in the initial packet table. A generated retry can be on the wire even
-when its ID is unavailable for delayed wakeup readback (L7 scalar.rs:7473–7479). -/
+when its ID is unavailable for delayed wakeup readback (`7598e7e9:executor/src/scalar.rs:7473–7479`). -/
 structure TcpAttempt where
   sequence : Nat
   imported : Bool
@@ -297,7 +297,7 @@ structure SimulationImage (State : StateFamily) where
     List TcpSegment := fun _ _ => []
   /-- Per-wire TCP metadata, absent for other payloads. -/
   tcpAttempt : PayloadId → Option TcpAttempt := fun _ => none
-  /-- Sender's fixed MSS if its state is present (L7 validate.rs:9092–9106). -/
+  /-- Sender's fixed MSS if its state is present (`7598e7e9:executor/src/validate.rs:9092–9106`). -/
   tcpMss : FlowId → Option Nat := fun _ => none
 
 def SimulationImage.armedTimer (image : SimulationImage State) (node : NodeDescriptor)
