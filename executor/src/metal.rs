@@ -1,12 +1,10 @@
-//! Correctness-first production Metal executor.
+//! Metal execution in bounded waves of safe-horizon rounds.
 //!
-//! The backend keeps the safe-horizon round loop resident on the device within bounded encoding
-//! waves. Deterministic reductions publish each horizon, stably compact active LPs, and
-//! resolve round control. One lane per active LP then performs chronological drains and real
-//! transitions, followed by a stable parallel prefix and deterministic boundary-only remote
-//! exchange. The host synchronizes only at wave boundaries, and every such synchronization is
-//! reported in [`MetalRun`]. Role-split transition kernels are intentionally deferred to a later
-//! optimization milestone.
+//! The device derives each horizon, builds a stable worklist of active LPs and assigns one
+//! lane to drain each LP in chronological order. Producers write remote events to channel
+//! rings or stage them in an outbox. Targets merge those events only at the round boundary.
+//! During execution the host waits once per wave. [`MetalRun`] records these waits separately
+//! from the number of semantic rounds.
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
@@ -57,8 +55,8 @@ use crate::{
 };
 
 const LANES: usize = 1_024;
-// O1.3-compatible diagnostic slot: fast-path shaders accumulate here; specialized shaders leave
-// the reset value at zero.
+// Metal disables the same-time continuation bypass. LP word 3 names the error arena on
+// failure and stays zero on successful readback, preserving the zero diagnostic count.
 const LP_SAME_TIME_CONTINUATIONS: usize = 3;
 use crate::tcp_ledger_ring::{
     LEDGER_META_HEAD, LEDGER_META_HIGH_WATER, TCP_LEDGER_META_WORDS, TCP_LEDGER_RECORD_WORDS,
@@ -84,8 +82,7 @@ impl From<MetalError> for AttemptFailure {
         }
     }
 }
-// The retained k32 profile averages about 1,300 transitions per round. 4,096 keeps ordinary
-// LP drains single-launch while putting a finite ceiling on pathological device work per lane.
+// Bound each lane's work while allowing ordinary LP drains to finish in one dispatch.
 const DEFAULT_TRANSITIONS_PER_DISPATCH: usize = 4_096;
 // Eight SIMD32 groups amortize dispatch overhead without consuming the maximum 1,024-thread
 // residency footprint. Work assignment depends only on compacted LP rank, so this is tunable.
@@ -97,9 +94,8 @@ const DEFAULT_ROUND_THREADS_PER_THREADGROUP: usize = 256;
 // callers deliberately request shorter buffers.
 const MAX_ENCODED_PAIRS_PER_COMMAND_BUFFER: usize = 16_384;
 const MAX_ENCODED_PAIRS_PER_WAVE: usize = 64;
-// T20l fix 2: the readback gather is one thread per entity, and an entity's work is bounded by its
-// own live count. 256 keeps the dispatch a multiple of every current execution width without
-// reserving the maximum residency footprint; the gather's output does not depend on it.
+// Each gather thread copies one entity's live records. The group width is a multiple of
+// the SIMD width and affects scheduling only. The plan fixes every destination offset.
 const COMPACT_THREADS_PER_THREADGROUP: usize = 256;
 const DEFAULT_ROUNDS_PER_COMMAND_BUFFER: usize = MAX_ENCODED_PAIRS_PER_COMMAND_BUFFER;
 const MAX_COMMAND_BUFFERS: usize = 64;
@@ -179,18 +175,17 @@ fn reset_dominant_arena_high_water() {
     DOMINANT_ARENA_HIGH_WATER.with(|high_water| *high_water.borrow_mut() = None);
 }
 
-/// One dispatch of the maximum attempt DAG, in encode order.
+/// One dispatch in a round attempt, in encoding order.
 ///
-/// T21 fix 1 (`evidence/P12/aterm-fixes.md` §3.4) splits the phases that swept Θ(nodes + channels)
-/// from a grid of one threadgroup into a full-grid `_sweep` dispatch plus a width-1 dispatch that
-/// combines the sweep's per-threadgroup partials. **The dispatch boundary is the barrier** —
-/// `MTLDispatchType::Serial` ordering, the same guarantee `days_round` already relies on to see
-/// the `worklist` `days_round_prepare` wrote — so no kernel synchronizes across threadgroups.
-/// T24 omits only `FinalControlSweep` for a streams+Summary lowered plan. P18 ring writes omit the
-/// legacy staged exchange (`ExchangePrefix`, `ExchangeScatter`) from every streams plan: producers
-/// write the channel rings directly and `TargetMerge` publishes them. A streams plan encodes ten
-/// entries under Full observations and nine under Summary; a legacy plan encodes all twelve.
-/// [`AttemptKernel::encoded`] decides.
+/// A full-grid sweep writes one partial per threadgroup. A single threadgroup then combines
+/// the partials. The serial compute encoder orders those dispatches, just as it orders
+/// `days_round_prepare` before `days_round` reads the worklist. No kernel needs a barrier
+/// between threadgroups.
+///
+/// [`AttemptKernel::encoded`] selects all twelve dispatches for heap plans. Stream producers
+/// write directly to channel rings and `TargetMerge` publishes their writes, so stream plans
+/// skip `ExchangePrefix` and `ExchangeScatter`. This leaves ten dispatches under Full
+/// observation. Summary also skips `FinalControlSweep`, leaving nine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AttemptKernel {
     HorizonSweep,
@@ -210,7 +205,7 @@ enum AttemptKernel {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DispatchGeometry {
     FixedControl,
-    /// T21 fix 1: [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] threadgroups of [`LANES`].
+    /// [`crate::device_sizing::CONTROL_SWEEP_BLOCKS`] threadgroups of [`LANES`] threads.
     ControlSweep,
     ActiveWorklist,
     Parallel,
@@ -293,33 +288,34 @@ impl AttemptKernel {
     }
 }
 
-/// The always-available Metal pipelines, stored at `kernel as usize`. Capped runs specialize
-/// the same exchange-merge entry point for channel high-water. `days_round` has two builds,
-/// one per value of the `DAYS_MECHANISMS` function constant.
+/// The executor stores each pipeline at index `kernel as usize`. The plan's link
+/// control selects the ordinary or credit library. Each specializes `days_round` for both
+/// values of `DAYS_MECHANISMS`. Capped runs can also specialize the exchange merge to track
+/// channel occupancy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetalKernel {
-    /// T21 fix 1: the Θ(N) FEL-root sweep, on the full grid.
+    /// Scan the future-event list roots across the full grid.
     HorizonSweep,
     Horizon,
-    /// T21 fix 1: `days_round_prepare`'s Θ(N) + Θ(C) resets, on the full grid.
+    /// Reset per-LP and per-channel state and count eligible LPs by threadgroup.
     RoundReset,
     RoundPrepare,
-    /// `days_round` with `DAYS_MECHANISMS = false`: DCQCN and PFC compiled out.
+    /// Plain `days_round` with the optional mechanisms compiled out (`DAYS_MECHANISMS = false`).
     Round,
-    /// T21 fix 1: the round-control scans, on the full grid.
+    /// Scan round-control state across the full grid.
     ControlSweep,
     Control,
     ExchangePrefix,
     ExchangeScatter,
     ExchangeMerge,
-    /// T21 fix 1: the finalize scans, on the full grid.
+    /// Scan finalization state across the full grid.
     FinalizeSweep,
     Finalize,
-    /// T20l fix 2: the readback gather. Not part of an attempt; encoded only by
-    /// [`DirectMetal::compact`], after the attempt has been screened as successful.
+    /// [`DirectMetal::compact`] gathers live records only after the attempt passes error
+    /// screening. This dispatch runs outside the round loop.
     CompactGather,
-    /// P14: `days_round` with `DAYS_MECHANISMS = true`, dispatched in place of [`Self::Round`]
-    /// when the run's image holds DCQCN or PFC state ([`RoundKernel::Mechanisms`]).
+    /// `days_round` with `DAYS_MECHANISMS = true`. Images with DCQCN, RoCE, stages, ECN
+    /// marking, PFC or hop-by-hop credits use this pipeline in place of [`Self::Round`].
     RoundMechanisms,
 }
 
@@ -486,12 +482,11 @@ const PACKET_KIND_MASK: u64 = !PACKET_ECN_FLAG;
 const PARAM_RECEIVER_OFFSET: usize = 28;
 /// Params word holding the absolute word offset of the per-flow ledger metadata in `tcp_state`.
 const PARAM_LEDGER_META_OFFSET: usize = 29;
-/// Params word holding the PFC region offset in `scheduler_state`, or `NONE` without PFC state.
+/// Offset in `scheduler_state` for PFC (untagged) or credits (tagged), or `NONE` for neither.
 const PARAM_PFC_OFFSET: usize = 32;
-/// Params word holding the RoCE receiver region offset in `tcp_state`, or `NONE` without queue-pair
-/// receivers (P15).
+/// Offset of the RoCE receiver region in `tcp_state`, or `NONE` without queue-pair receivers.
 const PARAM_ROCE_OFFSET: usize = 33;
-/// Params word holding the stage region offset in `tcp_state`, or `NONE` without stages (P16 G1).
+/// Offset of the stage region in `tcp_state`, or `NONE` without stages.
 /// The test-hook high-water words follow it.
 const PARAM_STAGE_OFFSET: usize = 34;
 const PARAM_ROUND_THREADS: usize = 30;
@@ -503,9 +498,8 @@ const CONTROL_ERROR_CAPACITY: usize = 3;
 const CONTROL_ERROR_DEMAND: usize = 19;
 /// The kernels store a semantic fault as `ERROR_SEMANTIC + code` in the error word.
 const ERROR_SEMANTIC: u64 = 3;
-/// Semantic code 42 (raw word 45): the exchange-prefix channel-order diagnostic, whose identity
-/// slot carries a channel stream index, and the TCP ledger sequence overflow, which records no
-/// identity. Neither names an LP.
+/// Semantic code 42 (raw word 45) identifies a channel ordering violation by channel stream
+/// index or a TCP ledger sequence overflow by `NONE`. Neither value identifies an LP.
 const ERROR_CHANNEL_ORDER: u64 = ERROR_SEMANTIC + 42;
 const CONTROL_DONE: usize = 4;
 const CONTROL_RUN_END_LO: usize = 7;
@@ -582,10 +576,9 @@ pub enum MetalError {
     RoundLimitExceeded {
         capacity: usize,
     },
-    /// The host refused to launch the plain round kernel: the plan about to be uploaded holds DCQCN
-    /// or PFC state, which the plain kernel compiles out
-    /// (`device_mechanism::plain_round_kernel_refusal`). Only a round-kernel selection error (or a
-    /// test forcing the plain kernel) reaches it; nothing is launched and no result is produced.
+    /// The host detected a stage, link-control region, DCQCN or RoCE row, or live packet
+    /// requiring the mechanisms kernel in a plan selected for the plain kernel. It rejects
+    /// the plan before upload (`device_mechanism::plain_round_kernel_refusal`).
     MechanismsKernelRequired {
         node: Option<NodeId>,
     },
@@ -593,11 +586,10 @@ pub enum MetalError {
         code: u64,
         node: Option<NodeId>,
     },
-    /// P16 D2: the plan needs more device memory than the run may use, so nothing was allocated.
-    /// The limit is the device's recommended working set, or [`MetalConfig::max_device_bytes`]
-    /// when that is lower. Above the working set Metal either fails a command buffer out of memory
-    /// or, past physical memory, completes command buffers whose writes do not land, so a run
-    /// would spin until its round bound ran out.
+    /// The plan exceeds the device's recommended working set or a lower configured
+    /// [`MetalConfig::max_device_bytes`]. Refuse it before allocating device buffers.
+    /// Exceeding the working set can cause a command buffer to fail or complete with
+    /// missing writes, leaving the round loop unable to make progress.
     DeviceMemoryExceeded {
         planned_bytes: usize,
         limit_bytes: usize,
@@ -925,10 +917,8 @@ pub struct MetalRun {
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
     pub rounds: u64,
     pub transitions: u64,
-    /// Local `TxComplete` to same-time `TxReady` continuations executed through Metal's bypass.
-    ///
-    /// This is an optimization diagnostic, not semantic state. It is zero when the Metal-specific
-    /// bypass is compiled out; rounds, transitions, and the complete result remain unchanged.
+    /// Number of local `TxComplete` to same-time `TxReady` transitions handled by a bypass.
+    /// Metal runs these through normal event dispatch, so this diagnostic is zero.
     pub same_time_continuations: u64,
     /// Physical round attempts encoded into submitted command buffers, including termination and
     /// speculative no-op tail attempts.
@@ -949,7 +939,7 @@ pub struct MetalRun {
     pub wall_ns: u64,
     /// Exact record and metadata bytes planned for the fallback heap and monotone streams.
     pub memory_layout: MetalMemoryLayout,
-    /// P14: the round kernel build this run dispatched, selected from the image.
+    /// The plain or mechanisms round kernel dispatched for this run.
     pub round_kernel: RoundKernel,
 }
 
@@ -1034,10 +1024,9 @@ impl MetalExecutor {
         })
     }
 
-    /// Runs only O1.4's reset/count and stable-write dispatches over a synthetic FEL-root cache.
-    ///
-    /// This calls the production Metal pipelines and returns the active prefix written by Dispatch
-    /// B at every threadgroup width supported by those pipelines.
+    /// Runs the production reset and worklist pipelines over synthetic future-event list
+    /// roots at the requested threadgroup width. Returns the active count and the stable
+    /// prefix of eligible LPs.
     #[cfg(feature = "metal-test-hooks")]
     #[doc(hidden)]
     pub fn worklist_compaction_for_testing(
@@ -1257,7 +1246,7 @@ impl MetalExecutor {
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
-        // P18 c4: an image validated for this backend at compile is not validated again.
+        // Reuse a Metal validation only while the image still owns its validated state tables.
         let mut run_image = image.into();
         run_image
             .validate_for(Backend::Metal)
@@ -1303,8 +1292,8 @@ impl MetalExecutor {
                     &mut tcp_capacity_floors,
                 )?;
                 crate::phase_marks::mark("planned", 0);
-                // The plain kernel has no device-side stop: the host refuses it, before upload, on
-                // any plan holding state a mechanism transition would act on.
+                // Check the encoded plan before upload. The plain kernel has no device-side
+                // guard against dispatching a packet that needs a mechanism transition.
                 if round_kernel == RoundKernel::Plain {
                     plan.refuse_plain_round_kernel()?;
                 }
@@ -1551,7 +1540,8 @@ pub fn assert_metal_planner_bit_equal_for_testing(
 
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
-/// Measures the words the production plan spends on DCQCN and PFC state (P14 Lane B).
+/// Reports DCQCN and RoCE receiver rows, RoCE storage and PFC layout in a Summary plan.
+/// The PFC region size and class words exclude tagged credit state.
 pub fn mechanism_plane_words_metal_for_testing(
     image: &SimulationImage,
     config: MetalConfig,
@@ -1684,16 +1674,17 @@ impl MetalPlan {
         ]
     }
 
-    /// Bytes the plan places on the device: every plane and `tcp_state`, as
-    /// `size_metal_plan_for_testing` reports them (P16 D2).
+    /// Planned device bytes across all planes including `tcp_state`, as reported by
+    /// `size_metal_plan_for_testing`.
     fn device_bytes(&self) -> usize {
         crate::device_sizing::device_bytes(&self.plane_words(), self.tcp_state.len())
             .expect("the planner checked every device plane before packing")
     }
 
-    /// Refuses the plain round kernel on this plan, before it is uploaded, if the plan holds any
-    /// state a `MECHANISMS`-guarded kernel branch would act on
-    /// ([`crate::device_mechanism::plain_round_kernel_refusal`]).
+    /// Before upload, check region offsets, generator and receiver rows, and live packets
+    /// for state the plain kernel cannot handle. The shared offset covers PFC and credit.
+    /// Image selection checks ECN policy separately. See
+    /// [`crate::device_mechanism::plain_round_kernel_refusal`].
     fn refuse_plain_round_kernel(&self) -> Result<(), MetalError> {
         let plan = crate::device_mechanism::UploadedPlan {
             pfc_offset: self.params[PARAM_PFC_OFFSET],
@@ -1712,8 +1703,8 @@ impl MetalPlan {
             queue_records: &self.queue_records,
             in_service: &self.in_service,
             stream_state: &self.stream_state,
-            // P18 c2a: the stream rings are all zero at upload and every stream's count is 0, so
-            // the check reads no record; a count it would read fails closed as a malformed plan.
+            // Stream rings start empty. With no backing records here, any attempt to
+            // read a live stream record makes the plain-kernel check reject the plan.
             stream_records: &[],
             stream_count: self.stream_layout.stream_count,
             service_stream_base: self.stream_layout.service_stream_base,
@@ -1789,7 +1780,7 @@ struct TcpStateLayout {
     ledger_meta_offset: usize,
     /// The RoCE receiver region, a tail of `tcp_state`; `None` without queue-pair receivers.
     roce_offset: Option<usize>,
-    /// The stage region (P16 G1), just before the RoCE region; `None` without stages.
+    /// Stage region before the RoCE region, or `None` without stages.
     stage_offset: Option<usize>,
 }
 
@@ -1887,8 +1878,8 @@ impl MetalPlan {
             TcpMinimumPacketSize::One,
             capacity_mode,
         );
-        // P16 G2: which flows share a concurrency bound (ruling G7: a host's unfinished stages),
-        // decided once. `None`, with nothing allocated, without stages or windowed queue pairs.
+        // Group unfinished stages by host once for the plan. Images without stages or
+        // windowed queue pairs need no concurrency table.
         let concurrency = crate::stage_sizing::SizingConcurrency::for_image(image);
         let initial_by_payload = image
             .initial_packets
@@ -1897,8 +1888,8 @@ impl MetalPlan {
             .map(|packet| (packet.id, packet))
             .collect::<BTreeMap<_, _>>();
         let mut orphan_packets = crate::tcp_ledger::initial_non_tcp_orphan_packets(image);
-        // Design note F3: a queue pair's tokens stay resident for its life even with no live
-        // event, so readback pins them with the orphans.
+        // Retain each queue pair's pacing token even when no live event references it.
+        // Readback restores these tokens with the orphan packets.
         orphan_packets.extend(crate::device_mechanism::queue_pair_tokens(
             image,
             &initial_by_payload,
@@ -1942,8 +1933,9 @@ impl MetalPlan {
             let group = concurrency
                 .as_ref()
                 .and_then(|concurrency| concurrency.group(flow_index));
-            // Ruling G8: a windowed queue pair holds at most a window of its data in its source
-            // host's queue and a window of its feedback in its receiver's, however long a pause.
+            // For windowed pairs without retransmission timers, charge a window of data at
+            // the sender and a window of feedback at the receiver. A NACK can cause a rewind
+            // and a capacity retry.
             let window = concurrency
                 .as_ref()
                 .and_then(|concurrency| concurrency.window_packets(flow_index));
@@ -1972,8 +1964,7 @@ impl MetalPlan {
             }
             legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(4);
             if capacity_context.dcqcn_generator(image, flow_index) {
-                // A DCQCN source owns one live timer chain, pacing (the Mellanox-form controller
-                // has no timer event, P16).
+                // Only the pacer needs a timer. The DCQCN controller advances on demand.
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(1);
             }
             if capacity_context.roce_generator(image, flow_index) {
@@ -1982,12 +1973,10 @@ impl MetalPlan {
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(2);
             }
             if capacity_context.tcp_generator(image, flow_index).is_some() {
-                // TCP timers remain fallback-heap events. Under the live-state contract
-                // (Mechanism API errata E5) a superseded timeout is removed at the invalidating
-                // edge and disarm precedes re-arm inside one transition, so a source-owned flow
-                // holds at most one live timer record. Do not restore a per-attempt reservation:
-                // imported timeouts that no armed timer owns are covered by the separate
-                // initial-event floor in `device_sizing`.
+                // TCP timeouts use the fallback heap. Each transition removes a superseded
+                // timeout before rearming, so each source flow needs one live timer slot.
+                // The initial-event floor in `device_sizing` covers imported timeouts that
+                // no armed timer owns.
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(
                     capacity_context.tcp_fallback_timer_bound(image, flow_index, data_count),
                 );
@@ -2024,8 +2013,8 @@ impl MetalPlan {
             fel_charges.apply(concurrency, &mut legacy_fel_caps);
             concurrency.add_compute_timers(&mut legacy_fel_caps);
         }
-        // P16 H2: an unfired stage notify holds a timer at its source and, without streams, its
-        // arrival in its target's heap; with streams the arrival rides its lane's stream.
+        // An unfired stage notification needs a source timer. Its arrival uses the
+        // lane's stream when enabled and the target heap otherwise.
         let notify = crate::device_sizing::notify_capacities(image);
         if let Some(notify) = &notify {
             for &(node, count) in notify.sources.iter().chain(&notify.targets) {
@@ -2198,9 +2187,8 @@ impl MetalPlan {
             },
             |capacity| capacity.max(config.capacity_floors.outbox_events_total),
         );
-        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
-        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
-        // and only the legacy path allocates the arena it bounds.
+        // Both paths upload `P_OUTBOX_CAPACITY`. Only the staged exchange allocates the
+        // full arena and reads that limit in `days_exchange_prefix`.
         let outbox_records = if config.streams_enabled {
             crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
         } else {
@@ -2219,8 +2207,8 @@ impl MetalPlan {
                 );
             }
         }
-        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
-        // rings), so only the legacy heap path gets staging capacity.
+        // With streams, `append_remote` writes directly into channel rings. Only the
+        // heap path needs staging space.
         if config.streams_enabled {
             remote_capacities.fill(0);
         }
@@ -2501,9 +2489,8 @@ impl MetalPlan {
         };
 
         for event in &image.initial_events {
-            // P15: a queue pair's timeout carries its resident pacing token (Scalar's
-            // `host_retransmission_timeout` falls through to the queue pair exactly when the
-            // payload is a `RocePacingTimer`); every other timeout is a TCP timer's.
+            // As in Scalar's `host_retransmission_timeout`, a RoCE timeout carries the
+            // pair's resident `RocePacingTimer` token. The other timeouts belong to TCP.
             let queue_pair_token = (event.kind == EventKind::RetransmissionTimeout)
                 .then(|| initial_by_payload.get(&event.payload))
                 .flatten()
@@ -2541,7 +2528,7 @@ impl MetalPlan {
             )?;
         }
 
-        // P18 c9: identical routes share one copy in the `routes` plane.
+        // Identical routes share one copy in the `routes` plane.
         let mut routes = crate::device_plane::RoutePlane::new();
         let mut flows = vec![0_u64; image.flows.len().max(1) * FLOW_WORDS];
         for flow in &image.flows {
@@ -2760,9 +2747,9 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 continue;
             }
             if let FlowGeneratorKind::Roce(roce) = generator.kind {
-                // P15: an estimate (remaining fresh packets and one resend of the outstanding
-                // window); an overflow takes the capacity retry. The pacing token is a zero-byte
-                // packet the initial count skips.
+                // Estimate fresh packets and one resend of the outstanding window.
+                // Extra resends can trigger a capacity retry. The initial count excludes
+                // the zero-byte pacing token.
                 data_counts[index] = data_counts[index].saturating_add(
                     crate::device_sizing::roce_data_packet_estimate(image, generator, roce),
                 );
@@ -2823,8 +2810,8 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
     }
     for state in &image.host_states {
         for generator in &state.generators {
-            // One ACK (TCP) or at most one CNP (DCQCN) per data packet; a queue pair's receiver
-            // answers a data arrival with at most one ACK or NACK (P16: no CNP).
+            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE arrival
+            // produces at most one ACK or NACK, with no separate CNP.
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
@@ -2848,7 +2835,7 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
 
 struct FlowRouteCapacities<'a> {
     lookahead: Option<u64>,
-    /// The flow's concurrency group if it is an unfinished stage (P16 G2, ruling G7).
+    /// Concurrency group for an unfinished stage, if any.
     group: Option<u32>,
     fel_charges: &'a mut crate::stage_sizing::ConcurrentCharges,
     fel: &'a mut [usize],
@@ -3050,8 +3037,8 @@ fn flow_link_fel_bound(
     )
 }
 
-/// Per-producer remote staging capacities: 2 per node, plus every flow's round bound on each link
-/// it crosses, the bounds of a host's unfinished stages charged together (P16 G2, ruling G7).
+/// Reserve two staging slots per producer, then add the round bound for each flow on each
+/// link it crosses. Apply the concurrency groups for each host's unfinished stages.
 fn derived_remote_capacities(
     image: &SimulationImage,
     capacity_context: &PlannerCapacityContext,
@@ -3066,8 +3053,8 @@ fn derived_remote_capacities(
         let feedback_count = feedback_counts[index];
         let data_count = counts[index].saturating_sub(feedback_count);
         let group = concurrency.and_then(|concurrency| concurrency.group(index));
-        // A windowed pair with its timeout off has at most its window's packets, and as many
-        // feedback packets, in the network at once (ruling R11 (b)).
+        // For pairs without a retransmission timer, the window estimate can reduce the
+        // per-link charge for both data and feedback.
         let window = concurrency.and_then(|concurrency| concurrency.window_packets(index));
         for (route, packet_count, packet_kind) in [
             (flow.route.as_slice(), data_count, PacketKind::Data),
@@ -3137,9 +3124,9 @@ fn prepare_streams(
         image.nodes.len() * ARENA_META_WORDS,
     )?;
     if !config.streams_enabled {
-        // The per-round FEL root cache is NOT a stream-path feature. `days_horizon_sweep`
-        // publishes it and O1.4's count/write pair reads it in both stream modes, so a legacy plan
-        // allocates the region too — at offset 0, since it has no stream metadata in front of it.
+        // In both exchange modes, `days_horizon_sweep` caches the earliest event for each LP.
+        // The worklist count and write passes use that snapshot. Without stream metadata,
+        // the cache starts at offset zero.
         let round_scratch_words = crate::device_sizing::round_scratch_words(image.nodes.len())
             .ok_or_else(|| MetalError::Validation("round scratch size overflows usize".into()))?;
         return Ok(PreparedStreams {
@@ -3236,10 +3223,9 @@ fn prepare_streams(
         }
     }
 
-    // P17 merge: the device reads only each LP's inbound channels and the service stream that
-    // ends them (`days_exchange_merge`), so only that prefix of the sorted list is stored. The
-    // LP's metadata keeps the whole list's length, the number of streams it owns, which sizes its
-    // active list (one entry per owned stream plus the heap entry).
+    // Store the sorted prefix that `days_exchange_merge` reads, through the service
+    // stream after all inbound channels. Keep the full stream count in LP metadata
+    // to size the active list for every owned stream plus the heap.
     let lp_stream_id_prefix =
         |streams: &[u64]| streams.partition_point(|&stream| stream < generator_stream_base as u64);
     let lp_stream_id_words = lp_streams
@@ -3285,7 +3271,7 @@ fn prepare_streams(
         take_words(&mut next, outbound_entry_count, OUTBOUND_ENTRY_WORDS)?;
     let channel_batch_offset = take_words(&mut next, channel_count, CHANNEL_BATCH_WORDS)?;
     let staging_channel_offset = take_words(&mut next, remote_staging_slots, 1)?;
-    // T21 fix 2: the per-round FEL root cache, two words per LP.
+    // Cache the root time and validity flag for each LP for this round.
     let round_scratch_offset = take_words(
         &mut next,
         crate::device_sizing::round_scratch_words(node_count)
@@ -3616,7 +3602,7 @@ fn zero_words(records: usize, words: usize) -> Result<Vec<u64>, MetalError> {
     Ok(vec![0; length.max(1)])
 }
 
-/// An all-zero plane of `records` records of `words` words (P18 c2a): its length only.
+/// Length of a zero-filled plane with `records` records of `words` words each.
 fn zero_plane(records: usize, words: usize) -> Result<ZeroPlane, MetalError> {
     ZeroPlane::records(records, words)
         .ok_or_else(|| MetalError::Validation("device buffer size overflows usize".into()))
@@ -3742,8 +3728,8 @@ fn prepare_tcp_state(
         let segments = storage.ledger.get(&crate::FlowId(flow as u64));
         let resident = segments.map_or(0, BTreeMap::len) as u64;
         words[base + 2] = resident;
-        // Mutation site H1: a seeded ring starts unrotated, and its high-water starts at the
-        // resident count so a flow that never inserts still reports its true peak.
+        // The seeded ledger starts at head zero. Count its resident records toward the
+        // peak even if the flow never appends another segment.
         words[base + LEDGER_META_HEAD] = 0;
         words[base + LEDGER_META_HIGH_WATER] = resident;
         if let Some(segments) = segments {
@@ -3761,7 +3747,7 @@ fn prepare_tcp_state(
         }
     }
     debug_assert_eq!(next.max(1), storage.packed_words);
-    // P16 G1: the stage region precedes the RoCE region, which stays the tail of `tcp_state`.
+    // Append stages first so the RoCE region remains at the end of `tcp_state`.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut words)
         .map_err(|error| MetalError::Validation(error.into()))?;
     let roce_offset =
@@ -4002,7 +3988,7 @@ fn queue_push_host(
     Ok(())
 }
 
-/// Where one uploaded plane's words come from (P18 c2a).
+/// A plane starts with host-provided words or a specified number of zero words.
 enum PlaneSource {
     Host(Vec<u64>),
     Zero(ZeroPlane),
@@ -4045,8 +4031,8 @@ impl SharedBuffer {
         })
     }
 
-    /// Allocates an all-zero plane without staging a host buffer of zeros (P18 c2a). The buffer is
-    /// cleared in place rather than relying on a fresh allocation being zero.
+    /// Allocates a shared plane and clears it in place without staging host-side zeros
+    /// or assuming a fresh allocation contains zeros.
     fn zeroed(
         device: &ProtocolObject<dyn MTLDevice>,
         plane: ZeroPlane,
@@ -4064,9 +4050,8 @@ impl SharedBuffer {
 
     /// Allocates `words` device words without staging a host-side zero buffer.
     ///
-    /// T20l fix 2's gather destination is written in full by the kernel before anything reads it,
-    /// so the ordinary [`Self::new`] path — which allocates a host `Vec` and copies it in — would
-    /// pay a host-side pass over the compacted arena for no effect.
+    /// The gather kernel overwrites every destination word before readback. Using
+    /// [`Self::new`] would allocate and copy a host vector just to overwrite it.
     fn uninitialized(
         device: &ProtocolObject<dyn MTLDevice>,
         words: usize,
@@ -4097,10 +4082,9 @@ impl SharedBuffer {
 
     /// Copies `len` words starting at `start`, clamped to the buffer.
     ///
-    /// T20l fix 1 uses this for the one sub-plane a failed attempt needs — the per-flow ledger
-    /// occupancy metadata — so a capacity fault never materializes the whole `tcp_state` plane.
-    /// Out-of-range requests return a short vector rather than panicking, which
-    /// [`ledger_high_water_vector`] already reads as zero.
+    /// A ledger capacity fault needs only the per-flow occupancy metadata from `tcp_state`.
+    /// [`ledger_high_water_vector`] treats missing entries in a short read as zero. Complete
+    /// readback validates metadata extents before calling this method.
     fn read_range(&self, start: usize, len: usize) -> Vec<u64> {
         let start = start.min(self.words);
         let len = len.min(self.words - start);
@@ -4139,14 +4123,14 @@ struct DominantArenaDiagnosticLayout {
     remote_high_water_offset: usize,
     node_count: usize,
     queue_high_water_offset: usize,
-    /// P16 H4: the RESUME-scan counter rows in `scheduler_state`.
+    /// Start of the RESUME scan counters in `scheduler_state`.
     resume_scan_offset: usize,
-    /// P17 merge: the merge-audit rows in `stream_state`.
+    /// Start of the merge audit rows in `stream_state`.
     merge_audit_offset: usize,
 }
 
-/// Planes readback never reads (P18 3(b)): control (screened first), flows, routes, links,
-/// outbox, worklist, remote metadata and staging, inbound metadata and producers, merge cursors.
+/// Release these planes before decoding. The fault screen already consumed the control words.
+/// The remaining planes hold routing inputs and exchange or worklist scratch space.
 const UNREAD_PLANES: [usize; 11] = [0, 4, 5, 6, 12, 13, 19, 20, 22, 23, 24];
 
 /// The planes readback reads whole or in a metadata prefix, before the gathered arenas.
@@ -4159,7 +4143,7 @@ fn live_plane(planes: &[Option<SharedBuffer>], index: usize) -> &SharedBuffer {
         .expect("readback reads only planes it has not released")
 }
 
-/// Releases readback's planes `indices` (P18 3(b)).
+/// Release the selected planes once readback no longer needs them.
 fn release_planes(planes: &mut [Option<SharedBuffer>], indices: &[usize]) {
     for &index in indices {
         planes[index] = None;
@@ -4206,7 +4190,7 @@ impl MetalBuffers {
                 remote_high_water_offset as u64,
                 queue_high_water_offset as u64,
             ]);
-            // P16 H4: the RESUME-scan counter rows (params word 38), one per LP, zeroed.
+            // Append a zeroed RESUME counter row per LP. Parameter word 38 holds the offset.
             let resume_scan_offset = plan.scheduler_state.len();
             plan.scheduler_state.resize(
                 resume_scan_offset
@@ -4220,7 +4204,7 @@ impl MetalBuffers {
                 "the RESUME-scan counters take params word 38"
             );
             plan.params.push(resume_scan_offset as u64);
-            // P17 merge: the merge counter rows and the flow-source table (params word 39).
+            // Parameter word 39 locates the merge audit and its flow-source table.
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
                 plan.params[0] as usize,
@@ -4258,8 +4242,7 @@ impl MetalBuffers {
             plan.params[14] != 0,
         );
         let tcp_state = SharedBuffer::new(device, plan.tcp_state)?;
-        // P18 c2a: an all-zero plane is allocated and zeroed on the device; only the planes the
-        // planner wrote cross from the host.
+        // Upload populated planes and let the device clear the rest.
         let host = PlaneSource::Host;
         let zero = PlaneSource::Zero;
         let planes = [
@@ -4377,18 +4360,14 @@ impl MetalBuffers {
         channel_capacity_floors: &ChannelCapacityFloors,
     ) -> Result<MetalRun, AttemptFailure> {
         let image = run_image.image();
-        // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
-        //
-        // On a capacity fault read the LP error records in place; only observed channels and
-        // the segment ledger's occupancy vector can affect the next attempt.
+        // Check the control words before reading any result arena. Capacity faults need
+        // LP errors and any tracked channel peaks. A segment-ledger fault also needs
+        // per-flow occupancy data.
         let control = self.planes[0].read();
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
-            // T20i layer 2: a ledger fault reports the WHOLE per-flow occupancy vector, not just
-            // the first offender. Layer 1 measured 377 of 262,144 frontier flows above the derived
-            // floor, so first-offender keying would need up to 377 sequential replans; one vector
-            // sizes every flow in a single replan. The payload is one pass over 6 words per flow,
-            // and under the screen those 6 words per flow are also all that is copied back.
+            // Read the ledger metadata for all source flows so one retry can grow
+            // several ledgers from their individual peaks. The records stay on the device.
             let ledger_high_water = matches!(
                 error,
                 MetalError::CapacityExceeded {
@@ -4450,44 +4429,17 @@ impl MetalBuffers {
             );
         }
 
-        // P18 3(b): readback copies out only what the decode reads and releases each plane as soon
-        // as its words are on the host, so the decode, which builds the result, runs with the
-        // device plan freed rather than beside it. A plane readback never reads is released now;
-        // the rest after their reads below.
+        // Release unused planes now and the others as their reads finish. This reduces
+        // the memory held alongside the decoded result.
         let tcp_state = self.tcp_state;
         let mut planes = self.planes.into_iter().map(Some).collect::<Vec<_>>();
         release_planes(&mut planes, &UNREAD_PLANES);
 
-        // T20l fix 2: on a SUCCESSFUL attempt, copy the LIVE regions rather than the arena.
-        //
-        // T20l phase 1 §4.2 measured this readback at 2,394,309,899 words (19.15 GB) on the RQ9
-        // frontier's successful attempt, delivering 487,958 pending events and 2,931,779 packet
-        // descriptors to a decode that costs 0.10-0.9 s against the 4.6-98.6 s the copy costs.
-        // §8 recorded why: the decode phases are the only ones that respect occupancy, and the
-        // meta planes that bound them are already on the device before the copy starts.
-        //
-        // Three classes of plane, and each one's justification:
-        //
-        //   * ELIDED — the decode never reads them, so their live region is empty by inspection
-        //     rather than by any device word: `flows`(4), `routes`(5), `links`(6) are planner
-        //     inputs; `outbox`(12), `worklist`(13), `remote_meta`(19), `remote_staging`(20),
-        //     `inbound_meta`(22), `inbound_producers`(23) and `merge_cursors`(24) are device
-        //     scratch. At the frontier that was 691,104,103 words, 28.86% of the plan, of which
-        //     `remote_staging` alone is 657,667,584. (T21 acted on the same observation one step
-        //     earlier for `outbox`: a streams-enabled plan no longer *allocates* the plane, so the
-        //     word count this elision skips is smaller than the T20l measurement above. The
-        //     classification is unchanged and so is every other plane's.)
-        //   * READ WHOLE — fixed words per entity, and the decode consumes all of them: control,
-        //     params, node_state, generators, fel_meta, queue_meta, in_service, summary, lp_state,
-        //     observation_meta, stream_state, scheduler_state, plus the two contiguous `tcp_state`
-        //     metadata regions.
-        //   * COMPACTED — striped record arenas whose live region every entity's own device-written
-        //     meta words describe. `compact` gathers those regions into a dense buffer on the
-        //     device and reads back only that.
-        //
-        // Byte-identity: the gather reproduces the decode's own slot arithmetic (see
-        // `device_compaction`), so the same records reach the same decoders in the same order.
-        // Nothing about WHICH words are decoded changes; only which words cross the bus.
+        // Read the fixed-width planes and the metadata needed to locate live records.
+        // Only the ring metadata and optional channel peaks are needed from `stream_state`.
+        // For striped arenas, `compact` gathers each entity's live records into a dense buffer.
+        // The gather uses the same ring arithmetic as `device_compaction`, preserving the
+        // decoder's record order across wraparound.
         let params = live_plane(&planes, 1).read();
         let node_state = live_plane(&planes, 2).read();
         let generators = live_plane(&planes, 3).read();
@@ -4538,8 +4490,7 @@ impl MetalBuffers {
         )
         .map_err(compaction_error)?;
         let ledger_meta = tcp_state.read_range(ledger_meta_range.start, ledger_meta_range.len());
-        // P16 G1: the stage rows, read only when the plan holds a stage region (a stageless image
-        // issues the same reads as before).
+        // Read stage rows only when the plan includes a stage region.
         let stage_rows = if params[PARAM_STAGE_OFFSET] != NONE {
             let range = metadata_region(
                 tcp_state.words,
@@ -4552,8 +4503,7 @@ impl MetalBuffers {
         } else {
             None
         };
-        // P15: the RoCE receiver region, read only when the plan holds one (a non-QP image issues
-        // the same reads as before).
+        // Read the RoCE receiver region only when present.
         let roce_region = if params[PARAM_ROCE_OFFSET] != NONE {
             let range = metadata_region(
                 tcp_state.words,
@@ -4720,13 +4670,12 @@ impl MetalBuffers {
         drop(planes);
         drop(tcp_state);
 
-        // P18 c5: the result's host and switch states are the run image's own, moved out of a
-        // validated image the run consumes, or a clone of a borrowed one; the decoders below read
-        // the input states only through them, each before writing it.
+        // Reuse the consumed image's host and switch states or clone them for a borrowed
+        // image. Each decoder must read the input state before overwriting it.
         let (mut host_states, mut switch_states) = run_image.take_states();
         let image = run_image.image();
-        // P16 G1: stage state first, so the queue-pair decoder knows which anchors a release moved
-        // and the parked-set recomputation sees the decoded releases (design note §1.5).
+        // Decode stages before restoring pacer anchors and rebuilding the parked sets.
+        // A stage released during this run can move its pair's pacing anchor.
         let released = match &stage_rows {
             None => Vec::new(),
             Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
@@ -4867,8 +4816,8 @@ impl MetalBuffers {
                         }
                     }
                     for receiver in &mut state.tcp_receivers {
-                        // T20l fix 2: the receiver state region is contiguous and read whole, so
-                        // it is rebased to its own start; the out-of-order ranges are gathered.
+                        // Index contiguous receiver rows from the start of the copied region.
+                        // The gather packs their out-of-order ranges separately.
                         let flow = receiver.flow.0 as usize;
                         let base = flow * TCP_RECEIVER_WORDS;
                         if receiver_state[base] == 0 || receiver_state[base + 1] != node.id.0 {
@@ -5219,11 +5168,8 @@ impl MetalBuffers {
     }
 }
 
-/// Wraps a T20l fix-2 sizing refusal as an attempt failure.
-///
-/// A compaction plan can only fail when a device-written meta word describes a region outside its
-/// own plane, which is a device-state defect. Refusing is the T20g contract: complete state is
-/// never truncated to fit a readback.
+/// Invalid metadata or an unrepresentable gather size fails the attempt. Truncating a
+/// region to fit the readback buffer would lose complete state.
 fn compaction_error(error: crate::device_compaction::CompactionError) -> AttemptFailure {
     MetalError::Validation(format!("device readback compaction refused: {error}")).into()
 }
@@ -5332,8 +5278,7 @@ fn decode_device_error(control: &[u64]) -> MetalError {
             node: identity.map(NodeId).unwrap_or(NodeId(0)),
             capacity,
         },
-        // The channel-order diagnostic shares the channel capacity identity slot, which carries
-        // an immutable stream index rather than an LP after targeted retry plumbing.
+        // The identity is a channel stream index or `NONE`, never an LP.
         ERROR_CHANNEL_ORDER => MetalError::DeviceExecution {
             code: ERROR_CHANNEL_ORDER,
             node: None,
@@ -5383,8 +5328,7 @@ fn read_packet(storage: &[u64], slot: usize) -> PacketDescriptor {
 
 /// Decodes one LP's queue out of the gathered queue records.
 ///
-/// T20l fix 2: the ring rotation is resolved by the gather, so logical index `i` is at
-/// `destination(lp) + i`. The decoded order is the same logical order the ring walk produced.
+/// The gather restores logical ring order, placing record `i` at `destination(lp) + i`.
 fn read_queue(plan: &CompactionPlan, lp: usize, records: &[u64]) -> Vec<PacketDescriptor> {
     let base = plan.destination(lp);
     (0..plan.count(lp))
@@ -5729,13 +5673,9 @@ impl DirectMetal {
         Ok(())
     }
 
-    /// T20l fix 2: gathers each arena's live records into a dense buffer and reads that back.
-    ///
-    /// One dispatch per arena, all in a single command buffer and a single synchronization. Every
-    /// extent comes from [`CompactionPlan`], i.e. from device-written meta words; an arena whose
-    /// device-written counts sum to zero is neither dispatched nor read.
-    ///
-    /// Returns one gathered word vector per request, in request order.
+    /// Gathers live records into dense buffers in request order. Each nonempty
+    /// [`CompactionPlan`] contributes one dispatch to a shared command buffer with one
+    /// completion wait. Empty plans yield empty vectors without a dispatch or read.
     fn compact(
         &self,
         requests: &[(&SharedBuffer, &CompactionPlan)],
@@ -5747,9 +5687,7 @@ impl DirectMetal {
                 continue;
             }
             debug_assert!(plan.total_words() <= source.words);
-            // The gather writes every word of the destination, so it is deliberately not zeroed:
-            // a 250 MB `vec![0; n]` staging copy would reintroduce a fraction of the cost this
-            // fix removes.
+            // The kernel writes every destination word before the host reads it.
             let destination = SharedBuffer::uninitialized(&self.device, plan.total_words())?;
             let plan_buffer = SharedBuffer::new(&self.device, plan.plan_words())?;
             let argument_buffer = SharedBuffer::new(&self.device, plan.argument_words())?;
@@ -5892,8 +5830,8 @@ impl DirectMetal {
             height: 1,
             depth: 1,
         };
-        // T21 fix 1: the full-grid control geometry. Fixed, so that every partial slot the combine
-        // dispatch reads was written by its own threadgroup in the sweep that just ran.
+        // Use a fixed grid so each partial the combine dispatch reads was written by its
+        // own threadgroup in the preceding sweep.
         let sweep_grid = MTLSize {
             width: crate::device_sizing::CONTROL_SWEEP_BLOCKS,
             height: 1,
@@ -6235,8 +6173,8 @@ mod tests {
     use crate::device_mechanism::RoundKernel;
     use std::collections::BTreeSet;
 
-    /// P14 round 2: the kernels carry no mechanism error code, so a device word never decodes as a
-    /// host refusal; `MechanismsKernelRequired` comes only from the host's plan check.
+    /// Only the host's plan check can return `MechanismsKernelRequired`. A device error
+    /// word must never decode to that refusal.
     #[test]
     fn no_device_word_decodes_as_a_plain_kernel_refusal() {
         let mut control = vec![0_u64; 20];
@@ -6312,8 +6250,8 @@ mod tests {
     fn semantic_fault_decodes_the_word_the_kernels_write() {
         let source = include_str!("metal_kernels.metal");
         assert!(source.contains("constant ulong ERROR_SEMANTIC = 3;"));
-        // P18 ring writes: the producer raises 42 as an LP error naming the channel, which the
-        // continuation control copies into the control plane.
+        // The producer reports semantic error 42 with the channel index. Continuation
+        // control copies that error into the control plane.
         assert!(source.contains("set_semantic_error(error, 42, channel);"));
 
         let mut control = vec![0_u64; 20];
@@ -6399,7 +6337,7 @@ mod tests {
             assert_eq!(geometry.threads_per_threadgroup(256), LANES);
         }
 
-        // T21 fix 1: the re-gridded sweeps take the whole grid at the retained threadgroup width.
+        // Control sweeps use the full grid with a fixed number of threads per group.
         for kernel in [
             AttemptKernel::HorizonSweep,
             AttemptKernel::ContinuationControlSweep,
@@ -6429,8 +6367,8 @@ mod tests {
         assert_eq!(drain_geometry, DispatchGeometry::ActiveWorklist);
     }
 
-    /// P18 ring writes: a streams plan encodes no staged exchange (ten dispatches under Full
-    /// observations, nine under Summary); the legacy heap path encodes all twelve.
+    /// Direct channel writes leave ten dispatches under Full observation and nine under
+    /// Summary. Heap plans require all twelve dispatches, including staged exchange.
     #[test]
     fn streams_attempts_encode_no_staged_exchange() {
         for (streams_enabled, full_observations, encoded) in [
@@ -6603,9 +6541,8 @@ mod tests {
         }
     }
 
-    /// P15: the readback's packet-kind decoder is forced inline, as CUDA's is
-    /// (`readback_event_decode_is_force_inlined` in `cuda.rs`): it gained the RoCE arms, and an
-    /// out-of-line decoder costs every decoded record a call (P14's `decode_packet_kind` lesson).
+    /// Inline the packet-kind decoder to avoid one call per record, as in CUDA's
+    /// `readback_event_decode_is_force_inlined` check in `cuda.rs`.
     #[test]
     fn readback_packet_kind_decode_is_force_inlined() {
         assert!(
@@ -6627,8 +6564,7 @@ mod tests {
             (MetalKernel::Round, 384, 0),
             (MetalKernel::ControlSweep, 1_024, 12_288),
             (MetalKernel::Control, 1_024, 12_288),
-            // P18: the streams branch and its `failures` array left `days_exchange_prefix`
-            // (20,480 B measured before), leaving `sums` and `exceeded`.
+            // The heap exchange prefix uses 8 KiB for `sums` and 4 KiB for `exceeded`.
             (MetalKernel::ExchangePrefix, 1_024, 12_288),
             (MetalKernel::ExchangeScatter, 1_024, 0),
             (MetalKernel::ExchangeMerge, 832, 0),
@@ -6636,8 +6572,8 @@ mod tests {
             (MetalKernel::Finalize, 1_024, 12_288),
             (MetalKernel::CompactGather, 1_024, 0),
         ];
-        // The M1 Max measurement predates the P14 split of `days_round` into two builds, and the
-        // backend refuses Apple7 GPUs, so the mechanisms build has no M1 row.
+        // These M1 Max measurements cover only the plain `days_round` variant.
+        // Metal refuses Apple7-only GPUs by default, before compiling either variant.
         assert_eq!(
             measured.map(|(kernel, _, _)| kernel)[..],
             MetalKernel::ALL[..MetalKernel::ALL.len() - 1]
@@ -6669,8 +6605,8 @@ mod tests {
             matches!(&error, MetalError::Validation(message) if message.contains("days_round pipeline")),
             "{error}",
         );
-        // Since P18 retired the 20 KiB streams prefix scan, 16 KiB covers every pipeline; 8 KiB
-        // covers the reset but not the 12 KiB control scans.
+        // All listed pipelines fit in 16 KiB. The reset fits in 8 KiB, but the control
+        // scans require 12 KiB.
         assert_eq!(check_all(16_384, None), Ok(()));
         let error = check_all(8_192, None).expect_err("the control scans need 12 KiB");
         assert!(
@@ -6722,9 +6658,8 @@ mod tests {
         }
     }
 
-    /// P18 stage 2a: the host channel-record codec of a partitioned run writes exactly the words
-    /// the device keeps in a channel ring for the same event (its 14-word record narrowed to the
-    /// channel class), and the device's readback decodes them back to the event and packet.
+    /// The host partition codec and the device channel ring must encode identical words
+    /// for the same event. Device readback must recover the original event and packet.
     #[test]
     fn the_host_channel_codec_is_the_device_channel_record() {
         use crate::device_event_record::{

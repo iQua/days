@@ -5,10 +5,10 @@
 //! waves. Deterministic reductions publish each exact exclusive horizon and compact active LPs; one
 //! CUDA lane owns each active LP transition drain; on the streams path that lane writes each remote
 //! event straight into its consumer's channel ring at a slot fixed by a round-start snapshot, and
-//! the merge publishes the round's records. The host reads only the control
-//! plane at graph-wave boundaries, then explicitly transfers every result plane for normalization.
-//! Integrated devices provision the same bytes in managed allocations; discrete devices retain
-//! explicit device allocations and uploads. No result-affecting atomics are used.
+//! the merge publishes the round's records. The host reads the control plane at graph-wave
+//! boundaries and gathers live records after screening the attempt for errors. Integrated devices
+//! that support both managed memory and concurrent managed access use managed allocations.
+//! Other devices use explicit allocations and uploads. No atomics affect simulation results.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -60,7 +60,7 @@ use crate::{
     TcpTimerState,
 };
 
-/// P18 stage 2b: the CUDA partition kind.
+/// CUDA execution and exchange for partitioned runs.
 pub(crate) mod partitioned;
 #[cfg(feature = "cuda-test-hooks")]
 pub use partitioned::hooks::{
@@ -100,23 +100,21 @@ const ROUND_LPS_PER_WARP: usize = include!("cuda_round_lps_per_warp.inc");
 const DEFAULT_ATTEMPTS_PER_GRAPH_WAVE: usize = 64;
 const MAX_ATTEMPTS_PER_GRAPH_WAVE: usize = 16_384;
 const NONE: u64 = u64::MAX;
-/// Params word holding the absolute word offset of the per-flow ledger metadata in the TCP plane.
-/// Params word holding the absolute word offset of the per-flow receiver state in `tcp_state`.
+/// Absolute word offsets for per-flow receiver rows and ledger metadata in `tcp_state`.
 const PARAM_RECEIVER_OFFSET: usize = 28;
 const PARAM_LEDGER_META_OFFSET: usize = 29;
-/// Params word holding the PFC region offset in `scheduler_state`, or `NONE` without PFC state.
+/// Offset in `scheduler_state` for PFC or credit flow control. A credit offset has bit 63 set.
+/// `NONE` means neither region is present.
 const PARAM_PFC_OFFSET: usize = 31;
-/// Params word holding the RoCE receiver region offset in `tcp_state`, or `NONE` without queue-pair
-/// receivers (P15).
+/// RoCE receiver offset in `tcp_state`, or `NONE` without queue-pair receivers.
 const PARAM_ROCE_OFFSET: usize = 32;
-/// Params word holding the stage region offset in `tcp_state`, or `NONE` without stages (P16 G1).
+/// Stage offset in `tcp_state`, or `NONE` without stages.
 const PARAM_STAGE_OFFSET: usize = 33;
-/// Test hooks only (P16 H4): params word holding the RESUME-scan counter rows' offset in
-/// `scheduler_state`, appended after every production params word.
+/// Test-only offset of the RESUME counters in `scheduler_state`. This parameter follows all
+/// production parameters.
 #[cfg(feature = "cuda-test-hooks")]
 const PARAM_RESUME_SCAN_COUNT_OFFSET: usize = 34;
-/// Test hooks only (P17 merge): params word holding the merge-audit region's offset in
-/// `stream_state` (`merge_audit.rs`), appended after the RESUME-scan offset.
+/// Test-only offset of the merge audit in `stream_state`. It follows the RESUME parameter.
 #[cfg(feature = "cuda-test-hooks")]
 const PARAM_MERGE_AUDIT_OFFSET: usize = 35;
 const PACKET_ECN_FLAG: u64 = 1_u64 << 63;
@@ -141,7 +139,7 @@ const CONTROL_CONTINUATION: usize = 17;
 const CONTROL_RELAUNCHES: usize = 18;
 const CONTROL_WORDS: usize = 20;
 
-/// One lazily initialized context, stream and module per CUDA device ordinal.
+/// One lazily initialized context and stream per device ordinal. Each run owns its module.
 ///
 /// The map lock only fetches or inserts a device's slot; initialization runs outside it, once per
 /// device, so a slow or failing device never blocks another device's first use. A failed
@@ -193,37 +191,25 @@ fn select_cuda_provisioning(
     }
 }
 
-/// The smallest share of a managed device's total memory a plan may not use (P16 D2 fix 2).
+/// Minimum space reserved for system use on a managed device.
 const MANAGED_MEMORY_RESERVE_FLOOR_BYTES: usize = 8 << 30;
 
-/// The part of a managed (integrated) device's total memory a plan may not use: the larger of
-/// 8 GiB and a sixteenth of the total. The operating system, the driver and the host side of the
-/// run keep using that memory; without the reserve a 127 GB plan on madrid's 130.6 GB GB10 passed
-/// the check and the kernel OOM-killed the process during the managed upload (review M2). On
-/// madrid the floor binds: 8 GiB, a limit of 122,004,221,952 B.
+/// Reserve the larger of 8 GiB and a sixteenth of total memory for the operating system
+/// and driver. The run's own host allocations are accounted for separately.
 fn managed_memory_reserve(total: usize) -> usize {
     MANAGED_MEMORY_RESERVE_FLOOR_BYTES.max(total / 16)
 }
 
-/// The device-memory limit one plan is checked against before allocation (P16 D2), from
-/// `cuMemGetInfo`'s `free` and `total` and the optional [`CudaConfig::max_device_bytes`], which
-/// can only lower it.
+/// Limits the bytes a plan may allocate on the device. [`CudaConfig::max_device_bytes`] can
+/// only lower the limit.
 ///
-/// - **Device** (a discrete GPU): `free`, the device memory a plan can still allocate.
-/// - **Managed** (an integrated GPU sharing system memory, such as GB10): `total` less
-///   [`managed_memory_reserve`]. There `free` is the kernel's MemFree, which leaves out
-///   reclaimable page cache, so it moves with host state: on an idle madrid it read 83.1 GB while
-///   a 102 GB managed allocation succeeded, and 127.9 GB right after (review M1). The total is a
-///   fixed property of the device, so whether a plan is refused does not depend on what the host
-///   cached last.
+/// Explicit allocations use the free memory reported by `cuMemGetInfo`. With managed memory,
+/// that figure can exclude reclaimable host page cache. Use total memory less the system
+/// reserve and `host_bytes` because the host and device share physical memory. A caller
+/// that queries the limit before sizing the host planes can subtract the host estimate
+/// during planning.
 ///
-/// Neither limit can see memory that other processes allocate after the check, so a plan under it
-/// can still run out of memory when the host is shared.
-///
-/// P18 c6: on a managed device the host's heap shares the same memory, so the managed limit is
-/// also reduced by `host_bytes`, the heap the run holds beside its plan ([`run_host_bytes`]). A
-/// plan the device alone could hold but the device and the host together could not is refused
-/// before allocation, instead of the kernel OOM-killing the process during upload or readback.
+/// Admission cannot guarantee that memory will still be available when allocation starts.
 fn plan_memory_limit(
     provisioning: CudaProvisioning,
     free: usize,
@@ -240,11 +226,10 @@ fn plan_memory_limit(
     configured.map_or(device, |configured| configured.min(device))
 }
 
-/// The host heap a device run holds beside its plan's device bytes (P18 c6): the image, plus the
-/// larger of the plan's host planes (alive until they are uploaded) and, when readback clones
-/// them (a borrowed image; P18 c5 moves a validated image's), a copy of the image's host and
-/// switch states. A deterministic lower bound: table lengths times element sizes, so whether a
-/// plan is admitted depends on the image and the plan, not on allocator state.
+/// Estimates the host memory that shares the managed device's budget. Count the image plus
+/// the larger of the host planes needed for upload and any copy of the host and switch states
+/// needed for readback. Readback clones borrowed states and moves owned states. Table lengths
+/// and element sizes give a lower bound independent of allocator state.
 fn run_host_bytes(image: &SimulationImage, plan_host_bytes: usize, readback_clones: bool) -> usize {
     use std::mem::size_of;
     let states = image
@@ -376,11 +361,8 @@ impl fmt::Display for CudaArena {
         })
     }
 }
-/// Wraps a T20l fix-2 sizing refusal as an attempt failure.
-///
-/// A compaction plan can only fail when a device-written meta word describes a region outside its
-/// own plane, which is a device-state defect. Refusing is the T20g contract: complete state is
-/// never truncated to fit a readback.
+/// Rejects an invalid compaction plan. Truncating a region to fit its source plane would
+/// silently lose part of the simulation state during readback.
 fn compaction_error(error: crate::device_compaction::CompactionError) -> AttemptFailure {
     CudaError::Validation(format!("device readback compaction refused: {error}")).into()
 }
@@ -448,13 +430,11 @@ fn stream_compaction_plan(
     .map_err(compaction_error)
 }
 
-/// Reads `N` bounded word ranges out of result planes behind ONE synchronization.
+/// Reads `N` bounded ranges from result planes with one synchronization.
 ///
-/// T20l fix 2 uses this for the contiguous metadata regions the decode needs in full but the
-/// planes carry alongside device scratch: the two `tcp_state` regions and the per-stream ring
-/// metadata prefix of `stream_state`. `CudaSlice::slice` panics on an out-of-range range, so each
-/// extent is validated by `device_compaction::metadata_region` before the range is built —
-/// a typed refusal, never a clamp.
+/// Readback needs the contiguous TCP metadata regions and the ring metadata prefix of
+/// `stream_state`. Validate each range with `device_compaction::metadata_region` first so
+/// corrupt bounds yield an error before `CudaSlice::slice` can panic.
 fn bounded_plane_words<const N: usize>(
     stream: &std::sync::Arc<CudaStream>,
     ranges: [(&CudaBuffer, usize, usize, &'static str); N],
@@ -562,8 +542,7 @@ fn read_packet(storage: &[u64], slot: usize) -> PacketDescriptor {
 
 /// Decodes one LP's queue out of the gathered queue records.
 ///
-/// T20l fix 2: the ring rotation is resolved by the gather, so logical index `i` is at
-/// `destination(lp) + i`. The decoded order is the same logical order the ring walk produced.
+/// The gather resolves the ring rotation. Logical index `i` is at `destination(lp) + i`.
 fn read_queue(plan: &CompactionPlan, lp: usize, records: &[u64]) -> Vec<PacketDescriptor> {
     let base = plan.destination(lp);
     (0..plan.count(lp))
@@ -573,12 +552,9 @@ fn read_queue(plan: &CompactionPlan, lp: usize, records: &[u64]) -> Vec<PacketDe
 
 /// Decodes one 14-word event record read back from the device.
 ///
-/// `decode_event`, [`decode_packet_fields`] and [`decode_packet_kind`] are `#[inline(always)]`
-/// because `CudaBuffers::finish` runs them once per live event and packet: 950,366 channel-stream
-/// events at E6 60% load. Once Lane B's PFC and DCQCN arms grew `decode_packet_kind`, the inliner
-/// left all three out of line in `finish`, whose size overrides an `#[inline]` hint. That cost about
-/// 25 ms of host run at 60% load. Forcing them inline removes the calls and changes no decoded
-/// value (`evidence/P14/cuda-host.md` in days-gpu).
+/// `CudaBuffers::finish` decodes each live record during readback. Force `decode_event`,
+/// [`decode_packet_fields`] and [`decode_packet_kind`] inline to avoid repeated calls in
+/// that loop even when the compiler's size heuristic would keep them separate.
 #[inline(always)]
 fn decode_event(record: &[u64]) -> Result<(Event, PacketDescriptor), CudaError> {
     let kind = decode_event_kind(record[5])?;
@@ -823,10 +799,9 @@ pub enum CudaError {
     RoundLimitExceeded {
         capacity: usize,
     },
-    /// The host refused to launch the plain round kernel: the plan about to be uploaded holds DCQCN
-    /// or PFC state, which the plain kernel compiles out
-    /// (`device_mechanism::plain_round_kernel_refusal`). Only a round-kernel selection error (or a
-    /// test forcing the plain kernel) reaches it; nothing is launched and no result is produced.
+    /// The host rejected the plain kernel before uploading any buffers. The encoded plan
+    /// requires a mechanism transition or could not be checked safely. This includes plans
+    /// with a tagged credit region as well as those with PFC state.
     MechanismsKernelRequired {
         node: Option<NodeId>,
     },
@@ -834,10 +809,8 @@ pub enum CudaError {
         code: u64,
         node: Option<NodeId>,
     },
-    /// P16 D2: the plan needs more device memory than the device's limit (free memory on a
-    /// discrete GPU, total memory less a fixed reserve under managed provisioning) or [`CudaConfig::max_device_bytes`]
-    /// allows, so nothing was allocated. Without this check the
-    /// run failed a plane upload out of memory.
+    /// The planner rejected the attempt before allocating device buffers. Its planes exceed
+    /// the available budget or the caller's [`CudaConfig::max_device_bytes`] cap.
     DeviceMemoryExceeded {
         planned_bytes: usize,
         limit_bytes: usize,
@@ -992,10 +965,9 @@ pub struct CudaConfig {
     pub attempts_per_graph_wave: usize,
     /// Optional hard cap overriding the conservative semantic round bound.
     pub max_rounds: Option<usize>,
-    /// Optional limit on the bytes one plan may place on the device, below the device's own limit
-    /// (which always applies): the memory free when the attempt is planned on a discrete GPU, the
-    /// total memory less a fixed reserve under managed provisioning. A plan over the limit is
-    /// refused with [`CudaError::DeviceMemoryExceeded`] before any buffer is allocated.
+    /// Optional cap on device bytes per plan. Explicit allocations are also limited by free
+    /// memory. Managed allocations must leave room for the system reserve and host heap.
+    /// An oversized plan returns [`CudaError::DeviceMemoryExceeded`] before device allocation.
     pub max_device_bytes: Option<usize>,
     /// Test-only zero-capacity injection for device arenas without a public sizing override.
     #[doc(hidden)]
@@ -1169,10 +1141,8 @@ pub struct CudaRun {
     pub capacity_retry_trace: Vec<CapacityRetryRecord<CudaArena>>,
     /// The capacity this run converged on, replayable as a later run's starting capacity.
     ///
-    /// T20l fix 3: handing this back to
-    /// [`CudaExecutor::run_with_observations_warm_started`] makes the same image plan right on its
-    /// first attempt. It is a sizing hint for host planning, derived output of this run's own
-    /// retry chain and observed channel occupancy.
+    /// Pass this hint to [`CudaExecutor::run_with_observations_warm_started`] to reuse
+    /// the capacity floors and observed channel demand on the next run of this image.
     pub capacity_warm_start: CapacityWarmStart,
     /// Ascending final-plan channel capacity levels after all targeted retries.
     pub channel_stream_capacity_distribution: Vec<crate::ChannelStreamCapacityLevel>,
@@ -1198,11 +1168,11 @@ pub struct CudaRun {
     /// Wall time from graph capture through final wave completion.
     pub wall_ns: u64,
     pub memory_layout: CudaMemoryLayout,
-    /// P14: the round kernel build this run launched, selected from the image.
+    /// The round kernel build this run launched.
     pub round_kernel: RoundKernel,
-    /// P14 round 4: host time to load this run's round module, resolve its kernels and check
-    /// their thread limits. Paid once per run, when the run starts, before its first attempt is
-    /// planned; it is outside `wall_ns` and `device_ns`.
+    /// Host time to load the round module, resolve its initial functions and check control
+    /// kernel thread limits. This cost occurs once before planning and is excluded from
+    /// `wall_ns` and `device_ns`.
     pub module_load_ns: u64,
     /// Test-only: `(module, kernel)` for every function this run launched: the captured attempt
     /// kernels, then the readback gather. Each entry names the round module the function was
@@ -1219,8 +1189,7 @@ pub struct CudaRun {
 
 /// One-time CUDA context and stream initialization costs.
 ///
-/// The executor loads no module (P14 round 4): each run loads its own round module and reports
-/// that cost as [`CudaRun::module_load_ns`].
+/// Each run loads its own module and reports the cost in [`CudaRun::module_load_ns`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CudaInitializationTimings {
     pub context_stream_setup_ns: u64,
@@ -1261,8 +1230,8 @@ pub fn run_cuda_with_observations<'image>(
 
 /// Reusable CUDA context, stream, and graph-capture substrate.
 ///
-/// The executor holds no kernels. Each run loads the one round module its image selects, holds it
-/// with the device's execution guard until the run ends, and unloads it (P14 round 4).
+/// The executor retains no kernels. Each run holds the selected module under the device's
+/// execution guard through every attempt and unloads it before releasing the guard.
 ///
 /// Each run allocates fresh explicit device buffers, so a device fault cannot contaminate a later
 /// run. A run executes on [`CudaConfig::device_index`]; contexts are shared per device ordinal
@@ -1331,10 +1300,9 @@ impl CudaExecutor {
         ))
     }
 
-    /// The kernels `build`'s round module holds, probed by name against the module: every attempt
-    /// kernel of either build, and the readback gather. A name the module does not hold fails
-    /// `cuModuleGetFunction`. The module is loaded for the probe, under the execution guard, and
-    /// unloaded after it.
+    /// Probes the plain or non-credit mechanisms module under the execution guard. The result
+    /// includes every name the module resolves among the attempt kernels, tracked merge and
+    /// readback gather. The probe unloads its module before releasing the guard.
     #[cfg(feature = "cuda-test-hooks")]
     #[doc(hidden)]
     pub fn round_module_kernels_for_testing(&self, build: RoundKernel) -> Vec<&'static str> {
@@ -1391,11 +1359,10 @@ impl CudaExecutor {
         launch_record(&[own, &other], &functions, true, true)
     }
 
-    /// Runs only O1.4's reset/count and stable-write dispatches over a synthetic FEL-root cache.
+    /// Runs the worklist reset/count and stable-write kernels on a synthetic FEL-root cache.
     ///
-    /// This is an actual-device output gate for the production kernels. `eligible[node]` becomes
-    /// that node's cached `load_fel_root && before_horizon` result; the returned worklist is the
-    /// active prefix written by Dispatch B.
+    /// `eligible[node]` supplies that node's cached `load_fel_root && before_horizon` result.
+    /// Returns the active count and the corresponding prefix of the device worklist.
     #[cfg(feature = "cuda-test-hooks")]
     #[doc(hidden)]
     pub fn worklist_compaction_for_testing(
@@ -1554,18 +1521,13 @@ impl CudaExecutor {
         )
     }
 
-    /// Runs from an explicit starting capacity instead of from the derived one (T20l fix 3).
+    /// Starts planning with capacity hints from a previous run.
     ///
-    /// `warm_start` is a [`CapacityWarmStart`] a previous successful run of the same image emitted
-    /// on [`CudaRun::capacity_warm_start`]. Supplying it lets the first attempt plan the capacity
-    /// the retry chain would have converged on, so a known fixture builds one plan, uploads once
-    /// and reads back once instead of discarding three attempts. [`CapacityWarmStart::default()`]
-    /// is exactly [`Self::run_with_observations`], which is what every existing caller keeps doing.
-    ///
-    /// The result cannot depend on the hint: capacity on this path is refuse-or-run, never
-    /// semantics (the T20g invariant), so a warm start moves a run between "refuses once, then
-    /// runs" and "runs immediately" and never between two answers. See [`CapacityWarmStart`] for
-    /// the argument in full.
+    /// Reusing [`CudaRun::capacity_warm_start`] for the same image can avoid capacity retries
+    /// and repeated uploads. The hint supplies lower bounds. Insufficient capacity
+    /// still causes a retry or a refusal, and every successful attempt must produce the
+    /// same simulation result. [`CapacityWarmStart::default()`] gives the same behavior as
+    /// [`Self::run_with_observations`].
     pub fn run_with_observations_warm_started<'image>(
         &self,
         image: impl Into<RunImage<'image>>,
@@ -1579,7 +1541,7 @@ impl CudaExecutor {
             crate::device_pfc::take_resume_scan_counts_for_testing();
             crate::merge_audit::reset();
         }
-        // P18 c4: an image validated for this backend at compile is not validated again.
+        // Reuse CUDA validation only while the validated image still owns its state tables.
         let mut run_image = image.into();
         run_image
             .validate_for(Backend::Cuda)
@@ -1603,17 +1565,9 @@ impl CudaExecutor {
             image.flows.len(),
         );
         let mut retry_trace = Vec::new();
-        // P14 round 4: this run's round module and the device's execution guard, taken together
-        // and held for every attempt. Dropped when the run ends, on success, error or panic: the
-        // module is unloaded, then the guard released.
-        //
-        // P14 cuda-host round 3 (option f): both are taken here, when the run starts, before the
-        // first plan. The run then frees the module load's transient copy of the fatbin before
-        // it plans, as `main` frees its executor-start copy, and the plan and the readback run
-        // with the allocator state `main` gives them (`evidence/P14/cuda-host.md` §§14, 18 in
-        // days-gpu). The first plan now runs under the guard, as every retry already did, and a
-        // plan that fails or is refused below loads and unloads the module before its error
-        // returns; nothing is allocated or launched for it.
+        // Load the module under the execution guard before planning so the temporary fatbin
+        // copy is gone when the planner allocates its planes. Hold the module and guard
+        // across retries. On return or unwinding, unload the module before releasing the guard.
         let held = direct.hold_round_module(round_kernel, credit)?;
         loop {
             let attempt = (|| {
@@ -1634,10 +1588,9 @@ impl CudaExecutor {
                 )?;
                 record_run_step("planned");
                 crate::phase_marks::mark("planned", 0);
-                // The plain kernel has no device-side stop: the host refuses it, before upload, on
-                // any plan holding state a mechanism transition would act on. The module is
-                // already loaded; on a refusal it is unloaded when the run returns, before any
-                // buffer, capture or launch.
+                // Check the encoded plan independently of kernel selection before uploading it.
+                // The plain kernel omits mechanism transitions. A mechanisms module must match
+                // the plan's credit tag, since only the credit build handles credit returns.
                 if round_kernel == RoundKernel::Plain {
                     plan.refuse_plain_round_kernel()?;
                 } else if crate::device_credit::credit_region_offset(plan.params[PARAM_PFC_OFFSET])
@@ -1699,9 +1652,8 @@ impl CudaExecutor {
     }
 }
 
-/// The capacity-retry state of a run: the floors the next attempt plans with and the trace of
-/// discarded attempts (P18 stage 2b: shared by a run's single device and by every device partition
-/// of a partitioned run, whose floors are keyed by global ids).
+/// Capacity floors for the next attempt and the trace of discarded attempts. Direct runs
+/// and partitioned runs use the same retry policy. Partitions share floors keyed by global IDs.
 pub(crate) struct RetryState<'state> {
     pub(crate) config: &'state mut CudaConfig,
     pub(crate) channel_floors: &'state mut crate::device_capacity::ChannelCapacityFloors,
@@ -1886,7 +1838,8 @@ pub fn assert_cuda_planner_bit_equal_for_testing(
 
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
-/// Measures the words the production plan spends on DCQCN and PFC state (P14 Lane B).
+/// Reports DCQCN and RoCE receiver rows, RoCE storage and PFC layout. Credit images use
+/// the same parameter slot but contribute no PFC region or PFC class words.
 pub fn mechanism_plane_words_cuda_for_testing(
     image: &SimulationImage,
     config: CudaConfig,
@@ -1973,9 +1926,8 @@ pub fn size_cuda_plan_for_testing(
     .map_err(|error| CudaError::Validation(error.to_string()))
 }
 
-/// P18 stage 2b: one plan's arena capacities and seeded records, per LP and per stream (tests
-/// only). `partition` names the partition of `map` whose plan is read; `None` reads the whole
-/// image's plan.
+/// Test-only arena capacities and seeded records by LP and stream. The report covers
+/// the requested partition or the whole image when no partition is specified.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2115,8 +2067,8 @@ pub fn cuda_partition_plan_report_for_testing(
     })
 }
 
-/// P18 stage 2b: whether the plan of the one partition of a single-partition map is the whole
-/// image's plan, word for word (tests only): ownership of every LP changes nothing.
+/// Checks that assigning every LP to a single partition leaves the whole-image plan
+/// unchanged, word for word.
 #[cfg(feature = "planner-test-hooks")]
 #[doc(hidden)]
 pub fn cuda_single_partition_plan_is_whole_for_testing(
@@ -2241,22 +2193,23 @@ impl CudaPlan {
         ]
     }
 
-    /// Bytes the plan places on the device: every plane and `tcp_state`, as
-    /// `size_cuda_plan_for_testing` reports them (P16 D2).
+    /// Device bytes across all 28 planes and `tcp_state`, as reported by
+    /// `size_cuda_plan_for_testing`.
     fn device_bytes(&self) -> usize {
         crate::device_sizing::device_bytes(&self.plane_words(), self.tcp_state.len())
             .expect("the planner checked every device plane before packing")
     }
 
-    /// Bytes of the plan's planes held on the host until upload: every plane but the all-zero
-    /// ones, which the device allocates itself (P18 c2a).
+    /// Bytes of plane data held on the host until upload. The device creates zero-filled
+    /// planes from their lengths alone.
     fn host_bytes(&self) -> usize {
         crate::planner_capacity::host_plane_bytes(&self.plane_words(), self.device_bytes())
     }
 
-    /// Refuses the plain round kernel on this plan, before it is uploaded, if the plan holds any
-    /// state a `MECHANISMS`-guarded kernel branch would act on
-    /// ([`crate::device_mechanism::plain_round_kernel_refusal`]).
+    /// Before upload, check region offsets, generator and receiver rows, and live packets
+    /// for state the plain kernel cannot handle. The shared offset covers PFC and credit.
+    /// Image selection checks ECN policy separately. See
+    /// [`crate::device_mechanism::plain_round_kernel_refusal`].
     fn refuse_plain_round_kernel(&self) -> Result<(), CudaError> {
         let plan = crate::device_mechanism::UploadedPlan {
             pfc_offset: self.params[PARAM_PFC_OFFSET],
@@ -2275,8 +2228,8 @@ impl CudaPlan {
             queue_records: &self.queue_records,
             in_service: &self.in_service,
             stream_state: &self.stream_state,
-            // P18 c2a: the stream rings are all zero at upload and every stream's count is 0, so
-            // the check reads no record; a count it would read fails closed as a malformed plan.
+            // Stream rings start empty. With no backing records here, any attempt to
+            // read a live stream record makes the plain-kernel check reject the plan.
             stream_records: &[],
             stream_count: self.stream_layout.stream_count,
             service_stream_base: self.stream_layout.service_stream_base,
@@ -2338,11 +2291,11 @@ struct CudaPlan {
     dispatch_capacity: usize,
 }
 
-/// P18 stage 2b (ruling R1(a)): the LPs one partition's plan owns.
+/// LPs owned by one partition.
 ///
-/// LP, packet and stream identifiers stay global. Source- and destination-owned tables use
-/// compact rows; routing descriptors, stage dependencies and PFC class words stay replicated.
-/// A cut channel has both its consumer's ring and its producer's shadow ring.
+/// LP, packet and stream IDs stay global. Source and destination tables use compact rows.
+/// Routing descriptors, stage dependencies and PFC class words stay replicated. A channel
+/// crossing partitions has a ring at the consumer and a shadow ring at the producer.
 #[derive(Clone, Copy)]
 pub(crate) struct PlanOwnership<'map> {
     map: &'map crate::partition::PartitionMap,
@@ -2531,7 +2484,7 @@ struct TcpLayout {
     ledger_meta_offset: usize,
     /// The RoCE receiver region, a tail of `tcp_state`; `None` without queue-pair receivers.
     roce_offset: Option<usize>,
-    /// The stage region (P16 G1), just before the RoCE region; `None` without stages.
+    /// Stage region before the RoCE region, or `None` without stages.
     stage_offset: Option<usize>,
 }
 
@@ -2661,8 +2614,8 @@ fn prepare_tcp_state(
         state[row + 1] = capacity as u64;
         state[row + 2] = resident;
         state[row + 3] = 0;
-        // Mutation site H1: a seeded ring starts unrotated, and its high-water starts at the
-        // resident count so a flow that never inserts still reports its true peak.
+        // The seeded ledger starts at head zero. Count its resident records toward the
+        // peak even if the flow never appends another segment.
         state[row + LEDGER_META_HEAD] = 0;
         state[row + LEDGER_META_HIGH_WATER] = resident;
         if let Some(segments) = segments {
@@ -2680,7 +2633,7 @@ fn prepare_tcp_state(
         }
     }
     debug_assert_eq!(next.max(1), storage.packed_words);
-    // P16 G1: the stage region precedes the RoCE region, which stays the tail of `tcp_state`.
+    // Append stages first so the RoCE region remains at the end of `tcp_state`.
     let stage_offset = crate::device_stage::append_stage_region(image, has_stages, &mut state)
         .map_err(|error| CudaError::Validation(error.into()))?;
     let roce_offset = if flow_rows.is_partitioned() {
@@ -2758,7 +2711,7 @@ impl CudaPlan {
         )
     }
 
-    /// P18 stage 2b: the plan of one partition, `ownership` (ruling R1(a)).
+    /// Build a plan restricted to the LPs in `ownership`.
     pub(crate) fn new_partitioned(
         image: &SimulationImage,
         exclusive_horizon_ns: Option<u64>,
@@ -2852,8 +2805,8 @@ impl CudaPlan {
             TcpMinimumPacketSize::One,
             capacity_mode,
         );
-        // P16 G2: which flows share a concurrency bound (ruling G7: a host's unfinished stages),
-        // decided once. `None`, with nothing allocated, without stages or windowed queue pairs.
+        // Group unfinished stages by host once for the plan. Images without stages or
+        // windowed queue pairs need no concurrency table.
         let concurrency = crate::stage_sizing::SizingConcurrency::for_image(image);
         let initial_by_payload = image
             .initial_packets
@@ -2862,14 +2815,14 @@ impl CudaPlan {
             .map(|packet| (packet.id, packet))
             .collect::<BTreeMap<_, _>>();
         let mut orphan_packets = crate::tcp_ledger::initial_non_tcp_orphan_packets(image);
-        // Design note F3: a queue pair's tokens stay resident for its life even with no live
-        // event, so readback pins them with the orphans.
+        // Retain each queue pair's pacing token even when no live event references it.
+        // Readback restores these tokens with the orphan packets.
         orphan_packets.extend(crate::device_mechanism::queue_pair_tokens(
             image,
             &initial_by_payload,
         ));
-        // P18 stage 2b: an orphan is kept by the partition that owns its flow's source, so the
-        // partitions' slices hold each exactly once.
+        // The partition that owns the flow's source retains its orphans so each appears
+        // in exactly one result slice.
         if let Some(ownership) = ownership {
             orphan_packets.retain(|packet| {
                 image
@@ -2928,8 +2881,9 @@ impl CudaPlan {
             let group = concurrency
                 .as_ref()
                 .and_then(|concurrency| concurrency.group(flow_index));
-            // Ruling G8: a windowed queue pair holds at most a window of its data in its source
-            // host's queue and a window of its feedback in its receiver's, however long a pause.
+            // For windowed pairs without retransmission timers, charge a window of data at
+            // the sender and a window of feedback at the receiver. A NACK can cause a rewind
+            // and a capacity retry.
             let window = concurrency
                 .as_ref()
                 .and_then(|concurrency| concurrency.window_packets(flow_index));
@@ -2958,8 +2912,7 @@ impl CudaPlan {
             }
             legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(4);
             if capacity_context.dcqcn_generator(image, flow_index) {
-                // A DCQCN source owns one live timer chain, pacing (the Mellanox-form controller
-                // has no timer event, P16).
+                // Only the pacer needs a timer. The DCQCN controller advances on demand.
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(1);
             }
             if capacity_context.roce_generator(image, flow_index) {
@@ -2968,12 +2921,10 @@ impl CudaPlan {
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(2);
             }
             if capacity_context.tcp_generator(image, flow_index).is_some() {
-                // Timeout events are intentionally heap-class. Under the live-state contract
-                // (Mechanism API errata E5) a superseded timeout is removed at the invalidating
-                // edge and disarm precedes re-arm inside one transition, so a source-owned flow
-                // holds at most one live timer record. Do not restore a per-attempt reservation:
-                // imported timeouts that no armed timer owns are covered by the separate
-                // initial-event floor in `device_sizing`.
+                // TCP timeouts use the fallback heap. Each transition removes a superseded
+                // timeout before rearming, so each source flow needs one live timer slot.
+                // The initial-event floor in `device_sizing` covers imported timeouts that
+                // no armed timer owns.
                 legacy_fel_caps[source_slot] = legacy_fel_caps[source_slot].saturating_add(
                     capacity_context.tcp_fallback_timer_bound(image, flow_index, data_count),
                 );
@@ -3010,8 +2961,8 @@ impl CudaPlan {
             fel_charges.apply(concurrency, &mut legacy_fel_caps);
             concurrency.add_compute_timers(&mut legacy_fel_caps);
         }
-        // P16 H2: an unfired stage notify holds a timer at its source and, without streams, its
-        // arrival in its target's heap; with streams the arrival rides its lane's stream.
+        // An unfired stage notification needs a source timer. Its arrival uses the
+        // lane's stream when enabled and the target heap otherwise.
         let notify = crate::device_sizing::notify_capacities(image);
         if let Some(notify) = &notify {
             for &(node, count) in notify.sources.iter().chain(&notify.targets) {
@@ -3156,7 +3107,7 @@ impl CudaPlan {
             }
         }
 
-        // P18 stage 2b (R1(a)): a foreign LP has no FEL or queue headroom.
+        // Foreign LPs reserve no event or queue slots in this partition.
         if let Some(ownership) = ownership {
             for (slot, ((fel, legacy), queue)) in fel_caps
                 .iter_mut()
@@ -3199,9 +3150,8 @@ impl CudaPlan {
             },
             |capacity| capacity.max(config.capacity_floors.outbox_events_total),
         );
-        // `outbox_capacity` is uploaded as `P_OUTBOX_CAPACITY` on both paths; only the legacy
-        // path's `days_exchange_prefix` reads it (a streams plan launches no staged exchange, P18),
-        // and only the legacy path allocates the arena it bounds.
+        // Both paths upload `P_OUTBOX_CAPACITY`. Only the staged exchange allocates the
+        // full arena and reads that limit in `days_exchange_prefix`.
         let outbox_records = if config.streams_enabled {
             crate::device_sizing::STREAMS_OUTBOX_RECORD_SLOTS
         } else {
@@ -3220,8 +3170,8 @@ impl CudaPlan {
                 );
             }
         }
-        // P18 ring writes: the streams path stages nothing (`append_remote` writes the channel
-        // rings), so only the legacy heap path gets staging capacity.
+        // With streams, `append_remote` writes directly into channel rings. Only the
+        // heap path needs staging space.
         if config.streams_enabled {
             remote_capacities.fill(0);
         }
@@ -3568,9 +3518,8 @@ impl CudaPlan {
             .filter(|event| plan_owns(ownership, event.target.0 as usize))
         {
             let packet = if event.kind == EventKind::RetransmissionTimeout {
-                // P15: a queue pair's timeout carries its resident pacing token (Scalar's
-                // `host_retransmission_timeout` falls through to the queue pair exactly when the
-                // payload is a `RocePacingTimer`); every other timeout is a TCP timer's.
+                // As in Scalar's `host_retransmission_timeout`, a RoCE timeout carries the
+                // pair's resident `RocePacingTimer` token. The other timeouts belong to TCP.
                 match initial_by_payload.get(&event.payload) {
                     Some(token) if token.kind == PacketKind::RocePacingTimer => *token,
                     _ => timer_packet_for(image, *event)?,
@@ -3587,7 +3536,7 @@ impl CudaPlan {
             )?;
         }
 
-        // P18 c9: identical routes share one copy in the `routes` plane.
+        // Identical routes share one copy in the `routes` plane.
         let mut routes = crate::device_plane::RoutePlane::new();
         let mut flows = vec![0_u64; image.flows.len().max(1) * FLOW_WORDS];
         for flow in &image.flows {
@@ -3807,9 +3756,9 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
                 continue;
             }
             if let FlowGeneratorKind::Roce(roce) = generator.kind {
-                // P15: an estimate (remaining fresh packets and one resend of the outstanding
-                // window); an overflow takes the capacity retry. The pacing token is a zero-byte
-                // packet the initial count skips.
+                // Estimate fresh packets and one resend of the outstanding window.
+                // Extra resends can trigger a capacity retry. The initial count excludes
+                // the zero-byte pacing token.
                 data_counts[index] = data_counts[index].saturating_add(
                     crate::device_sizing::roce_data_packet_estimate(image, generator, roce),
                 );
@@ -3870,8 +3819,8 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
     }
     for state in &image.host_states {
         for generator in &state.generators {
-            // One ACK (TCP) or at most one CNP (DCQCN) per data packet; a queue pair's receiver
-            // answers a data arrival with at most one ACK or NACK (P16: no CNP).
+            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE arrival
+            // produces at most one ACK or NACK, with no separate CNP.
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
@@ -3895,7 +3844,7 @@ fn flow_packet_counts(image: &SimulationImage) -> Result<(Vec<usize>, Vec<usize>
 
 struct FlowRouteCapacities<'a> {
     lookahead: Option<u64>,
-    /// The flow's concurrency group if it is an unfinished stage (P16 G2, ruling G7).
+    /// Concurrency group for an unfinished stage, if any.
     group: Option<u32>,
     fel_charges: &'a mut crate::stage_sizing::ConcurrentCharges,
     fel: &'a mut [usize],
@@ -4097,8 +4046,8 @@ fn flow_link_fel_bound(
     )
 }
 
-/// Per-producer remote staging capacities: 2 per node, plus every flow's round bound on each link
-/// it crosses, the bounds of a host's unfinished stages charged together (P16 G2, ruling G7).
+/// Reserve two staging slots per producer, then add the round bound for each flow on each
+/// link it crosses. Apply the concurrency groups for each host's unfinished stages.
 fn derived_remote_capacities(
     image: &SimulationImage,
     capacity_context: &PlannerCapacityContext,
@@ -4113,8 +4062,8 @@ fn derived_remote_capacities(
         let feedback_count = feedback_counts[index];
         let data_count = counts[index].saturating_sub(feedback_count);
         let group = concurrency.and_then(|concurrency| concurrency.group(index));
-        // A windowed pair with its timeout off has at most its window's packets, and as many
-        // feedback packets, in the network at once (ruling R11 (b)).
+        // For pairs without a retransmission timer, the window estimate can reduce the
+        // per-link charge for both data and feedback.
         let window = concurrency.and_then(|concurrency| concurrency.window_packets(index));
         for (route, packet_count, packet_kind) in [
             (flow.route.as_slice(), data_count, PacketKind::Data),
@@ -4186,9 +4135,9 @@ fn prepare_streams(
         image.nodes.len() * ARENA_META_WORDS,
     )?;
     if !config.streams_enabled {
-        // The per-round FEL root cache is NOT a stream-path feature. `days_horizon_sweep`
-        // publishes it and O1.4's count/write pair reads it in both stream modes, so a legacy plan
-        // allocates the region too — at offset 0, since it has no stream metadata in front of it.
+        // In both exchange modes, `days_horizon_sweep` caches the earliest event for each LP.
+        // The worklist count and write passes use that snapshot. Without stream metadata,
+        // the cache starts at offset zero.
         let round_scratch_words = crate::device_sizing::round_scratch_words(image.nodes.len())
             .ok_or_else(|| CudaError::Validation("round scratch size overflows usize".into()))?;
         return Ok(PreparedStreams {
@@ -4313,10 +4262,9 @@ fn prepare_streams(
         }
     }
 
-    // P17 merge: the device reads only each LP's inbound channels and the service stream that
-    // ends them (`days_exchange_merge`), so only that prefix of the sorted list is stored. The
-    // LP's metadata keeps the whole list's length, the number of streams it owns, which sizes its
-    // active list (one entry per owned stream plus the heap entry).
+    // Store the sorted prefix that `days_exchange_merge` reads, through the service
+    // stream after all inbound channels. Keep the full stream count in LP metadata
+    // to size the active list for every owned stream plus the heap.
     let lp_stream_id_prefix =
         |streams: &[u64]| streams.partition_point(|&stream| stream < generator_stream_base as u64);
     let lp_stream_id_words = lp_streams
@@ -4364,7 +4312,7 @@ fn prepare_streams(
         // Keep the retired identity slot here to preserve every unclipped round-table address.
         take_words(&mut next, channel_count, 1)?;
     }
-    // T21 fix 2: the per-round FEL root cache, two words per LP.
+    // Cache the root time and validity flag for each LP for this round.
     let round_scratch_offset = take_words(
         &mut next,
         crate::device_sizing::round_scratch_words(node_count)
@@ -4696,7 +4644,7 @@ fn zero_words(records: usize, words: usize) -> Result<Vec<u64>, CudaError> {
     Ok(vec![0; length.max(1)])
 }
 
-/// An all-zero plane of `records` records of `words` words (P18 c2a): its length only.
+/// Length of a zero-filled plane with `records` records of `words` words each.
 fn zero_plane(records: usize, words: usize) -> Result<ZeroPlane, CudaError> {
     ZeroPlane::records(records, words)
         .ok_or_else(|| CudaError::Validation("device buffer size overflows usize".into()))
@@ -4989,15 +4937,15 @@ struct CudaBuffer {
     stream: Arc<CudaStream>,
 }
 
-/// Where one uploaded plane's words come from (P18 c2a).
+/// Source of the words in an uploaded plane.
 enum PlaneSource {
     Host(Vec<u64>),
     Zero(ZeroPlane),
 }
 
 impl CudaBuffer {
-    /// Allocates an all-zero plane and zeroes it on the run's stream, before any kernel: no host
-    /// buffer of zeros is built or copied (P18 c2a).
+    /// Allocate and clear a plane on the run's stream before the first kernel launch.
+    /// This avoids building and copying a host buffer of zeros.
     fn zeroed(
         stream: &Arc<CudaStream>,
         plane: ZeroPlane,
@@ -5155,8 +5103,8 @@ struct CudaBuffers {
     dispatch_capacity: usize,
 }
 
-/// Planes readback never reads (P18 3(b)): control (screened first), flows, routes, links,
-/// outbox, worklist, remote metadata and staging, inbound metadata and producers, merge cursors.
+/// Release these planes before decoding. The fault screen already consumed the control words.
+/// The remaining planes hold routing inputs and exchange or worklist scratch space.
 const UNREAD_PLANES: [usize; 11] = [0, 4, 5, 6, 12, 13, 19, 20, 22, 23, 24];
 
 /// The planes readback copies whole, in its first wave.
@@ -5169,7 +5117,7 @@ fn live_plane(planes: &[Option<CudaBuffer>], index: usize) -> &CudaBuffer {
         .expect("readback reads only planes it has not released")
 }
 
-/// Releases readback's device planes `indices` (P18 3(b)).
+/// Release the selected planes once readback no longer needs them.
 fn release_planes(planes: &mut [Option<CudaBuffer>], indices: &[usize]) {
     for &index in indices {
         planes[index] = None;
@@ -5185,15 +5133,15 @@ impl CudaBuffers {
         Self::upload(stream, plan, provisioning, None)
     }
 
-    /// Uploads `plan`, and (P18 stage 2b) a partition's plane as the thirtieth plane.
+    /// Upload `plan` and append the optional partition data as the thirtieth plane.
     fn upload(
         stream: &std::sync::Arc<CudaStream>,
         plan: CudaPlan,
         provisioning: CudaProvisioning,
         partition: Option<Vec<u64>>,
     ) -> Result<Self, CudaError> {
-        // P16 H4 (test hooks only): the RESUME-scan counter rows, one per LP, zeroed, after every
-        // production word of `scheduler_state`, at params word 34 (`P_RESUME_SCAN_COUNT_OFFSET`).
+        // Test hooks append one zeroed RESUME counter row per LP to `scheduler_state`.
+        // Parameter word 34 records the start of these rows.
         #[cfg(feature = "cuda-test-hooks")]
         let plan = {
             let mut plan = plan;
@@ -5208,7 +5156,7 @@ impl CudaBuffers {
                 plan.params.resize(PARAM_MERGE_AUDIT_OFFSET + 1, 0);
             }
             plan.params[PARAM_RESUME_SCAN_COUNT_OFFSET] = offset as u64;
-            // P17 merge: the merge counter rows and the flow-source table (params word 35).
+            // Parameter word 35 locates the merge audit and its flow-source table.
             let merge_audit_offset = plan.stream_state.len();
             let region = crate::merge_audit::hook_region(
                 plan.params[0] as usize,
@@ -5232,8 +5180,7 @@ impl CudaBuffers {
             plan.params[8] != 0,
             plan.params[14] != 0,
         );
-        // P18 c2a: an all-zero plane is allocated and zeroed on the device; only the planes the
-        // planner wrote cross from the host.
+        // Upload populated planes and let the device clear the rest.
         let host = PlaneSource::Host;
         let zero = PlaneSource::Zero;
         let planes = [
@@ -5403,18 +5350,14 @@ impl CudaBuffers {
         image: &SimulationImage,
     ) -> Result<Vec<u64>, AttemptFailure> {
         let stream = &direct.stream;
-        // T20l fix 1: screen the attempt BEFORE the result arena crosses the bus.
-        //
-        // A capacity failure reads the LP errors and channel peaks, plus TCP ledger metadata
-        // when the selected fault needs it. The simulation's result arenas stay on the device.
+        // Check the control words before reading any result arena. Capacity faults need
+        // LP errors and any tracked channel peaks. A segment-ledger fault also needs
+        // per-flow occupancy data.
         let control = screen_plane_words(stream, self.planes[0].slice(..), "control plane screen")?;
         if control[CONTROL_ERROR] != 0 {
             let error = decode_device_error(&control);
-            // T20i layer 2: a ledger fault reports the WHOLE per-flow occupancy vector, not just
-            // the first offender. Layer 1 measured 377 of 262,144 frontier flows above the derived
-            // floor, so first-offender keying would need up to 377 sequential replans; one vector
-            // sizes every flow in a single replan. The payload is one pass over 6 words per flow,
-            // and under the screen those 6 words per flow are also all that is copied back.
+            // Read the ledger metadata for all source flows so one retry can grow
+            // several ledgers from their individual peaks. The records stay on the device.
             let ledger_high_water = matches!(
                 error,
                 CudaError::CapacityExceeded {
@@ -5497,9 +5440,9 @@ impl CudaBuffers {
         Ok(peaks)
     }
 
-    /// Reads back and decodes a successful attempt's complete state: every LP's, or (P18 stage 2b)
-    /// only the LPs `owned` selects. The TCP ledger seeds are returned apart from the resident
-    /// packets, and only those of flows whose source is owned.
+    /// Decode all LPs after a successful attempt, or just the LPs selected by `owned`.
+    /// Return TCP ledger seeds separately from resident packets and include only seeds
+    /// whose source belongs to this slice.
     fn read_back<'module>(
         self,
         direct: &DirectCuda,
@@ -5511,22 +5454,14 @@ impl CudaBuffers {
     ) -> Result<(Decoded, &'module CudaFunction), AttemptFailure> {
         let image = run_image.image();
         let stream = &direct.stream;
-        // P18 3(b): readback copies out only what the decode reads and releases each device plane
-        // as soon as its words are on the host, so the decode, which builds the result, runs with
-        // the device plan freed rather than beside it. A plane readback never reads is released
-        // now; the rest after their wave below.
+        // Release unused planes now and the others as their reads finish. This reduces
+        // the memory held alongside the decoded result.
         let mut planes = self.planes.into_iter().map(Some).collect::<Vec<_>>();
         release_planes(&mut planes, &UNREAD_PLANES);
 
-        // T20l fix 2: on a SUCCESSFUL attempt, copy the LIVE regions rather than the arena.
-        //
-        // Transliteration of `MetalBuffers::finish`; see that function's comment for the three
-        // plane classes (elided, read whole, compacted) and their justification. At the RQ9
-        // frontier the elided planes alone are 691,104,103 of 2,394,309,899 words, of which
-        // `remote_staging` is 657,667,584.
-        // The copies are batched behind one synchronization each, exactly as the pre-fix readback
-        // batched its 29 planes: three waves — the fixed-width planes, the three bounded metadata
-        // regions that need `params` first, then the gathered arenas inside `DirectCuda::compact`.
+        // Batch copies in dependency order. Read fixed-width planes first, then use the
+        // parameters to locate the metadata for each arena. `DirectCuda::compact` gathers
+        // live records in decoder order, including rings that wrap around.
         let mut whole = Vec::with_capacity(WHOLE_PLANES.len());
         let mut readback_error = None;
         for index in WHOLE_PLANES {
@@ -5626,8 +5561,7 @@ impl CudaBuffers {
         let channel_warm_start = channel_floors
             .map(|floors| floors.converged_with_high_water(&stream_state[meta_words..]))
             .unwrap_or_default();
-        // P16 G1: the stage rows, read only when the plan holds a stage region (a stageless image
-        // issues the same readback requests as before).
+        // Read stage rows only when the plan includes a stage region.
         let stage_rows = if params[PARAM_STAGE_OFFSET] != NONE {
             let [rows] = bounded_plane_words(
                 stream,
@@ -5642,8 +5576,7 @@ impl CudaBuffers {
         } else {
             None
         };
-        // P15: the RoCE receiver region, read only when the plan holds one (a non-QP image issues
-        // the same readback requests as before).
+        // Read the RoCE receiver region only when present.
         let roce_region = if params[PARAM_ROCE_OFFSET] != NONE {
             let [region] = bounded_plane_words(
                 stream,
@@ -5819,13 +5752,12 @@ impl CudaBuffers {
         // Every word the decode reads is on the host: the device plan is released before it.
         drop(planes);
 
-        // P18 c5: the result's host and switch states are the run image's own, moved out of a
-        // validated image the run consumes, or a clone of a borrowed one; the decoders below read
-        // the input states only through them, each before writing it.
+        // Reuse the consumed image's host and switch states or clone them for a borrowed
+        // image. Each decoder must read the input state before overwriting it.
         let (mut host_states, mut switch_states) = run_image.take_states();
         let image = run_image.image();
-        // P16 G1: stage state first, so the queue-pair decoder knows which anchors a release moved
-        // and the parked-set recomputation sees the decoded releases (design note §1.5).
+        // Decode stages before restoring pacer anchors and rebuilding the parked sets.
+        // A stage released during this run can move its pair's pacing anchor.
         let released = match &stage_rows {
             None => Vec::new(),
             Some(rows) => crate::device_stage::decode_stage_rows(rows, image, &mut host_states)
@@ -5964,8 +5896,8 @@ impl CudaBuffers {
                         }
                     }
                     for receiver in &mut state.tcp_receivers {
-                        // T20l fix 2: the receiver state region is contiguous and read whole, so
-                        // it is rebased to its own start; the out-of-order ranges are gathered.
+                        // Index contiguous receiver rows from the start of the copied region.
+                        // The gather packs their out-of-order ranges separately.
                         let local = flow_rows
                             .target(receiver.flow.0 as usize)
                             .expect("receiver belongs to its host");
@@ -6308,16 +6240,13 @@ struct Decoded {
 
 /// The maximum attempt DAG, in launch order.
 ///
-/// T21 fix 1 (`evidence/P12/aterm-fixes.md` §3.4) splits the phases that swept Θ(nodes + channels)
-/// from a grid of one block into a full-grid `_sweep` launch plus a width-1 launch that combines
-/// the sweep's per-block partials. The **launch boundary is the barrier**: nothing in the kernels
-/// synchronizes across blocks inside a launch. That costs extra launches, which the analysis
-/// budgeted for at ≤0.11 % of a round, and buys the whole grid for the sweeps.
-/// T24 omits only `days_round_finalize_sweep` for a streams+Summary lowered plan. P18 ring writes
-/// omit the legacy staged exchange (`days_exchange_prefix`, `days_exchange_scatter`) from every
-/// streams plan: producers write the channel rings directly and `days_exchange_merge` publishes
-/// them. A streams plan dispatches ten entries under Full observations and nine under Summary; a
-/// legacy plan dispatches all twelve. [`attempt_kernel_launched`] decides.
+/// Each full-grid `_sweep` computes per-block partials. A single block combines them in
+/// the next launch. The launch boundary supplies the barrier between blocks.
+///
+/// Without streams all twelve kernels run. With streams, producers write directly to the
+/// channel rings and `days_exchange_merge` publishes the records. This skips the exchange
+/// prefix and scatter, leaving ten launches for Full observations. Summary also skips
+/// `days_round_finalize_sweep`, leaving nine. See [`attempt_kernel_launched`].
 const KERNEL_NAMES: [&str; 12] = [
     "days_horizon_sweep",
     "days_horizon",
@@ -6332,19 +6261,16 @@ const KERNEL_NAMES: [&str; 12] = [
     "days_round_finalize_sweep",
     "days_round_finalize",
 ];
-/// T20l fix 2's readback gather. Deliberately outside [`KERNEL_NAMES`]: it is not part of the
-/// captured attempt DAG, does not take the uniform 29-plane ABI, and is launched only after an
-/// attempt has been screened as successful.
+/// The readback gather runs only after the attempt passes the error screen. It uses its
+/// own argument layout and runs outside the captured graph.
 const COMPACT_KERNEL_NAME: &str = "days_compact_gather";
-/// The position of the round kernel in [`KERNEL_NAMES`]. `days_round` there is the plain build; a
-/// run whose image holds DCQCN or PFC state launches [`MECHANISMS_ROUND_KERNEL_NAME`] in its place.
+/// Position of `days_round` in [`KERNEL_NAMES`]. Both mechanisms builds substitute
+/// [`MECHANISMS_ROUND_KERNEL_NAME`] here.
 const ROUND_KERNEL_INDEX: usize = 4;
-/// P14: the round kernel with the DCQCN and PFC transitions compiled in. See
-/// [`crate::RoundKernel`].
+/// Round entry point shared by the PFC and credit specializations of [`crate::RoundKernel`].
 const MECHANISMS_ROUND_KERNEL_NAME: &str = "days_round_mechanisms";
-// T20l fix 2: one thread per entity, and an entity's work is bounded by its own live count. 256
-// keeps the launch a whole number of warps without reserving the maximum block footprint; the
-// gather's output does not depend on it.
+// Each thread gathers one entity's live records. A block of 256 uses whole warps
+// without reserving the maximum block footprint. Block size does not affect the output.
 const COMPACT_THREADS_PER_BLOCK: usize = 256;
 /// Launches that need the full [`LANES`]-wide block their deterministic reduction assumes.
 const CONTROL_KERNELS: [usize; 7] = [0, 1, 5, 6, 7, 10, 11];
@@ -6388,36 +6314,14 @@ struct DirectCuda {
     provisioning: CudaProvisioning,
 }
 
-/// P14 round 4: one loaded CUDA module and the kernels a run launches from it. A run owns it.
+/// One run's CUDA module and kernel handles.
 ///
-/// Each build supplies the 12 attempt slots, including its own round kernel, plus the readback
-/// gather and the merge specialization for clipped attempts. A run loads its module before
-/// planning or allocating buffers, captures its graphs from that module, and drops it at the end.
-/// The executor holds no module, and no other round module is loaded in the context while a run
-/// sets up or executes ([`HeldRoundModule`]).
+/// Direct runs select the plain module or one of the PFC and credit mechanisms modules.
+/// Each provides the twelve attempt slots and readback gather. The first clipped attempt
+/// also resolves the tracked merge. Every graph and gather in the run uses that same module.
 ///
-/// Why one module per run, and not both loaded once in [`DirectCuda::new`] as round 3 had it:
-/// round 3's modules are code- and layout-identical to their references (`main` for plain, the P14
-/// control for mechanisms), yet runs kept a device-time residue against them. The diagnosis
-/// (`evidence/P14/diag3/instruments.md` and `evidence/P14/diag3-timing.md` in days-gpu) shows:
-/// - data-buffer placement is excluded: every data buffer sits at the same device address with
-///   one module loaded or two;
-/// - intra-module layout is excluded, by the comparator that found the modules layout-identical
-///   to their references;
-/// - the residue was reproduced with the other module loaded at initialization, and was absent
-///   with it never loaded or loaded after graph capture (retry-free runs);
-/// - the device addresses of each module's code cannot be observed through the driver API; load
-///   order is known from the source;
-/// - on the mechanisms path, placement / load order is supported: round 3 loaded the mechanisms
-///   module second, where the P14 control loads it first. It remains a candidate alongside graph
-///   instantiation with both modules loaded and other load-time work (the per-module function
-///   and thread-limit queries);
-/// - on the plain path, load order is not a candidate (round 3 loaded the plain module first, as
-///   `main` does) and placement is disfavoured. That leaves graph instantiation with both modules
-///   loaded and other load-time work;
-/// - this list is not exhaustive, and the mechanism is not identified.
-///
-/// One module per run is the design that this parity evidence covers.
+/// [`HeldRoundModule`] keeps other runs from loading a second module into the same context
+/// during buffer allocation, graph capture, execution or readback, including across retries.
 struct RoundModule {
     /// The round-kernel build this module carries.
     build: RoundKernel,
@@ -6428,7 +6332,7 @@ struct RoundModule {
     /// The attempt DAG in [`KERNEL_NAMES`] order, with this module's round kernel at
     /// [`ROUND_KERNEL_INDEX`].
     functions: Vec<CudaFunction>,
-    /// T20l fix 2: the readback gather.
+    /// The readback gather from this module.
     compact_function: CudaFunction,
     /// Test-only: counts this module as loaded until it is dropped.
     #[cfg(feature = "cuda-test-hooks")]
@@ -6500,8 +6404,8 @@ impl RoundModule {
         Self::load_from(direct, build, Self::fatbin(build, credit))
     }
 
-    /// [`Self::load`] from `fatbin`, a module whose round kernel is `build`'s (P18 stage 2b: the
-    /// partitioned module carries the mechanisms round kernel).
+    /// Loads the supplied fatbin and resolves the round entry point for `build`.
+    /// Partitioned runs supply their own fatbin with the mechanisms round kernel.
     fn load_from(
         direct: &DirectCuda,
         build: RoundKernel,
@@ -6594,13 +6498,11 @@ impl RoundModule {
 }
 
 impl DirectCuda {
-    /// The most bytes one plan may place on the device ([`plan_memory_limit`]) (P16 D2).
+    /// Queries the memory budget for one plan using [`plan_memory_limit`].
     ///
-    /// The stream is synchronized first; the free figure it matters for is the discrete-GPU limit. A discarded attempt's buffers are freed with
-    /// stream-ordered `cuMemFreeAsync` when the context supports it; the freed memory stays in the
-    /// device's default pool, and reaches the free count only once a synchronization releases it
-    /// (release threshold 0). Without the synchronization a capacity retry could see the previous
-    /// attempt's memory as still in use and refuse a plan that fits.
+    /// Synchronize the stream first. If a discarded attempt used `cuMemFreeAsync`, its
+    /// buffers may still be in the default pool. With a zero release threshold, synchronization
+    /// returns those bytes to the free count before the next attempt checks its budget.
     fn device_memory_limit(
         &self,
         configured: Option<usize>,
@@ -6628,12 +6530,10 @@ impl DirectCuda {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Takes the device's execution guard, then loads `build`'s round module under it.
-    ///
-    /// The load must happen under the guard. Loaded before it, a concurrent run on this device
-    /// could have the other build's module in the context while this run allocates its buffers
-    /// and captures its graph, which is the state P14 round 4 removes. On a load or check failure
-    /// the module (if loaded) is unloaded and the guard released before the error returns.
+    /// Acquires the device's execution guard before loading the selected module. A concurrent
+    /// run on this device must wait until the current run unloads its module, even if the
+    /// current run is still planning. A load or thread-limit failure drops any loaded module
+    /// and releases the guard before returning the error.
     fn hold_round_module(
         &self,
         build: RoundKernel,
@@ -6701,7 +6601,7 @@ impl DirectCuda {
         })
     }
 
-    /// T20l fix 2: gathers each arena's live records into a dense buffer and reads that back.
+    /// Gathers each arena's live records into a dense buffer for readback.
     ///
     /// One launch per arena on the owning stream, then one synchronization for all of them. Every
     /// extent comes from [`CompactionPlan`], i.e. from device-written meta words; an arena whose
@@ -7159,8 +7059,8 @@ struct CudaTiming {
 
 /// Copies one bounded device word range to the host and waits for it.
 ///
-/// T20l fix 1's screen needs a handful of words before the result arena is transferred, so each
-/// screen copy synchronizes on its own rather than joining the batched result readback.
+/// The error screen must finish before the result arenas are transferred, so each small
+/// screening copy synchronizes independently of the batched readback.
 fn screen_plane_words(
     stream: &std::sync::Arc<CudaStream>,
     view: CudaBufferView<'_>,
@@ -7244,8 +7144,8 @@ mod tests {
         );
     }
 
-    /// P18 c6 after c5: the admission's host heap counts the readback's copy of the states only
-    /// when readback makes one (a borrowed image), and the plan's host planes when they are larger.
+    /// Readback adds a copy of the states only for borrowed images. The host budget uses
+    /// the larger of that copy and the upload planes, whose lifetimes do not overlap.
     #[test]
     fn the_host_heap_counts_a_readback_copy_only_when_readback_clones() {
         let switch = crate::SwitchState {
@@ -7309,18 +7209,9 @@ mod tests {
         );
     }
 
-    /// P16 D2 fix 1 (review M1): under Managed provisioning (an integrated GPU such as madrid's
-    /// GB10) `cuMemGetInfo`'s free figure is the kernel's MemFree, which leaves out reclaimable
-    /// page cache: on an idle madrid it read 83.1 GB, while a 102 GB managed allocation succeeded.
-    /// The limit there is derived from the total, a fixed property of the device.
-    ///
-    /// Fix 2 (review M2): the total itself is not usable, since the host keeps part of it (a
-    /// 127 GB plan on madrid's 130.6 GB was OOM-killed during upload). The limit keeps a fixed
-    /// reserve of `max(8 GiB, total / 16)`.
-    /// P18 c6 (finding F3): on a managed device the host heap shares the memory, so the limit
-    /// leaves room for it. madrid admitted a 100 GB plan beside a 30 GB host heap (122.0 GB limit,
-    /// 130.6 GB total); it is now refused. A discrete device's limit is its free memory, which the
-    /// host heap does not use.
+    /// Managed allocations share physical memory with the host. A 100 GB plan and a 30 GB
+    /// host heap exceed the budget after reserving 8 GiB on this device. Explicit device
+    /// allocations use the free count independently of the host heap.
     #[test]
     fn managed_provisioning_leaves_room_for_the_host_heap() {
         const GB: usize = 1_000_000_000;
@@ -7348,7 +7239,7 @@ mod tests {
     #[test]
     fn managed_provisioning_checks_plans_against_total_memory_less_a_reserve() {
         const GIB: usize = 1 << 30;
-        // madrid: total / 16 = 8,162,134,784 B is under the 8 GiB floor.
+        // Here `total / 16` is 8,162,134,784 bytes, below the 8 GiB floor.
         let (free, total) = (83_136_438_272, 130_594_156_544);
         assert_eq!(
             plan_memory_limit(CudaProvisioning::Managed, free, total, None, 0),
@@ -7463,8 +7354,8 @@ mod tests {
         );
     }
 
-    /// P14 round 2: the kernels carry no mechanism error code, so a device word never decodes as a
-    /// host refusal; `MechanismsKernelRequired` comes only from the host's plan check.
+    /// Only the host plan check emits `MechanismsKernelRequired`. No device error word
+    /// decodes to that refusal.
     #[test]
     fn no_device_word_decodes_as_a_plain_kernel_refusal() {
         let mut control = vec![0_u64; 20];
@@ -7481,12 +7372,9 @@ mod tests {
         }
     }
 
-    /// P14 cuda-host: the readback event decode stays force-inlined into `CudaBuffers::finish`.
-    ///
-    /// This pins the three attributes, not the codegen they produce. The codegen is checked on the
-    /// release binary by `evidence/P14/cuda-host/tooling/callsites.py` (days-gpu): `finish` must make
-    /// no out-of-line call to any of the three. Without the attributes it makes 3 / 2 / 2 such calls,
-    /// which cost E6 60% about 25 ms of host run (`evidence/P14/cuda-host.md`).
+    /// Pins the three `#[inline(always)]` attributes used in the readback loop. Verifying
+    /// that `CudaBuffers::finish` has no out-of-line calls also requires inspecting the
+    /// compiled release binary.
     #[test]
     fn readback_event_decode_is_force_inlined() {
         let source = include_str!("cuda.rs");
@@ -7506,8 +7394,8 @@ mod tests {
     fn cuda_semantic_fault_decodes_the_word_the_kernels_write() {
         let source = include_str!("cuda_kernels.cu");
         assert!(source.contains("constexpr ulong ERROR_SEMANTIC = 3;"));
-        // P18 ring writes: the producer raises 42 as an LP error naming the channel, which the
-        // continuation control copies into the control plane.
+        // The ring producer reports channel order as semantic error 42. Continuation control
+        // copies the channel identity into the control plane.
         assert!(source.contains("set_semantic_error(error, 42, channel);"));
 
         let mut control = vec![0_u64; 20];
