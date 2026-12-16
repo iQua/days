@@ -1,6 +1,5 @@
-// P14: the body of both round kernels, `days_round` and `days_round_mechanisms` in
-// `cuda_kernels.cu`, included verbatim by each after its block-scope `constexpr bool MECHANISMS`.
-// Statements only: the including kernel supplies the `DAYS_BUFFERS` parameters.
+// Both CUDA round entry points include this body directly. The enclosing kernel supplies
+// `DAYS_BUFFERS` and the compile-time `MECHANISMS` flag.
     uint lane = threadIdx.x % 32;
     if (lane >= ROUND_LPS_PER_WARP) {
         return;
@@ -102,9 +101,8 @@
         )) {
             return;
         }
-        // P16 G1: the stage pass of this transition, after its own emissions. A transition that
-        // left a continuation in `event` (a same-time TX_READY after TX_COMPLETE) is not a stage
-        // transition, and the pass ignores the continuation's kind.
+        // Check stage successors after dispatch emits the transition's events.
+        // A same-time TX_READY continuation after TX_COMPLETE cannot advance a stage.
         if (MECHANISMS && params[P_STAGE_OFFSET] != NONE && !stage_after_event(
                 node, event, state, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,

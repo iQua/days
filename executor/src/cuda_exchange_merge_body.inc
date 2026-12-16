@@ -13,26 +13,14 @@
 #endif
     // Only a streams plan with a clipped ring selects the tracked entry.
     if (TRACK_CHANNEL_HIGH_WATER || params[P_STREAMS_ENABLED] != 0) {
-        // P17 merge (`days-gpu/evidence/P17/merge/design.md`): processing keeps the LP's active
-        // list exact for every local push, pop and timer removal; only remote delivery leaves a
-        // channel that went from empty to non-empty without an entry. So the merge keeps the
-        // maintained list and appends exactly those channels.
+        // Local pushes, pops and timer removals maintain the active list. For each inbound
+        // channel, publish the producer's batch by increasing the count. Append its head
+        // only when the channel was empty and the batch makes it nonempty.
         //
-        // P18 ring writes: this is also where remote delivery happens. Each inbound channel's
-        // producer wrote its `b` records at the ring's tail during processing (`append_remote`)
-        // and counted them in the channel's batch word; the publish is `count += b`, the step that
-        // makes them visible. A channel with `b != 0` that was empty before it is exactly a
-        // channel without an entry. The LP's stream list holds its inbound channels, ascending,
-        // then its service stream; `stream_state[meta + 1]` counts every stream the LP owns,
-        // generators included.
-        //
-        // The list's order is not canonical: every reader is order-independent (event keys are
-        // unique; `fel_peek` takes a strict minimum, the continuation predicate is universal),
-        // and the list is device scratch, never read back. The heap entry is moved back to index
-        // 0, where every merge left it before P17, so `active_find(NONE)` costs what it did.
-        //
-        // No capacity check: the list holds at most one entry per stream the LP owns plus the
-        // heap entry, and its region holds `stream_state[meta + 1] + 1` entries.
+        // The inbound prefix ends at the service stream. The list has one slot per owned
+        // stream, including generators, plus one for the heap. Restore the heap to index zero
+        // when present. Other entries can appear in any order because the next event is the
+        // unique minimum over the list.
         ulong meta =
             params[P_LP_STREAM_META_OFFSET] +
             ulong(target) * LP_STREAM_META_WORDS;

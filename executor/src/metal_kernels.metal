@@ -7,12 +7,10 @@ using namespace metal;
 #define DAYS_CREDIT 0
 #endif
 
-// P14: whether the DCQCN and PFC transitions are compiled into `days_round`. The host builds two
-// `days_round` pipelines from this one library, specialized with false and true, and dispatches
-// exactly one per run, chosen from the image (`RoundKernel::for_image`): true when the image holds
-// any DCQCN or PFC state. Every Lane B entry point is guarded by it, mirroring `MECHANISMS` in
-// `cuda_kernels.cu`. The false specialization carries no device-side stop: the host refuses it on
-// any plan holding DCQCN or PFC state (`device_mechanism::plain_round_kernel_refusal`).
+// `RoundKernel::for_image` selects the mechanisms specialization for DCQCN, RoCE, ECN
+// marking, stages, PFC or credit. This constant guards the same entry points as CUDA's
+// `MECHANISMS`. The host checks the uploaded plan before dispatching the plain kernel
+// (`device_mechanism::plain_round_kernel_refusal`), so it needs no device-side check.
 constant bool DAYS_MECHANISMS [[function_constant(0)]];
 
 constant uint EVENT_WORDS = 14;
@@ -34,9 +32,9 @@ constant uint OUTBOUND_ENTRY_WORDS = 2;
 constant uint CHANNEL_BATCH_WORDS = 4;
 constant uint ACTIVE_STREAM_ENTRY_WORDS = 5;
 constant uint TCP_RECEIVER_WORDS = 7;
-// T20i ledger-ring metadata layout, mirrored word-for-word by `executor/src/tcp_ledger_ring.rs`:
+// TCP ledger ring metadata matches `executor/src/tcp_ledger_ring.rs`.
 //   +0 record-arena offset  +1 capacity  +2 count
-//   +3 armed fallback-heap slot + 1 (T20g live-state contract)
+//   +3 armed fallback-heap slot + 1, or zero if unarmed
 //   +4 ring head            +5 occupancy high-water mark
 constant uint TCP_LEDGER_META_WORDS = 6;
 constant uint TCP_LEDGER_RECORD_WORDS = 5;
@@ -99,26 +97,21 @@ constant uint P_STREAM_ORDER_CHECKS = 27;
 constant uint P_TCP_RECEIVER_OFFSET = 28;
 constant uint P_TCP_LEDGER_META_OFFSET = 29;
 constant uint P_ROUND_THREADS = 30;
-// T21 fix 2. Word offset, inside `stream_state`, of the per-round FEL root cache: two words per
-// LP, `{root time, validity}`. `days_horizon_sweep` evaluates `fel_root_time` once per node and
-// writes it here; O1.4's reset/count and prepare/write passes each read it instead of re-running
-// the query, which `evidence/P12/perround-upperbound.md` §1.5.2 measured at three full-width
-// evaluations per round over a read set nothing between the call sites writes.
-//
-// The region is device scratch: written and consumed inside one attempt, never decoded by the
-// readback (which reads only `stream_state`'s metadata prefix), never part of complete state.
+// The round scratch region in `stream_state` starts with two words per LP, {root time, validity}.
+// `days_horizon_sweep` evaluates `fel_root_time` once per owned LP. Reset and prepare can reuse it
+// because no intervening write affects the FEL. Readback excludes this scratch from complete state.
 constant uint P_ROUND_SCRATCH_OFFSET = 31;
 constant uint ROUND_SCRATCH_CACHE_WORDS = 2;
-// P14 Lane B T4: absolute offset of the PFC region in `scheduler_state`, or NONE when the image
-// carries no PFC state. Layout in `executor/src/device_pfc.rs`.
+// Absolute offset in `scheduler_state`, untagged for PFC or tagged with `CREDIT_REGION_FLAG`
+// for credit. `NONE` means neither region exists. See `device_pfc.rs` and `device_credit.rs`.
 constant uint P_PFC_OFFSET = 32;
-// P15 lane R4: absolute offset of the RoCE receiver region in `tcp_state`, or NONE without queue-pair
+// Absolute offset of the RoCE receiver region in `tcp_state`, or NONE without queue-pair
 // receivers. Layout in `executor/src/device_mechanism.rs`.
 constant uint P_ROCE_OFFSET = 33;
-// P16 G1: absolute offset of the stage region in `tcp_state`, or NONE without collective or compute
+// Absolute offset of the stage region in `tcp_state`, or NONE without collective or compute
 // stages. Layout in `executor/src/device_stage.rs`.
 constant uint P_STAGE_OFFSET = 34;
-// P16 G1: one stage row per flow, then the successor array (`executor/src/device_stage.rs`).
+// One stage row per flow, then the successor array (`executor/src/device_stage.rs`).
 constant uint STAGE_ROW_WORDS = 5;
 constant uint SR_FLAGS = 0;
 constant uint SR_INBOUND_RECEIVED = 1;
@@ -130,10 +123,9 @@ constant ulong SR_INBOUND_COMPLETE = 2;
 constant ulong SR_HAS_LOCAL = 16;
 constant ulong SR_HAS_INBOUND = 32;
 constant ulong SR_IS_STAGE = 64;
-// P16 H1: joins. A local join counts its predecessors in flags bits 32..47 (complete) and 48..63
-// (required); an inbound join sums its predecessors' advances, each predecessor of one keeping
-// its last credited frontier in the word before its inbound list; a flow whose completion was
-// credited to its local successors carries SR_LOCAL_CREDITED.
+// Local joins count completed predecessors in flag bits 32..47 and required ones in 48..63.
+// `SR_LOCAL_CREDITED` prevents counting a completion twice. Inbound joins sum advances from
+// each predecessor's last credited frontier, stored in the word before its inbound list.
 constant ulong SR_LOCAL_JOIN = 128;
 constant ulong SR_INBOUND_JOIN = 256;
 constant ulong SR_LOCAL_CREDITED = 512;
@@ -151,8 +143,7 @@ constant uint PI_OCCUPANCY = 27;
 constant uint PI_ASSERTED = 35;
 constant ulong PFC_FRAME_BYTES = 64;
 #if DAYS_CREDIT
-// FAB-B hop-by-hop credit flow control (`executor/src/device_credit.rs`): tagged onto
-// `params[P_PFC_OFFSET]` with `CREDIT_REGION_FLAG` (disjoint from `NONE` and untagged PFC).
+// Hop-by-hop credit row layout matches `executor/src/device_credit.rs`.
 constant ulong CREDIT_REGION_FLAG = 1ul << 63;
 constant ulong CREDIT_REGION_OFFSET_MASK = ~CREDIT_REGION_FLAG;
 constant uint CREDIT_ROW_HEADER_WORDS = 5;
@@ -173,13 +164,13 @@ constant ulong CREDIT_RETURN_FRAME_BYTES = 64;
 constant ulong CREDIT_ERR_SCHED = NONE - 1;
 constant ulong CREDIT_ERR_DRR = NONE - 2;
 constant ulong CREDIT_ERR_WRR = NONE - 3;
-// FAB-B: hop-by-hop credit return control frame (`PacketKind::CreditReturn`).
+// Hop-by-hop credit return control frame (`PacketKind::CreditReturn`).
 constant ulong CREDIT_RETURN_PACKET = 12;
 #endif
 
 // Test-hook-only vector offsets appended to the physical metadata buffers after planning. Each
 // entity owns its own slot, so ordinary max writes preserve the actor model and need no atomics.
-// They follow every production params word, P16's stage offset (34) included.
+// These params follow the last production word, the stage offset at index 34.
 #ifdef DAYS_DOMINANT_ARENA_HIGH_WATER
 constant uint P_STREAM_HIGH_WATER_OFFSET = 35;
 constant uint P_REMOTE_HIGH_WATER_OFFSET = 36;
@@ -205,11 +196,9 @@ constant uint P_QUEUE_HIGH_WATER_OFFSET = 37;
 #define RECORD_QUEUE_HIGH_WATER(params, meta, entity, occupancy) ((void)0)
 #endif
 
-// P16 H4 (test hooks only): the RESUME-scan counters. `MetalBuffers::new` appends one row of
-// RESUME_SCAN_COUNT_WORDS words per LP to `scheduler_state`, after every production word, and its
-// offset as params word 38, after the high-water offsets: {RESUMEs scanned, queue pairs examined,
-// parked-bitset words read}. A host LP adds only to its own row, so the counters need no atomics.
-// Production builds compile `RECORD_RESUME_SCAN` to nothing.
+// Test hooks append one row per LP to `scheduler_state`. Each host counts
+// RESUMEs scanned, queue pairs examined and parked-bitset words read in its own row, so no
+// atomics are needed. Production builds compile `RECORD_RESUME_SCAN` to nothing.
 #ifdef DAYS_RESUME_SCAN_COUNT
 constant uint P_RESUME_SCAN_COUNT_OFFSET = 38;
 constant uint RESUME_SCAN_COUNT_WORDS = 3;
@@ -219,12 +208,9 @@ constant uint RESUME_SCAN_COUNT_WORDS = 3;
 #else
 #define RECORD_RESUME_SCAN(params, state, node, counter, amount) ((void)0)
 #endif
-// P17 merge (test hooks only): the exchange-merge counters and active-set audit. `MetalBuffers::new`
-// appends one row of MERGE_AUDIT_WORDS words per LP to `stream_state`, after every production word,
-// then one word per flow holding the flow's source LP (the audit's generator-ownership table), and
-// the region's offset as params word 39, after the RESUME-scan offset. Each merge thread adds only to
-// its own LP's row, so the counters need no atomics. Production builds compile `RECORD_MERGE` to
-// nothing and carry no audit. Transliterated from `cuda_kernels.cu` (params word 35 there).
+// The merge audit appends one counter row per LP to `stream_state`, then one source LP per
+// flow to check generator ownership. Each merge thread updates only its own LP's counters.
+// Production builds omit the audit and compile `RECORD_MERGE` to nothing.
 #ifdef DAYS_MERGE_AUDIT
 constant uint P_MERGE_AUDIT_OFFSET = 39;
 constant uint MERGE_AUDIT_WORDS = 8;
@@ -234,17 +220,15 @@ constant uint MA_APPENDED = 2;
 constant uint MA_MISMATCHES = 3;
 constant uint MA_NONEMPTY_STREAMS = 4;
 constant uint MA_STREAM_ENTRIES = 5;
-// P18 ring writes: the visibility audit (`days_exchange_merge`).
+// `days_exchange_merge` checks visibility before publishing channel writes.
 constant uint MA_VISIBILITY_CHECKS = 6;
 constant uint MA_VISIBILITY_MISMATCHES = 7;
 #define RECORD_MERGE(params, state, node, counter, amount) \
     ((state)[(params)[P_MERGE_AUDIT_OFFSET] + (node) * MERGE_AUDIT_WORDS + (counter)] += \
         (ulong)(amount))
-// P18 ring writes: after the LP rows and the flow-source table, one row of VISIBILITY_WORDS words
-// per channel, `{FNV-1a over the words its producer wrote this round, its consumer's pops this
-// round}`. `days_round_reset` restarts both, the producer folds each record it writes, the
-// consumer counts its pops, and `days_exchange_merge` checks them before it publishes. Each word
-// has one writer in each kernel, so no atomics.
+// After the LP rows and flow-source table, each channel has two words reset by `days_round_reset`.
+// The producer computes FNV-1a over the words it writes this round. The consumer counts its pops.
+// Each word has a single writer per kernel, so neither update needs atomics.
 constant uint VISIBILITY_WORDS = 2;
 constant ulong VISIBILITY_FNV_BASIS = 0xcbf29ce484222325ul;
 constant ulong VISIBILITY_FNV_PRIME = 0x100000001b3ul;
@@ -262,16 +246,9 @@ constant ulong VISIBILITY_FNV_PRIME = 0x100000001b3ul;
 #define RECORD_CHANNEL_POP(params, state, stream) ((void)0)
 #endif
 
-// T21 fix 1 — the re-gridded control sweeps. `evidence/P12/aterm-fixes.md` §3.4. Transliterated
-// word for word from `cuda_kernels.cu`; see that file for the design note.
-//
-// Every phase that swept Θ(nodes + channels) from a grid of ONE threadgroup is now a full-grid
-// `_sweep` dispatch that publishes one partial per threadgroup into the tail of the round scratch
-// region, plus a width-1 combine dispatch that reduces those partials and performs the phase's
-// control writes. The barrier between the two is the DISPATCH BOUNDARY, which under
-// `MTLDispatchType::Serial` is the same ordering `days_round` already relies on to see the
-// `worklist` `days_round_prepare` wrote. Nothing here synchronizes across threadgroups inside a
-// dispatch: no atomics, no `volatile`, no device-scope fence used as one.
+// Each control sweep writes one partial per threadgroup in round scratch. Empty threadgroups
+// write the reduction identity so the single-threadgroup combine can read the full fixed grid
+// without stale values. `MTLDispatchType::Serial` orders these reads after all sweep writes.
 constant ulong CONTROL_SWEEP_BLOCKS = 128;
 constant ulong ROUND_SCRATCH_PARTIAL_WORDS = 8;
 
@@ -337,7 +314,7 @@ constant ulong ROCE_DATA_PACKET = 7;
 constant ulong ROCE_ACK_PACKET = 8;
 constant ulong ROCE_NACK_PACKET = 9;
 constant ulong ROCE_PACING_TIMER_PACKET = 10;
-// P16 H2: a stage notify, a same-server message (delay-only NVLink): the sender's timer token, then
+// A same-server stage notification (delay-only NVLink) uses the sender's timer token, then
 // an out-of-band frame on its host pair's lane carrying the whole chunk.
 constant ulong STAGE_NOTIFY_PACKET = 11;
 constant ulong SCHED_FIFO = 0;
@@ -392,7 +369,7 @@ constant uint G_RATE_CREDIT_HIGH = 19;
 // controller (`executor/src/dcqcn.rs`) follows. Configuration words are immutable image data the
 // transitions read; the initial rate and CNP size are not needed on device and stay host-side.
 constant ulong GENERATOR_KIND_DCQCN = 3;
-// The Mellanox-form DCQCN controller (P16), words 20..=35 of a DCQCN or RoCE generator row, as
+// The Mellanox-form DCQCN controller occupies words 20..=35 of a DCQCN or RoCE generator row, as
 // `device_mechanism.rs` encodes them: configuration in 20..=28 (the fast-recovery count in the low
 // 32 bits of 28, the target clamp in bit 32), state in 29..=35 (the stage in the low 32 bits of 35,
 // then `armed`, `alpha_pending`, `decrease_pending` and `increase_armed` from bit 32).
@@ -432,19 +409,18 @@ constant ulong DCQCN_RECEIVER_LAST_CNP = 3;
 constant uint DR_LAST_CNP = 1;
 constant uint DR_CNP_INTERVAL = 2;
 constant uint DR_CNP_SIZE = 3;
-// P15 lane R4: RoCE queue pairs (`evidence/P15/device-design.md` §1). A queue-pair generator row
-// (kind 4) shares DCQCN's pacer words 12..15 and 18..19 and its controller words 20..39, so the
-// controller helpers run on it unchanged; word 6 (`G_PAYLOAD`) is the stable pacing token.
+// A RoCE queue-pair generator (kind 4) shares DCQCN's pacer words 12..15 and 18..19 and its
+// controller words 20..35. Word 6 (`G_PAYLOAD`) is the stable pacing token.
 //   16 next PSN  17 cumulative acknowledgment  36 window bytes  37 variable window
 //   38 window-parked  40 pacer armed  41 timeout deadline  42 timeout
 // The flow's receiver row holds marker 4 and, at +1, the absolute `tcp_state` offset of its
 // record in the RoCE region; words 2..6 stay zero (the readback compaction reads 4..6).
 constant ulong GENERATOR_KIND_ROCE = 4;
-// P16 G1: a compute stage is a Constant generator (kind 0) whose interval word is its duration
+// A compute stage is a Constant generator (kind 0) whose interval word is its duration
 // (the validator pins `interval_ns == duration_ns != 0`).
 constant ulong GENERATOR_KIND_CONSTANT = 0;
 constant uint G_COMPUTE_DURATION = 13;
-// P16 H2: a stage notify's constant generator holds its lane latency in the first-departure word
+// A stage notify's constant generator holds its lane latency in the first-departure word
 // and its chunk in the packet-size word; `G_COMPUTE_DURATION` is its lead.
 constant uint G_NOTIFY_LANE = 12;
 constant uint G_NOTIFY_BYTES = 14;
@@ -453,7 +429,7 @@ constant uint G_ROCE_SND_UNA = 17;
 constant uint G_ROCE_WINDOW = 36;
 constant uint G_ROCE_VARIABLE_WINDOW = 37;
 constant uint G_ROCE_WINDOW_PARKED = 38;
-// P17 lane nocc: 0 under DCQCN, 1 without congestion control (`RoceCongestionControl`).
+// `RoceCongestionControl` encodes DCQCN as 0 and no congestion control as 1.
 constant uint G_ROCE_CONGESTION_CONTROL = 39;
 constant uint G_ROCE_PACER_ARMED = 40;
 constant uint G_ROCE_RTO_DEADLINE = 41;
@@ -795,14 +771,10 @@ inline void set_semantic_error(device ulong *error, ulong code, ulong node) {
     }
 }
 
-// T20g item 2 live-state contract.
-//
-// `pending_events` denotes LIVE events, so a superseded retransmission timeout is removed from the
-// fallback heap at the transition that supersedes it. Interior removal needs the record's position,
-// which the per-flow TCP ledger metadata word +3 carries as `absolute record slot + 1`; zero means
-// the flow owns no heap record. Every heap movement below repairs that word, and the repair is
-// conditioned on the moved record already being the flow's recorded owner, so legacy-import residue
-// carrying the same flow can never steal ownership.
+// `pending_events` includes only live events. Remove a superseded retransmission timeout from
+// the fallback heap in the transition that supersedes it. TCP ledger metadata word +3 holds
+// the absolute record slot plus one, or zero if unarmed. Heap moves update this word only
+// when it points to the moved record, so an imported stale timer cannot take ownership.
 inline ulong tcp_timer_slot_word(ulong flow, const device ulong *params) {
     return params[P_TCP_LEDGER_META_OFFSET] + flow * TCP_LEDGER_META_WORDS + 3;
 }
@@ -1625,18 +1597,16 @@ inline bool queue_push(
     return true;
 }
 
-// P18 decision D16b (window-throttle design F1): a RoCE ACK, RoCE NACK or DCQCN CNP, the kinds
-// `pfc_class_of` sends on the feedback class (Scalar `PacketKind::is_roce_control`), from the kind
-// word with the ECN flag masked.
+// Match Scalar's `PacketKind::is_roce_control` after masking the ECN bit. RoCE ACKs, RoCE NACKs
+// and DCQCN CNPs use the feedback class.
 inline bool roce_control_kind(ulong kind_word) {
     ulong kind = kind_word & PK_KIND_MASK;
     return kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET;
 }
 
-// Scalar `enqueue_source_packet`'s key `(rank, has_source_time, source_time_ns, flow, id)`: the
-// source time and its presence are `E_TIME` and `E_PHASE` (a restored packet holds phase 0). The
-// rank (decision D16b) puts control packets ahead of every other packet; only the mechanisms build
-// can hold one, so the plain build compiles it out. `right_control` is the inserted record's.
+// Match Scalar's `enqueue_source_packet` key (rank, has_source_time, source_time_ns, flow, id).
+// Only the mechanisms kernel needs to rank RoCE control packets first. `right_control` describes
+// the new packet. `E_PHASE` marks a known source time in `E_TIME`. Restored packets use phase 0.
 inline bool source_queue_key_less_or_equal(
     const device ulong *records,
     ulong left_slot,
@@ -1681,10 +1651,9 @@ inline bool source_queue_insert(
     }
     bool control = DAYS_MECHANISMS && roce_control_kind(record[PK_KIND]);
     if (DAYS_MECHANISMS && control) {
-        // Decision D16b: a control packet goes after the leading run of control packets whose
-        // key is not greater, counted from the head, as Scalar's `enqueue_source_packet` counts
-        // it. The run moves one slot toward the head, so a control packet costs the queued
-        // control packets (usually none or one), never the data behind them.
+        // Insert after the leading control packets whose keys are less than or equal to the new
+        // key, as in Scalar's `enqueue_source_packet`. If there are packets behind this prefix,
+        // shift only the prefix toward the head, leaving the queued data in place.
         ulong run = 0;
         while (run < count) {
             ulong slot = offset + (head + run) % capacity;
@@ -1977,8 +1946,8 @@ inline bool record_arrival(
     return true;
 }
 
-// P18 ring writes (`days-gpu/evidence/P17/partition/design.md` §1.2). Transliterated word for word
-// from `cuda_kernels.cu`; see that file for the visibility argument and the batch quadruple.
+// The producer reserves space from the round-start snapshot. The consumer sees the appended
+// records only after merge. See `append_remote` in `cuda_kernels.cu` for the batch layout.
 inline bool append_remote(
     ulong node,
     const thread ulong *record,
@@ -2720,12 +2689,10 @@ inline bool serialization_ns(
     return true;
 }
 
-// P14 Lane B T4: a nonzero `paused_mask` hides the packets of paused PFC priorities, so DRR and WRR
-// select over exactly the scalar eligible-packet list. Zero leaves every packet eligible.
-// Scalar `FlowDescriptor::packet_priority` (P15): the flow's class word holds the data class in bits
-// 0..8 and the feedback class's difference in bits 8..16; a CNP, RoCE ACK or RoCE NACK takes the
-// feedback class. The word equals the data class when the two agree. One overload per address
-// space of the packet record.
+// DRR and WRR skip packets whose priority is paused, preserving Scalar's eligible order.
+// The low byte holds the data class. XOR it with the next byte for CNP, RoCE ACK and
+// RoCE NACK feedback. Higher bits can hold the host's queue-pair slot.
+// Use one overload per packet address space.
 inline ulong pfc_class_of(ulong word, ulong kind_word) {
     ulong kind = kind_word & PK_KIND_MASK;
     if (kind == DCQCN_CNP_PACKET || kind == ROCE_ACK_PACKET || kind == ROCE_NACK_PACKET) {
@@ -2763,15 +2730,13 @@ inline ulong pfc_flow_data_class(
     return scheduler_state[params[P_PFC_OFFSET] + params[P_NODE_COUNT] + flow] & 0xfful;
 }
 
-// P16 H4 (ruling G9): the first word of class `priority`'s parked bitset in a host PFC row whose
-// queue-pair list `[Q, flow_0 .. flow_{Q-1}]` starts at `list`. The eight classes' bitsets follow
-// the list, class-major, `ceil(Q / 64)` words each (`executor/src/device_pfc.rs`).
+// The host PFC row stores eight parked bitsets after its queue-pair list.
+// Each class takes `ceil(Q / 64)` words for the Q pairs in that list.
 inline ulong pfc_parked_bitset(ulong list, ulong pairs, ulong priority) {
     return list + 1 + pairs + priority * ((pairs + 63) / 64);
 }
 
-// P16 H4: sets the parked bit of a queue pair a paused tick parked, in its data class's bitset at
-// its host's PFC row `pfc_row`. The pair's slot in the row's list is bits 16.. of its class word.
+// Mark the pair in its data class when a paused tick parks it.
 inline void pfc_mark_parked(
     ulong pfc_row,
     ulong flow,
@@ -3049,9 +3014,8 @@ inline bool switch_admission_action(
         action = taildrop_capacity != 0 && waiting >= taildrop_capacity ? 2 : 0;
         return true;
     }
-    // P16 ecnramp (ruling 1a): the ECN ramp, step included, is a mechanism, guarded like every
-    // other one. The plain build admits by TailDrop alone (the host selects the mechanisms build
-    // for any ECN queue, `MECHANISM_ECN`); any other policy word is malformed.
+    // Step and ramp ECN marking require the mechanisms kernel. The plain kernel accepts
+    // only TailDrop. Reject an unrecognized policy word.
     if (DAYS_MECHANISMS && policy == AQM_ECN) {
         // `ecn_ramp_decision`: tail drop past the byte capacity; no draw for a packet that is not
         // ECN-capable data; no mark below kmin; a mark at or above kmax; in between a mark iff
@@ -3216,8 +3180,7 @@ inline bool packet_remote_target(
     return false;
 }
 
-// P15: the mechanisms build's copies, where RoCE data (kind 7) also rides the forward route. The
-// plain build keeps the originals above unchanged, as the CUDA kernel does.
+// The mechanisms kernel also routes RoCE data (kind 7) on the forward path.
 inline bool flow_route_mechanisms(
     const thread ulong *packet,
     const device ulong *flows,
@@ -3409,7 +3372,7 @@ inline bool tcp_ledger_insert(
                 set_semantic_error(error, 40, NONE);
                 return false;
             }
-            // Mutation site R1: in-place replace. Count, head and high-water are unchanged.
+            // Replacing a segment leaves the head, count and peak unchanged.
             tcp_record_copy(packet, tcp_state + existing);
             return true;
         }
@@ -3420,15 +3383,15 @@ inline bool tcp_ledger_insert(
     }
     ulong target;
     if (insertion == count) {
-        // Mutation site R2: monotone append, O(1). This is the frontier's hot path.
+        // Append in sequence order without shifting records.
         target = tcp_ledger_slot(offset, capacity, head, count);
     } else if (insertion == 0) {
-        // Mutation site R3: prefix insert retreats the head, O(1).
+        // Move the head back one slot to insert at the front.
         ulong retreated = (head == 0 ? capacity : head) - 1;
         tcp_state[meta + TCP_LEDGER_META_HEAD] = retreated;
         target = offset + retreated * TCP_LEDGER_RECORD_WORDS;
     } else {
-        // Mutation site R4: interior insert still shifts, but inside the ring window.
+        // An interior insertion shifts records within the live ring.
         for (ulong index = count; index > insertion; --index) {
             ulong destination = tcp_ledger_slot(offset, capacity, head, index);
             ulong source = tcp_ledger_slot(offset, capacity, head, index - 1);
@@ -3439,8 +3402,7 @@ inline bool tcp_ledger_insert(
         target = tcp_ledger_slot(offset, capacity, head, insertion);
     }
     tcp_record_copy(packet, tcp_state + target);
-    // Mutation site R5: the only site that raises `count`, hence the only site that can raise the
-    // high-water word. High-water is a max over a deterministic execution, so it is pure state.
+    // Only an insertion can raise the ledger's occupancy peak.
     ulong grown = count + 1;
     tcp_state[meta + 2] = grown;
     if (grown > tcp_state[meta + TCP_LEDGER_META_HIGH_WATER]) {
@@ -3481,7 +3443,7 @@ inline bool tcp_ledger_acknowledge(
         if (sequence < acknowledgment) {
             ulong acknowledged = acknowledgment - sequence;
             if (acknowledged < tcp_state[first + 1]) {
-                // Mutation site R6: partial cumulative ACK re-keys the head record in place.
+                // A partial cumulative ACK changes the head record's key in place.
                 tcp_state[first + 1] -= acknowledged;
                 tcp_state[first + 2] = acknowledgment;
             } else {
@@ -3489,8 +3451,7 @@ inline bool tcp_ledger_acknowledge(
             }
         }
     }
-    // Mutation site R7: prefix removal advances the head. The O(n) compaction this replaces was
-    // the whole reason the ring conversion was folded into T20i.
+    // Advance the head past the acknowledged prefix without copying the remaining records.
     ulong span = capacity == 0 ? 1 : capacity;
     ulong advanced = head + keep;
     if (advanced >= span) {
@@ -3835,14 +3796,10 @@ inline bool prepare_tcp_attempts(
     return true;
 }
 
-// ---------------------------------------------------------------------------------------------
-// DCQCN: the Mellanox-form reaction point (P16) and the notification point. Transliterated from
-// `executor/src/dcqcn.rs` (`DcqcnController`) and the scalar drivers `host_dcqcn_{data,cnp}_arrival`
-// and `host_dcqcn_pacing_timer`, word for word with `cuda_kernels.cu`. The controller has no timer
-// event: `dcqcn_materialize` applies the due rate-increase and rate-decrease instants before an
-// exclusive bound, alpha ticks are applied where alpha is read, and an instant at NONE never fires.
-// Alpha is Q63; every step is u64 arithmetic with one 64x64 high product (`mulhi`).
-// ---------------------------------------------------------------------------------------------
+// DCQCN reaction and notification points follow `DcqcnController` and the Scalar handlers.
+// The controller schedules no timer events. Apply rate changes strictly before the supplied
+// bound and advance alpha when it is read. A deadline of NONE never fires. Q63 alpha updates
+// use the high half of a 64-by-64-bit product.
 
 // floor(a * b / 2^63) for a, b <= 2^63.
 inline ulong dcqcn_mul_shr63(ulong a, ulong b) {
@@ -4007,9 +3964,8 @@ inline ulong dcqcn_tick_status(const device ulong *row, ulong size) {
     return scheduled ? 0 : 1;
 }
 
-// `host_dcqcn_pacing_timer`: the T25 rate tick paced at the controller's current rate. The
-// controller's due instants at or before the tick apply first (bound now + 1), and the tick that
-// finishes or stops the flow freezes the controller (P16 rulings D2 and D11).
+// Pace at the controller's current rate. Apply changes due through the tick before
+// reading the rate, then freeze the controller if the flow finishes or stops.
 inline bool dcqcn_pacing_timer(
     ulong node,
     const thread ulong *event,
@@ -4137,8 +4093,7 @@ inline bool dcqcn_pacing_timer(
     return true;
 }
 
-// `host_dcqcn_cnp_arrival`: a feedback of the Mellanox-form controller, ignored once the flow has
-// finished or stopped (its controller is frozen, P16 ruling D11).
+// A finished or stopped flow has a frozen controller and ignores CNPs.
 inline bool dcqcn_cnp_arrival(
     ulong node,
     const thread ulong *event,
@@ -4253,16 +4208,9 @@ inline bool dcqcn_data_arrival(
         tcp_state);
 }
 
-// ---------------------------------------------------------------------------------------------
-// PFC per-priority link pause (P14 Lane B T4). Transliterated from the scalar switch paths:
-// `switch_pfc_remote_arrival`, the PFC arms of `switch_remote_arrival` (overflow drop, XOFF),
-// `switch_tx_ready` (first-unpaused selection, XON on dequeue), `switch_tx_complete` and
-// `emit_pfc_frame`. Semantics are the T25 ones: edge-triggered XOFF/XON, no timed pause.
-//
-// Every PFC word of an LP's queue row is owned by that LP: the pause bitsets are written only by
-// the controlled upstream LP on frame arrival, and each ingress record only by the downstream LP
-// that monitors it. The flow-priority table is immutable image data.
-// ---------------------------------------------------------------------------------------------
+// PFC uses threshold crossings for XOFF and XON. The upstream LP updates its pause
+// bitsets on frame arrival. Only the downstream LP updates the ingress records it monitors.
+// Both read the same immutable flow priorities.
 
 // The LP's PFC queue row, or NONE when the image or this queue carries no PFC state.
 inline ulong pfc_queue_row(
@@ -4288,7 +4236,7 @@ inline ulong credit_packet_units(ulong size_bytes, ulong unit_bytes) {
     return (size_bytes - 1) / unit_bytes + 1;
 }
 
-// FAB-B: the LP's credit row, or NONE when the image or this LP carries no credit state.
+// Return NONE if the image or this LP has no credit row.
 inline ulong credit_queue_row(
     ulong node,
     const device ulong *params,
@@ -4299,8 +4247,7 @@ inline ulong credit_queue_row(
         ? NONE : scheduler_state[(region & CREDIT_REGION_OFFSET_MASK) + node];
 }
 
-// FAB-B: sets the parked bit of a RoCE queue pair a credit-blocked tick parked, in its host's
-// single link-wide parked bitset (`executor/src/device_credit.rs`).
+// A tick blocked by insufficient credits marks the pair in the host's link-wide bitset.
 inline void credit_mark_parked(
     ulong credit_row,
     ulong flow,
@@ -4314,7 +4261,7 @@ inline void credit_mark_parked(
     scheduler_state[bitset + slot / 64] |= 1ul << (slot % 64);
 }
 
-// FAB-B: the switch credit row's ingress tracker for `link`, or NONE.
+// Find the switch's ingress tracker for this link, or return NONE.
 [[gnu::noinline]] ulong credit_ingress_for_link(
     ulong credit_row,
     ulong link,
@@ -4331,10 +4278,9 @@ inline void credit_mark_parked(
     return NONE;
 }
 
-// FAB-B: non-mutating check of the next packet a credit-controlled host or switch queue can serve
-// (`Scalar::host_pfc_first_eligible` and `Scalar::switch_credit_next_eligible`). Returns the
-// logical queue position, `NONE` when empty or short of credits, or `CREDIT_ERR_*` on malformed
-// scheduler state. Pure read-only 6-arg ABI (mirrors `pfc_first_eligible`: zero local-stack frame).
+// Preview the scheduler's next packet without advancing it. Return the logical queue
+// position, NONE for an empty or credit-blocked queue, or a CREDIT_ERR_* code for
+// malformed scheduler state.
 [[gnu::noinline]] ulong credit_next_eligible_position(
     ulong node,
     ulong credit_row,
@@ -4546,9 +4492,8 @@ inline ulong pfc_enabled_ingress(
 }
 
 #if DAYS_CREDIT
-// `emit_pfc_frame`: a 64-byte reverse-control frame (PFC PAUSE/RESUME or FAB-B CreditReturn)
-// whose identity is the emitting LP's next origin sequence, delivered on the ingress monitor or
-// credit tracker's reverse control lane after its exact delay.
+// Send a 64-byte PAUSE, RESUME or credit return on the ingress link's reverse control
+// lane. Use its configured delay and the issuing LP's next origin sequence.
 static_assert(
     PI_LINK == CI_LINK && PI_TARGET == CI_TARGET && PI_DELAY == CI_DELAY &&
     PFC_FRAME_BYTES == CREDIT_RETURN_FRAME_BYTES,
@@ -4604,16 +4549,9 @@ inline bool emit_pfc_frame(
         stream_records, tcp_state);
 }
 
-// ---------------------------------------------------------------------------------------------
-// RoCE queue pairs (P15 lane R4; P16: the Mellanox-form controller and the ECN echo). Transliterated
-// from the scalar drivers `host_roce_pacing_timer`, `host_roce_feedback_arrival`,
-// `host_roce_timeout`, `host_roce_data_arrival` and the RESUME restart, and the pure rules of
-// `executor/src/roce.rs` (`settled_status`, `restart_time_ns`, `receive`). Every queue-pair word is
-// owned by one LP: the generator row by its source, the receiver record by its target.
-//
-// Metal keeps P14's plain-`inline` style throughout (it has no inline control); the structure
-// mirrors the CUDA kernel's RoCE block function for function.
-// ---------------------------------------------------------------------------------------------
+// RoCE queue pairs follow the sender and Go-back-N receiver rules in `executor/src/roce.rs`.
+// The source LP owns the generator row. The target LP owns the receiver record.
+// ACKs and NACKs carry the ECN echo back to the sender.
 
 // The zero-byte pacing token, the payload of every pacing tick and timeout of the queue pair.
 inline void roce_token_packet(const device ulong *row, ulong flow, thread ulong *packet) {
@@ -4629,9 +4567,8 @@ inline ulong roce_packet_size(const device ulong *row, ulong psn) {
     return row[G_RATE_PACKET_SIZE] < remaining ? row[G_RATE_PACKET_SIZE] : remaining;
 }
 
-// `roce::window_bound` (P16 ruling D7): `next_psn - snd_una >= w`, with `w` the window or, when it
-// varies, `max(1, floor(window * R_C / R_max))` exactly. Callers test `window != 0` first, so a
-// queue pair without a window pays one zero test.
+// Callers skip this check for a zero window. Otherwise the window binds when
+// `next_psn - snd_una >= w`. A variable window uses `max(1, floor(window * R_C / R_max))`.
 inline bool roce_window_bound(const device ulong *row) {
     ulong window = row[G_ROCE_WINDOW];
     if (row[G_ROCE_VARIABLE_WINDOW] != 0) {
@@ -4676,14 +4613,12 @@ inline void roce_settle(device ulong *row, ulong parked_status) {
     row[G_UNACKNOWLEDGED] = outstanding;
 }
 
-// `restart_roce_pacer`: a parked pacer with packets to send restarts on the first point of its
-// pacing grid strictly after `now` (ruling D3), or, when `feedback` (an ACK or NACK that moved
-// `snd_una`) finds it parked by the window, by the floor rule (P18 f2park, design §2.4): at or
-// before the floor kept in `G_DEPARTURE`, stay parked while the window still binds (unless a
-// variable window has a rate-changing instant due by the floor) and otherwise re-arm at the floor
-// on the existing grid; strictly after the floor, restart at `now` on a grid re-anchored there
-// (F2). A restart through the stop sets `emit_tick`, one beyond the stop leaves the pacer
-// Stopped. False on overflow.
+// For feedback during a window park, use the pacing floor in G_DEPARTURE. At or before
+// the floor, stay parked while the window binds unless a variable-window rate change is
+// due by the floor. Otherwise rearm at the floor. Feedback strictly after the floor
+// restarts pacing at `now` on a new grid.
+// Other restarts use the next grid point strictly after `now`. Emit a tick through the
+// stop time, stop the pacer beyond it and return false on time overflow.
 inline bool roce_restart(
     device ulong *row,
     ulong now,
@@ -4692,8 +4627,7 @@ inline bool roce_restart(
     thread bool &emit_tick
 ) {
     emit_tick = false;
-    // Every restart attempt ends a window park (ruling D7), except feedback at or before the floor
-    // that finds the window still bound with no due variable-window rate change.
+    // Only feedback at or before the pacing floor can preserve a window park.
     bool window_parked = row[G_ROCE_WINDOW_PARKED] != 0;
     row[G_ROCE_WINDOW_PARKED] = 0;
     ulong total = row[G_RATE_TOTAL];
@@ -4722,7 +4656,7 @@ inline bool roce_restart(
     ulong interval = row[G_RATE_INTERVAL];
     ulong time = first;
     if (feedback && window_parked) {
-        // F2: the tick runs at the feedback's instant, on a grid anchored there.
+        // Anchor the new grid at the feedback time.
         row[G_RATE_FIRST] = now;
         time = now;
     } else if (now >= first) {
@@ -4815,15 +4749,13 @@ inline bool roce_pacing_tick(
     ulong now = event[E_TIME];
     ulong total = row[G_RATE_TOTAL];
     row[G_ROCE_PACER_ARMED] = 0;
-    // The controller's due instants at or before the tick apply before it reads the rate or
-    // settles its prediction (P16 ruling D2).
+    // Apply changes due through this tick before reading the controller rate.
     dcqcn_materialize_if_due(row, row[G_ROCE_SND_UNA] >= total, saturating_add_u64(now, 1));
     ulong pfc_row = pfc_queue_row(node, params, scheduler_state);
     if (pfc_row != NONE &&
         pfc_priority_paused(
             pfc_row, pfc_flow_data_class(flow, params, scheduler_state), scheduler_state)) {
-        // A pair with packets left joins its class's parked bitset for the RESUME (P16 H4, Scalar's
-        // `pause_parked` insert); the readback derives the parked list itself (ruling D3).
+        // Mark pairs with data left for RESUME. Readback reconstructs the parked set.
         if (row[G_ROCE_NEXT_PSN] < total && row[G_ROCE_SND_UNA] < total) {
             pfc_mark_parked(pfc_row, flow, params, scheduler_state);
         }
@@ -4845,8 +4777,8 @@ inline bool roce_pacing_tick(
         }
     }
 #endif
-    // P16 ruling D7: a closed window, at the rate as of the tick, parks the pacer without credit
-    // until feedback moves `snd_una`.
+    // A closed window parks the pacer without adding pacing credit. Feedback or a
+    // timeout can restart it.
     if (row[G_ROCE_WINDOW] != 0 && row[G_ROCE_NEXT_PSN] < total && roce_window_bound(row)) {
         row[G_ROCE_WINDOW_PARKED] = 1;
         roce_settle(row, 1);
@@ -4916,9 +4848,8 @@ inline bool roce_pacing_tick(
         }
         row[G_DEPARTURE] = next;
         if (next <= params[P_STOP_TIME]) {
-            // P18 f2park (floor rule, design §2.4 clauses 1, 3 and 4): a closing send parks with
-            // `next` kept in `G_DEPARTURE` as the floor, unless a variable window's controller has
-            // a rate-changing instant due by `next` or the armed RTO deadline equals `next`.
+            // A send that closes the window can park with `next` as the floor. Keep the tick
+            // if a variable-window rate change is due by then or a timeout falls exactly there.
             if (emitted && row[G_ROCE_WINDOW] != 0 && roce_window_bound(row) &&
                 !(row[G_ROCE_VARIABLE_WINDOW] != 0 && dcqcn_due(row) <= next) &&
                 !(row[G_ROCE_RTO] != 0 && row[G_ROCE_RTO_DEADLINE] == next)) {
@@ -4965,12 +4896,10 @@ inline bool roce_pacing_tick(
     return true;
 }
 
-// `host_roce_feedback_arrival`: a fresh ACK advances the cumulative acknowledgment; a NACK also
-// rewinds the next PSN to it (Go-back-N). Every advance or rewind restarts the timeout, removing
-// the superseded record in this transition (the live-state contract), and restarts a parked pacer.
-// The controller's due instants before the arrival apply first; the ACK that completes the pair
-// freezes the controller; otherwise an ECN echo is a feedback (P16 rulings D2, D4, D11), except for
-// a pair without congestion control, whose sender ignores it (P17).
+// An ACK above `snd_una` advances it. A NACK at or above it also rewinds the next PSN.
+// Remove the superseded timeout in this transition and rearm it only if enabled and
+// data remains outstanding. A parked pacer may restart even on an equal-PSN NACK.
+// Apply DCQCN updates strictly before the arrival, then freeze on completion.
 inline bool roce_feedback_arrival(
     ulong node,
     const thread ulong *event,
@@ -5049,16 +4978,13 @@ inline bool roce_feedback_arrival(
     if (snd_una_before < total && row[G_ROCE_SND_UNA] >= total) {
         dcqcn_settle(row, now);
     }
-    // Word 2 of an ACK or NACK: the packet size in bits 0..32, the ECN echo in bit 32. A pair
-    // without congestion control (P17) ignores the echo; its inert controller is never armed, so
-    // the settle above returns at once for it. The mode is tested last: a DCQCN pair reads it only
-    // on an echoing ACK or NACK.
+    // Feedback word 2 holds the packet size in the low 32 bits and the ECN echo in bit 32.
+    // Only an incomplete pair using DCQCN acts on the echo.
     if ((event[PK_META_2] >> 32) != 0 && row[G_ROCE_SND_UNA] < total &&
         row[G_ROCE_CONGESTION_CONTROL] == 0) {
         dcqcn_on_feedback(row, now);
-        // P18 f2park (§2.6 C2): `on_feedback` may arm a decrease whose instant lands by the floor
-        // of a variable-window pair still parked at or before its floor; re-arm at the floor so
-        // the tick materializes and re-evaluates the window.
+        // Feedback can schedule a rate decrease by the floor. Rearm there to apply it
+        // and recheck the variable window.
         ulong park_floor = row[G_DEPARTURE];
         if (row[G_ROCE_WINDOW_PARKED] != 0 && row[G_ROCE_VARIABLE_WINDOW] != 0 &&
             now <= park_floor && dcqcn_due(row) <= park_floor) {
@@ -5110,7 +5036,7 @@ inline bool roce_timeout(
     if (!armed) {
         return true;
     }
-    // An armed timeout implies an incomplete pair (P16 ruling D2: due instants at or before now).
+    // Apply controller changes through the timeout before rewinding the incomplete pair.
     dcqcn_materialize_if_due(row, false, saturating_add_u64(now, 1));
     row[G_ROCE_NEXT_PSN] = row[G_ROCE_SND_UNA];
     ulong timeout;
@@ -5127,8 +5053,8 @@ inline bool roce_timeout(
         remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
-// The receiver's whole state step for one data arrival, on its record: the Go-back-N rule
-// (`roce::receive`). The queue pair has no notification point (P16: its ACKs echo ECN).
+// Apply the Go-back-N receive rule to one packet. The receiver echoes ECN in
+// feedback and needs no separate notification point.
 inline ulong roce_receive(
     device ulong *record,
     ulong psn,
@@ -5166,8 +5092,7 @@ inline ulong roce_receive(
     return action;
 }
 
-// The ACK or NACK a queue-pair receiver sources: the frontier, the echoed send time, and the data
-// size with the ECN echo in bit 32 (P16 ruling D6).
+// Send the receive frontier, echoed send time and data size with the ECN echo in bit 32.
 inline void roce_receiver_packet(
     thread ulong *packet,
     ulong now,
@@ -5191,9 +5116,8 @@ inline void roce_receiver_packet(
     packet[PK_META_2] = meta_2;
 }
 
-// `host_roce_data_arrival`: the Go-back-N receiver accepts the in-order packet, or drops the packet
-// and answers it; an ACK or NACK echoes the packet's CE mark, and no CNP is sent (P16 rulings D4,
-// D5). One TX_READY claims an idle egress for the ACK or NACK.
+// Accept in-order data and drop out-of-order data. Reply with an ACK or NACK that
+// echoes the CE mark. One TX_READY claims an idle egress for the reply.
 inline bool roce_data_arrival(
     ulong node,
     const thread ulong *event,
@@ -5276,16 +5200,15 @@ inline bool roce_data_arrival(
         fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
-// P16 G1: whether a stage's prerequisites are complete (`StageDependencies::prerequisites_complete`).
-// At every event boundary this equals the stage's `activated` (the validator pins it), so the
-// device stores no release flag.
+// At event boundaries a stage is active exactly when its prerequisites are complete.
+// Readback can derive the activation flag from these counts.
 inline bool stage_prerequisites(ulong flags) {
     return ((flags & SR_HAS_LOCAL) == 0 || (flags & SR_LOCAL_COMPLETE) != 0) &&
         ((flags & SR_HAS_INBOUND) == 0 || (flags & SR_INBOUND_COMPLETE) != 0);
 }
 
-// P16 G1: `flow` is a collective stage its prerequisites have not released. False without a stage
-// region.
+// A collective stage waits until its prerequisites are complete. A plan without
+// a stage region has no gated flows.
 inline bool stage_unreleased(
     ulong flow,
     const device ulong *params,
@@ -5299,20 +5222,12 @@ inline bool stage_unreleased(
     return (flags & SR_IS_STAGE) != 0 && !stage_prerequisites(flags);
 }
 
-// Host-link PFC (P15): the queue pairs a RESUME of class `priority` restarts at a host, each on its
-// next grid point strictly after the RESUME, in generator-position (`FlowId`) order.
-//
-// Specification: `validate::expected_pause_parked`, the validator's characterization of Scalar's
-// `HostPfcState::pause_parked`, which holds while the class is paused. P16 H4 (ruling G9): the scan
-// walks the set bits of the class's parked bitset, a superset of that set (a bit is set when a
-// paused tick parks a pair of the class with packets left, and an ACK, NACK, timeout or completion
-// leaves it set), in ascending slot order, which is ascending generator position. To each set bit
-// it applies that function's conjuncts, with the data class implied by the bitset and in place of
-// `is_paused(class)`, because Scalar takes the set after the last controller's resume has unpaused
-// the class: it skips a pair whose pacer is armed, window-parked (P16 ruling D7), stopped, has sent
-// or had acknowledged everything, or is a collective stage its prerequisites have not released
-// (P16 G1). So it restarts exactly Scalar's set in Scalar's order; a skip has no effect. The walk
-// clears each word before restarting its pairs; no restart writes the bitsets.
+// On the last RESUME for a class, visit its parked bits in generator order. Each word
+// is cleared before restarting its pairs. An ACK, NACK, timeout or completion can leave
+// a stale bit, so apply the same checks as `validate::expected_pause_parked` after the
+// class becomes eligible. Skip unreleased, armed, stopped or window-parked pairs and
+// those with no data left to send. Restart the others on the first grid point after
+// the RESUME. This preserves Scalar's tick emission order.
 inline bool roce_resume_parked(
     ulong node,
     const thread ulong *event,
@@ -5499,8 +5414,7 @@ inline bool pfc_frame_arrival(
             return false;
         }
     }
-    // P15 host-link PFC (`host_pfc_remote_arrival`): after the TX_READY, the RESUME restarts the
-    // host's pause-parked queue pairs of this class, each emitting its tick in `FlowId` order.
+    // After TX_READY, restart the host's eligible pairs in this class in flow order.
     if (DAYS_MECHANISMS && role == HOST) {
         return roce_resume_parked(
             node, event, row, priority, error, params, node_state, generators, scheduler_state,
@@ -5510,14 +5424,10 @@ inline bool pfc_frame_arrival(
     return true;
 }
 
-// P16 G1: `activate_wrapped_stage`, for a stage whose prerequisites this event completed. Its
-// generator must be `Blocked` (an unreleased stage always is; Scalar's release test requires it).
-//   TCP: `prepare_tcp_attempts` from sequence 0 with the window filled at the release time, as an
-//        ordinary flow's first window (Scalar's prepare plus install).
-//   RoCE (`start_roce_stage`): the grid is anchored at the release time and the pacer armed, its
-//        first tick at that time; the controller stays pristine and the RTO starts with a send.
-//   Compute (`start_compute_stage`): a zero-byte token names a timer at release + duration, or the
-//        stage stops without one when that passes the stop time.
+// Release a blocked stage when this event completes its prerequisites. TCP fills the
+// initial window from sequence zero. RoCE anchors its grid and arms the first tick at
+// release. Its first send starts any configured timeout. A compute or notification stage
+// schedules its timer after the configured duration unless that would exceed the stop.
 inline bool stage_release(
     ulong node,
     const thread ulong *event,
@@ -5583,7 +5493,7 @@ inline bool stage_release(
     packet_clear(packet);
     packet[PK_ID] = token;
     packet[PK_FLOW] = flow;
-    // P16 H2: a stage notify's token carries its chunk; a compute stage's is a zero-byte DATA one.
+    // A notification token carries its chunk size. A compute token has zero bytes.
     packet[PK_SIZE] = row[G_NOTIFY_BYTES];
     packet[PK_KIND] = row[G_NOTIFY_BYTES] != 0 ? STAGE_NOTIFY_PACKET : DATA_PACKET;
     return emit_child(
@@ -5591,8 +5501,7 @@ inline bool stage_release(
         fel_records, remote_meta, remote_staging, stream_state, stream_records, tcp_state);
 }
 
-// P16 G1: `host_compute_timer`'s own transition. The local completion it causes runs in the
-// event's stage pass (`stage_after_event`), after this transition, as Scalar's does.
+// Mark the compute stage complete. The stage pass releases its local successors.
 inline bool compute_timer(
     ulong node,
     const thread ulong *event,
@@ -5616,7 +5525,8 @@ inline bool compute_timer(
     return true;
 }
 
-// P16 H2: `host_notify_timer`'s own transition; mirrors `notify_timer` in `cuda_kernels.cu`.
+// Complete the sending stage and emit its chunk on the host pair's lane. The stage
+// pass handles local completion after this emission.
 inline bool notify_timer(
     ulong node,
     const thread ulong *event,
@@ -5652,10 +5562,10 @@ inline bool notify_timer(
         stream_records, tcp_state);
 }
 
-// P16 G1: the stage pass of one host transition (`complete_local_successors` or
-// `record_inbound_progress`, then `activate_ready_collectives`), run after the transition's own
-// emissions, as Scalar releases after them. Mirrors `stage_after_event` in `cuda_kernels.cu`, which
-// documents the rule.
+// After the host transition emits its children, visit its predecessor's successor list
+// in flow order. Local completion counts once. Inbound joins receive only the advance
+// since this flow was last credited. Release each newly eligible stage in that same
+// order to preserve Scalar's origin and payload sequences.
 inline bool stage_after_event(
     ulong node,
     const thread ulong *event,
@@ -5682,8 +5592,8 @@ inline bool stage_after_event(
     if (node_state[node * NODE_WORDS + N_KIND] != HOST || flow >= params[P_FLOW_COUNT]) {
         return true;
     }
-    // P16 H2: a stage notify's arrival advances its inbound successors by the whole chunk, and its
-    // sender's timer completes its local successors.
+    // A notification credits its whole chunk on arrival. Its timer completes the
+    // sender's local stage.
     bool inbound = kind == REMOTE_ARRIVAL &&
         (packet == TCP_DATA_PACKET || packet == ROCE_DATA_PACKET ||
             packet == STAGE_NOTIFY_PACKET);
@@ -5827,15 +5737,14 @@ inline bool dispatch_event(
     if (kind == PACING_TIMER && role == HOST) {
         ulong flow = event[PK_FLOW];
         ulong generator = flow * GENERATOR_WORDS;
-        // P15: a queue pair's pacing token is tested first (one tag compare ahead of today's paths,
-        // as Scalar's `host_pacing_timer` does).
+        // Dispatch the queue pair's pacing token first, as in Scalar.
         if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == ROCE_PACING_TIMER_PACKET) {
             return roce_pacing_tick(
                 node, event, error, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
                 stream_records, summary, observation_meta, observed, scheduler_state, tcp_state);
         }
-        // P16 H2: a stage notify's token names its sender's timer (Scalar's `host_notify_timer`).
+        // The notification token identifies the sending stage's timer.
         if (DAYS_MECHANISMS && (event[PK_KIND] & PK_KIND_MASK) == STAGE_NOTIFY_PACKET) {
             return notify_timer(
                 node, event, error, params, node_state, generators, flows, fel_meta, fel_records,
@@ -5849,7 +5758,7 @@ inline bool dispatch_event(
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
                 stream_records, summary, observation_meta, observed, tcp_state);
         }
-        // P16 G1: a compute stage's timer (Scalar's `host_compute_timer`).
+        // Handle the compute stage's local timer.
         if (DAYS_MECHANISMS && params[P_STAGE_OFFSET] != NONE && flow < params[P_FLOW_COUNT] &&
             generators[generator + G_VALID] != 0 && generators[generator + G_OWNER] == node &&
             generators[generator + G_KIND] == GENERATOR_KIND_CONSTANT &&
@@ -6259,10 +6168,8 @@ inline bool dispatch_event(
             : SCHED_FIFO;
         ulong selected_position = 0;
         bool selected_position_valid = true;
-        // PFC: while a priority is paused, selection runs over the eligible packets only, as the
-        // scalar eligible-packet plan does. With nothing eligible the decision point is a no-op.
-        // P15 host-link PFC: a host with egress pause state serves the first packet whose class is
-        // not paused, as a switch FIFO does (`host_pfc_start_eligible`).
+        // Select only unpaused priorities. Hosts and FIFO switches take the first eligible
+        // packet. If none is eligible, leave the scheduler unchanged.
         ulong pfc_row = DAYS_MECHANISMS ? pfc_queue_row(node, params, scheduler_state) : NONE;
         ulong paused_mask = DAYS_MECHANISMS && pfc_row != NONE
             ? pfc_paused_mask(pfc_row, scheduler_state) : 0;
@@ -6275,8 +6182,7 @@ inline bool dispatch_event(
         }
 #if DAYS_CREDIT
         ulong credit_row = DAYS_MECHANISMS ? credit_queue_row(node, params, scheduler_state) : NONE;
-        // FAB-B credit egress gate: check eligibility without mutating DRR/WRR state before
-        // running the unmodified scheduler path.
+        // Check credits before committing any DRR or WRR changes.
         if (DAYS_MECHANISMS && credit_row != NONE) {
             ulong credit_pos = credit_next_eligible_position(
                 node, credit_row, role == SWITCH ? scheduler_kind : NONE,
@@ -6390,9 +6296,8 @@ inline bool dispatch_event(
             }
         }
 #if DAYS_CREDIT
-        // FAB-B credit drain: decrement the incoming link's occupancy and accumulate return units;
-        // emit a CreditReturn via the shared `emit_pfc_frame` path when coalescing threshold is
-        // reached or occupancy hits zero (Rule Y; PFC and credit are mutually exclusive).
+        // Remove the packet's units from ingress occupancy and collect them for return.
+        // Send a credit return when the batch reaches its threshold or occupancy falls to zero.
         if (DAYS_MECHANISMS && role == SWITCH && credit_row != NONE) {
             ulong incoming = packet_incoming_link(node, selected, flows, routes, links);
             ulong ingress = incoming == NONE
@@ -7067,8 +6972,7 @@ inline bool dispatch_event(
         );
     }
 
-    // P15: a queue pair's timeout precedes the TCP handler, whose armed/owned check would fault on
-    // a timeout record a queue pair owns.
+    // Handle RoCE timeouts before checking ownership of TCP timers.
     if (DAYS_MECHANISMS && kind == RETRANSMISSION_TIMEOUT && role == HOST &&
         event[PK_FLOW] < params[P_FLOW_COUNT] &&
         generators[event[PK_FLOW] * GENERATOR_WORDS + G_VALID] != 0 &&
@@ -7089,10 +6993,9 @@ inline bool dispatch_event(
             generators[generator + G_TCP_TIMER_ACTIVE] != 0 &&
             generators[generator + G_TCP_TIMER_ATTEMPT] == event[E_PAYLOAD] &&
             generators[generator + G_TCP_TIMER_DEADLINE] == event[E_TIME];
-        // Live-state contract (T20g item 2): the flow's owned heap record is live exactly when it
-        // matches the armed timer. Eager removal makes the two conditions equivalent, so any
-        // disagreement is a corrupted slot index rather than a modelling condition. A record owned
-        // by no flow is legacy import residue, which stays lazily recognized.
+        // Eager cancellation means a TCP heap slot belongs to this flow exactly when it
+        // matches the armed timer. A mismatch indicates a corrupt index. An imported timeout
+        // with no owner can still be discarded as stale.
         bool owned = popped_timer_owner != NONE && popped_timer_owner == flow;
         if (armed != owned) {
             set_semantic_error(error, 61, node);
@@ -7148,8 +7051,8 @@ inline bool dispatch_event(
     if (kind == REMOTE_ARRIVAL && role == HOST) {
         ulong flow_base = event[PK_FLOW] * FLOW_WORDS;
         ulong packet_kind = event[PK_KIND] & PK_KIND_MASK;
-        // P15: queue-pair data at its receiver, ACK and NACK at its sender, and host-link PFC
-        // frames (switches pausing this host's egress).
+        // Deliver RoCE data to the receiver, feedback to the sender and link control to
+        // the host's egress.
         if (DAYS_MECHANISMS && packet_kind == ROCE_DATA_PACKET) {
             return roce_data_arrival(
                 node, event, error, params, node_state, flows, fel_meta, fel_records,
@@ -7164,8 +7067,7 @@ inline bool dispatch_event(
                 stream_state, stream_records, summary, observation_meta, observed, arrivals,
                 tcp_state);
         }
-        // P16 H2: a stage notify's arrival (Scalar's `host_notify_arrival`): the stage pass after
-        // this event advances its successors by the chunk; nothing else is counted or observed.
+        // The stage pass credits the chunk to inbound successors after this arrival.
         if (DAYS_MECHANISMS && packet_kind == STAGE_NOTIFY_PACKET) {
             if (event[PK_FLOW] >= params[P_FLOW_COUNT] || flows[flow_base + 1] != node) {
                 set_semantic_error(error, 106, node);
@@ -7267,8 +7169,9 @@ inline bool hydrate_tx_complete_event(
     return true;
 }
 
-// T21 fix 2 — per-round FEL root cache accessors. Transliterated word for word from
-// `cuda_kernels.cu`; see that file's header for the read-set argument that makes the cache exact.
+// Cache each LP's earliest event time and validity for worklist construction. Until prepare
+// finishes, no kernel changes the heap, active entries, stream headers or records used by
+// the lookup. Reset writes channel snapshots to a separate region of `stream_state`.
 static inline ulong round_scratch_cache(const device ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET];
 }
@@ -7296,15 +7199,8 @@ static inline bool load_fel_root(
     return stream_state[slot + 1] != 0;
 }
 
-// T21 fix 1 — the per-block reduction partials, `CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS`
-// words appended after the FEL-root cache in the same scratch region. Transliterated word for word
-// from `cuda_kernels.cu`.
-//
-// A sweep threadgroup writes ONLY its own row, and only from lane 0 after that threadgroup's own
-// `threadgroup_barrier`. A combine reads rows written by a PREVIOUS dispatch. There is therefore
-// no cross-threadgroup ordering to establish: the dispatch boundary establishes it. These are
-// plain `device ulong` accesses — deliberately NOT `volatile`, which is one of the two suspects
-// `evidence/P12/aterm-fixes.md` §3.3 named.
+// Each sweep reserves one row per threadgroup after the FEL root cache. Only lane zero writes
+// its threadgroup's row. The next dispatch combines the rows after all writes are visible.
 static inline ulong round_scratch_partials(const device ulong *params) {
     return params[P_ROUND_SCRATCH_OFFSET] +
         params[P_NODE_COUNT] * ROUND_SCRATCH_CACHE_WORDS;
@@ -7337,9 +7233,8 @@ static inline ulong load_round_partial(
     ];
 }
 
-// O1.4 — one count per threadgroup in the widest configurable per-LP grid. The host sizes this
-// tail to max(P_NODE_COUNT, 1), because one thread per threadgroup is the widest supported
-// geometry. Dispatch A writes every launched slot; Dispatch B reads only those values.
+// One count per threadgroup, sized for a grid as wide as `max(P_NODE_COUNT, 1)`.
+// Reset writes every launched slot before prepare reads any of them.
 static inline ulong round_scratch_compaction_counts(const device ulong *params) {
     return round_scratch_partials(params) +
         CONTROL_SWEEP_BLOCKS * ROUND_SCRATCH_PARTIAL_WORDS;
@@ -7362,8 +7257,8 @@ static inline ulong load_compaction_count(
     return stream_state[round_scratch_compaction_counts(params) + block];
 }
 
-// T21 fix 1 — the horizon's Θ(N) FEL-root sweep, on the whole grid. Transliterated word for word
-// from `cuda_kernels.cu`; see that kernel's header for the partition-invariance argument.
+// Find the earliest valid FEL root in each threadgroup. An invalid result contributes
+// nothing to the minimum, so empty threadgroups and grid geometry cannot change the frontier.
 kernel void days_horizon_sweep(
     const device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7401,7 +7296,7 @@ kernel void days_horizon_sweep(
             stream_records,
             candidate
         );
-        // T21 fix 2: the round's single evaluation of this node's FEL root.
+        // Reuse this lookup in both worklist passes.
         store_fel_root(stream_state, params, node, present, candidate);
         if (present && (!valid || candidate < minimum)) {
             minimum = candidate;
@@ -7432,7 +7327,8 @@ kernel void days_horizon_sweep(
     }
 }
 
-// T21 fix 1 — the horizon combine. Transliterated word for word from `cuda_kernels.cu`.
+// The sweep leaves the guard unchanged, so the combine reads only fresh partials.
+// Lane zero publishes the frontier and exclusive horizon or marks the run complete.
 kernel void days_horizon(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7512,9 +7408,9 @@ kernel void days_horizon(
     control[C_HORIZON_HI] = horizon_hi;
 }
 
-// O1.4 dispatch A — `days_round_prepare`'s Θ(N) + Θ(C) resets plus one eligible count per
-// configurable per-LP threadgroup. Transliterated from CUDA; see that kernel for the guard-snapshot
-// and disjointness arguments.
+// Reset LP errors and channel batches with one writer per entry. Each threadgroup publishes
+// its eligible LP count or `NONE` if the round is disabled. Prepare can then test this
+// snapshot without reading control words it updates.
 kernel void days_round_reset(
     const device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7543,8 +7439,9 @@ kernel void days_round_reset(
     ulong first = ulong(block) * ulong(block_size) + ulong(lane);
     ulong stride = ulong(blocks) * ulong(block_size);
     if (params[P_STREAMS_ENABLED] != 0) {
-        // P18 ring writes: each channel's round-start snapshot. Transliterated word for word from
-        // `cuda_kernels.cu`; see that kernel for the quadruple and the horizon encoding.
+        // Snapshot the tail and count before producers write and consumers pop. With order
+        // checks, the last word holds the greatest time below a positive exclusive horizon.
+        // For a horizon of 2^64 that time is `NONE`. A zero horizon admits no events.
         ulong horizon_last = 0;
         if (params[P_STREAM_ORDER_CHECKS] != 0) {
             horizon_last = control[C_HORIZON_HI] != 0
@@ -7604,7 +7501,8 @@ kernel void days_round_reset(
     }
 }
 
-// O1.4 dispatch B — stable write from counts and the guard snapshot published by Dispatch A.
+// Skip disabled rounds using the count snapshot. Prefix sums across threadgroups and
+// within each threadgroup give eligible LPs disjoint slots in ascending node order.
 kernel void days_round_prepare(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7812,7 +7710,7 @@ kernel void days_round(
         )) {
             return;
         }
-        // P16 G1: the stage pass of this transition, after its own emissions.
+        // Check stage successors after dispatch emits the transition's events.
         if (DAYS_MECHANISMS && params[P_STAGE_OFFSET] != NONE && !stage_after_event(
                 node, event, state, params, node_state, generators, fel_meta, fel_records,
                 queue_meta, queue_records, remote_meta, remote_staging, stream_state,
@@ -7828,8 +7726,8 @@ kernel void days_round(
     }
 }
 
-// T21 fix 1 — the round-control scan, on the whole grid. Transliterated word for word from
-// `cuda_kernels.cu`; see that kernel's header for the partition-invariance argument.
+// Only worklist LPs ran. Each lane visits them in ascending order, so reducing its first
+// fault by minimum gives the lowest faulting LP ID. An OR detects any unfinished LP.
 kernel void days_round_control_sweep(
     const device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7890,7 +7788,7 @@ kernel void days_round_control_sweep(
     }
 }
 
-// T21 fix 1 — the round-control combine. Transliterated word for word from `cuda_kernels.cu`.
+// An LP error takes precedence over relaunch or exchange. Report the lowest faulting LP ID.
 kernel void days_round_control(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -7948,8 +7846,8 @@ kernel void days_round_control(
     }
 }
 
-// The legacy (streams-disabled) exchange's node-ordered prefix scan. Transliterated word for word
-// from `cuda_kernels.cu`; the streams path never launches it (P18 ring writes).
+// Without streams, one threadgroup scans producer counts in node order to assign disjoint
+// outbox ranges and check capacity. Streams write directly to channel rings.
 kernel void days_exchange_prefix(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -8024,8 +7922,7 @@ kernel void days_exchange_prefix(
     }
 }
 
-// The legacy (streams-disabled) exchange's copy of each producer's staged events into its
-// compacted outbox range. The streams path never launches it (P18 ring writes).
+// Without streams, copy each producer's staged events into its assigned outbox range.
 kernel void days_exchange_scatter(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -8058,9 +7955,11 @@ kernel void days_exchange_scatter(
 }
 
 #ifdef DAYS_MERGE_AUDIT
-// P17 merge (test hooks only): transliteration of `merge_audit` in `cuda_kernels.cu`; see that
-// function's header for invariant E and why the per-LP checks plus the two global sums prove the
-// list is the full rebuild's set.
+// Test-only check of the merged active list. Verify capacity, ownership, uniqueness and
+// head keys. A nonempty heap must have its sole entry at index zero. Each other entry must
+// name a nonempty stream. The host compares the total entries for streams with the count
+// of nonempty streams. With no local mismatches the former can never exceed the latter,
+// so equal totals over the run rule out missing entries in any round.
 void merge_audit(
     ulong node,
     const device ulong *params,
@@ -8143,10 +8042,8 @@ void merge_audit(
     if (heap && stream_state[active] != NONE) {
         mismatches += 1;
     }
-    // P18 ring writes: other merge threads publish their channels (`count += b`) while this one
-    // sweeps, so a channel's live count is racy here. Its count after the round's publish is
-    // `count0 - pops + b`, from words no merge thread writes (`visibility_audit` checks that the
-    // count before the publish is `count0 - pops`).
+    // Other threads may be publishing channel counts. Reconstruct the final occupancy
+    // from the immutable snapshot, consumer pops and producer batch size.
     ulong nonempty = 0;
     for (
         ulong stream = node;
@@ -8168,9 +8065,9 @@ void merge_audit(
     RECORD_MERGE(params, stream_state, node, MA_STREAM_ENTRIES, stream_entries);
 }
 
-// P18 ring writes (test hooks only): the visibility rule for inbound channel `channel` of LP
-// `node`, checked at the publish step. Transliterated word for word from `cuda_kernels.cu`; see
-// that function for the clauses.
+// Before publishing a batch, check that only pops reduced the count and that the tail
+// did not move. The batch must fit beside the starting count and match the producer's
+// hash in emission order. Record each failed check separately for the test hooks.
 void visibility_audit(
     ulong node,
     ulong channel,
@@ -8239,23 +8136,14 @@ kernel void days_exchange_merge(
         return;
     }
     if (params[P_STREAMS_ENABLED] != 0) {
-        // P17 merge (`days-gpu/evidence/P17/merge/design.md`): processing keeps the LP's active
-        // list exact for every local push, pop and timer removal; only remote delivery leaves a
-        // channel that went from empty to non-empty without an entry. So the merge keeps the
-        // maintained list and appends exactly those channels.
+        // Local pushes, pops and timer removals maintain the active list. For each inbound
+        // channel, publish the producer's batch by increasing the count. Append its head
+        // only when the channel was empty and the batch makes it nonempty.
         //
-        // P18 ring writes: this is also where remote delivery happens; the publish is
-        // `count += b`. Transliterated word for word from `cuda_kernels.cu`; see that kernel.
-        // The LP's stream list holds its inbound channels, ascending, then its service stream;
-        // `stream_state[meta + 1]` counts every stream the LP owns, generators included.
-        //
-        // The list's order is not canonical: every reader is order-independent (event keys are
-        // unique; `fel_peek` takes a strict minimum, the continuation predicate is universal),
-        // and the list is device scratch, never read back. The heap entry is moved back to index
-        // 0, where every merge left it before P17, so `active_find(NONE)` costs what it did.
-        //
-        // No capacity check: the list holds at most one entry per stream the LP owns plus the
-        // heap entry, and its region holds `stream_state[meta + 1] + 1` entries.
+        // The inbound prefix ends at the service stream. The list has one slot per owned
+        // stream, including generators, plus one for the heap. Restore the heap to index zero
+        // when present. Other entries can appear in any order because the next event is the
+        // unique minimum over the list.
         ulong meta =
             params[P_LP_STREAM_META_OFFSET] +
             ulong(target) * LP_STREAM_META_WORDS;
@@ -8395,8 +8283,10 @@ kernel void days_exchange_merge(
     }
 }
 
-// T21 fix 1 — the finalize scans, on the whole grid. Transliterated word for word from
-// `cuda_kernels.cu`; see that kernel's header for the clamped-sum associativity argument.
+// Find the lowest faulting LP ID and, for full observations, reduce the three log counts
+// and capacity flags. Saturating addition of nonnegative counts gives the same clamped sum
+// under any grouping. No partial exceeds the total, and the root tests the total too,
+// so each flag records exactly whether the clamped count exceeds capacity.
 kernel void days_round_finalize_sweep(
     const device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -8486,7 +8376,8 @@ kernel void days_round_finalize_sweep(
     }
 }
 
-// T21 fix 1 — the finalize combine. Transliterated word for word from `cuda_kernels.cu`.
+// Check LP errors before log capacities. Streams with summary observations skip the
+// sweep and finish without reading its partials.
 kernel void days_round_finalize(
     device ulong *control [[buffer(0)]],
     const device ulong *params [[buffer(1)]],
@@ -8611,28 +8502,10 @@ kernel void days_round_finalize(
     }
 }
 
-// T20l fix 2 — device-side readback compaction.
-//
-// Every striped result arena is sized for worst-case occupancy and is therefore mostly empty:
-// T20l phase 1 §4.2 measured the frontier attempt copying 18.6-19.2 GB back to recover 487,958
-// pending events and 2,931,779 packet descriptors, and §8 recorded that the meta planes bounding
-// those live records are already on the device before the copy starts. This kernel gathers one
-// arena's live records into a dense destination so the host copies the live words instead of the
-// arena.
-//
-// AUDIT (T20g style). This kernel has exactly ONE device write site, `destination[...]` below.
-// `destination` is a buffer allocated for the readback alone: it is never bound to any simulation
-// kernel, never read by one, and never part of complete state. `source`, `plan` and `args` are all
-// `const device`. The kernel therefore cannot alter a single semantic word, and it runs only after
-// the attempt has been screened as successful, so it cannot alter a fault payload either.
-//
-// DETERMINISM. One thread owns one entity; destinations are disjoint by construction because the
-// host lays them out as the exclusive prefix sum of the device-written live counts, in the order
-// the host decode walks the entities. There are no atomics, and the output does not depend on
-// dispatch order, thread scheduling or threadgroup size.
-//
-// The slot arithmetic mirrors `executor/src/device_compaction.rs::live_record_slots`, which in turn
-// reproduces `read_queue`, the stream decode loop and `tcp_ledger_ring::ledger_record_slot`.
+// After a successful attempt, gather live records for readback. One thread owns each
+// entity. The host assigns disjoint destinations by prefix sum of live counts in decode
+// order. Ring slots follow `CompactionEntity::live_record_slots`. Only the dedicated
+// destination buffer is writable, so gathering leaves simulation state unchanged.
 constant uint COMPACT_PLAN_ROW_WORDS = 5;
 
 kernel void days_compact_gather(
