@@ -1,21 +1,17 @@
-//! P16 H1 ruling R1's hard gate, as deterministic budgets: counted joins must not make ordinary
-//! collectives cost more to simulate. On four images without a join (a TCP ring and a RoCE ring,
-//! each alone and between two compute groups), the allocations this thread makes while lowering,
-//! validating and running Scalar (Full and Summary), and planning on Metal, may not exceed
-//! `feat/p16`'s (669e16b, measured by this test there), and the image carries an empty
-//! `stage_joins` table that owns no heap block. The
-//! CPU executor's LP construction (a 1 ns horizon, so no event runs) is printed but not capped:
-//! its calling-thread count varies by a few allocations with thread timing (227 to 230 and 233 to
-//! 234 at the base); the paired instruction and allocation counters cover CPU runs.
+//! Allocation budgets for TCP and RoCE rings without counted joins.
 //!
-//! The counters are thread-local, so the other tests of this binary and the CPU executor's worker
-//! thread cannot perturb them. A count is a pure function of the code, the scenario and the
-//! toolchain's container implementations; the caps add no headroom, so a toolchain change that
-//! moves them is re-measured at the base, not absorbed.
+//! Run each ring alone and between two compute groups. The `stage_joins` table must
+//! have zero length and capacity. Lowering, validation, Scalar runs and Metal planning
+//! must stay within the measured allocation counts for each image.
 //!
-//! Run: `cargo test -p days --test p16_join_cost_budget` (default matrix, any profile). The
-//! Metal plan costs one allocation more in a debug build than in release, at `feat/p16` as here, so
-//! its test caps each profile at that profile's own measurement.
+//! The thread-local allocator counts successful fresh allocations, excluding reallocations
+//! and worker-thread calls. The 1 ns CPU run measures startup. Its calling-thread count
+//! varies with scheduling (227–230 and 233–234 in the baseline), so it is reported without
+//! a cap. The other limits have no slack. Recheck the baseline when a toolchain change
+//! affects container allocations.
+//!
+//! Run `cargo test -p days --test collective_join_cost_budget` in any profile.
+//! Add `--features test,metal` on Apple platforms for the Metal planner budgets.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -178,8 +174,8 @@ fn phases(label: &str, config: &str) -> ([u64; 5], SimulationImage) {
     (counts, image)
 }
 
-/// The four images, with `feat/p16`'s counts (669e16b, measured by this test there): lowering,
-/// validation, Scalar (Full), Scalar (Summary), and the Metal plan in a release build.
+/// Caps measured at `669e16b` for lowering, validation, Scalar full and summary
+/// runs, and Metal planning in a release build, in that order.
 fn cases() -> [(&'static str, String, [u64; 5]); 4] {
     [
         (
@@ -225,13 +221,12 @@ fn ordinary_collectives_allocate_no_more_than_feat_p16() {
     }
 }
 
-/// The Metal plan's allocations in a debug build, in `cases()` order: one more than in release on
-/// every image (measured at `feat/p16` a305455 and at da74da4, equal in each profile).
+/// With debug assertions, Metal planning used one extra allocation per image at both
+/// `a305455` and `da74da4`. The caps follow `cases()` order.
 #[cfg(all(feature = "test", feature = "metal", target_vendor = "apple"))]
 const METAL_PLAN_DEBUG: [u64; 4] = [312, 320, 327, 315];
 
-/// The Metal planner (the CUDA planner shares its stage sizing) allocates no more than at
-/// `feat/p16` for the same images, under the cap of the build's profile.
+/// Apply the Metal planner's profile-specific budget to each ring in summary mode.
 #[cfg(all(feature = "test", feature = "metal", target_vendor = "apple"))]
 #[test]
 fn ordinary_collectives_plan_with_no_more_allocations_than_feat_p16() {

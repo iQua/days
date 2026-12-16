@@ -1,16 +1,13 @@
-//! P16 host-matched `after` (orchestrator ruling on H3's C1; `days-gpu/evidence/P16/
-//! collops-design.md` §4.2): rank `r` of an operation waits, at its host, for each operation its
-//! `after` lists that runs on that host, through that operation's rank there. The predecessor need
-//! not run on the same hosts in the same order; equal host lists are the special case.
+//! Match `after` dependencies by host. Each starting rank waits for every listed
+//! predecessor that runs on its host, using that predecessor's rank there. Group
+//! membership and rank order can differ.
 //!
-//! The fixtures are the shapes that equality blocked: a data-parallel (DP-like) collective after
-//! the compute groups of two expert-parallel (EP-like) instances, in the instances' order and
-//! permuted; a data-queue chain across collective families (ruling R9); a DP ring after two EP
-//! all-to-alls on the rail fabric (stage notifies); and a pipeline Send/Recv across two compute
-//! groups. Every fixture lowers, runs to completion on Scalar, and equals Scalar on CPU (1, 2 and
-//! 4 workers), Metal and CUDA under Full and Summary observation, at the stop, at stop/2 and at
-//! four checkpoints; its progress certificate is pinned under `lean/fixtures/days/p10c/`, where the
-//! LeanGuard collective campaign accepts it.
+//! The fixtures cover data-parallel rings after expert-parallel groups, a stream
+//! shared by two collective families, rail traffic and a pipeline Send/Recv.
+//! Compare CPU (1, 2 and 4 workers), Metal and CUDA with Scalar in full and summary
+//! modes from the initial image and four checkpoints. Devices also run to half the
+//! stop time. The LeanGuard fixtures under `lean/fixtures/days/p10c/` pin the Scalar
+//! progress certificates.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -176,8 +173,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // A DP AllGather over all eight hosts in interleaved order after both EP instances,
-            // and an EP-ordered compute after it: every rank maps through a different position.
+            // The AllGather interleaves two EP groups. The next compute restores EP order,
+            // so the shared host determines which predecessor rank each stage waits for.
             "dp-permuted",
             star(
                 8,
@@ -195,9 +192,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // Ruling R9's data-queue chain across families (stream 1): a DP ring {0, 4} after its
-            // weight gradient, then a DP-EP ring {0, 1, 4, 5} after its own weight gradient and
-            // the previous data collective, which only hosts 0 and 4 run.
+            // Stream 1 chains a DP ring to a DP-EP ReduceScatter. All four ranks wait for
+            // `wg1`, but only hosts 0 and 4 also wait for their ring to finish.
             "data-queue-across-families",
             star(
                 8,
@@ -274,9 +270,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // An ungated Send/Recv (the sendrecv-cert lane's fix round 2): the message from host 1
-            // to host 2 starts with its collective and logs no row of its own; stage 1's next
-            // compute waits at host 2 for stage 1 and the message, at host 3 for stage 1 alone.
+            // The ungated Send/Recv from host 1 to host 2 has no activation row. Host 2
+            // waits for both the message and `s1`. Host 3 waits only for `s1`.
             "sendrecv-ungated",
             star(
                 4,
@@ -416,7 +411,7 @@ fn unmatched_after_lists_are_rejected() {
             "invalid scenario: collective `dp` rank 1 (host 4) starts after no operation its `after` lists",
         ),
         (
-            // Host 5 of the compute group runs no listed operation.
+            // Host 0 of `late` has no matching rank in `post`, which runs on hosts 4 and 5.
             star(
                 8,
                 &(compute("ep1", EP1, 2_000, "")
@@ -457,10 +452,9 @@ fn unmatched_after_lists_are_rejected() {
     }
 }
 
-/// Ruling R11's width rule stays sound for host-matched joins: at every departure and stage
-/// transition time of each fixture's Scalar run, no host has more released, unfinished stages than the stage-aware sizing's
-/// width for it (`stage_widths_for_testing`, one width per host with an unfinished stage, in host
-/// order; a planner test hook, so with the `test` feature).
+/// At every departure and mechanism transition time, the planner's width must bound
+/// the host's released, unfinished stages. With the `test` feature, `stage_widths_for_testing`
+/// returns one width per host with unfinished stages, in host order.
 #[cfg(feature = "test")]
 #[test]
 fn the_width_rule_bounds_every_hosts_active_stages() {
@@ -549,7 +543,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
     image
 }
 
-/// The fixtures, then checkpoints of each at four horizons over its departures.
+/// Four checkpoints up to the last departure followed by each fixture's initial image.
 fn suite_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
     for (label, image) in images() {

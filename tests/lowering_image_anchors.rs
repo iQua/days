@@ -1,21 +1,16 @@
-//! P18 diet-host, the bit-equality gate (design ruling 6): frozen `{image:#?}` fingerprints of
-//! the four images the memory diet must not change, captured at `feat/p17` `5c7629ff`.
+//! Check four lowered AICB images against frozen flow counts, byte lengths and FNV-1a-64
+//! hashes of their `{image:#?}` output. This catches changes to the input shared by both
+//! planners in `tests/planner_bit_equal.rs`.
 //!
-//! The diet rewrites lowering's transient state (c3) and the device pipeline around the image
-//! (c2, c4, c5, c9). None of it may change a lowered image: these pins compare FNV-1a-64 over the
-//! pretty Debug rendering and its byte count against values taken before any diet commit.
-//! `tests/planner_bit_equal.rs` compares two device planners over one image, so it cannot prove a
-//! lowering change bit-equal; this file can.
+//! The dense GPT-13B fixture runs by default and produces 15 MB of debug text. The MoE
+//! smoke fixture is also committed, but its rendering is 2.5 GB. The 1,024-GPU case needs
+//! about 36 GB of host memory to lower and streams 84 GB of text through the hasher.
 //!
-//! b4 and the MoE smoke lower from committed fixtures. The M2s and flagship traces are not
-//! committed: set `DAYS_AICB_M2S` (days-gpu `evidence/P17/profile/tooling/scenarios/
-//! m2s_tp2ep32.txt`, sha256 `fee71765…`) and `DAYS_AICB_FLAGSHIP` (see `aicb_moe_1024.rs`)
-//! and run in release, one test at a time:
-//! `cargo test --release --test p18_image_pins -- --ignored --test-threads=1`.
-//! The flagship's Debug rendering is 84 GB (hashed in about 25 minutes) and its lowering needs
-//! about 36 GB of host memory. Only b4 (15 MB of Debug text) runs by default; the others are ignored (ruling
-//! 6), since the smoke alone formats to 2.5 GB, which a debug CI build would spend minutes
-//! hashing.
+//! For the two external traces, set `DAYS_AICB_M2S` to
+//! `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt` (SHA-256 `fee71765…`)
+//! and `DAYS_AICB_FLAGSHIP` to the trace described in `tests/aicb_moe_1024.rs`.
+//! Run the three larger cases serially with
+//! `cargo test --release --test lowering_image_anchors -- --ignored --test-threads=1`.
 
 #[path = "support/aicb.rs"]
 mod aicb;

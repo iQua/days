@@ -1,31 +1,16 @@
-//! P18 diet-host c3 Stage A: the lowering transient of a stage-heavy image.
+//! Bound peak and retained heap use per flow when lowering a stage-heavy MoE workload.
 //!
-//! Lowering an AICB MoE trace held, at its peak, the lowered image plus a transient that grew
-//! with the flows: the canonical `FlowInput` table with its stage sidecars, each predecessor
-//! carried as a full 192 B `FlowKey`; a `FlowKey -> FlowId` B-tree cloning every key; the SimAI
-//! ECMP forward and reverse route maps over every routed flow; a RoCE receiver scratch table; and
-//! growth slack in the per-host generator, stage and receiver tables. On the P16 MoE smoke the
-//! peak was 2,606 B per flow against a 913 B/flow image (days-gpu
-//! `evidence/P18/diet-host/`). Stage A drops the id map (flow `i` of the sorted table is
-//! `FlowId(i)`), keeps predecessors as 32 B stage keys, routes SimAI flows one at a time, reserves
-//! the flow table at its exact length, sorts in place, sizes every per-host table exactly, and
-//! builds receivers in place.
+//! `tests/fixtures/aicb/reduced-moe-simai.toml` has 4,128 flows with all-to-all joins,
+//! SimAI ECMP routes and RoCE queue pairs. Serial routing keeps the work on the thread
+//! monitored by this binary's allocator. The peak includes validation. Retained bytes
+//! are measured after lowering returns, while the image is still live.
 //!
-//! **What is measured.** One serial lowering (`RouteWorkers::serial()` keeps every allocation on
-//! this thread) of `tests/fixtures/aicb/reduced-moe-simai.toml`: 4,128 flows, all-to-all joins,
-//! SimAI ECMP routes and RoCE queue pairs. This binary's global allocator counts live and peak
-//! heap bytes on the lowering thread only, so the figures are deterministic: functions of the
-//! code, the scenario and the toolchain's container layouts. The peak includes `compile_config`'s
-//! validation.
+//! The canonical flow table doubles as the ID index. A binary search resolves each
+//! 32-byte predecessor key to its flow's position in the sorted table. A separate map
+//! cloning every flow key would add about 250 bytes per flow and exceed the peak budget.
+//! Sizing each host's tables before filling them limits the space retained by the image.
 //!
-//! **The caps,** per flow, from the measured values at `feat/p17` `5c7629ff` (before) and after
-//! Stage A, each between the two so the test fails on the old lowering:
-//! * the lowering peak: 2,988 B before, 1,369 B after; cap 1,500 B, which re-adding the id map's
-//!   key clones alone (about 250 B per flow) would break;
-//! * the retained image: 1,320 B before, 792 B after (exact per-host tables, no initial-packet or
-//!   join slack); cap 840 B.
-//!
-//! Run: `cargo test -p days --test p18_lowering_transient_budget` (default matrix, any profile).
+//! Run `cargo test -p days --test lowering_transient_budget` in the default matrix.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -96,9 +81,9 @@ static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
 const FIXTURE: &str = "tests/fixtures/aicb/reduced-moe-simai.toml";
 const FLOWS: u64 = 4_128;
-/// The cap on the lowering peak per flow (2,988 B before Stage A, 1,369 B after).
+/// Measured peak per flow fell from 2,988 to 1,369 bytes with compact lowering.
 const MAX_PEAK_BYTES_PER_FLOW: u64 = 1_500;
-/// The cap on the retained image per flow (1,320 B before Stage A, 792 B after).
+/// Measured retained bytes per flow fell from 1,320 to 792.
 const MAX_RETAINED_BYTES_PER_FLOW: u64 = 840;
 
 #[test]

@@ -1,4 +1,4 @@
-# The isolated-rank case from tests/p16_collops.rs with two bytes per rank.
+# The isolated-rank case from tests/collective_operations.rs with two bytes per rank.
 seed = 26
 edges = [[0, 4], [1, 4], [2, 4], [3, 4]]
 hosts = [0, 1, 2, 3]

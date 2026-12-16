@@ -359,7 +359,7 @@ const BACKEND_FEATURE_GATES: &[AllowedFeatureGate] = &[
         path: "stage_sizing.rs",
         predicate: r#"feature = "planner-test-hooks""#,
         count: 1,
-        purpose: "the P16 H1 per-host stage-width probe (ruling R11's width rule, read by `tests/p16_stage_streams.rs`) exists only for standard tests",
+        purpose: "the per-host stage-width probe used by `tests/stage_stream_width.rs` is available only through planner test hooks",
     },
 ];
 

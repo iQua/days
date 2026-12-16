@@ -1,4 +1,4 @@
-//! Require the populations behind the P18 validation, P19 width and round-record checks.
+//! Check that device validation, stage widths and round records cover the expected inputs.
 
 use std::fs;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use days::scenario::compile_config;
 use days_executor::{Backend, CpuConfig, CpuRoundRecords, run_cpu, run_scalar_rounds, validate};
 
-// These six legacy CI scenarios are the only expected lowering failures in the P18 sweep.
+// Only these six legacy CI scenarios should fail to lower in the validation corpus.
 const LEGACY: [(&str, &str); 6] = [
     ("leanguard_aqm.toml", "unsupported explicit flow IDs"),
     ("leanguard_cubic.toml", "unsupported source routing"),
@@ -114,7 +114,7 @@ fn smoke_records_every_safe_horizon_and_static_worker_exchange() {
 #[cfg(feature = "test")]
 #[test]
 fn overlap_width_covers_all_eight_hosts_at_each_scale() {
-    // Reuse the eight-host fabric and transport with the P19 uniform TP2/EP2/DP4 workload.
+    // Reuse the eight-host fabric and transport with the uniform TP2/EP2/DP4 workload.
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/template/seeded-local-group.toml");
     let seed = fs::read_to_string(fixture).unwrap();

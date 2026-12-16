@@ -1,57 +1,18 @@
-//! P14 slim memory contract: lowering an image without stages keeps its per-flow peak heap near
-//! what the flows themselves need, not what P14's collective and compute stages need.
+//! Bound the extra heap bytes per flow when a scenario has no collective or compute stages.
+//! A thread-local allocator measures serial lowering, including routing and validation.
 //!
-//! P14 gave every lowered flow inline collective and compute sidecars (`FlowInput`, private to
-//! `src/scenario/compile.rs`), 1,224 B per flow where main held 480 B, although most flows have
-//! neither sidecar. The sidecars are now boxed and `FlowInput` is 376 B. This test bounds the
-//! consequence on the lowering peak, so a per-flow transient that regrows is caught even if it is
-//! not `FlowInput` itself.
+//! For the peak, compare one and two sets of 8,192 flows on the same k = 32 fat tree.
+//! Subtracting the peaks cancels the fixed topology cost. Each added flow may use 376 B
+//! for `FlowInput`, 713 B for the other live storage and 128 B of layout headroom. That
+//! headroom is smaller than either boxed stage sidecar, so storing one inline breaks
+//! the 1,217 B budget. `tests/lowering_transient_budget.rs` checks stage-heavy scenarios.
 //!
-//! **What is measured.** The marginal peak of live heap bytes per flow between the frontier
-//! fixture's first one and first two stacked 8,192-flow sets (`peak(2 sets) - peak(1 set)`, over
-//! 8,192 flows). The marginal removes the fixed cost of the k = 32 fat-tree, about 64 MB, which
-//! would otherwise dominate a per-flow figure at this size. This binary's global allocator counts
-//! live and peak bytes on the lowering thread only; `RouteWorkers::serial()` keeps every
-//! allocation of the lowering (routes and `validate` included) on that thread. The measurement is
-//! deterministic: a pure function of the code, the scenario and the toolchain's container layouts.
+//! For retained image bytes, compare four and eight flows per host on a k = 16 fat tree
+//! with 1,024 hosts. At these sizes the per-host vectors grow by one slot per extra flow.
+//! The 837 B budget allows 352 B for `FlowGeneratorState`, 421 B for other image storage
+//! and 64 B of headroom. An inline 144 B stage record would exceed that allowance.
 //!
-//! **The cap**, per flow, from the struct sizes:
-//! * `FlowInput`, 376 B: the bound `compile.rs` asserts in
-//!   `flow_input_carries_its_stage_sidecars_out_of_line`, and the whole `FlowInput` table is live
-//!   at the peak (slimming it from 1,224 B lowered this marginal by exactly the 848 B difference);
-//! * everything else live at the peak, 713 B: measured as the marginal minus `FlowInput` after P18
-//!   c3 Stage A. It is the lowered image's own per-flow storage (695 B: the generator, descriptor,
-//!   routes, initial packet and event) plus 18 B of lowering transient;
-//! * 128 B of headroom for container-layout drift between toolchains. It is below the 416 B of
-//!   the smaller stage sidecar, so re-inlining either sidecar fails the test.
-//!
-//! Before the slimming (6cc395c) the marginal is 1,821 B per flow and this test fails; after it,
-//! 973 B. Raw logs are in `days-gpu/evidence/P14/slim/`. Until P18 the rest was 597 B (295 B of
-//! image, the per-host generator vectors hidden in their growth slack: `Vec` allocated at least
-//! four slots, so one and two generators per host occupied the same capacity; and 302 B of
-//! transient, chiefly the flow-id map's 192 B `FlowKey` clone). P18 c3 Stage A dropped the id map
-//! and sized every per-host table exactly, so the 352 B generator now appears in this marginal
-//! while the absolute peaks fell (66.1 to 54.2 MB at one set, 73.9 to 63.1 MB at two; days-gpu
-//! `evidence/P18/diet-host/`): the marginal went from 949 to 1,089 B per flow and the cap from
-//! 1,101 to 1,217 B. `tests/p18_lowering_transient_budget.rs` bounds the absolute per-flow peak of
-//! a stage-heavy lowering.
-//!
-//! # Retained image bytes per flow
-//!
-//! The second test closes that blind spot. It bounds the bytes the lowered image itself retains
-//! per flow, the marginal between four and eight stacked flow sets of one flow per host on a
-//! k = 16 fat-tree (1,024 hosts; 4,096 and 8,192 flows). From four generators per host on, a
-//! per-host vector's capacity doubles as its length does, so every per-host vector holds exactly
-//! one more slot per added flow and each per-flow image type appears in the marginal at its full
-//! size, `FlowGeneratorState` included. Per-host fixed costs cancel.
-//!
-//! **The cap**, per flow: `FlowGeneratorState` at main's 352 B (the bound
-//! `executor/src/image.rs` asserts), 421 B of the rest of the retained image (measured as the
-//! marginal minus `FlowGeneratorState`, 917 - 496 at 32dafb3; descriptors, routes, receivers, the
-//! initial packet and events), and 64 B of headroom, below the 144 B the inline stage record cost.
-//! With the stage record inline (32dafb3) the marginal is 917 B per flow and this test fails.
-//!
-//! Run: `cargo test -p days --test stageless_lowering_heap_budget` (default matrix, any profile).
+//! Run `cargo test -p days --test stageless_lowering_heap_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -133,7 +94,7 @@ const FIXTURE_SETS: usize = 32;
 
 /// `FlowInput`'s bound, asserted in `src/scenario/compile.rs`.
 const FLOW_INPUT_BYTES: u64 = 376;
-/// Every other per-flow byte live at the lowering peak, measured after P18 c3 Stage A.
+/// Measured per-flow storage live at the peak, excluding `FlowInput`.
 const OTHER_PEAK_BYTES_PER_FLOW: u64 = 713;
 /// Headroom for container-layout drift; below the smaller stage sidecar's 416 B.
 const HEADROOM_BYTES_PER_FLOW: u64 = 128;

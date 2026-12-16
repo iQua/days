@@ -1,10 +1,6 @@
-//! P17 lane nocc (user ruling, Oct 9): RoCE queue pairs without congestion control. Lowering.
-//!
-//! `[*.traffic.roce] congestion_control` is `"dcqcn"` (the default, the P16 queue pair) or
-//! `"none"`. A `"none"` pair has no DCQCN table: it paces at its source host's line rate, one MTU
-//! per `ceil(MTU * 8e9 / rate)` ns, and carries the inert fixed-rate controller
-//! (`days-gpu/evidence/P17/nocc/design.md`, rulings R1 to R3). Every scenario that lowered before
-//! lowers to the same image (pinned below against `main` at 3ebb462).
+//! Lowering RoCE queue pairs with `congestion_control` set to `"dcqcn"` (default) or `"none"`.
+//! A `"none"` pair omits the DCQCN table and uses an inert controller. It paces at its source
+//! host's line rate, one MTU per `ceil(MTU * 8e9 / rate_bps)` ns.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,8 +81,8 @@ fn queue_pairs(image: &SimulationImage) -> Vec<RoceGenerator> {
         .collect()
 }
 
-/// The inert fixed-rate controller of a pair without congestion control (ruling R1a), checked
-/// field by field: pristine, every rate the line rate, no gain, every interval `u64::MAX`.
+/// A fixed-rate controller starts disarmed at line rate with zero gains and all controller
+/// intervals set to `u64::MAX`.
 fn assert_fixed_rate(roce: &RoceGenerator, rate_bps: u64, interval_ns: u64) {
     let controller = roce.controller;
     let config = controller.config;
@@ -240,10 +236,8 @@ fn dcqcn_still_requires_its_table() {
     assert!(error.contains("traffic.dcqcn"), "{error}");
 }
 
-/// Every RoCE fixture lowers to exactly the image it lowered to on `main` (3ebb462): the same
-/// flow ids, seeds, routes and rendering (design note §1 and risk 1: the RoCE key reshaping and
-/// the hand-written `Debug` must not move a byte). Values recorded with
-/// `days-gpu/evidence/P17/nocc/tooling/image_fingerprints.rs` on 3ebb462.
+/// Pin the size and FNV-1a hash of each rendered image to catch changes in flow IDs, seeds,
+/// routes or debug formatting.
 #[test]
 fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
     const IMAGES: &[(&str, usize, u64)] = &[
@@ -322,8 +316,7 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             208_670,
             0x07f5_58f6_aea3_833f,
         ),
-        // P18 ackfix re-tuned the fixture (its background pair starts at 100 us, so a stage still
-        // releases on a paused class under decision D16b): was 230,900 B, 0x311d_0dcd_00ad_7c02.
+        // The background pair starts at 100 us so a stage releases on a paused class.
         (
             "configs/p15/roce_ring_release_paused.toml",
             230_915,
@@ -369,7 +362,7 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             90_282,
             0xac6e_e785_2741_e5cc,
         ),
-        // Updated at P21 L8 (RC-20: actual 60 B ACK max_frame_bytes on reverse rail links).
+        // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
             "configs/p16/rail_mini_roce.toml",
             775_146,
@@ -385,7 +378,7 @@ fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
             236_648,
             0x5b0a_f26f_a7d6_6742,
         ),
-        // Updated at P21 L8 (RC-20: actual reply/forward max_frame_bytes).
+        // Frame bounds account for the different sizes of forward and reply packets.
         (
             "tests/fixtures/aicb/reduced-dense-megatron.toml",
             1_654_663,

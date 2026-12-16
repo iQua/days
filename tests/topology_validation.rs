@@ -1,4 +1,4 @@
-//! P21 topology reproducers against 7bb803ae.
+//! Validate topology dimensions, host counts and link bounds before running a scenario.
 
 use std::path::Path;
 

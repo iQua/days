@@ -1,7 +1,6 @@
-# P18 diet-host: the P17 profile's M2s scenario (days-gpu evidence/P17/profile/tooling/scenarios/
-# base-m2s.toml): the M2s MoE trace (128 GPUs, TP2, EP32) on SimAI's 128g fabric, SimAI
-# fidelity. The trace is not committed; `tests/p18_image_pins.rs` copies the file named by
-# `DAYS_AICB_M2S` next to this scenario.
+# MoE training with 128 GPUs, TP2 and EP32 on the SimAI rail fabric.
+# tests/lowering_image_anchors.rs copies the external trace named by
+# DAYS_AICB_M2S next to this scenario before lowering it.
 seed = 7
 duration = 0.5
 

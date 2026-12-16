@@ -1,12 +1,9 @@
-//! P17 lane nocc (user ruling, Oct 9): RoCE queue pairs without congestion control, on Scalar and
-//! CPU (`days-gpu/evidence/P17/nocc/design.md` §3).
+//! RoCE queue pairs without congestion control on Scalar and CPU.
 //!
-//! A `"none"` pair paces at line rate; Go-back-N, ACK/NACK, the timeout and PFC are unchanged.
-//! Switches still mark its data and its receiver still echoes CE; its sender ignores the echo, so
-//! its inert controller never moves and no DCQCN record is written for it. Each fixture is pinned
-//! by its mechanism contract and by Scalar = CPU at 1 to 4 workers under full observation, and
-//! the pinned-DCQCN twins (the P16 htsim workaround) send and deliver every packet at the same
-//! instants as the `"none"` fixtures.
+//! A `"none"` pair paces at line rate and retains Go-back-N, ACK/NACK, timeout and PFC behavior.
+//! Switches can mark its data and the receiver echoes CE. The sender ignores the echo, so its
+//! controller stays inert and emits no DCQCN records. Under full observation, Scalar and CPU
+//! with one to four workers must agree on each fixture.
 
 use std::path::Path;
 
@@ -256,9 +253,8 @@ fn nocc_ring_all_reduce_finishes_every_stage() {
     assert_nocc_pairs_kept_line_rate("nocc_ring_lossless", &image, &result);
 }
 
-/// The P16 workaround, a DCQCN controller pinned at line rate on the same pacing grid, sends and
-/// delivers every packet at the same instants as `"none"`, marked or not (design note R9). Only
-/// the controller state, the seeds and the DCQCN records differ.
+/// With DCQCN pinned to line rate on the same grid, packet departures and arrivals match
+/// `"none"` exactly on both marked and unmarked traffic.
 #[test]
 fn pinned_dcqcn_twins_send_and_deliver_exactly_as_none() {
     for (nocc, pinned) in [
@@ -285,8 +281,7 @@ fn pinned_dcqcn_twins_send_and_deliver_exactly_as_none() {
     }
 }
 
-/// Validation pins a no-CC pair's controller to the inert fixed-rate form and refuses a variable
-/// window (design note §2).
+/// Validation requires an inert fixed-rate controller and rejects variable windows for `"none"`.
 #[test]
 fn validation_refuses_a_moved_controller_or_a_variable_window() {
     let image = lower("nocc_marked.toml");
@@ -331,7 +326,7 @@ fn validation_refuses_a_moved_controller_or_a_variable_window() {
     }
 }
 
-/// The rendering of a no-CC pair names its mode; a DCQCN pair renders as it did on `main`.
+/// Only a pair with congestion control disabled includes its mode in the debug rendering.
 #[test]
 fn only_nocc_pairs_render_their_mode() {
     for (name, nocc) in [
@@ -355,8 +350,7 @@ fn only_nocc_pairs_render_their_mode() {
     }
 }
 
-/// qp-schema Amendment 7 (design note R6): the sender CSV appends a `congestion_control` column,
-/// `dcqcn` or `none`, on every row of each pair.
+/// Every sender CSV row identifies the pair's congestion control as `dcqcn` or `none`.
 #[test]
 fn the_sender_csv_names_each_pairs_congestion_control() {
     let image = lower("nocc_mixed.toml");
@@ -376,8 +370,7 @@ fn the_sender_csv_names_each_pairs_congestion_control() {
         .expect("a header")
         .split(',')
         .collect::<Vec<_>>();
-    // Column 46 (Amendment 7); P18's Amendment 8 appends column 47, the grid anchor after;
-    // P18 f2park's Amendment 9 appends column 48, `controller_due_ns`.
+    // Columns 46–48 hold the mode, post-transition grid anchor and controller deadline.
     assert_eq!(header.len(), 48);
     assert_eq!(header[45], "congestion_control");
     assert_eq!(header[47], "controller_due_ns");
