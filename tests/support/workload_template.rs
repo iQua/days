@@ -1,4 +1,4 @@
-//! P19 oracle fixtures. The native input borrows only the oracle's fabric and transport.
+//! Native training templates reuse only the AICB oracle's fabric and transport.
 #![allow(dead_code)] // Each integration-test target uses a different subset of the fixture helpers.
 
 use std::fs;

@@ -1,8 +1,8 @@
-//! Deterministic cost and scaling budgets for P19 PP1 overlap:
-//! - serial path zero-cost (omitted vs explicit serial have identical allocations and bytes);
-//! - linear lowering allocation/byte scaling across GA and across layer visits independently;
-//! - O(1) allocation on first-segment overflow under overlap (lazy cursor, no visit vector);
-//! - constant planned device width across GA and layer-visit scaling (single chain per stream).
+//! Lowering budgets for overlap with one pipeline stage (PP1).
+//! Quadrupling gradient accumulation (GA) or layer visits independently may increase
+//! allocation counts and bytes by at most 5×. Planned width stays fixed per host.
+//! If the first compute segment overflows, the largest allocation should stay bounded
+//! even with a million visits because the cursor reads visits lazily.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -165,8 +165,8 @@ fn explicit_serial_adds_zero_lowering_allocations_relative_to_omitted() {
     println!(
         "record=serial_zero_cost omitted_calls={calls_a} omitted_bytes={bytes_a} explicit_calls={calls_b} explicit_bytes={bytes_b}"
     );
-    // Explicit `schedule = "serial"` only parses one additional short TOML key/value;
-    // the lowered workload and image allocations are identical (bounded by tiny TOML parse delta).
+    // Allow up to 16 extra allocation calls to parse the explicit `schedule = "serial"` key.
+    // Both forms must produce the same image.
     assert!(
         calls_b <= calls_a + 16,
         "explicit serial added unexpected allocations: {calls_a} -> {calls_b}"

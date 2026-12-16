@@ -1,7 +1,7 @@
 //! Physical serial oracle. Replay the *parsed AICB columns* with their issue delays, replacing
 //! only the documented Megatron differences. Compare the whole compiled image, including routes,
 //! fused compute, reverse traffic and dependencies. No native planner data feeds the reference.
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 use std::fs;
@@ -658,8 +658,8 @@ fn b4_dense_stage_body_matches_in_the_complete_pp1_image() {
 }
 
 // A cross-host fence on each side makes even a dense, all-local fragment observable. Both
-// inputs see the same fences, process times, reverse pass, MTU and transport. This exercises
-// the reference itself on unmodified records and the actual AICB planner/lowerer at this commit.
+// the reference and the AICB planner use the same records, fences, process times,
+// reverse pass, MTU and transport.
 fn check_anchored_application(scenario: &str) {
     use aicb::{ExpertRouting, PlanOptions, PropagationBounds};
 
@@ -730,8 +730,8 @@ fn check_anchored_application(scenario: &str) {
     )
     .unwrap();
     r.body(&trace.records.iter().collect::<Vec<_>>(), None, 0, 0, 0);
-    // P21 L3 (RC-4, decision 540): flush terminal work after the last communication,
-    // omitting only the final 1 ns bookkeeping tick.
+    // Flush terminal work after the last communication, omitting only the final
+    // 1 ns bookkeeping tick.
     let tail = r.delay.saturating_sub(1);
     if tail > 0 {
         let world = r.world.clone();

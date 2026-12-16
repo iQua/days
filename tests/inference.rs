@@ -1,4 +1,4 @@
-//! P19 fixed-schedule MoE inference (`kind = "moe_inference"`) through the public scenario
+//! Fixed-schedule MoE inference (`kind = "moe_inference"`) through the public scenario
 //! compiler and executor backends.
 
 #[path = "support/aicb.rs"]
@@ -318,8 +318,8 @@ fn inference_refuses_uniform_ep_fractional_copy_and_zero_byte_quotient() {
 
 #[test]
 fn inference_sub_4kib_decode_uses_exact_bytes_without_forward_clamp() {
-    // Design §3 pin: EP2, batch = 4, top_k = 1, copy width = 512 B (hidden = 256, activation_bytes = 2).
-    // Decode row = 2 copies * 512 B = 1,024 B -> exact 512 B per peer (NOT 2,048 B from 4 KiB clamp).
+    // With EP2, batch 4 and top_k = 1, each rank routes two 512-byte copies per decode
+    // step. Splitting those 1,024 bytes across peers must preserve the exact 512-byte share.
     let ep2 = read_text("inkling-inference-ep2.toml");
     let small = replace_once(
         &replace_once(
@@ -603,7 +603,7 @@ fn seeded_ep32_inkling_conserves_copies_matches_transpose_and_validates() {
         }
     }
 
-    // Exact match against Phase 0 standalone seeded-matrix check (both directions).
+    // Pin dispatch and combine byte totals for prefill and both decode steps by locality.
     assert_eq!(phase_cross[0], 1_360_410_624);
     assert_eq!(phase_cross[1], 84_510_720);
     assert_eq!(phase_cross[2], 84_824_064);
@@ -668,8 +668,7 @@ fn seeded_ep32_inkling_drains_across_servers_and_is_cpu_byte_identical() {
 
 #[test]
 fn inference_accumulates_dense_and_terminal_delays_and_preserves_order() {
-    // Mixed dense + MoE with repeats: dense(0), moe(1), dense(2), repeat=2 for [1..=2] ->
-    // sequence: D(0), M(1), D(2), M(1), D(2)
+    // Only the MoE layer repeats. Each phase runs dense(0), MoE(1), MoE(1), dense(2).
     let ep2 = read_text("inkling-inference-ep2.toml");
     let mixed = replace_once(
         &replace_once(&ep2, "decode_steps = 2", "decode_steps = 1"),
@@ -728,11 +727,10 @@ fn inference_accumulates_dense_and_terminal_delays_and_preserves_order() {
 
 #[test]
 fn inference_sparse_seeded_empty_rows_and_empty_exchanges_preserve_rank_local_dependencies() {
-    // 4 GPUs on 4 servers (1 GPU/server, 1 leaf ASW), EP4, top_k = 1, batch = 4, prompt_length = 1,
-    // decode_steps = 1, 2 MoE layers -> 4 matrices (m = 0..4), 1 copy per rank.
-    // With seed = 32, zipf = 1, experts = 128, top_k = 1, tokens = 1:
-    //   matrix 0 is collectively empty (every rank routes its single copy to itself),
-    //   and later matrices contain ranks with empty outgoing rows alongside active remote pairs.
+    // Four MoE layers in prefill and one decode step produce eight routing matrices.
+    // Each of the four ranks routes one copy per matrix. Seed 32 with Zipf routing
+    // exercises both an entirely local exchange and a rank with no outgoing traffic
+    // while other ranks exchange messages.
     let ep2 = read_text("inkling-inference-ep2.toml");
     let sparse = replace_once(
         &replace_once(

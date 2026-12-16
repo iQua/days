@@ -153,7 +153,7 @@ fn check_packet_spine(image: &SimulationImage, spine: u64) {
         }
     }
     // EP36 and DP36 stay on their rails. Only the joint token counts and world reductions
-    // need the spine. The stage-0 probe counted each lowered data flow once.
+    // need the spine. Count each lowered data flow that crosses it once.
     assert_eq!(
         flows_by_collective,
         BTreeMap::from([

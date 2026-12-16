@@ -1,4 +1,4 @@
-//! P19 serial BF16 training. Check the AICB tail on the original trace and
+//! For serial BF16 training, check the AICB tail on the original trace and
 //! Megatron's loss and optimizer reductions on the trace-free native scenario.
 
 use days::workload::aicb::{
@@ -144,7 +144,7 @@ fn flagship_aicb_has_one_tail_after_both_microbatches() {
 }
 
 #[cfg(feature = "test")]
-#[path = "support/p19_template.rs"]
+#[path = "support/workload_template.rs"]
 mod fixture;
 
 #[cfg(feature = "test")]
@@ -430,8 +430,8 @@ mod native {
 
     #[test]
     fn ep1_equal_tp_routes_all_trainable_weights_through_one_ordinary_optimizer_bucket() {
-        // Keep the reviewer's ledger fixed independently of revisions to the
-        // published Inkling norm mapping. Rank 0's ordinary DP group is [0,2].
+        // Fix the TP replica count independently of Inkling's norm mapping.
+        // With EP = 1, rank 0's ordinary DP group is [0, 2].
         let scenario = include_str!("../configs/p19/inkling-mini.toml")
             .lines()
             .map(|line| {

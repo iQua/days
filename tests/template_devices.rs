@@ -1,5 +1,5 @@
-//! Run the device selected for this build against the same four-rank scalar step.
-//! CUDA runs on the orchestrator's GPU host; Metal runs on the lane Mac.
+//! Each enabled device backend must match the Scalar result for a complete
+//! four-rank Inkling step with summary observations.
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 use days::scenario::compile_config_validated;
 use days::topos::route::RouteWorkers;

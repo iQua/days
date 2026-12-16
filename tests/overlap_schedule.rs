@@ -1,6 +1,6 @@
-//! P19 PP1 overlap schedule: config selection, refusals, causality, partial order,
-//! byte/operation ledgers, fork independence, positive-time overlap, width bounds,
-//! step-time comparison (prediction written before measurement), and target-model coverage.
+//! Overlap scheduling with one pipeline stage (PP1). Check configuration errors, per-rank
+//! dependencies, fork independence and device width. The schedule must preserve operation
+//! and byte counts while allowing compute and communication to run concurrently.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -47,16 +47,14 @@ fn repo_fixture(rel: &str) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-/// The approved small PP1 RoCE step-time fixture (p19-overlap.md acceptance item 3):
-/// 8 ranks on 4 servers (2 GPUs/server), TP2/EP2/DP4 (expert_dp = 2), GA2,
-/// 1 dense layer followed by 2 MoE layers, uniform routing, small integral parameter
-/// buckets, fixed 20,000 ns per ordinary model record.
+/// The RoCE step-time fixture uses eight ranks on four servers, with two GPUs per server,
+/// TP2/EP2/DP4 (expert_dp = 2) and GA2. One dense layer precedes two MoE layers with
+/// uniform routing and small integral parameter buckets. Each ordinary model record
+/// takes 20,000 ns.
 ///
-/// Prediction (written before measurement):
-/// `schedule = "overlap"` achieves a strictly shorter simulated step time than
-/// `schedule = "serial"` because the second forward supplies independent compute during
-/// EP transfers in the paired `(B0, F1)` window and the final dense + embedding backward
-/// hides early `expert_grad_rs` on Stream 2.
+/// Expect `schedule = "overlap"` to finish sooner than `schedule = "serial"` on this fixture.
+/// In the paired `(B0, F1)` window the second forward pass can compute during EP transfers.
+/// The final dense and embedding backward work can overlap `expert_grad_rs` on Stream 2.
 fn step_time_fixture(schedule: Option<&str>) -> String {
     let schedule_line = schedule
         .map(|s| format!("schedule = \"{s}\"\n"))
@@ -257,7 +255,7 @@ fn explicit_serial_matches_omission_and_invalid_schedules_are_refused() {
         "{unknown}"
     );
 
-    // PP > 1 with overlap stays a configuration error with a named refusal (ruling 1).
+    // Overlap requires PP = 1 and names the unsupported pipeline setting in its error.
     let pp2_overlap = step_time_fixture(Some("overlap"))
         .replace("gpus = 8\n", "gpus = 16\n")
         .replace("pp = 1", "pp = 2");
@@ -272,7 +270,7 @@ fn explicit_serial_matches_omission_and_invalid_schedules_are_refused() {
         "{err}"
     );
 
-    // Serial with PP > 1 keeps its existing refusal.
+    // Serial reports the invalid `parallelism.pp` field.
     let pp2_serial = step_time_fixture(Some("serial")).replace("pp = 1", "pp = 2");
     let err_serial = compile_text(&pp2_serial)
         .map(drop)
@@ -501,7 +499,7 @@ fn overlap_tp_gradient_reduction_waits_for_ordinary_dp_rs_per_rank() {
         gates[0]
     };
 
-    // 1. Server-local TP (acceptance fixture, both TP SUM+AVG, seeded GA2, and GA1/EP1 control).
+    // 1. Exercise local TP SUM and AVG, seeded GA2, and the GA1/EP1 control.
     // Native training templates require TP groups to fit within a server
     // (`UnsupportedCrossServerTemplateTp`), so TP SUM and TP AVG always fuse into the
     // Stream-0 compute segment immediately preceding `rerun_vote`.
@@ -1491,7 +1489,7 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
             .unwrap()
     };
 
-    // Exact reviewer M2 mutation: remove rank-0/2 probability op 9 from expert compute op 13.
+    // Remove the dependency of expert compute op 13 on probability op 9 for ranks 0 and 2.
     let prob_op = find_first("fwd", "router_probs_ep");
     let comb_op = find_first("fwd", "combine");
     let expert_compute = gate_of(
@@ -1524,7 +1522,7 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
     );
     overlap.workload.operations[expert_compute].after = saved;
 
-    // Also reject removing dense_grad_rs from the TP-reduction compute gate (H1 regression).
+    // The TP reduction must wait for `dense_grad_rs`.
     let dense_rs = find_first("update", "dense_grad_rs");
     let vote = find_first("update", "rerun_vote");
     let tp_gate = gate_of(&overlap.workload.operations, &overlap.workload.groups, vote);
@@ -1556,8 +1554,8 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
     );
     overlap.workload.operations[bwd_expert].after = saved_bwd;
 
-    // Reviewer Fix-round-2 negative control (a): remove B0's last dispatch (op 86, ranks [5, 7])
-    // from B0's dense/embedding backward tail compute (op 92).
+    // Remove B0's last dispatch (op 86, ranks 5 and 7) from the prerequisites of its
+    // dense and embedding backward tail (op 92).
     let b0_last_disp_r5 = wire_rows
         .iter()
         .zip(&wire_ops)
@@ -1601,9 +1599,8 @@ fn causality_verifier_rejects_missing_probability_to_expert_compute_edge() {
     );
     overlap.workload.operations[b0_tail_op].after = saved_b0_tail;
 
-    // Reviewer Fix-round-2 negative control (b): move ordinary dense_grad_rs (op 139) compute
-    // prerequisite from B1's final local-backward tail (op 138) to the earlier expert-ready
-    // gate (op 133).
+    // Make `dense_grad_rs` (op 139) depend on the earlier expert-ready gate (op 133),
+    // bypassing B1's final local backward work (op 138).
     let expert_rs = find_first("update", "expert_grad_rs");
     let expert_rs_gate = gate_of(
         &overlap.workload.operations,
