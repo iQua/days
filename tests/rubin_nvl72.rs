@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    time::Instant,
 };
 
 use days::{
@@ -325,26 +324,17 @@ fn one_rack_scenarios_finish_in_the_same_complete_state() {
 
 #[test]
 #[ignore = "release gate: tens of millions of flows per 1,152-GPU training image exceed routine CI memory"]
-fn sixteen_rack_scenarios_lower_and_report_default_device_plan_bytes() {
+fn sixteen_rack_scenarios_lower_and_size_default_device_queues() {
     for (name, experts) in [(INKLING_16, 144), (DEEPSEEK_16, 288)] {
-        let start = Instant::now();
         let image = lower(&fixture(name));
-        let lowering_ns = start.elapsed().as_nanos();
-        println!(
-            "record=rubin_lowering fixture={name} lowering_ns={lowering_ns} flows={}",
-            image.flows.len()
-        );
         check_topology(name, &image, 16, experts);
         let plan =
             size_default_device_plan(&image).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let queue_records = plan
-            .planes
-            .iter()
-            .find(|plane| plane.name == "queue_records")
-            .unwrap();
-        println!(
-            "record=rubin_device_plan fixture={name} projected_default_device_bytes={} queue_records_bytes={}",
-            plan.total_device_bytes, queue_records.bytes
+        assert!(
+            plan.planes
+                .iter()
+                .any(|plane| plane.name == "queue_records"),
+            "{name} must carry queue_records"
         );
     }
 }

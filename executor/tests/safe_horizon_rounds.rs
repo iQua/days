@@ -3731,8 +3731,8 @@ fn static_classification_uses_the_fused_two_message_worker_protocol() {
 }
 
 #[test]
-#[ignore = "manual release-mode classification ablation"]
-fn benchmark_fused_static_classification_on_incast() {
+#[ignore = "repeated four-worker comparisons against Scalar"]
+fn static_incast_matches_scalar_with_and_without_classification() {
     let image = incast_image(16);
     let expected = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     for threshold in [None, Some(4)] {
@@ -3743,20 +3743,11 @@ fn benchmark_fused_static_classification_on_incast() {
             dedicated_straggler_workers: 1,
             ..CpuConfig::default()
         };
-        run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
-        let mut samples = Vec::with_capacity(31);
         for _ in 0..31 {
-            let started = std::time::Instant::now();
             let actual =
                 run_cpu_with_observations(&image, None, config, ObservationMode::Full).unwrap();
             assert_eq!(actual.result, expected);
-            samples.push(started.elapsed().as_nanos());
         }
-        samples.sort_unstable();
-        println!(
-            "incast_fan_in=16 workers=4 straggler_threshold={threshold:?} median_ns={}",
-            samples[samples.len() / 2]
-        );
     }
 }
 
