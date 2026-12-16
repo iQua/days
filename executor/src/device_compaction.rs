@@ -1,45 +1,27 @@
-//! Deterministic sizing for the T20l fix-2 device-side readback compaction.
+//! Deterministic sizing for compact device readback.
 //!
-//! # Why this exists
-//!
-//! T20l phase 1 (`t20l-hostloop-decomposition.md` §4.2, §8) measured the frontier device path
-//! copying the **whole** 18.6-19.2 GB result arena back to the host on every successful attempt,
-//! to recover 487,958 pending events and 2,931,779 resident packet descriptors — a copy between
-//! one and two orders of magnitude more expensive than the decode that consumes it. §8 recorded
-//! the reason: the decode phases are the *only* ones that respect occupancy, and the meta planes
-//! that bound them are already on the device before the copy starts.
-//!
-//! This module turns those meta planes into a **plan**: for each striped record arena, the exact
-//! set of live regions, in decode order, with the dense destination each is gathered to.
+//! The result arenas reserve space for peak occupancy. Copying every reserved slot can cost
+//! more than decoding the result. A [`CompactionPlan`] uses the device's occupancy metadata to
+//! gather only live records into a dense buffer in the order the host decoder visits them.
 //!
 //! # The determinism contract
 //!
-//! Every number in a [`CompactionPlan`] comes from a word that is already on the device before the
-//! readback starts, and the two provenances are worth keeping apart:
+//! Before upload, the host fixes record widths, arena offsets (`meta[+0]`) and ring capacities
+//! (`meta[+1]`) in `assign_arena_offsets` and `prepare_tcp_state`. Kernels update ring heads
+//! (`meta[+2]` or `ledger_meta[+LEDGER_META_HEAD]`) and live counts (`meta[+3]`,
+//! `ledger_meta[+2]`, `receiver_state[+6]`).
 //!
-//! * **Device-written**, i.e. assigned by a kernel during the run: the **ring head** (`meta[+2]`)
-//!   and the **live count** (`meta[+3]`, `ledger_meta[+2]`, `receiver_state[+6]`).
-//! * **Planner-authored**, i.e. written by the host before upload and never reassigned on the
-//!   device: the **arena offset** (`meta[+0]`) and the **ring capacity** (`meta[+1]`), laid down by
-//!   `assign_arena_offsets` / `prepare_tcp_state`, plus the record widths.
-//!
-//! Neither is a host *guess* — that is the property that matters — but only the first pair carries
-//! run-dependent occupancy, and the refusals below are written against the first pair because it is
-//! the one a device defect could corrupt. There is no high-water estimate and no threshold: a plan
-//! for a given device state is unique, so two runs of the same image compact identically and decode
-//! identically. The destination offsets are the exclusive prefix sum of the live counts, taken in
-//! the same entity order the decode walks, which is what makes the gathered buffer directly
-//! indexable.
+//! The planner checks these heads and counts against each entity's capacity. Each destination
+//! starts at the sum of all preceding entities' live counts in decode order. That exclusive
+//! prefix sum gives a unique layout for a given device state without estimating peak occupancy.
 //!
 //! # Byte-identity
 //!
-//! `CompactionEntity::live_record_slots` is the host mirror of what the gather kernel computes,
-//! and it reproduces the *existing* decode's slot arithmetic exactly: `offset + index` for the
-//! linear arenas, `offset + (head + index) mod max(capacity, 1)` for the ring arenas — the same
-//! expression `read_queue`, the stream loop and `tcp_ledger_ring::ledger_record_slot` used before
-//! this fix. `the_readback_compaction_ring_matches_the_canonical_ledger_slot` pins the ring form
-//! against that canonical slot exhaustively, so the gather moves the same words the full readback
-//! delivered and the decode reads them in the same order.
+//! `CompactionEntity::live_record_slots` mirrors the device gather. Logical record `i` occupies
+//! slot `i` in a linear region and `(head + i) mod max(capacity, 1)` in a ring. The source word
+//! offset is the region's base plus the slot times the record width. The test
+//! `the_readback_compaction_ring_matches_the_canonical_ledger_slot` checks the ring calculation
+//! against `tcp_ledger_ring::ledger_record_slot` to preserve decode order.
 
 use std::num::NonZeroUsize;
 
@@ -114,11 +96,10 @@ impl std::fmt::Display for CompactionError {
 
 /// Validates the extent of a contiguous metadata region before it is copied off the device.
 ///
-/// Both backends clamp a bounded read to its plane — Metal because `SharedBuffer::read_range`
-/// clamps, CUDA because `CudaSlice::slice` panics on an out-of-range range. That clamp is right for
-/// T20l fix 1's fault screen, where a short read decodes as zero occupancy, and wrong here: the
-/// decode indexes these regions by entity, so a short one would panic or silently drop complete
-/// state.
+/// Metal's `SharedBuffer::read_range` clamps reads to the plane. CUDA also clamps to avoid
+/// an out-of-range `CudaSlice::slice` panic. The fault screen can treat a short read as zero
+/// occupancy. Complete-state decoding indexes metadata by entity, so it must reject a short
+/// region before either backend can truncate it.
 ///
 /// Every plan the planner builds sizes the three regions exactly — `prepare_tcp_state` allocates
 /// `flow_count * TCP_RECEIVER_WORDS` before anything else and `flow_count * TCP_LEDGER_META_WORDS`
@@ -187,16 +168,9 @@ impl CompactionPlan {
                     entity.count, entity.capacity
                 )));
             }
-            // T20l fix-2 review F2-L4: the ring head is checked here because nothing else on the
-            // readback path checks it any more. Before this fix the decode called
-            // `tcp_ledger_ring::ledger_record_slot` once per resident ledger record, and its
-            // `debug_assert!` on `head + logical` was the only readback-path check of the head the
-            // device wrote; the gather resolves the ring on the device, so that call is gone.
-            //
-            // This is stronger than what it replaces in two ways: it is on in release builds, and
-            // it covers all three ring arenas rather than the ledger alone. `max(capacity, 1)` is
-            // the span the kernel, the decode and `ledger_record_slot` all reduce by, so an empty
-            // ring legitimately has head 0 and nothing else.
+            // The gather kernel resolves ring slots on the device. Validate the head here for
+            // queues, streams and TCP ledgers even in release builds, before the kernel applies
+            // the modulus. A zero-capacity ring has span one and admits only head zero.
             if shape == CompactionShape::Ring && entity.head >= entity.capacity.max(1) {
                 return Err(CompactionError(format!(
                     "{arena} ring head {} is outside its {}-record ring",
@@ -422,11 +396,7 @@ mod tests {
 
     #[test]
     fn a_ring_head_outside_its_own_ring_is_refused() {
-        // T20l fix-2 review F2-L4. Before this fix the readback called
-        // `tcp_ledger_ring::ledger_record_slot` once per resident ledger record, whose
-        // `debug_assert!` checked the ring head against real device state on every debug-build
-        // readback. The gather resolves the ring on the device, so that call is gone; this
-        // refusal restores the check and, unlike the assertion, it is on in release too.
+        // A head at capacity would wrap to zero and hide the invalid device state.
         let error =
             CompactionPlan::new("test", CompactionShape::Ring, 2, vec![ring(0, 4, 4, 1)], 64)
                 .expect_err("head at capacity");
@@ -459,8 +429,7 @@ mod tests {
 
     #[test]
     fn a_metadata_region_past_its_plane_is_refused_rather_than_clamped() {
-        // T20l fix-2 review F2-L6: the guard both backends apply to the contiguous metadata
-        // regions, which used to be two separate untested branches.
+        // Both backends validate the full metadata extent before copying it.
         assert_eq!(
             metadata_region(64, 8, 16, "per-flow TCP receiver state").expect("in-range region"),
             8..24

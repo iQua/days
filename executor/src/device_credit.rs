@@ -1,8 +1,8 @@
-//! Shared host codec for the device hop-by-hop credit flow-control region (FAB-B).
+//! Host codec for hop-by-hop credit flow control on Metal and CUDA.
 //!
-//! Layout inside `scheduler_state`, starting at `R = credit_region_offset(params[P_PFC_OFFSET])`
-//! (tagged on `params[P_PFC_OFFSET]` with [`CREDIT_REGION_FLAG`] so `PARAM_WORDS` and all
-//! `P_*_OFFSET` indices stay identical to `main`, and plain/PFC images pay zero words).
+//! The credit region starts at `R = credit_region_offset(params[P_PFC_OFFSET])` in
+//! `scheduler_state`. The shared offset word uses [`CREDIT_REGION_FLAG`] to distinguish credit
+//! from PFC. Plain and PFC plans allocate no credit region.
 //!
 //! - `[R .. R + node_count]`: per-node absolute offset of the LP's credit row in
 //!   `scheduler_state`, or [`NONE`] when the LP owns neither a credited egress nor a credited

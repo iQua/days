@@ -112,35 +112,19 @@ impl DeviceCapacityFloors {
     }
 }
 
-/// The capacity a converged device attempt planned with, replayable as the *starting* capacity of
-/// a later run of the same image (T20l fix 3).
+/// Starting capacities for another run of the same image, derived from a successful attempt.
 ///
-/// # Why this exists
+/// After an arena overflow the executor discards the attempt, grows the affected capacities,
+/// replans and uploads again. For a fixed image and configuration, the same faults produce the
+/// same sequence of capacity increases. Replaying the final capacities can avoid those retries.
 ///
-/// The capacity-retry loop converges by discarding attempts. T20l phase 1 §4.1 measured the RQ9
-/// frontier running four attempts, three of them discarded, at 90-103% of the successful attempt's
-/// device time — the frontier device arm runs the simulation twice over and reports half of it —
-/// on top of four plan builds and four uploads. Yet the capacity the fourth attempt planned with
-/// is **deterministic derived output** of the first three: same image, same config, same faults,
-/// same growth law, same vector. Handing that answer back as the *first* attempt's starting point
-/// removes the discarded attempts without changing what is computed.
+/// The planner uses this snapshot only as a sizing hint. The simulation cannot read capacity
+/// values. If any arena is too small, the attempt emits no result and the executor records the
+/// fault in a [`CapacityRetryRecord`] for retry. Records are never truncated. A successful run
+/// must produce the same complete state as the Scalar oracle with or without a warm start.
 ///
-/// # Why it cannot change a result
-///
-/// Capacity on this path is **refuse-or-run, never semantics** (the T20g invariant): a device arena
-/// is either large enough, in which case the run proceeds and produces the complete state the
-/// scalar oracle produces, or it is too small, in which case the attempt aborts with a typed
-/// [`CapacityRetryRecord`] fault and nothing is emitted. Records are never truncated and no
-/// capacity value is readable by the simulation. A warm start therefore moves a run between
-/// "refuses once, then runs" and "runs immediately"; it cannot move it between two different
-/// answers. The executor tests assert that byte-identity in both directions.
-///
-/// # Provenance
-///
-/// The only supported source is a successful run's own [`Self`] snapshot. It is not a compiled
-/// image cache and has nothing to do with kernel or pipeline caching: it is a **sizing hint** for
-/// host planning, orthogonal to the compiled device image, and it is re-derived by the run that
-/// emits it.
+/// Use only a successful run's own snapshot. Each run derives its snapshot independently of the
+/// compiled device image and kernel caches.
 ///
 /// # Shape
 ///
@@ -156,8 +140,7 @@ pub struct CapacityWarmStart {
     pub channel_events_by_stream: Vec<(usize, usize)>,
     /// `(planned base capacity, capacity)` for every TCP receiver-range class a retry grew.
     pub tcp_receiver_ranges_by_base: Vec<(usize, usize)>,
-    /// `(flow, capacity)` for every TCP segment-ledger row a retry grew. This is the per-flow
-    /// capacity vector the T20i occupancy readback produces.
+    /// Per-flow TCP segment-ledger floors from retries, including occupancy-based estimates.
     pub tcp_ledger_segments_by_flow: Vec<(usize, usize)>,
 }
 
@@ -199,9 +182,8 @@ pub fn channel_high_water_words_read_for_testing() -> usize {
 
 /// Retry-time channel floors keyed by the immutable channel-stream index in the image.
 ///
-/// Channel streams deliberately do not grow by starting-cap class: a capped frontier image puts
-/// almost every stream in the same class, which would recreate the plane-wide allocation this
-/// retry state exists to avoid. Each channel observed overflowing in an attempt grows independently.
+/// Capping channels can give nearly every stream the same initial capacity. Grow each
+/// overflowing stream independently to avoid expanding the whole plane for a single fault.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -446,21 +428,10 @@ impl ChannelFaults {
 /// row overflows, adjacent capacity classes stay independent, and retaining each flow's original
 /// class prevents a grown row from migrating into another class on a later retry.
 ///
-/// **Segment ledgers do not** — T20i retired class-together growth for this arena. A class-uniform
-/// ledger is arithmetically impossible at *both* measured demands, which are two separate figures
-/// and not one computation:
-///
-/// - at T20g's device-measured demand **4,633**, the `tcp_state` plane alone is 48.9 GB —
-///   **1.90x boston's whole device** — and the whole plan is 61.7 GB;
-/// - at layer 1's whole-run demand **11,058**, the whole plan is 129.1 GB (120.198 GiB), which is
-///   **5.01x boston** and 10.06 GB beyond madrid's entire unified pool.
-///
-/// T20i layer 1 supplied the missing premise: the demand is carried by **377 of 262,144 flows
-/// (0.144%)**, and 261,767 flows never leave the derived floor. Per-flow keying at the exact
-/// measured peaks therefore costs 24.6 MiB over the plan that already fits, and 0.669 GiB once the
-/// `k = 8` factor below is applied — against that 5.01x for class keying. The class mechanism is
-/// retained where it is still correct — receiver ranges here, and per-stream keying in
-/// [`ChannelCapacityFloors`] — but the ledger is keyed by [`FlowId`].
+/// **Segment ledgers** grow independently by [`FlowId`]. When cumulative ACKs stall, a few flows
+/// can retain thousands of segments while others with the same initial capacity stay below it.
+/// Growing the entire class to match the deepest ledger can exhaust device memory. A fault's
+/// occupancy vector lets the planner grow several ledgers at once using each flow's own peak.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -536,8 +507,7 @@ impl TcpCapacityFloors {
 
     /// The per-flow ledger capacities this run converged on, in canonical ascending order.
     ///
-    /// Flows still at zero are omitted: a zero floor binds nothing, and the frontier's snapshot is
-    /// smaller for it.
+    /// Omit zero floors from the snapshot because they cannot raise a planned capacity.
     pub(crate) fn converged_ledger_segments(&self) -> Vec<(usize, usize)> {
         self.ledger_segments_by_flow
             .iter()
@@ -621,8 +591,7 @@ impl TcpCapacityFloors {
 
     /// Raises one flow's ledger floor after its own row overflowed.
     ///
-    /// This is the vector-less fallback: it is exactly the pre-T20i behaviour with class keying
-    /// replaced by flow keying, and it is what runs when a fault carries no occupancy vector.
+    /// Without an occupancy vector, only the faulting flow receives an additive increase.
     pub(crate) fn raise_ledger(&mut self, flow: FlowId, capacity: usize, grown: usize) -> bool {
         let Some(base) = Self::recorded_base(&self.ledger_base_by_flow, flow) else {
             return false;
@@ -640,10 +609,8 @@ impl TcpCapacityFloors {
     /// aborts the retry, so the faulting flow's own progress guarantee is unchanged; this call
     /// only adds the other flows the vector exposed.
     ///
-    /// Layer 1's first-crossing census is the reason this exists: the deep set accretes
-    /// monotonically (6 flows above the derived floor by 200 us, 183 by 300 us, 377 by 1,140 us)
-    /// and never sheds a member, so a first-offender chain repairs one flow per attempt on an image
-    /// where one attempt costs tens of minutes.
+    /// Multiple flows can accumulate unacknowledged segments during the same attempt.
+    /// Using all observed peaks avoids a separate replay for each flow that would overflow.
     pub(crate) fn raise_ledger_from_occupancy(&mut self, high_water: &[u32]) -> usize {
         let mut raised = 0;
         for flow in 0..self.ledger_base_by_flow.len() {
@@ -684,10 +651,8 @@ pub struct CapacityRetryRecord<A> {
     feature = "cuda",
     all(feature = "metal", target_vendor = "apple")
 ))]
-// TCP retries deliberately use tight additive growth (+64 receiver ranges, +256 ledger
-// segments), rather than the design's arena-wide geometric 2x policy. The 2x policy was measured
-// and rejected after it produced an 87.8 GB shared-buffer allocation; additive class growth
-// preserves deterministic progress without repeating that allocation.
+// Add fixed slack to the minimum capacity needed for progress. Doubling a whole receiver
+// class can exhaust device memory. Ledger retries use additive slack only without a vector.
 pub(crate) const TCP_RECEIVER_RETRY_SLACK: usize = 64;
 #[cfg(any(
     test,
@@ -699,25 +664,15 @@ pub(crate) const TCP_LEDGER_RETRY_SLACK: usize = 256;
 /// Multiplier applied to a flow's **observed** ledger high-water when a fault reports the whole
 /// per-flow occupancy vector.
 ///
-/// T20i layer 1 measured the growth law exactly: a flow whose cumulative ACK stalls behind a hole
-/// whose retransmission was also lost holds `occupancy = ssthresh_seg + duplicate_acks`, gaining
-/// **one record per duplicate ACK, which is one record per admitted segment**, and no
-/// retransmission timeout can end the episode (minimum RTO 1 s against a 1.152 ms horizon,
-/// measured `rto_fires=0`). Growth is therefore linear in simulated time from the stall instant
-/// `s`: `occupancy(t) = m * (t - s)`. A vector read at fault time `t_f` sizes the next attempt at
-/// `k * occupancy(t_f)`, which the same flow does not exhaust until `s + k * (t_f - s)` — so the
-/// horizon each attempt reaches grows **geometrically in `k`**, and the attempts a deep flow needs
-/// are `ceil(log_k((T - s) / (t_f - s)))`.
+/// When a missing segment and its retransmission are both lost, the cumulative ACK can stall
+/// until timeout. During that stall each duplicate ACK can admit another segment, so ledger
+/// occupancy can grow linearly with simulated time. If a stall starts at `s` and the first
+/// fault occurs at `t`, sizing to `k` times the observed peak can extend the next attempt to
+/// roughly `s + k * (t - s)` under steady growth.
 ///
-/// For the RQ9 frontier that ratio is `(1,152 - 110) / (160 - 110) ~= 21`, giving 5 retries at
-/// `k = 2`, 3 at `k = 4`, and **2 at `k = 8`**. Past `k = 8` the deep flows stop being the binding
-/// constraint — a flow that stalls *after* the vector was read still starts at the derived floor —
-/// so `k = 8` is the knee, and larger factors buy nothing.
-///
-/// The cost is negligible because the demand is carried by 0.144% of flows. Projected whole-plan
-/// bytes at the measured per-flow peaks, against boston's 25,757,220,864 B: `k = 1` 17.312 GiB,
-/// `k = 2` 17.359 GiB, **`k = 8` 17.957 GiB**, `k = 16` 18.813 GiB. Every one of them fits; the
-/// class-uniform alternative at the same demand is 120.198 GiB.
+/// For a stall at 110 µs, a fault at 160 µs and a 1,152 µs horizon, the required growth factor
+/// is about 21. Multiplying by eight covers that span in two retries. Larger factors consume
+/// more memory and cannot anticipate stalls that begin after the occupancy readback.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -727,12 +682,9 @@ pub(crate) const TCP_LEDGER_OCCUPANCY_SLACK_FACTOR: usize = 8;
 
 /// Constant record allowance added on top of the scaled high-water.
 ///
-/// It matches `TCP_LEDGER_RECOVERY_ALLOWANCE`: one partial cumulative-ACK boundary record plus
-/// recovery retransmissions. At the frontier it costs 8 records on each of the 9,298 flows the
-/// `k = 8` factor lifts off the derived floor — the flows whose peak is at least 65, since below
-/// that `8 * peak + 8` stays under 520 — for **74,384 records = 2,975,360 B (2.98 MB)** in total.
-/// That is 0.015% of the 19.28 GB plan, but it is 24.6x the figure this constant originally
-/// carried.
+/// Matches `TCP_LEDGER_RECOVERY_ALLOWANCE` for one partial cumulative-ACK boundary record
+/// and recovery retransmissions. For a derived capacity of 520, `8 * peak + 8` first raises
+/// the effective capacity at a peak of 65 records.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -768,11 +720,9 @@ pub(crate) fn observed_ledger_high_water(
 
 /// The replacement capacity for the flow a ledger fault named.
 ///
-/// With a vector the fault's own flow is sized by the same law as every other flow, and the
-/// additive `TCP_LEDGER_RETRY_SLACK` retreat is retired: that constant existed to stop *class*
-/// growth from reproducing the 87.8 GB shared-buffer allocation, and per-flow keying removes the
-/// blow-up it was defending against. `max(demand, capacity + 1)` keeps the retry loop's strict
-/// progress guarantee intact even if a vector were ever short or stale.
+/// With an occupancy vector the faulting flow uses the same scaling as every other flow.
+/// Taking at least `max(demand, capacity + 1)` ensures progress even if its observation is
+/// stale or missing, up to `usize::MAX`. Without a vector, add `TCP_LEDGER_RETRY_SLACK`.
 #[cfg(any(
     test,
     feature = "cuda",
@@ -1049,12 +999,8 @@ mod tests {
         );
     }
 
-    /// T20i retirement gate: the ledger no longer grows by capacity class.
-    ///
-    /// Under the retired policy `raise_ledger(FlowId(7), 520, 777)` also raised flow 8 — and, at
-    /// the frontier, all 262,144 flows sharing the derived base of 520, which at layer 1's measured
-    /// demand is the 5.01x-boston plan T20g proved impossible. Receiver ranges keep class keying and
-    /// are pinned here too, so the retirement is visibly scoped to the one arena it applies to.
+    /// Two flows with the same initial capacity retain independent segment-ledger floors.
+    /// A receiver-range fault still raises the floor for its capacity class.
     #[test]
     fn tcp_ledger_retry_grows_only_the_faulting_flow() {
         let mut floors = TcpCapacityFloors::default();
@@ -1121,14 +1067,13 @@ mod tests {
         assert_eq!(ledger_capacity_from_high_water(11_058), 88_472);
         assert_eq!(ledger_capacity_from_high_water(usize::MAX), usize::MAX);
 
-        // The faulting flow's own high-water is at least its capacity, so the vector alone already
-        // clears the capacity. The additive +256 retreat is retired for this arena.
+        // A peak at capacity already gives enough room without additive slack.
         assert_eq!(grown_ledger_capacity(520, 521, Some(520)), 4_168);
         assert_eq!(grown_ledger_capacity(4_632, 4_633, Some(4_632)), 37_064);
         // Progress is guaranteed even against a stale or short vector.
         assert_eq!(grown_ledger_capacity(520, 521, Some(0)), 521);
         assert_eq!(grown_ledger_capacity(520, 521, Some(60)), 521);
-        // Without a vector the pre-T20i additive growth remains the fallback.
+        // Without an occupancy vector, add slack to the reported demand.
         assert_eq!(grown_ledger_capacity(520, 521, None), 777);
         assert_eq!(
             grown_ledger_capacity(usize::MAX, usize::MAX, Some(usize::MAX)),
@@ -1214,13 +1159,9 @@ mod tests {
         assert_eq!(floors.channel(4, 9), None);
     }
 
-    /// T20l fix 3: a converged snapshot, replayed, reproduces the retry chain's own capacities.
-    ///
-    /// The chain here is the shape the RQ9 frontier runs: a channel stream grows once, a receiver
-    /// class grows once, and the ledger's occupancy vector sizes every flow at once. Replaying the
-    /// snapshot must put every entity at the capacity the last attempt planned, on the first call,
-    /// without any fault having occurred — and it must be a fixed point, because a hint that drifts
-    /// on replay would not be derived output.
+    /// Grow one channel stream, one receiver class and several per-flow ledger floors.
+    /// Replaying the resulting snapshot must produce the final capacities on the first
+    /// attempt and yield the same snapshot again.
     #[test]
     fn a_converged_snapshot_replays_the_capacity_the_chain_ended_on() {
         let mut channels = ChannelCapacityFloors::default();

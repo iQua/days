@@ -47,51 +47,33 @@ pub(crate) const ROCE_FALLBACK_SLOTS: usize = 3;
 // for the shortest serialization interval the production planners admit.
 pub(crate) const ROCE_MIN_PACKET_BYTES: u64 = 1;
 
-/// Outbox record slots a **streams-enabled** plan allocates.
+/// Outbox slots reserved by a plan that writes directly to channel rings.
 ///
-/// The outbox is the *legacy* exchange path's compaction destination, and nothing else:
-/// `days_exchange_prefix` computes the per-producer compaction offsets, `days_exchange_scatter`
-/// copies `remote_staging` into it, and `days_exchange_merge` drains it into the target heaps, and
-/// a streams plan launches none of those legacy branches. Since P18 its producers write each remote
-/// event straight into the consumer's channel ring (`append_remote`), so a streams plan stages
-/// nothing either: its `remote_staging` plane is the one-word placeholder of a logically empty
-/// plane, and neither the plane-wide outbox capacity (`params[P_OUTBOX_CAPACITY]`) nor the
-/// per-producer staging capacities bound anything on that path. (The Metal readback already
-/// classifies plane 12 as elided device scratch: no decode reads it.) Sizing the plane to the
-/// legacy path's arena in a plan that cannot address it was pure overshoot — on the k48/h16 load-90
-/// fixture it was 10,111,432,352 B, 40.92% of the whole plan. `streams_enabled = false` still gets
-/// the full arenas.
+/// Only the staged exchange uses the outbox. `days_exchange_prefix` assigns compaction offsets,
+/// `days_exchange_scatter` copies staged events there and `days_exchange_merge` drains them into
+/// target heaps. That path needs full staging and outbox arenas.
 ///
-/// One slot rather than zero keeps every backend's buffer non-empty.
+/// With streams enabled, `append_remote` writes directly to the consumer's ring. Neither the
+/// outbox capacity nor the staging capacities limit these writes. A single outbox record and a
+/// one-word `remote_staging` placeholder keep both device buffers nonempty.
 pub(crate) const STREAMS_OUTBOX_RECORD_SLOTS: usize = 1;
 
-/// Words the T21 per-round FEL-root cache occupies inside `stream_state`, per LP: the root event's
-/// time and a validity flag.
+/// Words per LP for the root of its future-event list in `stream_state`.
 ///
-/// `evidence/P12/perround-upperbound.md` §1.5.2 measured the per-node FEL root query running three
-/// times per round. `days_horizon_sweep` now evaluates it once and publishes the answer here;
-/// O1.4's `days_round_reset` count pass and `days_round_prepare` write pass each read it once.
-///
-/// The region is device scratch in the strictest sense: written and consumed inside a single
-/// attempt, never decoded by the readback (which reads only `stream_state`'s metadata prefix),
-/// never part of complete state.
+/// Once per round, `days_horizon_sweep` caches the root time and a validity flag.
+/// `days_round_reset` and `days_round_prepare` read the same snapshot when counting and
+/// writing the worklist. This scratch space stays on the device and outside complete state.
 pub const ROUND_SCRATCH_CACHE_WORDS: usize = 2;
 
 /// Stock block size for CUDA round and exchange dispatches.
 pub const DEFAULT_CUDA_ROUND_THREADS_PER_BLOCK: usize = 64;
 
-/// Threadgroups (Metal) / blocks (CUDA) in every re-gridded control sweep — T21 fix 1.
+/// Metal threadgroups or CUDA blocks in a control sweep.
 ///
-/// `evidence/P12/aterm-fixes.md` §3.4 replaced the first attempt's in-dispatch cross-block combine
-/// with a pair of dispatches: a full-grid sweep that publishes one partial per block, and a
-/// width-1 combine that reduces them. The width is a **fixed constant**, identical in
-/// `cuda_kernels.cu`, `metal_kernels.metal` and here, for two reasons. It lets the combine know
-/// how many partials to read without a params word or any host/device agreement to get wrong; and
-/// because the grid is the same on every dispatch, every partial slot is rewritten by its own
-/// block every time, so the combine can never read a slot left over from an earlier round.
-///
-/// 128 is the SM count of the RTX 4090 the analysis profiled. Blocks with no work still run — they
-/// publish the reduction's identity element and cost a launch, not a memory transaction.
+/// A full-grid dispatch writes one partial per block. A separate width-one dispatch reduces
+/// them after all writes finish. Both kernels and the host use the same fixed grid size, so
+/// the combine knows how many rows to read. Even an idle block writes the identity element
+/// to prevent a stale partial from an earlier round.
 pub const CONTROL_SWEEP_BLOCKS: usize = 128;
 
 /// Words one sweep block publishes. The widest consumer is `days_round_finalize_sweep`, which
@@ -115,11 +97,10 @@ pub const fn round_compaction_count_words(node_count: usize) -> usize {
 
 /// Whether a lowered device plan must dispatch the full-width finalize sweep.
 ///
-/// Summary observations need no cumulative observation-log totals. With stream decomposition,
-/// continuation control has already collected every drain error (since P18 including the channel
-/// capacity and order errors the producers raise while they write the rings), and stream merge
-/// does not write LP errors. The streams+Summary path can therefore retain only the ordered
-/// width-1 finalize dispatch. Full observations and the legacy heap path keep the sweep.
+/// Summary observations need no cumulative log totals. With streams, continuation control
+/// already collects drain errors, including ring capacity and order faults. Stream merge writes
+/// no LP errors, so Summary needs only the ordered width-one finalize dispatch. Full observations
+/// and the staged exchange still need the sweep.
 ///
 /// This selector depends only on lowering inputs, never on timing, occupancy, or prior rounds.
 #[doc(hidden)]
@@ -131,19 +112,16 @@ pub const fn finalize_sweep_required(full_observations: bool, streams_enabled: b
 /// (each producer's outbox compaction base) and `days_exchange_scatter` (the copy into the
 /// outbox).
 ///
-/// P18 ring writes (`days-gpu/evidence/P17/partition/design.md` §1): on the streams path each
-/// producer writes its remote events straight into the consumer's channel ring, at slots fixed by
-/// the round-start snapshot `days_round_reset` takes, and `days_exchange_merge` publishes them. A
-/// streams plan therefore stages nothing, and carries no `remote_staging` arena. Like
-/// [`finalize_sweep_required`], this depends only on lowering inputs.
+/// With streams, `days_round_reset` snapshots the ring positions at the start of the round.
+/// Producers write remote events directly into those slots and `days_exchange_merge` publishes
+/// them. Like [`finalize_sweep_required`], the choice depends only on lowering inputs.
 #[doc(hidden)]
 pub const fn staged_exchange_required(streams_enabled: bool) -> bool {
     !streams_enabled
 }
 
-/// Words the per-round scratch region occupies inside `stream_state`: the T21 FEL-root cache (two
-/// words per LP), the T21 reduction partials (a fixed 1,024 words), and one O1.4 worklist count per
-/// block at the widest supported grid geometry.
+/// Scratch words in `stream_state` for the cached roots (two per LP), reduction partials
+/// (1,024 words) and one worklist count per block at the widest supported grid geometry.
 pub fn round_scratch_words(node_count: usize) -> Option<usize> {
     node_count
         .checked_mul(ROUND_SCRATCH_CACHE_WORDS)?
@@ -213,10 +191,8 @@ impl DeviceEventArenaSizing {
     }
 }
 
-/// Words a production device plan spends on the P14 DCQCN and PFC and the P15 queue-pair and
-/// host-link PFC mechanism state.
-///
-/// Every field is sized from image data: an image without the state spends nothing on it.
+/// Space for DCQCN, PFC and RoCE in a production device plan. Receiver markers reuse existing
+/// rows. PFC and RoCE regions are allocated only when the image needs them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MechanismPlaneWords {
     /// Words of the PFC region appended to the scheduler plane; zero without PFC state.
@@ -224,23 +200,24 @@ pub struct MechanismPlaneWords {
     /// Per-flow transport receiver rows that carry DCQCN notification-point state. The rows
     /// already exist for every flow, so DCQCN itself adds no words.
     pub dcqcn_receiver_rows: usize,
-    /// Params words holding the PFC region offset: one, holding `u64::MAX` without PFC state.
+    /// One shared parameter word holds a PFC offset, a tagged credit offset or `u64::MAX`
+    /// when neither form of link flow control is present.
     pub pfc_params_words: usize,
     /// Words of the RoCE receiver region appended to `tcp_state`; zero without queue pairs.
     pub roce_region_words: usize,
     /// Per-flow receiver rows that carry the RoCE queue-pair marker (they already exist for every
     /// flow; the receiver state lives in the region).
     pub roce_receiver_rows: usize,
-    /// The PFC region's per-flow class words (`priority | ((feedback_priority ^ priority) << 8)`),
-    /// in flow order; empty without PFC state.
+    /// Packed data class, feedback class XOR mask and queue-pair slot for each flow in
+    /// the PFC region. The vector is empty without PFC state.
     pub pfc_class_words: Vec<u64>,
 }
 
 /// Complete host-only sizing report for a projected or exact GPU device plan.
 ///
-/// Every plan carries the established 28 planes and one packed auxiliary plane, `tcp_state`: the
-/// per-flow receiver and ledger rows, the TCP receive ranges and segment ledgers, the stage region
-/// (P16) and the RoCE receiver region (P15). Both planners allocate it for every image.
+/// Both device planners allocate 28 planes plus a packed `tcp_state` buffer for every image.
+/// It holds per-flow receiver and ledger rows, TCP receive ranges and segment ledgers, followed
+/// by the stage and RoCE receiver regions when present.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceSizingReport {
     pub planes: Vec<DevicePlaneSizing>,
@@ -412,8 +389,8 @@ pub(crate) struct DcqcnDeviceWork {
 
 /// Bounds a DCQCN source's remaining work without simulating its controller.
 ///
-/// The Mellanox-form controller has no timer event (P16 ruling D2), so its only device work is
-/// the pacing tick. Its rate never falls below `dcqcn_rate_floor_bps(minimum)` (the cut floors at
+/// The Mellanox controller has no separate timer event. Pacing ticks drive emission.
+/// Its rate never falls below `dcqcn_rate_floor_bps(minimum)` (the cut floors at
 /// the minimum, and the average truncates each half), so every pacing tick adds at least
 /// `floor * interval` credit quanta and one packet needs at most
 /// `ceil(packet_bits * denominator * 1e9 / (floor * interval))` ticks. Pacing therefore ends
@@ -456,12 +433,10 @@ pub(crate) fn dcqcn_device_work(
     }
 }
 
-/// The data packets a RoCE queue pair is expected to source from here on, for sizing the event
-/// and queue arenas (P15): its remaining fresh packets plus one Go-back-N resend of what is
-/// outstanding, and never more than one per remaining grid tick. It is an estimate, not a bound:
-/// heavier loss resends more, and an arena that overflows takes the ordinary capacity retry, which
-/// grows it and replays the run from the start (byte-exact). The grid-tick bound itself, at a
-/// microsecond pacing interval, sized the HPCC incast's arenas at 17.7 GiB.
+/// Estimate RoCE data packets for the event and queue arenas. Count the remaining fresh
+/// packets, one Go-back-N resend of the outstanding bytes and one extra slot. Cap the sum
+/// at the remaining pacing ticks. More losses can cause additional resends. On overflow,
+/// the capacity retry grows the arena and replays the run from its initial state.
 pub(crate) fn roce_data_packet_estimate(
     image: &SimulationImage,
     generator: &crate::FlowGeneratorState,
@@ -649,7 +624,7 @@ pub fn size_default_device_plan(
         .iter()
         .map(|packet| (packet.id, packet))
         .collect::<BTreeMap<_, _>>();
-    // P16 G2: the planners' concurrency groups (ruling G7), decided once.
+    // Use the same stage concurrency groups for queue and event charges.
     let concurrency = crate::stage_sizing::SizingConcurrency::for_image(image);
     let mut queue_charges = crate::stage_sizing::ConcurrentCharges::default();
     let mut fel_charges = crate::stage_sizing::ConcurrentCharges::default();
@@ -671,7 +646,7 @@ pub fn size_default_device_plan(
         let group = concurrency
             .as_ref()
             .and_then(|concurrency| concurrency.group(flow_index));
-        // Ruling G8: a windowed queue pair's host-queue bounds, as the planners derive them.
+        // Use the queue pair's window estimate when the planners can limit host backlog.
         let window = concurrency
             .as_ref()
             .and_then(|concurrency| concurrency.window_packets(flow_index));
@@ -744,7 +719,7 @@ pub fn size_default_device_plan(
         concurrency.add_compute_timers(&mut timers);
         compute_timer_slots = checked_sum(&timers, "compute timer slots")?;
     }
-    // P16 H2: the stage notifies' terms, exactly as both device planners add them.
+    // Include unfired stage notifications at both ends of each lane.
     let notify = notify_capacities(image);
     let notify_sources = notify.as_ref().map_or(0, |notify| {
         notify
@@ -854,8 +829,8 @@ pub fn size_default_device_plan(
         scheduler: device_scheduler_word_count(image).map_err(DeviceSizingError)?,
     }
     .plane_words(image)?;
-    // Both planners allocate `tcp_state` for every image (P16 G2: an image without TCP still
-    // carries its receiver and ledger rows, and its stage and RoCE regions live there).
+    // Even without TCP flows, both planners reserve receiver and ledger rows in `tcp_state`.
+    // Stage and RoCE regions share that buffer.
     let has_stages = concurrency
         .as_ref()
         .is_some_and(|concurrency| concurrency.has_stages());
@@ -888,7 +863,7 @@ pub fn size_default_device_plan(
 }
 
 pub(crate) fn distinct_route_words(image: &SimulationImage) -> Result<usize, DeviceSizingError> {
-    // P18 c9: identical routes are stored once (`device_plane::RoutePlane`).
+    // Count identical routes once, as in `device_plane::RoutePlane`.
     image
         .flows
         .iter()
@@ -1031,11 +1006,11 @@ impl<'a> CapacityContext<'a> {
     }
 }
 
-/// Run-time event slots the stage notifies of an image need (P16 H2), shared by both planners and
-/// the sizing projection. A notify that has not fired yet holds one timer at its source (a
-/// fallback-heap event), stages one emission in its source's outbox, and puts one event on its
-/// host pair's lane stream (or, without streams, in its target's event heap). A fired notify's
-/// remaining arrival is an initial event, which every planner already reserves.
+/// Event slots for stage notifications in both planners and the host projection.
+///
+/// Each unfired notification needs a source timer and a delivery on its host pair's lane.
+/// The staged exchange also reserves source outbox space and a target heap slot. Once the
+/// notification fires, any remaining arrival is already counted among the initial events.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct NotifyCapacities {
     /// `(node slot, unfired notifies sourced there)`, ascending by node.
@@ -1098,8 +1073,7 @@ pub(crate) fn notify_capacities(image: &SimulationImage) -> Option<NotifyCapacit
     })
 }
 
-/// `(producer, target)` of every stage-notify lane: the lane's source host feeds its target host's
-/// inbound merge (P16 H2).
+/// Source host and target slot for each stage-notification lane in the inbound merge.
 pub(crate) fn notify_lane_producers<'a>(
     image: &'a SimulationImage,
     notify: Option<&'a NotifyCapacities>,
@@ -1113,12 +1087,9 @@ pub(crate) fn notify_lane_producers<'a>(
         })
 }
 
-/// Whether an initial packet occupies a queue or a link of its flow's route, so the per-flow packet
-/// counts that size the queue, staging and channel arenas include it. A queue pair's zero-byte
-/// pacing token never enters a queue or crosses a link, and a PFC frame travels on its reverse
-/// control lane, never on its flow's route. P16 G1: neither does a compute stage's timer token,
-/// the only zero-byte `Data` packet the validator admits. P16 H2: nor a stage notify, which
-/// crosses its host pair's lane.
+/// Whether to count an initial packet against its flow's queue, staging and channel capacity.
+/// RoCE pacing tokens and zero-byte compute tokens stay local. PFC frames and credit returns
+/// use reverse control lanes. Stage notifications travel on dedicated host-to-host lanes.
 pub(crate) fn initial_packet_is_routed(packet: &crate::PacketDescriptor) -> bool {
     !(matches!(
         packet.kind,
@@ -1238,9 +1209,8 @@ fn flow_packet_counts(
     }
     for state in &image.host_states {
         for generator in &state.generators {
-            // One ACK (TCP) or at most one CNP (DCQCN) per data packet; a queue pair's receiver
-            // answers a data arrival with at most one ACK or NACK (P16: its ACKs echo ECN and it
-            // sends no CNP).
+            // Allow one TCP ACK or at most one DCQCN CNP per packet. A RoCE receiver sends at
+            // most one ACK or NACK per arrival and echoes ECN in feedback without a separate CNP.
             let per_packet = match generator.kind {
                 FlowGeneratorKind::Tcp(_)
                 | FlowGeneratorKind::Dcqcn(_)
@@ -1268,9 +1238,7 @@ fn packed_tcp_state_words(
     data_counts: &[usize],
     context: &CapacityContext,
 ) -> Result<usize, DeviceSizingError> {
-    // T20i widened the per-flow ledger metadata row from 4 words to 6: a ring head and an
-    // occupancy high-water mark. The whole addition is 2 words per flow — 4.19 MB at the 262,144
-    // -flow frontier, against a 5.74 GB record arena.
+    // Each flow's ledger metadata includes the ring head and occupancy high-water mark.
     const LEDGER_META_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_META_WORDS;
     const LEDGER_RECORD_WORDS: usize = crate::tcp_ledger_ring::TCP_LEDGER_RECORD_WORDS;
     let flow_count = image.flows.len();
@@ -1315,7 +1283,7 @@ fn packed_tcp_state_words(
             .ok_or_else(|| sizing_error("TCP ledger record slots overflow usize"))
     })?;
     // The planners allocate the receiver, range and ledger regions as one buffer of at least one
-    // word, then append the stage region (P16 G1) and the RoCE region (P15).
+    // word, then append the stage and RoCE regions.
     let packed = [
         checked_product(flow_count, TCP_RECEIVER_WORDS, "TCP receiver rows")?,
         checked_product(receiver_range_slots, TCP_RANGE_WORDS, "TCP receive ranges")?,
@@ -1432,13 +1400,9 @@ pub(crate) fn paced_single_source_queue_bound(
     }
 }
 
-/// Segments of head-room allowed beyond the encoded congestion window, as a multiple of it.
-///
-/// It covers Reno fast-recovery inflation and transient reordering, and — the reading T21 made
-/// explicit — `W` round trips of congestion-avoidance growth, because congestion avoidance adds
-/// **one segment per round trip** and `2 * W = W + W`. That second reading is why the constant is
-/// no longer the whole story: see [`tcp_horizon_round_trips`]. Device overflow remains fail-stop
-/// and adaptive re-planning can grow either term.
+/// Multiplier on the encoded window for reordering and Reno fast recovery.
+/// Receiver sizing starts with twice the window before adding recovery space and applying
+/// the data cap. The ledger also allows for growth over [`tcp_horizon_round_trips`].
 pub(crate) const TCP_WINDOW_SLACK_FACTOR: usize = 2;
 /// Extra ledger records for a partial cumulative ACK boundary and recovery retransmissions.
 pub(crate) const TCP_LEDGER_RECOVERY_ALLOWANCE: usize = 8;
@@ -1450,11 +1414,8 @@ pub(crate) const TCP_DATA_RECOVERY_ATTEMPTS_PER_OUTSTANDING: usize = 4;
 pub(crate) const TCP_DATA_RECOVERY_ALLOWANCE: usize = 8;
 /// Fallback-heap records one source-owned TCP flow can occupy at once.
 ///
-/// The T20g live-state contract removes a superseded retransmission timeout at the transition that
-/// supersedes it, on every backend, so a flow's physical residency equals its armed timer. Disarm
-/// precedes re-arm inside one transition, so the peak never reaches two. The retired allowance
-/// instead paid for every retained installation and was twice the measured frontier failure
-/// average of 512 retained installs per flow.
+/// Each backend removes a superseded retransmission timeout from the pending set in the
+/// transition that supersedes it. Disarming before rearming keeps the peak at one live timer.
 pub(crate) const TCP_LIVE_TIMER_RECORDS_PER_FLOW: usize = 1;
 
 fn u64_segments(bytes: u64, mss_bytes: u64) -> usize {
@@ -1602,40 +1563,18 @@ fn tcp_window_plane_bound(
         .min(finite_cap)
 }
 
-/// Congestion-avoidance head-room the encoded window does not already pay for.
+/// Maximum round trips that fit in the horizon at the minimum round-trip time.
 ///
-/// # The defect this repairs
+/// The encoded window `W` covers the initial flight, congestion window and slow-start
+/// threshold. Reno congestion avoidance can grow the window by one segment per round trip.
+/// The ledger therefore reserves `W + max(W, round_trips) + 8` records before applying the
+/// finite data cap. Short runs keep room for recovery. Long runs allow for growth beyond
+/// twice the initial window.
 ///
-/// The encoded window is a **snapshot of the image's congestion state**, and
-/// `TCP_WINDOW_SLACK_FACTOR * W` reads as a bound only while the run is short enough that the
-/// window cannot outgrow it. Reno congestion avoidance adds one segment per round trip, so
-/// `cwnd <= W + round_trips` and `2 * W + allowance` covers the flow exactly while
-/// `round_trips <= W`. P12 E4 is the image where that condition fails by four orders of
-/// magnitude: its flows carry TCP's default 65,535-byte `ssthresh` at MSS 1,460, so `W = 45` and
-/// every one of its 8,192 flows was planned at `2 * 45 + 8 = 98` records for a run to completion
-/// that admits 314,317 round trips. Every long flow therefore left 98 behind and the device
-/// refused with `capacity: 98, demand: 99` — the same three numbers on Metal and on CUDA, because
-/// the number is host-derived.
-///
-/// The retry loop cannot repair it. Ledger growth is keyed per flow (T20i retired class growth for
-/// this arena), and E4's flows start at staggered instants spanning 95.787 ms, so the occupancy
-/// vector a fault carries shows almost nothing above the derived floor: each attempt repairs one
-/// flow of 8,192 and the next attempt faults on the next flow to cross 98, at the same capacity,
-/// with the same demand. Sixteen retries and 37 minutes bought sixteen flows.
-///
-/// # The term
-///
-/// `max(W, round_trips)` — the growth the flow can actually complete inside the plan's horizon,
-/// never less than the head-room the pre-T21 constant already granted. The frontier T20i measured
-/// is untouched by construction: `rq9_frontier_closed_k32` encodes `W = 256` and its 1,152,000 ns
-/// horizon admits 94 round trips, so the `max` selects the old term and its derived floor is still
-/// exactly 520. Finite data-capacity capping does the rest: a horizon long enough to drain E4
-/// selects the same reservation the production Metal and CUDA planners already use.
-///
-/// This is not a claim that the result is a hard bound in every trajectory — dup-ACK inflation
-/// during a stalled recovery is unbounded in the window (T20i layer 1 measured 11,058 records
-/// against a 520 floor), and that residual is what the capacity-retry loop exists for. It is the
-/// claim that the *congestion-avoidance* term is now horizon-aware instead of horizon-blind.
+/// Ledger retries grow individual flows. With staggered starts, each attempt might discover
+/// only one undersized flow, so the initial reservation must account for growth across the
+/// whole population. Duplicate ACKs during recovery can still inflate the window beyond this
+/// estimate and trigger a capacity retry.
 pub(crate) fn tcp_horizon_round_trips(horizon_ns: u64, minimum_round_trip_ns: u64) -> usize {
     usize::try_from(horizon_ns / minimum_round_trip_ns.max(1)).unwrap_or(usize::MAX)
 }
@@ -1685,13 +1624,9 @@ pub(crate) fn tcp_ledger_segment_bound(
     )
 }
 
-/// Receiver ranges keep the encoded-window head-room, deliberately.
-///
-/// The horizon term above exists because the ledger's retry policy is keyed **per flow** and
-/// therefore repairs one flow per attempt, which cannot converge on an image whose whole flow
-/// population outgrows the derived floor. Receiver ranges kept T20i's **class** keying: one
-/// representative overflow raises every flow in the class, so a dense deep set converges in one
-/// replan and the plan does not have to pay for it up front.
+/// Receiver ranges use the encoded window even for long horizons. A receiver overflow
+/// raises the reservation for its entire class on retry, so a single fault can cover many
+/// flows with the same demand.
 pub(crate) fn tcp_receiver_range_bound(
     tcp: crate::TcpGenerator,
     planned_data_capacity: usize,
@@ -1867,7 +1802,7 @@ fn source_queue_bounds(
 }
 
 struct FlowRouteCapacities<'a> {
-    /// The flow's concurrency group if it is an unfinished stage (P16 G2, ruling G7).
+    /// Concurrency group for an unfinished stage, if any.
     group: Option<u32>,
     fel_charges: &'a mut crate::stage_sizing::ConcurrentCharges,
     fel: &'a mut [usize],
@@ -2215,8 +2150,8 @@ fn stream_state_words(image: &SimulationImage) -> Result<usize, DeviceSizingErro
                 .insert(generator_stream_base + generator.flow.0 as usize);
         }
     }
-    // P17 merge: only each LP's inbound channels and its service stream are stored; the
-    // generator streams it owns size its active list alone.
+    // Store only inbound channels and the service stream in the static list. Owned generator
+    // streams also contribute to the active list's capacity.
     let lp_stream_id_words = lp_streams.iter().try_fold(0_usize, |total, streams| {
         total
             .checked_add(streams.range(..generator_stream_base).count())
@@ -2303,7 +2238,7 @@ pub(crate) fn inbound_producers(
             }
         }
     }
-    // P16 H2: a stage notify's lane delivers from its source host to its target host.
+    // Each stage notification adds its source host to the target's inbound producers.
     for (producer, target) in notify_lane_producers(image, notify) {
         inbound[target].insert(producer);
     }
@@ -2348,8 +2283,7 @@ mod tests {
     };
     use crate::{DeviceEventArenaSizing, EcnRampPolicy, TcpCongestionControl, TcpGenerator};
 
-    /// P16 G1 (design note §4.2, item 1): a compute stage's zero-byte `Data` token names its
-    /// timer and is never routed, like a queue pair's pacing token; a sized data packet is.
+    /// Compute and pacing tokens identify local timers. Nonempty data uses the route.
     #[test]
     fn compute_timer_tokens_and_pacing_tokens_are_not_routed() {
         let packet = |kind, size_bytes| crate::PacketDescriptor {
@@ -2421,8 +2355,7 @@ mod tests {
         let mut tcp = TcpGenerator::new(1 << 20, 1_024, 64, TcpCongestionControl::reno(1_024));
         tcp.bytes_in_flight = 3_073;
 
-        // A horizon that admits no more round trips than the encoded window keeps the pre-T21
-        // number exactly: `W + max(W, round_trips) + 8` is `2 * W + 8` while `round_trips <= W`.
+        // For at most `W` round trips, `W + max(W, round_trips) + 8` stays at `2 * W + 8`.
         assert_eq!(tcp_ledger_segment_bound(tcp, 1_024, 0), 136);
         assert_eq!(tcp_ledger_segment_bound(tcp, 1_024, 64), 136);
         assert_eq!(tcp_receiver_range_bound(tcp, 1_024), 132);
@@ -2431,15 +2364,9 @@ mod tests {
         assert_eq!(tcp_receiver_range_bound(tcp, 16), 16);
     }
 
-    /// P12 E4's defect, in one line of arithmetic.
-    ///
-    /// E4's flows carry TCP's default 65,535-byte initial `ssthresh` at MSS 1,460, so
-    /// `W_encoded = 45` and the pre-T21 bound is `2 * 45 + 8 = 98` for every one of the 8,192
-    /// flows — including `FlowId(3667)`, whose 29,200,000 B are 20,000 segments. E4 runs to
-    /// completion, and Reno congestion avoidance adds one segment per round trip, so the window
-    /// leaves 98 behind and the ledger reports `capacity: 98, demand: 99`. The horizon term is
-    /// what turns the snapshot back into a usable reservation: the production planner's finite
-    /// data capacity caps it, with exact capacity faults retained for pathological loss.
+    /// At MSS 1,460 the 65,535-byte slow-start threshold gives a 45-segment window. The ledger
+    /// needs room beyond 98 records after 45 round trips. A long enough horizon reaches the
+    /// planned data capacity for the 20,000 segments and their recovery allowance.
     #[test]
     fn a_run_to_completion_horizon_sizes_the_ledger_past_the_encoded_window() {
         let tcp = TcpGenerator::new(29_200_000, 1_460, 1_460, TcpCongestionControl::reno(1_460));
@@ -2448,7 +2375,7 @@ mod tests {
         assert_eq!(tcp_ledger_segment_bound(tcp, planned_data_capacity, 0), 98);
         assert_eq!(tcp_ledger_segment_bound(tcp, planned_data_capacity, 45), 98);
         assert_eq!(tcp_ledger_segment_bound(tcp, planned_data_capacity, 46), 99);
-        // E4's own 4 s horizon over its measured 12,726 ns minimum round trip.
+        // A four-second horizon admits 314,317 round trips at 12,726 ns each.
         assert_eq!(
             tcp_ledger_segment_bound(tcp, planned_data_capacity, 314_317),
             planned_data_capacity,
@@ -2458,11 +2385,9 @@ mod tests {
         assert_eq!(tcp_receiver_range_bound(tcp, planned_data_capacity), 94);
     }
 
-    /// The T20i frontier is what the horizon term must NOT disturb.
-    ///
-    /// `rq9_frontier_closed_k32` encodes `W = 256` at MSS 256 and runs a 1,152,000 ns horizon
-    /// whose minimum round trip is 12,246 ns for a cross-pod flow: 94 round trips, well inside
-    /// the window, so the derived floor stays at exactly the 520 T20i measured against.
+    /// The 262,144-flow workload encodes a 256-segment window at MSS 256. Its 1,152,000 ns
+    /// horizon admits 94 cross-pod round trips at 12,246 ns each. The ledger stays at 520 records
+    /// until the round-trip count exceeds 256.
     #[test]
     fn the_frontier_floor_is_unchanged_because_its_horizon_is_inside_its_window() {
         let mut reno = TcpCongestionControl::reno(256);

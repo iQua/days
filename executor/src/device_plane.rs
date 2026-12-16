@@ -1,10 +1,9 @@
-//! Plane construction shared by the device planners (P18 diet).
+//! Plane construction shared by the Metal and CUDA planners.
 //!
-//! **All-zero planes (c2a).** Ten of a device plan's planes are all zero at upload: the channel and generator stream rings,
-//! the remote staging arena, the outbox, the three observation logs, the worklist, the summary
-//! counters, the LP state and the merge cursors. A plan holds their lengths, not their words; the
-//! device allocates and zeroes them itself, so no host buffer of zeros is built, held beside the
-//! rest of the plan, or copied (at the 1,024-GPU flagship, 16.5 GB of the 31.2 GB plan).
+//! The plan stores only the lengths of ten planes that start at zero. They hold the channel
+//! and generator stream rings, remote staging, the outbox, three observation logs, the worklist,
+//! summary counters, LP state and merge cursors. The device allocates and clears these planes
+//! directly, avoiding a host allocation and upload for each one.
 
 /// The length in words of an all-zero plane. Like an uploaded host plane, it is at least one word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,19 +25,14 @@ impl ZeroPlane {
     }
 }
 
-/// The `routes` plane with identical routes stored once (P18 c9).
+/// The `routes` plane stores each distinct route once.
 ///
-/// A flow's two route rows in the `flows` plane are `(offset, length)` pairs into this plane, and
-/// the kernels read only `routes[offset..offset + length]`, so flows with the same route can
-/// share one copy. At the 1,024-GPU flagship, 11.56 M routed flows run over 29,824 ECMP host
-/// pairs, so most routes repeat. A route's first occurrence, in flow order (forward route, then
-/// reverse), places it; the map is keyed by the route itself, so placement depends only on the
-/// image. An empty route reads nothing and takes offset 0.
+/// Each flow names its forward and reverse routes with `(offset, length)` pairs. The kernels
+/// read only `routes[offset..offset + length]`, so flows with identical routes can share one copy.
+/// The first occurrence in flow order determines placement, with the forward route considered
+/// first. Empty routes use offset zero.
 ///
-/// The map is only looked up, never iterated, so its order cannot reach the plane; it hashes a
-/// route's link ids with [`RouteHasher`], a fixed multiplicative hash, so a lookup costs a few
-/// multiplies rather than a B-tree descent of slice comparisons (which made planning 5% slower on
-/// the MoE smoke).
+/// [`RouteHasher`] hashes the link IDs for lookup. Placement never depends on map iteration order.
 pub(crate) struct RoutePlane<'image> {
     words: Vec<u64>,
     offsets: std::collections::HashMap<
