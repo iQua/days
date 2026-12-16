@@ -1,5 +1,5 @@
-//! P21 A6 red reproductions. Build the checkers in lean/ before running this target.
-//! Each mutation is in memory. The original campaign fixtures stay untouched.
+//! LeanGuard checkers must reject invalid certificates. Build the checkers in lean/
+//! before running this target. Mutations stay in memory so the fixtures remain intact.
 
 use std::fs;
 use std::path::Path;
@@ -189,7 +189,7 @@ fn one_cnp_payload_must_not_arrive_twice() {
 
 #[test]
 fn unreliable_dcqcn_must_account_for_the_tick_between_two_grid_points() {
-    // The T26 pacer ticks every 1000 ns. The controller happens to be idle at 2000 ns.
+    // The pacer must tick every 1000 ns, even when the controller is idle at 2000 ns.
     let csv = fixture("dcqcn_cnp_join_t26_accept.dcqcn.csv")
         .lines()
         .filter(|row| !row.starts_with("2000,1,0,5,0,0,tick,"))

@@ -47,7 +47,7 @@ When you add a gate test, run it once on an inverted control, an input with the 
 CI runs the four commands above, plus `cargo test -p xtask`, in debug, as parallel `test-shard`
 jobs. `.github/test-shards.sh` holds the layout: six shards, each a list of units, where a unit is
 a whole package, one integration-test target (`days:roce_fixtures`), one target with its
-ignored tests included (`days:l17_replay+ignored`), or `days:rest`, every `days` target not named
+ignored tests included (`days:leanguard_switch_replay+ignored`), or `days:rest`, every `days` target not named
 in another unit. `rest` first runs the package's default `--no-run` build, so every example and
 test target still compiles as the unsharded command compiled it, then runs the remaining targets,
 then the doctests.
@@ -58,13 +58,15 @@ width-via-load          days:width_via_load_fixtures days:aicb_scenario
 roce-fixtures-executor  days:roce_fixtures days-executor
 roce-collectives        days:roce_collectives days:aicb_runs
                         days:executor_small_lookahead days:roce_window
-leanguard               days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv
-                        days:leanguard_run_days days:leanguard_testgen_seeds
-                        days:l16_manifest+ignored days:l16_transport+ignored
-                        days:l16_witnesses+ignored days:l17_replay+ignored
-                        days:l18_dcqcn+ignored days:l18_roce+ignored
-                        days:l18_transport+ignored days:l19_collective+ignored
-                        days:l24_coverage+ignored days:leanguard_testgen_days
+leanguard               days:leanguard_invalid_certificates days:leanguard_pipeline
+                        days:leanguard_csv_validation days:leanguard_run_days
+                        days:leanguard_testgen_seeds days:leanguard_capture_manifest+ignored
+                        days:leanguard_capture_transport+ignored
+                        days:leanguard_capture_witnesses+ignored
+                        days:leanguard_switch_replay+ignored days:leanguard_dcqcn_replay+ignored
+                        days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored
+                        days:leanguard_collective_replay+ignored
+                        days:leanguard_witness_derivation+ignored days:leanguard_testgen_days
 rest                    days:rest days-legacy xtask
 ```
 

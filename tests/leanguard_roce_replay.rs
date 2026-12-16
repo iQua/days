@@ -81,14 +81,14 @@ fn inbound_stage_credit_must_have_the_receivers_dispatch_key() {
     );
 }
 
-mod l18;
+mod leanguard_transport;
 
 fn check_stage_companion(config: &str) {
     let file = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
     fs::write(file.path(), config).unwrap();
     let image = days::scenario::compile_config(file.path()).unwrap();
-    let (dir, records) = l18::capture_with_records(&image, None);
-    l18::accept(dir.path());
+    let (dir, records) = leanguard_transport::capture_with_records(&image, None);
+    leanguard_transport::accept(dir.path());
     let csv = days_executor::collective_transitions_csv(&records, &image).unwrap();
     assert!(csv.lines().count() > 1);
     fs::write(dir.path().join("collective.csv"), csv).unwrap();
@@ -129,10 +129,10 @@ fn stage_companion_allows_unreleased_stages_at_the_stop() {
 #[ignore = "requires lake build days_roce_check"]
 fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
     let image = days::scenario::compile_config("configs/p15/roce_feedback_priority.toml").unwrap();
-    let empty = l18::capture(&image, Some(0));
-    l18::accept(empty.path());
-    let dir = l18::capture(&image, Some(300_000));
-    l18::accept(dir.path());
+    let empty = leanguard_transport::capture(&image, Some(0));
+    leanguard_transport::accept(empty.path());
+    let dir = leanguard_transport::capture(&image, Some(300_000));
+    leanguard_transport::accept(dir.path());
     // The old sender log has no input payload column. Bind each echo to its actual ACK.
     for (file, pattern, column) in [
         ("packets", ",roce_ack,", 11),
@@ -147,7 +147,7 @@ fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
         let increment = (cells[column].parse::<u64>().unwrap() + 1).to_string();
         cells[column] = &increment;
         fs::write(&path, csv.replacen(row, &cells.join(","), 1)).unwrap();
-        l18::reject(dir.path());
+        leanguard_transport::reject(dir.path());
         fs::write(path, csv).unwrap();
     }
     // Remove one timeout and its cancellation or final pending row together so the
@@ -162,7 +162,7 @@ fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
         .filter(|s| !s.ends_with(key))
         .collect::<Vec<_>>();
     fs::write(path, data.join("\n")).unwrap();
-    l18::reject(dir.path());
+    leanguard_transport::reject(dir.path());
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn fresh_roce_loss_feedback_modes_and_window_parks() {
         ("p15/roce_compute_dag", Some(150_000)),
     ] {
         let image = days::scenario::compile_config(format!("configs/{config}.toml")).unwrap();
-        let dir = l18::capture(&image, cut);
-        l18::accept(dir.path());
+        let dir = leanguard_transport::capture(&image, cut);
+        leanguard_transport::accept(dir.path());
     }
 }

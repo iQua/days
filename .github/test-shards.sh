@@ -50,7 +50,7 @@ shard validation days-validation
 shard width-via-load days:width_via_load_fixtures days:aicb_scenario
 shard roce-fixtures-executor days:roce_fixtures days-executor
 shard roce-collectives days:roce_collectives days:aicb_runs days:executor_small_lookahead days:roce_window
-shard leanguard days:p21_a6-lean_checkers days:p21_a6-lean_pipeline days:p21_l13_csv days:leanguard_run_days days:leanguard_testgen_seeds days:l16_manifest+ignored days:l16_transport+ignored days:l16_witnesses+ignored days:l17_replay+ignored days:l18_dcqcn+ignored days:l18_roce+ignored days:l18_transport+ignored days:l19_collective+ignored days:l24_coverage+ignored days:leanguard_testgen_days
+shard leanguard days:leanguard_invalid_certificates days:leanguard_pipeline days:leanguard_csv_validation days:leanguard_run_days days:leanguard_testgen_seeds days:leanguard_capture_manifest+ignored days:leanguard_capture_transport+ignored days:leanguard_capture_witnesses+ignored days:leanguard_switch_replay+ignored days:leanguard_dcqcn_replay+ignored days:leanguard_roce_replay+ignored days:leanguard_transport_replay+ignored days:leanguard_collective_replay+ignored days:leanguard_witness_derivation+ignored days:leanguard_testgen_days
 shard rest days:rest days-legacy xtask
 '
 
@@ -197,7 +197,7 @@ check_lean_ordering() {
     local file name shard is_lean
     for file in tests/*.rs; do
         [ -e "$file" ] || continue
-        if grep -Eq 'Command::new\([^)]*lean/\.lake/build/bin|\.join\("lean/\.lake/build/bin"\)|const [A-Z0-9_]+: &str = "lean/\.lake/build/bin/|mod l18;' "$file"; then
+        if grep -Eq 'Command::new\([^)]*lean/\.lake/build/bin|\.join\("lean/\.lake/build/bin"\)|const [A-Z0-9_]+: &str = "lean/\.lake/build/bin/|mod leanguard_transport;' "$file"; then
             name=$(basename "$file" .rs)
             shard=$(jq -r --arg t "test:$name" '.coverage[] | select(.[1] == "days" and .[2] == $t) | .[0]' <<< "$resolved")
             is_lean=$(jq -r --arg s "$shard" '.lean_shards | index($s) != null' <<< "$resolved")

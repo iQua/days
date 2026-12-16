@@ -1,12 +1,13 @@
-//! P19 lgchecks: LeanGuard TailDrop and ECMP certificate tests.
+//! LeanGuard TailDrop and ECMP certificates for Scalar runs from the initial state.
+//! Capture rejects checkpoints even before the first packet leaves. Compare captured
+//! results with ordinary Scalar, CPU and partitioned CPU runs under full observation.
 //!
-//! Covers:
-//! - Opt-in Scalar certificate capture (from-zero runs only; resumed/checkpoint runs refused).
-//! - TailDrop admission/drain replay (packet limit, u64 byte-sum overflow, PFC ingress byte cap,
-//!   ECN byte cap, unlimited capacity, PFC and FIFO cross-checks, and red mutation rejection).
-//! - ECMP path selection (`FatTreeEcmp` and `SimAiEcmp`): INPUT-only manifests, hand-authored
-//!   provenance checks for `e5_legacy_k4_loss` and `rail_mini_roce`, multi-path spread,
-//!   shortest-path distance and exact hash-selected hop checks, and red mutation rejection.
+//! TailDrop fixtures cover packet limits, byte-count overflow, PFC and ECN byte caps,
+//! unlimited queues and drain events. FIFO and PFC traces accompany the relevant cases.
+//! ECMP fixtures cover path diversity under `FatTreeEcmp` and `SimAiEcmp`. Compare exported
+//! input manifests with hand-authored ones for `e5_legacy_k4_loss` and `rail_mini_roce`.
+//! The Lean campaigns check admission, shortest paths and hash-selected hops against
+//! accepted and deliberately corrupted fixtures.
 //!
 //! Set `DAYS_UPDATE_LEANGUARD_FIXTURES=1` to regenerate the committed fixtures.
 
@@ -136,10 +137,9 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         );
     }
 
-    // M6 pre-traffic checkpoint: delay all flows to 0.0001 s and add an independent 5 ns compute
-    // stage on host 0, take a prefix at 6 ns so the compute stage finishes while every network
-    // counter stays zero, verify the checkpoint still passes `validate`, and assert capture
-    // refuses it with `ResumedImageUnsupported`.
+    // Delay all flows to 0.0001 s. At 6 ns, host 0 has completed its 5 ns compute stage
+    // without sending traffic. The checkpoint passes `validate`, but capture must return
+    // `ResumedImageUnsupported` because execution has already advanced.
     let base_toml = fs::read_to_string(scenario_path("configs/leanguard/ecmp_fattree_short.toml"))
         .expect("read ecmp_fattree_short.toml");
     let delayed_toml = format!(
@@ -185,9 +185,9 @@ fn capture_refuses_resumed_and_checkpoint_images_with_named_error() {
         "pre-traffic checkpoint: expected ResumedImageUnsupported, got {pre_err:?}"
     );
 
-    // M6 pre-traffic progressed pacer checkpoint: take a 1001 ns prefix of `ecmp_fattree_dcqcn`
-    // where the 2 Gbps pacers have ticked twice (250 B < 1000 B MTU -> zero packets emitted yet,
-    // all network counters still zero) and verify capture refuses the validated checkpoint.
+    // At 1,001 ns the 2 Gbps pacers in `ecmp_fattree_dcqcn` have ticked twice, earning
+    // 250 B per tick toward a 1,000 B packet. Even with no packets sent, capture must
+    // reject this valid checkpoint.
     let dcqcn_img = compile_config(scenario_path("configs/leanguard/ecmp_fattree_dcqcn.toml"))
         .expect("compile ecmp_fattree_dcqcn");
     let pacer_prefix =
@@ -506,9 +506,9 @@ fn pfc_ingress_overflow_image() -> SimulationImage {
         seeded_all_to_alls: vec![],
         stage_streams: vec![],
     };
-    // `validate()` intentionally enforces lossless PFC headroom (`capacity - xoff >= required`),
-    // so reaching the runtime `pfc_overflow` guard (`scalar.rs:2918-2933`) from zero requires an
-    // under-headroom hand-built image that still satisfies `xon < xoff <= capacity`.
+    // The runtime `pfc_overflow` guard in `scalar.rs` needs a hand-built image here.
+    // It satisfies `xon < xoff <= capacity` but leaves less headroom than `validate()`
+    // requires for lossless PFC.
     let headroom_err = validate(&image, Backend::Scalar)
         .expect_err("under-headroom PFC image must be rejected by validator")
         .to_string();
@@ -1270,7 +1270,7 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         "p10c/ecmp_fattree_short_compiled_executor_accept.manifest.csv",
     );
 
-    // M4 valid zero-completion prefix: horizon 1 ns produces starts and pending children only.
+    // At 1 ns each transmission start has two pending events and none has completed.
     let (ft_1ns_res, ft_1ns_cap) =
         run_scalar_with_certificate_capture(&ft_short_img, Some(1), CaptureRequest::ecmp_only())
             .unwrap();
@@ -1295,7 +1295,8 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         "p10c/ecmp_fattree_short_1ns_prefix_executor_accept.manifest.csv",
     );
 
-    // M5 FatTreeEcmp DCQCN + RoCE-DCQCN with initial_rate_bps (2 Gbps) != maximum_rate_bps (100 Gbps).
+    // Both DCQCN and RoCE-DCQCN use a 2 Gbps initial rate and a 100 Gbps maximum.
+    // The FatTreeEcmp manifest must preserve both rates and the distinct feedback priorities.
     let (ft_dcqcn_img, ft_dcqcn_manifest) = compile_config_with_ecmp_manifest(scenario_path(
         "configs/leanguard/ecmp_fattree_dcqcn.toml",
     ))

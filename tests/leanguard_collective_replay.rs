@@ -1,5 +1,5 @@
-//! P21 L19: lowering-evidence and runtime witness replay for collectives,
-//! sparse ranks, channel rotation, local identity, mixed joins, and timing.
+//! Replay collective witnesses against the lowering tables. Check dependencies,
+//! sparse ranks, channel rotation, host identity, mixed joins and timing.
 
 use std::{fs, path::Path, process::Command};
 
@@ -119,7 +119,7 @@ const RAIL_BASE: &str = include_str!("../configs/p16/rail_mini_tcp_allgather.tom
 #[test]
 #[ignore = "requires lake build days_collective_check"]
 fn original_dependencies_and_starts_check_independently() {
-    // 1. Named dependency DAG: two computes gate a ring; post compute joins both.
+    // 1. The ring waits for `fwd` and `aux`. The `post` compute joins the ring and `aux`.
     let dag = format!(
         r#"{STAR_HEADER}
 [[compute]]
@@ -159,7 +159,7 @@ after = ["ring", "aux"]
     );
     let dir = capture_toml(&dag, None);
     accept(dir.path());
-    // Positive standalone counterpart for RC-75 (valid two-compute join certifies).
+    // The standalone certificate must also accept the ring's two compute predecessors.
     let dag_file = tempfile::NamedTempFile::new().unwrap();
     fs::write(dag_file.path(), &dag).unwrap();
     let (dag_image, _) = compile_config_with_witnesses(dag_file.path()).unwrap();
@@ -244,7 +244,7 @@ retransmit_timeout_ns = 1000000
 #[test]
 #[ignore = "requires lake build days_collective_check"]
 fn sparse_ranks_and_zero_send_inheritance_check_independently() {
-    // 1. R124 fixture (size = 2 < group_size = 4, sparse isolated ranks).
+    // 1. Two bytes per rank across four ranks leave some ranks isolated.
     let dir = capture_path("tests/p21_a6-lean_seeded.toml", None);
     accept(dir.path());
     mutate_and_reject(dir.path(), "groups", |s| {
@@ -650,7 +650,7 @@ fn timing_nvlink_lanes_and_real_configs_certify() {
         s.replacen(",6750,0,0,", ",6751,0,0,", 1)
     });
 
-    // Real collective fixtures from P15, P16, and AICB adapted workloads, plus standalone non-collective control.
+    // Replay RoCE, mixed transport, rail and AICB prefixes, plus a TCP control without collectives.
     for (config, cut) in [
         ("configs/p15/roce_compute_dag.toml", Some(50_000)),
         ("configs/p15/roce_ring_lossy.toml", Some(50_000)),

@@ -1,9 +1,9 @@
-//! P21 L24b: close the four producer-reachable LeanGuard coverage gaps from reviews/l24.md.
+//! LeanGuard checks derived witness fields against their inputs across fresh and resumed runs.
 //!
 //! 1. Derive flow-set endpoints from pairing policy, seed and host attachment grid.
 //! 2. Derive SimAI per-pair message order from native collective issue order.
-//! 3. Bind an ordinary TCP flow's first send to its declared initial_delay.
-//! 4. Derive NoCC RoCE rate and tick interval from the source host's egress link and MTU.
+//! 3. Bind an ordinary TCP flow's first send to its declared `initial_delay`.
+//! 4. Derive fixed-rate RoCE pacing from the source host's egress link and MTU.
 //!
 //! Run with `cd lean && lake build` plus all executables in `lean/lakefile.lean` first.
 
@@ -78,8 +78,8 @@ fn write_window(
     dispatches
 }
 
-/// Joins two consecutive checkpoint windows into one continuous directory for T and C,
-/// matching the audit procedure in `reviews/l24.md`.
+/// Join consecutive checkpoint windows for transport and collective replay.
+/// Mechanism replay reads the windows separately.
 fn join_two_windows(prefix: &Path, suffix: &Path, out: &Path) {
     fs::create_dir_all(out).unwrap();
 
@@ -339,9 +339,7 @@ fn flow_routes(dir: &Path) -> BTreeMap<u64, (u64, u64, String)> {
         .collect()
 }
 
-// ============================================================================
-// Gap 1: Derive flow-set endpoints from pairing policy, seed and membership
-// ============================================================================
+// Flow-set endpoints depend on pairing policy, seed and host membership.
 
 fn gap1_toml(pairing: &str) -> String {
     let base = include_str!("../configs/benchmarks/evaluation/f_het_k8_tiered_delays.toml");
@@ -360,7 +358,7 @@ fn gap1_toml(pairing: &str) -> String {
 #[test]
 #[ignore = "requires lake build days_mechanisms_check days_roce_check days_collective_check"]
 fn gap1_flow_set_endpoints_derive_from_pairing_seed_and_membership() {
-    // Verify the three fresh producer configurations match the audit's exact endpoints.
+    // Pin the endpoint pair selected by each policy for the same seed and host grid.
     let (same_fresh, _) = capture_toml(&gap1_toml("SameSwitchNext"), &[None]);
     let (same_ckpt, _) = capture_toml(&gap1_toml("SameSwitchNext"), &[Some(501), None]);
     let (half_fresh, _) = capture_toml(&gap1_toml("SwitchOffsetHalf"), &[None]);
@@ -380,7 +378,7 @@ fn gap1_flow_set_endpoints_derive_from_pairing_seed_and_membership() {
     assert_all_accept("gap1 Random fresh", &rand_fresh);
     assert_all_accept("gap1 Random ckpt", &rand_ckpt);
 
-    // Audit reproduction: change ONLY `same_switch_next` to `switch_offset_half` in routing.csv.
+    // Changing `same_switch_next` to `switch_offset_half` in routing.csv invalidates the endpoints.
     let orig = mutate_file(&same_fresh.routing_path, |s| {
         s.replacen("same_switch_next", "switch_offset_half", 1)
     });
@@ -470,9 +468,7 @@ traffic = { initial_delay = 0.0, size = 2000, arr_dist = { type = "Uniform", low
     fs::write(&multi_fresh.routing_path, orig).unwrap();
 }
 
-// ============================================================================
-// Gap 2: Derive SimAI per-pair message order from native collective issue order
-// ============================================================================
+// Native collective issue order determines SimAI message order for each host pair.
 
 fn gap2_toml(a2a_issue: u64, ring_issue: u64, with_computes: bool) -> String {
     let base = r#"seed = 7
@@ -606,7 +602,8 @@ fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
     assert_all_accept("gap2 issue=(4,3) fresh", &b2_fresh);
     assert_all_accept("gap2 issue=(4,3) ckpt", &b2_ckpt);
 
-    // Audit reproduction: change ONLY `groups.issue` 1->4 in bundle 1.
+    // Moving the all-to-all from issue 1 to 4 in groups.csv puts it after the ring.
+    // The recorded routes still reflect the original order.
     let orig = mutate_file(&b1_fresh.joined.join("groups.csv"), |s| {
         s.replacen(
             ",all_to_all,uniform_floor,roce,1,",
@@ -634,7 +631,7 @@ fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
     );
     fs::write(b1_fresh.joined.join("groups.csv"), orig).unwrap();
 
-    // Ungated variant rejoined across a cut (audit note).
+    // The order must also hold for ungated collectives across a checkpoint.
     let (ungated_ckpt, _) = capture_toml(&gap2_toml(1, 3, false), &[Some(2_000), None]);
     assert_all_accept("gap2 ungated ckpt", &ungated_ckpt);
     let orig = mutate_file(&ungated_ckpt.joined.join("groups.csv"), |s| {
@@ -651,9 +648,7 @@ fn gap2_simai_per_pair_order_derives_from_collective_issue_order() {
     fs::write(ungated_ckpt.joined.join("groups.csv"), orig).unwrap();
 }
 
-// ============================================================================
-// Gap 3: Bind an ordinary TCP flow's first send to its declared initial_delay
-// ============================================================================
+// An ordinary TCP flow's first send must match its declared initial delay.
 
 fn gap3_toml(initial_delay: &str) -> String {
     let base = include_str!("../configs/leanguard/tcp_reno.toml");
@@ -688,8 +683,8 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
     let (r10_full, _) = capture_toml(&gap3_toml("0.00001"), &[Some(50_000), None]);
     assert_all_accept("gap3 delay=10us full ckpt", &r10_full);
 
-    // Audit reproduction: supply run 1's untouched routing.csv (initial_delay=0) with run 2's
-    // runtime tables (initial_delay=10_000, dispatches=0).
+    // Pair the zero-delay routing.csv with the 10 us run's tables. At the 9,001 ns
+    // cutoff the delayed run has no dispatches, while the immediate run has six.
     let r0_routing = fs::read_to_string(&r0_fresh.routing_path).unwrap();
 
     assert_reject(
@@ -717,7 +712,7 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
     );
     fs::write(r10_ckpt.joined.join("routing.csv"), orig).unwrap();
 
-    // Direct T check: mutating first_ns in sources.csv (10000 -> 0) must reject in T (and L/C).
+    // Transport and collective replay must reject a zero `first_ns` in the delayed run's sources.csv.
     let orig = mutate_file(&r10_fresh.joined.join("sources.csv"), |s| {
         s.replacen(",tcp,10000,,", ",tcp,0,,", 1)
     });
@@ -732,9 +727,7 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
     fs::write(r10_fresh.joined.join("sources.csv"), orig).unwrap();
 }
 
-// ============================================================================
-// Gap 4: Derive NoCC RoCE rate and tick interval from host link and MTU
-// ============================================================================
+// Fixed-rate RoCE takes its rate from the host link and its tick interval from MTU serialization.
 
 fn gap4_toml(port_rate: u64) -> String {
     let base = include_str!("../configs/p17/nocc_marked.toml");
@@ -759,8 +752,8 @@ fn gap4_nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     let (r3_fresh, _) = capture_toml(&gap4_toml(1_500_000_000), &[None]);
     let (r3_ckpt, _) = capture_toml(&gap4_toml(1_500_000_000), &[Some(100_000), None]);
 
-    // Verify audit numbers: 1.0 Gbps -> 8000 ns & credit 0; 1.0001 Gbps -> 8000 ns & credit 17.6e9;
-    // 1.5 Gbps -> 5334 ns grid.
+    // At 1 and 1.0001 Gbit/s the tick interval is 8,000 ns, but the final pacing credit
+    // differs (0 and 17.6 billion quanta). At 1.5 Gbit/s the interval falls to 5,334 ns.
     let s1 = fs::read_to_string(r1_fresh.joined.join("sources.csv")).unwrap();
     let s2 = fs::read_to_string(r2_fresh.joined.join("sources.csv")).unwrap();
     let s3 = fs::read_to_string(r3_fresh.joined.join("sources.csv")).unwrap();
@@ -787,7 +780,7 @@ fn gap4_nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     assert_all_accept("gap4 1.5G fresh", &r3_fresh);
     assert_all_accept("gap4 1.5G ckpt", &r3_ckpt);
 
-    // Audit reproduction: change ONLY link 2's rate_bps to 1_000_100_000 in Run 1.
+    // Changing only link 2 to 1.0001 Gbit/s invalidates the rate even though the tick interval fits.
     let orig = mutate_file(&r1_fresh.joined.join("links.csv"), |s| {
         s.replacen("2,2,9,1000000000,", "2,2,9,1000100000,", 1)
     });
@@ -799,7 +792,7 @@ fn gap4_nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     assert_reject("gap4 mutated link 2 rate fresh C", run_c(&r1_fresh.joined));
     fs::write(r1_fresh.joined.join("links.csv"), orig).unwrap();
 
-    // Same across a checkpoint (both chained L and joined T/C).
+    // Repeat the mutation in both checkpoint windows and in the joined tables.
     let orig_w0 = mutate_file(&r1_ckpt.windows[0].join("links.csv"), |s| {
         s.replacen("2,2,9,1000000000,", "2,2,9,1000100000,", 1)
     });
@@ -820,7 +813,7 @@ fn gap4_nocc_roce_rate_and_interval_derive_from_host_link_and_mtu() {
     assert_reject("gap4 mutated link 2 rate joined C", run_c(&r1_ckpt.joined));
     fs::write(r1_ckpt.joined.join("links.csv"), orig_j).unwrap();
 
-    // Complete second links.csv on Run 1 must also reject.
+    // Replacing the entire links.csv with the 1.0001 Gbit/s version must also fail.
     let links2 = fs::read_to_string(r2_fresh.joined.join("links.csv")).unwrap();
     let orig = mutate_file(&r1_fresh.joined.join("links.csv"), |_| links2);
     assert_reject(
