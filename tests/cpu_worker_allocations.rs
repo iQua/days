@@ -1,22 +1,15 @@
-//! P18 cpu-levers W2: every batch buffer of the static CPU path comes back to its sender, so the
-//! buffers a run allocates do not grow with its rounds, however the threads are scheduled.
+//! Static CPU workers return batch buffers to their senders even on one-way routes.
 //!
-//! W2 keeps one outbound buffer per owner and reuses the buffers owners hand back. The first
-//! version handed a buffer back only inside the owner's next batch to that sender, so on one-way
-//! traffic none came back: the sender allocated a fresh buffer every round and the owner dropped
-//! the one it held (about a third of the batches on dp8 and b4 at 16 workers; review F2). Its
-//! test counted every allocation of the run and depended on thread scheduling (review F4).
+//! Each sender and owner can have buffers being filled, in flight and on the way
+//! back. Requiring reverse traffic to return a buffer would force a fresh allocation
+//! each round on a one-way route. Count fresh allocations and dropped returns across
+//! the worker pool, allowing at most `4 * workers * workers` of each per run.
 //!
-//! **What is counted** (`planner-test-hooks`): batch buffers allocated because none had come back,
-//! and returned buffers dropped. Each sender-owner pair keeps a few buffers in circulation (one
-//! being filled, one in flight, one on its way back), so both counts are bounded by a constant
-//! per pair, whatever the scheduling and the round count. The cap is four buffers per pair.
+//! Compare exclusive horizons of 1 ms and 2 ms, about 1,000 rounds apart. Two
+//! workers handle bidirectional traffic on a k = 4 fat tree. Four workers with
+//! modulo placement handle the one-way chain from host 0 through a switch to host 2.
 //!
-//! Two scenarios, each at two exclusive horizons a millisecond apart (about 1,000 more rounds):
-//! the k = 4 E1-long fabric at 2 workers (traffic both ways), and a one-way chain (host 0 to a
-//! switch port to host 2) at 4 workers with modulo placement, where no owner ever sends back.
-//!
-//! Run: `cargo test -p days --features test --test p18_cpu_worker_allocations`.
+//! Run `cargo test -p days --features test --test cpu_worker_allocations`.
 #![cfg(feature = "test")]
 
 use std::fs;
@@ -93,8 +86,7 @@ fn e1long_k4() -> SimulationImage {
     lower("e1long_k4", &text)
 }
 
-/// Runs to two horizons and checks that neither the fresh nor the dropped batch buffers exceed
-/// four per sender-owner pair.
+/// Apply separate pool-wide limits to fresh and dropped buffers at each horizon.
 fn check(label: &str, image: &SimulationImage, config: CpuConfig, short_ns: u64) {
     let cap = 4 * (config.workers * config.workers) as u64;
     for horizon_ns in [short_ns, short_ns + 1_000_000] {

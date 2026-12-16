@@ -1,21 +1,16 @@
-//! P18 stage 2a: CPU+CPU partitions on the larger stage-2 fixtures, against the Scalar oracle
-//! (`days-gpu/evidence/P17/partition/design.md` §7 stage 2), and M8: the cross-partition
-//! records per round of each map.
+//! Compare CPU partitions with Scalar in Summary mode, using two workers per partition.
+//! The single-partition run sets the reference round and event counts. Runs with two and
+//! three partitions must match those counts under LPT, seeded random and rail-aligned
+//! placement. Each prints one `record=p18_partition_m8` line per ordered partition pair.
 //!
-//! - **b4** (committed): the whole run (0.4 s), and the window 25 to 29 ms resumed from a CPU
-//!   checkpoint at 25 ms.
-//! - **M2s** (`DAYS_AICB_M2S` names days-gpu `evidence/P17/profile/tooling/scenarios/
-//!   m2s_tp2ep32.txt`): the window from the first compute segment's end (3,267,228 ns) to 4 ms
-//!   later, resumed from a checkpoint there.
-//! - **htsim twins** (`DAYS_HTSIM_TWINS` names days-gpu `evidence/P16/speed/htsim/twins`): dp1 to
-//!   30 ms, dp8 to 10 ms, a2a to its end.
+//! - Run the committed `b4-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
+//! - Set `DAYS_AICB_M2S` to `days-gpu/evidence/P17/profile/tooling/scenarios/m2s_tp2ep32.txt`.
+//!   Resume at the first compute segment's end (3,267,228 ns) and run for another 4 ms.
+//! - Set `DAYS_HTSIM_TWINS` to `days-gpu/evidence/P16/speed/htsim/twins`. Run the single ring
+//!   to 30 ms, the eight rings to 10 ms and the all-to-all to completion.
 //!
-//! Each runs on Scalar and at k = 1, 2 and 3 under the LPT, seeded random and rail-aligned maps, two
-//! workers per
-//! partition, in summary observation: every result equals Scalar's, and the round and event
-//! counts equal the k = 1 (CPU) run's. Each k > 1 run prints one `record=p18_partition_m8` line
-//! per frame direction. Run in release, one test at a time:
-//! `cargo test --release --features test --test p18_partition_windows -- --ignored --test-threads=1 --nocapture`.
+//! Run the cases serially with
+//! `cargo test --release --features test --test partition_windows -- --ignored --test-threads=1 --nocapture`.
 
 #[path = "support/aicb.rs"]
 mod aicb;
@@ -78,7 +73,7 @@ fn partitioned(
         .unwrap_or_else(|error| panic!("k = {partitions} {policy:?}: {error}"))
 }
 
-/// The identity gate and M8 for one fixture.
+/// Compare results and summarize the number of records sent per round in each direction.
 fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
     let scalar = run_scalar_with_observations(image, horizon, ObservationMode::Summary)
         .unwrap_or_else(|error| panic!("{name}: Scalar failed: {error}"));

@@ -1,33 +1,25 @@
-//! P17 FP2: deterministic heap budgets of the host future-event list and packet store.
+//! Scalar allocation budgets for the future-event list and packet store.
 //!
-//! Scalar's run loop popped and inserted every event through one `BTreeMap<EventKey, Event>`,
-//! and every packet lookup went through one `BTreeMap<PayloadId, ResidentPacket>`. A B-tree
-//! allocates and frees nodes as it splits and merges, so a run's allocation count grew with its
-//! event count (`days-gpu/evidence/P17/perevent/tables/memory.txt`: 3.14 M allocations on the
-//! Scalar a2a twin at `5c7629ff`). The FP2 future-event list is a binary heap, whose one buffer
-//! keeps its high-water capacity, and the FP2 packet store is a slab with a free list behind an
-//! open-addressing index, so a run allocates when a structure reaches a new high-water size and
-//! not per event.
+//! The binary heap reuses its event buffer. Large packet stores reuse vacant slab slots
+//! through a free list and look up payloads in an open-addressing index. An empty slab
+//! releases its storage. The budgets catch repeated allocation on the event path.
 //!
-//! **What is measured.** The allocations this thread makes during one whole Scalar run, which runs
-//! on the calling thread, of `configs/p17/nocc_gbn_lossy.toml`: RoCE queue pairs on a lossy
-//! fabric, 22,192 departed packets (21,615 before P18's decision D16b put the ACKs ahead of their
-//! host's queued data; the slab tree then makes 87 allocations, 103 before). The fixture has no
-//! PFC queue, so no debug-only check
-//! allocates, and the count is the same in debug and release builds (measured at all three trees
-//! below). The count is a pure function
-//! of the code, the scenario and the toolchain's container implementations.
+//! Count allocations and reallocations on the calling thread for a complete Scalar run
+//! of `configs/p17/nocc_gbn_lossy.toml`. With ACKs ahead of queued host data, this lossy
+//! RoCE fixture has 22,192 departures and measured 87 allocations. The budgets come
+//! from the following comparison at 21,615 departures, with equal counts in debug
+//! and release builds.
 //!
-//! | tree | allocations |
-//! |---|---:|
-//! | `5c7629ff`: ordered-map future-event list and packet store | 8,659 |
-//! | heap future-event list, ordered-map packet store | 901 |
-//! | heap future-event list, slab packet store | 103 |
+//! | Future-event list | Packet store | Allocations |
+//! |---|---|---:|
+//! | Ordered map (`5c7629ff`) | Ordered map | 8,659 |
+//! | Binary heap | Ordered map | 901 |
+//! | Binary heap | Indexed slab | 103 |
 //!
-//! Each structure has its own cap. `5c7629ff` fails both tests; the tree with only the heap
-//! future-event list passes the first and fails the second.
+//! The first limit distinguishes the heap from the ordered map. The tighter limit
+//! also requires the improvement from the slab.
 //!
-//! Run: `cargo test -p days --test p17_fp2_budgets` (default matrix, any profile).
+//! Run `cargo test -p days --test host_event_storage_budgets` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -120,7 +112,7 @@ fn the_future_event_list_does_not_allocate_per_event() {
     );
 }
 
-/// The packet store allocates when it reaches a new high-water size, not per packet.
+/// Reusing packet slots keeps allocation counts low as packets enter and leave the store.
 #[test]
 fn the_packet_store_does_not_allocate_per_packet() {
     let (departed, allocations) = scalar_run_allocations();
@@ -137,13 +129,11 @@ const MID_RUN_HORIZON_NS: u64 = 20_000;
 
 /// A Scalar result holds its pending events and resident packets without spare capacity.
 ///
-/// The future-event list drains into its own heap buffer (no allocation at the end of a run), so
-/// a result built straight from that buffer would keep the run's largest event list as empty
-/// capacity for as long as the caller holds the result: on `e5_wide_k32_q200_cubic` that was
-/// 524,288 slots of 56 B (28 MiB) with no event pending, at `cca76c16`. Checked at a mid-run
-/// horizon (events and packets pending, the checkpoint a resume reads) and at the end of the run.
-/// The same rule for the host-state table is `cpu_host_lp_heap_budget`'s
-/// `scalar_result_host_states_carry_no_spare_capacity`.
+/// Draining the heap into its own buffer can leave a result holding the peak event
+/// capacity. At `cca76c16`, the wide k = 32 TCP CUBIC run retained 524,288 empty
+/// 56-byte slots (28 MiB). Check both a resumable checkpoint and the finished run.
+/// The companion test `cpu_host_lp_heap_budget::scalar_result_host_states_carry_no_spare_capacity`
+/// checks the host-state table.
 #[test]
 fn a_scalar_result_carries_no_spare_capacity() {
     let image = compile_config_with_route_workers(

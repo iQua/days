@@ -1,18 +1,15 @@
-//! P18 stage 2b: device partitions on the larger stage-2 fixtures, against the Scalar oracle and
-//! against CPU+CPU partitions of the same map (`days-gpu/evidence/P17/partition/design.md` §7
-//! stage 2), and M8 for the device kind.
+//! Compare CUDA and CPU partitions over the windows in `partition_windows.rs`.
+//! Resume b4 from a CPU checkpoint at 25 ms and run to 29 ms. For M2s (`DAYS_AICB_M2S`),
+//! resume at 3,267,228 ns and run for 4 ms. Run the htsim twins (`DAYS_HTSIM_TWINS`)
+//! to 30 ms for dp1, 10 ms for dp8 and completion for a2a.
 //!
-//! The fixtures are stage 2a's (`p18_partition_windows.rs`): b4 25 to 29 ms resumed from a CPU
-//! checkpoint, the M2s window (`DAYS_AICB_M2S`), and the htsim twins (`DAYS_HTSIM_TWINS`): dp1 to
-//! 30 ms, dp8 to 10 ms, a2a to its end. Each runs at k = 2 and 3 under the LPT, seeded random and
-//! rail-aligned maps, as CPU+CPU (two workers per partition) and on every device kind of
-//! [`device_kinds`]; every device run must have the CPU+CPU run's rounds, horizons, events and
-//! frames (FNV for FNV), and its complete state must equal Scalar's. Each device run prints a
-//! `record=p18_partition_cuda_gate` line and one `record=p18_partition_cuda_m8` line per frame
-//! direction.
+//! For two and three partitions, use LPT, seeded random and rail-aligned maps. Compare each
+//! admitted placement from [`device_kinds`] with CPU partitions using two workers each.
+//! Round frontiers, horizons, events and frame fingerprints must agree, and complete state
+//! must match Scalar. Each run prints totals and record counts by frame direction.
 //!
-//! Run in release, one test at a time:
-//! `cargo test --release --features cuda --test p18_partition_cuda_windows -- --ignored
+//! Run the ignored cases serially with
+//! `cargo test --release --features cuda --test partition_cuda_windows -- --ignored
 //! --test-threads=1 --nocapture`.
 #![cfg(feature = "cuda")]
 
@@ -140,7 +137,7 @@ fn partitioned(
     }
 }
 
-/// The identity gate and M8 for one fixture.
+/// Check round and state equality and report frame traffic for each ordered partition pair.
 fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
     let scalar = run_scalar_with_observations(image, horizon, ObservationMode::Summary)
         .unwrap_or_else(|error| panic!("{name}: Scalar failed: {error}"));

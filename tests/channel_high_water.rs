@@ -1,4 +1,5 @@
-//! P18 c1: observed channel peaks and warm-plan tracking on a three-ring FIFO route.
+//! Channel occupancy peaks on a three-ring FIFO route. A clipped plan publishes
+//! observed peaks even without a retry. Restoring enough capacity skips tracking.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))

@@ -1,21 +1,14 @@
-//! P18 stage 2a: a partitioned run at k = 1 is today's CPU run, at today's cost (design §7
-//! stage 2: "k = 1: today's CPU path, unchanged").
+//! With one CPU partition, `run_partitioned` calls `run_cpu_with_observations` directly.
+//! The source check guards against entering the placement policy, partition runners or
+//! peer exchange. Even with timing enabled, the run needs no partition clocks.
 //!
-//! **Source pin.** `run_partitioned`'s k = 1 branch calls `run_cpu_with_observations` with the
-//! caller's arguments and returns; no map policy, runner, frame or peer link is reached.
+//! Compare both paths on a k = 4 fat tree with one worker that parks without spinning.
+//! After warmup, take the minimum of five runs for each counter to limit timing noise.
+//! The wrapper may add at most `MAX_EXTRA_ALLOCATIONS` allocations on the calling thread
+//! and, on macOS, at most 1% more process instructions measured by `proc_pid_rusage`.
 //!
-//! **Budget.** On the k = 4 fat tree with one worker that parks at once (no spin loop, so the
-//! counts are nearly deterministic), `run_partitioned` at k = 1 against `run_cpu_with_observations`
-//! in the same process:
-//! - allocations on the calling thread (thread-local counter): at most `MAX_EXTRA_ALLOCATIONS`
-//!   more, the wrapper's own (the one-partition map, the seeded-event count, the boxed result).
-//!   The minimum of five runs of each is compared, since the coordinator's count moves by a few
-//!   with thread timing;
-//! - on macOS, process instructions (`proc_pid_rusage`): the minimum of five runs at most 1%
-//!   above `run_cpu`'s.
-//!
-//! Run: `cargo test -p days --features test --test p18_partition_k1` (one test, so nothing else in
-//! the binary runs while the process counters are read).
+//! Keep this test in its own binary to isolate the process counters.
+//! Run `cargo test -p days --features test --test partition_single_cpu`.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
