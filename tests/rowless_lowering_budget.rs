@@ -90,7 +90,7 @@ const ALLOCATION_SLACK: u64 = 2;
 const BYTE_SLACK: u64 = 16_384;
 
 #[test]
-fn rowless_lowering_costs_what_feat_p16_did() {
+fn lowering_without_tier_rows_preserves_allocation_budget() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
     let (allocations, allocated, peak_start) = (
         ALLOCATIONS.with(Cell::get),

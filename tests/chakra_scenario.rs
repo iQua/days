@@ -12,7 +12,7 @@ use days::scenario::{compile_config, compile_config_with_manifest};
 use days::topos::route::RouteWorkers;
 use days::workload::{aicb, chakra};
 
-const B4_SCENARIO: &str = include_str!("fixtures/aicb/gpt13b-simai.toml");
+const GPT13B_SCENARIO: &str = include_str!("fixtures/aicb/gpt13b-simai.toml");
 
 fn fixture_root() -> PathBuf {
     std::env::var_os("DAYS_CHAKRA_FIXTURES")
@@ -79,7 +79,7 @@ fn assert_only_ring_and_duration_differ(
 
 #[test]
 #[ignore = "requires staged archived b4 ET inputs (DAYS_CHAKRA_FIXTURES)"]
-fn b4_chakra_and_aicb_lower_to_the_same_dp_workload() {
+fn gpt13b_chakra_and_aicb_differ_only_in_ring_and_duration() {
     let (scenario, aicb, chakra) = prepare_pair("b4");
     assert_eq!(chakra.operations.len(), 9);
     assert_eq!(chakra.groups[0], (0..128).collect::<Vec<_>>());
@@ -120,7 +120,7 @@ fn b4_chakra_and_aicb_lower_to_the_same_dp_workload() {
 }
 
 /// The 51 ordered duration pairs recorded by the P19 probe, including the three data forks.
-fn mini_m2s_durations() -> Vec<(u64, u64)> {
+fn mini_moe_128_gbs64_durations() -> Vec<(u64, u64)> {
     let mut durations = vec![(3_876, 3_466)];
     for _ in 0..11 {
         durations.extend([(904, 601), (653, 249)]);
@@ -135,7 +135,7 @@ fn mini_m2s_durations() -> Vec<(u64, u64)> {
 
 #[test]
 #[ignore = "requires staged archived mini_m2s ET inputs (DAYS_CHAKRA_FIXTURES)"]
-fn mini_m2s_preserves_model_operations_and_data_queue_joins() {
+fn mini_moe_128_gbs64_preserves_model_operations_and_data_queue_joins() {
     let (scenario, aicb, chakra) = prepare_pair("mini_m2s");
     assert_eq!(chakra.operations.len(), 373);
     let mut occurrences = [0; 51];
@@ -170,7 +170,7 @@ fn mini_m2s_preserves_model_operations_and_data_queue_joins() {
     }
     assert_eq!(occurrences[..48], [4; 48]);
     assert_eq!(occurrences[48..], [64, 2, 64]);
-    let durations = mini_m2s_durations();
+    let durations = mini_moe_128_gbs64_durations();
     assert_eq!(durations.iter().map(|entry| entry.0).sum::<u64>(), 38_400);
     assert_eq!(durations.iter().map(|entry| entry.1).sum::<u64>(), 23_785);
     assert_only_ring_and_duration_differ(aicb, &chakra, &durations, |algo, ordinal, hosts| {
@@ -221,7 +221,7 @@ fn dp_3layer_is_refused_by_the_normal_scenario_entry_point() {
         directory.path().join("SimAI.conf"),
     )
     .expect("stage pinned SimAI configuration");
-    let (topology, _) = B4_SCENARIO
+    let (topology, _) = GPT13B_SCENARIO
         .split_once("[workload.aicb]")
         .expect("b4 topology");
     let topology = topology.replace("gpus = 128", "gpus = 8");
@@ -259,7 +259,7 @@ fn oversized_bdp_error(scenario: &str) -> String {
 
 #[test]
 fn chakra_refuses_an_unrepresentable_rail_bdp_before_reading_rank_files() {
-    let (topology, _) = B4_SCENARIO
+    let (topology, _) = GPT13B_SCENARIO
         .split_once("[workload.aicb]")
         .expect("b4 topology");
     let scenario = format!(
@@ -280,7 +280,8 @@ fn chakra_refuses_an_unrepresentable_rail_bdp_before_reading_rank_files() {
 #[test]
 fn aicb_refuses_an_unrepresentable_rail_bdp() {
     // Remove the optional exact topology pin so the changed delay reaches the shared BDP check.
-    let scenario = B4_SCENARIO.replace("topology = \"Spectrum-X_128g_8gps_100Gbps_A100\"\n", "");
+    let scenario =
+        GPT13B_SCENARIO.replace("topology = \"Spectrum-X_128g_8gps_100Gbps_A100\"\n", "");
     let error = oversized_bdp_error(&scenario);
     assert!(
         error.contains("AICB scenario: the rail fabric: maximum BDP does not fit in u64 bytes"),

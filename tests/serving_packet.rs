@@ -109,7 +109,7 @@ fn scalar(image: &SimulationImage, stop: u64) -> RunResult {
     run_scalar_with_observations(image, Some(stop), Full).unwrap()
 }
 
-fn o1(path: &str, cfg: &Config, requests: &[Request]) -> Trace {
+fn fixed_grid_trace(path: &str, cfg: &Config, requests: &[Request]) -> Trace {
     let expected = grid(path, cfg, requests, scalar);
     let cpu = |workers| CpuConfig {
         workers,
@@ -171,7 +171,7 @@ fn o1(path: &str, cfg: &Config, requests: &[Request]) -> Trace {
 #[test]
 fn dense_handoff_uses_exact_receiver_time_across_stops_and_backends() {
     let requests = [request(7, 17, 20, 3), request(8, 48_999, 1, 1)];
-    let trace = o1(MINI, &dense(), &requests);
+    let trace = fixed_grid_trace(MINI, &dense(), &requests);
     assert!(!trace.segments[1].pending_events.is_empty());
     assert!(trace.summary.received_bytes >= 180_000);
     assert_eq!(trace.summary.dropped_packets, 0);
@@ -336,7 +336,7 @@ fn rail_routes_and_placements_choose_the_actual_kv_packet_paths() {
             (hops, sources.map(|p| 3 - p)),
         ] {
             cfg.placement = placement;
-            let trace = o1(RAIL, &cfg, &requests);
+            let trace = fixed_grid_trace(RAIL, &cfg, &requests);
             let mut expected = Vec::new();
             for (i, outcome) in trace.log.outcomes.iter().enumerate() {
                 assert_eq!((outcome.prefill, outcome.decode), (sources[i], targets[i]));
@@ -414,7 +414,7 @@ fn ep16_dispatch_and_combine_follow_live_batches_and_the_last_rank() {
     let requests: Vec<_> = (0..17).map(|i| request(i, 17, 1, 2)).collect();
     for skew in [RoutingSkew::Uniform, RoutingSkew::Zipf1] {
         let cfg = ep16(skew);
-        let trace = o1(RAIL, &cfg, &requests);
+        let trace = fixed_grid_trace(RAIL, &cfg, &requests);
         let steps = &trace.log.fragments[1..];
         assert_eq!(
             steps.iter().map(|s| s.batch.len()).collect::<Vec<_>>(),
@@ -521,7 +521,7 @@ fn ep16_and_kv_can_use_separate_lossless_priorities_and_frame_sizes() {
 /// Run with --release --features serving --test serving_packet -- --ignored --nocapture.
 #[test]
 #[ignore = "two simulated seconds of full-size KV traffic on 128 GPUs"]
-fn h1_scalar_window_on_128_gpus() {
+fn dense_prefill_decode_scalar_window_on_128_gpus() {
     let servers = |first: u64| {
         (first..first + 8)
             .map(|i| (8 * i..8 * i + 8).collect())

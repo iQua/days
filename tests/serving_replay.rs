@@ -83,7 +83,7 @@ fn base(path: &Path, training: bool) -> Graft {
 }
 
 #[test]
-fn o2_seeded_exchange_matches_the_compiler_with_the_declared_lane_floor() {
+fn seeded_exchange_matches_the_compiler_with_the_declared_lane_floor() {
     let run = base(Path::new(MINI), false);
     let base = run.image();
     let w = exchange(&DECODER, 113);
@@ -318,7 +318,7 @@ fn ep16_cuda_sizes_host_delivery_inboxes_separately_from_pfc() {
 }
 
 #[test]
-fn o1_fixed_grid_is_identical_across_workers_partitions_and_devices() {
+fn fixed_grid_is_identical_across_workers_partitions_and_devices() {
     let ramp = tempfile::NamedTempFile::new().unwrap();
     // Lower the ASW thresholds so the third request lands on a paused NIC.
     let text = std::fs::read_to_string(MINI)
@@ -474,7 +474,7 @@ fn completions(trace: &Trace, segments: &[RunResult]) -> Vec<Vec<u64>> {
 }
 
 #[test]
-fn o4_taildrop_replay_reports_stage_and_packet_differences() {
+fn taildrop_replay_reports_stage_and_packet_differences() {
     let path = Path::new(MINI);
     let mut grid_ties = 0;
     let trace = run_grid(path, true, |image, end| {

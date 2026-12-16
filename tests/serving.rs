@@ -262,7 +262,7 @@ fn routing_sees_outstanding_work_and_only_observed_inbound_bytes() {
 }
 
 #[test]
-fn network_ties_spread_arrivals_during_prefill_on_a_fresh_h1_cluster() {
+fn network_ties_spread_arrivals_during_prefill_on_a_fresh_dense_prefill_decode_cluster() {
     // Four leaves, each with one prefill and three decode servers, all TP8.
     let ranks = |server: u64| (server * 8..server * 8 + 8).collect::<Vec<_>>();
     let mut cfg = config();

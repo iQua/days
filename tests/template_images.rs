@@ -653,7 +653,7 @@ fn reduced_dense_stage_body_matches_in_the_complete_pp1_image() {
     );
 }
 #[test]
-fn b4_dense_stage_body_matches_in_the_complete_pp1_image() {
+fn gpt13b_dense_stage_body_matches_in_the_complete_pp1_image() {
     check_image("gpt13b-megatron.toml", fixture::dense_template("b4"));
 }
 

@@ -30,7 +30,7 @@ fn count(phase: &'static str, _: usize) {
     }
 }
 
-fn b4() -> PathBuf {
+fn gpt13b() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml")
 }
 
@@ -39,10 +39,10 @@ fn validations(backend: Backend, run: impl Fn(RunImage<'_>)) -> (usize, usize) {
     days_executor::phase_marks::set_phase_hook_for_testing(Some(count));
     VALIDATIONS.set(0);
     let (image, _) =
-        compile_config_validated(b4(), RouteWorkers::available(), backend).expect("b4 lowers");
+        compile_config_validated(gpt13b(), RouteWorkers::available(), backend).expect("b4 lowers");
     run(image.into());
     let validated = VALIDATIONS.take();
-    let image = compile_config(b4()).expect("b4 lowers");
+    let image = compile_config(gpt13b()).expect("b4 lowers");
     run((&image).into());
     let borrowed = VALIDATIONS.take();
     days_executor::phase_marks::set_phase_hook_for_testing(None);

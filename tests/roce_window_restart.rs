@@ -417,7 +417,7 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
 /// on this slice while preserving the departure times of all 176,896 data packets.
 /// Scalar processes 2,291,072 events, or 12.95 per data packet.
 #[test]
-fn the_b4_slice_keeps_its_events_per_data_packet() {
+fn gpt13b_slice_keeps_events_per_data_packet() {
     let image = lower("tests/fixtures/aicb/gpt13b-simai.toml");
     let horizon = aicb::first_segment_end(&image) + 1_000_000;
     let run = days_executor::run_scalar_rounds(&image, Some(horizon)).expect("the slice runs");

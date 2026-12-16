@@ -72,15 +72,17 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
+const OPEN_LOOP_20MS_FIXTURE: &str =
+    "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 /// About 1,000 rounds at the fixture's 1,000-ns propagation lookahead.
 const SHORT_NS: u64 = 1_000_000;
 /// The cap on the allocation difference between the two horizons, for about 1,000 added rounds.
 const MAX_MARGINAL_ALLOCATIONS: u64 = 64;
 
-fn e1long_k4() -> PathBuf {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E1LONG_FIXTURE))
-        .expect("read the E1-long fixture");
+fn open_loop_20ms_k4() -> PathBuf {
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
+            .expect("read the E1-long fixture");
     let text = [
         ("\nk = 32\n", "\nk = 4\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 2\n"),
@@ -114,7 +116,7 @@ fn coordinator_allocations(image: &days_executor::SimulationImage, horizon_ns: u
 
 #[test]
 fn the_cpu_coordinator_allocates_nothing_per_round() {
-    let path = e1long_k4();
+    let path = open_loop_20ms_k4();
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
         .expect("the derived scenario lowers");
     let _ = fs::remove_file(&path);

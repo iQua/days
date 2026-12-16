@@ -1190,21 +1190,27 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
 #[test]
 fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
     // 1. FatTreeEcmp: tcp_loss_k4.toml (k=4, 16-member cross-pod TCP Reno).
-    let (e5_img, e5_manifest) = compile_config_with_ecmp_manifest(scenario_path(
+    let (tcp_loss_k4_img, tcp_loss_k4_manifest) = compile_config_with_ecmp_manifest(scenario_path(
         "configs/benchmarks/evaluation/tcp_loss_k4.toml",
     ))
     .unwrap();
-    let (e5_res, e5_cap) =
-        run_scalar_with_certificate_capture(&e5_img, None, CaptureRequest::ecmp_only()).unwrap();
-    verify_scalar_cpu_and_partition_identity("tcp_loss_k4", &e5_img, None, &e5_res);
+    let (tcp_loss_k4_res, tcp_loss_k4_cap) =
+        run_scalar_with_certificate_capture(&tcp_loss_k4_img, None, CaptureRequest::ecmp_only())
+            .unwrap();
+    verify_scalar_cpu_and_partition_identity(
+        "tcp_loss_k4",
+        &tcp_loss_k4_img,
+        None,
+        &tcp_loss_k4_res,
+    );
     // Assert >1 core switch is actually traversed by data departures.
-    let core_switches_used: BTreeSet<u64> = e5_cap
+    let core_switches_used: BTreeSet<u64> = tcp_loss_k4_cap
         .ecmp_tx_starts
         .iter()
         .filter_map(|row| {
-            let node = e5_img.nodes[row.sender_lp.0 as usize];
+            let node = tcp_loss_k4_img.nodes[row.sender_lp.0 as usize];
             if node.kind == NodeKind::Switch {
-                let sw = e5_img.switch_states[node.state_slot as usize].physical_switch;
+                let sw = tcp_loss_k4_img.switch_states[node.state_slot as usize].physical_switch;
                 (sw >= 16).then_some(sw)
             } else {
                 None
@@ -1216,11 +1222,11 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         "tcp_loss_k4 must traverse more than one core switch, saw {core_switches_used:?}"
     );
     assert_fixture(
-        &ecmp_transitions_csv(&e5_cap, &e5_res).unwrap(),
+        &ecmp_transitions_csv(&tcp_loss_k4_cap, &tcp_loss_k4_res).unwrap(),
         "protocols/ecmp_fattree_tcp_loss_k4_compiled_executor_accept.csv",
     );
     assert_fixture(
-        &e5_manifest.to_csv(),
+        &tcp_loss_k4_manifest.to_csv(),
         "protocols/ecmp_fattree_tcp_loss_k4_compiled_executor_accept.manifest.csv",
     );
 

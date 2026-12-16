@@ -89,7 +89,7 @@ fn phase(name: &'static str, device_bytes: usize) {
     }
 }
 
-fn b4() -> SimulationImage {
+fn gpt13b() -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml");
     compile_config(&path).expect("b4 lowers")
@@ -147,7 +147,7 @@ fn check(backend: &str, (host, device): (u64, u64), zero: u64) {
 #[test]
 fn a_metal_plan_holds_no_all_zero_plane_on_the_host() {
     use days_executor::{MetalConfig, MetalExecutor};
-    let image = b4();
+    let image = gpt13b();
     let executor = MetalExecutor::new().expect("Metal executor");
     let config = MetalConfig {
         capacity_caps: days::STOCK_CAPACITY_CAPS,
@@ -175,7 +175,7 @@ fn a_metal_plan_holds_no_all_zero_plane_on_the_host() {
 #[test]
 fn a_cuda_plan_holds_no_all_zero_plane_on_the_host() {
     use days_executor::{CudaConfig, CudaExecutor};
-    let image = b4();
+    let image = gpt13b();
     let executor = CudaExecutor::new().expect("CUDA executor");
     let config = CudaConfig {
         capacity_caps: days::STOCK_CAPACITY_CAPS,

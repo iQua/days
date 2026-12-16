@@ -75,7 +75,7 @@ fn oracle(et: &Path) {
 }
 
 #[test]
-fn p16_et_matches_pinned_jsonizer() {
+fn chakra_rank_zero_trace_matches_pinned_jsonizer() {
     oracle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chakra/mini_gpt13b.0.et"));
 }
 

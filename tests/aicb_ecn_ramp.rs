@@ -58,7 +58,7 @@ fn assert_simai_ecn(name: &str) {
 }
 
 #[test]
-fn b4_marks_on_simais_byte_rows() {
+fn gpt13b_marks_on_simais_byte_rows() {
     assert_simai_ecn("gpt13b-simai.toml");
 }
 

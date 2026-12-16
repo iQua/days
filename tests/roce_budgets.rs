@@ -50,7 +50,7 @@ fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
-const E1_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_k32_load_10.toml";
+const OPEN_LOOP_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_k32_load_10.toml";
 const K: u64 = 8;
 const EDGE_SWITCHES: u64 = K * K / 2;
 const SMALL_HOSTS_PER_EDGE: u64 = 2;
@@ -71,8 +71,8 @@ enum Transport {
     QueuePair,
 }
 
-fn e1_k8(test: &str, hosts_per_edge: u64, transport: Transport) -> PathBuf {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E1_FIXTURE))
+fn k8_transport_fixture(test: &str, hosts_per_edge: u64, transport: Transport) -> PathBuf {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_FIXTURE))
         .expect("read the E1 fixture");
     let mut substitutions = vec![
         ("\nk = 32\n".to_owned(), format!("\nk = {K}\n")),
@@ -112,7 +112,7 @@ fn e1_k8(test: &str, hosts_per_edge: u64, transport: Transport) -> PathBuf {
 /// The allocations of lowering, and of one-worker CPU and Scalar runs stopping before the first
 /// event, for one derived scenario.
 fn phase_allocations(hosts_per_edge: u64, transport: Transport) -> [u64; 3] {
-    let path = e1_k8("phases", hosts_per_edge, transport);
+    let path = k8_transport_fixture("phases", hosts_per_edge, transport);
     let before = allocations();
     let image: SimulationImage = compile_config_with_route_workers(&path, RouteWorkers::serial())
         .expect("the derived scenario lowers");

@@ -75,7 +75,8 @@ unsafe impl GlobalAlloc for PeakCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: PeakCountingAllocator = PeakCountingAllocator;
 
-const E1LONG_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
+const OPEN_LOOP_20MS_FIXTURE: &str =
+    "configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml";
 const K: u64 = 4;
 const HOSTS_PER_EDGE: u64 = 2;
 /// The shorter horizon: about 1,000 rounds at the fixture's 1,000-ns propagation lookahead.
@@ -84,9 +85,10 @@ const SHORT_NS: u64 = 1_000_000;
 /// the 400-B records alone of the ~1,000 added rounds.
 const MAX_MARGINAL_BYTES: u64 = 64 * 1024;
 
-fn e1long_k4() -> PathBuf {
-    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E1LONG_FIXTURE))
-        .expect("read the E1-long fixture");
+fn open_loop_20ms_k4() -> PathBuf {
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(OPEN_LOOP_20MS_FIXTURE))
+            .expect("read the E1-long fixture");
     let substitutions = [
         ("\nk = 32\n", format!("\nk = {K}\n")),
         (
@@ -126,7 +128,7 @@ fn run_peak_bytes(image: &days_executor::SimulationImage, horizon_ns: u64) -> u6
 
 #[test]
 fn a_default_cpu_run_keeps_no_per_round_records() {
-    let path = e1long_k4();
+    let path = open_loop_20ms_k4();
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
         .expect("the derived scenario lowers");
     let _ = fs::remove_file(&path);
