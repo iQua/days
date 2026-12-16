@@ -986,7 +986,7 @@ fn e5_exact_capped_metal_plans_match_the_frozen_classes() {
         // P18 c9: the `routes` plane stores each distinct route once (DERIVED from the image).
         let p18_shared_route_bytes = p18_shared_route_bytes(&image);
         // P17 merge: the LP stream lists no longer store the generator stream ids, one 8-byte word
-        // per distinct generator flow (DERIVED, as `p16_stage_sizing` and `planner_bit_equal` do;
+        // per distinct generator flow (DERIVED, as `stage_sizing` and `planner_bit_equal` do;
         // this pin, built only under `metal-test-hooks`, missed it, so it failed on feat/p17
         // 5c7629ff by exactly this amount, 65,520 B, measured).
         let p17_generator_id_bytes = image

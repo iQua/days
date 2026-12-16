@@ -1,5 +1,5 @@
 #[allow(dead_code)]
-#[path = "../executor/tests/support/l7_admission.rs"]
+#[path = "../executor/tests/support/checkpoint_admission.rs"]
 mod admission;
 
 use std::fs;

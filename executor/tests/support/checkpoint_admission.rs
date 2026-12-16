@@ -1,4 +1,4 @@
-//! Decision 526 admission checks, including the cached device entry path.
+//! Checkpoint admission through direct validation and cached run images.
 use days_executor::{
     Backend, CpuConfig, RunImage, RunResult, SimulationImage, ValidatedImage, run_cpu, run_scalar,
     validate,

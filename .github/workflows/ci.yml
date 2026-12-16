@@ -228,14 +228,18 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked -p days --features cuda-planner-test \
-            --test planner_bit_equal --test p16_stage_sizing -- --show-output | tee planner.log
-          passed=$(awk '/^test result: ok\./ { p += $4 } END { print p + 0 }' planner.log)
+          passed=0
+          for target in planner_bit_equal stage_sizing; do
+            cargo test --locked -p days --features cuda-planner-test \
+              --test "$target" -- --show-output | tee planner.log
+            count=$(awk '/^test result: ok\./ { p += $4 } END { print p + 0 }' planner.log)
+            if [ "$count" -le 0 ]; then
+              echo "::error::expected at least one passing test in $target"
+              exit 1
+            fi
+            passed=$((passed + count))
+          done
           echo "record=cuda_planner_counts passed=$passed"
-          if [ "$passed" -le 0 ]; then
-            echo "::error::expected positive host-only CUDA planner test count, got $passed"
-            exit 1
-          fi
 
       - name: Report test inventory by backend
         shell: bash

@@ -1,14 +1,8 @@
-//! P16 lane G1 (colldev): collective and compute stages on the device backends, byte-identical to
-//! the Scalar oracle (`days-gpu/evidence/P16/colldev-design.md`).
-//!
-//! The images are every collective fixture that lowers: the seven `configs/p15` RoCE collective
-//! and compute fixtures and the generated TCP fixtures of the P14 suites (rings and AllGathers at
-//! 2 to 4 ranks, a lossy ring, compute chains, a compute-only scenario whose late stage passes the
-//! stop), each with gated and ungated stages. Checkpoints taken from them resume on the devices
-//! with gated, active and finished stages, pending compute timers, and an unreleased stage queue
-//! pair at a host whose data class is paused. Identity is the complete state under full
-//! observation with Scalar's diagnostics stripped (P15 ruling D1, design note G5), the summary-mode
-//! result, and the six frozen Summary anchors of the RoCE collective fixtures.
+//! Collective and compute stages must match Scalar on both device backends. Exercise the seven
+//! RoCE fixtures in `configs/p15` and the generated TCP rings, AllGathers and compute chains.
+//! Resume checkpoints with pending timers, paused data queues and stages at each point in their
+//! lifecycle. Compare the full state after stripping Scalar diagnostics, the summary result and
+//! six fixed RoCE fingerprints.
 
 #![cfg(any(
     feature = "cuda",
@@ -28,8 +22,7 @@ use days_executor::{
     SimulationImage, StageRole, run_scalar_with_observations,
 };
 
-/// The RoCE collective and compute fixtures of P15 lane R3, every one of which lowers
-/// (`days-gpu/plans/briefs/p16/collective-device-facts.md` §7).
+/// RoCE collective and compute fixtures shared by both device backends.
 const ROCE_FIXTURES: &[&str] = &[
     "roce_ring_allreduce_lossless.toml",
     "roce_allgather_lossless.toml",
@@ -40,9 +33,8 @@ const ROCE_FIXTURES: &[&str] = &[
     "roce_allgather_compute_lossy.toml",
 ];
 
-/// Frozen Scalar summary-mode anchors (`tests/p15_roce_collectives.rs`, re-frozen at P16 D1 and
-/// ecnramp, and at P18 ackfix for decision D16b with `roce_ring_release_paused` re-tuned): the
-/// devices must reproduce the same pretty-`Debug` bytes and FNV-1a64.
+/// Devices must reproduce the Scalar summary lengths and FNV-1a64 hashes of the pretty-printed
+/// `Debug` output in `tests/p15_roce_collectives.rs`.
 const ANCHORS: [(&str, u64, u64); 6] = [
     (
         "roce_ring_allreduce_lossless.toml",
@@ -68,11 +60,9 @@ const ANCHORS: [(&str, u64, u64); 6] = [
     ),
 ];
 
-/// Capacity retries per fixture on the default plan (`*_stage_fixtures_pin_their_capacity_retries`),
-/// MEASURED at P16 G1 commit 5 on Metal (M5 Max) and CUDA (sim, RTX A4500): none. P16 G2 keeps
-/// the summed host-queue charge for windowless stage pairs and TCP stages (fix rounds 1 and 2,
-/// review F1 and R1-F1), so host 3 of `roce_ring_release_paused` plans 470 records again against a peak of
-/// 306 and takes no retry (G7's one-chain charge had planned 202 and taken one).
+/// The default plan must complete these fixtures without capacity retries. Summing host queue
+/// charges for windowless queue pairs and TCP stages covers the backlog that builds while a host
+/// is paused in `roce_ring_release_paused`.
 #[allow(dead_code)]
 const PINNED_RETRIES_METAL: &[(&str, usize)] = &[
     ("roce_ring_allreduce_lossless", 0),

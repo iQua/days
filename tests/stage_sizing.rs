@@ -1,10 +1,6 @@
-//! P16 lane G2 (stagesize): the host projection's `tcp_state` plane against the production
-//! planners' actual allocation (`days-gpu/evidence/P16/colldev-design.md` §0.2 item 3).
-//!
-//! `device-sizing-report` (`size_default_device_plan`) is the tool the design's fit argument rests
-//! on. The production planners allocate `tcp_state` for every image: a receiver row and a ledger
-//! row per flow, the TCP receive ranges and ledger records, then the stage region (P16 G1) and the
-//! RoCE region (P15). The projection must report the same words.
+//! The host projection from `size_default_device_plan` must report the same `tcp_state` size as
+//! the production planners. Count the per-flow rows, TCP receive ranges and ledger records,
+//! collective stages and RoCE state.
 #![cfg(all(
     feature = "test",
     any(
@@ -79,9 +75,8 @@ fn exact_plans(image: &SimulationImage) -> Vec<(&'static str, DeviceSizingReport
     plans
 }
 
-/// The production plans with the legacy heap exchange. Since P18 only that path stages remote
-/// events (a streams plan's producers write the channel rings directly), so the staging rules
-/// (rulings G7 and R11) are checked on these plans.
+/// Use the heap exchange for staging checks. Stream producers write directly to channel rings, so
+/// only the heap exchange stages remote events.
 fn exact_legacy_plans(image: &SimulationImage) -> Vec<(&'static str, DeviceSizingReport)> {
     vec![
         #[cfg(any(feature = "cuda", feature = "cuda-planner-test"))]
@@ -157,35 +152,14 @@ fn projected_tcp_state_is_the_planners_allocation() {
     }
 }
 
-/// Exact default plan bytes (Summary) of images with no stage and no windowed queue pair, MEASURED
-/// on p16/colldev `da555a9` before P16 G2 (Metal on the Mac, CUDA on sim): rulings G7 and G8 leave
-/// them byte for byte, because such an image builds no concurrency groups. The E-corpus plans
-/// (E1, E2, E4, E5, E6), too large to allocate here, are compared word for word in the lane's
-/// evidence (`evidence/P16/stagesize/stageless-pin/`).
+/// Summary plan sizes for images without stages or windowed queue pairs. These fixtures need no
+/// concurrency groups. The reference sizes include parked bitsets for host-link PFC and four
+/// scheduler words per ECN switch. ECN queue capacity in packets depends on the smallest packet
+/// that fits the byte budget.
 ///
-/// P16 H4 (ruling G9) adds the parked bitsets, `8 * ceil(Q/64)` words per host-link PFC row with
-/// `Q` queue pairs: `hostpfc_multi_qp_tcp`'s three host rows (3, 1 and 1 pairs) take 8 words
-/// each, +192 B on both backends. The other images have no host-link PFC queue pair and keep
-/// their bytes.
-///
-/// P16 ecnramp re-pins the four ECN images (the TailDrop images keep their bytes). Each ECN
-/// switch LP appends a 4-word ECN record to the scheduler plane (+32 B). An ECN queue now
-/// tail-drops at a byte capacity, so its queue arena is bounded by `capacity_bytes / minimum
-/// packet bytes`, not by a packet capacity: `roce_gbn_lossy` grows by 307,200 B and
-/// `hostpfc_multi_qp_tcp` by 2,853,088 B (`days-gpu/evidence/P16/ecnramp/plan-bytes-*.log`).
-///
-/// P17 merge moves every image by a derived amount, applied in the test: the LP stream lists no
-/// longer store the generator stream ids, one 8-byte word per distinct generator flow
-/// ([`p17_generator_id_bytes`]).
-///
-/// P18 c9 likewise: the `routes` plane stores each distinct route once, so every image shrinks by
-/// its repeated route words ([`p18_shared_route_bytes`]); complete state is unchanged
-/// (`days-gpu/evidence/P18/diet-host/`). P18 ring writes, independently, drops the streams plan's
-/// remote staging plane and its per-slot channel ids ([`p18_staging_bytes`]); the two touch
-/// disjoint planes, so their derived amounts add.
-///
-/// P21 removes two rational tags and a tag offset per LP (29 to 8 words).
-/// These FIFO fixtures have no scheduler class rows.
+/// The comparison below subtracts independent savings from omitting generator IDs, writing
+/// directly to rings, sharing routes, compacting per-LP state and allocating ledgers only for TCP
+/// senders. These FIFO fixtures have no scheduler class rows.
 const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
     (
         "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
@@ -207,8 +181,7 @@ const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
     ),
 ];
 
-/// P17 merge: the bytes of the generator stream ids the LP stream lists no longer store, one word
-/// per distinct generator flow.
+/// Generator stream IDs omitted from the LP lists save one word per distinct generator flow.
 fn p17_generator_id_bytes(image: &SimulationImage) -> usize {
     image
         .host_states
@@ -220,10 +193,8 @@ fn p17_generator_id_bytes(image: &SimulationImage) -> usize {
         * std::mem::size_of::<u64>()
 }
 
-/// P18 ring writes: a streams plan stages nothing. It drops the 12-word staging records (all but
-/// the placeholder word of the logically empty plane) and the one channel id per staging slot in
-/// `stream_state`. The slots are the legacy heap plan's: the same per-producer capacities, in
-/// 14-word records.
+/// Stream producers skip the heap plan's staging slots. Account for each staging record and its
+/// channel ID in `stream_state`, retaining one placeholder word for the empty staging plane.
 fn p18_staging_bytes(legacy: &DeviceSizingReport) -> usize {
     let words = plane_words(legacy, "remote_staging");
     assert_eq!(words % 14, 0, "legacy staging records are 14 words");
@@ -231,8 +202,8 @@ fn p18_staging_bytes(legacy: &DeviceSizingReport) -> usize {
     (slots * 12 - 1 + slots) * std::mem::size_of::<u64>()
 }
 
-/// P18 c9: the bytes of the routes the `routes` plane no longer repeats: every flow's forward and
-/// reverse route words, less the distinct non-empty routes' words.
+/// Route sharing saves the forward and reverse route words beyond the first copy of each distinct
+/// nonempty route.
 fn p18_shared_route_bytes(image: &SimulationImage) -> usize {
     let every = image
         .flows
@@ -285,10 +256,8 @@ fn stageless_windowless_plans_keep_their_bytes() {
 /// A RoCE AllGather ring of `ranks` hosts on one switch, `chained` times in a row: each
 /// collective follows a compute group on the same hosts (compute -> AllGather -> compute ->
 /// AllGather ...), so every host's stages form one chain of `chained * (ranks - 1)` RoCE stages.
-/// Every AllGather sends the same chunk over the same ring routes. The switch tail-drops at 300
-/// packets (P16 ecnramp: the ECN step at capacity it had marked only full queues; a byte capacity
-/// would bound the switch queues by bytes over the smallest packet, which grows with the chain and
-/// hides the host-queue property these tests pin).
+/// Each AllGather sends the same chunk over the same routes. A fixed 300-packet TailDrop limit
+/// isolates host queue growth from changes to the smallest packet on the switch.
 fn chained_roce_rings(ranks: u64, chained: usize, window_bytes: u64) -> String {
     let switch = ranks;
     let edges = (0..ranks)
@@ -391,12 +360,9 @@ fn plane_words(report: &DeviceSizingReport, name: &str) -> usize {
         .words
 }
 
-/// Ruling G7: a host's stages run one chain at a time, so lengthening the chain must not grow the
-/// remote-staging arena. Three chained AllGathers plan exactly what one plans (`2 × leaves × max`
-/// per host and slot, with one leaf per host and equal per-stage bounds); the summed bound grew
-/// threefold. The host queue follows the same rule for windowed pairs (ruling G8). Windowless
-/// pairs, as here, keep their summed host-queue charge (fix rounds 1 and 2, review F1 and R1-F1),
-/// so that arena grows with the chain.
+/// Each host runs one stage at a time, so tripling the chain length must leave remote staging
+/// unchanged. Windowless pairs still contribute their summed host queue charge, so that arena
+/// grows with the chain.
 #[test]
 fn a_longer_stage_chain_plans_no_more_staging_or_queue() {
     for window_bytes in [0, 20_000] {
@@ -443,8 +409,8 @@ fn a_longer_stage_chain_plans_no_more_staging_or_queue() {
     }
 }
 
-/// An all-to-all over `ranks` hosts after a compute group, optionally followed by a compute group
-/// that joins its completion (P16 H1), with queue pairs of `window_bytes` (0: none).
+/// An all-to-all follows a compute group. An optional compute group joins all sends. A zero
+/// `window_bytes` disables the queue-pair window.
 fn all_to_all(ranks: u64, joined: bool, window_bytes: u64) -> String {
     let base = chained_roce_rings(ranks, 1, window_bytes);
     let hosts = (0..ranks)
@@ -469,10 +435,8 @@ fn all_to_all(ranks: u64, joined: bool, window_bytes: u64) -> String {
     config
 }
 
-/// Ruling R11 (a): a join does not hide its predecessors' concurrency. An all-to-all's sends at a
-/// host all run at once, and the compute stage after it waits for all of them; G7's leaf count saw
-/// one leaf there (the join) instead of the sends. The width rule plans the same remote staging
-/// with the join as without it.
+/// All sends at a host can run concurrently. A compute stage joining those sends waits for all of
+/// them, so adding the join must leave the staging width unchanged.
 #[test]
 fn a_join_after_an_all_to_all_plans_the_all_to_alls_concurrency() {
     let alone = compile_text(&all_to_all(4, false, 0));
@@ -489,9 +453,8 @@ fn a_join_after_an_all_to_all_plans_the_all_to_alls_concurrency() {
     }
 }
 
-/// Ruling R11 (b): a windowed queue pair with its timeout off has at most its window's packets in
-/// the network, so its remote staging is bounded by the window: 200 one-kilobyte packets per pair,
-/// a 20,000-byte window (21 packets).
+/// With retransmission timeouts off, a pair's window bounds its packets in flight and hence
+/// remote staging. Each pair sends 200 one-kilobyte packets with a 20,000-byte window.
 #[test]
 fn a_windowed_pairs_staging_is_bounded_by_its_window() {
     let windowless = compile_text(&all_to_all(4, true, 0));
@@ -513,7 +476,7 @@ fn a_windowed_pairs_staging_is_bounded_by_its_window() {
 
 /// `configs/p15/hostpfc_multi_qp_tcp.toml` with a window on every queue pair: three pairs on host
 /// 1 (and one each on hosts 2 and 3, beside host 2's TCP flow) pace 1 Gb/s each into a 1 Gb/s host
-/// link, so host 1's queue grows until the windows bind (ruling G8).
+/// link, so host 1's queue grows until the windows bind.
 fn windowed_multi_qp(window_bytes: u64) -> SimulationImage {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p15/hostpfc_multi_qp_tcp.toml");
@@ -530,16 +493,10 @@ fn windowed_multi_qp(window_bytes: u64) -> SimulationImage {
     compile_text(&windowed)
 }
 
-/// `configs/p15/roce_ring_release_paused.toml` widened to `ranks` hosts on a switch line of the
-/// same links (fix round 1, review F1): one RoCE RingAllReduce over the even hosts then the odd
-/// ones, so every host sources a chain of `2 (ranks - 1)` windowless stage pairs of 100 packets,
-/// and the background pair runs from the last host to host 0, keeping class 3 paused at its host
-/// while stages there are released. Fix round 2 (re-review R1-F1) adds two variants of the same
-/// ring: [`Variant::NoHostPfc`] turns host-link PFC off (switch-link PFC stays), and
-/// [`Variant::Tcp`] carries the stages over TCP Reno on class 3 (the background pair stays RoCE).
-/// Fix round 3 (re-review R2-F1) gives the stage pairs alone a 20,000 B window, with their 1 ms
-/// retransmission timeout ([`Variant::StageWindow`]) or a 100 us one
-/// ([`Variant::StageWindowRto100us`]).
+/// Widen `configs/p15/roce_ring_release_paused.toml` to `ranks` hosts. The RingAllReduce visits
+/// even hosts then odd ones. A background RoCE pair keeps class 3 paused at the last host while
+/// its stages are released. Vary host-link PFC, stage transport and the retransmission timeout
+/// for stage pairs with a 20,000-byte window.
 #[derive(Clone, Copy)]
 enum Variant {
     Paused,
@@ -640,25 +597,10 @@ fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
     compile_text(&widened)
 }
 
-/// Capacity retries of the default device plan (design note §5.2), MEASURED on Metal (M5 Max) and
-/// CUDA (sim, RTX A4500). Before ruling G8 the windowed image took four queue retries at host 1
-/// (13 -> 28 -> 58 -> 118 -> 238 records); its three windowed pairs now plan their windows (154
-/// records) and host 1 takes none. The one retry left is host 2's (56 -> 114 records): its TCP flow
-/// on the paused class keeps today's horizon bound, which the ruling leaves to the typed retry.
-/// The windowless P15 image keeps its eight queue retries (ruling G8 leaves it as it was).
-///
-/// Fix rounds 1 and 2 (review F1, re-review R1-F1): windowless stage pairs and TCP stages keep
-/// their summed host-queue charge, as before ruling G7, so the 16-rank rings take their base
-/// retries: the paused ring 0 (G7's one-chain charge had taken 3 at host 15), the ring without
-/// host-link PFC 2 (had taken 5) and the TCP ring 1 (had taken 4). Fix round 3 (re-review
-/// R2-F1): a windowed pair with a retransmission timeout rewinds behind a backlog, so its window
-/// does not bound its queues either; the rings whose stage pairs have a window and a 1 ms or a
-/// 100 us timeout keep their base 0 and 2 (the window grouping had taken 1 and 5).
-///
-/// P18 ackfix (decision D16b and the ACK-clocked restart, F2): the TCP ring and the windowed ring
-/// with a 100 us timeout take no retry (1 and 2 before). MEASURED on CUDA: the same without the
-/// re-tune of `roce_ring_release_paused` and without the F2 restart term of the event bounds, so
-/// the new queue dynamics alone keep their queues within the default plan.
+/// Expected capacity retries on Metal and CUDA. In the mixed windowed fixture the windows cover
+/// host 1's queue, but the paused TCP flow on host 2 still triggers a retry. Windowless pairs and
+/// TCP stages retain their summed host queue charges. A retransmission timeout can rewind a
+/// windowed pair behind a backlog, so its window alone cannot bound its queue.
 #[allow(dead_code)]
 const PINNED_RETRIES: &[(&str, usize)] = &[
     ("hostpfc_multi_qp_window_50000", 1),
@@ -701,7 +643,8 @@ fn retry_images() -> Vec<(&'static str, SimulationImage)> {
     ]
 }
 
-/// Base 63fd55ab takes 33 attempts with the CLI's stock caps and a two-record data ring.
+/// With a two-record data ring, growing the observed faults together must take fewer than 33
+/// attempts and still exercise a retry.
 #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 fn check_cap_two_allgather(
     backend: &str,

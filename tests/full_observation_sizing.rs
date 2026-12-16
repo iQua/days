@@ -1,16 +1,11 @@
-//! P16 lane D2 (fullobs): a device plan under Full observation sizes its observation logs for the
-//! run actually requested, not for the whole lifetime of every flow.
+//! Size full observation logs for the requested horizon. In
+//! `configs/p16/roce_long_flow_cutoff.toml` each queue pair waits for a long compute stage before
+//! sending 10 MB. The pacing grid starts at zero. Only a few hundred records are needed by the
+//! cutoff shortly after release, even though each flow sends about 40,000 packets over the full
+//! run.
 //!
-//! `configs/p16/roce_long_flow_cutoff.toml` is b4's shape in miniature (`days-gpu/evidence/P16/
-//! aicb-impl/report.md`, finding 1): every queue pair is Blocked behind a long compute, its pacing
-//! grid is anchored at 0, and each carries 10 MB, so the whole run holds about 40,000 packets per
-//! flow. Run to a cutoff a few microseconds past the compute's end, the run needs a few hundred
-//! observation records. The planner used to size the logs from the whole run's packet counts
-//! (about 2 GB here, 186 GB for b4, which ran CUDA out of memory and made Metal spin until its
-//! round bound ran out).
-//!
-//! Capacity on the device is refuse-or-run, never semantics: the result must equal Scalar's Full
-//! result, and with the horizon-bounded sizing no attempt is discarded for observation capacity.
+//! The complete result must match Scalar in full observation mode without retrying for
+//! observation capacity.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))

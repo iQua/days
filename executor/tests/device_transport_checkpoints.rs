@@ -1,6 +1,6 @@
 #![cfg(all(feature = "metal", target_vendor = "apple"))]
 
-#[path = "support/l7_admission.rs"]
+#[path = "support/checkpoint_admission.rs"]
 mod admission;
 #[path = "support/continuation.rs"]
 mod continuation;

@@ -1,4 +1,4 @@
-//! P14 T2: collective stages over TCP.
+//! Collective stages over TCP.
 //!
 //! A wrapped TCP stage's local predecessor completes when its last byte is acknowledged at the
 //! sender; its inbound predecessor completes when this host's in-order TCP frontier reaches the
@@ -461,8 +461,8 @@ fn dcqcn_collectives_stay_rejected_at_lowering() {
     );
 }
 
-/// P16 G1: the device backends accept wrapped TCP stages (identity in
-/// `tests/p16_device_collectives.rs`).
+/// Both device backends accept wrapped TCP stages.
+/// `tests/collective_device.rs` checks the results against Scalar.
 #[test]
 fn wrapped_stages_validate_on_devices() {
     let image = compile_text(

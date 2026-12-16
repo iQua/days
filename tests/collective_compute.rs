@@ -1,4 +1,4 @@
-//! P14 T3: delay-only compute stages.
+//! Delay-only compute stages.
 //!
 //! A `[[compute]]` entry lowers to one timer-only stage per host. It sends no bytes and completes
 //! when its timer fires, `duration_ns` after its prerequisites release it. Dependencies use the
@@ -331,8 +331,8 @@ fn compute_dependency_errors_are_precise() {
         "invalid scenario: stage group dependencies form a cycle through `a`"
     );
     let named = base.replace("[[collective]]\n", "[[collective]]\nname = \"ring\"\n");
-    // Host-matched `after` (the ruling on H3's C1): a compute on some of the ring's hosts waits
-    // for the ring at each of them, so it lowers.
+    // A compute group can use a subset of the ring's hosts. Each rank waits for the ring
+    // on its own host.
     let subset = std::env::temp_dir().join(format!(
         "days-p14-compute-subset-{}.toml",
         std::process::id()
@@ -491,8 +491,8 @@ duration_ns = 7000
 after = "a"
 "#;
     let image = tcp::compile_text("compute-only", config);
-    // P16 G1: the device backends accept compute stages (identity in
-    // `tests/p16_device_collectives.rs`).
+    // Both device backends accept compute stages.
+    // `tests/collective_device.rs` checks the results against Scalar.
     for backend in [Backend::Metal, Backend::Cuda] {
         validate(&image, backend).expect("devices accept compute stages");
     }
