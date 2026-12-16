@@ -16,13 +16,11 @@ def ConstantGlobalBoundPolicySound
       ConstantGlobalBoundsValid image transition start.machine
 
 /--
-F1 theorem statement from plan §8. Its first conjunct proves Rust's concrete `G + L` policy rather
-than assuming its conclusion; the second retains the general bound-family consequence and the
-runtime outbox assertion at `executor/src/safe_horizon.rs:322-327`.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+The first conjunct establishes Rust's concrete `G + L` policy. The second gives the remote
+arrival bound for any valid family and the runtime outbox assertion at
+`executor/src/safe_horizon.rs:322-327`.
 -/
-def F1RemoteLowerBound
+def RemoteLowerBound
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ConstantGlobalBoundPolicySound image transition ∧
@@ -39,8 +37,8 @@ def F1RemoteLowerBound
 
 /--
 Post-exchange boundary reached by zero or more actual safe-horizon rounds from an initial machine.
-Unlike `PostExchangeStart`, this predicate supplies an execution prefix. F3 constructs one
-from its initial machine, while F2 only needs the successful round being replayed.
+Run composition constructs the execution prefix from the initial machine.
+Round serializability needs only the successful round being replayed.
 -/
 def ReachablePostExchangeStart
     (image : SimulationImage State)
@@ -52,10 +50,8 @@ def ReachablePostExchangeStart
       SafeHorizonRounds image transition initial prefixBounds start
 
 /--
-Reachability glue for iterating F2 inside F3: completing one valid round from an actual
-post-exchange boundary produces the next actual post-exchange boundary.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
+A successful round takes a reachable post-exchange boundary to another reachable boundary.
+Run composition uses this fact to apply round serializability repeatedly.
 -/
 def ReachablePostExchangeStartAfterRound
     (image : SimulationImage State)
@@ -82,8 +78,8 @@ theorem AcceptedModel.replayAssumptions
     ⟨hdet, _, hroles, ha, _, _, _, _, _, hc, ho⟩, _⟩ := h
   exact ⟨hu, hd, hdet, hroles, ha, hc, ho⟩
 
-/-- F2 replays an actual successful drain and exchange at any post-exchange
-start. It makes no progress claim from arbitrary machine states. -/
+/-- A successful drain and exchange can be replayed from any post-exchange start.
+This gives no progress guarantee for arbitrary machine states. -/
 def RoundSerializabilityOverCut
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
@@ -101,7 +97,7 @@ Under `B_j = (H,0,0,0)` the cut is the reachable global time prefix below `H`
 excluding the exact events cancelled during the drain (`executor/src/safe_horizon.rs:437–464`).
 The empty cancellation list recovers the ordinary time prefix.
 -/
-def F2GlobalTimePrefixCorollary : Prop :=
+def GlobalTimePrefixCorollary : Prop :=
   ∀ emissions startPending drainedEvents bounds horizon cut cancelled,
     IsConstantBoundFamily bounds horizon →
     DrainedConsistentCut emissions startPending drainedEvents bounds cut cancelled →
@@ -109,28 +105,26 @@ def F2GlobalTimePrefixCorollary : Prop :=
       cut event ↔ TimePrefix emissions startPending horizon event cancelled
 
 /--
-F2 pairs round serializability over per-LP consistent cuts with the global-horizon
+Round serializability covers per-LP consistent cuts and includes the global-horizon
 time-prefix corollary. The schedules follow `executor/src/scalar.rs:335-359` and
 `executor/src/safe_horizon.rs:241-365`. Both use Scalar's resident-packet projection.
-
-This is intentionally a `Prop`-valued definition for T11; T12 supplies the proof.
 -/
-def F2RoundSerializability
+def RoundSerializability
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   RoundSerializabilityOverCut image transition ∧
-    F2GlobalTimePrefixCorollary
+    GlobalTimePrefixCorollary
 
 /--
-F3 composes successful rounds through the inclusive stop. `SameMachineResult` compares
+Run composition covers successful rounds through the inclusive stop. `SameMachineResult` compares
 each LP's modeled role state, counted descriptor store and the six `RunResultView` fields
 (summary, resident packets, observed packets, departures, arrivals and pending events).
-Both executions use Scalar (the oracle) for resident export. F3 does not establish
+Both executions use Scalar (the oracle) for resident export. The theorem does not establish
 that the Rust CPU or Metal implementation exports the same residents.
 The projection of `executor/src/scalar.rs::RunResult` excludes `DiagnosticPlanes` (Full TCP,
 AQM and mechanism records). It does not specify a byte encoding or checkpoint reconstruction.
 -/
-def F3RunComposition
+def RunComposition
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   ReplayAssumptions image transition →
@@ -147,16 +141,16 @@ def F3RunComposition
 /--
 The service contract ties an actual commitment to the unique decision made at `TxReady`
 and its completion and service arrival (executor/src/scalar.rs:2757–2824,5851–5891).
-F2 and F3 compare two schedules of the same transition relation. The eager witness
+Round and run proofs compare schedules of the same transition relation. The eager witness
 distinguishes *different* policies. The remaining witnesses refute incomplete service
 contracts. None establishes that this contract is necessary for serialization.
 -/
-def F4DecisionPointScope
+def DecisionPointScope
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   (CompleteActualServiceStartDiscipline image transition →
-      F2RoundSerializability image transition ∧
-      F3RunComposition image transition ∧
+      RoundSerializability image transition ∧
+      RunComposition image transition ∧
       ∀ node event state result,
         transition node event state result →
         ∀ packet, SelectionIntroduced state result.nextState packet →
@@ -169,8 +163,8 @@ def F4DecisionPointScope
     CommittedServiceMultiplicityCounterexamples
 
 /--
-Per-packet causal order required by F5, corresponding to a packet's parent/child transition chain
-through `executor/src/scalar.rs:351-356`.
+A packet's parent and child transitions determine its causal order
+in `executor/src/scalar.rs:351-356`.
 -/
 def PacketCausalBefore
     (emissions : List (Event × Event))
@@ -178,8 +172,8 @@ def PacketCausalBefore
   left.payload = right.payload ∧ RecordedCausalBefore emissions left right
 
 /--
-Per-node same queue-conflict-type order required by F5, conservatively reflecting the shared queue
-mutations in `executor/src/scalar.rs:975-1016,1091-1233`.
+Events in one queue conflict class at the same node retain key order because they can
+mutate the same queue in `executor/src/scalar.rs:975-1016,1091-1233`.
 -/
 def SameNodeSameQueueTypeBefore
     (left right : Event) : Prop :=
@@ -188,8 +182,8 @@ def SameNodeSameQueueTypeBefore
     left.key < right.key
 
 /--
-Complete mandatory dependency order for F5: packet causality or per-node same-type queue order,
-formalizing the orders that an intra-round schedule must retain around
+An intra-round schedule must preserve packet causality and key order within each
+queue conflict class at a node, as required by
 `executor/src/scalar.rs:975-1233`.
 -/
 def RequiredIntraRoundBefore
@@ -207,8 +201,8 @@ def AppearsBefore (left right : Event) (events : List Event) : Prop :=
     events = beforePart ++ left :: middle ++ right :: afterPart
 
 /--
-A candidate round order is a permutation of the drained cut that preserves all mandatory F5
-dependencies, the formal policy seam for batching beyond the chronological loop in
+A candidate schedule may batch events from the drained cut if the permutation preserves
+all dependencies required by the chronological loop in
 `executor/src/safe_horizon.rs:381-448`.
 -/
 def PreservesRequiredIntraRoundOrder
@@ -220,7 +214,7 @@ def PreservesRequiredIntraRoundOrder
       AppearsBefore left right candidate
 
 /--
-Two events are independent only when neither mandatory F5 order relates them, matching the
+Two events are independent only when neither required order relates them, matching the
 disjoint-LP scheduling freedom around `executor/src/safe_horizon.rs:281-290`.
 -/
 def IntraRoundIndependent
@@ -296,7 +290,7 @@ def IndependentStepsCommute
         SameMachineResult image afterLeftRight afterRightLeft
 
 /--
-F5 theorem statement from plan §8: under an explicit dependency-completeness/commutation premise,
+When dependencies are complete and independent steps commute,
 any permutation preserving per-packet causality and per-node same queue-type order produces the
 same complete normalized result, and the statement itself constructs an execution for every
 permitted order. It also retains the concrete unsound reversal shape forced by the finite-capacity
@@ -309,7 +303,7 @@ arrival-versus-service capacity conflicts. The premise is scoped to well-formed,
 steps because unrestricted arbitrary-machine quantification admits the malformed countermodels
 described above.
 -/
-def F5IntraRoundReordering
+def IntraRoundReordering
     (image : SimulationImage State)
     (transition : TransitionRelation State) : Prop :=
   (AcceptedModel image transition →

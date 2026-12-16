@@ -1024,7 +1024,7 @@ inductive CanonicalSerialExecution
       CanonicalSerialExecution image transition eligible before (event :: events) after
 
 /--
-Execution in a caller-supplied event order for F5, using the same transition and immediate child
+Execution in a caller-supplied event order, using the same transition and immediate child
 insertion semantics as `executor/src/scalar.rs:351-356`.
 -/
 inductive ExecutionInOrder
@@ -1232,7 +1232,7 @@ theorem residentDescriptors_marked_iff (live seeds : List PacketIdentity)
 /-- Scalar exports a TCP wakeup descriptor only for an imported ID with its
 sender present. The event itself need not have been imported. A readback pin
 represents a surviving wakeup, never a physical wire placement
-(L7 `7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`). -/
+(`7598e7e9:executor/src/scalar.rs:7473–7479,7562–7565,7614–7622`). -/
 def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List PacketIdentity :=
   pending.filterMap fun e => do
     guard (e.kind == .txReady)
@@ -1244,7 +1244,7 @@ def tcpReadyTokens (image : SimulationImage State) (pending : List Event) : List
 /-- All controls for one (flow, sequence) use one length at the cut.
 A live attempt wins. Otherwise the sender's first unacknowledged segment
 and any intervening wire predecessor determine whether to keep the original
-length or the first acknowledged byte (L7 `7598e7e9:executor/src/scalar.rs:7507–7598`). -/
+length or the first acknowledged byte (`7598e7e9:executor/src/scalar.rs:7507–7598`). -/
 def tcpReadyBytes (image : SimulationImage State) (ready : List PacketIdentity)
     (wire : List PayloadId) (segments : List TcpSegment) (flow : FlowId) (start : Nat) : Nat :=
   let sameStart := fun (p : PacketIdentity) =>
@@ -1299,9 +1299,9 @@ readback prefers a live copy, then a clear wakeup, then a sender seed.
 
 After terminal delivery, neither an ordinary wakeup nor an imported timeout
 naming the same ID restores that packet (`a4ca3b34:executor/src/scalar.rs:7432–7444,7602–7633`).
-L9 owns two open Rust defects. CPU can retain the wakeup copy through the timeout
-(`cpu.rs:4328–4341,4474–4484`). Metal can retain it through the wakeup alone
-(`metal.rs:4945–4958`). -/
+At `a4ca3b34`, CPU could retain the wakeup copy through the timeout
+(`executor/src/cpu.rs:4328–4341,4474–4484`) and Metal through the wakeup alone
+(`executor/src/metal.rs:4945–4958`). This projection models Scalar's behavior. -/
 def gatherResidents (image : SimulationImage State) (pending : List Event)
     (stored : List PacketIdentity) (held marked : List PayloadId)
     (segments : List TcpSegment) : List PacketDescriptor :=

@@ -3,7 +3,7 @@ import DaysExecutor.Proofs
 namespace DaysExecutor
 
 /-!
-# The frontier after a complete exchange (P17 partition design, ruling R11(a))
+# The frontier after a complete exchange
 
 The frontier of the post-exchange machine is the minimum of the drained machine's frontier and
 the least key time among the flattened outboxes. The CPU backend computes its next frontier this
@@ -155,7 +155,7 @@ theorem minimumLPFrontier_eq_minimumEventTime
   exact hfold machine.pending htargets
 
 /--
-Ruling R11(a): after a complete canonical exchange, the frontier is the minimum of the drained
+After a complete canonical exchange, the frontier is the minimum of the drained
 machine's frontier and the least key time in the flattened outboxes.
 -/
 theorem minimumLPFrontier_after_completeCanonicalExchange

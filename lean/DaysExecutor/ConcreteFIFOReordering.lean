@@ -13,7 +13,7 @@ theorem tinyQueueCanonicalRoundEmissions_payload :
     rfl
 
 /--
-The canonical FIFO transition discharges the scoped F5 commutation premise through the formal
+The canonical FIFO transition discharges the intra-round commutation premise via the
 materialized-step diamond for its actual service-start emission trace.
 -/
 theorem tinyQueue_independentStepsCommute :
@@ -65,7 +65,7 @@ theorem tinyQueue_conflictRespectingReorderings_preserve_results
       SameMachineResult queueCounterexampleImage
         canonicalFinish candidateFinish := by
   exact
-    (f5IntraRoundReordering_proved
+    (intraRoundReordering_proved
       queueCounterexampleImage (tinyQueueTransition false)).1
       (tinyQueue_accepted_model false)
       bounds cut start drainedEvents roundFinish

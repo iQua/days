@@ -49,7 +49,7 @@ theorem declared_channel_uses_remoteArrival
   rcases hchannels channel hchannel with ⟨_, _, _, _, hkind⟩
   exact hkind
 
-/-- The rate-source timer is the phase-1, host-only fallback-heap client required by M3. -/
+/-- Only hosts handle pacing timers. They use the fallback heap in phase 1. -/
 theorem pacingTimer_structural_obligations :
     eventPhase .pacingTimer = 1 ∧
       eventFelClass .pacingTimer = .fallbackHeap ∧
@@ -63,7 +63,7 @@ theorem drr_queueMutationConflictCoverage :
       fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by
   exact ⟨rfl, rfl⟩
 
-/-- WRR has the same conservative queue-conflict coverage as every M2 discipline. -/
+/-- WRR arrival, service start and completion share a queue conflict class. -/
 theorem wrr_queueMutationConflictCoverage :
     fifoQueueConflictClass .remoteArrival = fifoQueueConflictClass .txReady ∧
       fifoQueueConflictClass .txReady = fifoQueueConflictClass .txComplete := by

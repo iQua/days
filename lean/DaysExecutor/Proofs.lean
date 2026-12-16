@@ -400,10 +400,10 @@ theorem sequentialRoundDrain_buffered_unseen
   exact flattenedOutboxes_unseen image transition
     start.machine.pending afterDrain hinvariant hmem
 
-theorem f1RemoteLowerBound_proved
+theorem remoteLowerBound_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F1RemoteLowerBound image transition := by
+    RemoteLowerBound image transition := by
   constructor
   · intro haccepted start hstart
     exact constantGlobalBoundsValid image transition haccepted start hstart
@@ -424,14 +424,14 @@ theorem f1RemoteLowerBound_proved
           start afterDrain drainedEvents hstart hdrain
           envelope henvelope)
 
-theorem f2GlobalTimePrefixCorollary_proved :
-    F2GlobalTimePrefixCorollary :=
-  f2GlobalTimePrefixCorollary_core
+theorem globalTimePrefixCorollary_proved :
+    GlobalTimePrefixCorollary :=
+  globalTimePrefixCorollary_core
 
-theorem f2RoundSerializability_proved
+theorem roundSerializability_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F2RoundSerializability image transition :=
-  f2RoundSerializability_core image transition
+    RoundSerializability image transition :=
+  roundSerializability_core image transition
 
 end DaysExecutor

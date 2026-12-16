@@ -77,11 +77,11 @@ generated mutants. See [Continuous integration](/docs/verification/leanguard#con
 `lean/DaysExecutor.lean` imports the mechanized executor model, the modules under
 `lean/DaysExecutor/`. It covers the image and transition relations, exact `EventKey` order,
 safe-horizon construction, serial and round execution, decision-point scope, and intra-round
-reordering. Five exported theorems state its results. Their statements are in
-`lean/DaysExecutor/Statements.lean`; the proofs are `f1RemoteLowerBound_proved` and
-`f2RoundSerializability_proved` in `Proofs.lean`, `f3RunComposition_proved` in
-`RunComposition.lean`, `f4DecisionPointScope_proved` in `DecisionPointScope.lean`, and
-`f5IntraRoundReordering_proved` in `IntraRoundReordering.lean`.
+reordering. `lean/DaysExecutor/Statements.lean` states the five main results.
+`Proofs.lean` exports `remoteLowerBound_proved`, `roundSerializability_proved` and
+the global-horizon corollary `globalTimePrefixCorollary_proved`. The remaining proofs are
+`runComposition_proved` in `RunComposition.lean`, `decisionPointScope_proved` in
+`DecisionPointScope.lean` and `intraRoundReordering_proved` in `IntraRoundReordering.lean`.
 
 | Theorem | What it states |
 |---|---|
@@ -122,7 +122,7 @@ What the proof establishes, and what it does not:
 - **Resident packets follow Scalar.** Both schedules export resident packets by Scalar's rule;
   Scalar is the oracle. The proof does not show that the CPU or Metal backend exports the same
   resident packets, or that a saved state can be loaded again.
-- **A FIFO model satisfies the service contract.** The witness `f4_fifo_service_witness` gives an
+- **A FIFO model satisfies the service contract.** The witness `fifo_service_witness` gives an
   accepted FIFO model that satisfies the contract and makes a service commitment.
 
 `lean/scripts/audit-days-executor-axioms.sh` checks the proof tree. It rejects `sorry`, `admit` and
@@ -140,11 +140,11 @@ Its summary lines on the current tree:
 ```text
 PASS forbidden-token scan
 MODULE_COUNT modules=40
-ROOT_COUNT root=DaysExecutor.f1RemoteLowerBound_proved declarations=670
-ROOT_COUNT root=DaysExecutor.f2RoundSerializability_proved declarations=842
-ROOT_COUNT root=DaysExecutor.f3RunComposition_proved declarations=870
-ROOT_COUNT root=DaysExecutor.f4DecisionPointScope_proved declarations=1341
-ROOT_COUNT root=DaysExecutor.f5IntraRoundReordering_proved declarations=1005
+ROOT_COUNT root=DaysExecutor.remoteLowerBound_proved declarations=670
+ROOT_COUNT root=DaysExecutor.roundSerializability_proved declarations=842
+ROOT_COUNT root=DaysExecutor.runComposition_proved declarations=870
+ROOT_COUNT root=DaysExecutor.decisionPointScope_proved declarations=1341
+ROOT_COUNT root=DaysExecutor.intraRoundReordering_proved declarations=1005
 FIVE_ROOT_UNION declarations=1412
 KIND_COUNTS theorem=1375 def=1459 inductive=65 constructor=118 recursor=65 axiom=0 opaque=0 quotient=0 missing=0
 THEOREM_ROOT_COUNT roots=1024

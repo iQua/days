@@ -9,14 +9,14 @@ theorem committedServiceMultiplicityCounterexamples_proved :
   exact ⟨committedServiceDuplicatorCheck_true,
     committedServicePartialEraserCheck_true⟩
 
-theorem f4DecisionPointScope_proved
+theorem decisionPointScope_proved
     (image : SimulationImage State)
     (transition : TransitionRelation State) :
-    F4DecisionPointScope image transition := by
+    DecisionPointScope image transition := by
   refine
     ⟨fun service =>
-      ⟨f2RoundSerializability_core image transition,
-        f3RunComposition_proved image transition, ?_⟩,
+      ⟨roundSerializability_core image transition,
+        runComposition_proved image transition, ?_⟩,
       reachableEagerSelectionCountermodel_proved,
       privatePayloadSmugglerCountermodel_structural,
       committedServiceErasurePreemptorCountermodel_structural,
@@ -34,9 +34,9 @@ theorem f4DecisionPointScope_proved
       have heq : decision = head := by simpa [h] using hmem
       simp [← heq, hpacket]
 
-/-- The three-round FIFO execution satisfies F4 and really commits packet 12.
+/-- The three-round FIFO execution satisfies the service contract and commits packet 12.
 This exercises the conditional's conclusion on a nonempty decision trace. -/
-theorem f4_fifo_service_witness :
+theorem fifo_service_witness :
     AcceptedModel queueCounterexampleImage (tinyQueueTransition false) ∧
     CompleteActualServiceStartDiscipline queueCounterexampleImage (tinyQueueTransition false) ∧
     ∃ node state result,
@@ -51,7 +51,7 @@ theorem f4_fifo_service_witness :
   have hstep : tinyQueueTransition false node queueCounterexampleReady state result :=
     ⟨by decide, rfl, trivial, by intro h; contradiction, rfl⟩
   have hcommit : SelectionIntroduced state result.nextState 12 := by rfl
-  have hscope := (f4DecisionPointScope_proved _ _).1 hservice
+  have hscope := (decisionPointScope_proved _ _).1 hservice
   exact ⟨haccepted, hservice, node, state, result, hstep, hcommit,
     (hscope.2.2 node queueCounterexampleReady state result hstep 12 hcommit).2⟩
 
