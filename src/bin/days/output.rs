@@ -71,7 +71,7 @@ pub(super) fn fingerprint(value: &impl Debug) -> Fingerprint {
 }
 
 pub(super) struct Output<'a> {
-    cli: &'a Cli,
+    pub(super) cli: &'a Cli,
     started: Option<SystemTime>,
     records: Vec<BTreeMap<String, String>>,
     state: Option<NamedTempFile>,

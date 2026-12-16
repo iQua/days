@@ -468,3 +468,96 @@ fn output_requires_force_for_a_nonempty_directory_and_preserves_other_files() {
         Some(2)
     );
 }
+
+#[test]
+fn quiet_suppresses_every_human_line_without_changing_records_or_artifacts() {
+    for (flag, engine, extra, golden) in [
+        ("-q", "scalar", &[][..], SCALAR_STDOUT),
+        ("--quiet", "cpu", &["--workers", "2"][..], CPU_STDOUT),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec![
+            SMOKE,
+            "--engine",
+            engine,
+            flag,
+            "--output",
+            dir.path().to_str().unwrap(),
+        ];
+        args.extend(extra);
+        let (ok, stdout, stderr) = days(&args);
+        assert!(ok, "{stderr}");
+        assert!(stderr.is_empty(), "{stderr}");
+        assert_smoke_stdout(&stdout, golden);
+        assert_eq!(
+            std::fs::metadata(dir.path().join("state.txt"))
+                .unwrap()
+                .len(),
+            102538
+        );
+    }
+}
+
+#[test]
+fn piped_stderr_has_phases_counts_and_the_result_location_without_a_bar() {
+    let (ok, _, stderr) = days(&[SMOKE, "--engine", "cpu", "--workers", "2"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        !stderr.contains(['\x1b', '\r', '%']) && !stderr.contains("ETA"),
+        "{stderr}"
+    );
+    let mut rest = stderr.as_str();
+    for expected in [
+        &format!("Reading {SMOKE}"),
+        "16 hosts",
+        "20 switches",
+        "96 directed links",
+        "16 flows",
+        "TCP CUBIC",
+        "certified lookahead 1001 ns",
+        "CPU",
+        "2 workers",
+        "route-load",
+        "Running",
+        "8464 events",
+        "0 pending",
+        "Sourced",
+        "512 packets",
+        "384000 bytes",
+        "Received",
+        "256 packets",
+        "373760 bytes",
+        "Dropped",
+        "0 packets",
+        "0 bytes",
+        "Lowering",
+        "run",
+        "simulated s/wall s",
+        "102538 bytes",
+        "b39c4c693ba3e330",
+    ] {
+        rest = rest
+            .split_once(expected)
+            .unwrap_or_else(|| panic!("missing {expected} in {stderr}"))
+            .1;
+    }
+    assert!(stderr.ends_with("add --output DIR to save the complete state and a summary\n"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let (ok, _, stderr) = days(&[
+        SMOKE,
+        "--engine",
+        "scalar",
+        "--exclusive-horizon-ns",
+        "0",
+        "--output",
+        path,
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("0 events") && !stderr.contains("NaN"),
+        "{stderr}"
+    );
+    assert!(stderr.lines().last().unwrap().contains(path), "{stderr}");
+    assert!(!stderr.contains("add --output"));
+}
