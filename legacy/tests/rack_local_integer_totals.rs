@@ -68,14 +68,12 @@ fn summarize(
     (row_count, packet_total, byte_total, flows)
 }
 
-/// This is an explicit release gate rather than an ordinary suite member: E3 processes
-/// 41,932,800 packets. The byte record below is the integer-only contract retained from annotated
-/// tag `p12-legacy-pre-e5` (`3295ad08f345c4f57c0fa6c30d0749b6a80e0a95`). Timing and delay
-/// fields are deliberately excluded because integer-nanosecond scheduling supersedes their
-/// tag-era f64-drifted values; see `legacy/README.md` section 6.9.
+/// Compare integer totals for both threading modes with the 41,932,800-packet baseline
+/// at `3295ad08f345c4f57c0fa6c30d0749b6a80e0a95`. Integer-nanosecond scheduling changed
+/// the timing and delay fields. See section 6.9 of `legacy/README.md`.
 #[test]
-#[ignore = "full E3 release gate; run explicitly before publishing legacy results"]
-fn e3_integer_totals_match_pre_e5_tag() {
+#[ignore = "run the full rack-local regression before publishing legacy results"]
+fn rack_local_integer_totals_match_frozen_baseline() {
     const TAG_INTEGER_RECORD: &str = "flows=16896,source_rows=33792,sink_rows=16896,sent_packets=41932800,sent_bytes=41932800000,received_packets=41932800,received_bytes=41932800000,derived_drops=0\n";
 
     let directory = TempDir::new().unwrap();
@@ -83,33 +81,34 @@ fn e3_integer_totals_match_pre_e5_tag() {
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../configs/benchmarks/evaluation/rack_local_{mode}.toml"
         ));
-        let config = directory
-            .path()
-            .join(format!("e3-legacy-rack-local-{mode}.toml"));
+        let config = directory.path().join(format!("rack-local-{mode}.toml"));
         let logs = directory.path().join(format!("{mode}-logs"));
         let original = fs::read_to_string(source).unwrap();
         let body = original.replace(
             &format!("log_path = \"logs/evaluation/rack_local_{mode}\""),
             &format!("log_path = \"{}\"", logs.display()),
         );
-        assert_ne!(body, original, "E3 log path replacement must take effect");
+        assert_ne!(
+            body, original,
+            "rack-local log path replacement must take effect"
+        );
         fs::write(&config, body).unwrap();
 
         println!(
-            "E3_TRIPWIRES_ARMED mode={mode} tcp_source=1 fast_retransmit=1 cumulative_ack_jump=1 unsupported_config_input=1"
+            "RACK_LOCAL_TRIPWIRES_ARMED mode={mode} tcp_source=1 fast_retransmit=1 cumulative_ack_jump=1 unsupported_config_input=1"
         );
         cargo_bin_cmd!("days-legacy")
             .env("RUST_LOG", "error")
-            .env("DAYS_E3_ASSERT_NO_TCP_SOURCE", "1")
-            .env("DAYS_E3_ASSERT_NO_FAST_RETRANSMIT", "1")
-            .env("DAYS_E3_ASSERT_NO_CUMULATIVE_ACK_JUMP", "1")
-            .env("DAYS_E3_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT", "1")
+            .env("DAYS_RACK_LOCAL_ASSERT_NO_TCP_SOURCE", "1")
+            .env("DAYS_RACK_LOCAL_ASSERT_NO_FAST_RETRANSMIT", "1")
+            .env("DAYS_RACK_LOCAL_ASSERT_NO_CUMULATIVE_ACK_JUMP", "1")
+            .env("DAYS_RACK_LOCAL_ASSERT_NO_UNSUPPORTED_CONFIG_INPUT", "1")
             .arg(&config)
             .assert()
             .success();
         assert!(
             !logs.join("tcp_metrics.csv").exists(),
-            "the default E3 surface must not gain E5 metrics"
+            "rack-local runs must leave TCP metrics disabled by default"
         );
 
         let (source_rows, sent_packets, sent_bytes, source_flows) =
@@ -136,7 +135,7 @@ fn e3_integer_totals_match_pre_e5_tag() {
             TAG_INTEGER_RECORD.as_bytes()
         );
         println!(
-            "E3_INERTNESS mode={mode} {} tcp_metrics=absent",
+            "RACK_LOCAL_INERTNESS mode={mode} {} tcp_metrics=absent",
             totals.stable_record().trim_end()
         );
     }

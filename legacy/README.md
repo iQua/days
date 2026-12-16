@@ -192,10 +192,10 @@ cargo test -p days-legacy --features test -- --show-output
 #     Also verbatim from .github/workflows/examples.yml.
 cargo test -p days-validation --features test -- --show-output
 
-# 2c. The absolute E3 integer anchor. This is ignored in ordinary suites because it processes
-#     41,932,800 packets; it is mandatory before publishing a legacy result.
+# 2c. Run the rack-local integer regression before publishing a legacy result.
+#     The ordinary suite skips this 41,932,800-packet check.
 cargo test --release --locked -p days-legacy --features test \
-  --test rack_local_integer_totals e3_integer_totals_match_pre_e5_tag \
+  --test rack_local_integer_totals rack_local_integer_totals_match_frozen_baseline \
   -- --ignored --exact --show-output
 
 # 3. All six examples, verbatim what .github/workflows/examples.yml runs.

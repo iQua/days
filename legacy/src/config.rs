@@ -1143,9 +1143,8 @@ mod tests {
 
     use super::LegacyConfig;
 
-    /// Days accepts legacy-only root keys by exact name and ignores them. The list
-    /// (`days::scenario::LEGACY_ENGINE_ROOT_KEYS`, P16 a2aset part 2, user ruling Oct 8, option 1)
-    /// must track every legacy-only key added to or removed from `LegacyConfig`.
+    /// Days accepts and ignores the legacy-only root keys in `LEGACY_ENGINE_ROOT_KEYS`.
+    /// The list must match the keys unique to `LegacyConfig`.
     #[test]
     fn the_days_ago_root_names_exactly_the_legacy_only_keys() {
         let legacy = days::utils::serde_fields::struct_fields::<LegacyConfig>()

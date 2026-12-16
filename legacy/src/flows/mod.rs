@@ -147,7 +147,7 @@ impl Default for TrafficCharacteristics {
 }
 
 #[cfg(test)]
-mod e5_mss_tests {
+mod tcp_mss_tests {
     use super::*;
 
     fn traffic(packet_size: DistributionInfo) -> TrafficCharacteristics {

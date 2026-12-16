@@ -99,7 +99,7 @@ fn scalar_propagation_installs_exact_stages_with_or_without_the_attachment_key()
 }
 
 #[test]
-fn q_high_e5_analogue_exports_exact_final_metrics_and_stops_timer_work() {
+fn short_reno_flows_export_exact_final_metrics_and_cancel_timers() {
     let directory = TempDir::new().unwrap();
     let config = fixture(&directory, "metrics", Some(true));
 
@@ -130,16 +130,15 @@ fn q_high_e5_analogue_exports_exact_final_metrics_and_stops_timer_work() {
     }));
 }
 
-/// Explicit correctness gate for the frozen k=32 E5 fixture. It asserts final byte ledgers only;
-/// it does not collect or assert any wall-clock quantity.
+/// Check the final byte counters and timers for every flow in the frozen k=32 TCP fixture.
 #[test]
-#[ignore = "full k=32 E5 non-regression gate; run explicitly for legacy publication"]
-fn frozen_e5_completes_every_flow_and_acks_every_demand_byte() {
+#[ignore = "run the full k=32 TCP fixture before publishing legacy results"]
+fn frozen_tcp_wide_completes_every_flow_and_acks_every_demand_byte() {
     let directory = TempDir::new().unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml");
     let original = fs::read_to_string(&source).unwrap();
-    let logs = directory.path().join("e5-logs");
+    let logs = directory.path().join("tcp-wide-logs");
     let body = original.replacen(
         "log_path = \"logs/evaluation/tcp_reno_wide_k32_q200\"",
         &format!(
@@ -148,8 +147,8 @@ fn frozen_e5_completes_every_flow_and_acks_every_demand_byte() {
         ),
         1,
     );
-    assert_ne!(body, original, "E5 overlay must replace the log path");
-    let config = directory.path().join("e5.toml");
+    assert_ne!(body, original, "wide TCP overlay must replace the log path");
+    let config = directory.path().join("tcp-wide.toml");
     fs::write(&config, body).unwrap();
 
     cargo_bin_cmd!("days-legacy")
@@ -189,7 +188,7 @@ fn frozen_e5_completes_every_flow_and_acks_every_demand_byte() {
     );
     assert!(rows.iter().all(|row| row.timer_cancelled));
     println!(
-        "E5_NON_REGRESSION rows={} unique_flows={} completed={completed} demand={demand} acked={acked} outstanding=0 pending_timeouts=0 timers_cancelled={}",
+        "TCP_COMPLETION rows={} unique_flows={} completed={completed} demand={demand} acked={acked} outstanding=0 pending_timeouts=0 timers_cancelled={}",
         rows.len(),
         flows.len(),
         rows.iter().filter(|row| row.timer_cancelled).count(),
