@@ -1,62 +1,45 @@
-//! Device row codecs for the DCQCN reaction and notification points, shared by Metal and CUDA.
+//! DCQCN and RoCE row codecs and plain-kernel checks shared by Metal and CUDA.
 //!
 //! Both device backends use the same 43-word generator row and the same 7-word per-flow receiver
 //! row in the transport plane, so the host packing and readback of DCQCN state live here once.
 //! The word layout is mirrored by `cuda_kernels.cu` and `metal_kernels.metal`.
 //!
-//! **Generator row (kind [`GENERATOR_KIND_DCQCN`]).** Words 12..19 keep the T25 rate layout. The
-//! Mellanox-form controller follows at [`G_DCQCN_MIN_RATE`]..=[`G_DCQCN_STATE`]; words 36..39 are
-//! zero in a DCQCN row (a queue pair's row holds its window there). Immutable image data that no
-//! transition reads (the initial rate and the CNP size) stays host-side: readback starts from the
-//! image, so those fields are carried through unchanged.
+//! **Generator row (kind [`GENERATOR_KIND_DCQCN`]).** Words `12..=19` hold the pacer parameters,
+//! rate and credit. The Mellanox-form controller occupies [`G_DCQCN_MIN_RATE`]..=[`G_DCQCN_STATE`].
+//! The generator's initial rate and CNP size stay in the host image used for readback.
 //!
-//! **Receiver row.** A DCQCN flow's notification-point state occupies that flow's receiver row in
-//! the transport plane, the row a TCP flow uses for its cumulative-ACK receiver. Validation makes
-//! every receiver either TCP or DCQCN and pins a DCQCN receiver to its flow's target, so the row
-//! is otherwise unused and DCQCN adds no words to any plane. Words 4..6 remain zero because the
-//! readback reads them as the TCP receive-range metadata.
+//! **Receiver row.** Each flow has room for one TCP cumulative-ACK receiver, DCQCN notification
+//! point or RoCE receiver pointer. DCQCN uses words `0..=3` in this shared row, so it requires no
+//! additional receiver storage. Words `4..=6` stay zero for the TCP receive-range compaction pass.
 
 use crate::{DcqcnGenerator, DcqcnReceiverState, FlowGeneratorKind, PacketKind, SimulationImage};
 
-/// Mechanism bit: some host holds a DCQCN notification point, so a receiver row can carry a
-/// DCQCN marker. Without it every receiver-row marker is a TCP `1` or an unused `0` for the whole
-/// run: only image receivers create the markers `2` and `3`, and no transition writes one.
+/// A host has a DCQCN notification point. Its receiver row uses marker 2 before the first CNP
+/// and marker 3 once the row holds a CNP timestamp.
 pub(crate) const MECHANISM_DCQCN_RECEIVERS: u64 = 1;
-/// Mechanism bit: the image holds DCQCN state of any kind (a reaction-point generator, a
-/// notification point, or a resident CNP or control-timer packet). Without it no DCQCN packet
-/// exists or can be created, so every DCQCN transition branch is dead for the whole run.
+/// The image contains a DCQCN generator, a notification point or a resident CNP.
+/// RoCE generators set [`MECHANISM_ROCE`] even when they use the same controller.
 pub(crate) const MECHANISM_DCQCN: u64 = 2;
-/// Mechanism bit: the image holds PFC state, the condition under which the planner allocates the
-/// PFC region and its params offset is not `NONE` ([`crate::device_pfc::image_has_pfc`]), or a
-/// resident PFC frame.
+/// A host or switch has PFC state, or the image contains a resident PFC frame.
 pub(crate) const MECHANISM_PFC: u64 = 4;
-/// Mechanism bit (P15): the image holds RoCE queue-pair state: a queue-pair generator, a
-/// queue-pair receiver, or a resident RoCE packet or pacing token. Without it no queue-pair
-/// branch can be taken.
-/// Host-link PFC needs no bit of its own: host pause state lives in the PFC region, so it sets
-/// [`MECHANISM_PFC`].
+/// The image contains a RoCE queue-pair generator, receiver, packet or pacing token.
+/// Host-link PFC independently sets [`MECHANISM_PFC`].
 pub(crate) const MECHANISM_ROCE: u64 = 8;
-/// Mechanism bit (P16 G1): some host carries a collective or compute stage, so the plan holds the
-/// stage region (`P_STAGE_OFFSET`) and stage transitions can run. Stage presence is a property of
-/// the image's shape (no transition adds or removes a stage), so the bit holds for the whole run.
-/// A TCP-only or compute-only collective image has no other mechanism, so without this bit it
-/// would select the plain build, which compiles the stage path out.
+/// A host has a collective or compute stage. Stage tables keep their shape for the whole run.
+/// Even a compute-only image needs the mechanisms build to dispatch its stage timers.
 pub(crate) const MECHANISM_STAGES: u64 = 16;
-/// Mechanism bit (P16 ecnramp, ruling 1a): some switch queue marks on the ECN ramp
-/// (`crate::ecn_ramp`), so the plan holds ECN records and admission can draw. The plain build
-/// admits by TailDrop alone; the ECN path, step and ramp, compiles only into the mechanisms build.
-/// A queue's policy never changes during a run, so the bit holds for the whole run.
+/// A switch queue uses ECN step or ramp marking (`crate::ecn_ramp`). The plain build uses
+/// TailDrop alone. Queue policies are fixed for the run.
 pub(crate) const MECHANISM_ECN: u64 = 32;
-/// Mechanism bit (FAB-B): the image carries hop-by-hop credit flow-control state or a resident
-/// `CreditReturn` frame, so the plan holds a credit region tagged on `P_PFC_OFFSET` and selects
-/// the mechanisms build. Distinct from [`MECHANISM_PFC`].
+/// The image contains hop-by-hop credit state or a resident `CreditReturn` frame.
+/// Credit and PFC select separate builds and share the `P_PFC_OFFSET` slot.
 pub(crate) const MECHANISM_CREDIT: u64 = 64;
 
 /// The round kernel reported by both device backends. The mechanisms kernel has
 /// separate builds for PFC and credit, which cannot occur in the same image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RoundKernel {
-    /// DCQCN and PFC compiled out.
+    /// No optional mechanisms compiled in.
     Plain,
     /// DCQCN and the image's link control compiled in.
     Mechanisms,
@@ -77,8 +60,8 @@ impl RoundKernel {
     }
 }
 
-/// The P14 mechanisms a device run can exercise, derived from the image alone. Host-side only:
-/// it selects the round kernel and is never planned into a device plane.
+/// Derives the mechanism flags from the image for host-side kernel selection.
+/// The flags occupy no device storage.
 pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
     // Classify link control during the existing host, packet and queue walks.
     // Separate presence checks would scan the whole image again on plain runs.
@@ -91,8 +74,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
                 MECHANISM_PFC
             };
         }
-        // P16 G1: the stage table is empty on a stageless host (`HostState::stages`), so this is
-        // one length test per host inside the existing walk.
+        // Stage presence takes one length check per host in the same pass.
         if !state.stages.is_empty() {
             flags |= MECHANISM_STAGES;
         }
@@ -121,7 +103,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
             | PacketKind::RoceAck(_)
             | PacketKind::RoceNack(_)
             | PacketKind::RocePacingTimer => MECHANISM_ROCE,
-            // A stage notify belongs to a stage, whose generator sets `MECHANISM_STAGES`.
+            // The host's stage table already sets `MECHANISM_STAGES` for a stage notification.
             PacketKind::StageNotify => 0,
             PacketKind::Data
             | PacketKind::Feedback
@@ -143,7 +125,7 @@ pub(crate) fn mechanism_flags(image: &SimulationImage) -> u64 {
 }
 
 pub(crate) const GENERATOR_KIND_DCQCN: u64 = 3;
-/// Generator kind of a RoCE queue pair (P15).
+/// Generator kind of a RoCE queue pair.
 pub(crate) const GENERATOR_KIND_ROCE: u64 = 4;
 
 // Word layout shared by both device plans and kernels; `plan_check_word_indices_match_both_kernels`
@@ -167,23 +149,24 @@ const ROCE_DATA_PACKET: u64 = 7;
 const ROCE_ACK_PACKET: u64 = 8;
 const ROCE_NACK_PACKET: u64 = 9;
 const ROCE_PACING_TIMER_PACKET: u64 = 10;
-/// P16 H2: a stage notify (`PacketKind::StageNotify`).
+/// Stage notification (`PacketKind::StageNotify`).
 const STAGE_NOTIFY_PACKET: u64 = 11;
-/// FAB-B: a hop-by-hop credit return (`PacketKind::CreditReturn`).
+/// Hop-by-hop credit return (`PacketKind::CreditReturn`).
 const CREDIT_RETURN_PACKET: u64 = 12;
 
 /// The planes of one uploaded device plan that the plain-kernel check reads, in the word layout
 /// both device backends share (`cuda_kernels.cu` and `metal_kernels.metal`). Each backend fills it
 /// from its own plan, reading its own params indices.
 pub(crate) struct UploadedPlan<'a> {
-    /// `params[P_PFC_OFFSET]`: the PFC region's offset, or `NONE` without one.
+    /// Raw `params[P_PFC_OFFSET]`. This is `NONE` without link control, an untagged PFC offset
+    /// or a credit offset with bit 63 set.
     pub(crate) pfc_offset: u64,
     /// `params[P_TCP_RECEIVER_OFFSET]`: the per-flow receiver rows in `tcp_state`, or `NONE`.
     pub(crate) receiver_offset: u64,
     /// `params[P_ROCE_OFFSET]`: the RoCE receiver region in `tcp_state`, or `NONE` without
     /// queue-pair receivers.
     pub(crate) roce_offset: u64,
-    /// `params[P_STAGE_OFFSET]`: the stage region in `tcp_state`, or `NONE` without stages (P16).
+    /// `params[P_STAGE_OFFSET]` holds the stage offset in `tcp_state` or `NONE` without stages.
     pub(crate) stage_offset: u64,
     pub(crate) node_count: usize,
     pub(crate) flow_count: usize,
@@ -208,10 +191,10 @@ pub(crate) struct UploadedPlan<'a> {
 /// Why the plain round kernel may not run an uploaded plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PlainKernelRefusal {
-    /// The plan carries a stage region (P16): the plain kernel compiles the stage path out, so it
-    /// would never release a gated stage and would drop compute timers.
+    /// The plain kernel lacks the stage pass needed to release gated stages and handle
+    /// compute timers.
     StageRegion,
-    /// The plan carries a PFC region.
+    /// The plan carries a PFC or credit region.
     PfcRegion,
     /// The plan carries a RoCE receiver region.
     RoceRegion,
@@ -225,7 +208,7 @@ pub(crate) enum PlainKernelRefusal {
     RoceReceiver { flow: u64, target: u64 },
     /// A meta or row index points outside its plane, so the plan cannot be checked.
     MalformedPlan,
-    /// A live record of a PFC, CNP or control-timer packet.
+    /// A live packet requires a transition omitted from the plain kernel.
     MechanismPacket {
         arena: PlanArena,
         lp: Option<u64>,
@@ -259,40 +242,25 @@ impl PlainKernelRefusal {
     }
 }
 
-/// Fails closed for the plain round kernel, on the host, over the plan about to be uploaded.
+/// Checks the encoded plan before launching the plain round kernel.
 ///
-/// The plain `days_round` compiles every Lane B transition out and carries no device-side stop, so
-/// the host refuses to launch it on any plan that could need one. It refuses when:
-/// 0. the stage region is present (`P_STAGE_OFFSET != NONE`, P16): the plain build compiles every
-///    stage transition out, so a gated stage would never release and a compute timer would be
-///    dropped by its `PACING_TIMER` path (wrong bytes, not lost time);
-/// 1. the PFC region is present (`P_PFC_OFFSET != NONE`);
-/// 2. a valid generator row has `G_KIND == GENERATOR_KIND_DCQCN`;
-/// 3. a receiver region exists and a flow's receiver row carries a DCQCN marker (2 or 3; the check
-///    mirrors the kernel's guard, `marker >= 2`);
-/// 4. a live record in the fallback heap, a channel or generator stream, a queue, or `in_service`
-///    has packet kind 4 (PFC) or 5 (CNP). (Kind 6, the paper-form DCQCN control timer, is gone
-///    since P16: the Mellanox-form controller has no events.)
+/// [`RoundKernel::for_image`] selects a kernel from the input image. This independent check
+/// reads the uploaded words, so it can also catch a misencoded tag or an unexpected region.
+/// It returns the first refusal in scan order.
 ///
-/// **Why these four are sufficient for the whole run.** They are exactly the states under which a
-/// `MECHANISMS`-guarded branch of the kernel is taken: `pfc_row` and `paused_mask` come only from
-/// the PFC region; `dcqcn_pacing_timer` needs `G_KIND == 3`; `dcqcn_data_arrival` needs a receiver
-/// marker of at least 2; `pfc_frame_arrival` and `dcqcn_cnp_arrival` need packet kinds 4 and 5.
-/// None of these states can arise during a plain run: the only emitters of kinds 4 and 5 are
-/// `emit_pfc_frame` and the DCQCN transitions, all compiled out; the markers 2 and 3
-/// are written only by `dcqcn_data_arrival` (compiled out) or by the image; and no plain transition
-/// writes `G_KIND` or the PFC offset. So their absence at upload holds for the whole run.
+/// 1. A stage region would need the stage pass to release gated stages and handle compute timers.
+/// 2. Any `P_PFC_OFFSET` other than `NONE` denotes a link-control region, including a tagged
+///    credit offset. Both forms require the mechanisms kernel.
+/// 3. A RoCE region would need queue-pair receiver handling.
+/// 4. A valid DCQCN or RoCE generator or a receiver marker of at least 2 requires mechanism
+///    transitions. Generator rows are checked first, then receiver rows, each in flow order.
+/// 5. A live PFC frame, CNP, RoCE packet or pacing token, stage notification or credit return
+///    requires mechanism dispatch. The scan masks the ECN bit and checks the fallback heaps,
+///    channel and generator streams, queues and valid in-service records in that order.
 ///
-/// **Why it is independent of [`RoundKernel::for_image`].** Selection evaluates predicates on the
-/// `SimulationImage` before planning. This check reads the encoded words the kernel will execute
-/// on (the `G_KIND` tag, the receiver marker word, the PFC offset, packet-kind words after event
-/// encoding and stream classification) and shares no code with selection. A selection defect, or a
-/// planner or encoder defect (a mis-encoded tag, a region planned without image state, a checkpoint
-/// restoring an in-flight CNP), is caught unless both paths fail the same way.
-///
-/// It walks only live records, by the arena metas, so its cost is linear in resident records plus
-/// one pass over the generator and receiver rows, once per plan. The first refusal in this order
-/// is returned: condition 0, then 1, then 2 by flow, then 3 by flow, then 4 by arena and slot.
+/// The plain kernel cannot introduce these regions, change the generator and receiver types
+/// or create these packet kinds. Free slots may contain stale records, so only live entries
+/// count. ECN policy is checked separately by image selection.
 pub(crate) fn plain_round_kernel_refusal(plan: &UploadedPlan<'_>) -> Option<PlainKernelRefusal> {
     // A plan whose metas point outside its planes cannot be checked; refuse it rather than accept.
     scan_uploaded_plan(plan).unwrap_or(Some(PlainKernelRefusal::MalformedPlan))
@@ -489,11 +457,11 @@ const G_RATE_NUMERATOR: usize = 16;
 const G_RATE_DENOMINATOR: usize = 17;
 const G_RATE_CREDIT_LOW: usize = 18;
 const G_RATE_CREDIT_HIGH: usize = 19;
-// The Mellanox-form DCQCN controller (P16), words 20..=35 of a DCQCN or RoCE generator row:
-// configuration in 20..=28 (the fast-recovery count in the low 32 bits of 28, the target clamp in
-// bit 32), mutable state in 29..=35 (the stage in the low 32 bits of 35, then one bit each for
-// `armed`, `alpha_pending`, `decrease_pending` and `increase_armed` from bit 32). Words 36..=39
-// are zero. `config.initial_rate_bps` is image data no device transition reads.
+// The Mellanox-form DCQCN controller occupies words 20 through 35 of DCQCN and RoCE rows.
+// Words 20 through 28 hold configuration. Word 28 packs the fast-recovery count in its low
+// 32 bits and the target clamp in bit 32. Words 29 through 35 hold mutable state. Word 35
+// packs the stage in its low 32 bits, then one bit each for `armed`, `alpha_pending`,
+// `decrease_pending` and `increase_armed`. The initial rate stays in the host image.
 pub(crate) const G_DCQCN_MIN_RATE: usize = 20;
 const G_DCQCN_MAX_RATE: usize = 21;
 const G_DCQCN_ADDITIVE_RATE: usize = 22;
@@ -524,7 +492,7 @@ const DR_LAST_CNP: usize = 1;
 const DR_CNP_INTERVAL: usize = 2;
 const DR_CNP_SIZE: usize = 3;
 
-/// Writes the DCQCN controller words (20..=39) of a DCQCN or RoCE generator row.
+/// Writes the controller and clears words `36..=39` before any RoCE fields are added.
 fn encode_dcqcn_controller(controller: &crate::DcqcnController, row: &mut [u64]) {
     let config = controller.config;
     row[G_DCQCN_MIN_RATE] = config.minimum_rate_bps;
@@ -569,8 +537,7 @@ const CONTROLLER_IMMUTABLE: [usize; 9] = [
     G_DCQCN_STEPS_CLAMP,
 ];
 
-/// The words after the controller that a DCQCN row leaves zero (a queue pair's row holds its
-/// window in 36..38 and leaves 39 zero).
+/// A DCQCN row leaves these words zero. RoCE uses them for the window and congestion mode.
 const DCQCN_ZERO_TAIL: [usize; 4] = [36, 37, 38, 39];
 
 /// Restores the mutable controller words of a DCQCN or RoCE row; the caller checks the
@@ -622,8 +589,8 @@ pub(crate) fn encode_dcqcn_generator(dcqcn: &DcqcnGenerator, row: &mut [u64]) {
 
 /// Restores the mutable DCQCN words of one generator row onto the image's generator.
 ///
-/// Configuration and the CNP size are image data no device transition writes; they are checked
-/// rather than trusted, so a corrupted row surfaces as an error.
+/// Readback checks the kind, immutable pacer and controller settings and zero tail
+/// against the image before restoring the rate, credit and controller state.
 pub(crate) fn decode_dcqcn_generator(
     row: &[u64],
     dcqcn: &mut DcqcnGenerator,
@@ -655,20 +622,18 @@ pub(crate) fn decode_dcqcn_generator(
     Ok(())
 }
 
-// RoCE queue-pair generator row (P15, `evidence/P15/device-design.md` §1.1). Words 12..15 are the
-// pacer's grid anchor, interval, MTU and total; 18..19 its credit; 20..35 the DCQCN controller,
-// shared with DCQCN rows so the kernel's controller helpers run unchanged; 36..38 the window (P16
-// ruling D7: its size and variable flag, immutable, and the window-park bit); 39 the congestion
-// control (P17 lane nocc: 0 for DCQCN, 1 for none; immutable). A DCQCN pair's row is word for word
-// the pre-P17 row. Word 6 (`G_PAYLOAD`) is always the pacing token: validation pins
-// `next_emission.payload` to it.
+// A RoCE generator stores its pacing token in word 6 (`G_PAYLOAD`). Words 12 through 15 hold
+// the grid anchor, interval, MTU and total bytes. Words 16 and 17 hold the sender's PSNs.
+// Words 18 through 35 share the DCQCN layout for pacing credit and controller state.
+// Words 36 through 38 hold the window size, variable-window flag and window-parked bit.
+// Only the parked bit can change during the run.
 pub(crate) const G_ROCE_NEXT_PSN: usize = 16;
 pub(crate) const G_ROCE_SND_UNA: usize = 17;
 pub(crate) const G_ROCE_WINDOW: usize = 36;
 pub(crate) const G_ROCE_VARIABLE_WINDOW: usize = 37;
 pub(crate) const G_ROCE_WINDOW_PARKED: usize = 38;
-/// P17 lane nocc: the pair's congestion control, `RoceCongestionControl as u8`. The kernels skip
-/// the controller's feedback when it is nonzero.
+/// Immutable `RoceCongestionControl` mode. DCQCN uses zero. Fixed-rate pairs use one and
+/// ignore congestion feedback.
 pub(crate) const G_ROCE_CONGESTION_CONTROL: usize = 39;
 pub(crate) const G_ROCE_PACER_ARMED: usize = 40;
 pub(crate) const G_ROCE_RTO_DEADLINE: usize = 41;
@@ -696,16 +661,13 @@ pub(crate) fn encode_roce_generator(roce: &crate::RoceGenerator, row: &mut [u64]
     row[G_ROCE_RTO] = roce.rto_ns;
 }
 
-/// Restores the mutable words of one RoCE row onto the image's queue pair, checking the
-/// immutable ones (pacer configuration, the timeout, the controller configuration and both
-/// tokens: the pacing token is the row's `G_PAYLOAD`).
+/// Restores a RoCE row after checking its kind, pacing token and immutable configuration.
 ///
-/// `anchor_released` (P16 G1, design note G6) is true exactly when the pair is a collective stage
-/// that was unreleased in the input image and is released in the decoded stage state: its release
-/// moved the grid anchor `G_RATE_FIRST` from zero to the release time (rulings C2, C5), so the
-/// anchor is restored from the row. A pair with a window restores it from the row too: an ACK or
-/// NACK that restarts its window-parked pacer re-anchors the grid at its own instant (P18
-/// window-throttle design F2). Every other pair keeps the anchor immutable.
+/// A gated stage released during this run moves `G_RATE_FIRST` from zero to its release time
+/// (`anchor_released`). A windowed pair can also move its grid anchor when an ACK or NACK
+/// restarts a window-parked pacer strictly after its pacing floor. At or before the floor,
+/// feedback leaves the anchor unchanged. Readback rejects a changed anchor on any pair
+/// that has neither a window nor a new stage release.
 pub(crate) fn decode_roce_generator(
     row: &[u64],
     roce: &mut crate::RoceGenerator,
@@ -737,7 +699,7 @@ pub(crate) fn decode_roce_generator(
     }
     let mut controller = roce.controller;
     decode_dcqcn_controller(row, &mut controller)?;
-    // P17: no transition moves the inert controller of a pair without congestion control.
+    // A fixed-rate pair must retain its initial controller state.
     if roce.congestion_control == crate::RoceCongestionControl::None
         && controller != roce.controller
     {
@@ -755,8 +717,8 @@ pub(crate) fn decode_roce_generator(
     Ok(())
 }
 
-/// Word 2 of a RoCE ACK or NACK's packet metadata (P16 ruling D6): the acknowledged packet's size
-/// in the low 32 bits and the ECN echo in bit 32.
+/// RoCE ACK and NACK metadata word 2 packs the packet size into the low 32 bits and
+/// the ECN echo into bit 32.
 #[inline(always)]
 pub(crate) const fn roce_ack_size_echo_word(header: crate::RoceAckHeader) -> u64 {
     header.acknowledged_bytes as u64 | (header.ce_echo as u64) << 32
@@ -777,14 +739,12 @@ pub(crate) const fn roce_ack_header_of_words(metadata: &[u64]) -> Option<crate::
     })
 }
 
-/// Receiver-row marker of a RoCE queue pair (P15). The row's word 1 holds the absolute
-/// `tcp_state` offset of the flow's record in the RoCE region; words 2..6 stay zero, so the
-/// readback's range compaction, which reads words 4..6 of every row, needs no branch (ruling D4).
-/// The device never writes the row: every mutable receiver word lives in the record.
+/// RoCE receiver marker. Word 1 holds the absolute `tcp_state` offset of the receiver record,
+/// which contains all mutable fields. Words `2..=6` stay zero, so TCP receive-range compaction
+/// can read words `4..=6` of every row without a special case.
 pub(crate) const ROCE_RECEIVER_MARKER: u64 = 4;
-/// Words of one RoCE receiver record in the RoCE region (a tail of `tcp_state`). P16: the queue
-/// pair's receiver holds no notification point (its ACKs echo ECN), so the P15 CNP words are gone.
-/// The host projection sizes the region from the same constant (`device_sizing`).
+/// Words per RoCE receiver record in `tcp_state`, shared with the sizing projection.
+/// The receiver echoes ECN in feedback and needs no CNP notification state.
 pub(crate) const ROCE_RECEIVER_WORDS: usize = crate::device_sizing::ROCE_RECEIVER_WORDS;
 const RR_TOTAL: usize = 0;
 const RR_ACK_EVERY: usize = 1;
@@ -937,10 +897,9 @@ pub(crate) fn decode_roce_receiver_rows<'a>(
     Ok(())
 }
 
-/// Both stable tokens of every queue pair (design note F3). Scalar keeps them resident for the
-/// pair's life, but device readback rebuilds resident packets from orphans, queues, in-service
-/// records and live events, and a parked or finished pair's tokens may have no live event. The
-/// backends pin these descriptors into the readback's resident set. Empty without queue pairs.
+/// Collects each queue pair's stable pacing token for readback. A parked or finished pair
+/// may have no live event carrying the token, but Scalar keeps it resident for the pair's
+/// lifetime. Both device backends pin these descriptors in the restored packet set.
 pub(crate) fn queue_pair_tokens(
     image: &SimulationImage,
     initial_by_payload: &std::collections::BTreeMap<crate::PayloadId, crate::PacketDescriptor>,
@@ -958,9 +917,8 @@ pub(crate) fn queue_pair_tokens(
         .collect()
 }
 
-/// Recomputes each host's pause-parked queue pairs from the restored pause/credit sets and
-/// queue-pair states with the validator's own characterization (ruling D3): the device stores only
-/// a superset bitset.
+/// Recomputes parked pairs from the restored pause or credit state and the decoded generators.
+/// The device bitsets can include stale entries, so readback uses the validator's predicate.
 pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate::HostState) {
     if let Some(pfc) = state.pfc.as_deref() {
         let parked = crate::validate::expected_pause_parked(image, state, pfc);
@@ -970,16 +928,13 @@ pub(crate) fn recompute_pause_parked(image: &SimulationImage, state: &mut crate:
     }
 }
 
-/// An upper bound on the device transitions one RoCE queue pair can still cause, beyond what its
-/// estimated packets contribute (P15). Its timers: pacing ticks (at most one per remaining grid
-/// point, D3 restarts included: such a restart lands on a grid point and at most one tick is
-/// pending; plus the off-grid restarts of a windowed pair, P18 F2, `roce_restart_ticks`)
-/// and timeout firings (the Mellanox-form controller has no timer event, P16) (each re-arms `rto_ns`
-/// later, so at most one per `rto_ns` until the stop time; none with the timeout off). Its
-/// packets: at most one data packet per grid tick, each answered by at most an ACK or NACK (P16:
-/// no CNP), each taking at most `1 + 3 * hops` transitions. The bound feeds only the round and dispatch
-/// counts (scalars), so its size costs no memory; it keeps the round bound sound when loss makes
-/// the packet estimate low.
+/// Bounds transitions for one RoCE pair even when retransmissions exceed the packet estimate.
+/// The bound affects round and dispatch counts only.
+///
+/// Ticks that earn credit are at least one pacing interval apart. Each sends at most one
+/// packet, which can elicit one ACK or NACK. Each packet costs at most `1 + 3 * hops` transitions.
+/// Count extra pacing ticks for window restarts and at most one timeout firing per `rto_ns`
+/// when enabled. The DCQCN controller uses no separate timer event.
 pub(crate) fn roce_transition_bound(
     image: &crate::SimulationImage,
     generator: &crate::FlowGeneratorState,
@@ -989,7 +944,7 @@ pub(crate) fn roce_transition_bound(
     let Ok(pacing) = u64::try_from(crate::validate::roce_grid_ticks(image, generator, roce)) else {
         return usize::MAX;
     };
-    // P18 window-throttle F2: a window-parked pacer that feedback restarts ticks off the grid.
+    // Feedback after a window park's floor can restart pacing off the original grid.
     let restarts = crate::validate::roce_restart_ticks(roce, pacing);
     let timeouts = crate::validate::ticks_from(0, stop, roce.rto_ns);
     let hops = image
@@ -1200,7 +1155,7 @@ mod tests {
         );
     }
 
-    /// P16 G1: a host whose stage table is non-empty sets the stage bit, whatever its generators.
+    /// A nonempty stage table sets the stage bit regardless of the host's generators.
     #[test]
     fn mechanism_flags_follow_stage_presence() {
         let mut staged = host(vec![generator_state(FlowGeneratorKind::Rate(
@@ -1364,15 +1319,12 @@ mod tests {
         }
     }
 
-    /// P15 host-link PFC (replaces the `8dff4f0` planner refusal): a host with egress pause
-    /// state gets a row in the PFC region, its pause sets round-trip through the bitsets, and its
-    /// row lists the host's queue pairs in generator-position order. The parked set is not decoded
-    /// (ruling D3).
+    /// A host with egress pause state gets a PFC row. Its pause sets round-trip through bitsets
+    /// and its queue-pair list follows generator order. The class word stores the pair's list
+    /// slot in bits `16..64`.
     ///
-    /// P16 H4 (ruling G9): the list is followed by the eight classes' parked bitsets, `ceil(Q/64)`
-    /// words each, initialized from the image's `pause_parked` (generator positions mapped to list
-    /// slots), and each queue pair's class word carries its slot in bits 16.. . The bitsets are
-    /// derived device state, not decoded.
+    /// Each class's parked bitset follows the list and uses `ceil(Q/64)` words. The planner maps
+    /// the image's parked generator positions to list slots. Readback recomputes the parked set.
     #[test]
     fn host_egress_pause_state_round_trips_through_the_pfc_region() {
         let mut image = switch_image(pfc_queue());
@@ -1480,9 +1432,8 @@ mod tests {
         );
     }
 
-    /// P16 H4: the parked bitsets take `8 * ceil(Q/64)` words per host row, so a host row without
-    /// queue pairs, and an image whose PFC is on switch queues only, plan the words they planned
-    /// before H4, with every class word unchanged. 65 pairs take two words per class.
+    /// Parked bitsets cost `8 * ceil(Q/64)` words per host. Switch rows and hosts with no pairs
+    /// need no parked bits. With 65 pairs, each class needs two words.
     #[test]
     fn parked_bitsets_cost_nothing_without_host_link_pfc_queue_pairs() {
         let switch_only = switch_image(pfc_queue());
@@ -1490,8 +1441,8 @@ mod tests {
         let region = crate::device_pfc::append_pfc_region(&switch_only, &mut words)
             .expect("switch rows are planned")
             .expect("the region exists");
-        // Before H4: the node's row word, then the switch row: a 5-word header, no controller, and
-        // eight one-word pause bitsets.
+        // The node's row offset precedes a five-word header and eight one-word pause bitsets.
+        // This switch has no controllers.
         let pre_h4_switch_row = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8;
         assert_eq!(words.len() - region, 1 + pre_h4_switch_row);
 
@@ -1511,7 +1462,7 @@ mod tests {
         let region = crate::device_pfc::append_pfc_region(&tcp_host, &mut words)
             .expect("host rows are planned")
             .expect("the region exists");
-        // Before H4: the header, no controller, eight pause-bitset words and the list `[0]`.
+        // The host row has a header, no controllers, eight pause words and the empty list `[0]`.
         let pre_h4_host_row = crate::device_pfc::PFC_ROW_HEADER_WORDS + 8 + 1;
         assert_eq!(
             words.len() - region,
@@ -1526,8 +1477,8 @@ mod tests {
         assert_eq!(crate::device_pfc::parked_bitset_words(11_293), 177);
     }
 
-    /// The per-flow class word equals the data class when the feedback class agrees (every
-    /// pre-P15 plan word is unchanged) and carries the difference in bits 8..16 otherwise.
+    /// When the classes agree, `flow_class_word` returns the data class alone. Otherwise it
+    /// stores the XOR of the data and feedback classes in bits `8..16`.
     #[test]
     fn flow_class_words_encode_the_feedback_class_as_a_difference() {
         let mut flow = crate::FlowDescriptor {
@@ -1546,7 +1497,7 @@ mod tests {
         assert_eq!((word ^ (word >> 8)) & 0xff, 0, "feedback class");
     }
 
-    /// Every source of DCQCN or PFC state selects the mechanisms kernel; nothing else does.
+    /// Each DCQCN or PFC source alone suffices to select the mechanisms kernel.
     #[test]
     fn every_mechanism_source_selects_the_mechanisms_round_kernel() {
         let rate = generator().rate;
@@ -1617,8 +1568,8 @@ mod tests {
         }
     }
 
-    /// A two-LP, two-flow plan with every arena populated: live records of plain kinds, and free or
-    /// dead slots holding PFC, CNP and control-timer kinds, which the check must not see.
+    /// Two LPs and two flows with plain live records. The scan must ignore stale packet kinds
+    /// in free or inactive slots.
     struct PlanFixture {
         pfc_offset: u64,
         roce_offset: u64,
@@ -1690,7 +1641,7 @@ mod tests {
             let queue_meta = vec![0, 0, 0, 0, 0, 0, 3, 2, 2, 0];
             let mut queue_records = vec![0_u64; 3 * T_EVENT];
             queue_records[T_EVENT + 10] = 4;
-            // LP 0's in-service row holds a control-timer kind, but its service is not valid.
+            // LP 0 has no valid service, so the scan must skip its in-service row.
             let mut in_service = vec![0_u64; 2 * T_EVENT];
             in_service[10] = 6;
             // Channel stream 0: 2 slots, head 1, count 1: slot 1 live (data), slot 0 free (CNP).
@@ -1775,7 +1726,7 @@ mod tests {
         assert_eq!(PlainKernelRefusal::PfcRegion.node(), None);
     }
 
-    /// P16 G1: a stage region refuses the plain kernel ahead of every other condition.
+    /// A stage region takes precedence over all other plain-kernel refusals.
     #[test]
     fn a_stage_region_refuses_the_plain_kernel() {
         let mut plan = PlanFixture::clean();
@@ -1816,13 +1767,12 @@ mod tests {
         }
     }
 
-    /// A live record of each mechanism kind, with and without the ECN flag, in each arena.
+    /// Check each arena with and without the ECN flag on the packet kind.
     #[test]
     fn a_live_mechanism_packet_in_any_arena_refuses_the_plain_kernel() {
         use crate::EventKind::{PacketArrival, RemoteArrival};
         use crate::device_event_record::StoredEventClass::{Channel, Generator};
-        // Code 6 (the paper-form control tick) is gone in P16; the queue-pair kinds 7..=10 and
-        // credit-return kind 12 are mechanism packets too.
+        // Packet kinds for PFC, CNP, RoCE data and feedback, RoCE pacing and credit return.
         for kind in [4_u64, 5, 7, 8, 9, 10, 12] {
             for flag in [0, T_ECN] {
                 let packet_kind = kind | flag;
@@ -1915,8 +1865,7 @@ mod tests {
         );
     }
 
-    /// P16 G1 (design note §1.2, fact C): each round body runs the stage pass exactly once per
-    /// transition, after dispatch, and nothing else calls it.
+    /// Each round body calls the stage pass once after dispatch in the same loop iteration.
     #[test]
     fn each_round_body_runs_the_stage_pass_once_per_transition() {
         let cuda = format!(
@@ -1965,7 +1914,7 @@ mod tests {
                 ("uint PK_KIND", PK_KIND),
                 ("ulong PFC_PACKET", PFC_PACKET as usize),
                 ("ulong DCQCN_CNP_PACKET", DCQCN_CNP_PACKET as usize),
-                // P16 D1: the Mellanox-form controller words and state bits of the generator row.
+                // DCQCN controller words and state bits in the generator row.
                 ("uint G_DCQCN_MIN_RATE", G_DCQCN_MIN_RATE),
                 ("uint G_DCQCN_MAX_RATE", G_DCQCN_MAX_RATE),
                 ("uint G_DCQCN_ADDITIVE_RATE", G_DCQCN_ADDITIVE_RATE),
@@ -2059,11 +2008,11 @@ mod tests {
                 assert!(source.contains(&line), "{backend}: `{line}`");
             }
         }
-        // The RoCE region's params word follows each backend's PFC offset (Metal's round-thread
-        // word shifts it by one); the host plans write it at the same index (P15).
+        // The RoCE offset follows the shared PFC or credit offset on both backends.
+        // Metal's round-thread word shifts both indices by one.
         assert!(include_str!("cuda_kernels.cu").contains("constexpr uint P_ROCE_OFFSET = 32;"));
         assert!(include_str!("metal_kernels.metal").contains("constant uint P_ROCE_OFFSET = 33;"));
-        // P16 G1: the stage-region words and bits the kernels' stage pass reads.
+        // The stage pass reads these stage-region words and bits.
         for (backend, source, declare) in [
             ("CUDA", include_str!("cuda_kernels.cu"), "constexpr"),
             ("Metal", include_str!("metal_kernels.metal"), "constant"),
@@ -2099,7 +2048,7 @@ mod tests {
                 assert!(source.contains(&line), "{backend}: `{line}`");
             }
         }
-        // P16 G1: the stage region's params word follows the RoCE word on each backend.
+        // The stage offset follows the RoCE offset on each backend.
         assert!(include_str!("cuda_kernels.cu").contains("constexpr uint P_STAGE_OFFSET = 33;"));
         assert!(include_str!("metal_kernels.metal").contains("constant uint P_STAGE_OFFSET = 34;"));
     }
@@ -2178,9 +2127,8 @@ mod tests {
         }
     }
 
-    /// P16 G1 (design note G6): a gated stage's queue pair holds its grid anchor at zero until its
-    /// release writes the release time. Its row decodes onto the input pair with the anchor
-    /// restored; the same change on an ordinary pair without a window stays a corrupt row.
+    /// Stage release moves a gated pair's grid anchor from zero to its release time.
+    /// For a pair without a window, readback accepts a moved anchor only on release.
     #[test]
     fn a_released_stage_row_restores_its_grid_anchor() {
         let mut gated = roce_generator();
@@ -2208,8 +2156,8 @@ mod tests {
         assert!(decode_roce_generator(&row, &mut ordinary, false).is_err());
     }
 
-    /// P18 window-throttle F2: an ACK or NACK that restarts a window-parked pacer re-anchors its
-    /// grid at its own instant, so a windowed pair's row carries a moved anchor, which decodes.
+    /// A windowed pair can restart on a new grid when feedback arrives after the pacing floor.
+    /// Readback restores the moved anchor even without a stage release.
     #[test]
     fn a_windowed_pair_row_restores_a_moved_grid_anchor() {
         let parked = crate::RoceGenerator {
@@ -2235,9 +2183,8 @@ mod tests {
         assert_eq!(decoded, restarted);
     }
 
-    /// P17 lane nocc: a pair without congestion control writes its mode in word 39, which a row
-    /// may not change, and its inert controller, which no device transition may move. A DCQCN
-    /// pair's word 39 stays zero, so its row is the pre-P17 row.
+    /// Word 39 fixes the congestion mode. A fixed-rate pair must also retain its inert
+    /// controller. A DCQCN pair encodes its mode as zero.
     #[test]
     fn nocc_roce_rows_pin_their_mode_and_their_controller() {
         let dcqcn = roce_generator();
@@ -2358,8 +2305,7 @@ mod tests {
         assert_eq!(row, [ROCE_RECEIVER_MARKER, 123, 0, 0, 0, 0, 0]);
     }
 
-    /// P16 ruling D6: an ACK's word 2 carries the packet size and the ECN echo, and any other bit
-    /// is a corrupt record.
+    /// ACK metadata word 2 accepts only the packet size and the ECN echo.
     #[test]
     fn roce_ack_word_two_round_trips_the_size_and_the_echo() {
         for (bytes, echo) in [
@@ -2431,8 +2377,7 @@ mod tests {
         assert_eq!(RoundKernel::for_image(&paused), RoundKernel::Mechanisms);
     }
 
-    /// P15: a RoCE region, a RoCE generator row, a RoCE receiver marker or a live RoCE packet
-    /// refuses the plain kernel.
+    /// A RoCE region, generator row, receiver marker or live packet rules out the plain kernel.
     #[test]
     fn queue_pair_state_refuses_the_plain_kernel() {
         let mut plan = PlanFixture::clean();
@@ -2473,9 +2418,8 @@ mod tests {
         }
     }
 
-    /// The RoCE region round-trips its receivers and writes each flow's row; an image without
-    /// queue-pair receivers appends nothing. Readback pins both tokens of every queue pair and
-    /// recomputes a host's pause-parked pairs from the validator's characterization (ruling D3).
+    /// Readback restores RoCE receivers, retains each pair's pacing token and recomputes the
+    /// host's pause-parked set. Without receivers, the planner appends no RoCE records.
     #[test]
     fn roce_region_tokens_and_parked_pairs_round_trip() {
         let mut parked = roce_generator();
@@ -2557,8 +2501,8 @@ mod tests {
         );
     }
 
-    /// The transition bound counts every grid tick's pacing transition and up to two packets per
-    /// tick at `1 + 3 * hops` transitions each, plus timeout firings (no control tick, P16).
+    /// Count pacing ticks, timeout firings and up to two packets per grid tick at
+    /// `1 + 3 * hops` transitions each. DCQCN adds no timer event.
     #[test]
     fn roce_transition_bound_covers_ticks_packets_and_timers() {
         let mut image = image(Vec::new(), Vec::new());
@@ -2589,9 +2533,8 @@ mod tests {
             roce_transition_bound(&image, &generator, roce),
             11 + 11 * 2 * 7
         );
-        // P18 F2: with a window, feedback restarts a window-parked pacer off the grid, after a
-        // blocked grid tick (11), a blocked restarted tick (one per unacknowledged packet) or the
-        // park the pair is in now.
+        // A window restart can follow any blocked grid tick (11 here), a blocked restart
+        // (at most one per unacknowledged packet) or a park already present in the image.
         roce.window_bytes = 2 * roce.pacer.mtu_bytes;
         // (180 - 17) / 17, rounded up: 10.
         let unacknowledged =

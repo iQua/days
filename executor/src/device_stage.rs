@@ -1,6 +1,5 @@
-//! The device stage region (P16 G1, `days-gpu/evidence/P16/colldev-design.md` §1.3), shared by
-//! the Metal and CUDA planners and readbacks. The word layout is mirrored by `cuda_kernels.cu` and
-//! `metal_kernels.metal`.
+//! The Metal and CUDA planners and readbacks share the device stage region.
+//! Its word layout must match `cuda_kernels.cu` and `metal_kernels.metal`.
 //!
 //! The region is a part of `tcp_state` just before the RoCE region, at `params[P_STAGE_OFFSET]`,
 //! planned only when some host carries a stage (`MECHANISM_STAGES`). It holds one
@@ -20,7 +19,7 @@
 //! ids are implied by list membership and come from the image. A compute stage's duration is its
 //! Constant generator's interval word (the validator pins the two equal).
 //!
-//! **Joins (P16 H1).** A stage with several local predecessors ([`SR_LOCAL_JOIN`]) counts them in
+//! **Joins.** A stage with several local predecessors ([`SR_LOCAL_JOIN`]) counts them in
 //! its flags word: bits 48..63 hold the requirement, bits 32..47 those complete. A stage with
 //! several inbound predecessors ([`SR_INBOUND_JOIN`]) sums their in-order deliveries in
 //! [`SR_INBOUND_RECEIVED`]. Its predecessor `P` cannot set the count to its frontier, so `P`'s
@@ -118,8 +117,8 @@ fn encode_row(stage: CollectiveStage, row: &mut [u64]) {
     row[SR_INBOUND_REQUIRED] = dependencies.inbound_predecessor_bytes;
 }
 
-/// The whole region of `image`: rows, then the successor array; empty without stages.
-/// `has_stages` is [`image_has_stages`], decided once by the planner (P16 G2).
+/// Encodes the flow rows followed by the successor array. The planner computes `has_stages`
+/// once with [`image_has_stages`]. Images without stages yield an empty region.
 ///
 /// Fails when an offset or count does not fit the list word, or a predecessor
 /// names a flow outside the image (both rejected before upload, never truncated).
@@ -212,12 +211,11 @@ pub(crate) fn encode_stage_region(
     Ok(region)
 }
 
-/// The in-order frontier of `flow` at its target host: TCP's next expected sequence, or a RoCE
-/// queue pair's expected PSN. A stage notify (P16 H2) has no receiver: it delivers its whole chunk
-/// in one arrival, so its credit starts at zero. An undelivered notify then advances its join by
-/// the whole chunk, and a delivered one, already counted in the join's received bytes, never
-/// arrives again. `notifies` caches every notify's flow, ascending, built on first need (an image
-/// whose joins all have receivers never builds it).
+/// The target host's in-order frontier is TCP's next expected sequence or a RoCE queue pair's
+/// expected PSN. A same-server notification delivers the whole chunk in one arrival and has no
+/// receiver, so its initial credit is zero. A pending notification advances the join by the
+/// whole chunk. A delivered notification already counts toward the join and cannot arrive again.
+/// `notifies` caches the sorted notification flow IDs only if a predecessor lacks a receiver.
 fn inbound_frontier(
     image: &SimulationImage,
     flow: crate::FlowId,
@@ -286,16 +284,15 @@ pub(crate) fn stage_row_words(image: &SimulationImage) -> usize {
 /// Restores every stage's dependency state, in place, from the rows read back from the region
 /// start, and returns which flows' stages the run released (indexed by flow).
 ///
-/// `host_states` holds the run's input states, which readback rebuilds in place (P18 c5: the
-/// states are the image's own, moved, or a clone of them): each stage is read before it is
-/// written. `image` supplies the flow count and the join table. Each row's immutable words are
-/// checked against the input (a corrupt row is an error, not trusted state); the mutable state must
-/// have moved only forward from the input (completion bits are never cleared, inbound bytes never
-/// decrease or exceed the requirement, and an inbound completion bit means exactly that the
-/// requirement is met). `activated` is derived as `prerequisites_complete`, the value the validator
-/// pins on every stage at every boundary. A stage was released during the run when it was not
-/// activated in the input and is after (design note G6: only then may its queue pair's grid anchor
-/// change).
+/// `host_states` contains the original input states or a clone. Read each stage before
+/// overwriting it. The image supplies the flow count and the join table. Reject changes to
+/// immutable flags or requirements. Local completions and inbound bytes must never decrease
+/// or exceed their requirements, and each completion bit must agree with its count.
+///
+/// Readback derives `activated` from `prerequisites_complete`. Only a transition from inactive
+/// to active marks the stage as released during this run. Release can move a RoCE queue pair's
+/// pacing anchor from zero to the release time. Windowed pairs can also change anchors when
+/// feedback restarts a parked pacer.
 pub(crate) fn decode_stage_rows(
     rows: &[u64],
     image: &SimulationImage,
@@ -523,7 +520,7 @@ mod tests {
         let image = image();
         let region = encode_stage_region(&image, true).unwrap();
         assert_eq!(region.len(), 7 * STAGE_ROW_WORDS + 4);
-        // The host projection's size of the region (P16 G2).
+        // Host sizing must predict the exact encoded region length.
         assert_eq!(
             crate::device_sizing::stage_region_words(&image),
             Ok(region.len())
@@ -588,9 +585,8 @@ mod tests {
         assert_eq!(released.iter().filter(|released| **released).count(), 1);
     }
 
-    /// `image()` with flow 3 (host B) also joining flows 0 and 1 from host A, 500 B each, which
-    /// host B receives over TCP: flows 0 and 1 carry the credit word of an inbound join's
-    /// predecessor (P16 H1).
+    /// Flow 3 on host B joins two TCP flows from host A, each carrying 500 bytes.
+    /// Both predecessors need a credit word to track bytes already counted toward the join.
     fn join_image() -> SimulationImage {
         let mut image = image();
         image.nodes = vec![

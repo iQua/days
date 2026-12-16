@@ -1,19 +1,17 @@
-//! Device PFC plane codec shared by Metal and CUDA (P14 Lane B T4).
+//! Device PFC plane codec shared by Metal and CUDA.
 //!
-//! PFC state rides at the end of the scheduler plane, in a region that exists only when the image
-//! carries PFC state. Without it the region is absent, its params word holds [`NONE`], and no PFC
-//! word is allocated.
+//! The planner appends a PFC region to the scheduler plane only for images with PFC state.
+//! The shared `P_PFC_OFFSET` word holds its offset, a tagged credit-region offset on credit
+//! images, or [`NONE`] when neither form of link control is present.
 //!
 //! Region layout, as absolute word offsets from the region start `R`:
 //!
 //! - `R + node`: the node's PFC queue row offset (absolute in the plane), or [`NONE`].
 //! - `R + node_count + flow`: the flow's PFC class word, `priority | ((feedback_priority ^
-//!   priority) << 8) | (slot << 16)`. Bits 0..8 are the data class; a CNP, RoCE ACK or RoCE NACK
-//!   takes `(word ^ (word >> 8)) & 0xff`, its feedback class (P15). Bits 16..64 hold a queue pair's
-//!   slot in its host's queue-pair list when the host has a PFC row (P16 H4), and are zero for
-//!   every other flow. The word equals `priority` whenever the two classes agree and the slot is
-//!   zero, so images without a separate feedback class or host-link PFC queue pairs keep every
-//!   word.
+//!   priority) << 8) | (slot << 16)`. Bits 0..8 hold the data class. A CNP, RoCE ACK or RoCE NACK
+//!   uses `(word ^ (word >> 8)) & 0xff` for its feedback class. Bits 16..64 hold a queue pair's
+//!   slot in its host's queue-pair list when the host has a PFC row and are zero for every other
+//!   flow. If the classes agree and the slot is zero, the word equals `priority`.
 //! - One row per switch queue carrying `PfcQueueState`:
 //!   - `+0` controller count `C`
 //!   - `+1` ingress-monitor count `I`
@@ -25,22 +23,19 @@
 //!     controller `b` asserts pause. A priority is paused while any bit of its words is set.
 //!   - `I` ingress records of [`PFC_INGRESS_WORDS`] words, in image order
 //!
-//! - One row per host with egress pause state (`HostPfcState`, P15 host-link PFC), in the same
-//!   layout with no ingress records (`+1` is zero; hosts hold no monitors), and `+4` the absolute
-//!   offset of the host's queue-pair list `[Q, flow_0 .. flow_{Q-1}]`, in generator-position
-//!   (`FlowId`) order, followed by its parked bitsets (P16 H4, ruling G9): class-major, `8 * B`
-//!   words with `B = ceil(Q / 64)`, so `B = 0` and no word when the host has no queue pair. Bit `s`
-//!   of class `c` is set when a paused tick parks the pair at slot `s` (`list[1 + s]`) with
-//!   packets left to send, and the class's words are cleared by the RESUME that unpauses `c`,
-//!   which walks only their set bits.
+//! - Each host with egress pause state (`HostPfcState`) uses the same header. Hosts have no
+//!   monitors, so `+1` is zero. Word `+4` gives the absolute offset of the host's queue-pair
+//!   list `[Q, flow_0 .. flow_{Q-1}]` in generator-position (`FlowId`) order. The list is
+//!   followed by eight parked bitsets in class order, each `B = ceil(Q / 64)` words long.
+//!   Hosts without queue pairs need no parked bitsets.
 //!
-//!   The bits are derived state, a superset of Scalar's `pause_parked[c]` (mapped from generator
-//!   positions to slots): an ACK, NACK or timeout that restarts a parked pair, or completes it,
-//!   leaves its bit set until the RESUME, whose walk applies `expected_pause_parked`'s conjuncts
-//!   to every set bit and skips such a pair. So the walk restarts exactly Scalar's set, in
-//!   ascending slot order, which is ascending generator-position order. The plan initializes the
-//!   bits from the image's `pause_parked`; readback does not decode them and, as before (ruling
-//!   D3), recomputes `pause_parked` with the validator's `expected_pause_parked`.
+//!   The planner maps the generator positions in `pause_parked[c]` to slots. A paused tick
+//!   sets bit `s` of class `c` when it parks the pair at `list[1 + s]` with packets left to
+//!   send. Feedback or a timeout can restart a pair or leave it finished with its bit still
+//!   set. The RESUME that unpauses the class walks only set bits and clears the class's words.
+//!   It rechecks each candidate against the same conditions as `expected_pause_parked`, so it
+//!   restarts exactly Scalar's set in ascending generator order. Readback also recomputes
+//!   `pause_parked` because the device bits can include stale entries.
 //!
 //! Scalar keeps `paused_by_controller: [BTreeSet<NodeId>; 8]`. A queue's possible controllers are
 //! static image data: the downstream LPs with an ingress monitor on the queue's egress link, which
@@ -80,8 +75,8 @@ fn count_pfc_state_scan() {
 pub(crate) fn take_pfc_state_scans_for_testing() -> usize {
     PFC_STATE_SCANS.with(|scans| scans.replace(0))
 }
-/// Test-only (P16 H4): words per LP of the device RESUME-scan counters, `{RESUMEs scanned, queue
-/// pairs examined, parked-bitset words read}`. The instrumented kernels
+/// Test-only RESUME counters per LP, in order of RESUMEs scanned, queue pairs examined and
+/// parked-bitset words read. The instrumented kernels
 /// (`DAYS_RESUME_SCAN_COUNT`, compiled only with `metal-test-hooks` or `cuda-test-hooks`) add to a
 /// row of this many words per LP, appended to `scheduler_state` after planning; each host LP
 /// writes only its own row, so the counters need no atomics.
@@ -91,7 +86,7 @@ pub(crate) fn take_pfc_state_scans_for_testing() -> usize {
 ))]
 pub(crate) const RESUME_SCAN_COUNT_WORDS: usize = 3;
 
-/// Test-only (P16 H4): the work of the device RESUME scans of one run, summed over its LPs.
+/// Test-only totals for the device RESUME scans in one run, summed over all LPs.
 #[cfg(any(
     feature = "cuda-test-hooks",
     all(feature = "metal-test-hooks", target_vendor = "apple")
@@ -230,7 +225,7 @@ fn host_queue_pairs(state: &HostState) -> impl Iterator<Item = u64> + '_ {
         .map(|generator| generator.flow.0)
 }
 
-/// Words of one class's parked bitset in a host row listing `pairs` queue pairs (P16 H4).
+/// Words of one class's parked bitset in a host row listing `pairs` queue pairs.
 pub(crate) const fn parked_bitset_words(pairs: usize) -> usize {
     pairs.div_ceil(64)
 }
@@ -491,13 +486,12 @@ pub(crate) fn append_pfc_region(
     Ok(Some(region))
 }
 
-/// Restores a host's egress pause sets from its PFC row (P15 host-link PFC).
+/// Restores a host's egress pause sets from its PFC row.
 ///
-/// The pause bitsets are device-written; the header and the queue-pair list are image data, checked
-/// rather than trusted. `pause_parked` is left as it is: it is a function of the restored pause
-/// sets and the queue pairs' states, which the caller recomputes once the generators are decoded
-/// (ruling D3). The parked bitsets after the list (P16 H4) are derived device state, a superset of
-/// that set, and are not decoded.
+/// The device writes the pause bitsets. Readback checks that the host still has no ingress
+/// monitors and that the queue-pair list matches the image. The parked bitsets can contain
+/// stale entries, so the caller recomputes `pause_parked` from the restored pause sets and
+/// queue-pair states after decoding the generators.
 pub(crate) fn restore_host_pfc(
     words: &[u64],
     region: usize,
