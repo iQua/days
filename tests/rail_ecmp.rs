@@ -262,7 +262,7 @@ fn lowered_routes_cross_the_psw_simai_picks() {
 fn the_simai_policy_is_refused_off_the_rail_fabric() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/configs/p15/roce_ring_allreduce_lossless.toml"
+        "/configs/roce/roce_ring_allreduce_lossless.toml"
     ))
     .expect("fixture")
         + "\n[routing]\npolicy = \"SimAiEcmp\"\n";

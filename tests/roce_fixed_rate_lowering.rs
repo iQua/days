@@ -128,7 +128,7 @@ fn assert_fixed_rate(roce: &RoceGenerator, rate_bps: u64, interval_ns: u64) {
 
 #[test]
 fn none_paces_at_the_host_line_rate_with_the_inert_controller() {
-    let image = lower("configs/p17/nocc_marked.toml");
+    let image = lower("configs/roce_fixed_rate/roce_fixed_rate_marked.toml");
     let pairs = queue_pairs(&image);
     assert_eq!(pairs.len(), 4);
     for roce in &pairs {
@@ -140,7 +140,7 @@ fn none_paces_at_the_host_line_rate_with_the_inert_controller() {
 #[test]
 fn none_on_the_rail_paces_at_the_nic_rate() {
     // 100 Gbps NICs and 400 Gbps uplinks; the pacer takes the host's NIC link.
-    let text = to_nocc(&read("configs/p16/rail_mini_roce.toml"));
+    let text = to_nocc(&read("configs/rail/rail_mini_roce.toml"));
     let image = lower_text(&text).expect("rail none lowers");
     let pairs = queue_pairs(&image);
     assert!(!pairs.is_empty());
@@ -155,8 +155,8 @@ fn none_on_the_rail_paces_at_the_nic_rate() {
 #[test]
 fn explicit_dcqcn_lowers_to_the_default_image() {
     for path in [
-        "configs/p15/roce_cnp_under_pfc.toml",
-        "configs/p15/roce_ring_allreduce_lossless.toml",
+        "configs/roce/roce_cnp_under_pfc.toml",
+        "configs/roce/roce_ring_allreduce_lossless.toml",
     ] {
         let text = read(path);
         let explicit = lower_text(&after_roce_headers(&text, "congestion_control = \"dcqcn\""))
@@ -173,7 +173,7 @@ fn explicit_dcqcn_lowers_to_the_default_image() {
 #[test]
 fn none_refuses_a_dcqcn_table() {
     let text = after_roce_headers(
-        &read("configs/p15/roce_cnp_under_pfc.toml"),
+        &read("configs/roce/roce_cnp_under_pfc.toml"),
         "congestion_control = \"none\"",
     );
     let error = lower_text(&text).expect_err("none with [dcqcn] must be refused");
@@ -188,7 +188,7 @@ fn none_refuses_a_dcqcn_table() {
 #[test]
 fn none_refuses_a_variable_window() {
     let text = after_roce_headers(
-        &to_nocc(&read("configs/p15/roce_cnp_under_pfc.toml")),
+        &to_nocc(&read("configs/roce/roce_cnp_under_pfc.toml")),
         "window_bytes = 8000\nvariable_window = true",
     );
     let error = lower_text(&text).expect_err("none with a variable window must be refused");
@@ -198,7 +198,7 @@ fn none_refuses_a_variable_window() {
     );
     // A fixed window is allowed.
     let fixed = after_roce_headers(
-        &to_nocc(&read("configs/p15/roce_cnp_under_pfc.toml")),
+        &to_nocc(&read("configs/roce/roce_cnp_under_pfc.toml")),
         "window_bytes = 8000",
     );
     let image = lower_text(&fixed).expect("none with a fixed window lowers");
@@ -213,7 +213,7 @@ fn none_refuses_a_variable_window() {
 fn unknown_congestion_control_values_are_refused() {
     for value in ["hpcc", "DCQCN", "None", ""] {
         let text = after_roce_headers(
-            &read("configs/p15/roce_cnp_under_pfc.toml"),
+            &read("configs/roce/roce_cnp_under_pfc.toml"),
             &format!("congestion_control = \"{value}\""),
         );
         let error = lower_text(&text).expect_err("unknown value must be refused");
@@ -228,7 +228,7 @@ fn unknown_congestion_control_values_are_refused() {
 
 #[test]
 fn dcqcn_still_requires_its_table() {
-    let text = to_nocc(&read("configs/p15/roce_cnp_under_pfc.toml")).replace(
+    let text = to_nocc(&read("configs/roce/roce_cnp_under_pfc.toml")).replace(
         "congestion_control = \"none\"",
         "congestion_control = \"dcqcn\"",
     );
@@ -242,139 +242,139 @@ fn dcqcn_still_requires_its_table() {
 fn every_roce_fixture_lowers_to_the_image_it_lowered_to_on_main() {
     const IMAGES: &[(&str, usize, u64)] = &[
         (
-            "configs/p15/hostpfc_bidir_drr.toml",
+            "configs/host_pfc/host_pfc_bidir_drr.toml",
             122_238,
             0x05a8_c135_6e00_b570,
         ),
         (
-            "configs/p15/hostpfc_bidir_wrr.toml",
+            "configs/host_pfc/host_pfc_bidir_wrr.toml",
             122_178,
             0x532d_ff28_1da3_dd38,
         ),
         (
-            "configs/p15/hostpfc_incast_lossless.toml",
+            "configs/host_pfc/host_pfc_incast_lossless.toml",
             85_265,
             0x43e1_d043_9b76_f4d0,
         ),
         (
-            "configs/p15/hostpfc_multi_qp_tcp.toml",
+            "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
             99_363,
             0xc38b_5e8a_c1fd_b1a6,
         ),
         (
-            "configs/p15/roce_allgather_compute_lossy.toml",
+            "configs/roce/roce_allgather_compute_lossy.toml",
             227_129,
             0xc0c6_3e8a_5c42_b224,
         ),
         (
-            "configs/p15/roce_allgather_lossless.toml",
+            "configs/roce/roce_allgather_lossless.toml",
             147_693,
             0x0115_6e0e_e52a_f78d,
         ),
         (
-            "configs/p15/roce_cnp_under_pfc.toml",
+            "configs/roce/roce_cnp_under_pfc.toml",
             75_237,
             0xfb52_1ffd_7b16_8161,
         ),
         (
-            "configs/p15/roce_compute_dag.toml",
+            "configs/roce/roce_compute_dag.toml",
             246_845,
             0xeb10_7a23_0b0a_3a6f,
         ),
         (
-            "configs/p15/roce_feedback_priority.toml",
+            "configs/roce/roce_feedback_priority.toml",
             75_374,
             0xb6e8_e52c_bffe_88cc,
         ),
         (
-            "configs/p15/roce_gbn_lossy.toml",
+            "configs/roce/roce_gbn_lossy.toml",
             59_942,
             0x845e_ae71_9452_0f53,
         ),
         (
-            "configs/p15/roce_lossless_pfc.toml",
+            "configs/roce/roce_lossless_pfc.toml",
             60_166,
             0xafcb_2179_fb97_dca5,
         ),
         (
-            "configs/p15/roce_mixed_tcp.toml",
+            "configs/roce/roce_mixed_tcp.toml",
             68_739,
             0xbb85_f1e2_21f8_d77e,
         ),
         (
-            "configs/p15/roce_nack_only.toml",
+            "configs/roce/roce_nack_only.toml",
             44_540,
             0xc531_3610_25f7_f455,
         ),
         (
-            "configs/p15/roce_ring_allreduce_lossless.toml",
+            "configs/roce/roce_ring_allreduce_lossless.toml",
             225_599,
             0x56dd_7a39_3734_a5f7,
         ),
         (
-            "configs/p15/roce_ring_lossy.toml",
+            "configs/roce/roce_ring_lossy.toml",
             208_670,
             0x07f5_58f6_aea3_833f,
         ),
         // The background pair starts at 100 us so a stage releases on a paused class.
         (
-            "configs/p15/roce_ring_release_paused.toml",
+            "configs/roce/roce_ring_release_paused.toml",
             230_915,
             0x63c7_1f96_4689_e058,
         ),
         (
-            "configs/p15/roce_tcp_mixed_collectives.toml",
+            "configs/roce/roce_tcp_mixed_collectives.toml",
             177_930,
             0xe39d_56ac_49c8_b5eb,
         ),
         (
-            "configs/p15/roce_timeout.toml",
+            "configs/roce/roce_timeout.toml",
             44_545,
             0x0b66_b1c1_a195_21a7,
         ),
         (
-            "configs/p16/dcqcn_mlx_blocked.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
             63_608,
             0x28f7_ddcc_aa6e_f72d,
         ),
         (
-            "configs/p16/dcqcn_mlx_coincident_grid_qp.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
             75_211,
             0xe86e_621b_e25c_c5d5,
         ),
         (
-            "configs/p16/dcqcn_mlx_coincident_pending.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
             63_619,
             0xafa4_e5af_33c1_76c9,
         ),
         (
-            "configs/p16/dcqcn_mlx_coincident_qp.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
             75_229,
             0x2a54_6bf2_59a0_ba93,
         ),
         (
-            "configs/p16/dcqcn_mlx_coincident.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
             63_614,
             0x0282_68fc_c7b0_d97e,
         ),
         (
-            "configs/p16/dcqcn_mlx_window.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_window.toml",
             90_282,
             0xac6e_e785_2741_e5cc,
         ),
         // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
-            "configs/p16/rail_mini_roce.toml",
+            "configs/rail/rail_mini_roce.toml",
             775_146,
             0xa099_7888_345e_b01e,
         ),
         (
-            "configs/p16/rail_mini_tcp_allgather.toml",
+            "configs/rail/rail_mini_tcp_allgather.toml",
             273_344,
             0x309c_0f8d_944e_e696,
         ),
         (
-            "configs/p16/roce_long_flow_cutoff.toml",
+            "configs/roce_windows/roce_long_flow_cutoff.toml",
             236_648,
             0x5b0a_f26f_a7d6_6742,
         ),

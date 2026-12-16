@@ -24,7 +24,7 @@ const DEEPSEEK_16: &str = "rubin-nvl72-16racks-deepseek-v3.toml";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p19")
+        .join("configs/workloads")
         .join(name)
 }
 

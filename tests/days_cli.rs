@@ -924,10 +924,10 @@ fn full_keeps_queue_transport_and_congestion_records() {
             &["aqm.csv", "roce_sender.csv", "roce_receiver.csv"][..],
         ),
         (
-            "p16/dcqcn_mlx_coincident",
+            "dcqcn_controller/dcqcn_mlx_coincident",
             &["dcqcn.csv", "dcqcn_cnp_arrivals.csv"][..],
         ),
-        ("p16/rail_mini_tcp_allgather", &["collective.csv"][..]),
+        ("rail/rail_mini_tcp_allgather", &["collective.csv"][..]),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let summary = full_run("scalar", dir.path(), &format!("configs/{name}.toml"));
@@ -943,7 +943,11 @@ fn full_keeps_queue_transport_and_congestion_records() {
 #[test]
 fn mixed_inbound_join_reports_the_unavailable_projection_and_keeps_other_files() {
     let dir = tempfile::tempdir().unwrap();
-    let summary = full_run("scalar", dir.path(), "tests/l16_mixed.toml");
+    let summary = full_run(
+        "scalar",
+        dir.path(),
+        "tests/fixtures/leanguard_mixed_transport.toml",
+    );
     assert!(
         summary["omitted"]["collective.csv"]
             .as_str()

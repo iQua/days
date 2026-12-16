@@ -18,7 +18,7 @@ fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
 }
 
-/// Queue-pair scenarios from `configs/p15`, including the 64-sender HPCC incast.
+/// Queue-pair scenarios from `configs/roce`, including the 64-sender HPCC incast.
 const FIXTURES: [&str; 8] = [
     "roce_lossless_pfc.toml",
     "roce_gbn_lossy.toml",
@@ -31,8 +31,8 @@ const FIXTURES: [&str; 8] = [
 ];
 
 fn lower_fixture(name: &str) -> SimulationImage {
-    compile_config(repo_path(&format!("configs/p15/{name}")))
-        .unwrap_or_else(|error| panic!("configs/p15/{name} must lower: {error}"))
+    compile_config(repo_path(&format!("configs/roce/{name}")))
+        .unwrap_or_else(|error| panic!("configs/roce/{name} must lower: {error}"))
 }
 
 fn queue_pairs(image: &SimulationImage) -> Vec<(days_executor::FlowId, RoceGenerator)> {
@@ -196,7 +196,7 @@ fn write(directory: &TempDir, name: &str, text: &str) -> PathBuf {
 }
 
 fn lossless_text() -> String {
-    fs::read_to_string(repo_path("configs/p15/roce_lossless_pfc.toml")).unwrap()
+    fs::read_to_string(repo_path("configs/roce/roce_lossless_pfc.toml")).unwrap()
 }
 
 #[test]

@@ -11,7 +11,7 @@ To generate a training step from model dimensions and parallelism settings, see 
 
 ## A scenario
 
-`tests/fixtures/aicb/b4-simai.toml` runs SimAI's dense GPT-13B baseline (128 A100 GPUs, TP8, gradient accumulation 1) under the SimAI fidelity:
+`tests/fixtures/aicb/gpt13b-simai.toml` runs SimAI's dense GPT-13B baseline (128 A100 GPUs, TP8, gradient accumulation 1) under the SimAI fidelity:
 
 ```toml
 seed = 7
@@ -33,7 +33,7 @@ link_delay_ns = 500
 nvlink_delay_ns = 25
 
 [workload.aicb]
-trace = "b4-gpt13b-w128-tp8-pp2-gbs8.txt"
+trace = "gpt13b-w128-tp8-pp2-gbs8.txt"
 trace_sha256 = "8268ee8380f9105452428a283713a1e3451fe054635da212aaf9131c09c8a68f"
 fidelity = "simai"
 expert_routing = "uniform"
@@ -48,12 +48,12 @@ pxn_enable = false
 ```
 
 ```bash
-cargo run --release --bin days -- --engine scalar tests/fixtures/aicb/b4-simai.toml
+cargo run --release --bin days -- --engine scalar tests/fixtures/aicb/gpt13b-simai.toml
 ```
 
 The run prints a `record=days_workload` line before the usual records (see [The run manifest](#the-run-manifest)). At revision `c4603144`, Days on CPU with 16 workers finishes the dense GPT-13B step at 312,139,276 ns of simulated time (`days-gpu/evidence/P18/sim-speed/raw/untimed-b4-cpu16.log`). SimAI finishes the same trace on the same fabric at 315,442,327 ns. Days finishes 3,303,051 ns earlier (-1.047% relative to SimAI). The archived comparison attributes most of the gap measured at `73bdc8cf` to the recorded divergences below and leaves a small residue unattributed (`days-gpu/evidence/P16/b4pin/report.md`).
 
-The MoE comparison uses the same Qwen3-30B-A3B-like trace as the SimAI reference run, with a global batch size of 64 (128 GPUs, TP2, EP32, SHA-256 `fee71765…`). The Days scenario uses `[workload.aicb]` with SimAI fidelity and uniform routing (`days-gpu/evidence/P16/moepin/tooling/scenario/m2s-simai.toml`). At revision `b6a91602`, Days on CPU with 16 workers finishes at 340,175,573 ns of simulated time. SimAI finishes at 341,224,212 ns. Days finishes 1,048,639 ns earlier (-0.307% relative to SimAI). The difference is unattributed (`days-gpu/evidence/P19/moegap/report.md`, `days-gpu/evidence/P19/moegap/raw/m2s-ramp-b6a91602-20261130T170742Z.log`).
+The MoE comparison uses the same Qwen3-30B-A3B-like trace as the SimAI reference run, with a global batch size of 64 (128 GPUs, TP2, EP32, SHA-256 `fee71765…`). The Days scenario uses `[workload.aicb]` with SimAI fidelity and uniform routing (`days-gpu/evidence/P16/moepin/tooling/scenario/moe-w128-tp2-ep32-gbs64-simai.toml`). At revision `b6a91602`, Days on CPU with 16 workers finishes at 340,175,573 ns of simulated time. SimAI finishes at 341,224,212 ns. Days finishes 1,048,639 ns earlier (-0.307% relative to SimAI). The difference is unattributed (`days-gpu/evidence/P19/moegap/report.md`, `days-gpu/evidence/P19/moegap/raw/m2s-ramp-b6a91602-20261130T170742Z.log`).
 
 The `SimAI.conf` ECN ramp produces zero marks in 288,666,624 queue decisions. A second run with raised ECN thresholds finishes at the same time. Both runs drop zero packets (`days-gpu/evidence/P19/moegap/raw/marks-ramp-b6a91602-20261130T171226Z.log`, `days-gpu/evidence/P19/moegap/raw/m2s-nomark-b6a91602-20261130T170920Z.log`).
 
@@ -128,7 +128,7 @@ The nine recorded divergences are the parts of SimAI that Days does not reproduc
 
 ## Fixtures
 
-`tests/fixtures/aicb/README.md` records the provenance and SHA-256 of every committed input: the dense GPT-13B trace (`b4-gpt13b-w128-tp8-pp2-gbs8.txt`), the MoE smoke trace (`smoke-moe-w128-tp2-ep32.txt`: a Qwen3-30B-A3B-like model on 128 GPUs, TP2, EP32), SimAI's shipped `SimAI.conf`, three `MockNcclGroup` dumps from SimAI's own code, and three reduced traces generated with the vendored AICB for 32- and 256-GPU rails. The scenarios cover both fidelities and both routings: `b4-simai.toml`, `b4-megatron.toml` (per-stage groups and pipeline `SendRecv`), `smoke-simai.toml`, `smoke-imbalanced.toml`, `reduced-dense-simai.toml`, `reduced-dense-megatron.toml`, `reduced-moe-simai.toml`, `reduced-moe-imbalanced.toml`, and `reduced-moe-w256-simai.toml`. The 1,024-GPU flagship trace is not committed; `flagship-simai.toml` names it, and `tests/aicb_moe_1024.rs` (ignored by default) reads its path from `DAYS_AICB_FLAGSHIP`.
+`tests/fixtures/aicb/README.md` records the provenance and SHA-256 of every committed input: the dense GPT-13B trace (`gpt13b-w128-tp8-pp2-gbs8.txt`), the MoE smoke trace (`smoke-moe-w128-tp2-ep32.txt`: a Qwen3-30B-A3B-like model on 128 GPUs, TP2, EP32), SimAI's shipped `SimAI.conf`, three `MockNcclGroup` dumps from SimAI's own code, and three reduced traces generated with the vendored AICB for 32- and 256-GPU rails. The scenarios cover both fidelities and both routings: `gpt13b-simai.toml`, `gpt13b-megatron.toml` (per-stage groups and pipeline `SendRecv`), `smoke-simai.toml`, `smoke-imbalanced.toml`, `reduced-dense-simai.toml`, `reduced-dense-megatron.toml`, `reduced-moe-simai.toml`, `reduced-moe-imbalanced.toml`, and `reduced-moe-w256-simai.toml`. The 1,024-GPU flagship trace is not committed; `flagship-simai.toml` names it, and `tests/aicb_moe_1024.rs` (ignored by default) reads its path from `DAYS_AICB_FLAGSHIP`.
 
 `tests/aicb_runs.rs` checks that every stage in each of the four reduced 32-GPU scenarios finishes on Scalar. CPU (1, 2 and 4 workers), Metal and CUDA must match Scalar at the stop time in Full and Summary modes, starting from the initial image and four checkpoints. Metal and CUDA also check results at half the stop time. Device comparisons omit Scalar's transition diagnostics.
 

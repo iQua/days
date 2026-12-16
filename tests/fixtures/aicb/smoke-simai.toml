@@ -1,5 +1,6 @@
-# P16 H3: the MoE smoke trace (Qwen3-30B-A3B-like, 12 layers, 128 GPUs, TP2, EP32, gbs 128) on
-# SimAI's 128g fabric, SimAI fidelity. Lowering it needs host-matched `after` (ruling C1).
+# Qwen3-30B-A3B-like MoE smoke trace with SimAI fidelity on the 128g fabric
+# (12 layers, 128 GPUs, TP2, EP32, global batch 128). Lowering matches each
+# stage's `after` dependencies by host.
 seed = 7
 duration = 1.0
 

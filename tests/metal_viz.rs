@@ -234,5 +234,5 @@ fn rail_and_abilene_windows_match_exact_bytes_and_scalar_summary() {
     ignore = "run the large Summary check in release mode"
 )]
 fn sustained_metal_windows_match_exact_bytes_and_scalar_summary() {
-    check_fixture_windows("configs/p19/inkling-inference-ep32.toml");
+    check_fixture_windows("configs/workloads/inkling-inference-ep32.toml");
 }

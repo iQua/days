@@ -8,8 +8,8 @@ use days_executor::{
 };
 
 fn check(backend: Backend, run: impl FnOnce(&SimulationImage) -> RunResult) {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/p19/inkling-mini.toml");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/workloads/inkling-mini.toml");
     let (validated, _) = compile_config_validated(path, RouteWorkers::serial(), backend).unwrap();
     let image = validated.into_image();
     let scalar = run_scalar_with_observations(&image, None, ObservationMode::Summary).unwrap();

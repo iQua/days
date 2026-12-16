@@ -4,7 +4,7 @@
 # ratio, and each input must meet the per-row cap.
 #
 # Scalar fixtures in lean/fixtures/days/p10c/budget/ from revision 26dc1d1:
-# - collective_roce_ring_lossy_150000.csv uses configs/p15/roce_ring_lossy.toml at
+# - collective_roce_ring_lossy_150000.csv uses configs/roce/roce_ring_lossy.toml at
 #   150,000 B (1,073 rows). The 40,000 B run has 225 rows.
 # - collective_ring_allreduce_lossy_100000.csv uses lossy_ring_config() from
 #   tests/collective_certificates.rs at 100,000 B and duration 60.0 (1,027 rows).

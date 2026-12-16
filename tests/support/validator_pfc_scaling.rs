@@ -6,7 +6,7 @@ use days_executor::{
 
 // Each component is the backlog fixture's host-switch-switch-host path with one flow.
 fn independent_paths(count: usize) -> SimulationImage {
-    let (topology, flow) = include_str!("../fixtures/p18_validator_backlog.toml")
+    let (topology, flow) = include_str!("../fixtures/validator_backlog.toml")
         .split_once("[[flow]]")
         .unwrap();
     let mut edges = Vec::new();

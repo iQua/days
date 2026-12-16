@@ -856,8 +856,8 @@ retransmit_timeout_ns = 1000000
         "single-server rings and send/recv must be identical under port and load"
     );
 
-    // 2. Multi-server ring with same-server notify hops (configs/p16/rail_mini_roce.toml).
-    let mini_port = include_str!("../configs/p16/rail_mini_roce.toml");
+    // 2. Multi-server ring with same-server notify hops (configs/rail/rail_mini_roce.toml).
+    let mini_port = include_str!("../configs/rail/rail_mini_roce.toml");
     let mini_load = mini_port.replace(
         "nvlink_delay_ns = 25",
         "nvlink_delay_ns = 25\nnvlink_delay_model = \"load\"",
@@ -1315,8 +1315,8 @@ fn rubin_nvl72_zipf1_prefix_uses_load_model_and_matches_across_backends() {
     use days::topos::route::RouteWorkers;
     use days::workload::template::inspect;
 
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/p19/rubin-nvl72-1rack-inkling.toml");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/workloads/rubin-nvl72-1rack-inkling.toml");
     let text = fs::read_to_string(path)
         .unwrap()
         .replace("sequence_length = 4096", "sequence_length = 16")

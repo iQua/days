@@ -1,5 +1,5 @@
 //! Size full observation logs for the requested horizon. In
-//! `configs/p16/roce_long_flow_cutoff.toml` each queue pair waits for a long compute stage before
+//! `configs/roce_windows/roce_long_flow_cutoff.toml` each queue pair waits for a long compute stage before
 //! sending 10 MB. The pacing grid starts at zero. Only a few hundred records are needed by the
 //! cutoff shortly after release, even though each flow sends about 40,000 packets over the full
 //! run.
@@ -18,7 +18,7 @@ use days_executor::{
     DeviceSizingReport, ObservationMode, RunResult, SimulationImage, run_scalar_with_observations,
 };
 
-const FIXTURE: &str = "configs/p16/roce_long_flow_cutoff.toml";
+const FIXTURE: &str = "configs/roce_windows/roce_long_flow_cutoff.toml";
 
 /// Offsets past the first event (the end of the 1 ms compute) the tests cut the run at: before
 /// any packet departs, while the first packets are in flight, and after 50 departures.

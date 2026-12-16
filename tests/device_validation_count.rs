@@ -31,7 +31,7 @@ fn count(phase: &'static str, _: usize) {
 }
 
 fn b4() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/b4-simai.toml")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb/gpt13b-simai.toml")
 }
 
 /// Return the validation counts for the CLI and borrowed paths on the same 128-GPU workload.

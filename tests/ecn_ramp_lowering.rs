@@ -118,67 +118,103 @@ fn every_converted_config_lowers_to_its_byte_policy() {
             32_768,
             4_096,
         ),
-        ("configs/p14/dcqcn_10s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/p14/dcqcn_1s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/p14/dcqcn_2s_zero_xoff.toml", 512_000, 103_000),
-        ("configs/p14/dcqcn_multi_zero_xoff.toml", 512_000, 103_000),
-        ("configs/p14/dcqcn_simple_zero_xoff.toml", 512_000, 103_000),
+        ("configs/dcqcn/dcqcn_10s_zero_xoff.toml", 512_000, 103_000),
+        ("configs/dcqcn/dcqcn_1s_zero_xoff.toml", 512_000, 103_000),
+        ("configs/dcqcn/dcqcn_2s_zero_xoff.toml", 512_000, 103_000),
+        ("configs/dcqcn/dcqcn_multi_zero_xoff.toml", 512_000, 103_000),
         (
-            "configs/p14/leanguard_dcqcn_zero_xoff.toml",
+            "configs/dcqcn/dcqcn_simple_zero_xoff.toml",
             512_000,
             103_000,
         ),
-        ("configs/p14/dcqcn_t26.toml", 1_000, 1_000),
-        ("configs/p14/dcqcn_t26_pfc.toml", 1_000, 1_000),
-        ("configs/p15/hostpfc_bidir_drr.toml", 300_000, 300_000),
-        ("configs/p15/hostpfc_bidir_wrr.toml", 300_000, 300_000),
-        ("configs/p15/hostpfc_incast_lossless.toml", 300_000, 300_000),
-        ("configs/p15/hostpfc_multi_qp_tcp.toml", 300_000, 300_000),
         (
-            "configs/p15/hpcc_incast64_dragonfly.toml",
+            "configs/dcqcn/leanguard_dcqcn_zero_xoff.toml",
+            512_000,
+            103_000,
+        ),
+        ("configs/dcqcn/dcqcn_single_flow.toml", 1_000, 1_000),
+        ("configs/dcqcn/dcqcn_single_flow_pfc.toml", 1_000, 1_000),
+        ("configs/host_pfc/host_pfc_bidir_drr.toml", 300_000, 300_000),
+        ("configs/host_pfc/host_pfc_bidir_wrr.toml", 300_000, 300_000),
+        (
+            "configs/host_pfc/host_pfc_incast_lossless.toml",
+            300_000,
+            300_000,
+        ),
+        (
+            "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
+            300_000,
+            300_000,
+        ),
+        (
+            "configs/roce/hpcc_incast64_dragonfly.toml",
             104_800_000,
             999_792,
         ),
-        ("configs/p15/roce_allgather_lossless.toml", 300_000, 300_000),
-        ("configs/p15/roce_cnp_under_pfc.toml", 1_000_000, 50_000),
-        ("configs/p15/roce_compute_dag.toml", 300_000, 300_000),
-        ("configs/p15/roce_feedback_priority.toml", 1_000_000, 50_000),
-        ("configs/p15/roce_lossless_pfc.toml", 1_000_000, 1_000_000),
-        ("configs/p15/roce_mixed_tcp.toml", 64_000, 32_000),
         (
-            "configs/p15/roce_ring_allreduce_lossless.toml",
+            "configs/roce/roce_allgather_lossless.toml",
             300_000,
             300_000,
         ),
+        ("configs/roce/roce_cnp_under_pfc.toml", 1_000_000, 50_000),
+        ("configs/roce/roce_compute_dag.toml", 300_000, 300_000),
         (
-            "configs/p15/roce_ring_release_paused.toml",
-            300_000,
-            300_000,
-        ),
-        (
-            "configs/p15/roce_tcp_mixed_collectives.toml",
-            300_000,
-            300_000,
-        ),
-        ("configs/p16/dcqcn_mlx_blocked.toml", 512_000, 103_000),
-        ("configs/p16/dcqcn_mlx_coincident.toml", 512_000, 103_000),
-        (
-            "configs/p16/dcqcn_mlx_coincident_grid_qp.toml",
+            "configs/roce/roce_feedback_priority.toml",
             1_000_000,
             50_000,
         ),
+        ("configs/roce/roce_lossless_pfc.toml", 1_000_000, 1_000_000),
+        ("configs/roce/roce_mixed_tcp.toml", 64_000, 32_000),
         (
-            "configs/p16/dcqcn_mlx_coincident_pending.toml",
+            "configs/roce/roce_ring_allreduce_lossless.toml",
+            300_000,
+            300_000,
+        ),
+        (
+            "configs/roce/roce_ring_release_paused.toml",
+            300_000,
+            300_000,
+        ),
+        (
+            "configs/roce/roce_tcp_mixed_collectives.toml",
+            300_000,
+            300_000,
+        ),
+        (
+            "configs/dcqcn_controller/dcqcn_mlx_blocked.toml",
             512_000,
             103_000,
         ),
         (
-            "configs/p16/dcqcn_mlx_coincident_qp.toml",
+            "configs/dcqcn_controller/dcqcn_mlx_coincident.toml",
+            512_000,
+            103_000,
+        ),
+        (
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
             1_000_000,
             50_000,
         ),
-        ("configs/p16/dcqcn_mlx_window.toml", 300_000, 15_000),
-        ("configs/p16/roce_long_flow_cutoff.toml", 300_000, 300_000),
+        (
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
+            512_000,
+            103_000,
+        ),
+        (
+            "configs/dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
+            1_000_000,
+            50_000,
+        ),
+        (
+            "configs/dcqcn_controller/dcqcn_mlx_window.toml",
+            300_000,
+            15_000,
+        ),
+        (
+            "configs/roce_windows/roce_long_flow_cutoff.toml",
+            300_000,
+            300_000,
+        ),
         ("configs/leanguard/aqm_roce_acks.toml", 20_000, 5_000),
     ];
     for &(path, capacity, threshold) in steps {
@@ -194,7 +230,7 @@ fn every_converted_config_lowers_to_its_byte_policy() {
     let fattree = days::scenario::compile_config(repo("configs/fattree.toml")).expect("fattree");
     assert_eq!(uniform_policy(&fattree), DropMarkPolicy::TailDrop);
 
-    let rail = days::scenario::compile_config(repo("configs/p16/rail_mini_roce.toml"))
+    let rail = days::scenario::compile_config(repo("configs/rail/rail_mini_roce.toml"))
         .expect("rail_mini_roce lowers");
     // SimAI.conf's ramps, at 100 Gb/s on the 8 GPU links and 400 Gb/s on the 16 uplinks and PSW
     // downlinks.
@@ -223,11 +259,11 @@ fn every_converted_config_lowers_to_its_byte_policy() {
 #[test]
 fn the_lossy_roce_fixtures_tail_drop_at_a_byte_capacity() {
     for path in [
-        "configs/p15/roce_allgather_compute_lossy.toml",
-        "configs/p15/roce_gbn_lossy.toml",
-        "configs/p15/roce_nack_only.toml",
-        "configs/p15/roce_ring_lossy.toml",
-        "configs/p15/roce_timeout.toml",
+        "configs/roce/roce_allgather_compute_lossy.toml",
+        "configs/roce/roce_gbn_lossy.toml",
+        "configs/roce/roce_nack_only.toml",
+        "configs/roce/roce_ring_lossy.toml",
+        "configs/roce/roce_timeout.toml",
     ] {
         let image = days::scenario::compile_config(repo(path))
             .unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -253,7 +289,7 @@ fn switch_ecn_lowers_one_ramp_on_every_queue_with_pmax_in_lowest_terms() {
         ("1.0", 1, 1),
     ] {
         let text = with_switch(
-            "configs/p15/roce_ring_lossy.toml",
+            "configs/roce/roce_ring_lossy.toml",
             &format!(
                 "drop = \"TailDrop\"\necn_capacity_bytes = 8000\n\
                  ecn = {{ kmin_bytes = 2000, kmax_bytes = 6000, pmax = {pmax} }}"
@@ -271,7 +307,7 @@ fn switch_ecn_lowers_one_ramp_on_every_queue_with_pmax_in_lowest_terms() {
 #[test]
 fn switch_ecn_by_rate_lowers_one_ramp_per_egress_rate() {
     let text = with_switch(
-        "configs/p16/rail_mini_roce.toml",
+        "configs/rail/rail_mini_roce.toml",
         "drop = \"TailDrop\"\necn_capacity_bytes = 33554432\necn_by_rate = [\n    \
          { rate_bps = 100000000000, kmin_bytes = 400000, kmax_bytes = 1600000, pmax = 0.2 },\n    \
          { rate_bps = 400000000000, kmin_bytes = 1000000, kmax_bytes = 1000000, pmax = 1 },\n]",
@@ -292,8 +328,8 @@ fn switch_ecn_by_rate_lowers_one_ramp_per_egress_rate() {
 
 #[test]
 fn the_removed_drop_rules_and_malformed_marking_are_refused() {
-    let lossy = "configs/p15/roce_ring_lossy.toml";
-    let rail = "configs/p16/rail_mini_roce.toml";
+    let lossy = "configs/roce/roce_ring_lossy.toml";
+    let rail = "configs/rail/rail_mini_roce.toml";
     let row = |rate: &str, kmin: u64, kmax: u64, pmax: &str| {
         format!("{{ rate_bps = {rate}, kmin_bytes = {kmin}, kmax_bytes = {kmax}, pmax = {pmax} }}")
     };

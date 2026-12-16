@@ -1,5 +1,6 @@
-//! P19 Chakra archive comparison. Stage the pinned P16 archives and the matching AICB inputs
-//! with `evidence/P19/chakra/phase1/tooling/stage-fixtures.py` from the days-gpu repository.
+//! Compare the archived Chakra traces with their AICB workloads.
+//! Follow `tests/fixtures/chakra/README.md` to stage the archived inputs with the filenames
+//! expected by the pinned days-gpu script.
 //! Run the two archive tests with `DAYS_CHAKRA_FIXTURES` pointing to that staging directory
 //! and `cargo test --release --test chakra_scenario -- --ignored --test-threads=1`.
 
@@ -11,7 +12,7 @@ use days::scenario::{compile_config, compile_config_with_manifest};
 use days::topos::route::RouteWorkers;
 use days::workload::{aicb, chakra};
 
-const B4_SCENARIO: &str = include_str!("fixtures/aicb/b4-simai.toml");
+const B4_SCENARIO: &str = include_str!("fixtures/aicb/gpt13b-simai.toml");
 
 fn fixture_root() -> PathBuf {
     std::env::var_os("DAYS_CHAKRA_FIXTURES")
@@ -245,7 +246,7 @@ fn dp_3layer_is_refused_by_the_normal_scenario_entry_point() {
 fn oversized_bdp_error(scenario: &str) -> String {
     let directory = tempfile::tempdir().expect("temporary scenario directory");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb");
-    for name in ["SimAI.conf", "b4-gpt13b-w128-tp8-pp2-gbs8.txt"] {
+    for name in ["SimAI.conf", "gpt13b-w128-tp8-pp2-gbs8.txt"] {
         fs::copy(fixtures.join(name), directory.path().join(name)).expect("stage pinned input");
     }
     let path = directory.path().join("unrepresentable-bdp.toml");

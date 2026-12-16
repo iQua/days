@@ -41,9 +41,9 @@ fn cnp_arrivals(result: &RunResult) -> Vec<(u64, u64)> {
 #[test]
 fn every_cnp_arrival_before_its_flows_freeze_applies_as_one_feedback_row() {
     for (name, applied) in [
-        ("p14/dcqcn_t26.toml", 2),
-        ("p16/dcqcn_mlx_blocked.toml", 880),
-        ("p16/dcqcn_mlx_coincident.toml", 42),
+        ("dcqcn/dcqcn_single_flow.toml", 2),
+        ("dcqcn_controller/dcqcn_mlx_blocked.toml", 880),
+        ("dcqcn_controller/dcqcn_mlx_coincident.toml", 42),
     ] {
         let result = run(name);
         let observed = result

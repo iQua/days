@@ -18,12 +18,12 @@ use days_executor::{
 };
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}"))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/roce/{name}"))
 }
 
 fn lower(name: &str) -> SimulationImage {
     compile_config(fixture_path(name))
-        .unwrap_or_else(|error| panic!("configs/p15/{name} must lower: {error}"))
+        .unwrap_or_else(|error| panic!("configs/roce/{name} must lower: {error}"))
 }
 
 fn lower_text(label: &str, text: &str) -> SimulationImage {

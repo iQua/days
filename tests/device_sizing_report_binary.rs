@@ -117,7 +117,7 @@ mod roce_event_slots {
     #[test]
     fn sizing_report_includes_all_event_slots_for_roce() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("configs/p15/roce_lossless_pfc.toml");
+            .join("configs/roce/roce_lossless_pfc.toml");
         let image = days::scenario::compile_config(&path).unwrap();
         let reported = size_default_device_plan(&image).unwrap();
         let planned = size_metal_plan_for_testing(

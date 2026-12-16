@@ -1,6 +1,6 @@
 # Days testgen seed (DCQCN, 2-flow Mellanox controller with coincident timer grids).
-# Provenance: derived from configs/p16/dcqcn_mlx_coincident.toml (originally derived from
-# configs/p14/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
+# Provenance: derived from configs/dcqcn_controller/dcqcn_mlx_coincident.toml (originally derived from
+# configs/dcqcn/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
 # log_path, and scaled capacity (512 -> 100), ecn_capacity_bytes (512000 -> 100000),
 # kmin/kmax (103000 -> 20000), flow size (2000000 -> 400000), and duration (0.2 -> 0.004)
 # proportionally for fast Scalar execution.

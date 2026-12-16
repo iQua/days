@@ -1,6 +1,6 @@
 # Long active Mellanox DCQCN configuration for Days trace-checker scaling (>=100K rows).
-# Derived from configs/p16/dcqcn_mlx_blocked.toml (itself derived from
-# configs/p14/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
+# Derived from configs/dcqcn_controller/dcqcn_mlx_blocked.toml (itself derived from
+# configs/dcqcn/dcqcn_multi_zero_xoff.toml). Removed inert all-zero [link] mode = "Pfc" and
 # legacy log_path, and scaled per-flow transfer `size` from 2 MB to 11 MB (duration = 0.2 s so
 # both flows run to natural completion) so two contending DCQCN flows actively drive ECN marking,
 # CNP feedback, rate cuts, alpha updates, and recovery over >100,000 DCQCN transitions.

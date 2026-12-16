@@ -129,7 +129,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
                 554,
                 165_896,
             ),
-            ("configs/p16/rail_mini_roce.toml", 1_699, 429_576),
+            ("configs/rail/rail_mini_roce.toml", 1_699, 429_576),
         ],
         (false, true) => [
             ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
@@ -139,7 +139,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
                 554,
                 166_920,
             ),
-            ("configs/p16/rail_mini_roce.toml", 1_699, 430_088),
+            ("configs/rail/rail_mini_roce.toml", 1_699, 430_088),
         ],
         (true, false) => [
             ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
@@ -149,7 +149,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
                 554,
                 165_896,
             ),
-            ("configs/p16/rail_mini_roce.toml", 1_699, 429_576),
+            ("configs/rail/rail_mini_roce.toml", 1_699, 429_576),
         ],
         (true, true) => [
             ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
@@ -159,7 +159,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
                 554,
                 166_920,
             ),
-            ("configs/p16/rail_mini_roce.toml", 1_699, 430_088),
+            ("configs/rail/rail_mini_roce.toml", 1_699, 430_088),
         ],
     };
     for (relative, max_allocs, max_bytes) in caps {
@@ -255,12 +255,12 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         ),
         // Reverse rail links use the 60 B ACK size for `max_frame_bytes`.
         (
-            "configs/p16/rail_mini_roce.toml",
+            "configs/rail/rail_mini_roce.toml",
             (663_358, 0x2dfa_b3b6_7734_cf2b),
             (28_355_971, 0x64e2_a374_2cf6_1974),
         ),
         (
-            "configs/p15/roce_gbn_lossy.toml",
+            "configs/roce/roce_gbn_lossy.toml",
             (46_488, 0x9159_37dc_3c0c_15fb),
             (100_755_239, 0xe3a6_b389_6761_3010),
         ),
@@ -311,7 +311,7 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
         ),
         (
             "b4",
-            scenario_path("tests/fixtures/aicb/b4-simai.toml"),
+            scenario_path("tests/fixtures/aicb/gpt13b-simai.toml"),
             29_000_000,
             (14_189_989, 0x227f_279e_0501_ae5b),
             (49_121_635_438, 0xda1f_7110_7a16_df58),

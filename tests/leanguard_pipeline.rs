@@ -58,7 +58,7 @@ fn sp_with_a_paused_higher_priority_class_should_certify() {
 
 #[test]
 fn seeded_pairs_smaller_than_the_rank_count_should_certify() {
-    let image = compile_config("tests/p21_a6-lean_seeded.toml").unwrap();
+    let image = compile_config("tests/fixtures/leanguard_seeded_collective.toml").unwrap();
     let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     let csv =
         collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image)
@@ -264,7 +264,7 @@ fn fresh_aqm_producer_trace_emits_coverage_and_rejects_mutation() {
 
 #[test]
 fn fresh_dcqcn_producer_trace_emits_coverage_in_single_and_trace_modes() {
-    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let result = run_scalar_with_observations(&image, None, ObservationMode::Full).unwrap();
     let diagnostics = result.diagnostics.as_ref().unwrap();
     let dcqcn_csv = dcqcn_transitions_csv(&diagnostics.mechanism_transitions).unwrap();

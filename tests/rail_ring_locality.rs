@@ -5,7 +5,7 @@ use days::topos::config::{NvlinkDelayModel, SpectrumXConfig};
 use days::topos::rail::{RailTopology, ServerLocality};
 use days_executor::SimulationImage;
 
-const MINI: &str = include_str!("../configs/p16/rail_mini_roce.toml");
+const MINI: &str = include_str!("../configs/rail/rail_mini_roce.toml");
 
 fn compile(text: &str) -> Result<SimulationImage, days::scenario::CompileError> {
     let file = tempfile::NamedTempFile::new().unwrap();

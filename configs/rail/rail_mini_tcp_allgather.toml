@@ -1,0 +1,45 @@
+# TCP AllGather over the eight GPUs of the Spectrum-X fabric in rail_mini_roce.toml.
+# tests/stage_notify.rs and tests/stage_notify_device.rs check same-server notifications
+# (0->1, 2->3, 4->5, 6->7) alongside the TCP stages that cross servers.
+#
+# The last owner gets three extra bytes. Chunks of 501,000 and 501,003 B take 1,670
+# and 1,671 ns to serialize, giving the larger chunk a 2 ns lead on the shared lane.
+# Both notification and TCP roots must respect the 5 us initial delay.
+seed = 11
+duration = 0.01
+
+[topology]
+category = "SpectrumX"
+
+[topology.spectrum_x]
+gpus = 8
+gpus_per_server = 2
+nics_per_asw = 2
+psws = 2
+gpu_type = "H100"
+nic_rate_bps = 100000000000
+uplink_rate_bps = 400000000000
+nvlink_rate_bps = 2400000000000
+link_delay_ns = 500
+nvlink_delay_ns = 25
+
+[switch]
+capacity = 300
+discipline = "FIFO"
+drop = "TailDrop"
+
+[[collective]]
+collective_type = "AllGather"
+flow_type = "TCP"
+flow_count = 8
+sources = [0, 1, 2, 3, 4, 5, 6, 7]
+sinks = [1, 2, 3, 4, 5, 6, 7, 0]
+
+[collective.traffic]
+initial_delay = 0.000005
+size = 4008003
+arr_dist = { type = "Uniform", low = 0.000001, high = 0.000001 }
+pkt_size_dist = { type = "DiscreteUniform", low = 9000, high = 9000 }
+
+[collective.traffic.tcp]
+cc_algorithm = "TCPReno"

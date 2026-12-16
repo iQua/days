@@ -110,7 +110,7 @@ fn check_stage_companion(config: &str) {
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn stage_companion_uses_the_roce_predecessors_packet_size() {
-    let mixed = include_str!("l16_mixed.toml")
+    let mixed = include_str!("fixtures/leanguard_mixed_transport.toml")
         .replacen(r#"after = "fwd""#, r#"after = ["fwd", "a2a"]"#, 1)
         .replacen("low = 500, high = 500", "low = 1000, high = 1000", 1)
         .replace(r#"after = ["ring", "a2a"]"#, r#"after = "ring""#);
@@ -120,7 +120,7 @@ fn stage_companion_uses_the_roce_predecessors_packet_size() {
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn stage_companion_allows_unreleased_stages_at_the_stop() {
-    let short = include_str!("../configs/p15/roce_compute_dag.toml")
+    let short = include_str!("../configs/roce/roce_compute_dag.toml")
         .replace("duration = 0.05", "duration = 0.00015");
     check_stage_companion(&short);
 }
@@ -128,7 +128,7 @@ fn stage_companion_allows_unreleased_stages_at_the_stop() {
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
-    let image = days::scenario::compile_config("configs/p15/roce_feedback_priority.toml").unwrap();
+    let image = days::scenario::compile_config("configs/roce/roce_feedback_priority.toml").unwrap();
     let empty = leanguard_transport::capture(&image, Some(0));
     leanguard_transport::accept(empty.path());
     let dir = leanguard_transport::capture(&image, Some(300_000));
@@ -169,11 +169,11 @@ fn fresh_roce_joins_feedback_payload_timers_and_both_boundaries() {
 #[ignore = "requires lake build days_roce_check"]
 fn fresh_roce_loss_feedback_modes_and_window_parks() {
     for (config, cut) in [
-        ("p15/roce_timeout", Some(2_000_000)),
-        ("p15/roce_nack_only", Some(800_000)),
-        ("p16/dcqcn_mlx_window", Some(300_000)),
-        ("p17/nocc_marked", Some(300_000)),
-        ("p15/roce_compute_dag", Some(150_000)),
+        ("roce/roce_timeout", Some(2_000_000)),
+        ("roce/roce_nack_only", Some(800_000)),
+        ("dcqcn_controller/dcqcn_mlx_window", Some(300_000)),
+        ("roce_fixed_rate/roce_fixed_rate_marked", Some(300_000)),
+        ("roce/roce_compute_dag", Some(150_000)),
     ] {
         let image = days::scenario::compile_config(format!("configs/{config}.toml")).unwrap();
         let dir = leanguard_transport::capture(&image, cut);

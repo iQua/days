@@ -21,8 +21,8 @@ fn repo_path(relative: &str) -> PathBuf {
 }
 
 fn mini_rail() -> SimulationImage {
-    compile_config(repo_path("configs/p16/rail_mini_roce.toml"))
-        .unwrap_or_else(|error| panic!("configs/p16/rail_mini_roce.toml must lower: {error}"))
+    compile_config(repo_path("configs/rail/rail_mini_roce.toml"))
+        .unwrap_or_else(|error| panic!("configs/rail/rail_mini_roce.toml must lower: {error}"))
 }
 
 /// The fixture's fabric: 8 GPUs, 2 per server, NVLink 2,400 Gb/s and 25 ns.
@@ -167,7 +167,7 @@ fn finished(result: &RunResult) -> bool {
 /// lead after it; a stop between the start and that instant stops the notify instead.
 #[test]
 fn root_notifies_start_at_the_collectives_initial_delay() {
-    let image = compile_config(repo_path("configs/p16/rail_mini_tcp_allgather.toml"))
+    let image = compile_config(repo_path("configs/rail/rail_mini_tcp_allgather.toml"))
         .expect("fixture lowers");
     let start = 5_000;
     let mut roots = 0;
@@ -214,7 +214,7 @@ fn root_notifies_start_at_the_collectives_initial_delay() {
     // A stop after the start but before the lead elapses stops the root notifies.
     let directory = tempfile::TempDir::new().expect("temp dir");
     let path = directory.path().join("stop.toml");
-    let text = std::fs::read_to_string(repo_path("configs/p16/rail_mini_tcp_allgather.toml"))
+    let text = std::fs::read_to_string(repo_path("configs/rail/rail_mini_tcp_allgather.toml"))
         .expect("fixture")
         .replace("duration = 0.01\n", "duration = 0.000005\n");
     std::fs::write(&path, text).expect("write");
@@ -314,7 +314,7 @@ pub fn notify_fixtures() -> Vec<(String, SimulationImage)> {
     ["rail_mini_roce", "rail_mini_tcp_allgather"]
         .into_iter()
         .map(|name| {
-            let image = compile_config(repo_path(&format!("configs/p16/{name}.toml")))
+            let image = compile_config(repo_path(&format!("configs/rail/{name}.toml")))
                 .unwrap_or_else(|error| panic!("{name} must lower: {error}"));
             (name.to_owned(), image)
         })
@@ -429,7 +429,7 @@ fn a_notify_off_its_lane_or_with_a_wrong_lead_is_refused() {
 
     // A released notify is due no earlier than its lead after its release (review F1).
     let tcp =
-        compile_config(repo_path("configs/p16/rail_mini_tcp_allgather.toml")).expect("lowers");
+        compile_config(repo_path("configs/rail/rail_mini_tcp_allgather.toml")).expect("lowers");
     let mut early = tcp.clone();
     // A Scheduled root notify whose timer (event and departure alike) is moved before its lead:
     // every other relation still holds, so only the lead bound can refuse it.

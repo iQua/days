@@ -12,7 +12,7 @@ use days_executor::{
     run_scalar_with_observations, validate,
 };
 
-const FIXTURE: &str = "configs/p15/hostpfc_incast_lossless.toml";
+const FIXTURE: &str = "configs/host_pfc/host_pfc_incast_lossless.toml";
 
 fn lower(text_edit: Option<(&str, &str)>) -> SimulationImage {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
@@ -155,7 +155,7 @@ fn mid_pause_checkpoints_revalidate_and_pin_the_parked_list() {
 
 /// An ACK, NACK or timeout that restarts a parked pair must remove it from the host's
 /// parked list, even if its next tick parks it again. The multi-pair fixture with TCP
-/// on the paused class (`configs/p15/hostpfc_multi_qp_tcp.toml`) exercises this interval.
+/// on the paused class (`configs/host_pfc/host_pfc_multi_qp_tcp.toml`) exercises this interval.
 /// Validate checkpoints every 250 us for 10 ms on Scalar and two-worker CPU, including
 /// at least one after the restart and before the next `class_paused` tick.
 #[test]
@@ -164,7 +164,7 @@ fn checkpoints_inside_a_restart_window_revalidate() {
         MechanismTransitionRecord, RocePacerState, RoceSenderKind, RoceTransitionRecord,
     };
     let image = compile_config(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/p15/hostpfc_multi_qp_tcp.toml"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/host_pfc/host_pfc_multi_qp_tcp.toml"),
     )
     .expect("the multi-pair variant lowers");
     let full = run_scalar_with_observations(&image, None, ObservationMode::Full)

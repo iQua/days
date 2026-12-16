@@ -905,7 +905,7 @@ pub(crate) mod tests {
     }
 
     /// Valid two-host local request (scheduled notify) -> compute (blocked) -> reply (blocked
-    /// notify) image with zero routed packets, matching `tests/fixtures/p19/notify_round_bound.toml`.
+    /// notify) image with zero routed packets, matching `tests/fixtures/notifications/notify_round_bound.toml`.
     pub(crate) fn local_request_reply_image() -> SimulationImage {
         use crate::{
             CollectiveAlgorithm, CollectiveChannelPolicy, CollectiveChunkPolicy, CollectivePhase,

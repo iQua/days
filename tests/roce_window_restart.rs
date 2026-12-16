@@ -20,8 +20,8 @@ use tempfile::TempDir;
 #[path = "support/aicb.rs"]
 mod aicb;
 
-const WINDOW: &str = "configs/p16/dcqcn_mlx_window.toml";
-const ACK_FIRST: &str = "configs/p18/roce_ack_first.toml";
+const WINDOW: &str = "configs/dcqcn_controller/dcqcn_mlx_window.toml";
+const ACK_FIRST: &str = "configs/host_priority/roce_ack_first.toml";
 
 fn repo_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
@@ -177,11 +177,11 @@ fn a_window_parked_pacer_restarts_at_the_feedback_that_reopens_its_window() {
     );
 }
 
-/// `configs/p15/roce_gbn_lossy.toml` with an 8,000 B window on each pair and a 100 us timeout:
+/// `configs/roce/roce_gbn_lossy.toml` with an 8,000 B window on each pair and a 100 us timeout:
 /// tail losses leave some window-parked pair without feedback until its timeout fires.
 fn lossy_window_image() -> SimulationImage {
     let directory = TempDir::new().unwrap();
-    let text = fs::read_to_string(repo_path("configs/p15/roce_gbn_lossy.toml")).unwrap();
+    let text = fs::read_to_string(repo_path("configs/roce/roce_gbn_lossy.toml")).unwrap();
     let windowed = text.replace(
         "retransmit_timeout_ns = 1000000\n",
         "retransmit_timeout_ns = 100000\nwindow_bytes = 8000\n",
@@ -418,7 +418,7 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
 /// Scalar processes 2,291,072 events, or 12.95 per data packet.
 #[test]
 fn the_b4_slice_keeps_its_events_per_data_packet() {
-    let image = lower("tests/fixtures/aicb/b4-simai.toml");
+    let image = lower("tests/fixtures/aicb/gpt13b-simai.toml");
     let horizon = aicb::first_segment_end(&image) + 1_000_000;
     let run = days_executor::run_scalar_rounds(&image, Some(horizon)).expect("the slice runs");
     let events = run

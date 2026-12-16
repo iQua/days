@@ -37,7 +37,7 @@ fn tcp_ack_needs_an_arrival_phase_positive_transit_and_a_stable_owner() {
 #[test]
 #[ignore = "requires lake build days_roce_check"]
 fn mixed_join_binds_each_input_to_its_actual_arrival() {
-    let image = compile_config("tests/l16_mixed.toml").unwrap();
+    let image = compile_config("tests/fixtures/leanguard_mixed_transport.toml").unwrap();
     let trace = leanguard_transport::capture(&image, None);
     leanguard_transport::accept(trace.path());
     let path = trace.path().join("progress.csv");
@@ -107,7 +107,7 @@ fn a_cut_preserves_resident_attempts_and_stages_preserve_timing() {
         fs::write(&path, csv.replacen(packet, &changed, 1)).unwrap();
         leanguard_transport::reject(trace.path());
     }
-    let image = compile_config("tests/l16_mixed.toml").unwrap();
+    let image = compile_config("tests/fixtures/leanguard_mixed_transport.toml").unwrap();
     let trace = leanguard_transport::capture(&image, None);
     for (stem, before, after) in [
         ("progress", ",3500,2256,", ",3500,2255,"),

@@ -1,7 +1,5 @@
-# P19 lgchecks fixture: SimAiEcmp on a miniature Spectrum-X rail fabric covering
-# a same-ASW pair (0 -> 2, both on ASW 0, no PSW) and four duplicate explicit flows
-# on one cross-ASW ordered pair (0 -> 4) whose per-pair ordinals 0..3 spread across
-# both PSWs.
+# SimAiEcmp routes one pair within ASW 0 and spreads four flows from GPU 0
+# to GPU 4 across both PSWs according to their per-pair ordinals.
 seed = 11
 duration = 0.01
 

@@ -267,9 +267,9 @@ With `[link.pfc] host_links = true`, a switch can pause a queue pair's host. The
 
 A pair without congestion control has no `[flow.traffic.dcqcn]` table. Its pacer runs at the rate of its source host's link, which is `switch.port_rate`, or the NIC rate on the [Spectrum-X](/docs/configuration/topology#spectrum-x) topology, and sends one MTU per `ceil(MTU * 8e9 / rate)` ns: the link rate exactly when the MTU's bits divide by the rate, and one MTU per tick just below it otherwise. At 1 Gbps with 1,000-byte packets the tick is 8,000 ns; at 100 Gbps with 9,000-byte packets, 720 ns.
 
-What changes at the endpoints? Only the sender's use of the ECN echo. Switches still mark the pair's data by the ECN ramp, and its receiver still echoes the mark on its ACKs and NACKs; the sender ignores the echo, never cuts, and writes no DCQCN record, not even the freeze at completion. Go-back-N, ACKs and NACKs, the retransmission timeout, a fixed `window_bytes` and PFC are those of a DCQCN pair. A scenario may mix the two kinds: in `configs/p17/nocc_mixed.toml`, two DCQCN pairs cut behind a marking queue while two pairs without congestion control keep the link rate.
+What changes at the endpoints? Only the sender's use of the ECN echo. Switches still mark the pair's data by the ECN ramp, and its receiver still echoes the mark on its ACKs and NACKs; the sender ignores the echo, never cuts, and writes no DCQCN record, not even the freeze at completion. Go-back-N, ACKs and NACKs, the retransmission timeout, a fixed `window_bytes` and PFC are those of a DCQCN pair. A scenario may mix the two kinds: in `configs/roce_fixed_rate/roce_fixed_rate_mixed.toml`, two DCQCN pairs cut behind a marking queue while two pairs without congestion control keep the link rate.
 
-This scenario, derived from `configs/p17/nocc_unmarked.toml`, sends two queue pairs into host 0 over a four-switch line, lossless on class 0 and with no ECN ramp:
+This scenario, derived from `configs/roce_fixed_rate/roce_fixed_rate_unmarked.toml`, sends two queue pairs into host 0 over a four-switch line, lossless on class 0 and with no ECN ramp:
 
 ```toml
 seed = 42
@@ -322,7 +322,7 @@ congestion_control = "none"
 retransmit_timeout_ns = 1000000
 ```
 
-Scalar and CPU at 2 workers both end it with `result_bytes=42641 result_fnv1a64=7fe653a9fb044849`. `configs/p17/nocc_gbn_lossy.toml` runs four such pairs, in two incasts, without PFC and on 8-packet queues with an ECN ramp: packets are dropped, NACKs and retransmissions follow, and every pair completes.
+Scalar and CPU at 2 workers both end it with `result_bytes=42641 result_fnv1a64=7fe653a9fb044849`. `configs/roce_fixed_rate/roce_fixed_rate_gbn_lossy.toml` runs four such pairs, in two incasts, without PFC and on 8-packet queues with an ECN ramp: packets are dropped, NACKs and retransmissions follow, and every pair completes.
 
 Three combinations are refused, and each message names the key and its table. A `traffic.dcqcn` table with `"none"`:
 
@@ -353,7 +353,7 @@ Under `"dcqcn"`, written or defaulted, the DCQCN table stays required:
 RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` for its controller, or set `congestion_control = "none"` in `[flow.traffic.roce]`
 ```
 
-What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`nocc_unmarked.toml`); without PFC, Go-back-N repairs the losses (`nocc_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.
+What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`roce_fixed_rate_unmarked.toml`); without PFC, Go-back-N repairs the losses (`roce_fixed_rate_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.
 
 The test in `tests/roce_fixed_rate.rs` compares `"none"` with a DCQCN controller fixed at link rate (`min_rate_gbps = rate_gbps = max_rate_gbps`, with `pacing_interval_ns` at the line-rate tick). Both send and deliver every packet at the same instants, even when packets are marked. The controller words, seeds and mode field differ, so the complete states have different `result_fnv1a64` values.
 

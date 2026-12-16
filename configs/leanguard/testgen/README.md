@@ -12,15 +12,15 @@ do not lower on Days and are excluded. Non-PFC seeds omit inert all-zero
 
 | Seed | Protocol(s) | Starting Point | Derivation |
 | --- | --- | --- | --- |
-| `dcqcn_t26.toml` | DCQCN, AQM | `configs/p14/dcqcn_t26.toml` | Verbatim parameters. |
-| `dcqcn_mlx_blocked.toml` | DCQCN, AQM | `configs/p16/dcqcn_mlx_blocked.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
-| `dcqcn_mlx_coincident.toml` | DCQCN, AQM | `configs/p16/dcqcn_mlx_coincident.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
-| `dcqcn_mlx_pending.toml` | DCQCN, AQM | `configs/p16/dcqcn_mlx_coincident_pending.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
+| `dcqcn_single_flow.toml` | DCQCN, AQM | `configs/dcqcn/dcqcn_single_flow.toml` | Verbatim parameters. |
+| `dcqcn_mlx_blocked.toml` | DCQCN, AQM | `configs/dcqcn_controller/dcqcn_mlx_blocked.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
+| `dcqcn_mlx_coincident.toml` | DCQCN, AQM | `configs/dcqcn_controller/dcqcn_mlx_coincident.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
+| `dcqcn_mlx_pending.toml` | DCQCN, AQM | `configs/dcqcn_controller/dcqcn_mlx_coincident_pending.toml` | Removed inert all-zero PFC and `log_path`; scaled capacity/ECN/size 5x smaller (`duration = 0.004`, `size = 400000`). |
 | `aqm_ecn_ramp.toml` | AQM ECN ramp, DCQCN | `configs/leanguard/aqm_roce_acks_ramp.toml` | Removed inert all-zero PFC; scaled `duration` `0.02 -> 0.003` and `size` `2000000 -> 150000`. |
 | `aqm_ecn_step.toml` | AQM ECN ramp (step), DCQCN | `configs/leanguard/aqm_roce_acks.toml` | Removed inert all-zero PFC; all other parameters unchanged. |
 | `aqm_ecn_bytecap.toml` | AQM ECN ramp (byte cap), DCQCN | `configs/leanguard/taildrop_ecn_bytecap.toml` | Verbatim parameters. |
 | `pfc_switch.toml` | PFC | `configs/leanguard/pfc_switch.toml` | Verbatim parameters. |
-| `pfc_endpoint.toml` | PFC | `configs/p14/leanguard_pfc_executable.toml` | Removed legacy `threading` and `log_path` keys. |
+| `pfc_endpoint.toml` | PFC | `configs/pfc/leanguard_pfc_executable.toml` | Removed legacy `threading` and `log_path` keys. |
 | `sched_drr.toml` | DRR | `configs/leanguard/sched_drr.toml` | Verbatim parameters. |
 | `sched_drr_multi_wrap.toml` | DRR | `configs/leanguard/sched_drr.toml` | Raised flow 0 `pkt_size_dist` `1000 -> 2000` B to exercise `multi_wrap_grant`. |
 | `sched_wfq.toml` | WFQ | `configs/leanguard/sched_wfq.toml` | Verbatim parameters. |

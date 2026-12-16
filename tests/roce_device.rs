@@ -1,6 +1,6 @@
 //! Device RoCE queue pairs and host-link PFC must reproduce Scalar's complete state.
 //!
-//! Resume the `configs/p15/` fixtures with pending retransmission timeouts, parked pacers
+//! Resume the RoCE and host PFC fixtures with pending retransmission timeouts, parked pacers
 //! and paused host classes. Comparisons use full observation and omit Scalar's transition
 //! diagnostics because the devices do not emit them.
 
@@ -10,7 +10,7 @@
     all(feature = "metal", target_vendor = "apple")
 ))]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use days::scenario::compile_config;
 use days_executor::{
@@ -20,30 +20,33 @@ use days_executor::{
 
 /// Every fixture except the release-only HPCC incast, which has its own tests below.
 const FIXTURES: &[&str] = &[
-    "roce_lossless_pfc.toml",
-    "roce_gbn_lossy.toml",
-    "roce_timeout.toml",
-    "roce_nack_only.toml",
-    "roce_cnp_under_pfc.toml",
-    "roce_feedback_priority.toml",
-    "roce_mixed_tcp.toml",
-    "hostpfc_incast_lossless.toml",
-    "hostpfc_multi_qp_tcp.toml",
-    "hostpfc_bidir_drr.toml",
-    "hostpfc_bidir_wrr.toml",
-    "../p16/dcqcn_mlx_window.toml",
+    "roce/roce_lossless_pfc.toml",
+    "roce/roce_gbn_lossy.toml",
+    "roce/roce_timeout.toml",
+    "roce/roce_nack_only.toml",
+    "roce/roce_cnp_under_pfc.toml",
+    "roce/roce_feedback_priority.toml",
+    "roce/roce_mixed_tcp.toml",
+    "host_pfc/host_pfc_incast_lossless.toml",
+    "host_pfc/host_pfc_multi_qp_tcp.toml",
+    "host_pfc/host_pfc_bidir_drr.toml",
+    "host_pfc/host_pfc_bidir_wrr.toml",
+    "dcqcn_controller/dcqcn_mlx_window.toml",
     // Exercise feedback coincident with an alpha tick, a rate increase or an idle
     // decrease check.
-    "../p16/dcqcn_mlx_coincident_qp.toml",
-    "../p16/dcqcn_mlx_coincident_grid_qp.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
 ];
 
-/// Resolve fixture names relative to `configs/p15`, including controller cases in `../p16/...`.
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p15")
+        .join("configs")
         .join(name);
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
+}
+
+fn fixture_stem(name: &str) -> &str {
+    Path::new(name).file_stem().unwrap().to_str().unwrap()
 }
 
 fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> SimulationImage {
@@ -68,7 +71,7 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>) -> RunResult {
 /// Checkpoints of `name` at every `step` ns up to `until` ns.
 fn checkpoints(name: &str, step: u64, until: u64) -> Vec<(String, SimulationImage)> {
     let image = lower(name);
-    let stem = name.trim_start_matches("../p16/").trim_end_matches(".toml");
+    let stem = fixture_stem(name);
     let mut images = Vec::new();
     let mut horizon = step;
     while horizon <= until.min(image.stop_time_ns - 1) {
@@ -89,13 +92,13 @@ fn qp_images() -> Vec<(String, SimulationImage)> {
     let mut images = FIXTURES
         .iter()
         .map(|name| {
-            let stem = name.trim_start_matches("../p16/").trim_end_matches(".toml");
+            let stem = fixture_stem(name);
             (stem.to_owned(), lower(name))
         })
         .collect::<Vec<_>>();
-    images.extend(checkpoints("roce_timeout.toml", 2_500_000, 20_000_000));
+    images.extend(checkpoints("roce/roce_timeout.toml", 2_500_000, 20_000_000));
     images.extend(checkpoints(
-        "hostpfc_multi_qp_tcp.toml",
+        "host_pfc/host_pfc_multi_qp_tcp.toml",
         1_000_000,
         10_000_000,
     ));
@@ -104,7 +107,7 @@ fn qp_images() -> Vec<(String, SimulationImage)> {
     // and remains blocked by the window after RESUME.
     for horizon in [320_513, 352_513] {
         images.extend(checkpoints(
-            "../p16/dcqcn_mlx_window.toml",
+            "dcqcn_controller/dcqcn_mlx_window.toml",
             horizon,
             horizon,
         ));
@@ -129,7 +132,7 @@ fn queue_pairs(
 /// send window while their class is paused.
 #[test]
 fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
-    let stalled = scalar(&lower("roce_nack_only.toml"), None);
+    let stalled = scalar(&lower("roce/roce_nack_only.toml"), None);
     let unpinned_token = queue_pairs(&stalled.host_states).any(|(_, roce)| {
         !roce.pacer_armed
             && roce.snd_una < roce.pacer.total_bytes
@@ -195,8 +198,8 @@ fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
 #[test]
 fn bidirectional_fixtures_put_feedback_behind_a_paused_data_class_under_drr_and_wrr() {
     for (name, deficit) in [
-        ("hostpfc_bidir_drr.toml", true),
-        ("hostpfc_bidir_wrr.toml", false),
+        ("host_pfc/host_pfc_bidir_drr.toml", true),
+        ("host_pfc/host_pfc_bidir_wrr.toml", false),
     ] {
         let image = lower(name);
         let switch_queues = image
@@ -306,7 +309,7 @@ mod cuda {
     #[test]
     #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
     fn cuda_hpcc_incast_matches_scalar() {
-        let image = lower("hpcc_incast64_dragonfly.toml");
+        let image = lower("roce/hpcc_incast64_dragonfly.toml");
         assert_matches("hpcc_incast64_dragonfly", &image, &[(true, 256)]);
     }
 }
@@ -365,7 +368,7 @@ mod metal {
     #[test]
     #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
     fn metal_hpcc_incast_matches_scalar() {
-        let image = lower("hpcc_incast64_dragonfly.toml");
+        let image = lower("roce/hpcc_incast64_dragonfly.toml");
         assert_matches("hpcc_incast64_dragonfly", &image, &[(true, 256)]);
     }
 }

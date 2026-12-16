@@ -18,40 +18,40 @@ use days_executor::{
 };
 use oracle::{EagerDcqcn, rate_state_matches};
 
-/// DCQCN and queue-pair fixtures from `configs/p14`, `configs/p15` and `configs/p16`.
+/// DCQCN and queue-pair fixtures for the controller oracle.
 /// A separate release-only test covers the 64-pair HPCC incast.
 const FIXTURES: [&str; 31] = [
-    "p14/dcqcn_10s_zero_xoff.toml",
-    "p14/dcqcn_1s_zero_xoff.toml",
-    "p14/dcqcn_2s_zero_xoff.toml",
-    "p14/dcqcn_multi_zero_xoff.toml",
-    "p14/dcqcn_simple_zero_xoff.toml",
-    "p14/dcqcn_t26.toml",
-    "p14/dcqcn_t26_pfc.toml",
-    "p14/leanguard_dcqcn_zero_xoff.toml",
-    "p15/hostpfc_bidir_drr.toml",
-    "p15/hostpfc_bidir_wrr.toml",
-    "p15/hostpfc_incast_lossless.toml",
-    "p15/hostpfc_multi_qp_tcp.toml",
-    "p15/roce_allgather_compute_lossy.toml",
-    "p15/roce_allgather_lossless.toml",
-    "p15/roce_cnp_under_pfc.toml",
-    "p15/roce_compute_dag.toml",
-    "p15/roce_feedback_priority.toml",
-    "p15/roce_gbn_lossy.toml",
-    "p15/roce_lossless_pfc.toml",
-    "p15/roce_mixed_tcp.toml",
-    "p15/roce_nack_only.toml",
-    "p15/roce_ring_allreduce_lossless.toml",
-    "p15/roce_ring_lossy.toml",
-    "p15/roce_ring_release_paused.toml",
-    "p15/roce_tcp_mixed_collectives.toml",
-    "p15/roce_timeout.toml",
-    "p16/dcqcn_mlx_coincident.toml",
-    "p16/dcqcn_mlx_coincident_qp.toml",
-    "p16/dcqcn_mlx_coincident_grid_qp.toml",
-    "p16/dcqcn_mlx_coincident_pending.toml",
-    "p16/dcqcn_mlx_window.toml",
+    "dcqcn/dcqcn_10s_zero_xoff.toml",
+    "dcqcn/dcqcn_1s_zero_xoff.toml",
+    "dcqcn/dcqcn_2s_zero_xoff.toml",
+    "dcqcn/dcqcn_multi_zero_xoff.toml",
+    "dcqcn/dcqcn_simple_zero_xoff.toml",
+    "dcqcn/dcqcn_single_flow.toml",
+    "dcqcn/dcqcn_single_flow_pfc.toml",
+    "dcqcn/leanguard_dcqcn_zero_xoff.toml",
+    "host_pfc/host_pfc_bidir_drr.toml",
+    "host_pfc/host_pfc_bidir_wrr.toml",
+    "host_pfc/host_pfc_incast_lossless.toml",
+    "host_pfc/host_pfc_multi_qp_tcp.toml",
+    "roce/roce_allgather_compute_lossy.toml",
+    "roce/roce_allgather_lossless.toml",
+    "roce/roce_cnp_under_pfc.toml",
+    "roce/roce_compute_dag.toml",
+    "roce/roce_feedback_priority.toml",
+    "roce/roce_gbn_lossy.toml",
+    "roce/roce_lossless_pfc.toml",
+    "roce/roce_mixed_tcp.toml",
+    "roce/roce_nack_only.toml",
+    "roce/roce_ring_allreduce_lossless.toml",
+    "roce/roce_ring_lossy.toml",
+    "roce/roce_ring_release_paused.toml",
+    "roce/roce_tcp_mixed_collectives.toml",
+    "roce/roce_timeout.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
+    "dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
+    "dcqcn_controller/dcqcn_mlx_window.toml",
 ];
 
 #[derive(Debug, Default)]
@@ -178,10 +178,10 @@ fn the_lazy_controller_equals_the_eager_oracle_on_every_fixture() {
 fn the_coincident_fixtures_exercise_same_instant_order() {
     let mut total = Coverage::default();
     for name in [
-        "p16/dcqcn_mlx_coincident.toml",
-        "p16/dcqcn_mlx_coincident_qp.toml",
-        "p16/dcqcn_mlx_coincident_grid_qp.toml",
-        "p16/dcqcn_mlx_coincident_pending.toml",
+        "dcqcn_controller/dcqcn_mlx_coincident.toml",
+        "dcqcn_controller/dcqcn_mlx_coincident_qp.toml",
+        "dcqcn_controller/dcqcn_mlx_coincident_grid_qp.toml",
+        "dcqcn_controller/dcqcn_mlx_coincident_pending.toml",
     ] {
         let mut coverage = Coverage::default();
         replay(name, &mut coverage);
@@ -207,7 +207,7 @@ fn the_coincident_fixtures_exercise_same_instant_order() {
 #[ignore = "release-only: 64 queue pairs on a 390-host Dragonfly embedding"]
 fn the_lazy_controller_equals_the_eager_oracle_on_the_hpcc_incast() {
     let mut coverage = Coverage::default();
-    replay("p15/hpcc_incast64_dragonfly.toml", &mut coverage);
+    replay("roce/hpcc_incast64_dragonfly.toml", &mut coverage);
     println!("record=oracle_hpcc {coverage:?}");
     assert!(coverage.feedbacks > 1_000, "{coverage:?}");
     assert_eq!(coverage.freezes, 64, "every pair freezes at completion");

@@ -10,7 +10,7 @@ use days_executor::{
 
 fn check(config_name: &str, backend: Backend, run: impl FnOnce(&SimulationImage) -> RunResult) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/p19")
+        .join("configs/workloads")
         .join(config_name);
     let (validated, _) = compile_config_validated(path, RouteWorkers::serial(), backend).unwrap();
     let image = validated.into_image();

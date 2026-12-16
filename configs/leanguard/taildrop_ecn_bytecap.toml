@@ -1,4 +1,4 @@
-# P19 lgchecks fixture: lowered ECN ramp byte-capacity drop branch on RoCE incast.
+# This RoCE incast exercises the ECN queue's 5,000-byte drop limit.
 seed = 42
 edges = [[0, 1], [1, 2], [2, 3]]
 hosts = [0, 1, 2, 3]

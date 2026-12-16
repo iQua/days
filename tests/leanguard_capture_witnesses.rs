@@ -51,10 +51,10 @@ fn rows(csv: &str) -> Vec<Row> {
 
 #[test]
 fn every_host_injection_and_service_has_a_real_dispatch() {
-    for config in [
-        "leanguard/sched_fifo",
-        "p15/roce_feedback_priority",
-        "p15/hostpfc_multi_qp_tcp",
+    for (config, expect_roce_ack) in [
+        ("leanguard/sched_fifo", false),
+        ("roce/roce_feedback_priority", true),
+        ("host_pfc/host_pfc_multi_qp_tcp", true),
     ] {
         let image = compile_config(format!("configs/{config}.toml")).unwrap();
         let (result, w) = capture(&image, None);
@@ -74,7 +74,7 @@ fn every_host_injection_and_service_has_a_real_dispatch() {
         }
         assert_eq!(injected.len() as u128, result.summary.sourced_packets);
         assert_eq!(starts, result.departures.len());
-        if config.contains("p15") {
+        if expect_roce_ack {
             assert!(w.packets.contains(",roce_ack,"));
         }
     }
@@ -82,7 +82,7 @@ fn every_host_injection_and_service_has_a_real_dispatch() {
 
 #[test]
 fn each_cnp_links_one_marked_arrival_to_one_sender_delivery() {
-    let image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let (_, w) = capture(&image, None);
     let events = rows(&w.events);
     let mut cnps = BTreeSet::new();
@@ -125,8 +125,8 @@ fn captured_prefix_and_suffix_match_metal_with_both_stream_settings() {
     for (file, cut) in [
         ("configs/leanguard/ecmp_fattree_short.toml", 601),
         ("configs/leanguard/fifo_pfc.toml", 20_000),
-        ("configs/p14/dcqcn_t26.toml", 600),
-        ("tests/l16_mixed.toml", 13_000),
+        ("configs/dcqcn/dcqcn_single_flow.toml", 600),
+        ("tests/fixtures/leanguard_mixed_transport.toml", 13_000),
     ] {
         let mut image = compile_config(file).unwrap();
         for end in [Some(cut), None] {
@@ -193,7 +193,7 @@ fn producer_checkpoints_preserve_route_positions_queues_timers_and_credits() {
 
 #[test]
 fn mixed_join_progress_binds_each_trigger_to_its_own_transport() {
-    let image = compile_config("tests/l16_mixed.toml").unwrap();
+    let image = compile_config("tests/fixtures/leanguard_mixed_transport.toml").unwrap();
     let (_, w) = capture(&image, None);
     let sources: BTreeMap<_, _> = rows(&w.transport.sources)
         .into_iter()
@@ -231,9 +231,9 @@ fn lean_reads_fresh_prefix_and_resumed_witnesses_and_rejects_a_missing_dispatch(
     };
     for path in [
         "configs/leanguard/ecmp_fattree_short.toml",
-        "configs/p14/dcqcn_t26.toml",
+        "configs/dcqcn/dcqcn_single_flow.toml",
         "configs/leanguard/fifo_pfc.toml",
-        "tests/l16_mixed.toml",
+        "tests/fixtures/leanguard_mixed_transport.toml",
     ] {
         let mut image = compile_config(path).unwrap();
         for end in [Some(0), Some(2020), None] {

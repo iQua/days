@@ -24,7 +24,7 @@ const ECHOING: [&str; 6] = [
 
 fn run(name: &str) -> RunResult {
     let image =
-        compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/p15/{name}")))
+        compile_config(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("configs/roce/{name}")))
             .unwrap_or_else(|error| panic!("{name} must lower: {error}"));
     run_scalar_with_observations(&image, None, ObservationMode::Full)
         .unwrap_or_else(|error| panic!("{name} must run: {error}"))

@@ -1,5 +1,5 @@
 # Days testgen seed (PFC, minimal 2-node XOFF overshoot and XON undershoot).
-# Provenance: derived from configs/p14/leanguard_pfc_executable.toml (originally derived from
+# Provenance: derived from configs/pfc/leanguard_pfc_executable.toml (originally derived from
 # configs/ci/leanguard_pfc.toml). Removed legacy threading and log_path keys; all simulation
 # parameters unchanged.
 

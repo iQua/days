@@ -1,0 +1,73 @@
+# Variant of configs/dcqcn/dcqcn_multi_zero_xoff.toml with 2 MB flows and a 10 ms stop.
+# At 5 Gb/s a 1 us tick earns only 625 B of credit toward a 1,000 B packet.
+# At 1.7 ms tests/dcqcn_device.rs checks that a blocked source has an armed
+# controller and a single live pacing timer chain.
+
+# DCQCN multi-flow example for trace-checker experiments.
+
+seed = 42
+edges = [[0, 1], [1, 2], [2, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.01
+log_path = "logs/dcqcn_multi"
+
+[switch]
+port_rate = 1000000000
+capacity = 512
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 512_000
+ecn = { kmin_bytes = 103_000, kmax_bytes = 103_000, pmax = 1 }
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+# 0 disables drops at the PFC ingress buffer (lossless L2).
+buffer_capacity = [0, 0, 0, 0, 0, 0, 0, 0]
+xoff = [0, 0, 0, 0, 0, 0, 0, 0]
+xon = [0, 0, 0, 0, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[0, 3]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 5.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+rp_timer_ns = 100000
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0
+
+[[flow]]
+flow_type = "DCQCN"
+graph = [[1, 2]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 2000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 5.0
+min_rate_gbps = 1.0
+max_rate_gbps = 10.0
+g = 0.5
+ai_rate_gbps = 0.5
+hai_rate_gbps = 1.0
+rp_timer_ns = 100000
+cnp_interval_ns = 10000
+pacing_interval_ns = 1000
+cnp_priority = 0

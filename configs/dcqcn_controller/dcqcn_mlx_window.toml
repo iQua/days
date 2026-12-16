@@ -1,0 +1,136 @@
+# Three sources send to host 0 with class 3 data and class 0 feedback, as in
+# configs/host_pfc/host_pfc_incast_lossless.toml. ECN marking at 5% of a 300-packet queue
+# reduces rates and shrinks the variable windows on hosts 2 and 3 (20,000 and 8,000 B).
+# Host 1 has two fixed windows. The 200,000 B pair drives pauses while the 4,000 B pair
+# earns one packet every 8 us and can stall on its window alone. XON at 18,000 B lets a
+# pause begin and end during that stall.
+# tests/roce_window.rs checks that the stalled pair earns no credit until feedback,
+# that RESUME leaves it parked and that every pair completes.
+seed = 42
+edges = [[0, 1], [1, 2], [2, 3]]
+hosts = [0, 1, 2, 3]
+duration = 0.05
+
+[switch]
+port_rate = 1000000000
+capacity = 300
+discipline = "FIFO"
+drop = "TailDrop"
+ecn_capacity_bytes = 300_000
+ecn = { kmin_bytes = 15_000, kmax_bytes = 15_000, pmax = 1 }
+
+[link]
+mode = "Pfc"
+
+[link.pfc]
+host_links = true
+buffer_capacity = [0, 0, 0, 100000, 0, 0, 0, 0]
+xoff = [0, 0, 0, 20000, 0, 0, 0, 0]
+xon = [0, 0, 0, 18000, 0, 0, 0, 0]
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[1, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 0
+window_bytes = 200000
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[2, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 0
+window_bytes = 20000
+variable_window = true
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[3, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 1000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 0
+window_bytes = 8000
+variable_window = true
+
+[[flow]]
+flow_type = "RoCE"
+priority = 3
+graph = [[1, 0]]
+
+[flow.traffic]
+initial_delay = 0.0
+size = 1000000
+arr_dist = { type = "Uniform", low = 1, high = 1 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
+
+[flow.traffic.dcqcn]
+rate_gbps = 1.0
+min_rate_gbps = 0.01
+max_rate_gbps = 1.0
+g = 0.00390625
+ai_rate_gbps = 0.005
+hai_rate_gbps = 0.05
+rp_timer_ns = 50000
+pacing_interval_ns = 8000
+
+[flow.traffic.roce]
+retransmit_timeout_ns = 0
+feedback_priority = 0
+window_bytes = 4000
+

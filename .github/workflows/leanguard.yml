@@ -131,7 +131,7 @@ jobs:
             checkers: days_tcp_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
             coverage_checkers: days_tcp_check
           - protocol: dcqcn
-            config: configs/p14/dcqcn_t26.toml
+            config: configs/dcqcn/dcqcn_single_flow.toml
             checkers: days_dcqcn_check:trace,days_aqm_check,days_mechanisms_check:fifo,days_mechanisms_check:taildrop
             coverage_checkers: days_dcqcn_check:trace,days_aqm_check
           - protocol: aqm

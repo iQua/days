@@ -16,11 +16,11 @@ use days_executor::{
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/p19/notify_round_bound.toml"
+    "/tests/fixtures/notifications/notify_round_bound.toml"
 );
 const LOSSY_ROUTED_TCP_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/p19/notify_routed_tcp_lossy.toml"
+    "/tests/fixtures/notifications/notify_routed_tcp_lossy.toml"
 );
 
 const BASE_HEADER: &str = r#"

@@ -21,14 +21,14 @@ use days_executor::{
 /// with checkpoint-free resident packets), TCP with queue pairs, DCQCN rows, stages over RoCE, over
 /// RoCE and TCP, and with compute stages, and an open-loop image.
 const FIXTURES: &[&str] = &[
-    "configs/p15/roce_gbn_lossy.toml",
-    "configs/p15/roce_lossless_pfc.toml",
-    "configs/p16/dcqcn_mlx_window.toml",
-    "configs/p15/hostpfc_multi_qp_tcp.toml",
-    "configs/p14/dcqcn_1s_zero_xoff.toml",
-    "configs/p15/roce_ring_allreduce_lossless.toml",
-    "configs/p15/roce_tcp_mixed_collectives.toml",
-    "configs/p15/roce_compute_dag.toml",
+    "configs/roce/roce_gbn_lossy.toml",
+    "configs/roce/roce_lossless_pfc.toml",
+    "configs/dcqcn_controller/dcqcn_mlx_window.toml",
+    "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
+    "configs/dcqcn/dcqcn_1s_zero_xoff.toml",
+    "configs/roce/roce_ring_allreduce_lossless.toml",
+    "configs/roce/roce_tcp_mixed_collectives.toml",
+    "configs/roce/roce_compute_dag.toml",
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
 ];
 
@@ -171,11 +171,11 @@ const STAGELESS_PLAN_BYTES: &[(&str, usize, usize)] = &[
         1_417_280,
         1_417_256,
     ),
-    ("configs/p14/dcqcn_1s_zero_xoff.toml", 261_120, 261_096),
-    ("configs/p15/roce_lossless_pfc.toml", 854_720, 854_696),
-    ("configs/p15/roce_gbn_lossy.toml", 668_352, 668_328),
+    ("configs/dcqcn/dcqcn_1s_zero_xoff.toml", 261_120, 261_096),
+    ("configs/roce/roce_lossless_pfc.toml", 854_720, 854_696),
+    ("configs/roce/roce_gbn_lossy.toml", 668_352, 668_328),
     (
-        "configs/p15/hostpfc_multi_qp_tcp.toml",
+        "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
         5_509_776,
         5_509_752,
     ),
@@ -474,12 +474,12 @@ fn a_windowed_pairs_staging_is_bounded_by_its_window() {
     }
 }
 
-/// `configs/p15/hostpfc_multi_qp_tcp.toml` with a window on every queue pair: three pairs on host
+/// `configs/host_pfc/host_pfc_multi_qp_tcp.toml` with a window on every queue pair: three pairs on host
 /// 1 (and one each on hosts 2 and 3, beside host 2's TCP flow) pace 1 Gb/s each into a 1 Gb/s host
 /// link, so host 1's queue grows until the windows bind.
 fn windowed_multi_qp(window_bytes: u64) -> SimulationImage {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p15/hostpfc_multi_qp_tcp.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/host_pfc/host_pfc_multi_qp_tcp.toml");
     let config = std::fs::read_to_string(&path).expect("fixture must read");
     let windowed = config.replace(
         "feedback_priority = 0\n",
@@ -493,7 +493,7 @@ fn windowed_multi_qp(window_bytes: u64) -> SimulationImage {
     compile_text(&windowed)
 }
 
-/// Widen `configs/p15/roce_ring_release_paused.toml` to `ranks` hosts. The RingAllReduce visits
+/// Widen `configs/roce/roce_ring_release_paused.toml` to `ranks` hosts. The RingAllReduce visits
 /// even hosts then odd ones. A background RoCE pair keeps class 3 paused at the last host while
 /// its stages are released. Vary host-link PFC, stage transport and the retransmission timeout
 /// for stage pairs with a 20,000-byte window.
@@ -507,8 +507,8 @@ enum Variant {
 }
 
 fn widened_release_paused(ranks: usize, variant: Variant) -> SimulationImage {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("configs/p15/roce_ring_release_paused.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("configs/roce/roce_ring_release_paused.toml");
     let config = std::fs::read_to_string(&path).expect("fixture must read");
     let list = |values: &[usize]| {
         values
@@ -618,7 +618,7 @@ fn retry_images() -> Vec<(&'static str, SimulationImage)> {
         ("hostpfc_multi_qp_window_50000", windowed_multi_qp(50_000)),
         (
             "hostpfc_multi_qp_tcp",
-            lower("configs/p15/hostpfc_multi_qp_tcp.toml"),
+            lower("configs/host_pfc/host_pfc_multi_qp_tcp.toml"),
         ),
         (
             "release_paused_ring16",
@@ -653,7 +653,7 @@ fn check_cap_two_allgather(
         days_executor::DeviceCapacityCaps,
     ) -> (days_executor::RunResult, usize),
 ) {
-    let image = lower("configs/p16/rail_mini_tcp_allgather.toml");
+    let image = lower("configs/rail/rail_mini_tcp_allgather.toml");
     let caps = days_executor::DeviceCapacityCaps {
         channel_events_per_stream: Some(2),
         ..days::STOCK_CAPACITY_CAPS
@@ -676,7 +676,7 @@ mod metal {
 
     #[test]
     fn ledger_retry_only_grows_tcp_senders() {
-        let image = super::lower("configs/p15/roce_tcp_mixed_collectives.toml");
+        let image = super::lower("configs/roce/roce_tcp_mixed_collectives.toml");
         let mut config = MetalConfig::default();
         config.capacity_caps.tcp_ledger_segments_per_flow = Some(0);
         let run = run_metal_with_observations(&image, None, config, ObservationMode::Summary)

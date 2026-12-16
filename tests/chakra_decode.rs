@@ -76,7 +76,7 @@ fn oracle(et: &Path) {
 
 #[test]
 fn p16_et_matches_pinned_jsonizer() {
-    oracle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chakra/mini_b4.0.et"));
+    oracle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chakra/mini_gpt13b.0.et"));
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn wrong_wire_oneof_members_preserve_the_previous_value() {
 fn malformed_wrong_wire_oneof_names_the_rank_file_and_record() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("case.toml");
-    let (topology, _) = include_str!("fixtures/aicb/b4-simai.toml")
+    let (topology, _) = include_str!("fixtures/aicb/gpt13b-simai.toml")
         .split_once("[workload.aicb]")
         .unwrap();
     let topology = topology

@@ -114,7 +114,7 @@ discipline = "FIFO"
 drop = "TailDrop"
 "#;
 
-const RAIL_BASE: &str = include_str!("../configs/p16/rail_mini_tcp_allgather.toml");
+const RAIL_BASE: &str = include_str!("../configs/rail/rail_mini_tcp_allgather.toml");
 
 #[test]
 #[ignore = "requires lake build days_collective_check"]
@@ -230,7 +230,7 @@ retransmit_timeout_ns = 1000000
     });
 
     // 3. Ungated rail notify root with 5000 ns start_ns.
-    let rail_dir = capture_path("configs/p16/rail_mini_tcp_allgather.toml", None);
+    let rail_dir = capture_path("configs/rail/rail_mini_tcp_allgather.toml", None);
     accept(rail_dir.path());
     mutate_and_reject(rail_dir.path(), "groups", |s| {
         s.replacen(",0,5000,0,4008003,", ",0,5001,0,4008003,", 1)
@@ -245,7 +245,7 @@ retransmit_timeout_ns = 1000000
 #[ignore = "requires lake build days_collective_check"]
 fn sparse_ranks_and_zero_send_inheritance_check_independently() {
     // 1. Two bytes per rank across four ranks leave some ranks isolated.
-    let dir = capture_path("tests/p21_a6-lean_seeded.toml", None);
+    let dir = capture_path("tests/fixtures/leanguard_seeded_collective.toml", None);
     accept(dir.path());
     mutate_and_reject(dir.path(), "groups", |s| {
         s.replacen(
@@ -300,7 +300,7 @@ pacing_interval_ns = 500
 [collective.traffic.roce]
 retransmit_timeout_ns = 1000000
 "#,
-        include_str!("p21_a6-lean_seeded.toml")
+        include_str!("fixtures/leanguard_seeded_collective.toml")
     );
     let dir = capture_toml(&sparse_chain, None);
     accept(dir.path());
@@ -546,11 +546,11 @@ after = "c2"
 #[test]
 #[ignore = "requires lake build days_collective_check"]
 fn mixed_tcp_and_roce_joins_check_with_prefixes_and_mutations() {
-    // 1. l16_mixed.toml across zero prefix, mid-run prefix, and full run.
+    // 1. fixtures/leanguard_mixed_transport.toml across zero prefix, mid-run prefix, and full run.
     for cut in [Some(0), Some(13_000), None] {
-        accept(capture_path("tests/l16_mixed.toml", cut).path());
+        accept(capture_path("tests/fixtures/leanguard_mixed_transport.toml", cut).path());
     }
-    let dir = capture_path("tests/l16_mixed.toml", None);
+    let dir = capture_path("tests/fixtures/leanguard_mixed_transport.toml", None);
     accept(dir.path());
     // Mutating carrier in progress.csv, transport in groups.csv, or dropping one join input must reject.
     mutate_and_reject(dir.path(), "progress", |s| s.replacen(",roce,", ",tcp,", 1));
@@ -569,7 +569,8 @@ fn mixed_tcp_and_roce_joins_check_with_prefixes_and_mutations() {
     });
 
     // Confirm the legacy single-carrier collective CSV still refuses mixed inbound joins.
-    let (image, _) = compile_config_with_witnesses("tests/l16_mixed.toml").unwrap();
+    let (image, _) =
+        compile_config_with_witnesses("tests/fixtures/leanguard_mixed_transport.toml").unwrap();
     let (result, _) = run_scalar_with_witnesses(&image, None).unwrap();
     let err =
         collective_transitions_csv(&result.diagnostics.unwrap().mechanism_transitions, &image)
@@ -630,8 +631,8 @@ after = ["tcp_ring", "roce_a2a"]
 #[ignore = "requires lake build days_collective_check"]
 fn timing_nvlink_lanes_and_real_configs_certify() {
     // Mid-notify in-flight cut (notify fires at 5001, arrives at 6750) and full run.
-    accept(capture_path("configs/p16/rail_mini_tcp_allgather.toml", Some(5_500)).path());
-    let dir = capture_path("configs/p16/rail_mini_tcp_allgather.toml", None);
+    accept(capture_path("configs/rail/rail_mini_tcp_allgather.toml", Some(5_500)).path());
+    let dir = capture_path("configs/rail/rail_mini_tcp_allgather.toml", None);
     accept(dir.path());
     // Mutating rail NVLink parameters, notify lead/lane, channel min_delay, or notify delivery time must reject.
     mutate_and_reject(dir.path(), "rail", |s| {
@@ -652,11 +653,11 @@ fn timing_nvlink_lanes_and_real_configs_certify() {
 
     // Replay RoCE, mixed transport, rail and AICB prefixes, plus a TCP control without collectives.
     for (config, cut) in [
-        ("configs/p15/roce_compute_dag.toml", Some(50_000)),
-        ("configs/p15/roce_ring_lossy.toml", Some(50_000)),
-        ("configs/p15/roce_tcp_mixed_collectives.toml", Some(50_000)),
-        ("configs/p16/rail_mini_roce.toml", Some(50_000)),
-        ("tests/fixtures/aicb/b4-simai.toml", Some(100_000)),
+        ("configs/roce/roce_compute_dag.toml", Some(50_000)),
+        ("configs/roce/roce_ring_lossy.toml", Some(50_000)),
+        ("configs/roce/roce_tcp_mixed_collectives.toml", Some(50_000)),
+        ("configs/rail/rail_mini_roce.toml", Some(50_000)),
+        ("tests/fixtures/aicb/gpt13b-simai.toml", Some(100_000)),
         ("configs/leanguard/tcp_reno.toml", Some(100_000)),
     ] {
         accept(capture_path(config, cut).path());

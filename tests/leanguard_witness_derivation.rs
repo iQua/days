@@ -730,7 +730,7 @@ fn gap3_ordinary_tcp_first_send_binds_to_declared_delay() {
 // Fixed-rate RoCE takes its rate from the host link and its tick interval from MTU serialization.
 
 fn gap4_toml(port_rate: u64) -> String {
-    let base = include_str!("../configs/p17/nocc_marked.toml");
+    let base = include_str!("../configs/roce_fixed_rate/roce_fixed_rate_marked.toml");
     let mut parts = base.split("[[flow]]");
     let header = parts.next().unwrap();
     let first_flow = parts.next().unwrap();

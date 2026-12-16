@@ -122,7 +122,8 @@ fn replay_charges_whole_packets_and_observes_half_open_duration() {
 #[test]
 fn replay_checks_rational_pacing_through_a_silent_tick_and_short_tail() {
     let (mut image, routing) = lower(
-        &include_str!("../configs/p14/dcqcn_t26.toml").replace("size = 20_000", "size = 1250"),
+        &include_str!("../configs/dcqcn/dcqcn_single_flow.toml")
+            .replace("size = 20_000", "size = 1250"),
     );
     // Configure standalone Rate through the image API on links from the lowerer.
     let g = &mut image.host_states[0].generators[0];
@@ -208,7 +209,7 @@ fn replay_requires_the_data_and_control_channels_and_all_monitor_priorities() {
 fn replay_matches_pause_and_resume_and_recomputes_marking() {
     let c = Capture::new("configs/leanguard/fifo_pfc.toml", &[Some(6021), None]);
     c.corrupt(0, "packets", ",5,3,1\n", ",5,3,0\n", "PFC");
-    let c = Capture::new("configs/p14/dcqcn_t26.toml", &[None]);
+    let c = Capture::new("configs/dcqcn/dcqcn_single_flow.toml", &[None]);
     c.corrupt(0, "events", ",admitted,1,", ",admitted,0,", "admission");
     c.corrupt(0, "packets", ",data,1000,", ",roce_data,1000,", "kind");
 }
@@ -234,9 +235,12 @@ fn replay_selects_fresh_eligible_heads_and_prioritizes_feedback() {
         );
         Capture::run(image, routing, &[Some(2111), None]);
     }
-    let c = Capture::new("configs/p15/roce_feedback_priority.toml", &[Some(80000)]);
+    let c = Capture::new("configs/roce/roce_feedback_priority.toml", &[Some(80000)]);
     c.corrupt(0, "packets", ",roce_ack,", ",dcqcn_cnp,", "kind");
-    Capture::new("tests/l16_mixed.toml", &[Some(13000), None]);
+    Capture::new(
+        "tests/fixtures/leanguard_mixed_transport.toml",
+        &[Some(13000), None],
+    );
 }
 
 #[test]
@@ -259,7 +263,7 @@ fn replay_derives_selection_from_waiters_and_resumes_paused_sp() {
 #[test]
 fn replay_keeps_parked_host_pacers_through_a_pause_and_restarts_on_the_grid() {
     let c = Capture::new(
-        "configs/p15/hostpfc_multi_qp_tcp.toml",
+        "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
         &[Some(320001), Some(500000)],
     );
     c.corrupt(
@@ -273,7 +277,7 @@ fn replay_keeps_parked_host_pacers_through_a_pause_and_restarts_on_the_grid() {
 
 #[test]
 fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
-    let before = Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(552000), None]);
+    let before = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(552000), None]);
     before.corrupt(
         0,
         "packets",
@@ -281,7 +285,7 @@ fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
         "final,463,0,tcp_data,1000,0,",
         "resident packet 463",
     );
-    let after = Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(552001), None]);
+    let after = Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(552001), None]);
     after.corrupt(
         0,
         "packets",
@@ -290,10 +294,10 @@ fn replay_keeps_wire_ce_separate_from_tcp_sender_ledger() {
         "resident packet 463",
     );
     for cut in [552500, 552960] {
-        Capture::new("configs/p15/roce_mixed_tcp.toml", &[Some(cut), None]);
+        Capture::new("configs/roce/roce_mixed_tcp.toml", &[Some(cut), None]);
     }
     let (image, routing) = lower(
-        &include_str!("../configs/p15/roce_mixed_tcp.toml")
+        &include_str!("../configs/roce/roce_mixed_tcp.toml")
             .replace("duration = 0.02", "duration = 0.0005525"),
     );
     let short = Capture::run(image, routing, &[None]);

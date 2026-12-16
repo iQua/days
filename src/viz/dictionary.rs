@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn rail_notifies_have_stages_but_no_physical_link_rows() {
-        let text = include_str!("../../configs/p16/rail_mini_roce.toml");
+        let text = include_str!("../../configs/rail/rail_mini_roce.toml");
         let image = compile(text);
         let dict = dictionary(text, &image, 1, 0, 1, 0, None).unwrap();
         assert_eq!(dict.hardware.len(), 14);
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn streams_are_keyed_by_operation_and_role() {
-        let text = include_str!("../../configs/p15/roce_compute_dag.toml")
+        let text = include_str!("../../configs/roce/roce_compute_dag.toml")
             .replace("[[compute]]", "[[compute]]\nstream = 7")
             .replace("[[collective]]", "[[collective]]\nstream = 2");
         let image = compile(&text);
@@ -471,8 +471,8 @@ mod tests {
 
     #[test]
     fn large_projections_retain_one_path_and_cover_every_link_once() {
-        let text =
-            include_str!("../../configs/p16/rail_mini_roce.toml").replace("gpus = 8", "gpus = 128");
+        let text = include_str!("../../configs/rail/rail_mini_roce.toml")
+            .replace("gpus = 8", "gpus = 128");
         let image = compile(&text);
         let dict = dictionary(&text, &image, 1, 0, 1, 0, None).unwrap();
         // 128 host links and 64 × 2 uplinks in each direction. Four tier pairs

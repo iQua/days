@@ -1989,7 +1989,7 @@ pkt_size_dist = {{ type = "DiscreteUniform", low = {packet}, high = {packet} }}
     #[test]
     fn same_resume_controller_diagnostics_are_ordered_by_flow() {
         let image = compile(
-            &std::fs::read_to_string("configs/p15/hostpfc_multi_qp_tcp.toml")
+            &std::fs::read_to_string("configs/host_pfc/host_pfc_multi_qp_tcp.toml")
                 .unwrap()
                 .replace(
                     "kmin_bytes = 300_000, kmax_bytes = 300_000",

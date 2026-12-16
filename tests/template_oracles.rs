@@ -222,7 +222,7 @@ fn check_both_dense_stages(o: &Oracle) {
 
 #[test]
 fn the_committed_oracles_pin_both_dense_stages_and_both_moe_gradient_buckets() {
-    for name in ["reduced-dense-megatron.toml", "b4-megatron.toml"] {
+    for name in ["reduced-dense-megatron.toml", "gpt13b-megatron.toml"] {
         check_both_dense_stages(&oracle(name));
     }
     for name in ["reduced-moe-simai.toml", "smoke-simai.toml"] {
@@ -783,7 +783,7 @@ mod native {
 
     #[test]
     fn nonzero_tp_gradient_classes_use_separate_sum_and_avg_reductions() {
-        let text = include_str!("../configs/p19/inkling-mini.toml");
+        let text = include_str!("../configs/workloads/inkling-mini.toml");
         let config: toml::Table = toml::from_str(text).unwrap();
         let mut replicas = config["workload"]["template"]["tp_replicas"].clone();
         let sum = replicas["sum"].as_integer().unwrap() - 1024;
@@ -1113,7 +1113,7 @@ mod native {
 
     #[test]
     fn b4_dense_native_pp1_matches_both_actual_pp2_stage_chains() {
-        compare("b4-megatron.toml", "b4", false);
+        compare("gpt13b-megatron.toml", "b4", false);
     }
 
     #[test]

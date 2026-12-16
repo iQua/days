@@ -7880,7 +7880,7 @@ mod tests {
         SourceTraffic, parsed_decimal,
     };
 
-    const RAIL: &str = include_str!("../../configs/p16/rail_mini_tcp_allgather.toml");
+    const RAIL: &str = include_str!("../../configs/rail/rail_mini_tcp_allgather.toml");
     const SMOKE: &str = include_str!("../../configs/ci/executor_smoke.toml");
     const ENDPOINTS: &str = "sources = [0, 1, 2, 3, 4, 5, 6, 7]\nsinks = [1, 2, 3, 4, 5, 6, 7, 0]";
 
@@ -7912,7 +7912,7 @@ mod tests {
     fn ecmp_only_leaves_stage_buffers_unallocated() {
         let mut inputs = None;
         super::compile_text_impl::<true, false>(
-            include_str!("../../configs/p16/rail_mini_roce.toml"),
+            include_str!("../../configs/rail/rail_mini_roce.toml"),
             super::RouteWorkers::serial(),
             None,
             super::Backend::Scalar,
@@ -8840,7 +8840,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
 
         #[test]
         fn p21_l9_fabricated_nack_width() {
-            let lossy = include_str!("../../configs/p15/roce_gbn_lossy.toml");
+            let lossy = include_str!("../../configs/roce/roce_gbn_lossy.toml");
             for (width, cut) in [(40, 255_320), (64, 263_512), (80, 255_640)] {
                 let text = lossy.replace(
                     "[flow.traffic.roce]",
@@ -9090,7 +9090,7 @@ buffer_capacity = [6000, 500, 500, 0, 0, 0, 0, 0]
     fn duration_is_an_alternative_to_bytes_including_template_bytes() {
         assert!(lower(&SMOKE.replace("size = 4096", "duration = 0.00001")).is_ok());
         assert!(lower(&SMOKE.replace("size = 4096", "")).is_err());
-        let template = include_str!("../../configs/p19/inkling-mini.toml");
+        let template = include_str!("../../configs/workloads/inkling-mini.toml");
         assert!(lower(template).is_ok());
         let both = template.replace("initial_delay = 0.0", "initial_delay = 0.0\nduration = 0.1");
         assert!(lower(&both).is_err());

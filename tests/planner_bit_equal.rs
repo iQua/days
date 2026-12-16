@@ -42,12 +42,12 @@ const FIXTURES: &[&str] = &[
     "configs/benchmarks/width_via_load/fattree_k32_target_w01000.toml",
     // P15 lane R4: RoCE queue pairs (the RoCE region), and host-link PFC with a feedback class
     // apart from the data class (host rows, the class word).
-    "configs/p15/roce_gbn_lossy.toml",
-    "configs/p15/hostpfc_multi_qp_tcp.toml",
+    "configs/roce/roce_gbn_lossy.toml",
+    "configs/host_pfc/host_pfc_multi_qp_tcp.toml",
     // P16 G2: collective and compute stages over RoCE and TCP, whose arenas are charged per host
     // chain (ruling G7), and the outbox capacity that sums them.
-    "configs/p15/roce_compute_dag.toml",
-    "configs/p15/roce_tcp_mixed_collectives.toml",
+    "configs/roce/roce_compute_dag.toml",
+    "configs/roce/roce_tcp_mixed_collectives.toml",
 ];
 
 const TEST_CAPS: DeviceCapacityCaps = DeviceCapacityCaps {
@@ -211,13 +211,13 @@ fn rate_image() -> SimulationImage {
 }
 
 /// The DCQCN fixture with inert PFC state. P16 D1 (ruling D10, condition 4): the legacy-format
-/// `configs/dcqcn_1s.toml` no longer lowers, so this reads `configs/p14/dcqcn_1s_zero_xoff.toml`,
+/// `configs/dcqcn_1s.toml` no longer lowers, so this reads `configs/dcqcn/dcqcn_1s_zero_xoff.toml`,
 /// which at `main` 9ff20ea lowered to the byte-identical image of the old splice (zero XOFF/XON
 /// into the legacy file) with an equal Metal sizing report
 /// (`days-gpu/evidence/P16/dcqcn-impl/planner-pin-move.txt`). The test pins no hash: it requires
 /// host and device planning to agree on this image.
 fn compile_dcqcn_inert_pfc_fixture() -> SimulationImage {
-    let path = fixture_path("configs/p14/dcqcn_1s_zero_xoff.toml");
+    let path = fixture_path("configs/dcqcn/dcqcn_1s_zero_xoff.toml");
     compile_config(&path)
         .unwrap_or_else(|error| panic!("failed to lower the DCQCN inert-PFC fixture: {error}"))
 }

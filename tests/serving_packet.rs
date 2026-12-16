@@ -542,11 +542,15 @@ fn h1_scalar_window_on_128_gpus() {
         .collect();
     let mut stops = 0;
     let start = std::time::Instant::now();
-    let mut fabric = PacketFabric::new("configs/serving/h1-128.toml", &cfg, |image, stop| {
-        stops += 1;
-        assert_eq!(stop, stops * 1_000_000);
-        days_executor::run_scalar(image, Some(stop)).map_err(|e| e.to_string())
-    })
+    let mut fabric = PacketFabric::new(
+        "configs/serving/dense_prefill_decode_128.toml",
+        &cfg,
+        |image, stop| {
+            stops += 1;
+            assert_eq!(stop, stops * 1_000_000);
+            days_executor::run_scalar(image, Some(stop)).map_err(|e| e.to_string())
+        },
+    )
     .unwrap();
     let log = run(&cfg, &requests, &mut fabric).unwrap();
     let elapsed = start.elapsed();

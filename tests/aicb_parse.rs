@@ -33,7 +33,7 @@ fn column_counts(trace: &Trace) -> BTreeMap<(Column, Algorithm, GroupKind), usiz
 
 #[test]
 fn b4_dense_trace_parses_as_simai_reads_it() {
-    let trace = parse_trace(&fixture("b4-gpt13b-w128-tp8-pp2-gbs8.txt")).expect("b4 parses");
+    let trace = parse_trace(&fixture("gpt13b-w128-tp8-pp2-gbs8.txt")).expect("b4 parses");
     assert_eq!(
         trace.header,
         Header {

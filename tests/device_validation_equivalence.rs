@@ -21,14 +21,18 @@ use num_bigint::BigUint;
 /// Every scenario in these directories that lowers.
 const CORPUS: &[&str] = &[
     "configs/ci",
-    "configs/p14",
-    "configs/p15",
-    "configs/p16",
-    "configs/p17",
+    "configs/dcqcn",
+    "configs/pfc",
+    "configs/roce",
+    "configs/host_pfc",
+    "configs/dcqcn_controller",
+    "configs/rail",
+    "configs/roce_windows",
+    "configs/roce_fixed_rate",
 ];
 const AICB: &[&str] = &[
-    "tests/fixtures/aicb/b4-simai.toml",
-    "tests/fixtures/aicb/b4-megatron.toml",
+    "tests/fixtures/aicb/gpt13b-simai.toml",
+    "tests/fixtures/aicb/gpt13b-megatron.toml",
     "tests/fixtures/aicb/reduced-dense-simai.toml",
     "tests/fixtures/aicb/reduced-dense-megatron.toml",
     "tests/fixtures/aicb/reduced-moe-simai.toml",

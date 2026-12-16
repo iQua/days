@@ -654,7 +654,7 @@ fn reduced_dense_stage_body_matches_in_the_complete_pp1_image() {
 }
 #[test]
 fn b4_dense_stage_body_matches_in_the_complete_pp1_image() {
-    check_image("b4-megatron.toml", fixture::dense_template("b4"));
+    check_image("gpt13b-megatron.toml", fixture::dense_template("b4"));
 }
 
 // A cross-host fence on each side makes even a dense, all-local fragment observable. Both

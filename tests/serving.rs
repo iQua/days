@@ -27,7 +27,7 @@ fn pool(rank: u64, ns: u64) -> Pool {
     }
 }
 
-const FIXTURE: &str = include_str!("../configs/p19/inkling-inference-ep2.toml");
+const FIXTURE: &str = include_str!("../configs/workloads/inkling-inference-ep2.toml");
 
 fn config() -> Config {
     Config {

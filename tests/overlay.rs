@@ -258,7 +258,7 @@ fn recorder_gets_original_physical_ids_and_names() {
 
 #[test]
 fn generated_topologies_use_distinct_host_and_switch_ids() {
-    let text = include_str!("../configs/p16/rail_mini_roce.toml");
+    let text = include_str!("../configs/rail/rail_mini_roce.toml");
     let rows = r#"nodes = [{kind="host", id=0, name="same"}, {kind="switch", id=0, name="same"}]"#;
     assert_eq!(
         lower(text).unwrap(),

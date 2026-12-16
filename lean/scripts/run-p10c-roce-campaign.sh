@@ -485,16 +485,16 @@ loss_stop=50000
 check_case "roce_trace_loss_accept" 0 "ACCEPT" \
   trace "$loss_sender" "$loss_receiver" "$loss_dcqcn" --pfc "$loss_pfc" "$loss_stop" || true
 # Executor traces committed as fixtures (tests/fixtures-style triples with a .stop_time_ns file):
-# Scalar full-observation logs of configs/p15/roce_timeout.toml and roce_nack_only.toml, written
+# Scalar full-observation logs of configs/roce/roce_timeout.toml and roce_nack_only.toml, written
 # by days-gpu evidence/P15/leanguard/tooling/p15_lg_csvs.rs. Generated at p15/qp a4387f4;
 # regenerated at R1's final head 4624d21 (feat/p15 d97cc3e) byte-identically (F6).
-# roce_trace_hostpfc_prefix_executor_accept: the logs of configs/p15/hostpfc_incast_lossless.toml
+# roce_trace_hostpfc_prefix_executor_accept: the logs of configs/host_pfc/host_pfc_incast_lossless.toml
 # at p15/hostpfc ade83b4 (p15_lg_csvs_pfc.rs), cut to the rows with time_ns < 1,871,513 (the 10th
 # host RESUME, at 1,871,512, and every row up to its instant): 10 complete host PAUSE/RESUME
 # cycles. A prefix is checked with --horizon-ns: the log holds exactly the events before it.
 # Collective stages over RoCE (schema Amendment 4; P15 LeanGuard part 3), with the run's
 # collective progress log (.collective.csv, checked with --collective): at 9bc3c63, R3's
-# configs/p15/roce_compute_dag.toml and roce_tcp_mixed_collectives.toml at size = 8000 and 6000
+# configs/roce/roce_compute_dag.toml and roce_tcp_mixed_collectives.toml at size = 8000 and 6000
 # (days-gpu evidence/P15/leanguard/tooling/p15_lg3_csvs.rs). roce_trace_roce_dag_prefix keeps
 # the rows with time_ns < 150,000: 11 stage releases, 4 of them compute-gated roots under host-link
 # PFC, and 2 logged stages not yet released; roce_trace_roce_tcp_mixed is the whole run.
@@ -637,8 +637,8 @@ mutate_executor "nack-only-suppressed-sent" nack_only receiver \
 
 # --- P17 lane nocc: queue pairs without congestion control (qp-schema Amendment 7) -------------
 # Executor traces (days-gpu evidence/P17/nocc/tooling/p17_lg_csvs.rs) of the configs in
-# days-gpu evidence/P17/nocc/tooling/p17-lg-configs/ (configs/p17/nocc_marked, nocc_mixed and
-# nocc_gbn_lossy at size 40,000 B with a 4 to 12 KB ECN ramp), at p17/nocc, checked by the
+# days-gpu evidence/P17/nocc/tooling/p17-lg-configs/ (configs/roce_fixed_rate/roce_fixed_rate_marked, roce_fixed_rate_mixed and
+# roce_fixed_rate_gbn_lossy at size 40,000 B with a 4 to 12 KB ECN ramp), at p17/nocc, checked by the
 # executor-trace loop above: roce_trace_nocc_echo (4 pairs without congestion control echoing CE
 # under PFC, all complete), roce_trace_nocc_mixed (2 DCQCN pairs, flows 1 and 3, cutting beside 2
 # without, flows 0 and 2) and roce_trace_nocc_lossy (no PFC: drops, NACKs and timeouts). A pair
@@ -1305,7 +1305,7 @@ expect_hp_reject "delete the host RESUME record (unrepaired)" \
   "$hp.sender.csv" "$hp.receiver.csv" "$hp.dcqcn.csv" "$campaign_tmp/hp.pfc.csv"
 
 # --- Amendment 6: the queue-pair window (P16 ruling D7) ----------------------------------------
-# roce_trace_window_prefix_executor_accept: the logs of configs/p16/dcqcn_mlx_window.toml before
+# roce_trace_window_prefix_executor_accept: the logs of configs/dcqcn_controller/dcqcn_mlx_window.toml before
 # 400,000 ns (Scalar, full observation; days-gpu evidence/P16/dcqcn-impl/tooling/p16_lg_csvs.rs):
 # four queue pairs with fixed (200,000 and 4,000 B) and variable (20,000 and 8,000 B) windows,
 # window-blocked ticks, rate cuts that shrink the variable windows, and the 4,000 B pair (paced one
@@ -1398,7 +1398,7 @@ window_reject "maximum-rate-not-the-controllers" \
 # instant, on a grid re-anchored there; timeouts and host RESUMEs restart on the old grid (D3).
 # Column 14, first_pacing_time_ns, is the anchor before a transition and column 47,
 # after_grid_anchor_ns, the anchor after it. The window prefix above re-anchors 24 times;
-# roce_trace_window_timeout_prefix_executor_accept is configs/p15/roce_gbn_lossy.toml with an
+# roce_trace_window_timeout_prefix_executor_accept is configs/roce/roce_gbn_lossy.toml with an
 # 8,000 B window and a 100 us timeout on each pair, before 900,000 ns (days-gpu
 # evidence/P18/ackfix/tooling/lg-configs/roce_gbn_lossy_window_lg.toml, regen_traces.sh): 35
 # feedback re-anchors and a timeout that restarts a window-parked pacer on its old grid. These

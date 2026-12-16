@@ -11,7 +11,7 @@ use days_executor::{
 };
 
 fn blocked_pacer() -> SimulationImage {
-    let mut image = compile_config("configs/p14/dcqcn_t26.toml").unwrap();
+    let mut image = compile_config("configs/dcqcn/dcqcn_single_flow.toml").unwrap();
     let generator = &mut image.host_states[0].generators[0];
     let FlowGeneratorKind::Dcqcn(dcqcn) = &mut generator.kind else {
         panic!("expected the fixture's DCQCN source");
@@ -75,7 +75,7 @@ fn metal_blocked_rate_tick_preserves_ecn() {
 fn metal_notify_stage_ignores_an_unrelated_data_timer() {
     // A notify is a Constant generator, but it is not a compute stage. Only its
     // StageNotify packet can fire it. A second Data timer has no owner.
-    let mut image = compile_config("configs/p16/rail_mini_tcp_allgather.toml").unwrap();
+    let mut image = compile_config("configs/rail/rail_mini_tcp_allgather.toml").unwrap();
     let mut packet = *image
         .initial_packets
         .iter()
@@ -104,7 +104,7 @@ fn metal_notify_stage_ignores_an_unrelated_data_timer() {
     image.initial_events.insert(0, timer);
     admission::reject(&image, "PacingTimer has no matching generator");
 
-    let fresh = compile_config("configs/p16/rail_mini_tcp_allgather.toml").unwrap();
+    let fresh = compile_config("configs/rail/rail_mini_tcp_allgather.toml").unwrap();
     let prefix = admission::checkpoint(fresh, 5001);
     let notify = prefix
         .initial_events

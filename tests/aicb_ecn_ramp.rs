@@ -59,7 +59,7 @@ fn assert_simai_ecn(name: &str) {
 
 #[test]
 fn b4_marks_on_simais_byte_rows() {
-    assert_simai_ecn("b4-simai.toml");
+    assert_simai_ecn("gpt13b-simai.toml");
 }
 
 #[test]

@@ -725,7 +725,7 @@ fn overlap_edge_matrix_validates_drains_and_matches_cpu_workers() {
         ),
         (
             "inkling_mini_ga1",
-            with_schedule(&repo_fixture("configs/p19/inkling-mini.toml"), Some("overlap")),
+            with_schedule(&repo_fixture("configs/workloads/inkling-mini.toml"), Some("overlap")),
             false,
         ),
     ];
@@ -1736,7 +1736,10 @@ fn overlap_validates_deepseek_like_design_example() {
 #[test]
 #[ignore = "opt-in datacenter scale gate: Qwen-like 1,024-rank overlap lowering and validation"]
 fn overlap_validates_qwen_1024_datacenter_config() {
-    let text = with_schedule(&repo_fixture("configs/p19/qwen3.toml"), Some("overlap"));
+    let text = with_schedule(
+        &repo_fixture("configs/workloads/qwen3.toml"),
+        Some("overlap"),
+    );
     let img = compile_text_validated(&text, Backend::Scalar);
     let streams: BTreeSet<u32> = img.stage_streams.iter().map(|s| s.stream).collect();
     assert_eq!(streams, BTreeSet::from([1, 2]));
@@ -1751,7 +1754,7 @@ fn overlap_validates_qwen_1024_datacenter_config() {
 #[ignore = "opt-in datacenter scale gate: Inkling 1,024-rank overlap lowering and validation"]
 fn overlap_validates_inkling_1024_datacenter_config() {
     let text = with_schedule(
-        &repo_fixture("configs/p19/inkling-datacenter.toml"),
+        &repo_fixture("configs/workloads/inkling-datacenter.toml"),
         Some("overlap"),
     );
     let img = compile_text_validated(&text, Backend::Scalar);

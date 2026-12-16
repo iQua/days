@@ -37,7 +37,7 @@ fn sha256_reproduces_the_fixture_hashes() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aicb");
     for (name, digest) in [
         (
-            "b4-gpt13b-w128-tp8-pp2-gbs8.txt",
+            "gpt13b-w128-tp8-pp2-gbs8.txt",
             "8268ee8380f9105452428a283713a1e3451fe054635da212aaf9131c09c8a68f",
         ),
         (

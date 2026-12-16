@@ -37,7 +37,7 @@ Cut a run at an exclusive horizon and also run witness-directory checkers:
 ```bash
 rm -rf logs/roce_prefix
 cargo run --bin leanguard-run -- \
-  --config configs/p15/roce_feedback_priority.toml \
+  --config configs/roce/roce_feedback_priority.toml \
   --log-path logs/roce_prefix \
   --exclusive-horizon-ns 300000 \
   --witness-checker replay,roce \
