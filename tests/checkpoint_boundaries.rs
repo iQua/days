@@ -1,4 +1,4 @@
-//! P21 core reproductions using the public image and checkpoint interfaces.
+//! Check timing, event ordering and resource bounds in initial images and resumed checkpoints.
 use days::scenario::compile_config;
 use days_executor::{
     Backend, CpuConfig, Event, EventKey, EventKind, FlowGeneratorKind, GeneratorStatus,

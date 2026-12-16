@@ -1,28 +1,22 @@
-//! P17 FP2: a CPU LP's packet store keeps nothing once it drains.
+//! A CPU logical process releases its packet slab and index when the store empties.
 //!
-//! Each CPU LP owns a packet store (`executor/src/packet_store.rs`). Above 16 packets the store is
-//! a slab behind an index, and both keep their high-water size. Switch ports fill and drain at
-//! different times, so with every drained LP still holding its high-water slab the run's peak
-//! heap is the sum of the LPs' own peaks, not the peak of their sum: on the E5-wide TCP fixtures
-//! (k = 32, 9,472 LPs) the CPU peak rose from 1,141 MB at `5c7629ff` to 1,284 MB at `2c97d6a8`
-//! (`days-gpu/evidence/P17/fp2/tables/retention-arms.md`). A store that drops its slab when it
-//! empties holds nothing on an idle LP.
+//! The packet store (`executor/src/packet_store.rs`) switches to an indexed slab above
+//! 16 packets. Switch ports peak at different times, so retaining drained slabs lets
+//! their peak sizes add up. On the wide TCP fabric (k = 32, 9,472 logical processes),
+//! peak heap rose from 1,141 MB at `5c7629ff` to 1,284 MB at `2c97d6a8`.
 //!
-//! **What is measured.** The peak of the live heap bytes, above the start of the window, of a
-//! one-worker CPU run of an E5-wide-shaped scenario scaled down to k = 8 (4 hosts per edge
-//! switch, one 256 KiB CUBIC flow per host, 128 hosts and 80 switches), derived from
-//! `e5_wide_k32_q200_cubic.toml` in the test. The allocator counts every thread (the CPU worker
-//! runs on its own thread); this binary holds this one test, so nothing else allocates in the
-//! window. With one worker the LPs drain in a fixed order; what can vary is when the harness's and
-//! the worker's own small allocations interleave with the run's, which moved the measured peak by
-//! up to 58 kB (0.6%) between runs.
+//! Scale `e5_wide_k32_q200_cubic.toml` down to k = 8 with four hosts per edge switch,
+//! 128 hosts, 80 switches and one 256 KiB CUBIC flow per host. Measure peak live heap
+//! above the starting value for one CPU worker. This binary runs one test and counts
+//! all threads. The worker drains processes in a fixed order, but interleaving with
+//! harness allocations moved the measured peak by about 58 KiB (0.6%).
 //!
 //! | tree (Mac, rustc 1.99.0, debug and release) | peak above start, bytes |
 //! |---|---:|
 //! | `2c97d6a8`: the slab is kept when the store empties | 10,126,178 to 10,185,114 |
 //! | the slab is dropped when the store empties | 8,936,386 to 8,993,962 |
 //!
-//! Run: `cargo test -p days --test p17_fp2_cpu_store_budget` (default matrix, any profile).
+//! Run `cargo test -p days --test cpu_packet_store_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -87,8 +81,7 @@ static ALLOCATOR: ProcessCountingAllocator = ProcessCountingAllocator;
 
 const E5_FIXTURE: &str = "configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml";
 
-/// `E5_FIXTURE` at k = 8 with 4 hosts per edge switch and one 256 KiB flow per host, written to
-/// a file private to this process.
+/// Write the scaled-down TCP fixture to a file private to this process.
 fn e5_k8() -> std::path::PathBuf {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(E5_FIXTURE))
         .expect("read the E5 fixture");

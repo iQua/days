@@ -1,14 +1,11 @@
-//! P18 stage 2b: a partitioned run at k = 1 on a CUDA device is today's CUDA run (design §7 stage
-//! 2: "k = 1: the same module, kernel list and graph wave").
+//! A single CUDA partition must take the direct CUDA path.
 //!
-//! **Source pins.** `run_partitioned`'s k = 1 branch calls `run_cuda_with_observations` with the
-//! caller's arguments; no map policy, runner, frame or partitioned module is reached. The CUDA run
-//! path itself never names the partitioned module, which only the device runner loads.
+//! The single-partition branch of `run_partitioned` forwards the horizon, CUDA config and
+//! observation mode to `run_cuda_with_observations`. It bypasses map construction, peer
+//! links and partition timing. The direct CUDA path stays independent of the partitioned module.
 //!
-//! **Budget** (test hooks): the k = 1 partitioned run takes exactly the run steps of a direct CUDA
-//! run (one round module loaded, planned, uploaded, captured, launched, unloaded), and returns the
-//! same complete state. The kernel list and the graph wave of that run are pinned by the existing
-//! device suites; the plain and mechanisms modules' SASS by the G12 comparison against the base.
+//! Test hooks check that both runs load one module and take identical steps. Their round and
+//! event totals and complete states must match, with no allocation for partition clocks.
 #![cfg(feature = "cuda-test-hooks")]
 
 use std::path::Path;

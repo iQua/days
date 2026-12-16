@@ -1,20 +1,12 @@
-//! P18 cpu-levers M: `CpuRunTotals` equals the `days` CLI's old fold over the per-round records,
-//! bit for bit, and the workers' tallies under `CpuRoundRecords::Totals` equal the per-LP lists of
-//! `CpuRoundRecords::PerRound`.
+//! Compare `CpuRunTotals` with the `days_cpu` record's reference calculation.
 //!
-//! Until P18 the CLI kept every round's `CpuRoundMetrics` and folded them when it printed the
-//! `days_cpu` record. `old_cli_fold` below is that fold, transcribed from `print_cpu_record` at
-//! `571d708c`: sums and maxima over rounds, the f64 means as round-ordered sums, and the "timed"
-//! sums over the rounds whose LP wall clocks were sampled. Two checks:
+//! For `CpuRoundRecords::PerRound`, fold the retained records in round order and
+//! compare every field, including sampled timings. A separate `Totals` run must
+//! match the simulation result and deterministic totals. Scheduling can affect
+//! timings, early merges and, with dynamic chunks, message counts.
 //!
-//! - On a `PerRound` run, `CpuRun::totals` equals `old_cli_fold(CpuRun::rounds())` exactly, every
-//!   field, wall-clock fields included (both come from the same records).
-//! - A `Totals` run of the same image and configuration has the same deterministic fields: the
-//!   same rounds, events, LP maxima, continuations, probes, partition counts and message counts.
-//!   The wall-clock fields differ between any two runs and are excluded.
-//!
-//! The configurations cover the three CPU paths: static owned (1, 2 and 4 workers), classified
-//! static (a straggler threshold) and dynamic (fixed chunks), in summary and full observation.
+//! Exercise static ownership (1, 2 and 4 workers), static straggler classification
+//! and dynamic fixed-size chunks in summary and full observation modes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -160,11 +152,9 @@ fn old_cli_fold(rounds: &[CpuRoundMetrics]) -> CpuRunTotals {
     }
 }
 
-/// The totals with every wall-clock-derived field cleared: what two runs must share.
-///
-/// On the dynamic path (fixed chunks) a worker asks for its next chunk when it is free, so which
-/// worker executes an LP, and therefore how many source-to-owner batches a round sends, depends on
-/// thread timing: those message counts are cleared there too.
+/// Clear timings and early merge counts before comparing separate runs.
+/// With dynamic scheduling, the next available worker takes a chunk. Worker
+/// assignment affects source-to-owner batches, so clear message counts too.
 fn deterministic(totals: CpuRunTotals, dynamic: bool) -> CpuRunTotals {
     let totals = if dynamic {
         CpuRunTotals {
@@ -195,7 +185,7 @@ fn deterministic(totals: CpuRunTotals, dynamic: bool) -> CpuRunTotals {
     }
 }
 
-/// `Debug` prints every f64 in its shortest round-trip form, so equal renderings are equal bits.
+/// The finite `f64` values here round-trip through `Debug`, preserving the sign of zero.
 fn bits(totals: &CpuRunTotals) -> String {
     format!("{totals:?}")
 }

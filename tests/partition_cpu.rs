@@ -1,17 +1,12 @@
-//! P18 stage 2a: CPU+CPU partitions are byte-identical to the Scalar oracle
-//! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
+//! CPU partitions must reproduce Scalar's full result, including the diagnostics used by
+//! LeanGuard. Compare one to three partitions with one or two workers each. Multiple
+//! partitions exercise LPT, seeded random and rail-aligned placement.
 //!
-//! Every fixture lowers through the Days compiler. Each runs on Scalar and on k = 1, 2 and 3
-//! CPU partitions under the LPT map, a seeded random map (the adversarial cut) and the rail-aligned
-//! map (whole leaf switches), with one and
-//! two workers per partition, under full observation: the concatenated slices equal the Scalar
-//! result (diagnostics included, so the LeanGuard planes too), the streamed fingerprint text is
-//! byte-equal to the concatenation's, and the round and event counts equal the CPU backend's.
-//! The other gates: the per-round root-cache audit (test hooks), every image event seeded exactly
-//! once, frame FNVs equal across worker counts for one map, a k = 2 checkpoint resumed at k = 1
-//! and k = 3, the global capacity restart, a hint that changes nothing, and error handling.
+//! Check the streamed fingerprint and the assembled result against Scalar. Round and event
+//! counts must match the direct CPU run. Also exercise event seeding, frame ordering,
+//! checkpoint migration, capacity retries, placement hints and worker failures.
 //!
-//! Larger fixtures (b4 and M2s windows, the htsim twins) run in `p18_partition_windows.rs`.
+//! See `tests/partition_windows.rs` for the larger AICB and htsim scenarios.
 
 use std::path::Path;
 
@@ -114,7 +109,7 @@ fn cpu_partition_clocks_are_opt_in_and_preserve_state() {
             "LPT fixture exchanges records"
         );
         if partitions == 2 {
-            // Untimed k = 2 LPT totals at 37e83567.
+            // Frozen totals for two LPT partitions with timing disabled.
             assert_eq!(off.totals.rounds, 36);
             assert_eq!(off.totals.events, 278);
             assert_eq!(off.totals.cross_records, 52);
@@ -202,8 +197,8 @@ fn streamed_slice_text_is_byte_equal_to_the_concatenation() {
     assert_eq!(streamed, format!("{whole:#?}"));
 }
 
-/// The root-cache audit of design §2.5 step 2, on the CPU kind: after the preceding round's frames
-/// are imported, the least pending time over every partition is the frontier of the round.
+/// After importing the preceding round's frames, the earliest pending event across all
+/// partitions must agree with the cached frontier for the new round.
 #[cfg(feature = "test")]
 #[test]
 fn the_post_import_minimum_is_every_rounds_frontier() {
@@ -351,8 +346,8 @@ fn a_k2_checkpoint_resumes_at_k1_and_k3() {
     }
 }
 
-/// Ruling R4(a): a capacity fault in any partition restarts every partition from the window
-/// start with the faulting channel's floor raised; retries do not change results.
+/// A channel capacity fault raises that channel's floor and restarts every partition
+/// from the beginning of the window. The retried run must still match Scalar.
 #[test]
 fn capacity_faults_restart_every_partition_and_change_nothing() {
     for (fixture, capacity) in [(FIXTURES[0], 0), (FIXTURES[5], 0), (FIXTURES[6], 0)] {

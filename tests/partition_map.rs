@@ -1,9 +1,8 @@
-//! P18 stage 2a: partition maps (`days-gpu/evidence/P17/partition/design.md` §2.1, ruling R2).
+//! Every LP must have exactly one owner and every partition must own at least one LP.
+//! The image, partition count, policy and optional placement hint determine the map.
 //!
-//! A map assigns every LP to exactly one partition, every partition owns an LP, and a map is a
-//! pure function of (image, partition count, policy, hint). The LPT policy balances image-only
-//! offered load; the seeded random map is the adversarial test cut; a hint pins its LPs to its
-//! partition and holds no simulated state.
+//! LPT balances the offered load estimated from the image. Seeded random placement
+//! exercises different cuts. Rail-aligned placement keeps leaf switches with their hosts.
 
 use std::path::Path;
 
@@ -212,8 +211,7 @@ fn rail_fixtures() -> Vec<(&'static str, SimulationImage)> {
     ]
 }
 
-/// Decision 130: whole leaf switches. Every LP of a leaf (host-facing) switch is in the partition
-/// of the hosts it serves, and each partition holds whole leaf groups.
+/// All ports of a leaf switch must belong to the same partition as its attached hosts.
 #[test]
 fn rail_aligned_keeps_every_leaf_switch_whole() {
     let mut images = rail_fixtures();
@@ -252,8 +250,8 @@ fn rail_aligned_keeps_every_leaf_switch_whole() {
     }
 }
 
-/// On a two-tier fabric the cut is crossed at most once along any route (design §3.1); the
-/// k = 4 fat tree's three tiers are reported, not capped.
+/// On a two-tier rail fabric each route crosses at most one partition boundary.
+/// For the three-tier k = 4 fat tree, report the maximum for each policy without a limit.
 #[test]
 fn rail_aligned_routes_cross_at_most_once_on_two_tier_fabrics() {
     for (name, image) in rail_fixtures() {

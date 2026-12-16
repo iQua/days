@@ -1,21 +1,14 @@
-//! P18 cpu-levers C1: the CPU coordinator allocates nothing per round.
+//! The static CPU coordinator reuses its round buffers.
 //!
-//! The coordinator of the static CPU path runs on the calling thread. Until C1 it allocated
-//! seven vectors every round (completion flags, local minima, busy times, the workers' outbox
-//! metadata, inbound busy times, next batch counts and inbox minima), and freed each worker's
-//! per-round outbox-metadata vector, allocated on the worker's thread. With 16 workers that cost
-//! about 10 k instructions per round on dp1, a sixth of the serial coordinator
-//! (`days-gpu/evidence/P18/dp1-profile/raw/cg-tables/coord-cpu16-dp1-30ms.txt`).
+//! Count allocations on the calling thread during two-worker runs to exclusive
+//! horizons of 1 ms and 2 ms. The k = 4 fat tree carries 16 open-loop flows.
+//! The extra millisecond adds about 1,000 rounds. Thread-local counters exclude
+//! worker allocations and other tests.
 //!
-//! **What is measured.** The allocations this thread makes during a two-worker `run_cpu` (run
-//! totals, the default) of an E1-long-shaped scenario on a k = 4 fat tree, at two exclusive
-//! horizons, `SHORT_NS` and `2 * SHORT_NS`: about 1,000 more rounds. The counters are
-//! thread-local, so the workers' threads and other tests cannot perturb them.
+//! Allow at most 64 additional allocations. Rebuilding the coordinator's seven
+//! vectors every round would add about 7,000.
 //!
-//! **The cap.** `MAX_MARGINAL_ALLOCATIONS` on the difference: well under one allocation per added
-//! round. Before C1 the difference is about seven per added round.
-//!
-//! Run: `cargo test -p days --test p18_cpu_coordinator_allocations` (default matrix, any profile).
+//! Run `cargo test -p days --test cpu_coordinator_allocations` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};

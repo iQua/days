@@ -1,13 +1,9 @@
-//! P18 stage 2b: device partitions are byte-identical to the Scalar oracle
-//! (`days-gpu/evidence/P17/partition/design.md` §2 and §7 stage 2).
+//! CUDA partitions must match the CPU partitions' round records and Scalar's complete state.
 //!
-//! Each fixture lowers through the Days compiler and runs as CPU+CPU partitions (stage 2a's
-//! kind, the per-round oracle) and with device partitions: GPU+CPU (frames staged through the
-//! host), GPU+GPU on one device (two plans launched alternately by its one runner) and, on a host
-//! with more than one device, GPU+GPU across devices. Every run must have the CPU+CPU run's rounds,
-//! horizons, events and frames (FNV for FNV, so the device's export packs stage 2a's format byte
-//! for byte), the post-import audit (the least post-import pending time is every round's
-//! frontier), and complete state equal to Scalar.
+//! For each map, compare the CPU reference against mixed GPU and CPU placements, multiple
+//! partitions sharing one device, and partitions spread across devices when available.
+//! Check frontiers, horizons, event counts and frame fingerprints round by round. When all
+//! partitions report their minimum pending time after import, the least must equal the frontier.
 //!
 //! Concurrent runs acquire their device guards in ascending ordinal order.
 #![cfg(feature = "cuda")]
@@ -159,7 +155,7 @@ fn cuda_partition_clocks_are_opt_in_and_preserve_state() {
             );
 
             if partitions == 2 {
-                // Untimed k = 2 LPT totals at 37e83567, on one and two devices.
+                // Untimed LPT totals for two partitions on either one or two devices.
                 assert_eq!(off.totals.rounds, 36);
                 assert_eq!(off.totals.events, 278);
                 assert_eq!(off.totals.cross_records, 52);
@@ -404,9 +400,9 @@ fn relaunched_device_rounds_change_nothing() {
     }
 }
 
-/// Ruling R4(a): a capacity fault in a device partition (here every channel ring starts at one
-/// record, so the device partition faults and the CPU partition does not) restarts every
-/// partition from the window start with the fault's floor raised, and the result is unchanged.
+/// Starting each device channel ring at one record forces a capacity fault. The retry
+/// raises the affected capacity floor and restarts every partition from the window start.
+/// The final state must still match Scalar.
 #[test]
 fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
     for fixture in [FIXTURES[0], RAIL_MINI_ROCE] {
@@ -451,10 +447,9 @@ fn a_device_capacity_fault_restarts_every_partition_and_changes_nothing() {
     }
 }
 
-/// Error parity (design §2.6): an injected zero-capacity arena faults on every attempt, so the run
-/// fails once its retry budget is spent; device partitions report the error a single device
-/// reports, retry trace included (the least errored LP's fault, every partition restarted per
-/// retry).
+/// An injected zero-capacity arena faults on every attempt that uses it. Once retries
+/// run out, the partitioned error must match a single device's error, including the
+/// lowest-numbered failing LP's fault and the full retry trace.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
 fn device_partitions_report_a_single_devices_error() {
@@ -588,8 +583,8 @@ fn two_peer_imports_publish_in_channel_order() {
     );
 }
 
-/// The device's export packs stage 2a's golden frame word for word from shadow rings holding its
-/// records (and skips a cross channel that wrote nothing this round).
+/// Export packs the golden frame word for word from the producer's shadow rings.
+/// It skips a cross channel that wrote nothing this round.
 #[cfg(feature = "cuda-test-hooks")]
 #[test]
 fn the_device_export_packs_the_golden_frame() {
@@ -597,8 +592,8 @@ fn the_device_export_packs_the_golden_frame() {
     use days_executor::{EventKind, event_phase};
 
     const ARRIVAL_PHASE: u64 = event_phase(EventKind::RemoteArrival) as u64;
-    /// Stage 2a's golden frame (`executor/src/partition/frame.rs`): round 7, partition 1 to 2,
-    /// channel 3 with two records and channel 12 with one.
+    /// Golden frame from `executor/src/partition/frame.rs` for round 7, partition 1 to 2.
+    /// Channel 3 contributes two records and channel 12 contributes one.
     const GOLDEN: [u64; 45] = [
         1,
         7,
@@ -778,11 +773,9 @@ fn a_device_round_limit_reports_the_single_devices_error() {
     }
 }
 
-/// Ruling R4(a) (decision 141): the device partitions share one capacity-retry state, so a floor
-/// one partition's fault raises holds for every partition and every later attempt, and no retry
-/// raises the same stream at the same planned capacity twice. With one-record rings on the rail
-/// fixture, per-partition retry states (each partition growing only its own floors) re-raise a
-/// floor another partition already grew: the review's probe P5 measured 4 to 24 repeats.
+/// All device partitions share capacity floors across retries. A retry must never raise
+/// the same arena, stream and flow at the same planned capacity twice. With separate floors,
+/// one-record rings on this rail fixture produced 4 to 24 repeated increases.
 #[test]
 fn the_shared_device_retry_state_raises_each_floor_once() {
     let devices = cuda_device_count().expect("a CUDA device");

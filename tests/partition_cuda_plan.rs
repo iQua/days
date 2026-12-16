@@ -1,11 +1,10 @@
-//! P18 stage 2b: the CUDA planner's partition split (ruling R1(a),
-//! `days-gpu/evidence/P17/partition/design.md` §2.2 and §2.3.1).
+//! Ownership and seeding in CUDA partition plans.
 //!
 //! Each partition keeps source-owned generator, stream and ledger rows, and destination-owned
 //! receiver rows. Routing descriptors remain global. A cut channel has a producer shadow and
 //! a receiver ring. Each LP seeds only its own events, queues and service state.
 //!
-//! The k = 1 gate: the plan of a one-partition map is the whole image's plan, word for word.
+//! A one-partition map must produce the whole image's plan word for word.
 #![cfg(all(feature = "test", any(feature = "cuda", feature = "cuda-planner-test")))]
 
 use std::path::Path;
@@ -312,7 +311,7 @@ fn partition_plans_size_arenas_for_owned_entities_only() {
     );
 }
 
-/// Zero cost when unused: a single partition owns every LP, and its plan is today's plan.
+/// A single partition owns every LP, including all state seeded from a checkpoint.
 #[test]
 fn a_single_partition_plan_is_the_whole_plan() {
     for fixture in FIXTURES {

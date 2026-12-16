@@ -1,25 +1,15 @@
-//! P18 cpu-levers M: a default CPU run keeps no per-round records, so its peak live heap does not
-//! grow with the number of rounds it runs.
+//! The default CPU run folds round metrics into totals without retaining a record
+//! and its per-LP and worker lists for every round.
 //!
-//! Until P18 every CPU run kept one `CpuRoundMetrics` per round, with a list of every active LP's
-//! work, a list reserved for LP wall clocks and a worker-timing list, until the caller dropped the
-//! run (`CpuMetricsRetention::All`, the only mode). The `days` CLI and the speed harnesses only
-//! fold those records into run totals; on the corpus the retained bytes were derived at 1.4 GB
-//! (dp1) to 27 GB (M2s full) (`days-gpu/evidence/P18/cpu-levers/design.md`, §2.1).
+//! Measure peak live heap above the starting value in one-worker runs to exclusive
+//! horizons of 1 ms and 2 ms. The k = 4 fat tree carries 16 steady open-loop flows,
+//! so queue and result sizes stay comparable. This binary runs one test. Process-wide
+//! counters include the worker's allocations.
 //!
-//! **What is measured.** The process-wide peak live heap during a one-worker `run_cpu` of an
-//! E1-long-shaped scenario on a k = 4 fat tree, at two exclusive horizons, `SHORT_NS` and
-//! `2 * SHORT_NS`. The open-loop load is steady, so the run's own state (LPs, queues, the result)
-//! is about the same size at both horizons, and the difference is what the run keeps per round.
-//! This binary holds one test, so nothing else allocates while it measures; the worker thread's
-//! allocations are counted too (the counters are process-wide atomics).
+//! The extra millisecond adds about 1,000 rounds. Retaining 400 bytes per round
+//! would exceed the 64 KiB allowance even before counting the lists.
 //!
-//! **The cap.** `MAX_MARGINAL_BYTES` on the peak difference. With per-round records the
-//! difference is at least the 400-B record of each added round (about 1,000 added rounds at a
-//! 1,000-ns lookahead) plus its lists, so the base fails by a wide margin; without them it is the
-//! drift of the steady-state queues between the two horizons.
-//!
-//! Run: `cargo test -p days --test p18_cpu_round_records_budget` (default matrix, any profile).
+//! Run `cargo test -p days --test cpu_round_records_budget` in any profile.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
