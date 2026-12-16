@@ -1,15 +1,12 @@
-//! P18 ackfix on the device backends: control packets first at the host NIC (window-throttle
-//! design F1, decision D16b) and the ACK-clocked restart of a window-parked pacer (F2),
-//! byte-identical to the Scalar oracle.
+//! Host NICs prioritize RoCE ACKs, RoCE NACKs and DCQCN CNPs. A new control packet goes
+//! immediately after the leading run of these packets with keys less than or equal to its own.
 //!
-//! The images are the `configs/p18/` fixtures and checkpoints taken from them while a host queue
-//! holds a control packet ahead of older data (restored packets lose their source instants, so the
-//! device's restored keys must still put the control packet first), and a checkpoint with one data
-//! packet moved ahead of its queue's control packets, a queue no F1 executor builds but validation
-//! accepts, where a new ACK then arrives: every backend places a control packet after the leading
-//! run of control packets whose key is not greater, counted from the head. Each runs to the stop
-//! and to half the stop, under full observation (Scalar's diagnostics stripped: devices write no
-//! transition records) and under summary observation.
+//! Checkpoints from the `configs/p18/` fixtures exercise queue restoration and ACK-driven
+//! pacing restarts. Validation also accepts a queue with data ahead of control packets.
+//! In that case the leading run is empty, so a new ACK goes to the head.
+//!
+//! Compare the device results with Scalar at the midpoint and stop time in both full and
+//! summary modes, excluding Scalar's transition diagnostics because the devices omit them.
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
@@ -70,8 +67,8 @@ fn control_ahead_of_data(checkpoint: &RunResult) -> bool {
     })
 }
 
-/// `image` with, in the first host queue that holds control packets ahead of data, the first data
-/// packet moved to the head, ahead of the control packets, and that packet.
+/// Move the first data packet ahead of the leading control packets in one host queue.
+/// Return the validated image and the moved packet's payload ID.
 fn data_ahead_of_control(image: &SimulationImage) -> (SimulationImage, days_executor::PayloadId) {
     let mut moved = image.clone();
     let control = |payload| {
@@ -156,9 +153,8 @@ fn data_first_image() -> (String, SimulationImage) {
     panic!("no reordered checkpoint takes an ACK ahead of its moved data packet");
 }
 
-/// The fixtures, then for each the first two checkpoints, on a 500 ns grid, whose host queue holds
-/// a control packet ahead of older data, and the first of them with a data packet moved to the
-/// head of that queue.
+/// For each fixture, include the original and the first two checkpoints on a 500 ns grid
+/// with control ahead of data. Add one reordered checkpoint from the small-packet variant.
 fn images() -> Vec<(String, SimulationImage)> {
     let mut images = Vec::new();
     for name in FIXTURES {

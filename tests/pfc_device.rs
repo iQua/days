@@ -1,12 +1,8 @@
-//! P14 Lane B: PFC per-priority link pause on the device backends, byte-identical to the Scalar
-//! oracle.
+//! Device PFC must reproduce Scalar's complete state for each supported discipline.
 //!
-//! The images are:
-//! - the PFC-carrying `configs/p14/` fixtures, including the zero-XOFF DCQCN fixtures whose PFC
-//!   state is present but inert;
-//! - an in-test incast that pauses two priorities under every scheduling discipline while a third,
-//!   non-PFC priority keeps being served;
-//! - checkpoints of the active images, taken mid-pause.
+//! The `configs/p14/` cases cover active pauses and inert PFC state with zero XOFF.
+//! Incast pauses two priorities while a third remains eligible. Checkpoints include live
+//! pauses. Scalar also exercises WFQ, which devices must reject at validation.
 
 #![cfg(any(
     feature = "cuda",

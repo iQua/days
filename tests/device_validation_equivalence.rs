@@ -1,18 +1,13 @@
-//! P18 diet-host c4: validating once for a device accepts exactly what the two validations did.
+//! A single validation for Metal or CUDA must give the same verdict and error as validating
+//! for Scalar first and then for the selected device.
 //!
-//! Before c4 a device run's image passed the Scalar validation (inside `compile`) and then the
-//! device's (at the device entry). `ValidatedImage::new(image, device)` runs the Scalar validation
-//! and only the device's own refusals. The two agree because every other device-dependent check
-//! is weaker than Scalar's: the global-time bound sums a subset of the initial packets' service
-//! time on a device, and its lookups are the ones `validate_events` already made. This test
-//! checks the agreement on the lowered corpus, for both devices: the same verdict, and the same
-//! error when both reject. Every corpus image is device-valid, so a second test mutates a lowered
-//! image into each class of device-only refusal (a zero-delay channel, a queue over `u32::MAX`
-//! packets, or WFQ on a fresh image or checkpoint). Scalar accepts each, and
-//! both paths must refuse it with the same error (review M1: without the device refusals in
-//! `ValidatedImage::new`, the corpus test alone stayed green).
+//! The device time bound uses a subset of the packet service times counted by Scalar, and
+//! event validation already checks the lookups it needs. The combined path must still enforce
+//! every device restriction. All 51 lowered scenarios pass on both devices, so also exercise
+//! four inputs Scalar accepts and devices reject. They cover a zero-delay channel, a queue
+//! above `u32::MAX` packets, a fresh WFQ queue and a noncanonical WFQ checkpoint.
 //!
-//! Run: `cargo test -p days --test p18_validated_image_equivalence` (default matrix).
+//! Run `cargo test -p days --test device_validation_equivalence` in the default matrix.
 
 use std::path::{Path, PathBuf};
 

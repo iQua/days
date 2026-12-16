@@ -1,5 +1,5 @@
-# P16 D1: a Blocked unreliable DCQCN source with an armed Mellanox-form controller, for the device
-# checkpoint and planner tests (tests/p14_device_dcqcn.rs). Derived from
+# A blocked DCQCN source with an armed controller exercises device checkpoint and planner
+# behavior in tests/dcqcn_device.rs. Derived from
 # configs/p14/dcqcn_multi_zero_xoff.toml with 2 MB flows (10x), a 10 ms stop and a 5 Gb/s initial
 # rate: below one 1,000 B packet per 1 us tick, so the credit pacer banks nothing and blocks on
 # alternate ticks, and each flow is still sending when its first cuts land.

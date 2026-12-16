@@ -1,10 +1,9 @@
-//! P17 lane nocc: RoCE queue pairs without congestion control on the device backends,
-//! byte-identical to the Scalar oracle (`days-gpu/evidence/P17/nocc/design.md` §3).
+//! Fixed-rate RoCE queue pairs ignore ECN feedback at the sender. Their receivers still
+//! echo congestion marks, and loss recovery still runs when the timeout is enabled.
 //!
-//! The images are the `configs/p17/` fixtures and checkpoints taken from them while the pairs run
-//! (pending timeouts, paced and parked pairs, CE echoes in flight). Each runs to the stop and to
-//! half the stop, under full observation (Scalar's diagnostics stripped: devices write no
-//! transition records) and under summary observation.
+//! Compare Metal and CUDA with Scalar at the midpoint and stop time of the `configs/p17/`
+//! fixtures and their checkpoints. Check both full and summary observations, excluding
+//! Scalar's transition diagnostics because the devices omit them.
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
@@ -49,8 +48,8 @@ fn scalar(image: &SimulationImage, horizon: Option<u64>, mode: ObservationMode) 
     expected
 }
 
-/// The fixtures, then checkpoints of the marked, mixed and lossy fixtures at 0.6 and 1.4 ms, while
-/// their pairs pace, echo and (lossy) recover.
+/// Include checkpoints of the marked, mixed and lossy fixtures at 0.6 and 1.4 ms to exercise
+/// pending timeouts, armed and parked pacers and ECN feedback in flight.
 fn images() -> Vec<(String, SimulationImage)> {
     let mut images = FIXTURES
         .iter()
@@ -70,7 +69,7 @@ fn images() -> Vec<(String, SimulationImage)> {
     images
 }
 
-/// The images hold no-CC pairs, and some checkpoint holds one mid-run with a CE echo in flight.
+/// Every image contains a fixed-rate pair and at least one image carries a CE-echoing ACK.
 #[test]
 fn images_hold_nocc_pairs_and_echoes_in_flight() {
     let images = images();

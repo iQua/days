@@ -1,19 +1,14 @@
-//! P18 diet-host, design option 3(b) (the user's ruling): readback releases the device plan
-//! before it decodes.
+//! Readback releases each device plane as soon as the host has the words needed to decode
+//! the result. This keeps the device plan and the host decoder's temporary storage from
+//! contributing to the same memory peak.
 //!
-//! Readback decoded the run's result while every device plane was still allocated: at the
-//! 1,024-GPU flagship the joint peak was readback's, 24.2 GB of device plan beside a 13.2 GB host
-//! transient. It now copies out the words the decode reads and releases each plane as soon as its
-//! words are on the host, so the decode runs with the device plan freed.
+//! The executor's phase marks (`planner-test-hooks`) let us compare two byte totals. Count
+//! `device_alloc` between `validated` and `uploaded`, then `device_free` from the buffers'
+//! `Drop` between `executed` and `read_back`. Releases during readback must cover the entire
+//! plan. A release after `read_back` is too late to count.
 //!
-//! **What is measured.** The executor's phase marks (`planner-test-hooks`) report every device
-//! allocation (`device_alloc`) and release (`device_free`, from the buffers' `Drop`). The plan's
-//! device bytes are what the run allocated up to the end of upload; the bytes released between
-//! the end of the run and the end of readback must cover them: the whole plan is gone before the
-//! result is returned, rather than after.
-//!
-//! Run: `cargo test --release -p days --features test,metal --test p18_readback_releases_device`
-//! on the Mac, `--features test,cuda` on a CUDA host.
+//! Run `cargo test --release -p days --features test,metal --test readback_releases_device`
+//! on macOS or use `--features test,cuda` on a CUDA host.
 #![cfg(all(
     feature = "test",
     any(feature = "cuda", all(feature = "metal", target_vendor = "apple"))

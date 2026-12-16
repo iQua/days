@@ -1,11 +1,8 @@
-//! P15 lane R4: RoCE queue pairs and host-link PFC on the device backends, byte-identical to the
-//! Scalar oracle (`evidence/P15/device-design.md`).
+//! Device RoCE queue pairs and host-link PFC must reproduce Scalar's complete state.
 //!
-//! The images are the `configs/p15/` fixtures and checkpoints taken from them, so the devices
-//! resume from mid-run queue-pair states: a pending retransmission timeout, a parked pacer, a
-//! class paused at a host with pause-parked pairs. Identity is the complete state under full
-//! observation with Scalar's diagnostics stripped (ruling D1): devices produce no transition
-//! records.
+//! Resume the `configs/p15/` fixtures with pending retransmission timeouts, parked pacers
+//! and paused host classes. Comparisons use full observation and omit Scalar's transition
+//! diagnostics because the devices do not emit them.
 
 #![cfg(any(
     feature = "cuda",
@@ -35,13 +32,13 @@ const FIXTURES: &[&str] = &[
     "hostpfc_bidir_drr.toml",
     "hostpfc_bidir_wrr.toml",
     "../p16/dcqcn_mlx_window.toml",
-    // P16 fix round 1 (review F1): the same-instant images, so the devices run every class of
-    // coincidence (alpha tick, RP fire, idle decrease-grid instant).
+    // Exercise feedback coincident with an alpha tick, a rate increase or an idle
+    // decrease check.
     "../p16/dcqcn_mlx_coincident_qp.toml",
     "../p16/dcqcn_mlx_coincident_grid_qp.toml",
 ];
 
-/// A fixture of `configs/p15`; a P16 fixture is named relative to it (`../p16/...`).
+/// Resolve fixture names relative to `configs/p15`, including controller cases in `../p16/...`.
 fn lower(name: &str) -> SimulationImage {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("configs/p15")
@@ -86,8 +83,8 @@ fn checkpoints(name: &str, step: u64, until: u64) -> Vec<(String, SimulationImag
     images
 }
 
-/// The fixtures, then checkpoints of the timeout fixture (pending queue-pair timeouts) and of the
-/// multi-pair host-PFC fixture (mid-pause parked pairs and restart windows).
+/// Include the initial images and checkpoints covering timeouts, host pauses, restarts
+/// and an outstanding window limit.
 fn qp_images() -> Vec<(String, SimulationImage)> {
     let mut images = FIXTURES
         .iter()
@@ -102,10 +99,9 @@ fn qp_images() -> Vec<(String, SimulationImage)> {
         1_000_000,
         10_000_000,
     ));
-    // P16 ruling D7: inside the window fixture's first window park under a host pause (its PAUSE
-    // at 320,512 ns and RESUME at 352,512 ns fall inside the park of 312,000..369,536 ns): the pair
-    // is window-parked and off the parked list while its class is paused, and stays parked after
-    // the RESUME.
+    // The window blocks this pair from 312,000 to 369,536 ns. Sample just after PAUSE
+    // at 320,512 ns and RESUME at 352,512 ns. The pair stays off the pause-parked list
+    // and remains blocked by the window after RESUME.
     for horizon in [320_513, 352_513] {
         images.extend(checkpoints(
             "../p16/dcqcn_mlx_window.toml",
@@ -128,9 +124,9 @@ fn queue_pairs(
         })
 }
 
-/// The images exercise what the identity tests rely on: a stalled pair whose pacing token has no
-/// live event (token pinning, design note F3), checkpoints with a pending queue-pair timeout, and
-/// checkpoints taken while a class is paused at a host with pause-parked pairs (ruling D3).
+/// A stalled pair retains its pacing token even with no live event. The checkpoints must
+/// cover pending timeouts and distinguish pairs parked by PFC from pairs blocked by the
+/// send window while their class is paused.
 #[test]
 fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
     let stalled = scalar(&lower("roce_nack_only.toml"), None);
@@ -193,10 +189,9 @@ fn qp_images_exercise_token_pinning_timeouts_and_parked_pairs() {
     );
 }
 
-/// The bidirectional fixtures (review M1) hold ruling D2's feedback class behind a paused data
-/// class in DRR and WRR switch queues: queue pairs run both ways through the same switch egresses,
-/// every pair's feedback class (0) differs from its data class (3), and Scalar pauses the data
-/// class at switches. That is the case `scheduler_first_packet_for_class` decides on the devices.
+/// Bidirectional traffic puts class 0 feedback and class 3 data on the same switch egresses.
+/// Scalar pauses class 3 under both DRR and WRR. On devices, `scheduler_first_packet_for_class`
+/// must still find eligible feedback behind paused data.
 #[test]
 fn bidirectional_fixtures_put_feedback_behind_a_paused_data_class_under_drr_and_wrr() {
     for (name, deficit) in [

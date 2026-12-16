@@ -1,12 +1,9 @@
-//! P15 lane R1: the `configs/p15` RoCE queue-pair fixtures run on Scalar and CPU.
+//! Compare full-observation results for RoCE queue pairs on Scalar and CPU with one to
+//! four workers. Selected fixtures also check counts of retransmissions, feedback, PFC
+//! frames, drops, completions and stalls.
 //!
-//! Each fixture is pinned two ways:
-//!
-//! 1. **Mechanism contract**: the counts that make the fixture worth running (Go-back-N
-//!    retransmissions, NACKs, CNPs, PFC frames, drops, completions or stalls) are asserted, so an
-//!    edit that stops a fixture exercising its mechanism fails here.
-//! 2. **Cross-backend identity**: Scalar and CPU at worker counts 1 to 4 return byte-identical
-//!    full-observation `RunResult`s. Device backends refuse queue pairs in this phase.
+//! `tests/roce_device.rs` compares Metal and CUDA against Scalar on the supported fixtures
+//! and on checkpoints with pending timeouts or paused queue pairs.
 
 use std::path::Path;
 
@@ -55,7 +52,7 @@ struct Contract {
     retransmissions: usize,
     acks: usize,
     nacks: usize,
-    /// ACKs and NACKs echoing CE (P16 ruling D4: a queue pair's receiver sends no CNP).
+    /// ACKs and NACKs echo congestion marks. A queue-pair receiver sends no CNP.
     echoes: usize,
     cnps: usize,
     /// PFC pause and resume transitions (the frames are switch-sourced control, not observed).
@@ -503,11 +500,9 @@ fn tcp_and_queue_pairs_share_a_bottleneck() {
     assert_eq!(tcp_done, [true]);
 }
 
-/// FNV-1a64 over the pretty `Debug` rendering, the `result_fnv1a64` the `days` CLI prints.
-/// P15 lane R4 fix round 1 (device review M1): the bidirectional DRR and WRR host-link PFC
-/// fixtures, whose feedback (class 0) waits in switch queues behind a paused data class (3), run
-/// identically on Scalar and CPU at 1-4 workers. `tests/p15_device_qp.rs` holds Metal and CUDA to
-/// the same Scalar result.
+/// Class 0 feedback waits behind paused class 3 data in the DRR and WRR switch queues.
+/// Both fixtures must match Scalar on CPU at one to four workers. `tests/roce_device.rs`
+/// checks the same fixtures on Metal and CUDA.
 #[test]
 fn bidirectional_drr_and_wrr_host_pfc_fixtures_match_cpu_at_one_to_four_workers() {
     for name in ["hostpfc_bidir_drr.toml", "hostpfc_bidir_wrr.toml"] {
@@ -515,6 +510,7 @@ fn bidirectional_drr_and_wrr_host_pfc_fixtures_match_cpu_at_one_to_four_workers(
     }
 }
 
+/// Byte length and FNV-1a64 of the pretty-printed result, as reported by the CLI.
 fn fingerprint(value: &impl std::fmt::Debug) -> (u64, u64) {
     let text = format!("{value:#?}");
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {

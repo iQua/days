@@ -1,18 +1,13 @@
-//! P17 merge: the device exchange merge's work follows each LP's inbound channels, not the
-//! streams it owns (`days-gpu/evidence/P17/merge/design.md`, ruling R1 (d)).
+//! Each device exchange merge reads the LP's inbound channels and the service entry
+//! that ends that prefix of the declared stream list. Generator streams add no visits.
 //!
-//! Before P17 the merge rebuilt every LP's active list from scratch each round, reading every
-//! stream the LP declared: its inbound channels, its service stream and one generator stream per
-//! flow it sources (14,443 per host on the flagship). Processing already keeps the list exact for
-//! local pushes and pops; only the scatter's remote delivery leaves a channel that went from empty
-//! to non-empty without an entry. The merge now reads only the LP's inbound channels and the
-//! service entry that ends that prefix of its declared list, and appends the channels that the
-//! round's scatter made non-empty.
+//! Local pushes, pops and timer removals maintain the active list. Producers write remote
+//! events into channel rings during the round. The merge publishes those batches and adds
+//! an active entry only when a batch makes an empty channel nonempty.
 //!
-//! With the test hooks the device counts, per LP, the merge's invocations and the declared-list
-//! entries it read; the hooks-only audit (checked by the host after every successful attempt)
-//! proves each list equals the full rebuild's set. The fixtures exercise plain flows, queue-pair
-//! timers in the fallback heap (the heap entry's index-0 pin), and stage notifies on the rail.
+//! The test hooks count invocations and declared entries read per LP. A separate audit
+//! checks that each nonempty stream has exactly one active entry. The fixtures cover plain
+//! flows, queue-pair timers in the fallback heap and stage notifications on the rail fabric.
 
 #![cfg(any(
     feature = "cuda-test-hooks",

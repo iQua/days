@@ -1,6 +1,11 @@
-//! P18 lane f2park on the device backends (Metal and CUDA): byte-identical complete state with
-//! the Scalar oracle on `dcqcn_mlx_window`, `roce_ack_first`, the lossy window+timeout variant,
-//! and all T1 floor-rule, guard, checkpoint, P3 and A1 fixtures.
+//! Feedback cannot restart a window-parked RoCE pacer before its pacing floor. An ACK or
+//! NACK at or before the floor preserves the grid. If the window still binds, the pacer
+//! stays parked unless a variable-window rate change is due by the floor. A feedback
+//! restart after the floor anchors a new grid at the feedback time.
+//!
+//! Compare Metal and CUDA with Scalar on `dcqcn_mlx_window`, `roce_ack_first`, a lossy
+//! windowed flow with timeouts, and cases covering feedback timing, PFC overlap,
+//! variable windows and restored checkpoints.
 
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
