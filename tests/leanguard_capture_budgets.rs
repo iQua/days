@@ -125,7 +125,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
             ("configs/leanguard/fifo_pfc.toml", 84, 29_936),
             (
-                "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+                "configs/benchmarks/evaluation/tcp_loss_k4.toml",
                 554,
                 165_896,
             ),
@@ -135,7 +135,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
             ("configs/leanguard/fifo_pfc.toml", 84, 30_192),
             (
-                "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+                "configs/benchmarks/evaluation/tcp_loss_k4.toml",
                 554,
                 166_920,
             ),
@@ -145,7 +145,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/leanguard/tcp_reno.toml", 302_u64, 87_920_u64),
             ("configs/leanguard/fifo_pfc.toml", 146, 34_704),
             (
-                "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+                "configs/benchmarks/evaluation/tcp_loss_k4.toml",
                 554,
                 165_896,
             ),
@@ -155,7 +155,7 @@ fn summary_runs_with_capture_off_keep_base_allocation_budgets() {
             ("configs/leanguard/tcp_reno.toml", 302_u64, 88_240_u64),
             ("configs/leanguard/fifo_pfc.toml", 146, 34_960),
             (
-                "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+                "configs/benchmarks/evaluation/tcp_loss_k4.toml",
                 554,
                 166_920,
             ),
@@ -249,7 +249,7 @@ fn existing_leanguard_and_ecmp_fixtures_keep_base_summary_and_full_fingerprints(
         ),
         // The cross-pod loss fixture exercises NewReno recovery.
         (
-            "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+            "configs/benchmarks/evaluation/tcp_loss_k4.toml",
             (97_382, 0xca26_0b0f_ff1e_24e4),
             (1_929_053, 0xb0ec_38c4_d6a3_5d32),
         ),
@@ -326,14 +326,14 @@ fn corpus_workloads_keep_base_summary_and_full_fingerprints() {
         // The wide fat tree uses RFC 9438 CUBIC.
         (
             "E5",
-            scenario_path("configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml"),
+            scenario_path("configs/benchmarks/evaluation/tcp_cubic_wide_k32_q200.toml"),
             30_000,
             (89_529_690, 0x5a5d_a9ee_02fa_d4d2),
             (1_400_167_966, 0x41e8_6ae6_e675_2a0e),
         ),
         (
             "e1long",
-            scenario_path("configs/benchmarks/evaluation/e1long_open_k32_load_30.toml"),
+            scenario_path("configs/benchmarks/evaluation/open_loop_20ms_k32_load_30.toml"),
             30_000,
             (140_187_381, 0xa672_3d3c_b907_dc08),
             (9_547_900_895, 0x997d_2759_3f40_9175),

@@ -107,7 +107,7 @@ fn drr_does_not_allocate_hop_tables_for_disjoint_flows() {
 #[test]
 fn mixed_checkpoint_keeps_the_live_timer_validation_allocation_budget() {
     let mut image =
-        compile_config("configs/benchmarks/lookahead/rq9_mixed_k16.toml").expect("fixture lowers");
+        compile_config("configs/benchmarks/lookahead/mixed_k16.toml").expect("fixture lowers");
     let cut = image.initial_events[0].key.time_ns + 1;
     let prefix = days_executor::run_scalar(&image, Some(cut)).expect("first sends run");
     image.host_states = prefix.host_states;

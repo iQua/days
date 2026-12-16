@@ -5,7 +5,7 @@
 //! their peak sizes add up. On the wide TCP fabric (k = 32, 9,472 logical processes),
 //! peak heap rose from 1,141 MB at `5c7629ff` to 1,284 MB at `2c97d6a8`.
 //!
-//! Scale `e5_wide_k32_q200_cubic.toml` down to k = 8 with four hosts per edge switch,
+//! Scale `tcp_cubic_wide_k32_q200.toml` down to k = 8 with four hosts per edge switch,
 //! 128 hosts, 80 switches and one 256 KiB CUBIC flow per host. Measure peak live heap
 //! above the starting value for one CPU worker. This binary runs one test and counts
 //! all threads. The worker drains processes in a fixed order, but interleaving with
@@ -79,7 +79,7 @@ unsafe impl GlobalAlloc for ProcessCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ProcessCountingAllocator = ProcessCountingAllocator;
 
-const E5_FIXTURE: &str = "configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml";
+const E5_FIXTURE: &str = "configs/benchmarks/evaluation/tcp_cubic_wide_k32_q200.toml";
 
 /// Write the scaled-down TCP fixture to a file private to this process.
 fn e5_k8() -> std::path::PathBuf {

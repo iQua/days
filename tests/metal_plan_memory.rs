@@ -225,28 +225,25 @@ fn dominant_arena_high_water_is_test_only_and_fingerprint_neutral() {
 #[test]
 #[ignore = "explicit P12 before/after capped plan-size table"]
 fn capped_plan_size_table() {
-    print_plan(
-        "E4",
-        "configs/benchmarks/evaluation/e4_gedes_native_k32.toml",
-    );
+    print_plan("E4", "configs/benchmarks/evaluation/gedes_native_k32.toml");
     print_plan(
         "E2",
-        "configs/benchmarks/evaluation/e2_closed_k32_tcp_reno.toml",
+        "configs/benchmarks/evaluation/tcp_reno_closed_k32.toml",
     );
     print_plan(
         "frontier",
-        "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml",
+        "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml",
     );
 }
 
 #[test]
 #[ignore = "explicit P12 E4 pre-bound occupancy measurement: full completion"]
 fn e4_capped_completion_reports_dominant_arena_high_water() {
-    measure_full_fixture("e4_gedes_native_k32.toml");
+    measure_full_fixture("gedes_native_k32.toml");
 }
 
 #[test]
 #[ignore = "explicit P12 E2 pre-bound occupancy measurement: full completion"]
 fn e2_capped_completion_reports_dominant_arena_high_water() {
-    measure_full_fixture("e2_closed_k32_tcp_reno.toml");
+    measure_full_fixture("tcp_reno_closed_k32.toml");
 }

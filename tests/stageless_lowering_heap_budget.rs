@@ -85,7 +85,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
-const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml";
+const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml";
 const FLOW_SET_HEADER: &str = "[[flow_set]]";
 /// Flows per stacked set in the frontier fixture.
 const FLOWS_PER_SET: u64 = 8_192;

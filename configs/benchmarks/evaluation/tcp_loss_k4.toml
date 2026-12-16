@@ -1,7 +1,7 @@
 seed = 51001
 duration = 3.0
 threading = "single"
-log_path = "/private/tmp/p12-e5-k4-loss"
+log_path = "/private/tmp/tcp_loss_k4"
 report_interval = 1.0
 model_host_attachment = true
 legacy_e5_metrics = true

@@ -41,10 +41,10 @@ const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k8_f64_st.toml",
     "configs/benchmarks/baseline/fattree_k16_f512_st.toml",
     // Closed-loop TCP, open-loop rate, and the mixed RQ9 cohort.
-    "configs/benchmarks/lookahead/rq9_closed_k16.toml",
-    "configs/benchmarks/lookahead/rq9_open_k16.toml",
-    "configs/benchmarks/lookahead/rq9_open_k16_matched.toml",
-    "configs/benchmarks/lookahead/rq9_mixed_k16.toml",
+    "configs/benchmarks/lookahead/tcp_closed_k16.toml",
+    "configs/benchmarks/lookahead/open_loop_k16.toml",
+    "configs/benchmarks/lookahead/open_loop_k16_matched.toml",
+    "configs/benchmarks/lookahead/mixed_k16.toml",
     // Exact-rate pacing at a one-microsecond lookahead.
     "configs/benchmarks/small_lookahead/open_loop_100g_1us_st.toml",
     "configs/benchmarks/small_lookahead/open_loop_100g_1us_mt.toml",
@@ -65,8 +65,8 @@ const FIXTURES: &[&str] = &[
 /// timers — the state that makes the flow-keyed groups and the ACK counts non-trivial.
 const CHECKPOINT_FIXTURES: &[&str] = &[
     "configs/benchmarks/tcp/fattree_k4_tcp_cubic_f16_smoke.toml",
-    "configs/benchmarks/lookahead/rq9_closed_k16.toml",
-    "configs/benchmarks/lookahead/rq9_mixed_k16.toml",
+    "configs/benchmarks/lookahead/tcp_closed_k16.toml",
+    "configs/benchmarks/lookahead/mixed_k16.toml",
     "configs/benchmarks/baseline/fattree_k4_f8_st.toml",
 ];
 
@@ -153,7 +153,7 @@ fn flow_indexed_validate_matches_the_pre_index_scans_on_running_checkpoints() {
     for fixture in CHECKPOINT_FIXTURES {
         let source = compile_fixture(fixture);
         // 4,096 events is the deepest prefix the current validator survives on every fixture:
-        // `rq9_mixed_k16` at 100,000 events reaches a retired TCP generator whose flow still owns
+        // `mixed_k16` at 100,000 events reaches a retired TCP generator whose flow still owns
         // an acknowledged initial segment, and `tcp_future_data_max_frame` evaluates its
         // `then_some` argument eagerly there and subtracts past zero. That is a pre-existing
         // debug-build panic at 3df9388, unrelated to the flow index, and is reported rather than

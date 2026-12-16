@@ -75,7 +75,7 @@ use std::time::{Duration, Instant};
 use days::scenario::compile_config;
 use days_executor::{Backend, SimulationImage, size_default_device_plan, validate};
 
-const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml";
+const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml";
 const FLOW_SET_HEADER: &str = "[[flow_set]]";
 /// Flows per stacked set in the frontier fixture.
 const FLOWS_PER_SET: usize = 8_192;

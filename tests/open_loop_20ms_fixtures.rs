@@ -33,16 +33,28 @@ const WIRE_BYTES: u64 = 1_540;
 const POINTS: [(u32, &str, u64, u64, i64); 4] = [
     (
         10,
-        "e1long_open_k32_load_10.toml",
+        "open_loop_20ms_k32_load_10.toml",
         1_232,
         16_234,
         25_000_360,
     ),
-    (30, "e1long_open_k32_load_30.toml", 411, 48_662, 74_939_480),
-    (60, "e1long_open_k32_load_60.toml", 205, 97_561, 150_243_940),
+    (
+        30,
+        "open_loop_20ms_k32_load_30.toml",
+        411,
+        48_662,
+        74_939_480,
+    ),
+    (
+        60,
+        "open_loop_20ms_k32_load_60.toml",
+        205,
+        97_561,
+        150_243_940,
+    ),
     (
         90,
-        "e1long_open_k32_load_90.toml",
+        "open_loop_20ms_k32_load_90.toml",
         137,
         145_986,
         224_818_440,
@@ -51,10 +63,10 @@ const POINTS: [(u32, &str, u64, u64, i64); 4] = [
 
 /// Corresponding 20 us fixture, interval in ns and frozen `sourced_packets` count.
 const E1_POINTS: [(&str, u64, u128); 4] = [
-    ("e1_open_k32_load_10.toml", 1_232, 139_264),
-    ("e1_open_k32_load_30.toml", 411, 401_408),
-    ("e1_open_k32_load_60.toml", 205, 802_816),
-    ("e1_open_k32_load_90.toml", 137, 1_196_032),
+    ("open_loop_k32_load_10.toml", 1_232, 139_264),
+    ("open_loop_k32_load_30.toml", 411, 401_408),
+    ("open_loop_k32_load_60.toml", 205, 802_816),
+    ("open_loop_k32_load_90.toml", 137, 1_196_032),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -212,7 +224,7 @@ fn the_emission_model_reproduces_the_frozen_e1_sourced_anchors() {
 #[test]
 fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
     for (load, long_name, _, _, _) in POINTS {
-        let short_name = format!("e1_open_k32_load_{load:02}.toml");
+        let short_name = format!("open_loop_k32_load_{load:02}.toml");
         let short = fixture_table(&short_name);
         let long = fixture_table(long_name);
 
@@ -252,7 +264,7 @@ fn e1long_is_e1_with_only_the_horizon_the_budget_and_the_log_path_changed() {
         assert_ne!(short_set["traffic"]["size"], long_set["traffic"]["size"]);
         assert_eq!(
             long["log_path"].as_str(),
-            Some(format!("logs/p12/e1long_open_k32_load_{load:02}").as_str())
+            Some(format!("logs/evaluation/open_loop_20ms_k32_load_{load:02}").as_str())
         );
     }
 }
@@ -526,7 +538,7 @@ macro_rules! e1long_anchor {
 
 e1long_anchor!(
     e1long_load10_anchor_is_drop_free_and_identical_across_local_backends,
-    "e1long_open_k32_load_10.toml",
+    "open_loop_20ms_k32_load_10.toml",
     None,
     132_988_928,
     10.000_144,
@@ -536,7 +548,7 @@ e1long_anchor!(
 );
 e1long_anchor!(
     e1long_load30_prefix_anchor_is_identical_across_local_backends,
-    "e1long_open_k32_load_30.toml",
+    "open_loop_20ms_k32_load_30.toml",
     Some(200_000),
     3_989_504,
     29.999_2,
@@ -546,7 +558,7 @@ e1long_anchor!(
 );
 e1long_anchor!(
     e1long_load60_prefix_anchor_is_identical_across_local_backends,
-    "e1long_open_k32_load_60.toml",
+    "open_loop_20ms_k32_load_60.toml",
     Some(200_000),
     7_995_392,
     60.121_6,
@@ -556,7 +568,7 @@ e1long_anchor!(
 );
 e1long_anchor!(
     e1long_load90_prefix_anchor_is_identical_across_local_backends,
-    "e1long_open_k32_load_90.toml",
+    "open_loop_20ms_k32_load_90.toml",
     Some(200_000),
     11_960_320,
     89.936,

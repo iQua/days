@@ -1,0 +1,55 @@
+# Closed-loop TCP Reno on the open-loop k = 32 fabric. The 8,192 hosts share
+# the same seed, 100 Gbit/s ports, 1,024-packet FIFO drop-tail queues, 1 us link
+# propagation and `SwitchOffsetHalf` pairing. Each host sends to the same ordinal
+# 16 pods away. The 1,460 B segment size matches the GeDES TCP payload and
+# the payload portion of the 1,540 B open-loop packets.
+#
+# Six hops each way give at least 12 us of round-trip propagation. The 20 us
+# open-loop probe spans fewer than two round trips. This run uses 1.152 ms,
+# matching `configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml`.
+# At 100 Gbit/s a host can send at most 14.4 MB in that time, so each 16 MiB
+# transfer remains active throughout the window.
+#
+# The separate `configs/benchmarks/tcp/fattree_k32_tcp_reno_f8192.toml` uses
+# random endpoints, 64-packet queues and 23,360 B per flow.
+seed = 21032
+duration = 0.001152
+threading = "single"
+log_path = "logs/evaluation/tcp_reno_closed_k32"
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 32
+hosts_per_edge = 16
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+# Use per-flow ECMP as in `open_loop_k32_load_10.toml`. Single-path routing
+# concentrated the same permutation on six of 256 cores, with 53% of flows
+# crossing the busiest core.
+[routing]
+policy = "FatTreeEcmp"
+
+[[flow_set]]
+flow_type = "TCP"
+flow_count = 8192
+pairing = "SwitchOffsetHalf"
+
+[flow_set.traffic]
+initial_delay = 0.0
+size = 16_777_216
+arr_dist = { type = "Uniform", low = 1.0, high = 1.0 }
+pkt_size_dist = { type = "DiscreteUniform", low = 1460, high = 1460 }
+
+[flow_set.traffic.tcp]
+cc_algorithm = "TCPReno"

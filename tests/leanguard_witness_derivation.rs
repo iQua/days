@@ -342,7 +342,7 @@ fn flow_routes(dir: &Path) -> BTreeMap<u64, (u64, u64, String)> {
 // Flow-set endpoints depend on pairing policy, seed and host membership.
 
 fn gap1_toml(pairing: &str) -> String {
-    let base = include_str!("../configs/benchmarks/evaluation/f_het_k8_tiered_delays.toml");
+    let base = include_str!("../configs/benchmarks/evaluation/fat_tree_k8_tiered_delays.toml");
     let first_set_only = base.split("# Inter-pod phase:").next().unwrap();
     first_set_only
         .replace("k = 8", "k = 4")

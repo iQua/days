@@ -1,10 +1,10 @@
-# P11 T20a RQ9 duration-matched control: one open-loop flow of 512-byte packets certifies the
-# registered 41 ns channel bound at 100 Gbit/s with zero propagation. Its duration matches the
-# sparse-round TCP fixture so their active widths can be compared over the same interval.
+# One forward-only flow sends 512 B every 117 ns over a 10 ms window.
+# Zero propagation and 100 Gbit/s links give a 41 ns minimum channel delay.
+# See open_loop_k16_matched.toml for the 1.152 ms window used with TCP.
 seed = 2416
-duration = 0.001152
+duration = 0.01
 threading = "single"
-log_path = "logs/p11/rq9_open_k16_matched"
+log_path = "logs/lookahead/open_loop_k16"
 
 [topology]
 category = "FatTree"

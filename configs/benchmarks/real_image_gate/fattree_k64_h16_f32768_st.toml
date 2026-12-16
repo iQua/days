@@ -1,4 +1,4 @@
-# T17b canonical-host k64 lowering gate: 327,680 LPs and 32,768 lazy flows.
+# Canonical k=64 lowering check with 327,680 LPs and 32,768 lazy flows.
 seed = 1000
 threading = "single"
 log_path = "logs/fattree"

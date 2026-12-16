@@ -1,9 +1,9 @@
-# P11 T20a RQ9 rung 1: calibrated mixed traffic, with long-lived forward-only generators occupying
-# a small forward-only share and TCP Reno occupying the rest.
+# Closed-loop TCP Reno with 1,024 flows and zero propagation. Lowering allows
+# a one-byte forward segment (1 ns) and a 40-byte reverse ACK (4 ns) at 100 Gbit/s.
 seed = 2416
 duration = 0.001152
 threading = "single"
-log_path = "logs/p11/rq9_mixed_k16"
+log_path = "logs/lookahead/tcp_closed_k16"
 
 [topology]
 category = "FatTree"
@@ -23,18 +23,8 @@ drop = "TailDrop"
 propagation_ns = 0
 
 [[flow_set]]
-flow_type = "PacketDistribution"
-flow_count = 8
-
-[flow_set.traffic]
-initial_delay = 0.0
-size = 500_000
-arr_dist = { type = "Uniform", low = 0.000000117, high = 0.000000117 }
-pkt_size_dist = { type = "Uniform", low = 512, high = 512 }
-
-[[flow_set]]
 flow_type = "TCP"
-flow_count = 1016
+flow_count = 1024
 
 [flow_set.traffic]
 initial_delay = 0.0

@@ -1,0 +1,55 @@
+# Open-loop k = 32 fat tree, nominal 90% load over 20 us.
+# At 137 ns between packets the paced host load is 89.9270073%.
+# A 1,460 B payload and 80 B header occupy 1,540 B on the wire, or 123.2 ns
+# at 100 Gbit/s. Intervals round to whole nanoseconds. Across the four loads
+# the largest deviation is 0.098 percentage points at 60% (0.163% relative).
+# The GeDES token bucket stayed within 0.005% of nominal in relative terms.
+#
+# Each of 8,192 hosts sends one paced flow through a 100 Gbit/s NIC.
+# `SwitchOffsetHalf` keeps the host ordinal and shifts the pod by 16 modulo 32.
+# This matches GeDES `BuildTCPConnections` pairing i with i + N/2 under switch-major
+# numbering. Days numbers hosts by ordinal first, with 16 hosts per edge switch.
+# See days-gpu/evidence/dc-baselines/b7-gedes-udp/dc-b7-gedes-boston.md.
+#
+# This probe spans 20 GeDES slots of 1,000 ns. The 20,000-slot run spans 20 ms
+# (`paced_udp.cu:155`). The first packet leaves at time zero, so each host sends
+# 146 packets here, 1,196,032 in total. The 1,000-packet budget would run out at
+# 136,863 ns if only the duration increased. See `open_loop_20ms_k32_load_90.toml`
+# for the full span and corresponding byte budget.
+seed = 21032
+duration = 0.000020
+threading = "single"
+log_path = "logs/evaluation/open_loop_k32_load_90"
+
+[topology]
+category = "FatTree"
+
+[topology.fat_tree]
+k = 32
+hosts_per_edge = 16
+
+[switch]
+port_rate = 100_000_000_000
+capacity = 1024
+weights = [1]
+discipline = "FIFO"
+drop = "TailDrop"
+
+[link]
+propagation_ns = 1000
+
+# Keep `FatTreeEcmp` for the half-fabric offset between the 512 edge switches.
+# In a single-path comparison, equal-cost ties followed heap order. Just six of 256
+# cores carried all switch pairs (144, 32, 272, 16, 16 and 32 pairs on cores 1025,
+# 1121, 1152, 1217, 1233 and 1264). The busiest served 4,352 of 8,192 flows.
+# At 10% load this lost 36,384 of 139,264 packets in 20 us. Per-flow ECMP had
+# zero drops over 20 us at every load. GeDES also reported no queue overflow
+# at 90%, and Unison provides `--ecmp` for multipath routing.
+[routing]
+policy = "FatTreeEcmp"
+
+[[flow_set]]
+flow_type = "PacketDistribution"
+flow_count = 8192
+pairing = "SwitchOffsetHalf"
+traffic = { initial_delay = 0.0, size = 1_540_000, arr_dist = { type = "Uniform", low = 0.000000137, high = 0.000000137 }, pkt_size_dist = { type = "DiscreteUniform", low = 1540, high = 1540 } }

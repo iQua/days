@@ -25,33 +25,35 @@ cargo run --release --bin days -- --engine cpu --workers 2 \
 
 Each wide TCP fixture sends one 1 MiB flow per host across pods in a k=32 fat tree with 8,192 hosts. Choose the congestion controller and queue depth.
 
-- `configs/benchmarks/evaluation/e5_wide_k32_q200.toml` (Reno, 200-packet queues)
-- `configs/benchmarks/evaluation/e5_wide_k32_q200_cubic.toml` (CUBIC, 200-packet queues)
-- `configs/benchmarks/evaluation/e5_wide_k32_q256.toml` (Reno, 256-packet queues)
+- `configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml` (Reno, 200-packet queues)
+- `configs/benchmarks/evaluation/tcp_cubic_wide_k32_q200.toml` (CUBIC, 200-packet queues)
+- `configs/benchmarks/evaluation/tcp_reno_wide_k32_q256.toml` (Reno, 256-packet queues)
 
-Run the Reno fixture on the CPU engine:
+The repository fixtures stop at three simulated seconds. A run can reach that limit with unfinished flows, especially with 200-packet queues. The paper uses separate measurement windows. Check the pending events and resident packets before treating the run as complete.
+
+Run the Reno fixture on the CPU engine.
 
 ```bash
 cargo run --release --bin days -- --engine cpu --workers 4 \
-  configs/benchmarks/evaluation/e5_wide_k32_q200.toml
+  configs/benchmarks/evaluation/tcp_reno_wide_k32_q200.toml
 ```
 
 ## Constant-rate traffic
 
-These fixtures run 8,192 constant-rate `PacketDistribution` flows on a k=32 fat tree. The offered load increases from 1% to 10%, 30% and 60% across `configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml`, `_10`, `_30`, and `_60`.
+These fixtures run 8,192 constant-rate `PacketDistribution` flows on a k=32 fat tree. The offered load increases from 1% to 10%, 30% and 60% across `configs/benchmarks/evaluation/cbr_k32_load_01.toml`, `_10`, `_30`, and `_60`.
 
 ```bash
 cargo run --release --bin days -- --engine cpu --workers 4 \
-  configs/benchmarks/evaluation/e6_cbr_k32_load_01.toml
+  configs/benchmarks/evaluation/cbr_k32_load_01.toml
 ```
 
 ## Frontier fixture
 
-`configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml` defines 32 flow sets of 8,192 closed-loop Reno flows, 262,144 flows in total. A Scalar run:
+`configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml` defines 32 flow sets of 8,192 closed-loop Reno flows, 262,144 flows in total. A Scalar run:
 
 ```bash
 cargo run --release --bin days -- --engine scalar \
-  configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml
+  configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml
 ```
 
 On a device, the default channel-stream cap of 512 events can exceed device memory for this fixture; `--channel-events-per-stream 256` lowers the starting cap. Capacity is refuse-or-run, so the cap changes memory use and retries, never the result.

@@ -114,7 +114,7 @@ fn uniform_policy(image: &SimulationImage) -> DropMarkPolicy {
 fn every_converted_config_lowers_to_its_byte_policy() {
     let steps: &[(&str, u64, u64)] = &[
         (
-            "configs/benchmarks/evaluation/f_aqm_alias_incast32.toml",
+            "configs/benchmarks/evaluation/aqm_alias_incast32.toml",
             32_768,
             4_096,
         ),

@@ -149,10 +149,10 @@ fn assert_anchor(name: &str, actual: Fingerprint, bytes: u64, fnv1a64: u64) {
 #[test]
 fn e1_points_differ_only_in_the_inter_packet_interval() {
     const POINTS: [(&str, f64); 4] = [
-        ("e1_open_k32_load_10.toml", 0.000_001_232),
-        ("e1_open_k32_load_30.toml", 0.000_000_411),
-        ("e1_open_k32_load_60.toml", 0.000_000_205),
-        ("e1_open_k32_load_90.toml", 0.000_000_137),
+        ("open_loop_k32_load_10.toml", 0.000_001_232),
+        ("open_loop_k32_load_30.toml", 0.000_000_411),
+        ("open_loop_k32_load_60.toml", 0.000_000_205),
+        ("open_loop_k32_load_90.toml", 0.000_000_137),
     ];
     for (name, interval) in POINTS {
         let config = fixture_table(name);
@@ -208,7 +208,7 @@ fn e1_points_differ_only_in_the_inter_packet_interval() {
 #[test]
 fn e1_achieved_offered_load_matches_the_disclosed_values() {
     for load in [10, 30, 60, 90] {
-        let name = format!("e1_open_k32_load_{load}.toml");
+        let name = format!("open_loop_k32_load_{load}.toml");
         open_loop::check_load(&name, load, 20_000, 1_000);
     }
 }
@@ -220,25 +220,25 @@ fn e1_achieved_offered_load_matches_the_disclosed_values() {
 fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
     const ANCHORS: [(&str, u64, u64, u128); 4] = [
         (
-            "e1_open_k32_load_10.toml",
+            "open_loop_k32_load_10.toml",
             70_809_309,
             0x951c_ad2c_3d9f_39f8,
             139_264,
         ),
         (
-            "e1_open_k32_load_30.toml",
+            "open_loop_k32_load_30.toml",
             131_534_072,
             0x2dbb_d522_d243_3b86,
             401_408,
         ),
         (
-            "e1_open_k32_load_60.toml",
+            "open_loop_k32_load_60.toml",
             256_696_554,
             0xb1ba_5a9d_872d_abbc,
             802_816,
         ),
         (
-            "e1_open_k32_load_90.toml",
+            "open_loop_k32_load_90.toml",
             379_505_175,
             0x8ae1_9e3f_4c91_b029,
             1_196_032,
@@ -275,8 +275,8 @@ fn e1_anchors_are_drop_free_and_identical_across_local_backends() {
 
 #[test]
 fn e2_is_e1s_fabric_and_matrix_with_only_the_traffic_model_changed() {
-    let e1 = fixture_table("e1_open_k32_load_90.toml");
-    let e2 = fixture_table("e2_closed_k32_tcp_reno.toml");
+    let e1 = fixture_table("open_loop_k32_load_90.toml");
+    let e2 = fixture_table("tcp_reno_closed_k32.toml");
     for key in ["topology", "switch", "link", "routing"] {
         assert_eq!(e1[key], e2[key], "E2 must share E1's {key}");
     }
@@ -305,7 +305,7 @@ fn e2_is_e1s_fabric_and_matrix_with_only_the_traffic_model_changed() {
 #[test]
 #[ignore = "explicit P12 E2 anchor: 50 us probe horizon, not the fixture's 1.152 ms"]
 fn e2_anchor_is_identical_across_local_backends() {
-    let name = "e2_closed_k32_tcp_reno.toml";
+    let name = "tcp_reno_closed_k32.toml";
     let image = lower(name);
     assert_anchor(
         name,
@@ -321,7 +321,7 @@ fn e2_anchor_is_identical_across_local_backends() {
 
 #[test]
 fn f_het_carries_three_delay_tiers_a_hundred_fold_apart_in_one_image() {
-    let name = "f_het_k8_tiered_delays.toml";
+    let name = "fat_tree_k8_tiered_delays.toml";
     let config = fixture_table(name);
     let tiers = &config["link"]["propagation_tiers"];
     assert_eq!(tiers["host_to_edge_ns"].as_integer(), Some(100));
@@ -374,7 +374,7 @@ fn f_het_carries_three_delay_tiers_a_hundred_fold_apart_in_one_image() {
 
 #[test]
 fn f_burst_phases_are_byte_terminated_coflows_that_leave_room_for_a_silence() {
-    let name = "f_burst_coflow_phases.toml";
+    let name = "burst_coflow_phases.toml";
     let config = fixture_table(name);
     assert!(
         config.get("collective").is_none(),
@@ -415,7 +415,7 @@ fn f_burst_phases_are_byte_terminated_coflows_that_leave_room_for_a_silence() {
 
 #[test]
 fn f_topo_is_a_balanced_dragonfly_no_fat_tree_arithmetic_can_address() {
-    let name = "f_topo_dragonfly_g33.toml";
+    let name = "dragonfly_g33.toml";
     let config = fixture_table(name);
     let dragonfly = &config["topology"]["dragonfly"];
     assert_eq!(dragonfly["routers_per_group"].as_integer(), Some(8));
@@ -453,7 +453,7 @@ fn f_topo_is_a_balanced_dragonfly_no_fat_tree_arithmetic_can_address() {
 
 #[test]
 fn aqm_fixture_marks_below_a_tight_threshold_under_a_32_to_1_incast() {
-    let name = "f_aqm_alias_incast32.toml";
+    let name = "aqm_alias_incast32.toml";
     let config = fixture_table(name);
     assert_eq!(config["switch"]["drop"].as_str(), Some("TailDrop"));
     assert_eq!(config["switch"]["capacity"].as_integer(), Some(64));
@@ -529,25 +529,25 @@ macro_rules! showcase_anchor {
 
 showcase_anchor!(
     f_het_anchor_is_identical_across_local_backends,
-    "f_het_k8_tiered_delays.toml",
+    "fat_tree_k8_tiered_delays.toml",
     692_615,
     0xe31a_26ac_20c5_b24b
 );
 showcase_anchor!(
     f_burst_anchor_is_identical_across_local_backends,
-    "f_burst_coflow_phases.toml",
+    "burst_coflow_phases.toml",
     216_717,
     0xc0d4_21d4_59ae_a53f
 );
 showcase_anchor!(
     f_topo_anchor_is_identical_across_local_backends,
-    "f_topo_dragonfly_g33.toml",
+    "dragonfly_g33.toml",
     7_343_196,
     0x016f_d8e5_6994_926e
 );
 showcase_anchor!(
     aqm_anchor_is_identical_across_local_backends,
-    "f_aqm_alias_incast32.toml",
+    "aqm_alias_incast32.toml",
     827_241,
     0x8b3c_a55f_7c1f_9e1d
 );
@@ -559,7 +559,7 @@ showcase_anchor!(
 #[test]
 fn e3_is_a_rack_local_dominant_byte_terminated_matrix_on_default_routing() {
     for arm in ["st", "mt"] {
-        let name = format!("e3_legacy_rack_local_{arm}.toml");
+        let name = format!("rack_local_{arm}.toml");
         let config = fixture_table(&name);
         assert!(
             config.get("routing").is_none(),
@@ -594,7 +594,7 @@ fn e3_generator_reproduces_the_committed_fixtures_byte_for_byte() {
     let directory = std::env::temp_dir().join(format!("days-t21-e3-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary output directory");
     let generator = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/benchmarks/evaluation/gen_e3_rack_local.py");
+        .join("configs/benchmarks/evaluation/gen_rack_local.py");
     let status = std::process::Command::new("python3")
         .arg(&generator)
         .arg("--out-dir")
@@ -603,7 +603,7 @@ fn e3_generator_reproduces_the_committed_fixtures_byte_for_byte() {
         .expect("python3 must be available to regenerate E3");
     assert!(status.success(), "E3 generator failed");
     for arm in ["st", "mt"] {
-        let name = format!("e3_legacy_rack_local_{arm}.toml");
+        let name = format!("rack_local_{arm}.toml");
         let regenerated = std::fs::read(directory.join(&name)).expect("regenerated fixture");
         let committed = std::fs::read(fixture_path(&name)).expect("committed fixture");
         assert!(
@@ -617,7 +617,7 @@ fn e3_generator_reproduces_the_committed_fixtures_byte_for_byte() {
 #[test]
 #[ignore = "explicit P12 E3 anchor: full 18 s simulated horizon, ~16.9k flows"]
 fn e3_anchor_is_identical_across_local_backends() {
-    let name = "e3_legacy_rack_local_st.toml";
+    let name = "rack_local_st.toml";
     let image = lower(name);
     assert_anchor(
         name,
@@ -632,8 +632,8 @@ fn e3_anchor_is_identical_across_local_backends() {
 #[test]
 #[ignore = "explicit P12 E3 gate: lowers two 3.8 MB fixtures"]
 fn e3_arms_lower_to_the_same_image() {
-    let st = lower("e3_legacy_rack_local_st.toml");
-    let mt = lower("e3_legacy_rack_local_mt.toml");
+    let st = lower("rack_local_st.toml");
+    let mt = lower("rack_local_mt.toml");
     assert_eq!(fingerprint(&st), fingerprint(&mt));
 }
 

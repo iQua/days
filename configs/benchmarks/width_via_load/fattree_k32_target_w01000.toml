@@ -1,4 +1,4 @@
-# T13e empirical target ~1,000 mean active LPs: 2 x 240-flow cohorts, 40 us apart.
+# Target about 1,000 mean active LPs: 2 x 240-flow cohorts, 40 us apart.
 # Measured full-run offered host load: 33.0% of 512 x 100 Gbps.
 seed = 13001
 duration = 0.000119

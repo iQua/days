@@ -52,7 +52,7 @@ const DEFAULT_CORPUS: &[(&str, usize, Option<u64>)] = &[
 ];
 
 const K32_TCP_FIXTURE: &str = "configs/benchmarks/tcp/fattree_k32_tcp_reno_f8192.toml";
-const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml";
+const FRONTIER_FIXTURE: &str = "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml";
 
 fn fixture_path(fixture: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(fixture)

@@ -1,6 +1,6 @@
-# T13f canonical-host ~90% point: 7,373 flows, 256 KiB/flow, 18 us stop.
+# Canonical host load near 90% point: 7,373 flows, 256 KiB/flow, 18 us stop.
 # Expected sourced-byte offered host load: 87.861583% of 8,192 x 100 Gbps.
-# Endpoint seed 13032; all T13f points use this seed and nested flow-set prefixes.
+# All load points use endpoint seed 13032 and nested flow-set prefixes.
 seed = 13032
 duration = 0.000018
 threading = "single"

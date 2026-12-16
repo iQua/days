@@ -28,7 +28,7 @@ use days_executor::{
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-const FIXTURE: &str = "e4_gedes_native_k32.toml";
+const FIXTURE: &str = "gedes_native_k32.toml";
 const FLOW_TABLE: &str = "gedes_k32_seed41_flows.csv";
 
 /// MD5 of the flow table from GeDES `script.py` at revision
@@ -341,7 +341,7 @@ fn the_generator_reproduces_the_committed_fixture() {
     let directory = std::env::temp_dir().join(format!("days-t21-e4-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("temporary output directory");
     let generator = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("configs/benchmarks/evaluation/gen_e4_gedes_native.py");
+        .join("configs/benchmarks/evaluation/gen_gedes_native.py");
     let status = std::process::Command::new("python3")
         .arg(&generator)
         .arg("--out-dir")
@@ -535,7 +535,7 @@ fn e4_fabric_is_gedes_fabric_where_days_can_express_it() {
 #[test]
 fn e4_keeps_the_family_queue_depth_and_says_why() {
     let e4 = fixture_table(FIXTURE);
-    let e2 = fixture_table("e2_closed_k32_tcp_reno.toml");
+    let e2 = fixture_table("tcp_reno_closed_k32.toml");
     assert_eq!(
         e4["switch"]["capacity"].as_integer(),
         Some(SWITCH_CAPACITY_PACKETS)

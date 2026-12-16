@@ -1,4 +1,4 @@
-# T24 RQ9 machinery smoke: canonical k^3/4 TCP flows, intentionally not a formal ladder point.
+# Lookahead smoke test with 16 CUBIC flows on a k=4 fat tree.
 seed = 2404
 duration = 0.001152
 threading = "single"

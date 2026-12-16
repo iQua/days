@@ -5,7 +5,7 @@
 //! TailDrop fixtures cover packet limits, byte-count overflow, PFC and ECN byte caps,
 //! unlimited queues and drain events. FIFO and PFC traces accompany the relevant cases.
 //! ECMP fixtures cover path diversity under `FatTreeEcmp` and `SimAiEcmp`. Compare exported
-//! input manifests with hand-authored ones for `e5_legacy_k4_loss` and `rail_mini_roce`.
+//! input manifests with hand-authored ones for `tcp_loss_k4` and `rail_mini_roce`.
 //! The Lean campaigns check admission, shortest paths and hash-selected hops against
 //! accepted and deliberately corrupted fixtures.
 //!
@@ -92,7 +92,7 @@ fn verify_scalar_cpu_and_partition_identity(
 fn hand_authored_ecmp_manifests_match_exported_manifests() {
     for (config, hand_authored_path) in [
         (
-            "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+            "configs/benchmarks/evaluation/tcp_loss_k4.toml",
             "lean/fixtures/days/p10c/ecmp_fattree_e5_k4_hand_authored.manifest.csv",
         ),
         (
@@ -1189,14 +1189,14 @@ fn taildrop_capture_covers_all_implemented_branches_and_matches_ordinary_runs() 
 
 #[test]
 fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
-    // 1. FatTreeEcmp: e5_legacy_k4_loss.toml (k=4, 16-member cross-pod TCP Reno).
+    // 1. FatTreeEcmp: tcp_loss_k4.toml (k=4, 16-member cross-pod TCP Reno).
     let (e5_img, e5_manifest) = compile_config_with_ecmp_manifest(scenario_path(
-        "configs/benchmarks/evaluation/e5_legacy_k4_loss.toml",
+        "configs/benchmarks/evaluation/tcp_loss_k4.toml",
     ))
     .unwrap();
     let (e5_res, e5_cap) =
         run_scalar_with_certificate_capture(&e5_img, None, CaptureRequest::ecmp_only()).unwrap();
-    verify_scalar_cpu_and_partition_identity("e5_legacy_k4_loss", &e5_img, None, &e5_res);
+    verify_scalar_cpu_and_partition_identity("tcp_loss_k4", &e5_img, None, &e5_res);
     // Assert >1 core switch is actually traversed by data departures.
     let core_switches_used: BTreeSet<u64> = e5_cap
         .ecmp_tx_starts
@@ -1213,7 +1213,7 @@ fn ecmp_capture_exercises_multi_path_spread_and_matches_ordinary_runs() {
         .collect();
     assert!(
         core_switches_used.len() > 1,
-        "e5_legacy_k4_loss must traverse more than one core switch, saw {core_switches_used:?}"
+        "tcp_loss_k4 must traverse more than one core switch, saw {core_switches_used:?}"
     );
     assert_fixture(
         &ecmp_transitions_csv(&e5_cap, &e5_res).unwrap(),

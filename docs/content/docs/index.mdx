@@ -40,7 +40,7 @@ DCQCN, RoCE queue pairs, PFC, the ECN ramp, collectives, compute stages, and sta
 
 - **Integer time and canonical order.** Events carry integer-nanosecond time and a canonical key `(time_ns, phase, origin_node, origin_seq)`; no floating point appears in simulation semantics.
 - **Byte identity across backends.** The CPU pool and each compiled device backend must reproduce the Scalar oracle's complete result byte for byte. Device backends omit only diagnostic-only observation planes, which the comparison excludes.
-- **Refuse-or-run device capacity.** The device planner derives every arena capacity from the image before execution. An attempt that runs out of capacity is discarded and retried with larger floors; nothing is dropped silently. The largest committed fixture, `configs/benchmarks/lookahead/rq9_frontier_closed_k32.toml`, has 262,144 closed-loop TCP flows.
+- **Refuse-or-run device capacity.** The device planner derives every arena capacity from the image before execution. An attempt that runs out of capacity is discarded and retried with larger floors; nothing is dropped silently. The largest committed fixture, `configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml`, has 262,144 closed-loop TCP flows.
 
 ## Quick start
 

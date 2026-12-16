@@ -50,7 +50,7 @@ fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
-const E1_FIXTURE: &str = "configs/benchmarks/evaluation/e1_open_k32_load_10.toml";
+const E1_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_k32_load_10.toml";
 const K: u64 = 8;
 const EDGE_SWITCHES: u64 = K * K / 2;
 const SMALL_HOSTS_PER_EDGE: u64 = 2;

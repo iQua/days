@@ -411,7 +411,7 @@ fn output_saves_the_fingerprinted_bytes_and_every_record() {
         assert_eq!(summary["scenario"], SMOKE);
         assert_eq!(
             summary["scenario_sha256"],
-            "a715aa8e4492583c1727224f161b61324d653382d331d270fb1850863f2a5440"
+            "e640043f30db1cb378a9789cd4d43ca8b44c3659250f1140f2717c63852c9cf5"
         );
         assert_eq!(summary["engine"], engine);
         assert_eq!(summary["options"], serde_json::json!(args));

@@ -123,7 +123,7 @@ unsafe impl GlobalAlloc for ThreadCountingAllocator {
 #[global_allocator]
 static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
-const E1_FIXTURE: &str = "configs/benchmarks/evaluation/e1_open_k32_load_10.toml";
+const E1_FIXTURE: &str = "configs/benchmarks/evaluation/open_loop_k32_load_10.toml";
 /// Fat-tree arity of the derived scenarios; `K * K / 2` edge switches.
 const K: u64 = 8;
 const EDGE_SWITCHES: u64 = K * K / 2;

@@ -236,10 +236,10 @@ measurer who does should reproduce another measurer's fields without further ins
 The P12 legacy-comparability fixture, `E3`, is the only fixture the paper's legacy ST/MT arms
 run:
 
-- `configs/benchmarks/evaluation/e3_legacy_rack_local_st.toml` — single-threaded arm
-- `configs/benchmarks/evaluation/e3_legacy_rack_local_mt.toml` — multi-threaded arm
+- `configs/benchmarks/evaluation/rack_local_st.toml` — single-threaded arm
+- `configs/benchmarks/evaluation/rack_local_mt.toml` — multi-threaded arm
 
-Both are **generated** by `configs/benchmarks/evaluation/gen_e3_rack_local.py` and must not be
+Both are **generated** by `configs/benchmarks/evaluation/gen_rack_local.py` and must not be
 hand-edited. k = 32 fat-tree, 16 hosts per edge switch (8,192 hosts, 1,280 switches), 16,896
 explicit **byte-terminated** flows in three permutation components (8,192 intra-rack, 8,192
 intra-pod cross-rack, 512 cross-pod), 1,000 B packets, `port_rate` 3,200,000, FIFO/TailDrop
@@ -649,3 +649,4 @@ to anything else under `legacy/` always do.
 | 2026-09-25 | `P13c T6: Move the legacy CSV logger and its l2_pfc/dcqcn/lean gates into legacy` | (h) | Moved the shared CSV logger (`src/utils/logger.rs` in the root crate, 1,170 lines, unchanged apart from its `trace_manifest` import path) to the private module `src/utils/shared_logger.rs`; the facade `src/utils/logger.rs` and six direct users now import it from this crate. `l2_pfc`, `dcqcn`, and `lean` no longer forward to root features (which are removed), so the same `cfg` gates now read this crate's own features. Moved the root `trace_manifest` logger test to `tests/trace_manifest.rs`. No behaviour change: all six LeanGuard certificates are byte-identical. The logger is now inside the freeze: it is no longer a live root-crate surface (§1). | P13c ruling 5: the root crate no longer carries legacy/LeanGuard-only features. |
 | 2026-11-30 | `P19 stablerust: Clear stable Rust lint failures` | (b) | Return flow dependency predicates directly, iterate through the same packet suffix in the SP test, and allow the Nexosim atomic calls that preserve its Rust 1.93.1 minimum. | Restore stable Rust Clippy with warnings denied. |
 | 2026-12-16 | `Name the baseline test targets by behavior` | Path-only cleanup (decision 886) | Renamed eight integration test files for open-loop traffic, rack-local totals and TCP. All eight files retain their original bytes. Updated the rack-local gate command above. | Approved housekeeping test path map. The legacy implementation, test functions, fixtures and outputs are unchanged. |
+| 2026-12-16 | `Group benchmark inputs by workload` | Fixture paths (decision 886) | Updated seven baseline tests to read the renamed inputs and replace the new log paths in their temporary copies. The rack-local and wide TCP checks still run in separate processes for each logging mode. | Approved benchmark rename map. No changes to the legacy engine, controls or expected results. |

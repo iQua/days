@@ -21,10 +21,10 @@ use days_executor::{
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-const PRIMARY_FIXTURE: &str = "e5_wide_k32_q200.toml";
-const CUBIC_FIXTURE: &str = "e5_wide_k32_q200_cubic.toml";
-const BACKUP_FIXTURE: &str = "e5_wide_k32_q256.toml";
-const GOLDEN_VECTORS: &str = "e5_wide_k32_q200_protocol_golden.csv";
+const PRIMARY_FIXTURE: &str = "tcp_reno_wide_k32_q200.toml";
+const CUBIC_FIXTURE: &str = "tcp_cubic_wide_k32_q200.toml";
+const BACKUP_FIXTURE: &str = "tcp_reno_wide_k32_q256.toml";
+const GOLDEN_VECTORS: &str = "tcp_reno_wide_k32_q200_protocol_golden.csv";
 const FLOW_COUNT: usize = 8_192;
 const FLOW_BYTES: u64 = 1_048_576;
 const MSS_BYTES: u64 = 1_460;
@@ -643,7 +643,7 @@ final_cwnd_bytes,final_ssthresh_bytes,final_rto_ns\n",
 fn e5_generator_reproduces_committed_flow_set_fixtures() {
     let output_dir = tempfile::tempdir().expect("temporary generator output");
     let output = Command::new("python3")
-        .arg(evaluation_path("gen_e5_wide_tcp.py"))
+        .arg(evaluation_path("gen_tcp_wide.py"))
         .arg("--out-dir")
         .arg(output_dir.path())
         .output()
@@ -664,7 +664,7 @@ fn e5_generator_reproduces_committed_flow_set_fixtures() {
     }
 
     let output = Command::new("python3")
-        .arg(evaluation_path("gen_e5_wide_tcp.py"))
+        .arg(evaluation_path("gen_tcp_wide.py"))
         .args(["--controller", "cubic"])
         .arg("--out-dir")
         .arg(output_dir.path())
