@@ -110,7 +110,7 @@ impl BenchmarkWorkload {
 
     const fn rq(self) -> &'static str {
         match self {
-            Self::Tcp | Self::MixedTcp => "RQ9",
+            Self::Tcp | Self::MixedTcp => "lookahead",
             Self::OpenLoop => "legacy",
             Self::Empty => "na",
         }
@@ -137,7 +137,7 @@ fn benchmark_workload(image: &days_executor::SimulationImage) -> BenchmarkWorklo
     let mut has_open_loop = false;
     for generator in image.host_states.iter().flat_map(|state| &state.generators) {
         match generator.kind {
-            // A RoCE queue pair is closed-loop like TCP (device backends refuse it in P15).
+            // The report groups closed-loop RoCE queue pairs with TCP.
             days_executor::FlowGeneratorKind::Tcp(_)
             | days_executor::FlowGeneratorKind::Roce(_) => {
                 has_tcp = true;
@@ -935,7 +935,7 @@ fn main() {
     }
     assert_eq!(
         samples, 4,
-        "the T15e protocol requires exactly four samples, two per order"
+        "the sustained Metal protocol requires exactly four samples, two per order"
     );
     assert!(threadgroup_width > 0, "--threadgroup-width must be nonzero");
 
@@ -978,7 +978,7 @@ fn main() {
         workload.rq(),
         if skip_scalar { 0 } else { SCALAR_SAMPLES },
         if skip_scalar {
-            "reused_audited_t15e"
+            "reused_audited_sustained_load"
         } else {
             "measured"
         },
@@ -1295,15 +1295,15 @@ mod tests {
     }
 
     #[test]
-    fn tcp_workloads_use_the_rq9_record_schema() {
+    fn tcp_workloads_use_the_lookahead_record_schema() {
         let tcp = classify_workload(true, false);
         assert_eq!(tcp, BenchmarkWorkload::Tcp);
         assert_eq!(tcp.workload(), "tcp");
-        assert_eq!(tcp.rq(), "RQ9");
+        assert_eq!(tcp.rq(), "lookahead");
 
         let mixed = classify_workload(true, true);
         assert_eq!(mixed.workload(), "mixed_tcp");
-        assert_eq!(mixed.rq(), "RQ9");
+        assert_eq!(mixed.rq(), "lookahead");
 
         let open_loop = classify_workload(false, true);
         assert_eq!(open_loop.workload(), "open_loop");

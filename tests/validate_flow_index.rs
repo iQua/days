@@ -1,4 +1,4 @@
-//! T20j verdict-equality gate for the flow-indexed load-time validator.
+//! Compare flow-indexed validation with the original scans.
 //!
 //! `days_executor::validate` used to answer "which initial packets, or preloaded ACK arrivals,
 //! belong to this flow?" — and "how many initial timeout events carry this timer's executable
@@ -11,8 +11,7 @@
 //! `executor/tests/tcp_semantics.rs`, which assert the exact diagnostic text of the first
 //! failure, including which entity a multi-violation image names first.
 //!
-//! Like the T20e planner gate, this is an equality gate rather than a specification oracle:
-//! primitives shared by both paths can drift without failing it.
+//! Both paths use the same primitives, so this comparison cannot catch errors they share.
 #![cfg(feature = "test")]
 
 use std::collections::BTreeSet;
@@ -40,7 +39,7 @@ const FIXTURES: &[&str] = &[
     "configs/benchmarks/baseline/fattree_k4_f8_mt.toml",
     "configs/benchmarks/baseline/fattree_k8_f64_st.toml",
     "configs/benchmarks/baseline/fattree_k16_f512_st.toml",
-    // Closed-loop TCP, open-loop rate, and the mixed RQ9 cohort.
+    // Lookahead workloads with closed-loop TCP, open-loop traffic or both.
     "configs/benchmarks/lookahead/tcp_closed_k16.toml",
     "configs/benchmarks/lookahead/open_loop_k16.toml",
     "configs/benchmarks/lookahead/open_loop_k16_matched.toml",
@@ -369,7 +368,7 @@ fn flow_indexed_walks_match_the_scans_for_flows_outside_the_dense_table() {
     validate(&image, Backend::Scalar).expect_err("an unknown packet flow must still reject");
 }
 
-/// A compute -> collective -> compute chain: every P14 stage role and both dependency slots.
+/// A compute → collective → compute chain exercises both stage roles and dependency slots.
 ///
 /// `test` names the calling test. The scenario file is private to that test and to this process,
 /// so tests running in parallel, or two test processes sharing the target directory, never read a
@@ -427,9 +426,8 @@ after = "grad"
     compile_config(&path).unwrap_or_else(|error| panic!("failed to lower the stage chain: {error}"))
 }
 
-/// P14 perf: the flow-keyed generator lookup that replaced `stage_generator`'s per-query scan
-/// returns the very generator the scan returned, on a stage image and on running checkpoints of
-/// it, where stages are blocked, released, timed and finished.
+/// The flow index must find the same generator as a scan on the initial image and on
+/// checkpoints with blocked, released, timed and finished stages.
 #[test]
 fn flow_indexed_generator_lookup_matches_the_scan_on_stage_images() {
     let source = stage_chain_image("generator_lookup");
@@ -454,10 +452,8 @@ fn flow_indexed_generator_lookup_matches_the_scan_on_stage_images() {
     }
 }
 
-/// P14 slim: only stage validation asks which generator owns a flow or sits at a collective
-/// position, so the index builds those lookups only for an image with a stage generator. Every
-/// other image skips the extra walk over its generators, and `is_compute_flow` answers `false`
-/// without a lookup; the equality gates above pin both answers against the scans on every fixture.
+/// Only images with stage generators need lookups by flow and collective position.
+/// Other images skip the extra generator scan and `is_compute_flow` returns `false`.
 #[test]
 fn flow_index_builds_stage_lookups_only_for_images_with_stages() {
     for fixture in FIXTURES {
