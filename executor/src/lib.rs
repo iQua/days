@@ -86,7 +86,7 @@ pub trait Progress {
     fn update(&mut self, simulated_ns: u64, events: u128);
 }
 
-pub use aqm_trace::{AqmTraceError, aqm_transitions_csv};
+pub use aqm_trace::{AqmTraceError, aqm_transitions_csv, packet_kind as packet_kind_name};
 pub use certificate_capture::{
     CaptureRequest, CertificateCaptureError, EcmpPendingEventRecord, EcmpPendingKind,
     EcmpRemoteArrivalRecord, EcmpTxCompleteRecord, EcmpTxStartRecord, ProducerWitnesses,

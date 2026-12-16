@@ -51,6 +51,7 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 - `--exclusive-horizon-ns <u64>`: stop at this exclusive time instead of the scenario end, for a shorter partial run.
 - `-q`, `--quiet` suppress the human display. Errors still appear on standard error.
 - `--output DIR` creates the directory if needed and saves the state and summary.
+- `--observe full` requires `--output DIR`. It retains every observation until the run ends and exports packet and transition CSVs. Use it only for small and medium runs.
 - `--force` allows Days to replace its result files in a non-empty output directory. Other files remain in place. Requires `--output`.
 
 ### CPU engine
@@ -73,7 +74,7 @@ error: --workers is a CPU-engine option and does not apply to --engine scalar
 
 Device capacity is refuse-or-run. An attempt that runs out of capacity is discarded, the host raises the relevant floor, and the run retries. A warm-start snapshot holds capacities only, not simulation state or compiled kernels, so retries, cap overrides, and warm starts change memory use and the number of attempts, never the result bytes. The snapshot file starts with the header `days-capacity-warm-start v2` and ends with a record count; a truncated or corrupt snapshot is refused.
 
-Before an attempt allocates anything, the device compares the plan's bytes with its memory limit (Metal: the recommended working set; CUDA: the free memory of a discrete GPU, or total memory less a reserve on a managed GPU such as the GB10; see [Internals](/docs/internals#device-planning-and-bounded-arenas)). A larger plan is refused with the executor's `DeviceMemoryExceeded` error, which names the planned bytes and the limit; the run exits with status 1 and nothing was uploaded. Cut the run earlier with `--exclusive-horizon-ns`, or lower the caps. A device Full-observation plan grows with the cutoff, because the observation logs are sized for the requested run; a Summary run, which `days` always makes, is not affected by that term.
+Before an attempt allocates anything, the device compares the plan's bytes with its memory limit (Metal: the recommended working set; CUDA: the free memory of a discrete GPU, or total memory less a reserve on a managed GPU such as the GB10; see [Internals](/docs/internals#device-planning-and-bounded-arenas)). A larger plan is refused with the executor's `DeviceMemoryExceeded` error, which names the planned bytes and the limit; the run exits with status 1 and nothing was uploaded. Cut the run earlier with `--exclusive-horizon-ns`, or lower the caps. A device Full-observation plan grows with the cutoff, because the observation logs are sized for the requested run; the default Summary mode avoids that cost.
 
 ### CUDA engine
 
@@ -103,6 +104,8 @@ By default, Days prints records without saving files. With `--output DIR`, it re
 - `summary.json` stores each stdout record as an object in the `records` array in emission order. Values are strings so that hexadecimal hashes, decimal precision and structured debug values survive unchanged. It also stores `scenario`, `scenario_sha256` (the original TOML bytes), `engine`, `options` (the argument list), `git_revision` at build time or `null`, and `started_unix_ns` and `finished_unix_ns` in nanoseconds since the Unix epoch.
 
 With `--repetitions N`, the first repetition supplies the state. The JSON includes all repetitions and timings. The [quickstart](/docs/quickstart#compare-scalar-and-cpu-byte-for-byte) demonstrates a direct comparison with `cmp`.
+
+With `--observe full`, the first run also supplies packet and transition CSVs. The CLI reports row counts and file sizes. The Full state includes packet observations, so compare fingerprints within the same mode. See [Output files](/docs/reference/output-files) for all columns and a Python example.
 
 ## Output records
 
@@ -149,7 +152,7 @@ Final fields: `sourced_packets`, `received_packets`, `dropped_packets`, `wall_ns
 
 ### `days_protocol`
 
-The device run configuration, printed before the run: `fixture`, `engine` (`metal` or `cuda`), `exclusive_horizon_ns`, `observation_mode=Summary`, `capacity_caps` (the effective caps), `max_capacity_retries`, `capacity_warm_start` and `dump_capacity_warm_start` (paths or `none`), `channel_events_per_stream_override`, `round_threads_per_block`, and `cuda_device` (the device ordinal on CUDA, `none` on Metal).
+The device run configuration, printed before the run: `fixture`, `engine` (`metal` or `cuda`), `exclusive_horizon_ns`, `observation_mode` (`Summary` or `Full`), `capacity_caps` (the effective caps), `max_capacity_retries`, `capacity_warm_start` and `dump_capacity_warm_start` (paths or `none`), `channel_events_per_stream_override`, `round_threads_per_block`, and `cuda_device` (the device ordinal on CUDA, `none` on Metal).
 
 ### `days_capacity_warm_start`
 

@@ -47,6 +47,18 @@ A silent `cmp` with exit status 0 confirms that the files are identical. Each `s
 
 Use `--force` to replace results in a non-empty directory. Check free space before saving a large run. The state alone can reach about 115 GB for a 2,048-GPU simulation.
 
+## Analyze a small run
+
+For small and medium runs, add `--observe full` to keep every observation in memory and export CSVs. This example shows queue occupancy, ECN marks and drops when three senders share a switch port.
+
+```bash
+target/release/days tests/fixtures/days_cli/incast.toml \
+  --engine scalar --observe full --output results/incast
+python3 examples/port_stats.py results/incast
+```
+
+See [Output files](/docs/reference/output-files) for the expected counts, all CSV columns and the difference between Summary and Full fingerprints.
+
 ## Metal and CUDA
 
 On a supported Apple GPU, build with Metal and compare its state with the same Scalar output.

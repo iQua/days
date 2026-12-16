@@ -912,38 +912,37 @@ pub fn run_scalar_with_event_count(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
 ) -> Result<(RunResult, u128), ExecutionError> {
-    let mut count = 0;
-    let (transitions, pending_events) = run_scalar_event_loop::<true>(
-        image,
-        exclusive_horizon_ns,
-        ObservationMode::Summary,
-        |_, _, _| count += 1,
-    )?;
-    Ok((transitions.finish(pending_events), count))
+    run_scalar_with_progress(image, exclusive_horizon_ns, ObservationMode::Summary, None)
 }
 
-/// Like [`run_scalar_with_event_count`], sampling at most once per 65,536 dispatches.
-/// Select the original counting loop before execution when there is no observer.
+/// Count dispatched events and sample at most once per 65,536 dispatches.
+/// Select the counting loop before execution when there is no observer.
 pub fn run_scalar_with_progress(
     image: &SimulationImage,
     exclusive_horizon_ns: Option<u64>,
+    observation_mode: ObservationMode,
     progress: Option<&mut dyn crate::Progress>,
 ) -> Result<(RunResult, u128), ExecutionError> {
-    let Some(progress) = progress else {
-        return run_scalar_with_event_count(image, exclusive_horizon_ns);
-    };
     let mut count = 0_u128;
-    let (transitions, pending_events) = run_scalar_event_loop::<true>(
-        image,
-        exclusive_horizon_ns,
-        ObservationMode::Summary,
-        |_, event, _| {
-            count += 1;
-            if count.is_multiple_of(65_536) && progress.ready() {
-                progress.update(event.key.time_ns, count);
-            }
-        },
-    )?;
+    let (transitions, pending_events) = match progress {
+        None => run_scalar_event_loop::<true>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            |_, _, _| count += 1,
+        ),
+        Some(progress) => run_scalar_event_loop::<true>(
+            image,
+            exclusive_horizon_ns,
+            observation_mode,
+            |_, event, _| {
+                count += 1;
+                if count.is_multiple_of(65_536) && progress.ready() {
+                    progress.update(event.key.time_ns, count);
+                }
+            },
+        ),
+    }?;
     Ok((transitions.finish(pending_events), count))
 }
 

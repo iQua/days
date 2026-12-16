@@ -9,6 +9,8 @@
 //! A device engine that this binary was not built for is an explicit error naming the missing
 //! feature; the engine is never chosen automatically.
 
+#[path = "days/observations.rs"]
+mod observations;
 #[path = "days/output.rs"]
 mod output;
 #[path = "days/ui.rs"]
@@ -31,8 +33,8 @@ use days::topos::route::RouteWorkers;
 ))]
 use days_executor::CapacityRetryRecord;
 use days_executor::{
-    Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, RunResult,
-    SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
+    Backend, ChunkGranularity, CpuConfig, CpuRunTotals, DeviceCapacityCaps, ObservationMode,
+    RunResult, SimulationImage, StaticPartitionPolicy, ValidatedImage, cpu::run_cpu_with_progress,
     scalar::run_scalar_with_progress,
 };
 
@@ -51,6 +53,11 @@ enum Engine {
     Cpu,
     Metal,
     Cuda,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Observe {
+    Full,
 }
 
 /// `--chunk static|N`.
@@ -113,6 +120,10 @@ struct Cli {
     /// Save state.txt and summary.json. Complete states can be very large.
     #[arg(long, value_name = "DIR")]
     output: Option<PathBuf>,
+    /// Export packet and transition CSVs to --output. Full retains every record in
+    /// memory until the run ends. Use only for small and medium runs.
+    #[arg(long, value_enum, requires = "output")]
+    observe: Option<Observe>,
     /// Allow replacing results in a non-empty output directory.
     #[arg(long, requires = "output")]
     force: bool,
@@ -202,6 +213,19 @@ fn round_kernel_name(round_kernel: days_executor::RoundKernel) -> &'static str {
 }
 
 impl Cli {
+    fn observation_mode(&self) -> ObservationMode {
+        match self.observe {
+            None => ObservationMode::Summary,
+            Some(Observe::Full) => ObservationMode::Full,
+        }
+    }
+
+    fn stop_ns(&self, image: &SimulationImage) -> u64 {
+        self.exclusive_horizon_ns
+            .unwrap_or(u64::MAX)
+            .min(image.stop_time_ns)
+    }
+
     fn cpu_options(&self) -> [(&'static str, bool); 7] {
         [
             ("--workers", self.workers.is_some()),
@@ -565,6 +589,7 @@ mod warm_start {
         path: &std::path::Path,
         warm_start: &CapacityWarmStart,
     ) -> Result<(), String> {
+        output.check_snapshot(path)?;
         std::fs::write(path, encode(warm_start))
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
         output.record(format_args!(
@@ -677,6 +702,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     drop(source);
     let (image, manifest) = (scenario.image, scenario.manifest);
     drop(scenario.nodes);
+    let stop = cli.stop_ns(&image);
     let lookahead = if !cli.quiet || cli.engine == Engine::Scalar {
         image.channels.iter().map(|c| c.min_delay_ns).min()
     } else {
@@ -701,11 +727,14 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
     }?;
     output
-        .finish(sha256)
+        .finish(sha256, stop)
         .map_err(|e| format!("failed to save results: {e}"))?;
     if !cli.quiet {
         match &cli.output {
-            Some(dir) => eprintln!("Saved state.txt and summary.json in {}", dir.display()),
+            Some(dir) => eprintln!(
+                "Saved results in {} · https://days.sh/docs/reference/output-files",
+                dir.display()
+            ),
             None => eprintln!("add --output DIR to save the complete state and a summary"),
         }
     }
@@ -721,11 +750,18 @@ fn run_scalar_engine(
 ) -> Result<(), String> {
     let mut running = ui::running(cli, image, 0);
     let timer = Instant::now();
-    let (result, events) =
-        run_scalar_with_progress(image, cli.exclusive_horizon_ns, running.sink())
-            .map_err(|error| format!("scalar run failed: {error:?}"))?;
+    let (mut result, events) = run_scalar_with_progress(
+        image,
+        cli.exclusive_horizon_ns,
+        cli.observation_mode(),
+        running.sink(),
+    )
+    .map_err(|error| format!("scalar run failed: {error:?}"))?;
     let elapsed = timer.elapsed();
     let stop = running.finish(events);
+    if cli.observe.is_some() {
+        observations::host(output, image, &mut result)?;
+    }
 
     let summary = result.summary;
     output.record(format_args!(
@@ -788,10 +824,19 @@ fn run_cpu_engine(
     for repetition in 0..cli.repetitions.unwrap_or(1) {
         let mut running = ui::running(cli, image, repetition);
         let timer = Instant::now();
-        let run = run_cpu_with_progress(image, cli.exclusive_horizon_ns, config, running.sink())
-            .map_err(|error| format!("CPU run failed: {error:?}"))?;
+        let mut run = run_cpu_with_progress(
+            image,
+            cli.exclusive_horizon_ns,
+            config,
+            cli.observation_mode(),
+            running.sink(),
+        )
+        .map_err(|error| format!("CPU run failed: {error:?}"))?;
         let wall_ns = timer.elapsed().as_nanos();
         let stop = running.finish(run.totals.events);
+        if cli.observe.is_some() {
+            observations::host(output, image, &mut run.result)?;
+        }
         print_cpu_record(
             output,
             &cli.config,
@@ -961,12 +1006,13 @@ fn protocol_record(cli: &Cli) -> String {
     };
     format!(
         "record=days_protocol fixture={} engine={} \
-         exclusive_horizon_ns={:?} observation_mode=Summary capacity_caps={:?} \
+         exclusive_horizon_ns={:?} observation_mode={:?} capacity_caps={:?} \
          max_capacity_retries={} capacity_warm_start={} dump_capacity_warm_start={} \
          channel_events_per_stream_override={:?} round_threads_per_block={} cuda_device={cuda_device}",
         cli.config.display(),
         cli.engine_name(),
         cli.exclusive_horizon_ns,
+        cli.observation_mode(),
         effective_caps(cli),
         cli.max_capacity_retries(),
         cli.capacity_warm_start
@@ -1037,7 +1083,7 @@ fn run_metal(
     image: ValidatedImage,
     lowering_ns: u128,
 ) -> Result<(), String> {
-    use days_executor::{MetalConfig, MetalExecutor, ObservationMode};
+    use days_executor::{MetalConfig, MetalExecutor};
 
     let executor =
         MetalExecutor::new().map_err(|error| format!("Metal executor failed: {error:?}"))?;
@@ -1057,6 +1103,10 @@ fn run_metal(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
+    // Device execution consumes the image. Full export needs only its routing tables.
+    let routes = cli
+        .observe
+        .map(|_| (image.flows.clone(), image.links.clone()));
     let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
     let run = executor
@@ -1064,13 +1114,16 @@ fn run_metal(
             image,
             cli.exclusive_horizon_ns,
             config,
-            ObservationMode::Summary,
+            cli.observation_mode(),
             &warm_start.unwrap_or_default(),
             running.sink(),
         )
         .map_err(|error| format!("Metal run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     let stop = running.finish(u128::from(run.transitions));
+    if let Some((flows, links)) = routes {
+        observations::packets(output, &flows, &links, &run.result)?;
+    }
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;
     }
@@ -1119,7 +1172,7 @@ fn run_cuda(
     image: ValidatedImage,
     lowering_ns: u128,
 ) -> Result<(), String> {
-    use days_executor::{CudaConfig, CudaExecutor, ObservationMode};
+    use days_executor::{CudaConfig, CudaExecutor};
 
     let executor = CudaExecutor::on_device(cli.cuda_device())
         .map_err(|error| format!("CUDA executor failed: {error:?}"))?;
@@ -1139,6 +1192,10 @@ fn run_cuda(
     {
         config.round_kernel_override = cli.round_kernel.map(Into::into);
     }
+    // Device execution consumes the image. Full export needs only its routing tables.
+    let routes = cli
+        .observe
+        .map(|_| (image.flows.clone(), image.links.clone()));
     let mut running = ui::running(cli, &image, 0);
     let started = Instant::now();
     let run = executor
@@ -1146,13 +1203,16 @@ fn run_cuda(
             image,
             cli.exclusive_horizon_ns,
             config,
-            ObservationMode::Summary,
+            cli.observation_mode(),
             &warm_start.unwrap_or_default(),
             running.sink(),
         )
         .map_err(|error| format!("CUDA run failed: {error:?}"))?;
     let run_ns = started.elapsed().as_nanos();
     let stop = running.finish(u128::from(run.transitions));
+    if let Some((flows, links)) = routes {
+        observations::packets(output, &flows, &links, &run.result)?;
+    }
     if let Some(path) = cli.dump_capacity_warm_start.as_deref() {
         warm_start::dump(output, path, &run.capacity_warm_start)?;
     }

@@ -70,11 +70,19 @@ pub(super) fn fingerprint(value: &impl Debug) -> Fingerprint {
     hash
 }
 
+struct CsvFile {
+    file: NamedTempFile,
+    records: usize,
+    bytes: u64,
+}
+
 pub(super) struct Output<'a> {
     pub(super) cli: &'a Cli,
     started: Option<SystemTime>,
     records: Vec<BTreeMap<String, String>>,
     state: Option<NamedTempFile>,
+    csvs: BTreeMap<&'static str, CsvFile>,
+    omitted: BTreeMap<&'static str, String>,
 }
 
 impl<'a> Output<'a> {
@@ -100,7 +108,34 @@ impl<'a> Output<'a> {
             started: cli.output.as_ref().map(|_| SystemTime::now()),
             records: Vec::new(),
             state: None,
+            csvs: BTreeMap::new(),
+            omitted: BTreeMap::new(),
         })
+    }
+
+    #[cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
+    pub fn check_snapshot(&self, path: &Path) -> Result<(), String> {
+        if let (Some(dir), Some(name), Some(parent)) =
+            (&self.cli.output, path.file_name(), path.parent())
+        {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if dir.canonicalize().ok() == parent.canonicalize().ok()
+                && ["state.txt", "summary.json"]
+                    .into_iter()
+                    .chain(self.csvs.keys().copied())
+                    .any(|file| name.eq_ignore_ascii_case(file))
+            {
+                return Err(format!(
+                    "--dump-capacity-warm-start conflicts with {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn record(&mut self, line: fmt::Arguments<'_>) {
@@ -127,10 +162,61 @@ impl<'a> Output<'a> {
         Ok(hash)
     }
 
-    pub fn finish(self, scenario_sha256: Option<String>) -> io::Result<()> {
+    pub fn omit(&mut self, name: &'static str, reason: String) {
+        if !self.cli.quiet {
+            eprintln!("Skipping {name} because {reason}");
+        }
+        self.omitted.insert(name, reason);
+    }
+
+    pub fn first_result(&self) -> bool {
+        self.state.is_none()
+    }
+
+    pub fn csv(
+        &mut self,
+        name: &'static str,
+        records: usize,
+        write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let dir = self
+            .cli
+            .output
+            .as_ref()
+            .expect("full observation requires --output");
+        let stage = || -> io::Result<CsvFile> {
+            let mut file = NamedTempFile::new_in(dir)?;
+            write(file.as_file_mut())?;
+            let bytes = file.as_file().metadata()?.len();
+            Ok(CsvFile {
+                file,
+                records,
+                bytes,
+            })
+        };
+        let csv =
+            stage().map_err(|e| format!("failed to write {}: {e}", dir.join(name).display()))?;
+        self.csvs.insert(name, csv);
+        Ok(())
+    }
+
+    pub fn finish(self, scenario_sha256: Option<String>, simulated_ns: u64) -> io::Result<()> {
         let Some(dir) = &self.cli.output else {
             return Ok(());
         };
+        // Check the whole set before replacing any member of an earlier run.
+        for name in ["state.txt", "summary.json"]
+            .into_iter()
+            .chain(self.csvs.keys().copied())
+        {
+            let path = dir.join(name);
+            if path.is_dir() || (!self.cli.force && path.try_exists()?) {
+                return Err(io::Error::other(format!(
+                    "cannot replace {}",
+                    path.display()
+                )));
+            }
+        }
         let unix_ns = |t: SystemTime| {
             t.duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -141,7 +227,7 @@ impl<'a> Output<'a> {
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        let metadata = json!({
+        let mut metadata = json!({
             "scenario": self.cli.config,
             "scenario_sha256": scenario_sha256,
             "engine": self.cli.engine_name(),
@@ -151,6 +237,16 @@ impl<'a> Output<'a> {
             "finished_unix_ns": unix_ns(SystemTime::now()),
             "records": self.records,
         });
+        if self.cli.observe.is_some() {
+            if !self.omitted.is_empty() {
+                metadata["omitted"] = json!(self.omitted);
+            }
+            metadata["observation_mode"] = json!("Full");
+            metadata["simulated_ns"] = json!(simulated_ns);
+            for (&name, csv) in &self.csvs {
+                metadata["files"][name] = json!({"records": csv.records, "bytes": csv.bytes});
+            }
+        }
         writeln!(summary, "{metadata:#}")?;
         // Never truncate an existing file through a symlink, or publish a partial state.
         let publish = |file: NamedTempFile, name: &str| -> io::Result<()> {
@@ -165,6 +261,12 @@ impl<'a> Output<'a> {
             self.state.expect("successful run produces a result"),
             "state.txt",
         )?;
+        for (name, csv) in self.csvs {
+            publish(csv.file, name)?;
+            if !self.cli.quiet {
+                eprintln!("  {name}  {} records, {} bytes", csv.records, csv.bytes);
+            }
+        }
         publish(summary, "summary.json")
     }
 }
