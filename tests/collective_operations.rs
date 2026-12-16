@@ -1,12 +1,12 @@
-//! P16 lane H1 (collops): the flagship's collective operations (`days-gpu/evidence/P16/
-//! collops-design.md`): joins (a stage after several stage groups), ReduceScatter, multi-channel
-//! rings with the `UniformFloor` chunk, all-to-all (uniform and seeded per-pair sizes), Send/Recv,
-//! and a collective that waits for a compute group and the previous collective of its stream.
+//! Stage counts, message sizes and join release rules for collective operations.
 //!
-//! Every fixture lowers, runs to completion on Scalar, and equals Scalar on CPU (1, 2 and 4
-//! workers), under Full and Summary observation, at the stop and at checkpoints resumed on CPU.
-//! The device suites (`metal`, `cuda`) hold Metal and CUDA to the same complete state. Each
-//! operation's shape is pinned: stage counts, per-message bytes, and the join release rule.
+//! The fixtures cover ReduceScatter, multi-channel rings with `UniformFloor` chunks,
+//! uniform and seeded all-to-alls, Send/Recv and joins that wait for both compute and
+//! a previous collective on the same stream.
+//!
+//! Every stage must finish on Scalar. Compare CPU (1, 2 and 4 workers), Metal and CUDA
+//! with Scalar in full and summary modes, excluding diagnostics. Each backend runs
+//! from the initial image and five checkpoints, to both half the stop time and the stop.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -391,9 +391,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // Rank 1 sends nothing in `d` (seed 9), whose gate is the ring `ar` and `g`; `expert`
-            // names `d` and `ar` itself, so rank 1's release must not take `ar` a second time
-            // (fix round 1, the direct case).
+            // Rank 1 sends nothing in `d` (seed 9), so `expert` inherits its gates `ar` and `g`.
+            // Although `expert` also names `ar` directly, it must count the ring only once.
             "a2a-zero-row-gate-named-directly",
             star(
                 4,
@@ -525,7 +524,7 @@ fn checkpoint_horizons(image: &SimulationImage, count: u64) -> Vec<u64> {
         .collect()
 }
 
-/// The fixtures, then checkpoints of every fixture at five horizons.
+/// Five checkpoints over each fixture's departures followed by its initial image.
 fn suite_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
     for (label, image) in images() {
@@ -993,10 +992,9 @@ fn the_certificates_are_scalar_generated() {
     }
 }
 
-/// A rank that sends nothing in a seeded all-to-all (an all-zero matrix row) has no own send to
-/// tie the collective's completion there to its release, so its completion at its host is its
-/// release (the all-to-all's own gate stages there) and the messages delivered to it (the user's
-/// ruling, option 2). Compute groups are numbered in name order: `expert` 0, `fwd` 1, `slow` 2.
+/// At a rank with an all-zero matrix row, no outgoing send can enforce the all-to-all's
+/// release time. The next compute must wait for both the local gates and all arrivals.
+/// Compute IDs follow name order (`expert` 0, `fwd` 1, `slow` 2).
 #[test]
 fn a_rank_that_sends_nothing_completes_at_its_release_and_arrivals() {
     // (fixture, the rank that sends nothing, its gate compute ids, its inbound message count, the
@@ -1048,7 +1046,7 @@ fn a_rank_that_sends_nothing_completes_at_its_release_and_arrivals() {
                 .iter(&image.stage_joins)
                 .collect::<Vec<_>>();
             if compute.rank != quiet {
-                // A rank that sends waits for its own sends, never its gate.
+                // Local sends already enforce the gate, so the compute waits on the sends.
                 assert!(!local.is_empty(), "{label} rank {}", compute.rank);
                 assert!(!local.contains(&compute_flow(1, compute.rank)), "{label}");
                 continue;
@@ -1087,11 +1085,10 @@ fn a_rank_that_sends_nothing_completes_at_its_release_and_arrivals() {
     }
 }
 
-/// A zero-send rank's release is a union (fix round 1, review M1): when the same collective is
-/// reached more than once (named by the dependent itself, through two zero-send all-to-alls, or
-/// directly and through a chain), rank 1's `expert` stage names the ring `ar`'s completion at rank
-/// 1 once (its own final stage, rank 0's final stage), and its inbound byte requirement is the sum
-/// over its distinct inbound predecessors. Compute groups in name order: `expert` 0.
+/// A join counts each predecessor once, even when several paths through ranks with
+/// no sends lead to the same ring. At rank 1, `expert` (compute ID 0) must name the
+/// final local and inbound stages of `ar` once each. Required inbound bytes sum over
+/// distinct inbound predecessors.
 #[test]
 fn a_zero_send_ranks_release_takes_each_predecessor_once() {
     for index in [16, 17, 18] {
@@ -1159,9 +1156,8 @@ fn a_seeded_all_to_all_refuses_more_choices_than_experts() {
     );
 }
 
-/// A seeded all-to-all's image names its matrix (review F3): the lowering gives each ordered pair
-/// exactly the matrix's bytes and no stage to a pair of zero bytes, and an image whose table omits
-/// a seeded collective is refused.
+/// Each ordered pair must match the seeded matrix in the image. A missing stage
+/// contributes zero bytes. Validation rejects a missing matrix for a seeded transfer.
 #[test]
 fn a_seeded_all_to_all_image_names_its_matrix() {
     for index in [8, 11, 13, 14, 15, 16, 17, 18] {
@@ -1215,9 +1211,9 @@ fn a_seeded_all_to_all_image_names_its_matrix() {
     }
 }
 
-/// A compute stage after a TCP ring and a RoCE all-to-all has inbound predecessors of two
-/// transports, which its one pair of Amendment 5 columns cannot name: the run is exact, but its
-/// certificate cannot be written.
+/// A compute stage may join a TCP ring and a RoCE all-to-all. Scalar runs the join,
+/// but the certificate's single packet size and interval cannot describe both inbound
+/// transports, so the CSV writer must reject it.
 #[test]
 fn a_join_of_two_transports_has_no_certificate() {
     let image = lower(

@@ -1,11 +1,8 @@
-//! P16 a2aset part 2 (user ruling, Oct 8): Days refuses unknown configuration keys at every
-//! level, naming the key and its table. The root accepts its sibling parsers' keys (`topology`,
-//! `edges`, `hosts`) and the legacy engine's root keys by exact name
-//! (`days::scenario::LEGACY_ENGINE_ROOT_KEYS`), which it ignores.
+//! Lowering must name each unknown configuration key and its enclosing table. Exercise
+//! root keys, nested tables and inline distributions by inserting one invalid entry.
 //!
-//! Each case takes a scenario that lowers (a `configs/` file or a small inline one), checks that
-//! it lowers, then adds one misspelled or unknown key to one table and requires the lowering to
-//! refuse it with `unknown field `<key>`` and the table's header.
+//! The topology builder reads `topology`, `edges` and `hosts` at the root. Days also accepts
+//! the exact names in `days::scenario::LEGACY_ENGINE_ROOT_KEYS` and ignores their values.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -329,9 +326,8 @@ fn add_to_inline(text: &str, key: &str, entry: &str) -> String {
     out
 }
 
-/// Fix round 1 (review M1): the inline distribution tables refuse an unknown key and a key of
-/// another distribution type, in both a `[[flow]]` and a `[[flow_set]]` traffic table, naming the
-/// key, the distribution and its table.
+/// An inline distribution rejects both misspellings and keys belonging to another
+/// distribution type. The error must identify the key, distribution and traffic table.
 #[test]
 fn every_distribution_refuses_unknown_and_wrong_type_keys() {
     let mut accepted = Vec::new();
@@ -431,9 +427,8 @@ fn to_subtable(text: &str, table: &str, key: &str) -> String {
     out
 }
 
-/// Fix round 2 (re-review F1, ruling option (a)): a distribution written as a sub-table or as
-/// dotted keys is refused on every traffic kind, as PacketDistribution traffic already refused
-/// it, with one message naming the key and the table.
+/// Dotted keys and subtables are valid TOML, but executor distributions require an
+/// inline table. Check the exact diagnostic for each spelling and traffic kind.
 #[test]
 fn every_distribution_refuses_sub_tables_and_dotted_keys() {
     let mut wrong = Vec::new();
@@ -500,11 +495,8 @@ fn rewrite_inline(text: &str, key: &str, write: impl Fn(&str, &[&str]) -> String
     out
 }
 
-/// Fix round 3 (re-review G1 and G2, orchestrator ruling): an executor distribution is a one-line
-/// inline table without comments or a trailing comma. TOML 1.1 allows all three in an inline
-/// table, but the exact reader splits the text on `,` and `=`, so a commented-out line would
-/// override the live values. Each form is refused, on every traffic kind, naming the key and the
-/// table.
+/// Executor distributions must fit on one line without comments or a trailing comma.
+/// Each rejected form must parse as TOML 1.1 so the test exercises the scenario rule.
 #[test]
 fn every_distribution_refuses_comments_newlines_and_trailing_commas() {
     let mut wrong = Vec::new();

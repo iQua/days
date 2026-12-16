@@ -1,4 +1,6 @@
-//! The device round budget must cover a chain of stage timers and arrivals.
+//! Metal and CUDA must budget enough rounds for stage timers and notification arrivals.
+//! A single round can take several dispatches when an LP reaches its transition budget.
+//! Those continuations must preserve Scalar's result and respect explicit round limits.
 #![cfg(any(feature = "cuda", all(feature = "metal", target_vendor = "apple")))]
 
 use days::scenario::compile_config;
@@ -209,8 +211,8 @@ cc_algorithm = "TCPReno"
     compile_inline("continuations.toml", &toml)
 }
 
-/// Valid single-host compute chain with zero channels (`channels.is_empty()`): round bound is 2,
-/// so LP transition budget 1 relies on `dispatch_capacity` covering all continuations via `E + D`.
+/// With no channels the planner allows two rounds. At one transition per LP per attempt,
+/// `dispatch_capacity` must also cover the relaunches needed to finish this compute chain.
 fn no_channel_compute_chain_image(blocked_count: usize) -> SimulationImage {
     let mut generators = Vec::with_capacity(blocked_count + 1);
     let mut stages = Vec::with_capacity(blocked_count + 1);
@@ -677,7 +679,7 @@ fn check_periodic_generator_u64_max_stop(
         "{error}"
     );
     let mut image = full_domain.clone();
-    // Reserve 32 two-ns services and one interval.
+    // Leave 65 ns for 32 services of 2 ns each and one generator interval.
     image.stop_time_ns -= 65;
     for mode in [ObservationMode::Summary, ObservationMode::Full] {
         let expected = run_scalar_rounds_with_observations(&image, None, mode).unwrap();

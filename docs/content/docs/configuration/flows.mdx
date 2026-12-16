@@ -355,7 +355,7 @@ RoCE traffic must provide `[flow.traffic.dcqcn]` or `[flow_set.traffic.dcqcn]` f
 
 What does the option model? A RoCE NIC whose rate control is off. With PFC and no ECN ramp, nothing is dropped and nothing is marked (`nocc_unmarked.toml`); without PFC, Go-back-N repairs the losses (`nocc_gbn_lossy.toml`). Meta's SIGCOMM 2024 paper on its training clusters ("RDMA over Ethernet for Distributed AI Training at Meta Scale", §5.2.1) reports that at 400 Gbps it "proceeded without DCQCN". The option also gives a same-model comparison with htsim, whose RoCE has Go-back-N and PFC and no congestion control.
 
-The test in `tests/p17_nocc.rs` compares `"none"` with a DCQCN controller fixed at link rate (`min_rate_gbps = rate_gbps = max_rate_gbps`, with `pacing_interval_ns` at the line-rate tick). Both send and deliver every packet at the same instants, even when packets are marked. The controller words, seeds and mode field differ, so the complete states have different `result_fnv1a64` values.
+The test in `tests/roce_fixed_rate.rs` compares `"none"` with a DCQCN controller fixed at link rate (`min_rate_gbps = rate_gbps = max_rate_gbps`, with `pacing_interval_ns` at the line-rate tick). Both send and deliver every packet at the same instants, even when packets are marked. The controller words, seeds and mode field differ, so the complete states have different `result_fnv1a64` values.
 
 The sender certificate, `roce_sender_transitions_csv`, names each pair's mode in column 46 of its 48, `congestion_control`; see [LeanGuard](/docs/verification/leanguard#coverage-by-mechanism).
 

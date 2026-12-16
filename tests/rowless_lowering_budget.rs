@@ -1,16 +1,12 @@
-//! P16 H2 (review F2): lowering an image without rail switch rows costs what `feat/p16` cost.
+//! Keep lowering costs bounded when a scenario omits `switch.ecn_by_rate`.
 //!
-//! The per-egress-LP ECN-row decision of `switch.ecn_by_rate` once made every image's switch-state
-//! map fallible and collected it through a `Result` with no size hint, so the switch-state vector
-//! grew by doubling: on E1 (40,960 switch LPs) +13 allocations, +5.77 MB allocated, +1.57 MB peak
-//! and 1.5 MiB of unused capacity kept in the image. The rows are now decided once, outside the
-//! map. This budget lowers the k = 16 fat-tree TCP fixture (320 switches, 5,120 switch LPs), which
-//! has no ECN rows, on one thread (serial routing) and checks, against `feat/p16` (`67d6dcd`)
-//! MEASURED with this binary's counting allocator:
-//! * allocations, bytes allocated and peak live heap of lowering at most the base's plus a small
-//!   allowance for container-layout drift between toolchains (it is far below one doubling chain
-//!   of the switch-state vector, 5,120 x 64 B);
-//! * no unused capacity in the lowered switch-state and host-state vectors.
+//! Applying per-rate ECN policies in a separate pass preserves the exact size hint when
+//! collecting switch states. A fallible lookup inside the iterator can lose that hint,
+//! forcing repeated reallocations and leaving unused capacity in the image.
+//!
+//! Lower the k = 16 fat-tree TCP fixture with serial routing. The allocator tracks allocation
+//! count, total bytes allocated and peak live bytes on the lowering thread. The 320 switches
+//! produce 5,120 switch LPs. Both switch and host state vectors must fit their entries exactly.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -84,12 +80,12 @@ static ALLOCATOR: ThreadCountingAllocator = ThreadCountingAllocator;
 
 const FIXTURE: &str = "configs/benchmarks/tcp/fattree_k16_tcp_cubic_f1024.toml";
 
-/// `feat/p16` (`67d6dcd`), MEASURED by this test's own counters (Mac, rustc 1.98.1).
+/// Baseline measured by this allocator on macOS with rustc 1.98.1.
 const BASE_ALLOCATIONS: u64 = 42_864;
 const BASE_ALLOCATED_BYTES: u64 = 24_945_849;
 const BASE_PEAK_BYTES: i64 = 8_452_067;
-/// Allowance for toolchain container drift: well below one doubling chain of the switch-state
-/// vector (13 reallocations; 5,120 x 64 B = 327,680 B).
+/// Allow small differences in container layouts across toolchains. At 64 bytes per state,
+/// the switch vector alone needs 327,680 bytes, well above the 16 KiB allowance.
 const ALLOCATION_SLACK: u64 = 2;
 const BYTE_SLACK: u64 = 16_384;
 

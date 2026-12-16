@@ -1,4 +1,4 @@
-//! P21 audit reproducers for the published topology, traffic and partition contracts.
+//! Check topology and traffic refusals and round records for a single CPU partition.
 
 use std::fs;
 use std::path::Path;

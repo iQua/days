@@ -389,8 +389,8 @@ mutate_case "roce-stage-coverage" "$roce_lossy" \
   '$column["flow_id"] == 7 { next }' \
   'REJECT: line 2: incomplete collective progress coverage for collective_id=0: expected 20, found 19'
 
-# P16 H1 (collops): the operations and counted joins. The certificates are the Scalar traces of
-# tests/p16_collops.rs's fixtures (the_certificates_are_scalar_generated).
+# tests/collective_operations.rs regenerates the Scalar traces for collective operations
+# and counted joins in the_certificates_are_scalar_generated.
 channels="$fixture_dir/collective_collops_ring_channels_2_executor_accept.csv"
 a2a_tcp="$fixture_dir/collective_collops_a2a_uniform_tcp_executor_accept.csv"
 a2a_roce="$fixture_dir/collective_collops_a2a_uniform_roce_executor_accept.csv"
@@ -442,10 +442,9 @@ mutate_case "sendrecv-receiver-initial-state" "$sendrecv" \
   'NR == 3 { $column["before_local_complete"] = 0 }' \
   'REJECT: line 3: first local prerequisite state is not initial'
 
-# P16 H1 x H2: on a Rail topology the intra-server messages of a multi-server collective are stage
-# notifies (tests/p16_collops_rail.rs). LeanGuard checks a notify's lead timer at its sender and its
-# whole-chunk delivery at its receiver; the NVLink delivery delay (the notify's `duration_ns`) is
-# accepted as given.
+# On a rail fabric, same-server messages use stage notifications
+# (tests/collective_rail_operations.rs). LeanGuard checks the sender's lead timer
+# and whole-chunk delivery at the receiver using the declared NVLink delay.
 rail_ring="$fixture_dir/collective_collops_rail_ring_roce_executor_accept.csv"
 # The first notify delivery is split into two 2,000-byte halves (the second under a fresh event key).
 mutate_case "notify-split-delivery" "$rail_ring" \
@@ -464,10 +463,8 @@ mutate_case "notify-completion-off-its-timer" "$rail_ring" \
   'NR == 10 { $column["time_ns"] = 1002 }' \
   'REJECT: line 10: compute local completion does not occur at its predecessor'"'"'s timer deadline'
 
-# P16 H1 fix round 2 (review N1): a notify is delivered exactly its delay after its release, both
-# named on its delivery rows; a logged notify's are its release row's time and its `duration_ns`
-# (accepted as given). Notify flow 0 (released at 1,000 ns, delivered at 1,068 ns, 68 ns) claims a
-# 99 ns delay on its own rows (it would arrive 31 ns early), then a 60 ns one (8 ns late).
+# Flow 0 releases at 1,000 ns and arrives at 1,068 ns. A declared delay of 99 ns
+# makes delivery 31 ns early. A delay of 60 ns makes it 8 ns late.
 mutate_case "notify-early-delivery" "$rail_ring" \
   '$column["flow_id"] == 0 { $column["duration_ns"] = 99 }' \
   'REJECT: line 16: stage notify delivery does not name its release and delay'
@@ -518,10 +515,9 @@ mutate_case "ungated-notify-relabelled-to-none" "$rail_ungated" \
   '$column["cause"] == "inbound_arrival" && $column["cause_flow_id"] == 0 { $column["cause_collective_id"] = 99 }' \
   'REJECT: line 26: the rows a stage notify causes name different collectives'
 
-# P16 host-matched `after` (the ruling on H3's C1): an entry stage waits, at its host, for the
-# groups it follows there, whatever their ranks. In dp-after-ep, `tail` at host 5 (flow 22) follows
-# `post` at host 5 (flow 21); naming `post` at host 1 (flow 19, same timer deadline) instead names
-# a compute stage on another host.
+# An entry stage waits for its predecessors on the same host, even across groups.
+# In dp-after-ep, tail at host 5 (flow 22) follows post at host 5 (flow 21).
+# Flow 19 has the same timer deadline but belongs to host 1.
 hostafter_dp="$fixture_dir/collective_hostafter_dp_after_ep_executor_accept.csv"
 mutate_case "hostafter-compute-predecessor-on-another-host" "$hostafter_dp" \
   '$column["flow_id"] == 22 { $column["local_predecessors"] = 19; $column["cause_flow_id"] = 19; $column["cause_target_node"] = 1 }' \
@@ -590,13 +586,10 @@ mutate_case "sendrecv-message-targets-its-sender" "$hostafter_sendrecv" \
   '$column["flow_id"] == 0 { $column["target_node"] = 1 }' \
   'REJECT: line 5: a stage'"'"'s delivery host disagrees with its kind'
 
-# P16 a2a-zerorow (the user's ruling, option 2): an all-to-all rank that sends nothing completes at
-# its host at its release (the all-to-all's gate there) and its arrivals. In the slow-gate fixture,
-# rank 1's compute (flow 5) waits for `fwd` and `slow` there and rank 3's message; forging its
-# release at the message's last arrival (and dropping the true release at `slow`'s end) leaves its
-# local prerequisite incomplete. In the isolated-rank fixture, rank 0's compute (flow 5) waits for
-# `fwd` at host 0 (flow 9) alone; naming `fwd` at host 1 (flow 10) instead names a cause another
-# host's rows place there.
+# A rank with no sends still waits for its local release and all inbound messages.
+# In the slow-gate case, rank 1's compute (flow 5) follows fwd and slow at that host
+# and a message from rank 3. The last arrival alone cannot release the compute.
+# Isolated rank 0 waits only for fwd on host 0 (flow 9). Flow 10 belongs to host 1.
 zero_row_slow_gate="$fixture_dir/collective_collops_a2a_zero_row_slow_gate_roce_executor_accept.csv"
 mutate_case "zero-send-rank-released-before-its-gate" "$zero_row_slow_gate" \
   'NR == 19 { next } NR == 17 { $column["activated"] = 1; $column["after_status"] = "scheduled"; $column["after_next_time_ns"] = $column["time_ns"] + 1000 }' \

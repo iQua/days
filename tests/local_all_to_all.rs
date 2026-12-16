@@ -1,6 +1,6 @@
-//! P19 a2afix: a server-local uniform all-to-all of `n` ranks shares the sender's
-//! NVLink port across `n - 1` concurrent peer sends in one fused step, matching
-//! the explicit per-pair stage notify timing across all three workload adapters.
+//! In a uniform all-to-all on one server, each of `n` ranks shares its NVLink port
+//! across `n - 1` simultaneous sends. AICB, Chakra and workload templates must give
+//! the fused exchange the same delay as explicit notifications to each peer.
 
 #[path = "support/aicb.rs"]
 mod aicb_support;

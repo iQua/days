@@ -1,8 +1,8 @@
-//! P18 ackfix: the window-throttle design's F2 (`days-gpu/evidence/P18/window-throttle/design.md`
-//! §3.2, user-approved Oct 13): when an ACK or NACK that moves `snd_una` finds the pacer parked by
-//! the window (ruling D7), the pacer re-anchors its pacing grid at the feedback's instant and its
-//! tick runs at that instant, after the feedback (a pacing timer is phase 1). Ruling D3 (the first
-//! point of the old grid strictly after the instant) stays for timeouts and PFC RESUME restarts.
+//! Restart timing for a RoCE pacer parked by its send window.
+//! When feedback restarts the pacer at or before the floor, the tick stays on the original
+//! grid at the floor. Later feedback that restarts the pacer moves the grid anchor to the
+//! feedback instant and the tick runs immediately after the feedback at that same time.
+//! A timeout uses the first point on the existing grid strictly after it fires.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,8 +50,8 @@ fn sender_rows(result: &RunResult) -> Vec<RoceSenderRecord> {
         .collect()
 }
 
-/// If `row` begins a window park (either a window-blocked tick or a closing send under the P18
-/// f2park floor rule), returns its floor instant.
+/// A blocked tick sets the floor to its own time. A closing send that parks with more data
+/// to send sets it to the next tick on the pacing grid.
 fn window_park_floor(row: &RoceSenderRecord) -> Option<u64> {
     if row.window_blocked {
         Some(row.key.time_ns)
@@ -66,8 +66,8 @@ fn window_park_floor(row: &RoceSenderRecord) -> Option<u64> {
     }
 }
 
-/// Each window park (its floor and starting row) paired with the transition that ends the park
-/// (leaves `Parked` or finishes; stale and still-bound early feedback keep the park).
+/// Pair each window park's floor and starting row with the first transition for that flow
+/// that leaves `Parked` or finishes the generator.
 fn window_park_ends(rows: &[RoceSenderRecord]) -> Vec<(u64, RoceSenderRecord, RoceSenderRecord)> {
     let mut by_flow = BTreeMap::<FlowId, Vec<RoceSenderRecord>>::new();
     for row in rows {
@@ -92,7 +92,7 @@ fn window_park_ends(rows: &[RoceSenderRecord]) -> Vec<(u64, RoceSenderRecord, Ro
     ends
 }
 
-/// The first point of the pacing grid anchored at `anchor` strictly after `now` (ruling D3).
+/// The first point on the grid anchored at `anchor` strictly after `now`.
 fn grid_point_after(anchor: u64, interval: u64, now: u64) -> u64 {
     if now < anchor {
         return anchor;
@@ -100,7 +100,7 @@ fn grid_point_after(anchor: u64, interval: u64, now: u64) -> u64 {
     anchor + ((now - anchor) / interval + 1) * interval
 }
 
-/// The pacing tick that follows a restart: the pair's next tick row after `index`.
+/// The first tick for this pair with an event key after the restart's key.
 fn next_tick(rows: &[RoceSenderRecord], restart: &RoceSenderRecord) -> Option<RoceSenderRecord> {
     rows.iter()
         .filter(|row| row.flow == restart.flow && row.kind == RoceSenderKind::Tick)
@@ -145,8 +145,7 @@ fn assert_feedback_restarts_at_its_instant(relative: &str) -> usize {
             }
             f2_restarted += 1;
         } else {
-            // P18 f2park floor rule: feedback at or before the floor re-arms at the floor on the
-            // old grid without re-anchoring.
+            // An early restart keeps the original anchor and schedules the tick at the floor.
             assert_eq!(
                 end.after.next_tick_ns,
                 Some(floor),
@@ -193,8 +192,8 @@ fn lossy_window_image() -> SimulationImage {
     compile_config(&path).expect("the windowed lossy variant lowers")
 }
 
-/// Ruling D3 stays for a timeout: a timeout that restarts a window-parked pacer restarts it on the
-/// first point of its old grid strictly after the timeout, and the grid keeps its anchor.
+/// A timeout restarts the pacer at the first grid point strictly after the timeout and
+/// preserves the original anchor.
 #[test]
 fn a_timeout_restarts_a_window_parked_pacer_on_its_old_grid() {
     let image = lossy_window_image();
@@ -350,10 +349,9 @@ fn a_checkpoint_after_a_reanchored_restart_resumes_exactly() {
     }
 }
 
-/// qp-schema Amendment 8: the grid anchor is sender state. The sender CSV's
-/// `first_pacing_time_ns` (column 14) is the anchor before the transition and the appended
-/// `after_grid_anchor_ns` (column 47) the anchor after it; they differ exactly on the feedback
-/// rows that restart a window-parked pacer, whose new anchor is the row's own instant.
+/// The sender CSV records the anchor before each transition in `first_pacing_time_ns`
+/// (column 14) and after it in `after_grid_anchor_ns` (column 47). A change must occur
+/// on an ACK or NACK row and set the anchor to that row's timestamp.
 #[test]
 fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
     let result = run_full(&lower(WINDOW));
@@ -414,24 +412,10 @@ fn the_sender_csv_carries_the_grid_anchor_before_and_after_each_transition() {
     assert!(finite_due > 0, "armed controllers expose finite due_ns");
 }
 
-/// Review M1 (P18 ackfix fix 1): a deterministic guard on what F2 costs in events. After an
-/// ACK-clocked restart the grid is anchored at that ACK, so the pair's next tick falls one interval
-/// later, just before the next ACK: it finds the window closed and parks (ruling D7), and that ACK
-/// restarts it. On the b4 trace 1 ms past its first compute segment (Scalar, Summary) the slice
-/// sends the same data with and without F2, and F2 adds one window-blocked tick per ACK-clocked
-/// send (MEASURED, `days-gpu/evidence/P18/ackfix/raw/m1/`):
-///
-/// | tree | events | data packets | per data packet | window-blocked ticks |
-/// |---|---:|---:|---:|---:|
-/// | base `29ecee43` | 2,291,200 | 176,768 | 12.96 | 1,024 |
-/// | F1 alone | 2,291,968 | 176,896 | 12.96 | 896 |
-/// | F1 and F2 | 2,418,688 | 176,896 | 13.67 | 127,616 |
-/// | P18 f2park (floor rule) | 2,291,072 | 176,896 | 12.95 | 0 |
-///
-/// P18 f2park (ruling 6, `days-gpu/evidence/P18/f2park/design.md` §5) re-pins the guard to the
-/// floor-rule values: parking at the closing send removes all 127,616 window-blocked ticks (the
-/// 126,720 F2 added plus the 896 pre-F2 residual) while emitting the exact same 176,896 data
-/// packets at byte-identical departure times.
+/// Pin the event count through 1 ms past the first compute segment of the b4 trace.
+/// Parking at the closing send eliminated all 127,616 window-blocked ticks measured
+/// on this slice while preserving the departure times of all 176,896 data packets.
+/// Scalar processes 2,291,072 events, or 12.95 per data packet.
 #[test]
 fn the_b4_slice_keeps_its_events_per_data_packet() {
     let image = lower("tests/fixtures/aicb/b4-simai.toml");

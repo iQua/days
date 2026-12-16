@@ -1,12 +1,10 @@
-//! P16 a2aset: a `[[collective_set]]` lowers each member exactly as the same `[[collective]]`
-//! block would (the W2 docs lane's finding: an all-to-all set lowered without the all-to-all's
-//! chunk policy and failed validation, "collective policy or phase is inconsistent with its
-//! algorithm"). Every fixture writes its collectives once as a set and once as individual blocks;
-//! the two images are equal, the set runs to completion on Scalar, and it equals Scalar on CPU
-//! (1, 2 and 4 workers), Metal and CUDA under Full and Summary observation, at the stop, at stop/2
-//! and at four checkpoints. A set's members have no name and no `after`, so an all-to-all set's
-//! stages are all ungated roots: its progress certificate has no rows and LeanGuard has nothing to
-//! check.
+//! A `[[collective_set]]` must lower to the same image as its members written in
+//! separate `[[collective]]` blocks, including each algorithm's chunk policy. Set members
+//! have no name or `after`, so all sends in an all-to-all set start as ungated roots.
+//!
+//! Each set must finish on Scalar. Compare CPU (1, 2 and 4 workers), Metal and CUDA
+//! with Scalar in full and summary modes from the initial image and four checkpoints.
+//! Device runs also check the state at half the stop time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -142,7 +140,7 @@ type Fixture = (
 
 fn fixtures() -> Vec<Fixture> {
     vec![
-        // The W2 docs lane's reproducer: two 2-rank TCP all-to-alls.
+        // Two disjoint two-rank TCP all-to-alls.
         (
             "a2a-set-tcp",
             4,
@@ -160,7 +158,7 @@ fn fixtures() -> Vec<Fixture> {
             vec![vec![0, 1, 2, 3], vec![7, 5, 6, 4]],
             12_000,
         ),
-        // A ring set, which lowered before: its image must not change.
+        // The same TCP groups as rings exercise a different chunk policy.
         (
             "ring-set-tcp",
             4,
@@ -215,7 +213,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
     image
 }
 
-/// The fixtures, then checkpoints of each at four horizons over its departures.
+/// Four checkpoints up to the last departure followed by each fixture's initial image.
 fn suite_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
     for (label, image) in images() {

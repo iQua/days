@@ -1,6 +1,7 @@
-//! P16 H1 fix round 1 (review F9): the stage-aware sizing's width rule charges each issue stream's
-//! widest operation once at a host (ruling R11 (a)), with the streams the scenario declares
-//! (`stream` on a `[[collective]]` or `[[compute]]`, or the workload IR's `Operation::stream`).
+//! At each host, sizing groups dependent operations on the same issue stream into chains.
+//! Only one operation in a chain can run at a time, so its widest operation determines
+//! the chain's contribution. The `stream` key on `[[collective]]` and `[[compute]]` lets
+//! the planner keep independent chains separate.
 #![cfg(feature = "test")]
 
 use days::scenario::compile_config;
@@ -12,9 +13,8 @@ fn compile_text(config: &str) -> SimulationImage {
     compile_config(file.path()).unwrap_or_else(|error| panic!("fixture must lower: {error}"))
 }
 
-/// Review F9's two-stream host (ruling R11 (a)): 8 hosts on one switch; stream 0 runs `c0 -> a2a0
-/// -> c1 -> c2 -> a2a1 -> c3` (RoCE all-to-alls, 7 roots per host) and a data-stream ReduceScatter
-/// `w` (one ring root per host) follows `c1`.
+/// Eight hosts share a switch. Stream 0 runs `c0 -> a2a0 -> c1 -> c2 -> a2a1 -> c3`.
+/// The reduce-scatter `w` also follows `c1` and can overlap the rest of that chain.
 fn two_streams(w_stream: Option<u32>, w_declared_mid: bool) -> String {
     let n = 8_u64;
     let hosts = (0..n).map(|h| h.to_string()).collect::<Vec<_>>().join(", ");
@@ -59,10 +59,9 @@ fn two_streams(w_stream: Option<u32>, w_declared_mid: bool) -> String {
     )
 }
 
-/// Review F9: with `w` on its own stream the width rule charges each stream's widest operation once,
-/// 7 for stream 0's all-to-alls plus 1 for `w`, on every host and in either declaration order.
-/// Untagged, `w` shares stream 0, and the chain cover may still split stream 0 (14): sound, but
-/// not the ruled quantity, which needs the tag.
+/// With `w` on stream 1, each host needs seven roots for the all-to-alls and one for the ring,
+/// regardless of declaration order. Without a tag, the greedy cover can split stream 0 and
+/// count the two all-to-alls separately.
 #[test]
 fn a_data_stream_is_charged_once_beside_the_compute_stream() {
     for mid in [false, true] {
@@ -81,11 +80,9 @@ fn a_data_stream_is_charged_once_beside_the_compute_stream() {
     );
 }
 
-/// A flagship-shaped host program (MoE layers over a 16-rank expert group on one switch): per
-/// microbatch and layer, the compute stream runs `forward -> dispatch -> expert -> combine` and,
-/// backward, `backward -> dispatch -> expert -> combine -> weight gradient`; the data stream runs
-/// one ReduceScatter per layer after that layer's weight gradient and its own previous
-/// ReduceScatter (SimAI's data queue). `tagged` declares the data stream as stream 1.
+/// A 16-rank expert group shares one switch. Each layer dispatches and combines on both
+/// the forward and backward passes. Each reduce-scatter waits for its layer's weight
+/// gradient and the previous reduce-scatter. `tagged` puts these reductions on stream 1.
 fn flagship_shape(layers: usize, microbatches: usize, tagged: bool) -> String {
     let n = 16_u64;
     let hosts = (0..n).map(|h| h.to_string()).collect::<Vec<_>>().join(", ");
@@ -174,9 +171,8 @@ fn flagship_shape(layers: usize, microbatches: usize, tagged: bool) -> String {
     )
 }
 
-/// Review F9's flagship-shape effect: the plan of the same program with the data stream untagged
-/// (the greedy cover before the fix) and tagged (each stream's widest operation once). Recorded,
-/// and the tagged plan is never larger.
+/// Tagging the reductions must never increase the total projected device memory for
+/// the same layers and microbatches.
 #[test]
 fn the_flagship_shape_plans_with_its_streams() {
     let plane = |report: &days_executor::DeviceSizingReport, name: &str| {

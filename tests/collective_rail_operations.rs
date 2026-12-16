@@ -1,18 +1,13 @@
-//! P16 H1 fix round 1: the collective operations on the rail fabric, with H2's stage notify.
+//! NVLink timing and stage notifications for collective operations on a rail fabric.
 //!
-//! On a rail topology a collective message between two GPUs of one server crosses NVLink, which
-//! Days models delay-only: it lowers to a stage notify whose delay is
-//! `ServerLocality::nvlink_message_delay_ns(bytes, k, mtu)`, with the sender port's concurrency `k`
-//! per hop type (orchestrator ruling, from the N1 SimAI comparison):
-//! - an all-to-all's same-server sends, all released together: `k` = their number;
-//! - a same-server hop of a ring that spans servers: `k = 1`;
-//! - a collective whose ranks all share one server: one delay stage per rank (ruling H2-2),
-//!   `ServerLocality::single_server_collective_delay_ns` with `k` = its channels.
+//! In these fixtures, a same-server hop in a cross-server collective uses a notification
+//! with delay `ServerLocality::nvlink_message_delay_ns(bytes, k, mtu)`. Each rank's three
+//! local all-to-all sends share the port (`k = 3`). A ring hop uses `k = 1`. A ring entirely
+//! inside a server folds into one delay stage per rank, with its channels sharing the port.
 //!
-//! Every fixture lowers with those delays, runs to completion on Scalar, and equals Scalar on CPU
-//! (1, 2 and 4 workers), Metal and CUDA, under Full and Summary observation, at the stop, at stop/2
-//! and at checkpoints; its progress certificate is pinned under `lean/fixtures/days/p10c/`, where the
-//! LeanGuard collective campaign accepts it.
+//! Compare full and summary runs from the initial image and four checkpoints against Scalar.
+//! CPU runs use 1, 2 and 4 workers. Metal and CUDA also run to half the stop time. The
+//! LeanGuard fixtures under `lean/fixtures/days/p10c/` pin the Scalar progress certificates.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -156,8 +151,8 @@ fn fixtures() -> Vec<(&'static str, String)> {
             ),
         ),
         (
-            // A TP AllGather inside each server (one delay stage per rank, k = 4 channels), then
-            // a compute that also follows a cross-server all-to-all.
+            // Each server runs a TP AllGather with four channels and one delay stage per rank.
+            // `after0` follows `tp0`. A separate compute follows the cross-server all-to-all.
             "rail-tp-and-a2a",
             scenario(
                 &(compute("fwd", &all, "")
@@ -236,8 +231,8 @@ fn images() -> Vec<(&'static str, SimulationImage)> {
         .collect()
 }
 
-/// Every collective stage on a constant timer (a stage notify): `(algorithm, rank, step, chunk,
-/// delay)`, the delay being the lead plus the lane.
+/// Collect each notification's algorithm, rank, step, chunk size and total delay.
+/// The delay includes both the first departure time and the timer interval.
 fn notifies(image: &SimulationImage) -> Vec<(String, u32, u32, u64, u64)> {
     image
         .host_states
@@ -256,8 +251,7 @@ fn notifies(image: &SimulationImage) -> Vec<(String, u32, u32, u64, u64)> {
         .collect()
 }
 
-/// The ruled concurrency per hop type: an all-to-all's same-server sends share the port (3 per
-/// rank here); a ring's same-server hops run alone.
+/// Three local all-to-all sends share each rank's port. A local ring hop runs alone.
 #[test]
 fn notifies_take_the_concurrency_of_their_hop_type() {
     let locality = locality();
@@ -275,9 +269,9 @@ fn notifies_take_the_concurrency_of_their_hop_type() {
     }
 }
 
-/// A collective inside one server is one delay stage per rank, of
-/// `single_server_collective_delay_ns(n - 1, floor(floor(S / n) / n), n, mtu)` (SimAI's `n`
-/// channels inside a server), and no collective stage.
+/// The single-server AllGather folds into one compute delay per rank.
+/// With the default `n` channels, each of the `n - 1` steps sends
+/// `floor(floor(S / n) / n)` bytes per channel.
 #[test]
 fn a_single_server_collective_is_one_delay_stage_per_rank() {
     let (label, config) = &fixtures()[3];
@@ -315,9 +309,9 @@ fn a_single_server_collective_is_one_delay_stage_per_rank() {
     assert_eq!(delays, 8, "two TP groups of four ranks");
 }
 
-/// A single-server collective keeps its issue stream (review F9's `stream`) as a delay group: TP on
-/// stream 1 inside the first server and the cross-server all-to-all on stream 1 each name one
-/// `stage_streams` entry, the TP one its delay stages' compute group.
+/// Folding an AllGather into delays must preserve its issue stream. Stream 1 has
+/// two `stage_streams` entries, one for the first server's TP compute group and
+/// one for the cross-server all-to-all.
 #[test]
 fn a_single_server_collective_keeps_its_stream() {
     let (label, config) = &fixtures()[3];
@@ -389,7 +383,7 @@ fn checkpoint_image(original: &SimulationImage, checkpoint: &RunResult) -> Simul
     image
 }
 
-/// The fixtures, then checkpoints of each at four horizons over its departures and notifies.
+/// Four checkpoints up to the last departure followed by each fixture's initial image.
 fn suite_images() -> Vec<(String, SimulationImage)> {
     let mut all = Vec::new();
     for (label, image) in images() {

@@ -1,4 +1,4 @@
-//! P21 Chakra front-end reproducers using linear rank traces.
+//! Check Chakra trace validation and collective lowering with linear per-rank traces.
 
 use std::fs;
 

@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
-# Deterministic cost budget of the Days collective checker (P16 lane L1): the small allocations
-# (Lean heartbeats) made by the shipped checkRows alone, which grew quadratically in the trace before
-# the checker became linear (base 26dc1d1: 225 -> 1,073 RoCE rows cost 23x, 220 -> 1,027 TCP rows
-# 22x). Each pair is one scenario at two sizes; the larger trace's heartbeats may grow by at most
-# 200% of the row ratio, and no input may exceed the per-row cap.
+# Measure Lean heartbeats in the collective checker's checkRows alone. Each pair uses
+# the same scenario at two sizes. The heartbeat ratio must stay within twice the row
+# ratio, and each input must meet the per-row cap.
 #
-# Budget fixtures (lean/fixtures/days/p10c/budget/), Scalar traces of days at 26dc1d1:
-#   collective_roce_ring_lossy_150000.csv: configs/p15/roce_ring_lossy.toml with size = 150000
-#     (1,073 rows); its small twin collective_roce_ring_lossy_executor_accept.csv is the same
-#     ring at 40,000 B (225 rows, P15).
-#   collective_ring_allreduce_lossy_100000.csv: lossy_ring_config() of
-#     tests/collective_certificates.rs with size 100,000 and duration = 60.0 (1,027 rows); at
-#     20,000 B the same config is collective_ring_allreduce_lossy_executor_accept.csv (220 rows).
-#   collective_collops_a2a_uniform_roce_40000.csv (P16 H1): the a2a-uniform-roce fixture of
-#     tests/p16_collops.rs (two RoCE all-to-alls, each joined by a compute stage) with size =
-#     40000 (528 rows); its small twin collective_collops_a2a_uniform_roce_executor_accept.csv is
-#     the same at 8,000 B (144 rows).
+# Scalar fixtures in lean/fixtures/days/p10c/budget/ from revision 26dc1d1:
+# - collective_roce_ring_lossy_150000.csv uses configs/p15/roce_ring_lossy.toml at
+#   150,000 B (1,073 rows). The 40,000 B run has 225 rows.
+# - collective_ring_allreduce_lossy_100000.csv uses lossy_ring_config() from
+#   tests/collective_certificates.rs at 100,000 B and duration 60.0 (1,027 rows).
+#   The 20,000 B run has 220 rows.
+# - collective_collops_a2a_uniform_roce_40000.csv uses two RoCE all-to-alls with
+#   compute joins from tests/collective_operations.rs at 40,000 B (528 rows).
+#   The 8,000 B run has 144 rows.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

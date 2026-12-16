@@ -1,19 +1,12 @@
-//! P18 lane f2park: the floor rule (`days-gpu/evidence/P18/f2park/design.md` §2.4, user rulings
-//! Nov 24, 2026):
+//! RoCE pacing when a send closes the window with data left to send.
+//! The pacer can park immediately, storing the next grid point as its floor in
+//! `next_emission.departure_time_ns`. It keeps the tick if a variable-window controller
+//! update is due by the floor or the retransmission deadline equals the floor.
 //!
-//! 1. A closing send parks at the send (`window_parked = true`, no `PacingTimer`), leaving the
-//!    would-be next tick instant in `next_emission.departure_time_ns` as the floor `f`.
-//! 2. Non-stale feedback at `now <= f` stays parked when the window is still bound (and clause 3
-//!    does not trip), or re-arms at `f` on the existing grid (anchor unchanged) when reopened;
-//!    non-stale feedback at `now > f` takes F2 (re-anchor at `now`, tick at `now`).
-//! 3. Variable-window due guard (ruling 2a): park-at-send is suppressed (and feedback stays-parked
-//!    re-arms at `f`, including after `on_feedback`) when `variable_window && controller.due_ns()
-//!    <= f`.
-//! 4. Timeout-deadline guard (ruling 4): park-at-send is suppressed when the pair's armed
-//!    retransmission deadline after the send equals `f` (whether pre-existing or armed by the
-//!    send).
-//! 5. Ruling 3a: the P3 PFC pause-overlap corner is accepted as the new semantics and pinned here.
-//! 6. Validation pins a `window_parked` pacer's floor to its pacing grid.
+//! Non-stale feedback at or before the floor leaves the pacer parked if the window
+//! still binds and no such update is due. Otherwise it re-arms at the floor on the
+//! original grid. Later non-stale feedback restarts the pacer on a new grid at the
+//! feedback instant. Even a stale CE echo can make a controller update due by the floor.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,9 +104,7 @@ pacing_interval_ns = {pacing_interval_ns}
     let dcqcn_section = if dcqcn_extra.is_some() {
         cc_block
     } else {
-        // Without congestion control, pacing_interval_ns rides `[flow.traffic.roce]` or default;
-        // use a fixed-rate DCQCN block only when dcqcn_extra is given, else set pacing via DCQCN
-        // with no ECN marking (controller stays pristine throughout).
+        // The DCQCN block sets the pacing interval. Without ECN marks the rate stays at 1 Gbps.
         let _ = roce_extra;
         cc_block
     };
@@ -151,9 +142,8 @@ window_bytes = {window_bytes}
     )
 }
 
-/// T1 (i): a closing send parks immediately (`after.pacer == Parked`, `next_tick_ns == None`,
-/// `status == Blocked`), so no `window_blocked` tick follows. Checked on both a minimal fixture
-/// and `configs/p18/roce_ack_first.toml`.
+/// In the minimal fixture and `configs/p18/roce_ack_first.toml`, closing sends park the
+/// pacer and block the generator without scheduling a window-blocked tick.
 #[test]
 fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
     let minimal = lower_toml(
@@ -198,9 +188,8 @@ fn t1_i_closing_send_parks_without_a_window_blocked_tick() {
     }
 }
 
-/// T1 (ii) + ruling 4 exactness clause 1: an ACK strictly before the floor (`t_a < f`), and an
-/// ACK landing exactly ON the floor (`t_a == f`), both take the early branch — re-arming the tick
-/// at the floor `f` with the grid anchor unchanged, so the next packet leaves at `f`, not at `t_a`.
+/// An ACK that reopens the window before or exactly at the floor schedules the next send
+/// at the floor and preserves the grid anchor.
 #[test]
 fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     // Unloaded RTT is 34,048 ns.
@@ -221,13 +210,13 @@ fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     assert_eq!(rows[1].after.pacer, RocePacerState::Armed);
     assert_eq!(rows[1].after.next_tick_ns, Some(40_000));
     assert_eq!(rows[1].after.grid_anchor_ns, 0);
-    // Row 2: tick at 40,000 sends PSN 1,000 (not at 34,048 as the naive rule would).
+    // The tick at 40,000 ns sends PSN 1,000.
     assert_eq!(rows[2].kind, RoceSenderKind::Tick);
     assert_eq!(rows[2].key.time_ns, 40_000);
     assert_eq!(rows[2].emitted.unwrap().psn, 1_000);
     assert_eq!(rows[2].after.pacer, RocePacerState::Parked);
 
-    // Case B (ruling 4): floor = 34,048 ns -> ACK at 34,048 ns == floor.
+    // The ACK and the floor coincide at 34,048 ns.
     let at_floor = lower_toml(
         "t1_ii_at_floor.toml",
         &single_qp_toml(0, 4_000, 34_048, 1_000, 0, None),
@@ -250,8 +239,8 @@ fn t1_ii_ack_before_and_at_floor_rearms_at_floor_without_reanchoring() {
     assert_eq!(rows[2].emitted.unwrap().psn, 1_000);
 }
 
-/// T1 (iii): an ACK strictly after the floor (`t_a > f`) takes F2 — re-anchoring the grid at
-/// `t_a` and ticking at `t_a`, with no `window_blocked` tick at `f`.
+/// An ACK after the floor re-anchors the grid and schedules a tick at the ACK instant.
+/// The pacer skips the blocked tick at the floor.
 #[test]
 fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
     // Unloaded RTT is 34,048 ns; pacing interval is 8,000 ns -> floor = 8,000 < 34,048.
@@ -275,15 +264,12 @@ fn t1_iii_ack_after_floor_takes_f2_restart_and_reanchors() {
     assert_eq!(rows[2].after.pacer, RocePacerState::Parked);
 }
 
-/// T1 (iv) (§2.6 case T1): a retransmission timeout inside `(t_s, f)` finds the pacer parked
-/// and restarts it on D3's first grid point strictly after `now` — which is `f` — so the
-/// retransmission leaves at `f`, on the original grid.
+/// A timeout between a closing send and its floor restarts the pacer on the first grid
+/// point strictly after the timeout, so the retransmission leaves at the floor.
 #[test]
 fn t1_iv_timeout_inside_interval_retransmits_at_floor() {
-    // RTT = 17,024 ns, pacing_interval = 10,000 ns, rto = 5,000 ns, window = 1,000 B.
-    // t=0 sends PSN 0, arms RTO at 5,000 (!= floor 10,000), and parks at floor 10,000.
-    // t=5,000 timeout fires inside (0, 10,000), rewinds next_psn=0, restarts at D3 = 10,000.
-    // t=10,000 tick retransmits PSN 0.
+    // With a 34,048 ns RTT, the 5,000 ns timeout rewinds PSN 0 before the first ACK.
+    // The pacer retransmits at 10,000 ns on the original grid.
     let image = lower_toml(
         "t1_iv_timeout_in_interval.toml",
         &single_qp_toml(0, 3_000, 10_000, 1_000, 5_000, None),
@@ -306,9 +292,8 @@ fn t1_iv_timeout_inside_interval_retransmits_at_floor() {
     assert!(emission.retransmission);
 }
 
-/// T1 (v) (clause 4 / ruling 4 exactness clause 2, §2.6 case T2): park-at-send is suppressed when
-/// the pair's armed retransmission deadline after the send equals the floor `f`, whether the
-/// closing send itself armed that deadline or a prior send did.
+/// A closing send keeps the tick if the retransmission deadline equals the floor,
+/// whether that send or an earlier one armed the deadline.
 #[test]
 fn t1_v_timeout_deadline_at_floor_suppresses_park() {
     // Subcase A: the closing send itself arms the deadline at f (rto == pacing_interval == 10,000).
@@ -334,9 +319,9 @@ fn t1_v_timeout_deadline_at_floor_suppresses_park() {
     assert_eq!(off_rows[0].after.pacer, RocePacerState::Parked);
 
     // Subcase B: a pre-existing deadline equals the closing send's floor.
-    // window = 2,000 B, interval = 8,000 ns, rto = 16,000 ns, propagation = 10,000 ns (RTT 57,024).
-    // t=0 sends PSN 0 (in_flight=1,000 < 2,000), arms RTO at 16,000, arms tick at 8,000.
-    // t=8,000 sends PSN 1,000 (closing send! floor = 16,000 == pre-existing RTO 16,000).
+    // The first send arms a timeout at 16,000 ns. With 10,000 ns propagation per hop
+    // (RTT 114,048 ns), the send at 8,000 ns closes the 2,000 B window before any ACK
+    // arrives. Its next tick coincides with the timeout.
     let pre_existing = lower_toml(
         "t1_v_pre_existing.toml",
         &single_qp_toml(10_000, 4_000, 8_000, 2_000, 16_000, None),
@@ -352,8 +337,8 @@ fn t1_v_timeout_deadline_at_floor_suppresses_park() {
         "closing send whose pre-existing RTO equals the floor must stay armed"
     );
     assert_eq!(rows[1].after.next_tick_ns, Some(16_000));
-    // At t=16,000 the pre-existing timeout (smaller origin_seq) rewinds first, then the tick at
-    // 16,000 sends the retransmission of PSN 0 at 16,000 (not D3 = 24,000).
+    // The timeout's smaller origin_seq makes it rewind first, so the tick at the same
+    // instant retransmits PSN 0 at 16,000 ns.
     assert_eq!(rows[2].kind, RoceSenderKind::Timeout);
     assert_eq!(rows[2].key.time_ns, 16_000);
     assert_eq!(rows[3].kind, RoceSenderKind::Tick);
@@ -369,10 +354,9 @@ fn t1_v_timeout_deadline_at_floor_suppresses_park() {
     assert_eq!(off_rows[1].after.pacer, RocePacerState::Parked);
 }
 
-/// T1 (vi) + validator floor pin (§4 item 1): a checkpoint taken strictly inside `(t_s, f)` holds
-/// `window_parked = true`, `pacer_armed = false`, `departure_time_ns = f` and no pending
-/// `PacingTimer`; it validates and resumes byte-identically on Scalar and CPU, while tampering the
-/// parked floor off-grid is rejected by validation.
+/// A checkpoint between the closing send and the floor retains the parked pacer and
+/// its on-grid floor without a pending `PacingTimer`. Scalar and CPU must resume exactly.
+/// Validation rejects an off-grid floor.
 #[test]
 fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly() {
     for (name, interval_ns, horizon_ns) in [
@@ -436,7 +420,7 @@ fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly
                 "{name}: CPU with {workers} workers differs"
             );
         }
-        // Validator floor pin (§4 item 1): an off-grid floor on a window-parked pacer is rejected.
+        // Shift the parked floor off the grid.
         let mut off_grid = resumed.clone();
         let generator = off_grid
             .host_states
@@ -455,23 +439,13 @@ fn t1_vi_checkpoint_between_closing_send_and_floor_validates_and_resumes_exactly
     }
 }
 
-/// T1 (vii) (ruling 3a, §2.6 case P3): the PFC pause-overlap corner.
-///
-/// The victim pair on host 1 sends a closing packet at `t_s` with floor `f`; host 1's class 3 is
-/// paused at `f`, RESUME arrives at `t_r > f`, and the victim's reopening ACK arrives in
-/// `(t_r, d3)` where `d3` is the first grid point strictly after `t_r`. Under the floor rule
-/// (accepted as the new semantics by ruling 3a), the RESUME does not restart the window-parked
-/// victim, and the reopening ACK restarts it via F2 at `t_a < d3` rather than at `d3`.
+/// A PFC pause spans the floor of a window-parked pair. RESUME leaves it parked.
+/// The reopening ACK arrives before the first grid point after RESUME, so the pair
+/// sends at the ACK instant and moves its anchor there.
 #[test]
 fn t1_vii_p3_pause_overlap_sends_at_reopening_ack() {
-    // 3-switch line (hosts 0, 1, 2 on switches 0, 1, 2), host-link PFC on class 3, feedback on
-    // class 0. Two short helper flows (host 2 -> host 0 and host 1 -> host 0) trigger a brief
-    // host-1 class-3 PAUSE starting before the victim's floor and ending before the victim's ACK.
-    // Victim on host 1 -> host 0: 1,000 B packets, window = 1,000 B, pacing_interval = 20,000 ns.
-    // Propagation = 1,000 ns (6 hops for host 1 -> host 0 -> host 1: 3 data + 3 ack = 6,000 ns
-    // propagation + 24,000 ns data ser + 1,536 ns ack ser = 31,536 ns unloaded RTT, plus queueing
-    // at sw1->sw0). With initial_delay = 0 and pacing_interval = 35,000 ns or tuned to land
-    // t_p <= f < t_r < t_a < d3.
+    // Two helper flows to host 0 trigger a class-3 pause on host 1. The victim's 1,000 B
+    // send at 16 us fills its window and sets the floor at 51 us. Class 0 carries feedback.
     let toml = r#"seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 1, 2]
@@ -628,7 +602,7 @@ window_bytes = 1000
         t_r < t_a && t_a < d3,
         "P3 geometry must satisfy t_p={t_p} <= f={floor} < t_r={t_r} < t_a={t_a} < d3={d3}; victim={victim_rows:#?}"
     );
-    // Floor rule (ruling 3a): no RESUME row for the victim; ACK restarts via F2 at t_a < d3.
+    // Only the ACK restarts the victim.
     assert!(
         victim_rows
             .iter()
@@ -649,7 +623,7 @@ window_bytes = 1000
         "P3 accepted semantics: second send leaves at t_a={t_a}, not d3={d3}"
     );
     assert_eq!(second_send.emitted.unwrap().psn, 1_000);
-    // Also check CPU parity on the P3 fixture.
+    // Check CPU parity with the pause spanning the floor.
     for workers in [1, 2, 4] {
         let cpu = run_cpu_with_observations(
             &image,
@@ -668,14 +642,12 @@ window_bytes = 1000
     }
 }
 
-/// Ruling 2a (§2.4 clause 3, §2.6 case C2): variable-window due guard suppresses park-at-send
-/// when `controller.due_ns() <= f`, AND the post-`on_feedback` due-recheck in the feedback
-/// handler re-arms at `f` when an echoing feedback at `now <= f` arms a decrease due by `f`.
+/// A variable-window pair needs a tick at the floor if a controller update is due by then.
+/// Check the deadline both at the closing send and after a CE echo changes the schedule.
 #[test]
 fn t1_due_guard_and_post_on_feedback_recheck() {
-    // Part A: closing-send due guard (clause 3) on a variable-window pair.
-    // 4-hop RTT = 34,048 ns, pacing_interval = 50,000 ns, rto = 0, ECN marks every data packet
-    // (kmin = kmax = 1 B).
+    // Every data packet is marked. The first ACK arrives at 34,048 ns, before the 50,000 ns
+    // pacing tick. Retransmission timeouts are disabled.
     let toml = r#"seed = 42
 edges = [[0, 1], [1, 2]]
 hosts = [0, 2]
@@ -723,14 +695,9 @@ variable_window = true
     let image = lower_toml("t1_due_guard.toml", toml);
     let result = run_full(&image);
     let rows = sender_rows(&result);
-    // Trace:
-    // t=0: sends PSN 0 (CE marked). Controller pristine (due=MAX > 50,000) -> PARKS at floor 50,000.
-    // t=34,048 < 50,000: ACK 1,000 (ce_echo=1) arrives -> reopens window -> re-arms at 50,000,
-    //   and on_feedback(34,048) arms decrease at 35,049.
-    // t=50,000: tick materializes cut at 35,049 (arms increase at 40,049), increases at 40,049 and
-    //   45,049 (arms next increase at 50,049 <= floor 100,000). Tick sends PSN 1,000 (window_bound:
-    //   in_flight=1,000 >= floor(1000 * rate / max)). Because variable_window && due_ns() <= 100,000,
-    //   clause 3 suppresses park!
+    // The first send parks with no controller deadline. The CE echo schedules a decrease,
+    // followed by rate recovery. At the second send an update is due by 100,000 ns, so
+    // the pacer keeps the tick even though the 1,000 B packet fills the window.
     assert_eq!(rows[0].key.time_ns, 0);
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
     let tick_50k = rows
@@ -745,19 +712,10 @@ variable_window = true
     );
     assert_eq!(tick_50k.after.next_tick_ns, Some(100_000));
 
-    // Part B: post-on_feedback due-recheck on a stale echoing ACK at t_a < f.
-    // Unloaded RTT = 34,048 ns (prop = 0), pacing_interval = 30,000 ns, rto = 20,000 ns.
-    // kmin = kmax = 1,001 B so an uncontested 1,000 B packet is unmarked, while a packet queued
-    // behind another 1,000 B packet at sw1 (occupancy 2,000 >= 1,001) is CE-marked.
-    // t=0: PSN 0 (copy 1, unmarked) -> parks at floor 30,000, RTO at 20,000.
-    // t=20,000: RTO rewinds next_psn=0, restarts at 30,000.
-    // t=30,000: PSN 0 (copy 2) sent -> arrives at sw1 at 46,000 behind host 3's packet (sent at
-    //   28,000 -> arrives at sw1 at 44,000, departs sw1 at 52,000) -> CE-marked!
-    // t=34,048: ACK 1,000 (copy 1, unmarked) reopens window -> re-arms at floor 60,000; controller
-    //   is still pristine.
-    // t=60,000: PSN 1,000 closes window with pristine controller -> parks at floor 90,000!
-    // t=70,048 (< 90,000): stale duplicate ACK 1,000 (copy 2, ce_echo=1) arrives -> on_feedback
-    //   arms decrease at 71,049 <= 90,000 -> post-on_feedback recheck re-arms tick at 90,000!
+    // A 20,000 ns timeout causes a retransmission at 30,000 ns. The original packet
+    // crosses an empty queue below the 1,001 B marking threshold. Traffic from hosts 3
+    // and 4 contends with the retransmission at switch 1, marking the second copy.
+    // The original ACK advances the window before the duplicate ACK echoes CE.
     let stale_recheck_toml = r#"seed = 42
 edges = [[0, 1], [1, 2], [1, 3], [1, 4]]
 hosts = [0, 2, 3, 4]
@@ -827,14 +785,8 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     let recheck_image = lower_toml("t1_post_on_feedback.toml", stale_recheck_toml);
     let recheck_result = run_full(&recheck_image);
     let recheck_rows = sender_rows(&recheck_result);
-    // Trace:
-    // RTT (unloaded, prop=5,000) = 16,000 + 1,024 + 20,000 = 37,024 ns.
-    // t=0: PSN 0 sent (unmarked) -> parks at floor 30,000, RTO at 20,000.
-    // t=20,000: RTO rewinds next_psn=0, restarts at 30,000, re-arms RTO at 40,000.
-    // t=29,000: probe (1,000 B) enqueues at host 0, departs host 0 at 37,000, reaches sw1 at 42,000.
-    // t=30,000: flow 0 retransmits PSN 0 (enqueues behind probe; departs host 0 at 45,000, reaches
-    //   sw1 at 50,000 — probe already departed sw1 at 50,000!). Wait: check whether the duplicate
-    //   ACK is CE-marked; we inspect the trace and tune probe delay if needed.
+    // The duplicate ACK cannot advance snd_una. Its CE echo makes a decrease due by the
+    // parked floor, so the sender re-arms on the original grid after processing the echo.
     let recheck_ack = recheck_rows.iter().find(|row| {
         row.kind == RoceSenderKind::Ack
             && row.input_acknowledgment == Some(row.before.snd_una)
@@ -875,8 +827,8 @@ pkt_size_dist = { type = "DiscreteUniform", low = 1000, high = 1000 }
     }
 }
 
-/// §2.6 case A1: non-stale feedback at `now <= floor` that leaves the window still bound keeps
-/// the pair window-parked with its floor preserved (no tick emitted, no re-anchor).
+/// With a fixed window, an early ACK that leaves the window full keeps the pacer parked
+/// without scheduling a tick or moving the grid anchor.
 #[test]
 fn t1_a1_still_bound_ack_before_floor_stays_parked() {
     // Lower a 3-packet-window image, run to horizon 25,000 (PSNs 0, 1000, 2000 sent at 0, 10k,
@@ -911,7 +863,7 @@ fn t1_a1_still_bound_ack_before_floor_stays_parked() {
     validate(&checkpoint, Backend::Scalar).expect("A1 checkpoint validates");
     let result = run_full(&checkpoint);
     let rows = sender_rows(&result);
-    // Row 0: ACK 1,000 at 34,048 <= floor 40,000 -> in_flight = 2,000 >= 1,000 -> stays parked!
+    // At 34,048 ns, ACK 1,000 leaves 2,000 B in flight against the 1,000 B window.
     assert_eq!(rows[0].kind, RoceSenderKind::Ack);
     assert_eq!(rows[0].key.time_ns, 34_048);
     assert_eq!(rows[0].before.pacer, RocePacerState::Parked);
@@ -919,7 +871,7 @@ fn t1_a1_still_bound_ack_before_floor_stays_parked() {
     assert_eq!(rows[0].after.pacer, RocePacerState::Parked);
     assert_eq!(rows[0].after.next_tick_ns, None);
     assert_eq!(rows[0].after.grid_anchor_ns, 0);
-    // Row 1: ACK 2,000 at 44,048 > floor 40,000 -> takes F2 (re-anchors at 44,048).
+    // ACK 2,000 arrives after the 40,000 ns floor and re-anchors the grid at 44,048 ns.
     assert_eq!(rows[1].kind, RoceSenderKind::Ack);
     assert_eq!(rows[1].key.time_ns, 44_048);
     assert_eq!(rows[1].after.pacer, RocePacerState::Armed);

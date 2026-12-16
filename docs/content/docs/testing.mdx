@@ -36,7 +36,7 @@ The two table audits are syntactic. They also read the operands and messages of 
 
 A gate test is useful only if breaking the property it guards makes it fail. The gate tests follow three rules:
 
-- **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/p21_l20_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks that each listed fixture outside the Days model is refused for its known reason.
+- **A nonempty population.** A test that checks every item of a kind first requires that there is at least one. The RoCE lowering tests require their RoCE generators and stages, and `tests/scenario_population.rs` requires each current fixture it lists to lower and validate for both device backends and checks that each listed fixture outside the Days model is refused for its known reason.
 - **Independent expected values.** Expected values are computed from the fixture's own inputs (its intervals, sizes, budgets and line rates), not from the code under test. The open-loop load tests (`tests/support/e1.rs`, `tests/evaluation_fixture_anchors.rs`, `tests/e1long_fixtures.rs`) run Scalar and compare the achieved load against the disclosed offered load.
 - **Real reads.** A test reads the fixture or the checker invocation it claims to check. The runner discovery tests in `tests/leanguard_run.rs` compare the full list of traces selected, checker names reported and checker executables actually invoked.
 
