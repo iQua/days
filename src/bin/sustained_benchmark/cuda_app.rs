@@ -624,7 +624,7 @@ pub fn main() {
     }
     assert_eq!(
         samples, COMPARISON_SAMPLES,
-        "the T17b protocol requires exactly four comparison samples, two per order"
+        "the sustained CUDA protocol requires exactly four comparison samples, two per order"
     );
     assert!(
         best_workers > 0 && best_workers != 4,

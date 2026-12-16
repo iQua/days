@@ -23,9 +23,24 @@ fixtures above. To run the byte-identity test on a single fixture, set
 `DAYS_TCP_CORPUS` to its file name. The test rejects an empty or unknown name.
 The lowering test always checks all five fixtures.
 
-Run a corpus through the sustained harness by passing its path as the first argument. The harness
-retains four balanced-order samples and prints `workload=tcp rq=RQ9` on protocol, per-sample, and
-summary records. Example:
+Pass a corpus path as the first argument to the sustained benchmark. The Metal and CUDA
+harnesses retain four comparison samples, two per order. For the fixtures above, the
+protocol, initialization, sample and summary records include `workload=tcp rq=lookahead`.
+
+Both backends use the same workload classification, including the CUDA worker sweep.
+
+| Generators | `workload` | `rq` |
+| --- | --- | --- |
+| TCP or RoCE only | `tcp` | `lookahead` |
+| TCP or RoCE with open-loop generators | `mixed_tcp` | `lookahead` |
+| Constant, rate or DCQCN only | `open_loop` | `legacy` |
+| None | `empty` | `na` |
+
+Metal reports `scalar_provenance=measured` by default. For the audited sustained-load
+runs, `--skip-scalar` reports `scalar_provenance=reused_audited_sustained_load` and
+identifies the original commit and evidence files.
+
+Run the k=16 Reno corpus on either backend with the corresponding command below.
 
 ```text
 cargo run --release --features metal --bin sustained-benchmark -- configs/benchmarks/tcp/fattree_k16_tcp_reno_f1024.toml
