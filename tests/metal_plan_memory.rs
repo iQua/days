@@ -38,7 +38,7 @@ fn fixture_image(relative: &str) -> days_executor::SimulationImage {
     compile_config(&path).unwrap_or_else(|error| panic!("{} must lower: {error}", path.display()))
 }
 
-fn print_plan(label: &str, relative: &str) {
+fn check_capped_plan(relative: &str) {
     let image = fixture_image(relative);
     let report = size_metal_plan_for_testing(
         &image,
@@ -49,27 +49,13 @@ fn print_plan(label: &str, relative: &str) {
         },
         ObservationMode::Summary,
     )
-    .unwrap_or_else(|error| panic!("{label} capped plan must size: {error}"));
-    let plane_bytes = |name| {
-        report
-            .planes
-            .iter()
-            .find(|plane| plane.name == name)
-            .unwrap_or_else(|| panic!("{label} must carry {name}"))
-            .bytes
-    };
-    let max_channel_capacity = report
-        .channel_stream_capacity_distribution
-        .last()
-        .map_or(0, |level| level.capacity);
-    println!(
-        "plan={label} total={} stream_records={} remote_staging={} queue_records={} channel_capacity_levels={} max_channel_capacity={max_channel_capacity}",
-        report.total_device_bytes,
-        plane_bytes("stream_records"),
-        plane_bytes("remote_staging"),
-        plane_bytes("queue_records"),
-        report.channel_stream_capacity_distribution.len(),
-    );
+    .unwrap_or_else(|error| panic!("{relative} capped plan must size: {error}"));
+    for name in ["stream_records", "remote_staging", "queue_records"] {
+        assert!(
+            report.planes.iter().any(|plane| plane.name == name),
+            "{relative} must carry {name}"
+        );
+    }
 }
 
 fn print_arena(label: &str, occupancy: &ArenaOccupancyHighWater) {
@@ -178,8 +164,7 @@ fn dominant_arena_high_water_is_test_only_and_fingerprint_neutral() {
         image.nodes.len()
     );
     assert_eq!(high_water.queue_records.high_water.len(), image.nodes.len());
-    // P18 ring writes: the streams path stages nothing, so every LP's staging capacity and
-    // occupancy is zero.
+    // Direct ring writes leave every LP with zero staging capacity and occupancy.
     assert!(
         high_water
             .remote_staging
@@ -223,27 +208,21 @@ fn dominant_arena_high_water_is_test_only_and_fingerprint_neutral() {
 }
 
 #[test]
-#[ignore = "explicit P12 before/after capped plan-size table"]
-fn capped_plan_size_table() {
-    print_plan("E4", "configs/benchmarks/evaluation/gedes_native_k32.toml");
-    print_plan(
-        "E2",
-        "configs/benchmarks/evaluation/tcp_reno_closed_k32.toml",
-    );
-    print_plan(
-        "frontier",
-        "configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml",
-    );
+#[ignore = "sizes three large capped TCP plans"]
+fn capped_tcp_plans_expose_expected_arenas() {
+    check_capped_plan("configs/benchmarks/evaluation/gedes_native_k32.toml");
+    check_capped_plan("configs/benchmarks/evaluation/tcp_reno_closed_k32.toml");
+    check_capped_plan("configs/benchmarks/lookahead/tcp_closed_frontier_k32.toml");
 }
 
 #[test]
-#[ignore = "explicit P12 E4 pre-bound occupancy measurement: full completion"]
+#[ignore = "full GeDES completion with arena occupancy measurements"]
 fn gedes_native_capped_completion_reports_dominant_arena_high_water() {
     measure_full_fixture("gedes_native_k32.toml");
 }
 
 #[test]
-#[ignore = "explicit P12 E2 pre-bound occupancy measurement: full completion"]
+#[ignore = "full closed-loop Reno completion with arena occupancy measurements"]
 fn closed_reno_capped_completion_reports_dominant_arena_high_water() {
     measure_full_fixture("tcp_reno_closed_k32.toml");
 }
