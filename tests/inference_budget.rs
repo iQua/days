@@ -228,7 +228,7 @@ fn unrepresentable_issue_ordinal_count_refuses_fast_without_large_allocation() {
     let elapsed = started.elapsed();
     let err = result.expect_err("2^32 collectives must be refused before emission");
     println!(
-        "record=m2_ordinal_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
+        "record=inference_ordinal_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
         elapsed.as_micros()
     );
     assert!(
@@ -272,7 +272,7 @@ fn unrepresentable_operation_count_capacity_refuses_fast_without_large_allocatio
     let elapsed = started.elapsed();
     let err = result.expect_err("unrepresentable operation count must be refused before emission");
     println!(
-        "record=m2_capacity_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
+        "record=inference_capacity_refusal elapsed_us={} calls={calls} bytes={bytes} max_alloc={max_alloc} err={err:?}",
         elapsed.as_micros()
     );
     assert!(

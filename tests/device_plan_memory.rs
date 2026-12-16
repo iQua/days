@@ -132,7 +132,7 @@ fn zero_bytes(report: &days_executor::DeviceSizingReport) -> u64 {
 
 fn check(backend: &str, (host, device): (u64, u64), zero: u64) {
     println!(
-        "record=p18_device_plan_memory backend={backend} fixture=b4 host_plan_bytes={host} \
+        "record=device_plan_memory backend={backend} fixture=b4 host_plan_bytes={host} \
          device_plan_bytes={device} all_zero_plane_bytes={zero}"
     );
     assert!(device > 0, "{backend}: the run uploaded its plan");

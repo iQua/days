@@ -100,7 +100,7 @@ fn a_stage_heavy_lowering_peaks_near_its_image() {
     drop(image);
     let (peak_per_flow, retained_per_flow) = (peak / flows, retained / flows);
     println!(
-        "record=p18_lowering_transient fixture={FIXTURE} flows={flows} peak_bytes={peak} \
+        "record=lowering_transient fixture={FIXTURE} flows={flows} peak_bytes={peak} \
          retained_bytes={retained} peak_bytes_per_flow={peak_per_flow} \
          retained_bytes_per_flow={retained_per_flow} max_peak_bytes_per_flow={MAX_PEAK_BYTES_PER_FLOW} \
          max_retained_bytes_per_flow={MAX_RETAINED_BYTES_PER_FLOW}"

@@ -51,7 +51,7 @@ fn check(backend: &str, run: impl FnOnce()) {
     days_executor::phase_marks::set_phase_hook_for_testing(None);
     let (plan, released) = (PLAN_BYTES.get(), RELEASED_IN_READBACK.get());
     println!(
-        "record=p18_readback_releases_device backend={backend} fixture=b4 plan_device_bytes={plan} \
+        "record=readback_releases_device backend={backend} fixture=b4 plan_device_bytes={plan} \
          released_during_readback={released}"
     );
     assert!(plan > 0, "{backend}: the run uploaded a plan");

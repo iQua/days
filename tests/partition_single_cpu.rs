@@ -174,7 +174,7 @@ fn k1_is_todays_cpu_run_at_todays_cost() {
         );
     }
     println!(
-        "record=p18_partition_k1 direct_allocations={} partitioned_allocations={} \
+        "record=partition_single_cpu direct_allocations={} partitioned_allocations={} \
          direct_instructions={} partitioned_instructions={}",
         direct_min.0, partitioned_min.0, direct_min.1, partitioned_min.1
     );

@@ -331,7 +331,7 @@ fn sixteen_rack_scenarios_lower_and_report_default_device_plan_bytes() {
         let image = lower(&fixture(name));
         let lowering_ns = start.elapsed().as_nanos();
         println!(
-            "record=p19_rubin_lowering fixture={name} lowering_ns={lowering_ns} flows={}",
+            "record=rubin_lowering fixture={name} lowering_ns={lowering_ns} flows={}",
             image.flows.len()
         );
         check_topology(name, &image, 16, experts);
@@ -343,7 +343,7 @@ fn sixteen_rack_scenarios_lower_and_report_default_device_plan_bytes() {
             .find(|plane| plane.name == "queue_records")
             .unwrap();
         println!(
-            "record=p19_rubin_plan fixture={name} projected_default_device_bytes={} queue_records_bytes={}",
+            "record=rubin_device_plan fixture={name} projected_default_device_bytes={} queue_records_bytes={}",
             plan.total_device_bytes, queue_records.bytes
         );
     }

@@ -401,7 +401,7 @@ fn refused_images() -> Vec<(String, SimulationImage)> {
     assert_eq!(
         active.len(),
         104,
-        "the active-generator checkpoint set (P16 Mellanox form)"
+        "the active-generator checkpoint set for Mellanox DCQCN"
     );
     for (horizon, checkpoint) in active {
         images.push((
@@ -835,7 +835,7 @@ mod cuda {
                 assert_eq!(run.round_kernel, build, "{name}");
                 assert!(run.module_load_ns > 0, "{name}: the run loaded its module");
                 println!(
-                    "record=p14_round_module_load repeat={repeat} round_kernel={build:?} \
+                    "record=round_module_load repeat={repeat} round_kernel={build:?} \
                      module_load_ns={} graph_capture_ns={} retries={}",
                     run.module_load_ns,
                     run.graph_capture_ns,

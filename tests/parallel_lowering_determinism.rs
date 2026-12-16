@@ -1,12 +1,7 @@
-//! T20h: per-flow route computation runs on several host threads during lowering.
-//!
-//! A route is a pure function of the canonical topology graph and the flow endpoints, and the
-//! workers scatter their results into index-addressed slots, so the host-thread budget must be
-//! invisible in the lowered image. These gates lower the same fixture under several budgets and
-//! require byte-identical `SimulationImage` values, identical Debug byte counts, and identical
-//! FNV-1a-64 fingerprints over those Debug bytes. Three fixtures additionally carry the frozen
-//! pre-T20h lowering hashes, so a parallel scatter that silently reordered a route would be caught
-//! against bytes that predate this task.
+//! Route computation can run on several host threads. Each worker writes the route
+//! for a flow to its assigned slot, so the worker count must leave the lowered image
+//! unchanged. Compare each image, its Debug byte count and its FNV-1a-64 hash with
+//! serial lowering. Three fixtures also have hashes from before parallel lowering.
 
 use std::path::PathBuf;
 
@@ -19,7 +14,7 @@ mod image_fnv;
 
 use image_fnv::{ImageFingerprint, fingerprint};
 
-/// `(fixture, expected flow count, frozen pre-T20h `{:#?}` FNV-1a-64 when one exists)`.
+/// Each entry gives the fixture, expected flow count and optional hash of its pretty Debug output.
 ///
 /// The frozen values are the ones pinned by
 /// `legacy/tests/scenario_lowering.rs::representative_lowered_image_bytes_match_frozen_preoptimization_hashes`.
@@ -60,12 +55,12 @@ fn fixture_path(fixture: &str) -> PathBuf {
 
 fn lower(fixture: &str, workers: RouteWorkers) -> SimulationImage {
     compile_config_with_route_workers(fixture_path(fixture), workers)
-        .unwrap_or_else(|error| panic!("T20h fixture {fixture} should lower: {error}"))
+        .unwrap_or_else(|error| panic!("fixture {fixture} should lower: {error}"))
 }
 
 fn report(fixture: &str, label: &str, workers: RouteWorkers, print: ImageFingerprint) {
     println!(
-        "record=p11_t20h_equality fixture={fixture} arm={label} route_workers={} chunks={} \
+        "record=parallel_route_equality fixture={fixture} arm={label} route_workers={} chunks={} \
          flows={} debug_bytes={} debug_fnv1a64={}",
         workers.get(),
         route_chunk_count(print.flows, workers),
@@ -86,7 +81,7 @@ fn assert_budget_invariant_lowering(
     assert_eq!(
         serial.flows.len(),
         expected_flows,
-        "T20h fixture {fixture} must keep its declared flow count"
+        "fixture {fixture} must keep its declared flow count"
     );
     assert_eq!(
         route_chunk_count(serial.flows.len(), RouteWorkers::serial()),
@@ -99,7 +94,7 @@ fn assert_budget_invariant_lowering(
     if let Some(expected) = frozen_fnv1a64 {
         assert_eq!(
             serial_print.debug_fnv1a64, expected,
-            "T20h fixture {fixture} must still lower to its frozen pre-T20h image bytes"
+            "fixture {fixture} must still lower to its frozen image bytes"
         );
     }
 
@@ -115,12 +110,12 @@ fn assert_budget_invariant_lowering(
         assert_eq!(
             parallel,
             serial,
-            "T20h fixture {fixture} lowered under {} route workers must be byte-identical to serial",
+            "fixture {fixture} lowered under {} route workers must be byte-identical to serial",
             workers.get()
         );
         assert_eq!(
             parallel_print, serial_print,
-            "T20h fixture {fixture} Debug fingerprint must not depend on the route worker budget"
+            "fixture {fixture} Debug fingerprint must not depend on the route worker budget"
         );
     }
 
@@ -198,7 +193,7 @@ fn parallel_route_scatter_lowers_the_default_corpus_byte_identically() {
 
         // The default entry point must select a budget without changing a single image byte.
         let default = compile_config(fixture_path(fixture))
-            .unwrap_or_else(|error| panic!("T20h fixture {fixture} should lower: {error}"));
+            .unwrap_or_else(|error| panic!("fixture {fixture} should lower: {error}"));
         assert_eq!(
             fingerprint(&default),
             serial_print,
@@ -208,7 +203,7 @@ fn parallel_route_scatter_lowers_the_default_corpus_byte_identically() {
 }
 
 #[test]
-#[ignore = "explicit T20h k32 TCP equality gate"]
+#[ignore = "compare serial and parallel lowering of the k=32 TCP corpus"]
 fn parallel_route_scatter_lowers_the_k32_tcp_corpus_byte_identically() {
     assert_budget_invariant_lowering(
         K32_TCP_FIXTURE,
@@ -219,7 +214,7 @@ fn parallel_route_scatter_lowers_the_k32_tcp_corpus_byte_identically() {
 }
 
 #[test]
-#[ignore = "explicit T20h frontier-scale equality gate"]
+#[ignore = "compare serial and parallel lowering of the frontier workload"]
 fn parallel_route_scatter_lowers_the_frontier_byte_identically() {
     assert_budget_invariant_lowering(
         FRONTIER_FIXTURE,

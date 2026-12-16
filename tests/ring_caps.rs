@@ -52,7 +52,7 @@ fn check(backend: &str, plan: impl Fn(DeviceCapacityCaps) -> DeviceSizingReport)
         Some((2 * 251_usize).next_power_of_two())
     );
     let stock = levels(&plan(days::STOCK_CAPACITY_CAPS));
-    println!("record=p18_ring_caps backend={backend} caps=stock levels={stock:?}");
+    println!("record=ring_caps backend={backend} caps=stock levels={stock:?}");
     assert_eq!(
         stock,
         [(2, 18_944), (98, 256), (287, 128), (512, 19_072)],
@@ -62,7 +62,7 @@ fn check(backend: &str, plan: impl Fn(DeviceCapacityCaps) -> DeviceSizingReport)
         channel_events_per_stream: Some(64),
         ..days::STOCK_CAPACITY_CAPS
     }));
-    println!("record=p18_ring_caps backend={backend} caps=64 levels={tight:?}");
+    println!("record=ring_caps backend={backend} caps=64 levels={tight:?}");
     assert_eq!(
         tight,
         [(2, 18_944), (64, 19_072), (98, 256), (287, 128)],

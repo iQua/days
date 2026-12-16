@@ -57,7 +57,7 @@ fn lower(host_links: bool) -> SimulationImage {
     let text = fs::read_to_string(&path).expect("read the HPCC fixture");
     assert_eq!(text.matches("\nhost_links = true\n").count(), 1);
     let edited = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("p15_hostpfc_budget_{}.toml", std::process::id()));
+        .join(format!("host_pfc_budget_{}.toml", std::process::id()));
     fs::write(&edited, text.replace("\nhost_links = true\n", "\n")).expect("write variant");
     let image = compile_config(&edited).expect("the switch-only variant lowers");
     let _ = fs::remove_file(&edited);
@@ -140,7 +140,7 @@ fn a_host_pays_one_block_for_egress_pause_state_and_an_idle_host_none() {
     for (phase, name) in ["image clone", "cpu", "scalar"].into_iter().enumerate() {
         let marginal = with_counts[phase] - without_counts[phase];
         println!(
-            "record=p15_hostpfc_budget phase={name} with={} without={} marginal={marginal} \
+            "record=host_pfc_budget phase={name} with={} without={} marginal={marginal} \
              paused_hosts={paused_hosts} monitoring_queues={added_queues} cap={}",
             with_counts[phase], without_counts[phase], caps[phase]
         );

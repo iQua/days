@@ -82,7 +82,7 @@ fn k1_on_a_device_is_todays_cuda_run() {
     )
     .expect("the k = 1 run succeeds");
     let partitioned_steps = take_cuda_run_steps_for_testing();
-    println!("record=p18_partition_cuda_k1 steps={direct_steps:?}");
+    println!("record=partition_single_cuda steps={direct_steps:?}");
     assert_eq!(partitioned_steps, direct_steps);
     assert_eq!(
         direct_steps

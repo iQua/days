@@ -84,7 +84,7 @@ const TCP_WIDE_FIXTURE: &str = "configs/benchmarks/evaluation/tcp_cubic_wide_k32
 /// Write the scaled-down TCP fixture to a file private to this process.
 fn tcp_wide_k8() -> std::path::PathBuf {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(TCP_WIDE_FIXTURE))
-        .expect("read the E5 fixture");
+        .expect("read the wide TCP fixture");
     let substitutions = [
         ("\nk = 32\n", "\nk = 8\n"),
         ("\nhosts_per_edge = 16\n", "\nhosts_per_edge = 4\n"),
@@ -96,10 +96,10 @@ fn tcp_wide_k8() -> std::path::PathBuf {
         text.replace(from, to)
     });
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "p17_fp2_cpu_store_budget_e5_k8_{}.toml",
+        "cpu_packet_store_budget_tcp_k8_{}.toml",
         std::process::id()
     ));
-    fs::write(&path, text).expect("write the derived E5 scenario");
+    fs::write(&path, text).expect("write the derived TCP scenario");
     path
 }
 
@@ -112,7 +112,7 @@ const MAX_PEAK_ABOVE_START_BYTES: u64 = 9_450_000;
 fn a_drained_cpu_packet_store_keeps_no_slab() {
     let path = tcp_wide_k8();
     let image = compile_config_with_route_workers(&path, RouteWorkers::serial())
-        .expect("the derived E5 scenario lowers");
+        .expect("the derived TCP scenario lowers");
     let _ = fs::remove_file(&path);
     let config = CpuConfig {
         workers: 1,
@@ -125,12 +125,12 @@ fn a_drained_cpu_packet_store_keeps_no_slab() {
     let departed = run.result.summary.departed_packets;
     drop(run);
     println!(
-        "record=p17_fp2_cpu_store_budget departed_packets={departed} \
+        "record=cpu_packet_store_budget departed_packets={departed} \
          peak_above_start_bytes={peak_above_start} cap={MAX_PEAK_ABOVE_START_BYTES}"
     );
     assert!(
         peak_above_start <= MAX_PEAK_ABOVE_START_BYTES,
-        "a one-worker CPU run of E5 at k = 8 peaked {peak_above_start} B above its start, above \
+        "a one-worker CPU run of TCP at k = 8 peaked {peak_above_start} B above its start, above \
          the cap of {MAX_PEAK_ABOVE_START_BYTES} B: drop a packet store's slab when it empties"
     );
 }

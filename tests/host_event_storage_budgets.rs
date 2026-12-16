@@ -83,7 +83,7 @@ fn scalar_run_allocations() -> (u128, u64) {
     let departed = result.summary.departed_packets;
     drop(result);
     println!(
-        "record=p17_fp2_scalar_run_allocations fixture={FIXTURE} departed_packets={departed} \
+        "record=host_scalar_run_allocations fixture={FIXTURE} departed_packets={departed} \
          allocations={allocations}"
     );
     assert_eq!(departed, 22_192, "the fixture's run changed");
@@ -144,7 +144,7 @@ fn a_scalar_result_carries_no_spare_capacity() {
     for horizon in [Some(MID_RUN_HORIZON_NS), None] {
         let result = run_scalar(&image, horizon).expect("the Scalar run succeeds");
         println!(
-            "record=p17_fp2_scalar_result_capacity fixture={FIXTURE} horizon={horizon:?} \
+            "record=host_scalar_result_capacity fixture={FIXTURE} horizon={horizon:?} \
              pending_len={} pending_capacity={} resident_len={} resident_capacity={}",
             result.pending_events.len(),
             result.pending_events.capacity(),

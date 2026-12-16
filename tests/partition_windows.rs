@@ -1,7 +1,7 @@
 //! Compare CPU partitions with Scalar in Summary mode, using two workers per partition.
 //! The single-partition run sets the reference round and event counts. Runs with two and
 //! three partitions must match those counts under LPT, seeded random and rail-aligned
-//! placement. Each prints one `record=p18_partition_m8` line per ordered partition pair.
+//! placement. Each prints one `record=partition_crossing_records` line per ordered partition pair.
 //!
 //! - Run the committed `gpt13b-simai.toml` for 0.4 s and resume a 25 ms checkpoint to 29 ms.
 //! - Set `DAYS_AICB_MOE_128_GBS64` to
@@ -84,7 +84,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
         reference.result.into_run_result(image).unwrap() == scalar,
         "{name}: k = 1 differs from Scalar"
     );
-    println!("record=p18_partition_gate fixture={name} k=1 rounds={rounds} events={events}");
+    println!("record=partition_gate fixture={name} k=1 rounds={rounds} events={events}");
     for partitions in 2..=3 {
         for (map, policy) in MAPS {
             let run = partitioned(image, horizon, partitions, *policy);
@@ -109,7 +109,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                     counts.sort_unstable();
                     let quantile = |q: usize| counts[(counts.len() - 1) * q / 100];
                     println!(
-                        "record=p18_partition_m8 fixture={name} k={partitions} map={map} \
+                        "record=partition_crossing_records fixture={name} k={partitions} map={map} \
                          source={source} target={target} rounds={} records={total} \
                          rounds_with_records={active} mean_x1000={} p50={} p99={} max={}",
                         counts.len(),
@@ -121,7 +121,7 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
                 }
             }
             println!(
-                "record=p18_partition_gate fixture={name} k={partitions} map={map} rounds={} \
+                "record=partition_gate fixture={name} k={partitions} map={map} rounds={} \
                  events={} cross_records={} lps={:?}",
                 run.totals.rounds,
                 run.totals.events,
@@ -139,14 +139,14 @@ fn gate(name: &str, image: &SimulationImage, horizon: Option<u64>) {
 }
 
 #[test]
-#[ignore = "P18 stage 2a release gate"]
+#[ignore = "compare GPT-13B CPU partitions in release mode"]
 fn gpt13b_window_partitions_equal_scalar() {
     let image = resumed_at(&aicb::lower("gpt13b-simai.toml"), 25_000_000);
     gate("b4-25-29ms", &image, Some(29_000_000));
 }
 
 #[test]
-#[ignore = "P18 stage 2a release gate: b4's whole 0.4 s"]
+#[ignore = "run the full 0.4 s GPT-13B simulation in release mode"]
 fn gpt13b_full_partitions_equal_scalar() {
     gate("b4-full", &aicb::lower("gpt13b-simai.toml"), None);
 }
@@ -176,7 +176,7 @@ fn twin(name: &str) -> SimulationImage {
 }
 
 #[test]
-#[ignore = "P18 stage 2a release gate; set DAYS_HTSIM_TWINS"]
+#[ignore = "requires DAYS_HTSIM_TWINS in release mode"]
 fn htsim_twin_partitions_equal_scalar() {
     gate("dp1-30ms", &twin("dp16rs-b4-1ring.toml"), Some(30_000_000));
     gate("dp8-10ms", &twin("dp16rs-b4-8rings.toml"), Some(10_000_000));
